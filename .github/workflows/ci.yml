@@ -1,12 +1,12 @@
 # BiliLiveCut CI (V0.1.20.6 Alpha)
-# 触发: push/PR 到 main → lint → audit + test → portable → coverage summary
+# main 和 develop/v0.2.0 的推送及 PR 都运行集成检查。
 #
 # Job 结构:
 #   lint       — 与本地提交共用 pre-commit 配置
 #   audit      — Portable Windows runtime lock pip-audit (阻断式)
 #   test       — Linux/Windows 多 Python → pytest + coverage (≥50%)
 #   uv-test    — Linux/Windows 锁文件、源码安装和原生扩展验证
-#   test-macos — main 推送、PR 或手动验收时运行 macOS py3.12
+#   test-macos — 分支推送、PR 或手动验收时运行 macOS py3.12
 #   portable   — Payload 构建 + Portable 全部测试
 #   coverage   — 汇总多矩阵覆盖率报告
 
@@ -14,9 +14,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop/v0.2.0]
   pull_request:
-    branches: [main]
+    branches: [main, develop/v0.2.0]
   schedule:
     # 每周一 08:00 UTC 跑一次依赖审计
     - cron: "0 8 * * 1"

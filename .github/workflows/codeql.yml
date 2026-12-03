@@ -1,17 +1,17 @@
 # BiliLiveCut CodeQL 安全扫描
-# 触发: push/PR 到 main 时运行, 此后每周定时扫描一次
+# 扫描面向 main 和 develop/v0.2.0 的代码改动，并保留每周定时扫描。
 name: CodeQL
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop/v0.2.0]
     paths-ignore:
       - "**.md"
       - "docs/**"
       - ".vscode/**"
       - ".gitignore"
   pull_request:
-    branches: [main]
+    branches: [main, develop/v0.2.0]
     paths-ignore:
       - "**.md"
       - "docs/**"

@@ -2,9 +2,9 @@ name: Docker
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, develop/v0.2.0]
   push:
-    branches: [main]
+    branches: [main, develop/v0.2.0]
   workflow_dispatch:
 
 permissions:

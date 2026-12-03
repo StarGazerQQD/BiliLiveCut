@@ -2,7 +2,7 @@ name: Tagged installation verification
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, develop/v0.2.0]
     paths:
       - '.github/workflows/tagged-install-verification.yml'
       - '.github/workflows/release.yml'

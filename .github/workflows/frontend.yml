@@ -11,7 +11,7 @@ on:
       - 'scripts/export_openapi.py'
       - '.github/workflows/frontend.yml'
   push:
-    branches: [main]
+    branches: [main, develop/v0.2.0]
     paths:
       - 'frontend/**'
       - 'app/**'
