@@ -64,3 +64,22 @@ def test_local_asr_command_requires_existing_audio_and_installed_models(tmp_path
         check=False,
     )
     assert result.returncode == 2 and "prepare the Engine Pack first" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--repeat", "0"], "--repeat must be at least 1"),
+        (["--window", "2", "1"], "--window requires finite increasing times"),
+        (["--window", "0", "nan"], "--window requires finite increasing times"),
+    ],
+)
+def test_benchmark_rejects_invalid_inputs_before_loading_models(args: list[str], message: str) -> None:
+    result = subprocess.run(
+        [sys.executable, "scripts/check_local_asr.py", "--audio", "missing.wav", "--models-dir", "models", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 2 and message in result.stderr
