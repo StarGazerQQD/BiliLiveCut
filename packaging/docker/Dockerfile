@@ -39,7 +39,7 @@ COPY --from=node-tools /usr/local/bin/node /usr/local/bin/node
 COPY --from=node-tools /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential pkg-config cargo rustc \
+    && apt-get install -y --no-install-recommends build-essential pkg-config cargo rustc libffmpeg-nvenc-dev \
        libass9 libfontconfig1 libfreetype6 libharfbuzz0b libfribidi0 \
        libx264-164 libx265-215 libvpx9 libopus0 libmp3lame0 libvorbis0a libvorbisenc2 libssl3t64 \
     && rm -rf /var/lib/apt/lists/*
@@ -49,7 +49,8 @@ ENV PKG_CONFIG_PATH=/opt/ffmpeg/lib/pkgconfig LD_LIBRARY_PATH=/opt/ffmpeg/lib
 ENV UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy UV_NO_BINARY_PACKAGE=av
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
-RUN uv sync --locked --no-dev --extra asr-all --extra llm --extra web --no-install-project
+RUN --mount=type=bind,source=packaging/docker/uv.toml,target=/etc/uv/uv.toml \
+    uv sync --locked --no-dev --extra asr-all --extra llm --extra web --no-install-project
 
 # PyTorch 不在项目 extras 中，单独安装配套的官方 CPU wheel 和锁定依赖。
 COPY packaging/docker/requirements-cpu.lock ./requirements-cpu.lock

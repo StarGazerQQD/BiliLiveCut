@@ -1,0 +1,3 @@
+# FFmpeg 9.1 的公共头文件需要完整的 CUDA 类型声明。仅在编译 PyAV 时预加载 Debian 提供的声明。
+[extra-build-variables.av]
+CFLAGS = "-DPY_SSIZE_T_CLEAN -include Python.h -include ffnvcodec/dynlink_cuda.h"
