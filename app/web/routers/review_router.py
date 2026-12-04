@@ -26,7 +26,8 @@ from app.web.media_response import MediaFileResponse
 if TYPE_CHECKING:
     from sqlmodel import Session
 
-    from app.db.entities import HighlightCandidate, HighlightEvent, RawSegment, SegmentTask
+    from app.db.entities import HighlightCandidate, HighlightEvent, SegmentTask
+    from app.recording.source_location import SourceSection
 
 review_router = APIRouter(prefix="/review", tags=["review"])
 
@@ -99,78 +100,45 @@ def _as_utc_naive(value: datetime) -> datetime:
     return value.astimezone(UTC).replace(tzinfo=None)
 
 
-def _candidate_segments(
-    db: Session,
-    candidate: HighlightCandidate,
-    *,
-    start_ts: datetime | None = None,
-    end_ts: datetime | None = None,
-) -> list[RawSegment]:
-    """返回与候选时间范围重叠的同会话录像片段。"""
-    from app.db.entities import RawSegment
-
-    start = _as_utc_naive(start_ts or candidate.start_ts)
-    end = _as_utc_naive(end_ts or candidate.end_ts)
-    rows = db.exec(
-        _sql_select(RawSegment).where(RawSegment.session_id == candidate.session_id).order_by(RawSegment.seq.asc())
-    ).all()
-    covering = [
-        segment
-        for segment in rows
-        if segment.start_ts is not None
-        and segment.end_ts is not None
-        and _as_utc_naive(segment.end_ts) > start
-        and _as_utc_naive(segment.start_ts) < end
-    ]
-    if covering:
-        return covering
-
-    task = _latest_task(db, int(candidate.id)) if candidate.id is not None else None
-    segment = db.get(RawSegment, task.segment_id) if task is not None else None
-    return [segment] if segment is not None and segment.session_id == candidate.session_id else []
-
-
 def _candidate_transcript(
     db: Session,
-    candidate: HighlightCandidate,
-    segments: list[RawSegment],
-    *,
-    start_ts: datetime | None = None,
-    end_ts: datetime | None = None,
+    sections: list[SourceSection],
+    start_ts: datetime,
+    end_ts: datetime,
 ) -> dict | None:
     """合并候选覆盖片段的转写，并换算为候选播放器相对时间。"""
     from app.db.entities import Transcript
 
-    segment_ids = [segment.id for segment in segments if segment.id is not None]
+    segment_ids = {section.segment.id for section in sections}
     if not segment_ids:
         return None
     transcripts = db.exec(_sql_select(Transcript).where(Transcript.segment_id.in_(segment_ids))).all()
     transcript_by_segment = {transcript.segment_id: transcript for transcript in transcripts}
-    candidate_start = _as_utc_naive(start_ts or candidate.start_ts)
-    candidate_duration = (_as_utc_naive(end_ts or candidate.end_ts) - candidate_start).total_seconds()
+    candidate_start = _as_utc_naive(start_ts)
+    candidate_duration = (_as_utc_naive(end_ts) - candidate_start).total_seconds()
     texts: list[str] = []
     words: list[dict] = []
     language: str | None = None
     used_segment_ids: list[int] = []
 
-    for segment in segments:
+    for section in sections:
+        segment = section.segment
         if segment.id is None or segment.start_ts is None:
             continue
         transcript = transcript_by_segment.get(segment.id)
         if transcript is None:
             continue
-        used_segment_ids.append(segment.id)
+        if segment.id not in used_segment_ids:
+            used_segment_ids.append(segment.id)
         language = language or transcript.language
         offset = (_as_utc_naive(segment.start_ts) - candidate_start).total_seconds()
-        segment_duration = segment.duration_s
-        if segment_duration is None and segment.end_ts is not None:
-            segment_duration = (_as_utc_naive(segment.end_ts) - _as_utc_naive(segment.start_ts)).total_seconds()
         window = extract_transcript_window(
             transcript.final_text,
             transcript.words_json,
-            start_s=max(0.0, -offset),
-            end_s=max(0.0, candidate_duration - offset),
-            duration_s=float(segment_duration or 0.0),
+            start_s=section.start_s,
+            end_s=section.end_s,
+            duration_s=section.file_duration,
+            whole_words_only=True,
             sentences=stored_sentences(transcript.auxiliary_json),
         )
         if window.text:
@@ -405,6 +373,7 @@ def get_review_data(request: Request, candidate_id: int) -> dict:
         HighlightCandidate,
         HotspotEvent,
         HotspotStatus,
+        RawSegment,
         RecordingSession,
     )
     from app.db.session import get_session
@@ -429,32 +398,27 @@ def get_review_data(request: Request, candidate_id: int) -> dict:
         # 候选可能跨越多个原始分段；转写必须按时间覆盖关系合并。
         transcript_start = event.adjusted_start_ts or c.start_ts
         transcript_end = event.adjusted_end_ts or c.end_ts
-        transcript_data = _candidate_transcript(
-            db,
-            c,
-            _candidate_segments(db, c, start_ts=transcript_start, end_ts=transcript_end),
-            start_ts=transcript_start,
-            end_ts=transcript_end,
-        )
         session = db.get(RecordingSession, c.session_id)
-        from app.recording.source_location import session_maps
+        from app.recording.source_location import SegmentCoverage, session_maps
         from app.web.services.review_workflow import public_workflow, review_actor
 
         actor, role = review_actor(request)
         media = session_maps(db, [c.session_id]).get(c.session_id)
-        location = (
-            media.locate(
-                media.candidate_key(c),
-                transcript_start,
-                transcript_end,
-                time_basis="candidate_window",
-                occurred_at=c.peak_ts,
-                owner=event.segment_id,
-                allow_media=role == "admin",
-            ).model_dump(mode="json")
-            if media
-            else None
+        coverage = media or SegmentCoverage(
+            c.session_id,
+            db.exec(_sql_select(RawSegment).where(RawSegment.session_id == c.session_id)),
+            transcript_start,
         )
+        location = coverage.locate(
+            media.candidate_key(c) if media else "clip",
+            transcript_start,
+            transcript_end,
+            time_basis="candidate_window",
+            occurred_at=c.peak_ts,
+            owner=event.segment_id,
+            allow_media=media is not None and role == "admin",
+        )
+        transcript_data = _candidate_transcript(db, coverage.sections(location), transcript_start, transcript_end)
 
         # 弹幕密度数据:按 5 秒分桶。
         start = c.start_ts
@@ -614,7 +578,7 @@ def get_review_data(request: Request, candidate_id: int) -> dict:
             **source,
         },
         "source": source,
-        "source_location": location,
+        "source_location": location.model_dump(mode="json") if media is not None else None,
         "editorial": None
         if blinded
         else editorial_presentation(hotspot=hotspot, candidate=c, event=event).model_dump(mode="json"),

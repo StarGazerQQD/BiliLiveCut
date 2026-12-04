@@ -26,7 +26,7 @@ from app.analysis.transcription.refinement import (
     store_refinement,
     transcript_refinement_revision,
 )
-from app.analysis.transcription.timing import asr_timing
+from app.analysis.transcription.timing import asr_timing, full_segment_timing, segment_clock_duration
 from app.core.cancellation import check_cancellation, check_shutdown
 from app.core.config import settings
 from app.core.paths import resolve_storage_path
@@ -52,14 +52,6 @@ if TYPE_CHECKING:
 _logger = logging.getLogger(__name__)
 
 
-def _segment_clock_duration(segment: RawSegment) -> float | None:
-    if segment.start_ts is None or segment.end_ts is None:
-        return None
-    origin = datetime.fromtimestamp(datetime_epoch(segment.start_ts), UTC)
-    limit = datetime.fromtimestamp(datetime_epoch(segment.end_ts), UTC)
-    return (limit - origin).total_seconds()
-
-
 def _load_segment_ctx(segment_id: int) -> dict[str, Any]:
     """读取转写计算所需的片段元数据 (纯读取, 不写入)。
 
@@ -74,12 +66,13 @@ def _load_segment_ctx(segment_id: int) -> dict[str, Any]:
         file_path = segment.file_path
         initial_prompt = _build_whisper_prompt(db, segment)
         session_id = segment.session_id
-        duration_s = _segment_clock_duration(segment)
+        duration_s = segment_clock_duration(segment)
     return {
         "file_path": str(resolve_storage_path(file_path)),
         "initial_prompt": initial_prompt,
         "session_id": session_id,
         "duration_s": duration_s,
+        "full_duration_s": segment.duration_s or duration_s,
     }
 
 
@@ -177,10 +170,7 @@ def transcribe_compute(task_id: int, pipeline: ASRExecutor | None = None) -> dic
     display_text = refinement.clean_text if refinement is not None else raw_text
 
     # 5) words JSON
-    duration = result.audio_duration or ctx["duration_s"]
-    timing, words = asr_timing(
-        result, "full_segment", 0.0, duration if duration and duration > 0 else None, text=raw_text
-    )
+    timing, words = full_segment_timing(result, ctx["full_duration_s"], raw_text)
     words_json = json.dumps(words, ensure_ascii=False)
 
     # 6) 辅助特征 JSON
@@ -562,7 +552,7 @@ def _commit_hotspot_attention(
     """提交局部 ASR 证据并把同一任务重新排队为后台完整转写。"""
     raw_results = compute_result.get("attention_results")
     results = [dict(item) for item in raw_results if isinstance(item, Mapping)] if isinstance(raw_results, list) else []
-    duration = _segment_clock_duration(segment)
+    duration = segment_clock_duration(segment)
     result_by_window = {
         (str(item["event_key"]), *_attention_offsets(item, duration)): item
         for item in results
@@ -655,7 +645,7 @@ def _merge_attention_evidence(
         payload = {}
     raw_items = payload.get("items")
     items = [dict(item) for item in raw_items if isinstance(item, Mapping)] if isinstance(raw_items, list) else []
-    duration = _segment_clock_duration(segment)
+    duration = segment_clock_duration(segment)
     start, end = _attention_offsets(result, duration)
     legacy_id = f"hotspot-asr:{event_key}"
     scoped_id = f"{legacy_id}:segment:{segment.id}:{start}:{end}"

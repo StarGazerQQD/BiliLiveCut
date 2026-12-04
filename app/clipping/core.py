@@ -21,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -54,7 +54,7 @@ from app.db.entities import (
     Transcript,
 )
 from app.db.session import get_session
-from app.recording.source_location import SegmentCoverage
+from app.recording.source_location import SegmentCoverage, can_concat_sections
 
 if TYPE_CHECKING:
     from app.pipeline.lease import TaskLease
@@ -141,29 +141,15 @@ def validate_clip_boundary(
     if datetime_epoch(end_ts) > media.max_ends[-1]:
         raise ValueError("剪辑终点晚于现有录像范围。")
     location = media.locate("clip", start_ts, end_ts, time_basis="candidate_window", owner=owner)
-    by_id = {segment.id: segment for _, _, segment in media.intervals}
-    ordered: list[RawSegment] = []
     for span in location.spans:
         if span.status == "ambiguous":
             raise ValueError("所选时间范围有重叠录像，无法确认剪辑来源。")
         if span.status != "located" or span.segment_id is None:
             raise ValueError("所选时间范围存在录像缺口或来源时间未知。")
-        segment = by_id[span.segment_id]
-        if ordered and ordered[-1].id == span.segment_id:
-            continue
-        if ordered:
-            previous = ordered[-1]
-            assert previous.start_ts is not None and segment.start_ts is not None
-            file_end = (
-                previous.start_ts + timedelta(seconds=previous.duration_s)
-                if previous.duration_s is not None
-                else previous.end_ts
-            )
-            # concat 使用完整原片；中途跳入文件或提前离开会错移画面和字幕。
-            if span.source_start_s != 0 or file_end != segment.start_ts:
-                raise ValueError("该边界需要裁去原片交叠部分，无法按完整原片拼接。")
-        ordered.append(segment)
-    return ordered
+    sections = media.sections(location)
+    if not can_concat_sections(sections):
+        raise ValueError("该边界需要裁去原片交叠部分，无法按完整原片拼接。")
+    return [section.segment for section in sections]
 
 
 def _normalize_output_suffix(output_suffix: str | None) -> str:

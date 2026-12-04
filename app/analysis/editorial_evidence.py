@@ -5,8 +5,9 @@ import hashlib
 import json
 import re
 import sys
+from collections import Counter
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import cast
 
 from sqlmodel import Session, select
@@ -31,9 +32,10 @@ from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.content import refined_transcript_text
 from app.analysis.transcription.quality import assess_transcript_quality
 from app.analysis.transcription.timing import stored_sentences
-from app.db.entities import HotspotEvent, RawSegment, RecordingSession, Transcript
+from app.db.entities import HighlightEvent, HotspotEvent, RawSegment, RecordingSession, Transcript
+from app.recording.source_location import SegmentCoverage, SourceLocation
 
-EVIDENCE_POLICY_VERSION = "bounded-evidence-v7-sentence-context"
+EVIDENCE_POLICY_VERSION = "bounded-evidence-v8-source-context"
 AUDIENCE_PROFILE = "面向不了解该场次前后经过的普通观众，证据不足时保留人工复核。"
 PREFERENCE_VERSION = "general-audience-v1"
 _TYPES = {"asr", "context_asr", "danmaku", "audio", "sensevoice", "trend", "visual"}
@@ -157,14 +159,49 @@ def _window_words(
     )
 
 
-def _recording_ranges(segments: list[RawSegment], origin: float) -> list[TimeRange]:
-    pairs = sorted(
-        (datetime_epoch(item.start_ts) - origin, datetime_epoch(item.end_ts) - origin)
-        for item in segments
-        if item.start_ts is not None and item.end_ts is not None
+def hotspot_source_segment(db: Session, event: HotspotEvent) -> int | None:
+    """读取该热点候选实际登记的原片；候选生成前可能尚未指定。"""
+    if event.candidate_id is None:
+        return None
+    return db.exec(
+        select(HighlightEvent.segment_id).where(
+            HighlightEvent.session_id == event.session_id, HighlightEvent.candidate_id == event.candidate_id
+        )
+    ).first()
+
+
+def _source_window(media: SegmentCoverage, origin: float, window: TimeRange, owner: int | None) -> SourceLocation:
+    return media.locate(
+        "editorial",
+        datetime.fromtimestamp(origin + window.start_s, UTC),
+        datetime.fromtimestamp(origin + window.end_s, UTC),
+        owner=owner,
+        time_basis="editorial_window",
+        allow_media=False,
     )
+
+
+def asr_source_matches(
+    media: SegmentCoverage, origin: float, lower: float, upper: float, owner: int | None, segment_id: int | None
+) -> bool:
+    """历史摘录仅在归属明确时复用；未登记来源的摘录不能跨过同时间的重叠录像。"""
+    location = media.locate(
+        "asr",
+        datetime.fromtimestamp(origin + lower, UTC),
+        datetime.fromtimestamp(origin + upper, UTC),
+        owner=owner if segment_id is not None else None,
+        time_basis="editorial_window",
+        allow_media=False,
+    )
+    return location.status == "located" and all(
+        segment_id is None or span.segment_id == segment_id for span in location.spans
+    )
+
+
+def _recording_ranges(media: SegmentCoverage, origin: float) -> list[TimeRange]:
     merged: list[tuple[float, float]] = []
-    for start, end in pairs:
+    for begin, limit, _ in media.intervals:
+        start, end = begin - origin, limit - origin
         if start < 0 or end <= start:
             continue
         if merged and start <= merged[-1][1]:
@@ -176,39 +213,44 @@ def _recording_ranges(segments: list[RawSegment], origin: float) -> list[TimeRan
 
 def _context_window(
     db: Session,
-    segments: list[RawSegment],
+    media: SegmentCoverage,
     origin: float,
     window: TimeRange,
     bounds: TimeRange,
     limit: int,
     *,
+    owner: int | None,
     whole_words_only: bool = False,
 ) -> tuple[list[EditorialEvidence], bool]:
     result: list[EditorialEvidence] = []
-    truncated = False
-    for segment in segments:
-        if segment.id is None or segment.start_ts is None or segment.end_ts is None:
-            continue
-        start, end = datetime_epoch(segment.start_ts) - origin, datetime_epoch(segment.end_ts) - origin
-        if end <= window.start_s or start >= window.end_s:
-            continue
+    location = _source_window(media, origin, window, owner)
+    truncated = location.status != "located"
+    sections = media.sections(location)
+    counts = Counter(section.segment.id for section in sections)
+    for section in sections:
+        segment = section.segment
+        assert segment.start_ts is not None
         if len(result) >= 128:
             truncated = True
             break
         transcript = db.exec(select(Transcript).where(Transcript.segment_id == segment.id)).first()
         if transcript is None:
             continue
-        lower, upper = max(start, window.start_s), min(end, window.end_s)
+        # 先在原片的微秒时钟上加偏移，再换算成与窗口相同的场次秒。
+        lower = max(window.start_s, datetime_epoch(segment.start_ts + timedelta(seconds=section.start_s)) - origin)
+        upper = min(window.end_s, datetime_epoch(segment.start_ts + timedelta(seconds=section.end_s)) - origin)
         identity = f"transcript:{transcript.id or segment.id}"
+        if counts[segment.id] > 1:
+            identity += f":{section.start_s:.6f}-{section.end_s:.6f}"
         timing: dict[str, object] = dict(start_s=None, end_s=None, timing_precision="unknown", context_role="unknown")
         problem = None
         try:
             selected = extract_transcript_window(
                 transcript.final_text,
                 transcript.words_json,
-                start_s=lower - start,
-                end_s=upper - start,
-                duration_s=end - start,
+                start_s=section.start_s,
+                end_s=section.end_s,
+                duration_s=section.file_duration,
                 whole_words_only=whole_words_only,
                 sentences=stored_sentences(transcript.auxiliary_json),
             )
@@ -219,9 +261,10 @@ def _context_window(
         if selected is not None and (selected.words or selected.sentences):
             ranges = [(float(word["start"]), float(word["end"])) for word in selected.words]
             ranges.extend((sentence["start"], sentence["end"]) for sentence in selected.sentences)
-            word_start = start + min(lower_s for lower_s, _ in ranges)
-            word_end = start + max(upper_s for _, upper_s in ranges)
-            if lower <= word_start <= word_end <= upper:
+            first, last = min(a for a, _ in ranges), max(b for _, b in ranges)
+            if section.start_s <= first <= last <= section.end_s:
+                word_start = max(lower, datetime_epoch(segment.start_ts + timedelta(seconds=first)) - origin)
+                word_end = min(upper, datetime_epoch(segment.start_ts + timedelta(seconds=last)) - origin)
                 text = (
                     selected.text if selected.words else "\n".join(sentence["text"] for sentence in selected.sentences)
                 )
@@ -233,9 +276,16 @@ def _context_window(
                 )
             else:
                 problem = "词条跨越输入窗口边界，无法精确定位窗口内全文"
-        elif selected is not None and not selected.precise and lower == start and upper == end:
+        elif (
+            selected is not None
+            and not selected.precise
+            and section.start_s == 0
+            and section.end_s == round(section.file_duration, 6)
+        ):
             text = refined_transcript_text(transcript) or transcript.final_text or ""
-            timing = dict(start_s=start, end_s=end, timing_precision="segment", context_role=_role(start, end, bounds))
+            timing = dict(
+                start_s=lower, end_s=upper, timing_precision="segment", context_role=_role(lower, upper, bounds)
+            )
         elif problem is None:
             problem = "缺少词级时间，无法定位局部窗口文本"
         truncated = truncated or len(text) > limit
@@ -258,40 +308,49 @@ def _context_window(
 
 
 def fixed_clip_transcripts(
-    db: Session, segments: list[RawSegment], origin: float, bounds: TimeRange
+    db: Session, media: SegmentCoverage, origin: float, bounds: TimeRange, owner: int | None
 ) -> tuple[list[EditorialEvidence], bool]:
     """重新读取成片范围内的转写，仅保留实际可定位的摘录。"""
-    items, truncated = _context_window(db, segments, origin, bounds, bounds, EXCERPT_MAX_CHARS, whole_words_only=True)
+    items, truncated = _context_window(
+        db, media, origin, bounds, bounds, EXCERPT_MAX_CHARS, owner=owner, whole_words_only=True
+    )
     return [item for item in items if item.excerpts and item.start_s is not None and item.end_s is not None], truncated
 
 
 def _context(
-    db: Session, segments: list[RawSegment], origin: float, window: TimeRange, bounds: TimeRange, limit: int
+    db: Session,
+    media: SegmentCoverage,
+    origin: float,
+    window: TimeRange,
+    bounds: TimeRange,
+    limit: int,
+    owner: int | None,
 ) -> tuple[list[EditorialEvidence], bool]:
     """保留完整上下文，同时提供能精确定位的片内、前文和后文摘录。"""
-    result, truncated = _context_window(db, segments, origin, window, bounds, limit)
-    by_id = {segment.id: segment for segment in segments}
+    result, truncated = _context_window(db, media, origin, window, bounds, limit, owner=owner)
     for item in list(result):
         if item.timing_precision not in {"sentence", "word"} or item.context_role != "mixed":
             continue
-        segment = by_id.get(item.detail.segment_id)
-        if segment is None:
+        if item.start_s is None or item.end_s is None:
             continue
         for role, lower, upper in (
             ("before", window.start_s, min(window.end_s, bounds.start_s)),
             ("event", max(window.start_s, bounds.start_s), min(window.end_s, bounds.end_s)),
             ("after", max(window.start_s, bounds.end_s), window.end_s),
         ):
+            lower, upper = max(lower, item.start_s), min(upper, item.end_s)
             if upper <= lower:
                 continue
             parts, limited = _context_window(
-                db, [segment], origin, TimeRange(start_s=lower, end_s=upper), bounds, limit
+                db, media, origin, TimeRange(start_s=lower, end_s=upper), bounds, limit, owner=owner
             )
             truncated = truncated or limited
             result.extend(
-                part.model_copy(update={"evidence_id": f"{part.evidence_id}:{role}"})
+                part.model_copy(update={"evidence_id": f"{item.evidence_id}:{role}"})
                 for part in parts
-                if part.timing_precision in {"sentence", "word"} and part.excerpts
+                if part.detail.segment_id == item.detail.segment_id
+                and part.timing_precision in {"sentence", "word"}
+                and part.excerpts
             )
     return result, truncated
 
@@ -325,7 +384,9 @@ def build_event_input(
     if peak < 0 or end <= 0:
         raise EvidenceContextUnavailable("事件峰值不在已记录的场次时间内")
     bounds = TimeRange(start_s=max(0.0, raw_start), end_s=end)
-    ranges = _recording_ranges(segments, origin)
+    media = SegmentCoverage(event.session_id, segments, session.started_at)
+    owner = hotspot_source_segment(db, event)
+    ranges = _recording_ranges(media, origin)
     block = next((item for item in ranges if item.start_s <= peak < item.end_s), None)
     if block is None:
         raise EvidenceContextUnavailable("峰值不在任何已记录的连续录制范围")
@@ -352,6 +413,17 @@ def build_event_input(
             # 聚合证据不能定位到连续块内部，保留它会把缺口外内容混入输入。
             continue
         detail = _detail(raw)
+        if raw["type"] in {"asr", "context_asr"}:
+            lower, upper = timing["start_s"], timing["end_s"]
+            if not asr_source_matches(
+                media,
+                origin,
+                lower if isinstance(lower, (float, int)) else bounds.start_s,
+                upper if isinstance(upper, (float, int)) else bounds.end_s,
+                owner,
+                detail.segment_id,
+            ):
+                continue
         state = detail.quality or raw.get("state") or "available"
         score = raw.get("score", detail.metrics.get("score"))
         if not detail.quality and not raw.get("state") and raw["type"] in {"asr", "context_asr"}:
@@ -396,7 +468,12 @@ def build_event_input(
     )
     event_text = _text(event.transcript_text, min(max_excerpt_chars, EXCERPT_MAX_CHARS))
     truncated = truncated or bool(event.transcript_text and len(event.transcript_text) > max_excerpt_chars)
-    if complete_event and event_text and event_text.casefold() not in existing:
+    if (
+        complete_event
+        and event_text
+        and event_text.casefold() not in existing
+        and asr_source_matches(media, origin, bounds.start_s, bounds.end_s, owner, None)
+    ):
         quality = assess_transcript_quality(event_text)
         evidence.append(
             EditorialEvidence(
@@ -410,7 +487,7 @@ def build_event_input(
                 excerpts=[event_text],
             )
         )
-    context, context_truncated = _context(db, segments, origin, window, bounds, max_excerpt_chars)
+    context, context_truncated = _context(db, media, origin, window, bounds, max_excerpt_chars, owner)
     evidence.extend(context)
     truncated = truncated or context_truncated
     representatives = json.loads(event.representative_danmaku_json or "[]")
@@ -506,7 +583,8 @@ def build_segment_input(
     )
     bounds = TimeRange(start_s=datetime_epoch(start_ts) - origin, end_s=datetime_epoch(end_ts) - origin)
     peak = datetime_epoch(peak_ts) - origin
-    block = next((item for item in _recording_ranges(segments, origin) if item.start_s <= peak < item.end_s), None)
+    media = SegmentCoverage(session.id, segments, session.started_at)
+    block = next((item for item in _recording_ranges(media, origin) if item.start_s <= peak < item.end_s), None)
     if block is None:
         raise EvidenceContextUnavailable("分段峰值没有连续录制范围")
     window = TimeRange(
@@ -519,7 +597,7 @@ def build_segment_input(
             bounds.end_s + (EXPANDED_CONTEXT_SECONDS if context_direction in {"after", "both"} else CONTEXT_SECONDS),
         ),
     )
-    evidence, truncated = _context(db, segments, origin, window, bounds, EXCERPT_MAX_CHARS)
+    evidence, truncated = _context(db, media, origin, window, bounds, EXCERPT_MAX_CHARS, segment_id)
     for kind, names in (("audio", {"volume"}), ("danmaku", {"danmaku", "danmaku_sentiment"})):
         selected = {name: float(value) for name, value in metrics.items() if name in names}
         if selected:

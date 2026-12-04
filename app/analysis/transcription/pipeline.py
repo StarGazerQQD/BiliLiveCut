@@ -54,6 +54,7 @@ from app.analysis.transcription.quality import (
     repair_local_decode_loop,
     transcript_quality_payload,
 )
+from app.analysis.transcription.timing import full_segment_timing, segment_clock_duration
 from app.core.asr_failures import ASRUnavailableError, permanent_device_error
 from app.core.config import settings
 from app.core.paths import resolve_storage_path
@@ -671,13 +672,14 @@ def transcribe_segment(
     refinement = refinement_draft.value
     display_text = refinement.clean_text if refinement is not None else (final_text or text)
 
-    words_json = json.dumps(
-        [{"w": w.word, "start": w.start, "end": w.end} for seg in result.segments for w in seg.words],
-        ensure_ascii=False,
+    timing, words = full_segment_timing(
+        result, segment.duration_s or segment_clock_duration(segment), final_text or text
     )
+    words_json = json.dumps(words, ensure_ascii=False)
 
     # V0.1.12.2: 序列化辅助特征 + reviewed_segments
     auxiliary_payload: dict[str, object] = {
+        "asr_timing": timing,
         "asr_quality": transcript_quality_payload(quality),
         "result_type": result.result_type,
         "audio_evidence": result.metadata.get("audio_evidence"),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import time
 from datetime import UTC, datetime, timedelta
@@ -78,6 +79,196 @@ def _seed_candidate(tmp_path: Path) -> tuple[int, datetime]:
             )
         )
     return candidate_id, base
+
+
+def test_cli_transcribe_preserves_provider_sentence_timing(
+    temp_db: None, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from app.analysis.transcription.isolated import IsolatedPipeline
+    from app.analysis.transcription.models import ASRSegmentResult, ASRTranscriptResult
+    from app.cli import app
+    from app.db.entities import RawSegment, Transcript
+    from app.db.session import get_session
+
+    _seed_candidate(tmp_path)
+    with get_session() as db:
+        segment = db.exec(select(RawSegment)).one()
+        segment_id = segment.id
+        segment.end_ts = None
+        db.add(segment)
+    text = "现在开始测试语句定位"
+
+    def recognize(self: IsolatedPipeline, path: str, *, initial_prompt: str | None = None) -> ASRTranscriptResult:
+        return ASRTranscriptResult(
+            text=text,
+            segments=[ASRSegmentResult(2, 4, text, metadata={"timestamp_source": "provider"})],
+        )
+
+    monkeypatch.setattr(IsolatedPipeline, "transcribe", recognize)
+    result = CliRunner().invoke(app, ["transcribe", str(segment_id)])
+    with get_session() as db:
+        transcript = db.exec(select(Transcript).where(Transcript.segment_id == segment_id)).one()
+        assert json.loads(transcript.auxiliary_json)["asr_timing"] == {
+            "scope": "full_segment",
+            "coordinate": "source_segment_seconds",
+            "precision": "sentence",
+            "start": 0,
+            "end": 100,
+            "sentences": [{"text": text, "start": 2, "end": 4}],
+        }
+        assert json.loads(transcript.words_json) == []
+    assert result.exit_code == 0 and text in result.output
+
+
+@pytest.mark.parametrize("entry", ["review", "copy", "fixed_hotspot", "fixed_segment"])
+@pytest.mark.parametrize("owned", [True, False])
+def test_overlapping_sources_only_supply_selected_clip_text(
+    temp_db: None, tmp_path: Path, entry: str, owned: bool
+) -> None:
+    from app.analysis.editorial_evidence import build_segment_input
+    from app.analysis.editorial_review_sources import (
+        event_review_source,
+        load_fixed_clip_input,
+        media_bounds_accessible,
+    )
+    from app.db.entities import HighlightEvent, HotspotEvent, RawSegment, Transcript
+    from app.db.session import get_session
+    from app.publishing.copywriter import gather_clip_text
+    from app.web.main import app
+
+    candidate_id, base = _seed_candidate(tmp_path)
+    (tmp_path / "recording.ts").write_bytes(b"selected source")
+    (tmp_path / "other.ts").write_bytes(b"other source")
+    start, peak, end = (base + timedelta(seconds=s) for s in (10, 25, 40))
+    with get_session() as db:
+        selected = db.exec(select(RawSegment)).one()
+        segment_id, session_id = selected.id, selected.session_id
+        other = RawSegment(
+            session_id=session_id,
+            seq=1,
+            file_path=str(tmp_path / "other.ts"),
+            start_ts=base,
+            end_ts=selected.end_ts,
+            duration_s=100,
+        )
+        db.add(other)
+        db.flush()
+        event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate_id)).one()
+        event.segment_id = segment_id if owned else None
+        db.add(event)
+        hotspot = HotspotEvent(
+            session_id=session_id,
+            event_key="overlap",
+            candidate_id=candidate_id,
+            start_ts=start,
+            peak_ts=peak,
+            end_ts=end,
+            transcript_text="其他来源的窗口摘录",
+            evidence_json=json.dumps(
+                {
+                    "items": [
+                        {
+                            "id": "wrong-file",
+                            "type": "asr",
+                            "start_ts": start.isoformat(),
+                            "end_ts": end.isoformat(),
+                            "detail": {"segment_id": other.id},
+                            "excerpts": ["其他来源的窗口摘录"],
+                        }
+                    ]
+                }
+            ),
+        )
+        db.add(hotspot)
+        db.flush()
+        hotspot_id = hotspot.id
+        for row, word in [(selected, "保留这句原片发言"), (other, "其他来源发言")]:
+            db.add(
+                Transcript(
+                    segment_id=row.id, final_text=word, words_json=json.dumps([{"w": word, "start": 20, "end": 22}])
+                )
+            )
+    if entry == "review":
+        with TestClient(app) as client:
+            result = client.get(f"/review/api/{candidate_id}").json()
+            assert result["source_location"]["status"] == ("located" if owned else "ambiguous")
+            text = result["transcript"]["text"] if result["transcript"] else ""
+    elif entry == "copy":
+        text, _ = gather_clip_text(candidate_id)
+    else:
+        with get_session() as db:
+            source = (
+                build_segment_input(db, segment_id, start_ts=start, end_ts=end, peak_ts=peak, metrics={}, danmaku=[])
+                if entry == "fixed_segment"
+                else event_review_source(db, hotspot_id, None)
+            )
+            assert source is not None
+            assert media_bounds_accessible(db, source, start, end) == (owned or entry == "fixed_segment")
+        assert all("其他来源" not in part for item in source.evidence for part in item.excerpts)
+        fixed = load_fixed_clip_input(source, source.target.bounds)
+        assert fixed.truncated == (not owned and entry == "fixed_hotspot")
+        text = "\n".join(part for evidence in fixed.evidence for part in evidence.excerpts)
+    assert text == ("保留这句原片发言" if owned or entry == "fixed_segment" else "")
+
+
+def test_final_review_requires_the_selected_file_and_its_physical_duration(temp_db: None, tmp_path: Path) -> None:
+    from app.analysis.editorial_review_sources import media_bounds_accessible
+    from app.db.entities import RawSegment
+    from app.db.session import get_session
+    from tests.unit.test_editorial_contracts import _source
+
+    _, base = _seed_candidate(tmp_path)
+    other = tmp_path / "overlap.ts"
+    other.write_bytes(b"other file")
+    start, end = base + timedelta(seconds=10), base + timedelta(seconds=40)
+    with get_session() as db:
+        row = db.exec(select(RawSegment)).one()
+        db.add(RawSegment(session_id=row.session_id, seq=1, file_path=str(other), start_ts=base, end_ts=row.end_ts))
+        source = _source(
+            target={
+                "kind": "segment",
+                "session_id": row.session_id,
+                "target_id": row.id,
+                "target_key": "test",
+                "bounds": {"start_s": 10, "end_s": 40},
+                "peak_s": 25,
+            },
+            window={"start_s": 0, "end_s": 100},
+            evidence=[],
+        )
+        db.flush()
+        assert not media_bounds_accessible(db, source, start, end)
+        Path(row.file_path).write_bytes(b"selected file")
+        assert media_bounds_accessible(db, source, start, end)
+        row.duration_s = 30
+        db.add(row)
+        db.flush()
+        assert not media_bounds_accessible(db, source, start, end)
+
+
+def test_review_keeps_registered_transcript_when_session_header_is_missing(temp_db: None, tmp_path: Path) -> None:
+    from app.db.entities import RawSegment, RecordingSession, Transcript
+    from app.db.session import get_session
+    from app.web.main import app
+
+    candidate_id, _ = _seed_candidate(tmp_path)
+    with get_session() as db:
+        segment = db.exec(select(RawSegment)).one()
+        db.add(
+            Transcript(
+                segment_id=segment.id,
+                final_text="来听这句",
+                words_json=json.dumps([{"w": "来听这句", "start": 11, "end": 12}]),
+            )
+        )
+        db.delete(db.get(RecordingSession, segment.session_id))
+    response = TestClient(app).get(f"/review/api/{candidate_id}")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["source_location"] is None
+    assert data["transcript"]["text"] == "来听这句"
 
 
 def test_adjust_boundary_accepts_json_and_persists(temp_db: None, tmp_path: Path) -> None:

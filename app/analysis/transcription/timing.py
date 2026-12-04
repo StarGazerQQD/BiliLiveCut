@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import json
 import math
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal, TypedDict
 
+from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import full_text_precision
 
 if TYPE_CHECKING:
     from app.analysis.transcription.models import ASRTranscriptResult
+    from app.db.entities import RawSegment
 
 
 class SentenceSpan(TypedDict):
@@ -17,6 +20,23 @@ class SentenceSpan(TypedDict):
     text: str
     start: float
     end: float
+
+
+def segment_clock_duration(segment: RawSegment) -> float | None:
+    """计算登记时钟的微秒级时长，供转写任务恢复窗口边界。"""
+    if segment.start_ts is None or segment.end_ts is None:
+        return None
+    origin = datetime.fromtimestamp(datetime_epoch(segment.start_ts), UTC)
+    limit = datetime.fromtimestamp(datetime_epoch(segment.end_ts), UTC)
+    return (limit - origin).total_seconds()
+
+
+def full_segment_timing(
+    result: ASRTranscriptResult, duration: float | None, text: str
+) -> tuple[dict[str, object], list[dict[str, object]]]:
+    """两种整段转写入口共享同一套源文件时间与精度判定。"""
+    duration = next((d for d in (result.audio_duration, duration) if d and math.isfinite(d) and d > 0), None)
+    return asr_timing(result, "full_segment", 0.0, duration, text=text)
 
 
 def asr_timing(

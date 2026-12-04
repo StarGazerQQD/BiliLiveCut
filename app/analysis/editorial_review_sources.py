@@ -25,7 +25,13 @@ from app.analysis.editorial_contracts import (
     FinalBoundsReviewV1,
     TimeRange,
 )
-from app.analysis.editorial_evidence import EvidenceContextUnavailable, build_segment_input, fixed_clip_transcripts
+from app.analysis.editorial_evidence import (
+    EvidenceContextUnavailable,
+    asr_source_matches,
+    build_segment_input,
+    fixed_clip_transcripts,
+    hotspot_source_segment,
+)
 from app.analysis.editorial_provenance import ReviewProvenance, frozen_review_fingerprint
 from app.analysis.editorial_review import (
     EditorialReviewDraft,
@@ -43,6 +49,7 @@ from app.core.paths import resolve_storage_path
 from app.db import session as database
 from app.db.entities import AppSetting, HighlightCandidate, HighlightEvent, HotspotEvent, RawSegment
 from app.db.session import get_session
+from app.recording.source_location import SegmentCoverage, can_concat_sections
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,12 +88,15 @@ class _MediaRow:
     path: str
     start: datetime | None
     end: datetime | None
+    duration_s: float | None
 
     @classmethod
     def from_segment(cls, segment: RawSegment) -> _MediaRow:
         if segment.id is None:
             raise ValueError("媒体快照要求已持久化的分段")
-        return cls(segment.id, segment.session_id, segment.file_path, segment.start_ts, segment.end_ts)
+        return cls(
+            segment.id, segment.session_id, segment.file_path, segment.start_ts, segment.end_ts, segment.duration_s
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,6 +284,13 @@ def event_review_is_current(
     ) and _fixed_clip_is_current(db, draft, source)
 
 
+def _editorial_owner(db: Session, source: EditorialReviewInputV1) -> int | None:
+    if source.target.kind == "segment":
+        return source.target.target_id
+    event = db.get(HotspotEvent, source.target.target_id)
+    return hotspot_source_segment(db, event) if event and event.session_id == source.target.session_id else None
+
+
 def _build_fixed_clip_input(db: Session, source: EditorialReviewInputV1, bounds: TimeRange) -> EditorialReviewInputV1:
     origin = source.time_origin_epoch_s
     if origin is None:
@@ -281,7 +298,23 @@ def _build_fixed_clip_input(db: Session, source: EditorialReviewInputV1, bounds:
     start = datetime.fromtimestamp(origin + bounds.start_s, UTC)
     end = datetime.fromtimestamp(origin + bounds.end_s, UTC)
     segments = _media_rows(db, source.target.session_id, start, end)
-    transcripts, truncated = fixed_clip_transcripts(db, segments, origin, bounds)
+    media = SegmentCoverage(source.target.session_id, segments, start)
+    owner = _editorial_owner(db, source)
+    transcripts, truncated = fixed_clip_transcripts(db, media, origin, bounds, owner)
+    source = source.model_copy(
+        update={
+            "evidence": [
+                item
+                for item in source.evidence
+                if item.type not in {"asr", "context_asr"}
+                or (
+                    item.start_s is not None
+                    and item.end_s is not None
+                    and asr_source_matches(media, origin, item.start_s, item.end_s, owner, item.detail.segment_id)
+                )
+            ]
+        }
+    )
     return fixed_clip_input(source, bounds, transcripts=transcripts, truncated=truncated)
 
 
@@ -335,6 +368,7 @@ def segment_review_revision(
                 "path": item.file_path,
                 "start": str(item.start_ts),
                 "end": str(item.end_ts),
+                "duration_s": item.duration_s,
                 "file": full_identity,
             }
         )
@@ -499,26 +533,17 @@ def media_bounds_accessible(db: Session, source: EditorialReviewInputV1 | None, 
     snapshot = _current_media_snapshot()
     if snapshot is not None and not snapshot.matches(segments, source.target.session_id, start, end):
         return False
-    covered: list[tuple[float, float]] = []
-    lower, upper = datetime_epoch(start), datetime_epoch(end)
-    for segment in segments:
-        if segment.start_ts is None or segment.end_ts is None:
-            continue
-        left, right = datetime_epoch(segment.start_ts), datetime_epoch(segment.end_ts)
-        if left >= upper or right <= lower:
-            continue
-        state = snapshot.states[segment.id] if snapshot is not None else _probe_media(segment.file_path)
-        if not state.readable:
-            continue
-        covered.append((left, right))
-    cursor = lower
-    for left, right in sorted(covered):
-        if left > cursor:
-            break
-        cursor = max(cursor, right)
-        if cursor >= upper:
-            return True
-    return False
+    media = SegmentCoverage(source.target.session_id, segments, start)
+    location = media.locate(
+        "editorial", start, end, time_basis="editorial_window", owner=_editorial_owner(db, source), allow_media=False
+    )
+    if location.status != "located":
+        return False
+    sections = media.sections(location)
+    return can_concat_sections(sections) and all(
+        (snapshot.states[section.segment.id] if snapshot else _probe_media(section.segment.file_path)).readable
+        for section in sections
+    )
 
 
 def _current_review_providers(db: Session) -> list[llm_providers.LLMProvider]:

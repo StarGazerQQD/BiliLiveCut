@@ -4,6 +4,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from math import isfinite
@@ -51,6 +52,28 @@ class SourceLocation(BaseModel):
     spans: list[SourceSpan] = Field(default_factory=list)
 
 
+@dataclass(frozen=True, slots=True)
+class SourceSection:
+    """已定位原片内的一段连续素材，偏移量均从文件起点计算。"""
+
+    segment: RawSegment
+    start_s: float
+    end_s: float
+
+    @property
+    def file_duration(self) -> float:
+        """返回原片登记时长，用于判断摘录是否涵盖整份转写。"""
+        if self.segment.duration_s is not None and isfinite(self.segment.duration_s) and self.segment.duration_s > 0:
+            return self.segment.duration_s
+        assert self.segment.start_ts is not None and self.segment.end_ts is not None
+        return round(datetime_epoch(self.segment.end_ts) - datetime_epoch(self.segment.start_ts), 6)
+
+
+def can_concat_sections(sections: list[SourceSection]) -> bool:
+    """完整原片拼接要求每处切换刚好对应前一文件终点及后一文件起点。"""
+    return all(a.end_s == round(a.file_duration, 6) and b.start_s == 0 for a, b in pairwise(sections))
+
+
 def _utc(value: datetime | None) -> datetime | None:
     return value.replace(tzinfo=value.tzinfo or UTC).astimezone(UTC) if value else None
 
@@ -83,11 +106,25 @@ class SegmentCoverage:
             else:
                 self.unknown = True
         self.intervals.sort(key=lambda entry: (entry[0], entry[1], entry[2].seq))
+        self.by_id = {segment.id: segment for _, _, segment in self.intervals}
         self.starts = [start for start, _, _ in self.intervals]
         self.max_ends: list[float] = []
         for _, end, _ in self.intervals:
             self.max_ends.append(max(end, self.max_ends[-1]) if self.max_ends else end)
         self.reconnect_ids: set[int] = set()
+
+    def sections(self, location: SourceLocation) -> list[SourceSection]:
+        """合并相邻且来自同一原片的范围，省略无法确定归属的区间。"""
+        selected: list[SourceSection] = []
+        for span in location.spans:
+            if span.status != "located" or span.source_start_s is None or span.source_end_s is None:
+                continue
+            segment = self.by_id[span.segment_id]
+            start = span.source_start_s
+            if selected and selected[-1].segment.id == segment.id and selected[-1].end_s == start:
+                start = selected.pop().start_s
+            selected.append(SourceSection(segment, start, span.source_end_s))
+        return selected
 
     def _span(self, seg: RawSegment, lo: float, hi: float, *, allow_media: bool) -> SourceSpan:
         return SourceSpan(
