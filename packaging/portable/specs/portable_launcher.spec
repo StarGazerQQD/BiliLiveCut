@@ -4,7 +4,7 @@
 内嵌资源:
 - source_payload.zip (固定提交的业务源码)
 - payload_manifest.json
-- engine_pack_info.json (四引擎模型包信息, 含 CRC32)
+- engine_pack_info.json (模型包信息，含 CRC32)
 - LICENSE (BiliLiveCut 项目 MIT License)
 - app_icon.ico (如有)
 """

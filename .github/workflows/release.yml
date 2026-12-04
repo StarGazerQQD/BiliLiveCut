@@ -611,6 +611,15 @@ jobs:
             if (-not (Test-Path $installedManifest)) {
               throw "Frozen Full launcher did not complete Fixture Engine Pack preparation"
             }
+            $installed = Get-Content -LiteralPath $installedManifest -Raw | ConvertFrom-Json -AsHashtable
+            if ($installed.engines.Count -ne 1 -or -not $installed.engines.ContainsKey("funasr_nano")) {
+              throw "Default Full install must contain only Fun-ASR-Nano"
+            }
+            foreach ($optionalModel in "qwen3_asr", "sensevoice") {
+              if (Test-Path -LiteralPath (Join-Path "$root/models" $optionalModel)) {
+                throw "Default Full install created an unselected model: $optionalModel"
+              }
+            }
             Write-Output "Frozen Full launcher model preparation OK"
           }
           finally {

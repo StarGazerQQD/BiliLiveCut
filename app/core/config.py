@@ -128,7 +128,7 @@ class Settings(BaseSettings):
     require_authorization: bool = True
     bilibili_cookie: str = Field(default="", repr=False)
 
-    # ---------- AI:语音转写(本地 Whisper,境内可用) ----------
+    # 读取历史 Whisper 配置，供升级时辨认原有设置。
     whisper_model: str = "small"
     whisper_device: str = "cpu"
     whisper_compute_type: str = "int8"
@@ -176,11 +176,9 @@ class Settings(BaseSettings):
     )
     # 辅助特征提取: SenseVoice-Small (情感/笑声/音乐/事件)
     asr_sensevoice: bool = False
-    # 低置信度复核: Fun-ASR-Nano
+    # 读取历史复核和回退设置，当前主引擎显式选择。
     asr_funasr_review: bool = True
-    # 最终兜底: Whisper (large-v3 / turbo), 保留切换
     asr_fallback_whisper: bool = True
-    # V0.1.12.2: 统一复核风险阈值 (0-1, review_risk_score >= 此值触发复核)
     asr_review_risk_threshold: float = 0.65
     # V0.1.12.2: SenseVoice 使用开关 (独立于模型加载开关 asr_sensevoice)
     asr_sensevoice_enabled: bool = True  # False=关闭辅助特征,不参与评分

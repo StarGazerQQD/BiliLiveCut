@@ -57,7 +57,7 @@ Engine Pack 内容清单仅支持 schema 5，已安装模型清单仅支持 sche
 
 ## Portable Engine Pack 模型包
 
-Lite 和 Full 通过独立的 Engine Pack 准备本地转写模型。默认只安装 Fun-ASR-Nano，Silero VAD 随 Python 运行依赖提供。切换主引擎或启用辅助特征后，启动器按需补装并复用已有模型。
+Lite 和 Full 通过独立的 Engine Pack 准备本地转写模型。默认只安装 Fun-ASR-Nano，Silero VAD 随 Python 运行依赖提供。需要选装时，以 `--with-model qwen3_asr` 或 `--with-model sensevoice` 运行启动器，然后在设置中心选用。两个参数可以同时指定，安装器会复用已有模型。
 
 | 用途 | 模型 | 来源 | 锁定版本 |
 |------|------|------|------|

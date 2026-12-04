@@ -227,7 +227,7 @@ def download_engine(engine: dict[str, Any]) -> bool:
         else:
             raise ValueError(f"不支持的模型仓库类型: {hub}")
 
-        # 子模型下载 (Paraformer)
+        # 按目录中的来源和版本准备声明的子模型。
         for sub in engine.get("sub_models", []):
             sub_id = str(sub["model_id"])
             sub_name = str(sub.get("name", sub_id.rsplit("/", 1)[-1]))
