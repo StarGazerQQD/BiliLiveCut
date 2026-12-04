@@ -100,12 +100,15 @@ def sdk_process(connection: Connection) -> None:
 
 
 def cpu_torch_child(connection: Connection) -> None:
-    """仅替换外部 Torch 构建信息，运行真实子进程入口及 ASR 回退逻辑。"""
-    from types import SimpleNamespace
+    """模拟 CPU 构建的外部设备边界，保留子进程处理音频的完整路径。"""
+    import torch
 
     from app.analysis.transcription.process_pool import _asr_child
 
-    sys.modules["torch"] = SimpleNamespace(__version__="2.13.0+cpu", version=SimpleNamespace(cuda=None))
+    torch.version.cuda = None
+    if pid_log := os.environ.get("BLC_TEST_CHILD_PIDS"):
+        with Path(pid_log).open("a", encoding="ascii") as stream:
+            stream.write(f"{os.getpid()}\n")
     _asr_child(connection)
 
 
@@ -683,11 +686,12 @@ def test_real_child_returns_silence_with_cpu_vad_without_model_download(
 ) -> None:
     from app.analysis.transcription.isolated import IsolatedPipeline
 
-    monkeypatch.setattr(settings, "asr_primary", "whisper")
+    monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
     pool = ASRProcessPool()
     try:
         result = IsolatedPipeline(pool=pool, context={"task_id": 159, "session_id": 1}).transcribe(str(pcm_wav))
-        assert result.result_type == "no_speech"
+        assert result.result_type == "no_speech" and result.primary_status == "not_run"
+        assert result.metadata["primary_invoked"] is False and not result.fallback_backend
         assert result.metadata["audio_evidence"]["duration_s"] == 8.336
         assert result.metadata["audio_evidence"]["sample_count"] == 133376
         process = pool._slots[0].process
@@ -696,27 +700,35 @@ def test_real_child_returns_silence_with_cpu_vad_without_model_download(
     assert process.exitcode == 0
 
 
-def test_real_child_reports_device_failure_even_when_whisper_vad_recovers(
-    pcm_wav: Path, monkeypatch: pytest.MonkeyPatch
+def test_real_child_preserves_permanent_device_failure_across_requests(
+    pcm_wav: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from app.analysis.transcription.isolated import IsolatedPipeline
 
+    pids = tmp_path / "started-processes"
+    monkeypatch.setenv("BLC_TEST_CHILD_PIDS", str(pids))
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
     monkeypatch.setattr(settings, "asr_primary_device", "cuda")
-    monkeypatch.setattr(settings, "asr_fallback_whisper", True)
+    monkeypatch.setattr(settings, "asr_vad_enabled", False)
     pool = ASRProcessPool(cpu_torch_child)
     try:
         for task_id in (159, 160):
-            result = IsolatedPipeline(pool=pool, context={"task_id": task_id}).transcribe(str(pcm_wav))
-            assert result.result_type == "no_speech" and result.fallback_backend == "whisper"
+            with pytest.raises(RemoteASRError, match="CPU 版") as caught:
+                IsolatedPipeline(pool=pool, context={"task_id": task_id}).transcribe(str(pcm_wav))
+            assert not caught.value.retryable
             assert len(pool._device_failures) == 1
             assert len(next(iter(pool._device_failures.values()))) == 1
-        original_pid = pool._slots[0].process.pid
+        assert not pool._slots
+        original_scope = next(iter(pool._device_failures))
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
-        result = IsolatedPipeline(pool=pool, context={"task_id": 161}).transcribe(str(pcm_wav))
-        assert result.result_type == "no_speech" and result.fallback_backend == "whisper"
-        assert pool._slots[0].process.pid != original_pid
+        with pytest.raises(RemoteASRError, match="CPU 版") as caught:
+            IsolatedPipeline(pool=pool, context={"task_id": 161}).transcribe(str(pcm_wav))
+        assert not caught.value.retryable
+        assert not pool._slots
+        started = pids.read_text(encoding="ascii").splitlines()
+        assert len(started) == len(set(started)) == 3
+        assert original_scope in pool._device_failures
         assert len(pool._device_failures) == 2
     finally:
         pool.shutdown(0)

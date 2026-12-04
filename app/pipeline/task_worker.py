@@ -313,13 +313,13 @@ class TaskWorker:
         )
 
     async def _preload_models(self) -> None:
-        """后台预加载失败只记录警告，正常转写仍使用已有回退机制。"""
+        """后台预加载失败后允许任务按配置重新加载所选模型。"""
         from app.analysis.transcription.isolated import preload_isolated_models
 
         try:
             await _thread_io(preload_isolated_models)
         except (RuntimeError, OSError, ValueError, ImportError) as exc:
-            _logger.warning("ASR 预加载失败，任务仍可按配置尝试加载或回退: {}", safe_exception_summary(exc, limit=500))
+            _logger.warning("ASR 预加载失败，任务将按配置重新加载所选模型: {}", safe_exception_summary(exc, limit=500))
 
     def request_stop(self) -> None:
         """只广播停止意图，不在广播期间访问数据库或等待执行。"""

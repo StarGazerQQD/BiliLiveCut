@@ -50,9 +50,9 @@ ENV UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy UV_NO_BINARY_PACKAGE=av
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 COPY packaging/docker/uv.toml /etc/uv/uv.toml
-RUN uv sync --locked --no-dev --extra asr-all --extra llm --extra web --no-install-project
+RUN uv sync --locked --no-dev --extra asr-all --extra docker-media --extra llm --extra web --no-install-project
 
-# PyTorch 不在项目 extras 中，单独安装配套的官方 CPU wheel 和锁定依赖。
+# 镜像校验 Linux CPU 构建使用的官方 wheel。
 COPY packaging/docker/requirements-cpu.lock ./requirements-cpu.lock
 RUN uv pip install --python /app/.venv/bin/python --require-hashes --no-deps \
     --index-url https://pypi.org/simple --extra-index-url https://download.pytorch.org/whl/cpu \
@@ -71,7 +71,7 @@ COPY tools/native/repeat ./tools/native/repeat
 COPY tools/native/rust ./tools/native/rust
 COPY tools/native/build_rust.py ./tools/native/build_rust.py
 RUN /app/.venv/bin/python tools/native/build_rust.py
-RUN uv sync --locked --no-dev --extra asr-all --extra llm --extra web --no-editable \
+RUN uv sync --locked --no-dev --extra asr-all --extra docker-media --extra llm --extra web --no-editable \
     --inexact \
     && uv pip check --python /app/.venv/bin/python \
     && /app/.venv/bin/python -I -c "import app.accelerators, pathlib, shutil; shutil.copy2('/app/app/accelerators/_rust_speedups.so', pathlib.Path(app.accelerators.__file__).parent / '_rust_speedups.so')" \

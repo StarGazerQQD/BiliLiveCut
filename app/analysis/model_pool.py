@@ -30,17 +30,12 @@ class _Entry:
 def _fingerprint(config: Settings | None = None) -> tuple[tuple[str, object], ...]:
     config = config if config is not None else effective_settings()
     keys = {
-        "whisper_model",
-        "whisper_compute_type",
-        "whisper_device",
-        "asr_vad_max_segment_s",
         "asr_primary",
         "asr_sensevoice",
         "asr_sensevoice_enabled",
-        "asr_funasr_review",
-        "asr_fallback_whisper",
+        "asr_primary_device",
+        "asr_auxiliary_device",
     }
-    keys.update(f"asr_{role}_device" for role in ("primary", "auxiliary", "review", "fallback"))
     return tuple((key, value) for key, value in config.model_dump().items() if key in keys)
 
 
@@ -158,33 +153,20 @@ model_pool = ModelPool()
 
 def preload_models(*, refresh: bool = True) -> None:
     """预加载当前启用链路到共享池，加载失败交给后台任务记录。"""
-    from app.analysis.transcription.backends import FasterWhisperBackend, FunASRBackend
+    from app.analysis.transcription.backends import FunASRBackend
+    from app.analysis.transcription.qwen import QwenASRBackend
     from app.core.runtime_settings import settings_scope
 
     with settings_scope(fresh=True, refresh=refresh):
         backend = FunASRBackend()
         loads: list[tuple[str, str, Callable[[], object]]] = []
-        if settings.asr_primary == "whisper":
-            whisper = FasterWhisperBackend()
-            loads.append(("fallback", whisper.model_identity, whisper._load_model))
-        elif settings.asr_primary == "openai_compatible":
-            # 远程主引擎没有本地模型；只按明确的回退开关预加载 Whisper。
-            if settings.asr_fallback_whisper:
-                whisper = FasterWhisperBackend()
-                loads.append(("fallback", whisper.model_identity, whisper._load_model))
-        else:
-            if settings.asr_primary == "funasr_nano":
-                loads.append(("primary", backend.nano_identity, lambda: backend._load_funasr(for_primary=True)))
-                loads.append(("primary", backend.primary_identity, backend._load_primary))
-            else:
-                loads.append(("primary", backend.primary_identity, backend._load_primary))
-            if settings.asr_sensevoice and settings.asr_sensevoice_enabled:
-                loads.append(("auxiliary", backend.sensevoice_identity, backend._load_sensevoice))
-            if settings.asr_funasr_review and settings.asr_primary == "paraformer":
-                loads.append(("review", backend.nano_identity, backend._load_funasr))
-            if settings.asr_fallback_whisper:
-                whisper = FasterWhisperBackend()
-                loads.append(("fallback", whisper.model_identity, whisper._load_model))
+        if settings.asr_primary == "funasr_nano":
+            loads.append(("primary", backend.nano_identity, backend._load_funasr))
+        elif settings.asr_primary == "qwen3_asr":
+            qwen = QwenASRBackend()
+            loads.append(("primary", qwen.identity, qwen.load))
+        if loads and settings.asr_sensevoice and settings.asr_sensevoice_enabled:
+            loads.append(("auxiliary", backend.sensevoice_identity, backend._load_sensevoice))
         from loguru import logger
 
         from app.pipeline.lifecycle import shutdown_event

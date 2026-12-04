@@ -431,14 +431,19 @@ def asr_worker_settings() -> dict[str, object]:
     payload = {
         key: value
         for key, value in core.model_dump(mode="json").items()
-        if key.startswith(("asr_", "whisper_")) or key in {"ffmpeg_path", "ffprobe_path"}
+        if key in {"ffmpeg_path", "ffprobe_path"}
+        or (
+            key.startswith("asr_")
+            and not key.startswith(("asr_review_", "asr_fallback_", "asr_funasr_review"))
+            and (core.asr_primary == "openai_compatible" or not key.startswith("asr_remote_"))
+        )
     }
-    if core.asr_remote_route_id:
+    if core.asr_primary == "openai_compatible" and core.asr_remote_route_id:
         selection = _validate_selection(configured_models(), core.asr_remote_route_id)
         assert selection is not None
         route, connection = selection
         payload.update(
             asr_remote_base_url=connection.base_url, asr_remote_api_key=connection.api_key, asr_remote_model=route.model
         )
-    payload["asr_remote_route_id"] = ""
+        payload["asr_remote_route_id"] = ""
     return payload

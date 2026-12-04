@@ -147,6 +147,8 @@ def _generate_default_engine_pack_info() -> dict:
 
     :returns: 默认占位字典。
     """
+    from blc_portable.engine_pack.manifest import get_all_engine_ids
+
     return {
         "format_version": ENGINE_PACK_SCHEMA_VERSION,
         "artifact_class": "fixture",
@@ -163,7 +165,7 @@ def _generate_default_engine_pack_info() -> dict:
         "source_commit": "",
         "builder_commit": "",
         "build_timestamp": "",
-        "expected_engine_ids": ["whisper", "paraformer", "sensevoice", "funasr_nano"],
+        "expected_engine_ids": get_all_engine_ids(),
     }
 
 

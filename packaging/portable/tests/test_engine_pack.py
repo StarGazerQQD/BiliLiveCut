@@ -56,14 +56,14 @@ def tmp_app_root() -> Generator[Path, None, None]:
 
 
 @pytest.fixture
-def fixture_engine_pack() -> Generator[Path, None, None]:
+def fixture_engine_pack(release_fixture_environment: None) -> Generator[Path, None, None]:
     """生成测试用 Fixture Engine Pack (小型占位文件)."""
     with tempfile.TemporaryDirectory() as pack_tmp:
         pack_dir = Path(pack_tmp)
         staging = pack_dir / "ep-staging"
         staging.mkdir(exist_ok=True)
 
-        engines = ["whisper", "paraformer", "sensevoice", "funasr_nano"]
+        engines = ["qwen3_asr", "sensevoice", "funasr_nano"]
         for eng in engines:
             eng_dir = staging / "models" / eng
             eng_dir.mkdir(parents=True)
@@ -96,9 +96,10 @@ def test_explicit_pack_repairs_only_damaged_engine(
 ) -> None:
     from blc_portable.engine_pack.installer import check_installed_models, install_from_engine_pack
     from blc_portable.launcher.model_downloader import provision_models
+    from model_catalog import load_engines
 
-    install_from_engine_pack(tmp_path, fixture_engine_pack, "", "")
-    weight = tmp_path / "models/whisper/model.bin"
+    install_from_engine_pack(tmp_path, fixture_engine_pack, "", "", desired_engines=load_engines())
+    weight = tmp_path / "models/funasr_nano/model.bin"
     original = weight.read_bytes()
     unchanged = tmp_path / "models/sensevoice/model.bin"
     old_mtime = unchanged.stat().st_mtime_ns
@@ -117,7 +118,7 @@ def test_explicit_pack_repairs_only_damaged_engine(
         offline=True,
         fallback_online=False,
     )
-    assert result["installed_engines"] == ["whisper"]
+    assert result["installed_engines"] == ["funasr_nano"]
     assert weight.read_bytes() == original and unchanged.stat().st_mtime_ns == old_mtime
     assert check_installed_models(tmp_path / "models", full_rehash=True)[0]
 
@@ -260,25 +261,18 @@ class TestEnginePackManifest:
     """Engine Pack Manifest 数据结构与校验测试。"""
 
     def test_engines_definition(self) -> None:
-        """四引擎定义列表-中四个引擎都存在。"""
+        """目录仅发布所支持的三个权重组件。"""
         from model_catalog import load_engines
 
         ids = [engine.engine_id for engine in load_engines()]
-        assert "whisper" in ids
-        assert "paraformer" in ids
-        assert "sensevoice" in ids
-        assert "funasr_nano" in ids
+        assert set(ids) == {"qwen3_asr", "sensevoice", "funasr_nano"}
 
-    def test_paraformer_has_sub_models(self) -> None:
-        """Paraformer 当前锁定 FSMN-VAD 与 CT-Transformer 标点子模型。"""
+    def test_nano_includes_its_tokenizer_component(self) -> None:
         from model_catalog import get_engine_by_id
 
-        pfm = get_engine_by_id("paraformer")
-        assert pfm is not None
-        sub_ids = [sub.repository for sub in pfm.sub_models]
-        # model_catalog 使用完整仓库 ID
-        assert any("fsmn_vad" in sid.lower() for sid in sub_ids), f"缺少 fsmn-vad: {sub_ids}"
-        assert any("ct-punc" in sid.lower() or "punc_ct" in sid.lower() for sid in sub_ids), f"缺少 ct-punc: {sub_ids}"
+        nano = get_engine_by_id("funasr_nano")
+        assert nano is not None
+        assert [component.target_subdir for component in nano.third_party_components] == ["Qwen3-0.6B"]
 
     def test_create_manifest(self) -> None:
         """create_manifest 生成有效的 Manifest。"""
@@ -294,8 +288,8 @@ class TestEnginePackManifest:
         assert m.format_version == MANIFEST_FORMAT_VERSION
         assert m.engine_pack_version == _EP_RELEASE_VERSION
         assert m.fixture is True
-        assert len(m.engines) == 4
-        assert m.get_engine_ids() == ["whisper", "paraformer", "sensevoice", "funasr_nano"]
+        assert len(m.engines) == 3
+        assert m.get_engine_ids() == ["qwen3_asr", "sensevoice", "funasr_nano"]
 
     def test_validate_manifest_valid(self) -> None:
         """完整 Manifest 校验通过。"""
@@ -356,7 +350,7 @@ class TestEnginePackManifest:
         assert "filename" in info
         assert "crc32" in info
         assert "expected_engine_ids" in info
-        assert len(info["expected_engine_ids"]) == 4
+        assert len(info["expected_engine_ids"]) == 3
 
 
 # ── CRC32 测试 ────────────────────────────────────────────────
@@ -427,12 +421,11 @@ class TestEnginePackInstall:
 
         assert result["source"] == "engine_pack"
         assert result["network_requests"] == 0
-        assert len(result["engines"]) == 4
+        assert result["engines"] == ["funasr_nano"]
 
         models_dir = tmp_app_root / "models"
-        assert (models_dir / "whisper").exists()
-        assert (models_dir / "paraformer").exists()
-        assert (models_dir / "sensevoice").exists()
+        assert not (models_dir / "qwen3_asr").exists()
+        assert not (models_dir / "sensevoice").exists()
         assert (models_dir / "funasr_nano").exists()
 
         installed = models_dir / "engine-pack-installed.json"
@@ -481,7 +474,7 @@ class TestEnginePackInstall:
 
         result = install_from_engine_pack(tmp_app_root, old_pack, "", "")
         assert result["network_requests"] == 0
-        assert len(result["installed_engines"]) == 4
+        assert result["installed_engines"] == ["funasr_nano"]
         from blc_portable.engine_pack.installer import check_installed_models
 
         assert check_installed_models(tmp_app_root / "models", full_rehash=True) == (True, [])
@@ -493,17 +486,18 @@ class TestEnginePackInstall:
     ) -> None:
         """Valid engines remain untouched when one fingerprint is stale."""
         from blc_portable.engine_pack.installer import install_from_engine_pack
+        from model_catalog import load_engines
 
-        install_from_engine_pack(tmp_app_root, fixture_engine_pack, "", "")
+        install_from_engine_pack(tmp_app_root, fixture_engine_pack, "", "", desired_engines=load_engines())
         installed_path = tmp_app_root / "models" / "engine-pack-installed.json"
         installed = json.loads(installed_path.read_text(encoding="utf-8"))
-        installed["engines"]["whisper"]["content_fingerprint"] = "0" * 64
+        installed["engines"]["funasr_nano"]["content_fingerprint"] = "0" * 64
         installed_path.write_text(json.dumps(installed), encoding="utf-8")
 
         result = install_from_engine_pack(tmp_app_root, fixture_engine_pack, "", "")
 
-        assert result["installed_engines"] == ["whisper"]
-        assert set(result["reused_engines"]) == {"paraformer", "sensevoice", "funasr_nano"}
+        assert result["installed_engines"] == ["funasr_nano"]
+        assert set(result["reused_engines"]) == {"qwen3_asr", "sensevoice"}
 
     def test_pack_with_changed_model_revision_is_rejected(
         self,
@@ -517,10 +511,12 @@ class TestEnginePackInstall:
         incompatible = _rewrite_pack_manifest(
             fixture_engine_pack,
             tmp_path / "incompatible.zip",
-            lambda manifest: manifest["engines"][0].update({"revision": "f" * 40}),
+            lambda manifest: next(e for e in manifest["engines"] if e["engine_id"] == "funasr_nano").update(
+                {"revision": "f" * 40}
+            ),
         )
 
-        with pytest.raises(RuntimeError, match="content fingerprint mismatch: whisper"):
+        with pytest.raises(RuntimeError, match="content fingerprint mismatch: funasr_nano"):
             install_from_engine_pack(tmp_app_root, incompatible, "", "")
 
     def test_crc32_mismatch_raises(self, tmp_app_root: Path, fixture_engine_pack: Path) -> None:
@@ -558,7 +554,7 @@ class TestEnginePackInstall:
             pass
 
         models_dir = tmp_app_root / "models"
-        assert not (models_dir / "whisper" / "model.bin").exists()
+        assert not (models_dir / "funasr_nano" / "model.bin").exists()
 
 
 # ── 已安装模型检测 ───────────────────────────────────────────
@@ -590,7 +586,7 @@ class TestCheckInstalledModels:
         from blc_portable.engine_pack.installer import check_installed_models
 
         models_dir = tmp_app_root / "models"
-        for eng in ["whisper", "paraformer", "sensevoice", "funasr_nano"]:
+        for eng in ["qwen3_asr", "sensevoice", "funasr_nano"]:
             (models_dir / eng).mkdir(exist_ok=True)
             (models_dir / eng / "model.bin").write_bytes(b"test")
 
@@ -613,7 +609,7 @@ class TestCheckInstalledModels:
         from blc_portable.engine_pack.installer import check_installed_models
 
         models_dir = tmp_app_root / "models"
-        for eng in ["whisper", "paraformer", "sensevoice", "funasr_nano"]:
+        for eng in ["qwen3_asr", "sensevoice", "funasr_nano"]:
             (models_dir / eng).mkdir(exist_ok=True)
             (models_dir / eng / "model.bin").write_bytes(b"test")
 

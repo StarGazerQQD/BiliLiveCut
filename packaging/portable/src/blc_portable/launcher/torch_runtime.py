@@ -13,8 +13,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from packaging.utils import parse_wheel_filename
-
 from blc_portable.atomic_fs import replace_with_retry
 
 RUNTIMES = ("cpu", "cu126", "cu130")
@@ -129,43 +127,11 @@ def choose_torch_runtime(
     return "cpu"
 
 
-def cublas_wheels(base_lock: Path) -> tuple[TorchWheel, ...]:
-    """Read the independently generated official Windows cuBLAS support lock."""
-    path = base_lock.with_name("requirements-cublas-win-x64.lock")
-    lines = path.read_text(encoding="utf-8").replace("\\\n", " ").splitlines()
-    entries = [line.strip() for line in lines if line.strip() and not line.startswith("#")]
-    wheels: list[TorchWheel] = []
-    for entry in entries:
-        match = re.fullmatch(
-            r"(nvidia-cublas-cu12|nvidia-cuda-nvrtc-cu12) @ (https://\S+)\s+--hash=sha256:([a-f0-9]{64})", entry
-        )
-        if match is None:
-            raise ValueError("Invalid cuBLAS lock entry")
-        package, url, digest = match.groups()
-        parsed = urlsplit(url)
-        filename = unquote(Path(parsed.path).name)
-        name, version, _build, tags = parse_wheel_filename(filename)
-        if (
-            parsed.netloc != "files.pythonhosted.org"
-            or not parsed.path.startswith("/packages/")
-            or parsed.query
-            or parsed.fragment
-            or name != package
-            or {str(tag) for tag in tags} != {"py3-none-win_amd64"}
-            or version.major != 12
-        ):
-            raise ValueError("cuBLAS wheel does not match the official Windows artifact")
-        wheels.append(TorchWheel(str(name), str(version), filename, url, digest))
-    if sorted(wheel.package for wheel in wheels) != ["nvidia-cublas-cu12", "nvidia-cuda-nvrtc-cu12"]:
-        raise ValueError("cuBLAS lock must contain exactly the cuBLAS and NVRTC Windows wheels")
-    return tuple(wheels)
-
-
 def selected_cuda_wheels(base_lock: Path, runtime: str) -> tuple[TorchWheel, ...]:
     """Return the complete optional CUDA overlay without changing CPU dependencies."""
     if runtime == "cpu":
         return ()
-    return (*cuda_wheels(base_lock, runtime), *(cublas_wheels(base_lock) if runtime == "cu130" else ()))
+    return cuda_wheels(base_lock, runtime)
 
 
 def expected_versions(base_lock: Path, runtime: str) -> dict[str, str]:
@@ -187,7 +153,7 @@ def verify_torch_runtime(
     expected = expected_versions(base_lock, runtime)
     env = dict(environment)
     if runtime != "cpu":
-        if source_dir is None or not (source_dir / "app/core/cuda_libraries.py").is_file():
+        if source_dir is None or not source_dir.is_dir():
             raise RuntimeError("CUDA preflight requires the selected Runtime source directory")
         env["PYTHONPATH"] = str(source_dir.resolve())
         env["PYTHONNOUSERSITE"] = "1"
@@ -198,12 +164,8 @@ def verify_torch_runtime(
         "if actual != expected: raise RuntimeError(f'Torch package versions mismatch: {actual}')\n"
         "cuda=json.loads(sys.argv[2])\n"
         "if torch.version.cuda != cuda: raise RuntimeError(f'Torch CUDA build mismatch: {torch.version.cuda}')\n"
-        "devices=[]; cublas=None\n"
+        "devices=[]\n"
         "if cuda is not None:\n"
-        " from pathlib import Path\n"
-        " from app.core import cuda_libraries\n"
-        " if not Path(cuda_libraries.__file__).resolve().is_relative_to(Path(sys.argv[3]).resolve()):\n"
-        "  raise RuntimeError('CUDA helper imported outside selected Runtime')\n"
         " if not torch.cuda.is_available() or torch.cuda.device_count() == 0:\n"
         "  raise RuntimeError('CUDA runtime has no usable GPU; check NVIDIA driver and CUDA_VISIBLE_DEVICES')\n"
         " for index in range(torch.cuda.device_count()):\n"
@@ -216,14 +178,12 @@ def verify_torch_runtime(
         "   raise RuntimeError(f'CUDA kernel verification failed: "
         "torch={torch.__version__} device={device}{hint}') from exc\n"
         "  devices.append(device)\n"
-        " library=cuda_libraries.prepare_cublas(managed_only=True)\n"
-        " cublas=library.payload() if library is not None else None\n"
         "print(json.dumps({'torch':str(torch.__version__),'torchaudio':str(torchaudio.__version__),"
         "'cuda_build':torch.version.cuda,'cuda_available':torch.cuda.is_available(),"
-        "'verified_devices':devices,'cublas':cublas}))"
+        "'verified_devices':devices}))"
     )
     result = subprocess.run(
-        [str(python), "-c", script, json.dumps(expected), json.dumps(expected_cuda), str(source_dir)],
+        [str(python), "-c", script, json.dumps(expected), json.dumps(expected_cuda)],
         capture_output=True,
         text=True,
         check=True,

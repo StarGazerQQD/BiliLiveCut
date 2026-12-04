@@ -94,7 +94,7 @@ def test_raw_checkpoint_requires_actual_input_identity(
     elif changed == "window":
         window = (0.0, 8.336)
     elif changed == "model":
-        payload = {**payload, "asr_remote_model": "different-model"}
+        payload = {**payload, "asr_primary": "qwen3_asr"}
     elif changed == "source":
         monkeypatch.setenv("BLC_MODELS_DIR", str(pcm_wav.parent / "other-models"))
     else:
@@ -178,7 +178,7 @@ def test_same_model_path_uses_manifest_content_and_ignores_install_time(
     data = {
         "model_set_fingerprint": "set-a",
         "engines": {
-            "whisper": {"identity": "fixed-model", "content_fingerprint": "content-a", "files": []},
+            "funasr_nano": {"identity": "fixed-model", "content_fingerprint": "content-a", "files": []},
         },
     }
     manifest.write_text(json.dumps(data), encoding="utf-8")
@@ -186,10 +186,12 @@ def test_same_model_path_uses_manifest_content_and_ignores_install_time(
     before = ASRCheckpoint(lease, str(pcm_wav), asr_worker_settings(), None, None, no_cancel)
     before.save_raw(ASRTranscriptResult(text="由初始模型生成的内容"))
     data["installed_at"] = "later"
+    data["model_set_fingerprint"] = "set-b"
+    data["engines"]["qwen3_asr"] = {"content_fingerprint": "optional", "files": []}
     manifest.write_text(json.dumps(data), encoding="utf-8")
     same = ASRCheckpoint(lease, str(pcm_wav), asr_worker_settings(), None, None, no_cancel)
     assert same.raw() is not None
-    data["engines"]["whisper"]["content_fingerprint"] = "content-b"
+    data["engines"]["funasr_nano"]["content_fingerprint"] = "content-b"
     manifest.write_text(json.dumps(data), encoding="utf-8")
     changed = ASRCheckpoint(lease, str(pcm_wav), asr_worker_settings(), None, None, no_cancel)
     assert changed.raw() is None

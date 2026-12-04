@@ -17,6 +17,7 @@ from .manifest import (
     ENGINE_PACK_VERSION,
     MANIFEST_FILENAME,
     EnginePackManifest,
+    get_all_engine_ids,
     load_manifest,
     validate_manifest,
 )
@@ -100,7 +101,7 @@ def verify_archive_manifest(
 
     :param manifest_path: Manifest 文件路径。
     :param expected_version: 期望版本；None 时使用当前 Engine Pack 版本。
-    :param expected_engine_ids: 期望引擎 ID 集合 (None 使用默认四引擎)。
+    :param expected_engine_ids: 期望引擎 ID 集合，省略时使用当前模型目录。
     :returns: 错误列表，空列表表示通过。
     """
     errors: list[str] = []
@@ -124,7 +125,7 @@ def verify_archive_manifest(
 
     # Engine IDs
     engine_ids = set(parsed.get_engine_ids())
-    default_engines = {"whisper", "paraformer", "sensevoice", "funasr_nano"}
+    default_engines = set(get_all_engine_ids())
     check_ids = expected_engine_ids if expected_engine_ids is not None else default_engines
     if engine_ids != check_ids:
         missing = check_ids - engine_ids

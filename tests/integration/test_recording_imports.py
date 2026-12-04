@@ -359,27 +359,33 @@ def test_import_page_progress_and_exact_session_results(temp_db: None, monkeypat
     assert rows[0]["source_mp4_available"] is False
 
 
-def test_whisper_primary_does_not_require_fallback_switch(temp_db: None, monkeypatch: MonkeyPatch) -> None:
-    from app.analysis.transcription.backends import FasterWhisperBackend
-    from app.analysis.transcription.models import ASRTranscriptResult
+def test_nano_processes_recording_import_with_retired_fallback_disabled(
+    temp_db: None, monkeypatch: MonkeyPatch
+) -> None:
+    import sys
+    from types import SimpleNamespace
+
+    import torch
+
     from app.analysis.transcription.pipeline import ASRPipeline
     from app.core.config import settings
 
     import_id = _ready_import(monkeypatch, comments=False)
-    monkeypatch.setattr(settings, "asr_primary", "whisper")
+    monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
+    monkeypatch.setattr(settings, "asr_vad_enabled", False)
     monkeypatch.setattr(settings, "asr_fallback_whisper", False)
-    calls: list[str] = []
+    calls: list[int] = []
 
-    def recognize(
-        self: FasterWhisperBackend, audio_path: str, initial_prompt: str | None = None
-    ) -> ASRTranscriptResult:
-        assert Path(audio_path).is_file()
-        calls.append(audio_path)
-        return ASRTranscriptResult(text="本地主引擎结果", backend="whisper")
+    def generate(*, input: list[torch.Tensor], **kwargs: object) -> list[dict[str, str]]:
+        calls.append(input[0].numel())
+        return [{"text": "本地主引擎结果"}]
 
-    monkeypatch.setattr(FasterWhisperBackend, "transcribe", recognize)
+    monkeypatch.setitem(
+        sys.modules, "funasr", SimpleNamespace(AutoModel=lambda **kwargs: SimpleNamespace(generate=generate))
+    )
     result = ASRPipeline().transcribe(str(upload_path(get_import(import_id), "video")))
     assert result.text == "本地主引擎结果" and len(calls) == 1
+    assert calls[0] > 0 and result.primary_backend == "funasr-nano"
 
 
 def test_disguised_playlist_is_rejected_before_registration(temp_db: None, monkeypatch: MonkeyPatch) -> None:

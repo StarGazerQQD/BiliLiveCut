@@ -50,7 +50,6 @@ for _lf in sorted(Path(_lock_dir).glob("requirements-runtime-*-win-x64.lock")):
     _lock_files.append((str(_lf), "locks"))
 for _lf in sorted(Path(_lock_dir).glob("requirements-torch-*-win-x64.lock")):
     _lock_files.append((str(_lf), "locks"))
-_lock_files.append((str(Path(_lock_dir) / "requirements-cublas-win-x64.lock"), "locks"))
 
 _bootstrap_wheels = []
 for _wheel in sorted(_bootstrap_wheels_dir.glob("*.whl")):

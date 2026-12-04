@@ -1,101 +1,66 @@
 {
   "schema_version": 5,
-  "engine_pack_version": "0.1.20.6-alpha",
-  "portable_release_version": "0.1.20.6-alpha",
-  "source_commit": "7f146804fa4597a0eaa62aecddcb469935d847fa",
-  "generated_at": "2026-08-12T00:00:00+08:00",
+  "engine_pack_version": "0.2.0-alpha",
+  "portable_release_version": "0.2.0-alpha",
+  "source_commit": "c08f2072a3351a33b6cee3e62af3d82d2bb45c17",
+  "generated_at": "2026-12-04T17:57:02+08:00",
   "engines": [
     {
-      "engine_id": "whisper",
-      "display_name": "Whisper (faster-whisper large-v3-turbo)",
+      "engine_id": "qwen3_asr",
+      "display_name": "Qwen3-ASR-0.6B（可选主引擎）",
       "hub": "huggingface",
-      "repository": "dropbox-dash/faster-whisper-large-v3-turbo",
-      "requested_revision": "",
-      "resolved_revision": "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf",
-      "target_path": "models/whisper",
+      "repository": "Qwen/Qwen3-ASR-0.6B-hf",
+      "requested_revision": "7f1569a48a89f3e3f4dc3a5c9d28bddd903bc76c",
+      "resolved_revision": "7f1569a48a89f3e3f4dc3a5c9d28bddd903bc76c",
+      "target_path": "models/qwen3_asr",
       "required_files": [
-        "model.bin",
+        "chat_template.jinja",
         "config.json",
+        "generation_config.json",
+        "model.safetensors",
+        "processor_config.json",
         "tokenizer.json",
-        "vocabulary.json",
-        "preprocessor_config.json"
+        "tokenizer_config.json"
       ],
-      "files": {},
-      "sub_models": [],
-      "third_party_components": [],
-      "license": {
-        "name": "MIT",
-        "spdx": "MIT",
-        "source": "https://huggingface.co/dropbox-dash/faster-whisper-large-v3-turbo",
-        "evidence_url": "https://huggingface.co/dropbox-dash/faster-whisper-large-v3-turbo",
-        "license_file": "licenses/MIT.txt",
-        "verified_at": "2026-07-22",
-        "redistribution_verified": true
-      }
-    },
-    {
-      "engine_id": "paraformer",
-      "display_name": "Paraformer-zh (主引擎)",
-      "hub": "modelscope",
-      "repository": "iic/speech_paraformer-large-vad-punc_asr_nat-zh-cn-16k-common-vocab8404-pytorch",
-      "requested_revision": "v2.0.4",
-      "resolved_revision": "v2.0.4",
-      "target_path": "models/paraformer",
-      "required_files": [
-        "model.pt",
-        "config.yaml",
-        "configuration.json",
-        "am.mvn",
-        "tokens.json",
-        "seg_dict"
-      ],
-      "sub_models": [
-        {
-          "engine_id": "paraformer_vad",
-          "display_name": "FSMN-VAD",
-          "hub": "modelscope",
-          "repository": "iic/speech_fsmn_vad_zh-cn-16k-common-pytorch",
-          "requested_revision": "v2.0.4",
-          "resolved_revision": "v2.0.4",
-          "target_subdir": "fsmn-vad",
-          "license": {
-            "name": "Apache-2.0",
-            "spdx": "Apache-2.0",
-            "source": "https://modelscope.cn/models/iic/speech_fsmn_vad_zh-cn-16k-common-pytorch",
-            "evidence_url": "https://modelscope.cn/models/iic/speech_fsmn_vad_zh-cn-16k-common-pytorch/summary",
-            "license_file": "licenses/Apache-2.0.txt",
-            "verified_at": "2026-07-22",
-            "redistribution_verified": true
-          }
+      "files": {
+        "chat_template.jinja": {
+          "size": 1434,
+          "sha256": "f50e6b694fbf4a683206e37869990d68333fe95d285730f084c838a34b0d98c2"
         },
-        {
-          "engine_id": "paraformer_punc",
-          "display_name": "CT-Transformer 标点",
-          "hub": "modelscope",
-          "repository": "iic/punc_ct-transformer_zh-cn-common-vocab272727-pytorch",
-          "requested_revision": "v2.0.4",
-          "resolved_revision": "v2.0.4",
-          "target_subdir": "ct-punc",
-          "license": {
-            "name": "Apache-2.0",
-            "spdx": "Apache-2.0",
-            "source": "https://modelscope.cn/models/iic/punc_ct-transformer_zh-cn-common-vocab272727-pytorch",
-            "evidence_url": "https://modelscope.cn/models/iic/punc_ct-transformer_zh-cn-common-vocab272727-pytorch",
-            "license_file": "licenses/Apache-2.0.txt",
-            "verified_at": "2026-07-22",
-            "redistribution_verified": true
-          }
+        "config.json": {
+          "size": 2398,
+          "sha256": "9eecf6f1b383e343889c2e6010e632590fa57d4bc678e151c7d6a160a0dfb04a"
+        },
+        "generation_config.json": {
+          "size": 165,
+          "sha256": "9939fc9388b79bd70757f938b87381e817173d6a6158f5af6506c0b73e775c3c"
+        },
+        "model.safetensors": {
+          "size": 1564928088,
+          "sha256": "d3f212dd20abecd315d830bc54ae3865e56ebfc3276484e57b771288ba27fd35"
+        },
+        "processor_config.json": {
+          "size": 487,
+          "sha256": "bc0b230081b44e629dd5b9045b78495615c1831b4b9f4cffe97bd37e82a6156a"
+        },
+        "tokenizer.json": {
+          "size": 11429653,
+          "sha256": "fe1fad59be22a41ee293363fcf95fdedbc7c93f3b49270b1d2e18bd1399a7a05"
+        },
+        "tokenizer_config.json": {
+          "size": 998,
+          "sha256": "945e980986de2ca7768f3326bfdbb4fbea3406f972b8ae0be233089f2b253c11"
         }
-      ],
-      "files": {},
+      },
+      "sub_models": [],
       "third_party_components": [],
       "license": {
         "name": "Apache-2.0",
         "spdx": "Apache-2.0",
-        "source": "https://modelscope.cn/models/iic/speech_paraformer-large-vad-punc_asr_nat-zh-cn-16k-common-vocab8404-pytorch",
-        "evidence_url": "https://modelscope.cn/models/iic/speech_paraformer-large-vad-punc_asr_nat-zh-cn-16k-common-vocab8404-pytorch",
+        "source": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B-hf",
+        "evidence_url": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B-hf/blob/7f1569a48a89f3e3f4dc3a5c9d28bddd903bc76c/README.md",
         "license_file": "licenses/Apache-2.0.txt",
-        "verified_at": "2026-07-22",
+        "verified_at": "2026-12-04",
         "redistribution_verified": true
       }
     },
@@ -130,7 +95,7 @@
     },
     {
       "engine_id": "funasr_nano",
-      "display_name": "Fun-ASR-Nano (低置信度复核引擎)",
+      "display_name": "Fun-ASR-Nano-2512（默认主引擎）",
       "hub": "modelscope",
       "repository": "FunAudioLLM/Fun-ASR-Nano-2512",
       "requested_revision": "master",

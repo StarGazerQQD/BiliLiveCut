@@ -1,4 +1,4 @@
-"""四引擎模型在线下载与原子安装。
+"""按需下载 ASR 模型与原子安装。
 
 职责:
 * 仅下载内容身份不匹配的 ASR 引擎模型
@@ -31,7 +31,7 @@ from blc_portable.model_download import (
 )
 from blc_portable.payload.manifest import RELEASE_VERSION, SOURCE_COMMIT_FULL
 
-# ── 四引擎下载定义 ────────────────────────────────────────
+# ── 模型下载定义 ────────────────────────────────────────
 
 ENGINES_TO_DOWNLOAD: list[dict[str, Any]] = []
 _RELEASE_SMOKE_PROVIDER_ENV = "BLC_RELEASE_SMOKE_TINY_MODELS"
@@ -68,9 +68,11 @@ def _load_launcher_engines(config_dir: Path | None = None) -> list[dict[str, Any
             "model_id": e.repository,
             "repo_id": e.repository,
             "revision": e.resolved_revision if e.resolved_revision else None,
-            "target_dir": e.engine_id,  # bare name: "whisper", "paraformer", etc.
+            "target_dir": e.engine_id,
             "description": e.display_name,
             "required_files": list(e.required_files),
+            "files": dict(e.files),
+            "component_dirs": [c.target_subdir for c in (*e.sub_models, *e.third_party_components)],
         }
         if e.sub_models:
             d["sub_models"] = [
@@ -85,14 +87,31 @@ def _load_launcher_engines(config_dir: Path | None = None) -> list[dict[str, Any
     return engines
 
 
+def _damaged_locked_files(target_dir: Path, engine_def: dict[str, Any]) -> list[str]:
+    """仅检查已存在且有固定大小和 SHA-256 的下载文件。"""
+    from ..engine_pack.installer import compute_sha256
+
+    damaged: list[str] = []
+    for relative, expected in engine_def.get("files", {}).items():
+        path = target_dir / relative
+        if path.is_file() and (path.stat().st_size != expected["size"] or compute_sha256(path) != expected["sha256"]):
+            damaged.append(relative)
+    return damaged
+
+
 def _missing_required_files(target_dir: Path, engine_def: dict[str, Any]) -> list[str]:
-    """Return catalog-required files missing from one staging directory."""
+    """核对当前引擎的必需文件、固定摘要和嵌套组件。"""
     required = [str(item) for item in engine_def.get("required_files", [])]
-    return [
+    missing = [
         relative
         for relative in required
         if not (target_dir / relative).is_file() or (target_dir / relative).stat().st_size == 0
     ]
+    missing.extend(_damaged_locked_files(target_dir, engine_def))
+    for component in engine_def.get("component_dirs", []):
+        if not any(path.is_file() and path.stat().st_size for path in (target_dir / component).rglob("*")):
+            missing.append(component)
+    return missing
 
 
 def _staging_complete(
@@ -113,6 +132,15 @@ def _staging_complete(
         "source_commit": SOURCE_COMMIT_FULL,
         "content_fingerprint": fingerprint,
     }
+
+
+def _discard_damaged_downloads(staging_root: Path, target_dir: Path, engine_def: dict[str, Any]) -> None:
+    """避免 SDK 根据旧 ETag 复用已证实损坏的暂存文件。"""
+    for relative in _damaged_locked_files(target_dir, engine_def):
+        damaged = target_dir / relative
+        if not damaged.resolve().is_relative_to(staging_root.resolve()):
+            raise ValueError("模型文件位于下载暂存区之外")
+        damaged.unlink()
 
 
 def _release_smoke_provider_enabled() -> bool:
@@ -137,6 +165,10 @@ def _materialize_release_smoke_engine(target_dir: Path, engine_def: dict[str, An
         target = target_dir / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(f"BLC release smoke fixture: {engine_id}/{relative}\n".encode())
+    for component in engine_def.get("component_dirs", []):
+        directory = target_dir / component
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "smoke.bin").write_bytes(b"release smoke")
 
 
 # ── HuggingFace 下载 ──────────────────────────────────────
@@ -220,7 +252,7 @@ def _download_locked_model(engine_id: str, hub: str, model_id: str, target_dir: 
 
 
 def download_all_engines(
-    app_root: Path, *, config_dir: Path | None = None, full_rehash: bool = False
+    app_root: Path, *, config_dir: Path | None = None, full_rehash: bool = False, optional_models: tuple[str, ...] = ()
 ) -> dict[str, Any]:
     """按内容身份下载并逐引擎提交当前模型集合。
 
@@ -233,20 +265,20 @@ def download_all_engines(
     print("=" * 60)
 
     engine_defs = _load_launcher_engines(config_dir)
-    expected_ids = {"whisper", "paraformer", "sensevoice", "funasr_nano"}
-    actual_ids = {e["engine_id"] for e in engine_defs}
-
-    if not engine_defs:
-        raise RuntimeError("Model catalog is empty — cannot download models")
-    if actual_ids != expected_ids:
-        raise RuntimeError(f"Model catalog mismatch: expected {expected_ids}, got {actual_ids}")
-
     from ..engine_pack.identity import desired_engine_records, model_set_fingerprint
-    from ..engine_pack.installer import check_installed_models, install_engine_from_staging, reusable_engine_ids
+    from ..engine_pack.installer import (
+        check_installed_models,
+        install_engine_from_staging,
+        reusable_engine_ids,
+        selected_engines,
+    )
 
-    catalog_engines = _load_catalog_engines(config_dir)
+    catalog_engines = selected_engines(app_root / "models", optional_models, catalog=_load_catalog_engines(config_dir))
+    expected_ids = {engine.engine_id for engine in catalog_engines}
+    by_id = {engine["engine_id"]: engine for engine in engine_defs}
+    engine_defs = [by_id[engine.engine_id] for engine in catalog_engines]
     desired = desired_engine_records(catalog_engines)
-    reusable, _ = reusable_engine_ids(app_root / "models", full_rehash=full_rehash)
+    reusable, _ = reusable_engine_ids(app_root / "models", full_rehash=full_rehash, desired_engines=catalog_engines)
     if reusable == expected_ids:
         return {
             "source": "already_installed",
@@ -279,7 +311,8 @@ def download_all_engines(
         _print_progress(idx, total, desc)
         target_dir.mkdir(parents=True, exist_ok=True)
 
-        complete = _staging_complete(target_dir, marker, fingerprint, engine_def)
+        validation = {**engine_def, "files": {}} if release_smoke_provider else engine_def
+        complete = _staging_complete(target_dir, marker, fingerprint, validation)
         if complete:
             resumed.append(engine_id)
             print(f"    reuse completed staging: {target_dir.name}")
@@ -292,6 +325,7 @@ def download_all_engines(
             else:
                 hub = str(engine_def["hub"])
                 if hub == "huggingface":
+                    _discard_damaged_downloads(staging_root, target_dir, engine_def)
                     revision = engine_def.get("revision") if engine_def.get("revision") else None
                     _download_locked_model(engine_id, hub, str(engine_def["repo_id"]), target_dir, revision)
                     network_requests += 1
@@ -310,7 +344,7 @@ def download_all_engines(
                         network_requests += 1
                 else:
                     raise RuntimeError(f"Unsupported model hub for {engine_id}: {hub}")
-            missing = _missing_required_files(target_dir, engine_def)
+            missing = _missing_required_files(target_dir, validation)
             if missing:
                 raise RuntimeError(f"Engine {engine_id} download incomplete; missing required files: {missing}")
             marker.write_text(
@@ -328,15 +362,15 @@ def download_all_engines(
 
         emit_progress("install", engine_id)
         marker.unlink(missing_ok=True)
-        install_engine_from_staging(app_root, engine_id, target_dir)
+        install_engine_from_staging(app_root, engine_id, target_dir, desired_engines=catalog_engines)
         installed_now.append(engine_id)
 
     emit_progress("verify", "全部模型文件 SHA-256")
-    complete, errors = check_installed_models(app_root / "models", full_rehash=True)
+    complete, errors = check_installed_models(app_root / "models", full_rehash=True, desired_engines=catalog_engines)
     if not complete:
         raise RuntimeError("Online model provisioning incomplete: " + "; ".join(errors[:5]))
     emit_progress("complete", "全部模型校验通过", total, total, "引擎")
-    print("  四引擎模型供给完成")
+    print("  已安装并校验所选模型：" + "、".join(sorted(expected_ids)))
     return {
         "source": "online_download",
         "method": "per_engine_content_addressed",
@@ -361,6 +395,7 @@ def provision_models(
     offline: bool,
     fallback_online: bool,
     repair: bool = False,
+    optional_models: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Provision installed models, a local pack, or locked online sources.
 
@@ -369,20 +404,24 @@ def provision_models(
     """
     # 冻结布局将配置放在独立的 provisioner-config 目录；先装载显式目录，
     # 再导入依赖 model_catalog 的本地包校验器，不能依赖源码相对路径。
-    _load_catalog_engines(config_dir)
+    catalog = _load_catalog_engines(config_dir)
     from ..engine_pack.installer import (
         EnginePackValidationError,
         check_installed_models,
         find_local_engine_packs,
         install_from_engine_pack,
+        selected_engines,
     )
 
     models_dir = app_root / "models"
     emit_progress("verify", "本地模型内容与文件")
-    ok, _ = check_installed_models(models_dir, full_rehash=repair or bool(user_engine_pack_path))
+    selected = selected_engines(models_dir, optional_models, catalog=catalog)
+    ok, _ = check_installed_models(
+        models_dir, full_rehash=repair or bool(user_engine_pack_path), desired_engines=selected
+    )
     if ok:
         emit_progress("complete", "复用本地模型（无下载）")
-        print("  4-engine models installed (content fingerprint match), skip model prep")
+        print("  所选模型已安装，已核对内容指纹")
         return {"source": "already_installed", "method": "content_fingerprint", "network_requests": 0}
 
     pack_paths = find_local_engine_packs(app_root, expected_filename, user_engine_pack_path)
@@ -395,6 +434,7 @@ def provision_models(
                 pack_path,
                 expected_crc32 if pack_path.name == expected_filename else "",
                 expected_sha256 if pack_path.name == expected_filename else "",
+                desired_engines=selected,
             )
         except EnginePackValidationError as exc:
             pack_errors.append(f"{pack_path}: {exc}")
@@ -417,7 +457,12 @@ def provision_models(
         )
 
     print("  downloading locked engine models online...")
-    return download_all_engines(app_root, config_dir=config_dir, full_rehash=repair or bool(user_engine_pack_path))
+    return download_all_engines(
+        app_root,
+        config_dir=config_dir,
+        full_rehash=repair or bool(user_engine_pack_path),
+        optional_models=optional_models,
+    )
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -429,6 +474,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--expected-crc32", default="")
     parser.add_argument("--expected-sha256", default="")
     parser.add_argument("--engine-pack")
+    parser.add_argument("--with-model", action="append", choices=("qwen3_asr", "sensevoice"), default=[])
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--fallback-online", action="store_true")
     parser.add_argument("--repair", action="store_true")
@@ -449,6 +495,7 @@ def main(argv: list[str] | None = None) -> int:
             offline=args.offline,
             fallback_online=args.fallback_online,
             repair=args.repair,
+            optional_models=tuple(args.with_model),
         )
     except Exception as exc:  # noqa: BLE001 - CLI boundary must preserve third-party root failures
         print(redact_diagnostic(f"BLC_PROVISION_ROOT_EXCEPTION={type(exc).__name__}: {exc}"), file=sys.stderr)

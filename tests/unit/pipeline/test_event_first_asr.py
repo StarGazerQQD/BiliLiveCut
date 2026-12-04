@@ -577,7 +577,11 @@ def test_attention_window_preserves_timezone_and_exact_segment_end() -> None:
 def test_persisted_rounded_attention_end_recovers_before_real_asr(
     temp_db: None, tmp_path: Path, monkeypatch: MonkeyPatch, stored_end: float
 ) -> None:
-    from app.analysis.transcription.backends import FunASRBackend
+    import sys
+    from types import SimpleNamespace
+
+    import torch
+
     from app.analysis.transcription.pipeline import ASRPipeline
     from app.core.config import settings
     from app.db.entities import Transcript
@@ -613,19 +617,30 @@ def test_persisted_rounded_attention_end_recovers_before_real_asr(
         db.add(segment)
         db.add(HotspotEvent(**_hotspot_payload(session_id)))
     observed_durations: list[float] = []
+    words = [
+        "片尾仍有一段完整讲话，需要保留原文。",
+        "开场正在介绍今天的节目。",
+        "现在讨论第一轮的问题。",
+        "嘉宾开始回答第二轮提问。",
+        "今天的直播即将结束。",
+        "好。",
+    ]
 
     class ModelBoundary:
         def generate(self, **kwargs: object) -> list[dict[str, str]]:
             inputs = kwargs["input"]
             assert isinstance(inputs, list) and len(inputs) == 1
-            with wave.open(inputs[0], "rb") as audio:
-                observed_durations.append(audio.getnframes() / audio.getframerate())
-            return [{"text": "片尾仍有一段完整讲话，需要保留原文。"}]
+            assert isinstance(inputs[0], torch.Tensor) and inputs[0].ndim == 1
+            text = words[len(observed_durations)]
+            observed_durations.append(inputs[0].numel() / 16000)
+            return [{"text": text}]
 
-    backend = FunASRBackend(sensevoice=False)
-    monkeypatch.setattr(backend, "_load_funasr", lambda *, for_primary=False: ModelBoundary())
+    monkeypatch.setitem(sys.modules, "funasr", SimpleNamespace(AutoModel=lambda **kwargs: ModelBoundary()))
     monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
-    pipeline = ASRPipeline(primary_backend=backend)
+    monkeypatch.setattr(settings, "asr_vad_enabled", False)
+    monkeypatch.setattr(settings, "asr_sensevoice_enabled", False)
+    monkeypatch.setattr(settings, "asr_vad_max_segment_s", 30)
+    pipeline = ASRPipeline()
     if stored_end != round(duration, 3):
         with pytest.raises(ValueError, match="超出执行片段"):
             transcribe_compute(task_id, pipeline=pipeline)
@@ -652,7 +667,7 @@ def test_persisted_rounded_attention_end_recovers_before_real_asr(
     assert claimed.claimed_by is not None and claimed.lease_token is not None
     background = transcribe_compute(task_id, pipeline=pipeline)
     assert background["transcribed"] is True
-    assert observed_durations == [pytest.approx(duration - 110, abs=1 / 16000), duration]
+    assert observed_durations == pytest.approx([duration - 110, 30, 30, 30, 30, duration - 120], abs=1 / 16000)
     commit_transcript(TaskLease(task_id, claimed.claimed_by, claimed.lease_token, claimed.stage), background, 1)
     with get_session() as db:
         task = db.get(SegmentTask, task_id)
@@ -660,7 +675,7 @@ def test_persisted_rounded_attention_end_recovers_before_real_asr(
         assert task.claimed_by is None and task.lease_token is None
         transcripts = db.exec(select(Transcript)).all()
         assert len(transcripts) == 1 and transcripts[0].segment_id == segment_id
-        assert transcripts[0].final_text == "片尾仍有一段完整讲话，需要保留原文。"
+        assert transcripts[0].final_text == "\n".join(words[1:])
 
 
 def test_background_asr_still_runs_after_hotspot_pass(

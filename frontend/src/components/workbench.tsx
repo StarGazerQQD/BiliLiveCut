@@ -375,6 +375,12 @@ export function FormField({
           <option value="" disabled>
             请选择
           </option>
+          {field.name === "asr_primary" &&
+            (value === "paraformer" || value === "whisper") && (
+              <option value={value} disabled>
+                {value} 已停止支持，请选择新的转写方式
+              </option>
+            )}
           {field.options.map((option) => (
             <option key={option.value} value={option.value}>
               {option.label}

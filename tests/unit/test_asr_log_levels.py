@@ -1,17 +1,18 @@
-"""可恢复引擎失败与最终 ASR 结果的日志边界。"""
-
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from loguru import logger
 
-from app.analysis.transcription.models import ASRTranscriptResult
+from app.analysis.model_pool import model_pool
 from app.analysis.transcription.pipeline import ASRPipeline
 from app.analysis.transcription.progress import set_progress_sink
+from app.analysis.transcription.remote import RemoteTranscriptionError
 from app.core.config import settings
 
 LogEntry = tuple[str, str, bool]
@@ -35,97 +36,54 @@ def captured_logs() -> Iterator[tuple[list[LogEntry], list[ProgressEntry]]]:
         logger.remove(sink)
 
 
-class MissingPrimary:
-    """仅替换模型边界，复用真实回退与结果校验。"""
-
-    nano_revision = primary_revision = "test-revision"
-
-    def __init__(self, secondary_available: bool = False) -> None:
-        self.secondary_available = secondary_available
-
-    def transcribe_funasr(self, *args: object) -> ASRTranscriptResult:
-        raise RuntimeError("主引擎不可用; token=test-private-value") from ModuleNotFoundError(
-            "No module named 'funasr'"
-        )
-
-    def transcribe(self, *args: object) -> ASRTranscriptResult:
-        if self.secondary_available:
-            return ASRTranscriptResult(text="这是次级引擎识别得到的完整测试文本", backend="paraformer")
-        raise RuntimeError("Paraformer 不可用")
-
-
-class WhisperFallback:
-    """固定输出或抛错，不加载模型。"""
-
-    def __init__(self, outcome: str = "speech") -> None:
-        self.outcome = outcome
-
-    def transcribe(self, *args: object) -> ASRTranscriptResult:
-        if self.outcome == "exception":
-            raise RuntimeError("Whisper 推理失败")
-        return ASRTranscriptResult(
-            text="这是兜底引擎识别得到的完整测试文本" if self.outcome == "speech" else "",
-            backend="whisper",
-            result_type="no_speech" if self.outcome == "no_speech" else "speech",
-        )
-
-
-@pytest.mark.parametrize(
-    ("primary", "fallback"),
-    [("funasr_nano", "whisper"), ("funasr_nano", "paraformer"), ("paraformer", "whisper")],
-)
-def test_recovered_engine_failures_are_warning_and_completion_is_forwarded_as_info(
+@pytest.mark.parametrize("primary", ["paraformer", "whisper"])
+def test_retired_primary_requires_reselection_without_reporting_completion(
     monkeypatch: pytest.MonkeyPatch,
     pcm_wav: Path,
     captured_logs: tuple[list[LogEntry], list[ProgressEntry]],
     primary: str,
-    fallback: str,
 ) -> None:
     monkeypatch.setattr(settings, "asr_primary", primary)
-    monkeypatch.setattr(settings, "asr_fallback_whisper", True)
-    pipeline = ASRPipeline(
-        primary_backend=MissingPrimary(secondary_available=fallback == "paraformer"),  # type: ignore[arg-type]
-        whisper_backend=WhisperFallback(),  # type: ignore[arg-type]
-    )
-    result = pipeline.transcribe(str(pcm_wav))
+    with pytest.raises(ValueError, match="重新选择主引擎"):
+        ASRPipeline().transcribe(str(pcm_wav))
     records, events = captured_logs
-    warnings = [entry for entry in records if entry[0] == "WARNING"]
-    assert result.fallback_backend == fallback and result.primary_status == "failed"
-    assert warnings and not any(level in {"ERROR", "CRITICAL"} for level, _, _ in records)
-    assert all(not exception for _, _, exception in warnings)
-    assert "test-private-value" not in "\n".join(message for _, message, _ in records)
-    assert any(level == "INFO" and "fallback_completed" in message for level, message, _ in records)
-    assert [details for stage, details in events if stage == "fallback_completed"] == [
-        {
-            "primary_backend": "funasr-nano" if primary == "funasr_nano" else "paraformer",
-            "fallback_backend": fallback,
-            "trigger_reason": "primary_exception",
-            "result_type": "speech",
-        }
-    ]
+    assert not model_pool.infos()
+    assert not any("fallback_completed" in message for _, message, _ in records)
+    assert not any(stage == "fallback_completed" for stage, _ in events)
 
 
-@pytest.mark.parametrize("outcome", ["no_speech", "empty", "exception"])
-def test_failed_fallback_does_not_report_success_or_hide_primary_error(
+def test_auxiliary_failure_logs_only_error_type_and_preserves_primary_speech(
     monkeypatch: pytest.MonkeyPatch,
     pcm_wav: Path,
     captured_logs: tuple[list[LogEntry], list[ProgressEntry]],
-    outcome: str,
 ) -> None:
+    class Model:
+        def __init__(self, *, model: str, **kwargs: object) -> None:
+            if "SenseVoice" in model:
+                raise OSError("test-private-value")
+
+        def generate(self, **kwargs: object) -> list[dict[str, str]]:
+            return [{"text": "这是一段有清晰起止的测试语音。"}]
+
+    monkeypatch.delenv("BLC_MODELS_DIR", raising=False)
     monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
-    monkeypatch.setattr(settings, "asr_fallback_whisper", True)
-    pipeline = ASRPipeline(
-        primary_backend=MissingPrimary(),  # type: ignore[arg-type]
-        whisper_backend=WhisperFallback(outcome),  # type: ignore[arg-type]
-    )
-    with pytest.raises(RuntimeError):
-        pipeline.transcribe(str(pcm_wav))
+    monkeypatch.setattr(settings, "asr_vad_enabled", False)
+    monkeypatch.setattr(settings, "asr_sensevoice", True)
+    monkeypatch.setattr(settings, "asr_sensevoice_enabled", True)
+    monkeypatch.setitem(sys.modules, "funasr", SimpleNamespace(AutoModel=Model))
+    result = ASRPipeline().transcribe(str(pcm_wav))
     records, events = captured_logs
+    assert result.primary_status == "success" and result.result_type == "speech"
+    assert result.metadata["sensevoice_status"] == "unavailable"
+    assert result.metadata["sensevoice_error_type"] == "OSError"
+    assert not result.fallback_backend
+    assert any(level == "WARNING" and "OSError" in message and not exc for level, message, exc in records)
+    assert any(level == "INFO" and "转写完成" in message for level, message, _ in records)
+    assert not any("test-private-value" in message or level == "ERROR" for level, message, _ in records)
     assert not any(stage == "fallback_completed" for stage, _ in events)
-    assert not any("fallback_completed" in message for _, message, _ in records)
 
 
-def test_remote_fallback_also_reports_validated_completion(
+def test_remote_failure_propagates_status_without_logging_response_or_success(
     monkeypatch: pytest.MonkeyPatch,
     pcm_wav: Path,
     captured_logs: tuple[list[LogEntry], list[ProgressEntry]],
@@ -136,23 +94,22 @@ def test_remote_fallback_also_reports_validated_completion(
     def unavailable(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         assert request.url.path == "/v1/audio/transcriptions"
-        return httpx.Response(503, request=request)
+        return httpx.Response(503, text="test-private-value", request=request)
 
     def factory(**kwargs: object) -> httpx.Client:
         return client(transport=httpx.MockTransport(unavailable), **kwargs)
 
     monkeypatch.setattr(settings, "asr_primary", "openai_compatible")
-    monkeypatch.setattr(settings, "asr_fallback_whisper", True)
     monkeypatch.setattr(settings, "asr_remote_base_url", "https://asr.example.test/v1")
     monkeypatch.setattr(settings, "asr_remote_model", "fixture-asr")
     monkeypatch.setattr(httpx, "Client", factory)
-    result = ASRPipeline(whisper_backend=WhisperFallback()).transcribe(str(pcm_wav))  # type: ignore[arg-type]
+    with pytest.raises(RemoteTranscriptionError, match="HTTP 503") as caught:
+        ASRPipeline().transcribe(str(pcm_wav))
     records, events = captured_logs
-    assert result.primary_error_type == "RemoteTranscriptionError"
-    assert len(requests) == 1
-    assert not any(level == "ERROR" for level, _, _ in records)
-    completed = [details for stage, details in events if stage == "fallback_completed"]
-    assert len(completed) == 1 and completed[0]["primary_backend"] == "openai_compatible"
+    assert len(requests) == 1 and not model_pool.infos()
+    assert "test-private-value" not in str(caught.value)
+    assert not any("test-private-value" in message or "fallback_completed" in message for _, message, _ in records)
+    assert not any(stage == "fallback_completed" for stage, _ in events)
 
 
 async def test_optional_preload_failure_is_warning(

@@ -57,14 +57,14 @@ def _load_segment_ctx(segment_id: int) -> dict[str, Any]:
 
     :returns: 文件、提示词、所属场次与已知时间范围内的片段时长。
     """
-    from app.analysis.transcription.pipeline import _build_whisper_prompt  # noqa: PLC0415
+    from app.analysis.transcription.pipeline import _build_asr_prompt
 
     with get_session() as db:
         segment = db.get(RawSegment, segment_id)
         if segment is None:
             raise ValueError(f"片段不存在: id={segment_id}")
         file_path = segment.file_path
-        initial_prompt = _build_whisper_prompt(db, segment)
+        initial_prompt = _build_asr_prompt(db, segment)
         session_id = segment.session_id
         duration_s = segment_clock_duration(segment)
     return {
@@ -89,6 +89,7 @@ def transcribe_compute(task_id: int, pipeline: ASRExecutor | None = None) -> dic
     :param task_id: SegmentTask ID。
     :returns: 纯计算产物, 包含 transcribed=True 或 error 标记。
     """
+    from app.analysis.transcription.models import recognition_evidence
     from app.analysis.transcription.pipeline import (  # noqa: PLC0415
         _apply_room_aliases,
         _refine_transcript_for_storage,
@@ -174,25 +175,8 @@ def transcribe_compute(task_id: int, pipeline: ASRExecutor | None = None) -> dic
     words_json = json.dumps(words, ensure_ascii=False)
 
     # 6) 辅助特征 JSON
-    auxiliary_payload: dict[str, object] = {
-        "asr_timing": timing,
-        "asr_quality": transcript_quality_payload(quality),
-        "result_type": result.result_type,
-        "audio_evidence": result.metadata.get("audio_evidence"),
-    }
-    if result.emotions or result.reviewed_segments:
-        auxiliary_payload.update(
-            {
-                "emotions": [
-                    {"type": e.event_type, "start": e.start, "end": e.end, "confidence": e.confidence}
-                    for e in result.emotions
-                ],
-                "reviewed_segments": result.reviewed_segments,
-                "engine": result.backend,
-            }
-        )
-    if result.metadata.get("repetition_repair"):
-        auxiliary_payload["repetition_repair"] = result.metadata["repetition_repair"]
+    auxiliary_payload = recognition_evidence(result)
+    auxiliary_payload.update(asr_timing=timing, asr_quality=transcript_quality_payload(quality))
     auxiliary_json = json.dumps(auxiliary_payload, ensure_ascii=False) if auxiliary_payload else None
 
     # 7) review reasons

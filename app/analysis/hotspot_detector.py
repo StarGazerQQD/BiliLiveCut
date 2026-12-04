@@ -671,6 +671,8 @@ def _fill_sensevoice(
         return
     if not isinstance(payload, dict) or not isinstance(payload.get("emotions"), list):
         return
+    if payload.get("sensevoice_status") in ("disabled", "unavailable"):
+        return
     for builder in builders:
         builder.sensevoice_available = True
     for raw in payload["emotions"]:
@@ -680,12 +682,14 @@ def _fill_sensevoice(
         try:
             start_s = float(raw.get("start", 0.0))
             end_s = float(raw.get("end", start_s))
-            confidence = _clamp(float(raw.get("confidence", 1.0)))
+            score = _sensevoice_event_weight(event_type)
+            if raw.get("confidence") is not None:
+                score *= _clamp(float(raw["confidence"]))
         except (TypeError, ValueError):
             continue
         index = _bucket_index((start_s + end_s) / 2.0, duration_s, bucket_s, len(builders))
         if index is not None and event_type:
-            builders[index].sensevoice.append((event_type, _sensevoice_event_weight(event_type) * confidence))
+            builders[index].sensevoice.append((event_type, score))
 
 
 def _danmaku_modality_score(

@@ -62,11 +62,10 @@ def installed_manifest(
         compute_sha256,
     )
 
-    engine_ids = ["whisper", "paraformer", "sensevoice", "funasr_nano"]
     files: dict[str, dict[str, object]] = {}
     desired = _desired_records()
     records: dict[str, dict[str, object]] = {}
-    for engine_id in engine_ids:
+    for engine_id in desired:
         entries: dict[str, dict[str, object]] = {}
         engine_dir = models_dir / engine_id
         for path in sorted(engine_dir.rglob("*")):
@@ -102,7 +101,12 @@ def installed_manifest(
 
 def external_metadata(**overrides: object) -> dict[str, object]:
     """构造当前 Engine Pack 外部元数据。"""
-    from blc_portable.engine_pack.manifest import ENGINE_PACK_VERSION, MANIFEST_FORMAT_VERSION, SOURCE_COMMIT_FULL
+    from blc_portable.engine_pack.manifest import (
+        ENGINE_PACK_VERSION,
+        MANIFEST_FORMAT_VERSION,
+        SOURCE_COMMIT_FULL,
+        get_all_engine_ids,
+    )
 
     result: dict[str, object] = {
         "format_version": MANIFEST_FORMAT_VERSION,
@@ -120,7 +124,7 @@ def external_metadata(**overrides: object) -> dict[str, object]:
         "source_commit": SOURCE_COMMIT_FULL,
         "builder_commit": "d" * 40,
         "build_timestamp": "2026-08-12T00:00:00+08:00",
-        "expected_engine_ids": ["whisper", "paraformer", "sensevoice", "funasr_nano"],
+        "expected_engine_ids": list(get_all_engine_ids()),
     }
     result.update(overrides)
     return result

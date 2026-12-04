@@ -69,7 +69,7 @@ def test_real_sdk_metadata_failure_switches_endpoint_without_same_source_retry(
     old_factory = _http._GLOBAL_CLIENT_FACTORY
     huggingface_hub.set_client_factory(lambda: httpx.Client(transport=httpx.MockTransport(respond)))
     try:
-        model_downloader._download_locked_model("whisper", "huggingface", "fixture/model", tmp_path, REVISION)
+        model_downloader._download_locked_model("qwen3_asr", "huggingface", "fixture/model", tmp_path, REVISION)
     finally:
         huggingface_hub.set_client_factory(old_factory)
     assert (tmp_path / "config.json").read_bytes() == payload
@@ -95,7 +95,7 @@ def test_wrapped_metadata_failures_exhaust_each_source_once(no_download_wait: li
 
     with pytest.raises(RuntimeError, match="kind=metadata.*retry=False") as caught:
         model_download.download_with_retry(
-            engine="whisper",
+            engine="qwen3_asr",
             model="fixture/model",
             revision=REVISION,
             endpoints=model_download.HF_MIRRORS,
@@ -217,7 +217,7 @@ def test_first_source_timeout_falls_back_with_same_revision_and_directory(
         (target / "config.json").write_bytes(b"complete")
 
     monkeypatch.setattr(model_downloader, "_download_hf_model", download)
-    model_downloader._download_locked_model("whisper", "huggingface", "fixture/model", tmp_path, REVISION)
+    model_downloader._download_locked_model("qwen3_asr", "huggingface", "fixture/model", tmp_path, REVISION)
     assert [call[3] for call in calls] == [*model_download.HF_MIRRORS[:1]] * 2 + model_download.HF_MIRRORS[1:]
     assert all(call[:3] == ("fixture/model", tmp_path, REVISION) for call in calls)
     assert len(no_download_wait) == 1
@@ -240,11 +240,11 @@ def test_all_sources_fail_with_bounded_root_diagnostics(
 
     monkeypatch.setattr(model_downloader, "_download_hf_model", download)
     with pytest.raises(RuntimeError) as caught:
-        model_downloader._download_locked_model("whisper", "huggingface", "fixture/model", tmp_path, REVISION)
+        model_downloader._download_locked_model("qwen3_asr", "huggingface", "fixture/model", tmp_path, REVISION)
     assert len(calls) == 4 and len(no_download_wait) == 2
     output = str(caught.value) + capsys.readouterr().out
     for expected in (
-        "whisper",
+        "qwen3_asr",
         "fixture/model",
         REVISION,
         "phase=download",
@@ -268,7 +268,7 @@ def test_local_io_failure_never_switches_source(code: int, no_download_wait: lis
 
     with pytest.raises(RuntimeError, match="kind=local_io"):
         model_download.download_with_retry(
-            engine="whisper", model="a/b", revision=REVISION, endpoints=model_download.HF_MIRRORS, operation=download
+            engine="qwen3_asr", model="a/b", revision=REVISION, endpoints=model_download.HF_MIRRORS, operation=download
         )
     assert len(calls) == 1 and not no_download_wait
 
@@ -286,7 +286,7 @@ def test_http_error_classification_preserves_status_and_budget(
 
     with pytest.raises(RuntimeError, match=f"kind=http_{status}"):
         model_download.download_with_retry(
-            engine="whisper", model="a/b", revision=REVISION, endpoints=model_download.HF_MIRRORS, operation=download
+            engine="qwen3_asr", model="a/b", revision=REVISION, endpoints=model_download.HF_MIRRORS, operation=download
         )
     assert len(calls) == (4 if retry else 1)
 
@@ -450,6 +450,6 @@ def test_protocol_configuration_does_not_retry(error: Exception, no_download_wai
 
     with pytest.raises(RuntimeError, match="kind=configuration"):
         model_download.download_with_retry(
-            engine="whisper", model="a/b", revision=REVISION, endpoints=model_download.HF_MIRRORS, operation=download
+            engine="qwen3_asr", model="a/b", revision=REVISION, endpoints=model_download.HF_MIRRORS, operation=download
         )
     assert len(calls) == 1 and not no_download_wait

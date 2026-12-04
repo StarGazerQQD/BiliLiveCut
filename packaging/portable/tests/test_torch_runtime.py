@@ -27,7 +27,6 @@ REPO = LOCKS.parents[2]
 def base_lock(tmp_path: Path) -> Path:
     for path in LOCKS.glob("requirements-torch-*-py312-win-x64.lock"):
         shutil.copy2(path, tmp_path / path.name)
-    shutil.copy2(LOCKS / "requirements-cublas-win-x64.lock", tmp_path)
     base = tmp_path / "requirements-runtime-py312-win-x64.lock"
     base.write_text(
         "torch==2.14.1 --hash=sha256:" + "a" * 64 + "\n"
@@ -306,12 +305,6 @@ def test_installed_cuda_runtime_requires_real_kernel_protocol(
         (metadata / "METADATA").write_text(f"Name: {package}\nVersion: {version}\n", encoding="utf-8")
     (tmp_path / "torchaudio.py").write_text("__version__ = '2.11.0+cu126'\n", encoding="utf-8")
     (tmp_path / "torch.py").write_text(
-        f"import sys; sys.path.append({str(REPO)!r})\n"
-        "from pathlib import Path\n"
-        "from pytest import MonkeyPatch\n"
-        "from tests.unit.test_cuda_libraries import install_boundary\n"
-        f"boundary = install_boundary(Path({str(tmp_path)!r}), MonkeyPatch())\n"
-        "boundary.package('nvidia-cublas-cu12')\n"
         "from types import SimpleNamespace\n"
         "__version__ = '2.14.1+cu126'\n"
         "version = SimpleNamespace(cuda='12.6')\n"
@@ -348,7 +341,6 @@ def _runtime_source(root: Path) -> None:
     core.mkdir(parents=True)
     (core / "__init__.py").write_text("", encoding="utf-8")
     (core.parent / "__init__.py").write_text("", encoding="utf-8")
-    shutil.copy2(REPO / "app/core/cuda_libraries.py", core)
 
 
 def test_gpu_preflight_requires_selected_source_directory(base_lock: Path) -> None:
@@ -356,8 +348,8 @@ def test_gpu_preflight_requires_selected_source_directory(base_lock: Path) -> No
         runtime.verify_torch_runtime(Path(sys.executable), base_lock, "cu130", os.environ)
 
 
-@pytest.mark.parametrize("missing", ["nvidia-cublas-cu12", "nvidia-cuda-nvrtc-cu12"])
-def test_missing_cuda12_support_is_installed_even_when_torch_versions_match(
+@pytest.mark.parametrize("missing", ["torch", "torchaudio"])
+def test_missing_selected_cuda_package_is_installed(
     base_lock: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str
 ) -> None:
     from blc_portable.launcher import main
@@ -389,18 +381,18 @@ def test_missing_cuda12_support_is_installed_even_when_torch_versions_match(
 
     monkeypatch.setattr(main.subprocess, "run", run)
     main.install_dependencies(Path("python.exe"), tmp_path, source_dir=REPO, torch_runtime="cu130")
-    assert len(installs) == 1 and "nvidia-cublas-cu12 @ file:" in installs[0]
+    assert len(installs) == 1 and f"{missing} @ file:" in installs[0]
 
 
-def test_cu130_offline_requires_complete_cuda12_closure(base_lock: Path, tmp_path: Path) -> None:
+def test_cu130_offline_requires_matching_torchaudio(base_lock: Path, tmp_path: Path) -> None:
     wheels = tmp_path / "vendor/wheels"
     wheels.mkdir(parents=True)
     for wheel in runtime.selected_cuda_wheels(base_lock, "cu130"):
-        if wheel.package != "nvidia-cuda-nvrtc-cu12":
+        if wheel.package != "torchaudio":
             (wheels / wheel.filename).write_bytes(b"external pip boundary")
-    with pytest.raises(RuntimeError, match="nvidia_cuda_nvrtc"):
+    with pytest.raises(RuntimeError, match="torchaudio"):
         with runtime.install_lock(base_lock, "cu130", tmp_path, offline=True):
-            pytest.fail("missing NVRTC must stop offline installation")
+            pytest.fail("missing TorchAudio must stop offline installation")
 
 
 def test_cpu_overlay_really_replaces_local_cuda_versions_with_pip(tmp_path: Path) -> None:

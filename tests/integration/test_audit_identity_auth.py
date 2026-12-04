@@ -92,7 +92,8 @@ def test_docker_extras_cover_default_asr_and_llm() -> None:
                     if child not in extras:
                         extras.add(child)
                         pending.append(child)
-    assert {"asr-whisper", "asr-funasr", "web", "llm"} <= extras
+    assert {"asr-funasr", "asr-qwen", "asr-vad", "web", "llm"} <= extras
+    assert "asr-whisper" not in extras
 
 
 @pytest.fixture

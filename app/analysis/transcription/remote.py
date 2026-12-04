@@ -115,12 +115,9 @@ def _request_chunk(client: httpx.Client, audio: bytes, prompt: str | None) -> tu
 
 def _chunk_has_speech(audio: bytes) -> bool:
     """在内存中对已验证的标准 PCM 调用本地 VAD，强制停机也不遗留临时文件。"""
-    import numpy as np
-    from faster_whisper.vad import get_speech_timestamps
+    from app.analysis.transcription.vad import read_pcm, speech_spans
 
-    with wave.open(io.BytesIO(audio), "rb") as source:
-        samples = np.frombuffer(source.readframes(source.getnframes()), dtype="<i2").astype(np.float32) / 32768.0
-    return bool(get_speech_timestamps(samples))
+    return bool(speech_spans(read_pcm(io.BytesIO(audio))))
 
 
 def _segments(response: _Response, offset: float, duration: float) -> list[ASRSegmentResult]:
@@ -185,7 +182,7 @@ class OpenAICompatibleBackend:
             headers["Authorization"] = f"Bearer {settings.asr_remote_api_key}"
         segments: list[ASRSegmentResult] = []
         texts: list[str] = []
-        languages: set[str] = set()
+        languages: set[str | None] = set()
         count = 0
         response_bytes = 0
         timeout = httpx.Timeout(settings.asr_remote_timeout_s, connect=min(10.0, settings.asr_remote_timeout_s))
@@ -215,8 +212,11 @@ class OpenAICompatibleBackend:
                         item.text.strip() or item.word.strip() for item in response.segments + response.words
                     ):
                         raise RemoteTranscriptionError("远程 ASR 正文与时间戳文本不一致")
-                    if not response.text.strip() and _chunk_has_speech(audio):
-                        raise RemoteTranscriptionError("远程 ASR 对含语音的音频块返回空文本")
+                    if not response.text.strip():
+                        if not settings.asr_vad_enabled:
+                            raise RemoteTranscriptionError("远程 ASR 返回空文本，人声检测已关闭，无法核实无语音")
+                        if _chunk_has_speech(audio):
+                            raise RemoteTranscriptionError("远程 ASR 对含语音的音频块返回空文本")
                     chunk_segments = _segments(response, offset, duration)
                     if checkpoint is not None and saved is None:
                         checkpoint.save(
@@ -232,8 +232,7 @@ class OpenAICompatibleBackend:
                     segments.extend(chunk_segments)
                     if response.text.strip():
                         texts.append(response.text.strip())
-                    if response.language:
-                        languages.add(response.language)
+                        languages.add(response.language or None)
                 if checkpoint is not None and any(index > count for index in checkpoint.chunks):
                     raise RemoteTranscriptionError("远程 ASR 断点包含当前音频范围外的块")
         except (RemoteTranscriptionError, OSError, ValueError, wave.Error):

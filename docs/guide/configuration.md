@@ -124,11 +124,7 @@ Web 中保存的业务设置优先于环境或项目默认值。保存前会校�
 | `recording_pipeline_enabled` | 录制后自动转写与分析 | 录制 / 全局 | True | 开关 | 下次录制 |
 | `require_authorization` | 要求直播间授权 | 系统 / 全局 | True | 开关 | 立即 |
 | `bilibili_cookie` | Bilibili Cookie | 系统 / 全局 | 不回显 | 文本 | 立即 |
-| `whisper_model` | Whisper 模型 | 语音转写 / 全局 | small | 文本 | 下次任务 |
-| `whisper_device` | Whisper 默认设备 | 语音转写 / 全局 | cpu | 文本 | 下次任务 |
-| `whisper_compute_type` | Whisper 计算精度 | 语音转写 / 全局 | int8 | 文本 | 下次任务 |
-| `asr_resource_policy` | 模型资源不足处理 | 语音转写 / 全局 | warn | 文本；['strict', 'warn'] | 下次任务 |
-| `asr_primary` | ASR 主引擎 | 语音转写 / 全局 | funasr_nano | 文本；['funasr_nano', 'paraformer', 'whisper', 'openai_compatible'] | 下次任务 |
+| `asr_primary` | ASR 主引擎 | 语音转写 / 全局 | funasr_nano | 文本；['funasr_nano', 'qwen3_asr', 'openai_compatible'] | 下次任务 |
 | `asr_remote_route_id` | 远程转写路由 | 语音转写 / 全局 | 空 | 已保存且启用的 ASR 路由 ID；空为独立 API 配置 | 下次任务 |
 | `asr_remote_base_url` | 远程转写基础地址 | 语音转写 / 全局 | 空 | HTTP(S)，无查询参数、凭据和片段 | 下次任务 |
 | `asr_remote_api_key` | 远程转写密钥 | 语音转写 / 全局 | 空 | 敏感字段，不回显 | 下次任务 |
@@ -137,25 +133,17 @@ Web 中保存的业务设置优先于环境或项目默认值。保存前会校�
 | `asr_remote_response_format` | 远程响应格式 | 语音转写 / 全局 | json | json/verbose_json | 下次任务 |
 | `asr_remote_timeout_s` | 远程请求超时 | 语音转写 / 全局 | 120.0 | 数值；1～600 | 下次任务 |
 | `asr_remote_chunk_s` | 远程分块秒数 | 语音转写 / 全局 | 300 | 整数；1～600 | 下次任务 |
-| `asr_sensevoice` | 加载 SenseVoice 辅助模型 | 语音转写 / 全局 | True | 开关 | 下次任务 |
-| `asr_funasr_review` | FunASR 低质量复核 | 语音转写 / 全局 | True | 开关 | 下次任务 |
-| `asr_fallback_whisper` | Whisper 兜底 | 语音转写 / 全局 | True | 开关 | 下次任务 |
-| `asr_review_risk_threshold` | 复核风险阈值 | 语音转写 / 全局 | 0.65 | 数值 | 下次任务 |
+| `asr_sensevoice` | 加载 SenseVoice 辅助模型 | 语音转写 / 全局 | False | 开关 | 下次任务 |
 | `asr_sensevoice_enabled` | 使用 SenseVoice 辅助特征 | 语音转写 / 全局 | True | 开关 | 下次任务 |
+| `asr_vad_enabled` | 使用 Silero 检测人声 | 语音转写 / 全局 | True | 开关 | 下次任务 |
 | `asr_vad_max_segment_s` | 语音活动切句上限 | 语音转写 / 全局 | 30 | 整数；5～120 | 下次任务 |
 | `asr_task_max_concurrency` | 同时转写任务数 | 语音转写 / 全局 | 1 | 整数；1～8 | 下次调度检查 |
 | `asr_primary_device` | 主引擎设备 | 语音转写 / 全局 | cpu | 文本 | 下次任务 |
 | `asr_auxiliary_device` | 辅助引擎设备 | 语音转写 / 全局 | cpu | 文本 | 下次任务 |
-| `asr_review_device` | 复核引擎设备 | 语音转写 / 全局 | cpu | 文本 | 下次任务 |
-| `asr_fallback_device` | 兜底引擎设备 | 语音转写 / 全局 | cpu | 文本 | 下次任务 |
 | `asr_primary_max_concurrency` | 主引擎最大并发 | 语音转写 / 全局 | 1 | 整数；1～8 | 下次调度检查 |
 | `asr_auxiliary_max_concurrency` | 辅助引擎最大并发 | 语音转写 / 全局 | 1 | 整数；1～8 | 下次调度检查 |
-| `asr_review_max_concurrency` | 复核引擎最大并发 | 语音转写 / 全局 | 1 | 整数；1～8 | 下次调度检查 |
-| `asr_fallback_max_concurrency` | 兜底引擎最大并发 | 语音转写 / 全局 | 1 | 整数；1～8 | 下次调度检查 |
 | `asr_primary_keep_loaded` | 主引擎模型常驻 | 语音转写 / 全局 | True | 开关 | 下次调度检查 |
 | `asr_auxiliary_keep_loaded` | 辅助引擎模型常驻 | 语音转写 / 全局 | False | 开关 | 下次调度检查 |
-| `asr_review_keep_loaded` | 复核引擎模型常驻 | 语音转写 / 全局 | False | 开关 | 下次调度检查 |
-| `asr_fallback_keep_loaded` | 兜底引擎模型常驻 | 语音转写 / 全局 | False | 开关 | 下次调度检查 |
 | `asr_model_idle_unload_seconds` | 非驻留模型空闲卸载时间（0 关闭） | 语音转写 / 全局 | 900 | 整数；0～86400 | 下次调度检查 |
 | `asr_preload_on_start` | 启动预加载模型 | 语音转写 / 全局 | False | 开关 | 重启后 |
 | `asr_inference_base_timeout_s` | ASR 加载及推理基础超时（秒） | 语音转写 / 全局 | 600 | 整数；30～7200 | 下次任务 |

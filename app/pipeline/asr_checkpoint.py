@@ -13,8 +13,9 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import select
 
-from app.analysis.transcription.backends import FasterWhisperBackend, FunASRBackend
+from app.analysis.transcription.backends import FunASRBackend
 from app.analysis.transcription.models import ASRTranscriptResult, transcript_from_payload
+from app.analysis.transcription.qwen import QwenASRBackend
 from app.analysis.transcription.remote import RemoteChunk
 from app.analysis.transcription.speech_evidence import require_final_result
 from app.db.entities import AppSetting, SegmentTask
@@ -31,9 +32,9 @@ class CheckpointValue(BaseModel):
     payload: dict[str, object]
 
 
-def _installed_models() -> dict[str, object] | None:
+def _installed_models(selected: dict[str, str]) -> dict[str, object] | None:
     models_dir = os.environ.get("BLC_MODELS_DIR")
-    if not models_dir:
+    if not models_dir or not selected:
         return None
     path = Path(models_dir) / "engine-pack-installed.json"
     if not path.is_file():
@@ -42,11 +43,12 @@ def _installed_models() -> dict[str, object] | None:
     if not isinstance(manifest, dict) or not isinstance(manifest.get("engines"), dict):
         raise ValueError("已安装模型清单缺少引擎身份，不能恢复 ASR 断点")
     engines: dict[str, object] = {}
-    for engine_id, record in manifest["engines"].items():
+    for engine_id in selected.keys() & manifest["engines"].keys():
+        record = manifest["engines"][engine_id]
         if not isinstance(record, dict):
             raise ValueError("已安装模型清单的引擎记录无效")
         engines[engine_id] = {key: record.get(key) for key in ("identity", "content_fingerprint", "files")}
-    return {"model_set_fingerprint": manifest.get("model_set_fingerprint"), "engines": engines}
+    return engines
 
 
 class ASRCheckpoint:
@@ -68,20 +70,30 @@ class ASRCheckpoint:
             while block := audio.readframes(65536):
                 check_cancelled()
                 audio_hash.update(block)
-        backend = FunASRBackend()
+        primary = settings_payload["asr_primary"]
+        selected: dict[str, str] = {}
+        if primary == "funasr_nano":
+            selected["funasr_nano"] = FunASRBackend().nano_identity
+        elif primary == "qwen3_asr":
+            selected["qwen3_asr"] = QwenASRBackend().identity
+        if selected and settings_payload.get("asr_sensevoice") and settings_payload.get("asr_sensevoice_enabled"):
+            selected["sensevoice"] = FunASRBackend().sensevoice_identity
+        relevant_settings = {
+            key: value
+            for key, value in settings_payload.items()
+            if key in {"asr_primary", "asr_vad_enabled"}
+            or (selected and key in {"asr_primary_device", "asr_vad_max_segment_s"})
+            or (key == "asr_auxiliary_device" and "sensevoice" in selected)
+            or (primary == "openai_compatible" and key.startswith("asr_remote_"))
+        }
         identity = {
             "pcm": audio_hash.hexdigest(),
             "prompt": prompt,
             "window": window,
-            "settings": settings_payload,
-            "models_dir": os.environ.get("BLC_MODELS_DIR", ""),
-            "installed_models": _installed_models(),
-            "models": [
-                backend.primary_identity,
-                backend.nano_identity,
-                backend.sensevoice_identity,
-                FasterWhisperBackend().model_identity,
-            ],
+            "settings": relevant_settings,
+            "installed_models": _installed_models(selected),
+            "models": selected,
+            "vad": "silero-vad:6.3:16k-sequence" if settings_payload.get("asr_vad_enabled") else None,
         }
         with get_session() as db:
             require_current_lease(db, lease)

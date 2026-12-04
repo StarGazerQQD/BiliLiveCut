@@ -285,14 +285,9 @@ def _next_message(slot: _Slot, timeout: float = 0.2) -> dict[str, Any] | None:
 
 
 def _roles(config: Settings) -> tuple[str, ...]:
-    roles = {"fallback"} if config.asr_primary == "whisper" else {"primary"}
-    if config.asr_primary != "whisper":
-        if config.asr_primary != "openai_compatible" and config.asr_sensevoice and config.asr_sensevoice_enabled:
-            roles.add("auxiliary")
-        if config.asr_funasr_review and config.asr_primary == "paraformer":
-            roles.add("review")
-        if config.asr_fallback_whisper:
-            roles.add("fallback")
+    roles = {"primary"}
+    if config.asr_primary in ("funasr_nano", "qwen3_asr") and config.asr_sensevoice and config.asr_sensevoice_enabled:
+        roles.add("auxiliary")
     return tuple(sorted(roles))
 
 

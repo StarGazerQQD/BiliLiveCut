@@ -61,7 +61,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--models-dir", required=True, type=Path, help="Verified installed Engine Pack models directory"
     )
-    parser.add_argument("--engine", choices=("whisper", "paraformer", "funasr_nano"), default="whisper")
+    parser.add_argument("--engine", choices=("funasr_nano", "qwen3_asr"), default="funasr_nano")
+    parser.add_argument("--sensevoice", action="store_true", help="Include the installed auxiliary model in this check")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--expect", choices=("speech", "no_speech"), default="speech")
     parser.add_argument("--repeat", type=int, default=1, help="Run the same audio repeatedly in one ASR process pool")
@@ -89,9 +90,13 @@ def main(argv: list[str] | None = None) -> int:
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     sys.path.insert(0, str(REPO_ROOT))
     sys.path.insert(0, str(REPO_ROOT / "packaging/portable/src"))
-    from blc_portable.engine_pack.installer import check_installed_models
+    from blc_portable.engine_pack.installer import _catalog_engines, check_installed_models
 
-    valid, errors = check_installed_models(models, full_rehash=True)
+    required = {args.engine, "sensevoice"} if args.sensevoice else {args.engine}
+    selected = [engine for engine in _catalog_engines() if engine.engine_id in required]
+    if {engine.engine_id for engine in selected} != required:
+        raise ValueError("所选模型未在当前目录清单中注册")
+    valid, errors = check_installed_models(models, full_rehash=True, desired_engines=selected)
     if not valid:
         raise RuntimeError("Installed model verification failed: " + "; ".join(errors))
 
@@ -120,10 +125,8 @@ def main(argv: list[str] | None = None) -> int:
             ASR_PRIMARY=args.engine,
             ASR_PRIMARY_DEVICE=args.device,
             ASR_AUXILIARY_DEVICE=args.device,
-            ASR_FALLBACK_DEVICE=args.device,
-            ASR_REVIEW_DEVICE=args.device,
-            WHISPER_DEVICE=args.device,
-            WHISPER_COMPUTE_TYPE="int8",
+            ASR_SENSEVOICE=str(args.sensevoice).lower(),
+            ASR_SENSEVOICE_ENABLED="true",
             ASR_PRELOAD_ON_START="false",
         )
         try:
@@ -170,7 +173,6 @@ def main(argv: list[str] | None = None) -> int:
                 "review_backend": result.review_backend,
                 "target_engine_verified": target_engine_verified,
                 "model_states": model_states,
-                "cuda_libraries": result.metadata.get("cuda_libraries"),
                 "result_type": result.result_type,
                 "text_chars": len(text),
                 "segments": len(result.segments),

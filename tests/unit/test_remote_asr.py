@@ -1,4 +1,4 @@
-"""远程文件转写的真实序列化、时间轴、错误边界与本地回退。"""
+"""远程文件转写的真实序列化、时间轴与错误边界。"""
 
 from __future__ import annotations
 
@@ -15,8 +15,6 @@ import pytest
 from pydantic import ValidationError
 
 from app.analysis.model_pool import model_pool, preload_models
-from app.analysis.transcription.backends import FasterWhisperBackend
-from app.analysis.transcription.models import ASRTranscriptResult
 from app.analysis.transcription.pipeline import ASRPipeline
 from app.analysis.transcription.process_pool import _roles
 from app.analysis.transcription.remote import OpenAICompatibleBackend, RemoteTranscriptionError
@@ -117,6 +115,17 @@ def test_verbose_chunks_shift_provider_word_timestamps(
     assert all(segment.normalized_confidence is None for segment in result.segments)
 
 
+def test_partial_language_evidence_remains_local_to_each_chunk(
+    remote_config: None, pcm_wav: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "asr_remote_chunk_s", 5)
+    replies = iter([{"text": "上半段的语音内容。", "language": "zh"}, {"text": "下半段的语音内容。"}])
+    _transport(monkeypatch, lambda request: _response(next(replies)))
+    result = ASRPipeline().transcribe(str(pcm_wav))
+    assert result.language is None
+    assert [segment.language for segment in result.segments] == ["zh", None]
+
+
 @pytest.mark.parametrize("status", [302, 401, 403, 429, 500])
 def test_http_failures_never_retry_follow_redirect_or_echo_response(
     remote_config: None, pcm_wav: Path, monkeypatch: pytest.MonkeyPatch, status: int
@@ -185,31 +194,38 @@ def test_empty_response_requires_real_no_speech_evidence(
     _transport(monkeypatch, lambda request: _response({"text": ""}))
     result = ASRPipeline().transcribe(str(pcm_wav))
     assert result.result_type == "no_speech" and result.text == ""
-    import faster_whisper.vad
-
     assert result.metadata["vad_speech_segments"] == 0
-    monkeypatch.setattr(
-        faster_whisper.vad, "get_speech_timestamps", lambda *args, **kwargs: [{"start": 0, "end": 16000}]
-    )
+    monkeypatch.setattr("app.analysis.transcription.vad.speech_spans", lambda *args, **kwargs: [(0, 16000)])
     with pytest.raises(RemoteTranscriptionError, match="含语音"):
         ASRPipeline().transcribe(str(pcm_wav))
 
 
-def test_local_fallback_keeps_remote_failure_and_primary_slots(
+def test_remote_failure_preserves_original_error_and_uses_only_primary_slot(
     remote_config: None, pcm_wav: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "asr_fallback_whisper", True)
-    _transport(monkeypatch, lambda request: _response({"error": "private"}, 503))
+    calls: list[str] = []
 
-    def whisper(self: FasterWhisperBackend, audio_path: str, initial_prompt: str | None = None) -> ASRTranscriptResult:
-        return ASRTranscriptResult(text="本地回退识别的完整结果", backend="whisper", audio_duration=8.336)
+    def unavailable(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return _response({"error": "private"}, 503)
 
-    monkeypatch.setattr(FasterWhisperBackend, "transcribe", whisper)
-    result = ASRPipeline().transcribe(str(pcm_wav))
-    assert result.final_text_source == "fallback" and result.fallback_backend == "whisper"
-    assert result.primary_backend == "openai_compatible" and result.primary_status == "failed"
-    assert "503" in result.primary_error_message and result.primary_error_type == "RemoteTranscriptionError"
-    assert _roles(effective_settings()) == ("fallback", "primary")
+    _transport(monkeypatch, unavailable)
+    with pytest.raises(RemoteTranscriptionError, match="503"):
+        ASRPipeline().transcribe(str(pcm_wav))
+    assert calls == ["/v1/audio/transcriptions"]
+    assert _roles(effective_settings()) == ("primary",)
+    assert not model_pool.infos()
+
+
+def test_disabled_vad_rejects_empty_later_chunk(
+    remote_config: None, pcm_wav: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    replies = iter(["第一段转写成功", ""])
+    monkeypatch.setattr(settings, "asr_remote_chunk_s", 2)
+    monkeypatch.setattr(settings, "asr_vad_enabled", False)
+    _transport(monkeypatch, lambda request: _response({"text": next(replies)}))
+    with pytest.raises(RemoteTranscriptionError, match="人声检测已关闭"):
+        ASRPipeline().transcribe(str(pcm_wav))
 
 
 def test_remote_preload_does_not_create_local_models(remote_config: None) -> None:

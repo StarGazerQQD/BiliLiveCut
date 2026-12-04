@@ -65,63 +65,23 @@ class TestTypeIdentity:
 
 
 class TestPerEngineRevision:
-    """验证每个引擎使用自身 revision，由模型目录独立锁定。"""
+    """在线与便携运行时共享同一份模型目录版本。"""
 
-    def test_funasr_backend_has_per_engine_revisions(self) -> None:
-        """FunASRBackend 有独立 per-engine revision 属性。"""
+    def test_runtime_models_match_catalog_sources(self) -> None:
         from app.analysis.transcription.backends import FunASRBackend
+        from app.analysis.transcription.qwen import QwenASRBackend
 
-        be = FunASRBackend(primary="test-model", sensevoice=False, funasr_nano=False)
-        assert hasattr(be, "primary_revision"), "missing primary_revision"
-        assert hasattr(be, "sensevoice_revision"), "missing sensevoice_revision"
-        assert hasattr(be, "nano_revision"), "missing nano_revision"
-
-    def test_revisions_not_all_same_default(self) -> None:
-        """不同引擎的 revision 可以不同。"""
-        from app.analysis.transcription.backends import FunASRBackend
-
-        # At minimum, the class-level constants should exist
-        assert FunASRBackend._REVISION_PRIMARY is not None
-        assert FunASRBackend._REVISION_SENSEVOICE is not None
-        assert FunASRBackend._REVISION_NANO is not None
-
-    def test_model_revision_not_using_global_setting_directly(self) -> None:
-        """model_revision property 使用目录锁定的 _REVISION_PRIMARY。"""
-        # Verify by inspection: the property code uses _REVISION_PRIMARY
-        import inspect
-
-        from app.analysis.transcription.backends import FunASRBackend
-
-        source = inspect.getsource(FunASRBackend.model_revision.fget)  # type: ignore[arg-type]
-        assert "_REVISION_PRIMARY" in source, "model_revision should use catalog-locked _REVISION_PRIMARY"
-
-    def test_load_primary_uses_per_engine_revision(self) -> None:
-        """_load_primary 使用 _REVISION_PRIMARY 而非 settings。"""
-        import inspect
-
-        from app.analysis.transcription.backends import FunASRBackend
-
-        source = inspect.getsource(FunASRBackend._load_primary)  # type: ignore[arg-type]
-        assert "_REVISION_PRIMARY" in source, "_load_primary should use _REVISION_PRIMARY"
-
-    def test_load_sensevoice_uses_per_engine_revision(self) -> None:
-        """_load_sensevoice 使用 _REVISION_SENSEVOICE。"""
-        import inspect
-
-        from app.analysis.transcription.backends import FunASRBackend
-
-        source = inspect.getsource(FunASRBackend._load_sensevoice)  # type: ignore[arg-type]
-        assert "_REVISION_SENSEVOICE" in source, "_load_sensevoice should use _REVISION_SENSEVOICE"
-
-    def test_load_funasr_uses_per_engine_revision(self) -> None:
-        """_load_funasr 使用 _REVISION_NANO。"""
-        import inspect
-
-        from app.analysis.transcription.backends import FunASRBackend
-
-        source = inspect.getsource(FunASRBackend._load_funasr)  # type: ignore[arg-type]
-        assert "_REVISION_NANO" in source, "_load_funasr should use _REVISION_NANO"
-        assert "asr_primary_device if for_primary else settings.asr_review_device" in source
+        backend = FunASRBackend()
+        runtime = {
+            "funasr_nano": (backend.MODEL_ID_NANO, backend.nano_revision),
+            "sensevoice": (backend.MODEL_ID_SENSEVOICE, backend.sensevoice_revision),
+            "qwen3_asr": (QwenASRBackend.model_id, QwenASRBackend.revision),
+        }
+        path = _REPO_ROOT / "packaging/portable/config/model_sources.lock.json"
+        catalog = json.loads(path.read_text(encoding="utf-8"))["engines"]
+        assert runtime == {item["engine_id"]: (item["repository"], item["resolved_revision"]) for item in catalog}
+        for _, revision in runtime.values():
+            assert len(revision) == 40 and all(c in "0123456789abcdef" for c in revision)
 
 
 # ── provenance 字段 ───────────────────────────────────
@@ -176,55 +136,6 @@ class TestProvenanceFields:
 
 class TestModelCatalogConsistency:
     """验证 model catalog 与 Engine Pack model lock 一致。"""
-
-    def test_model_ids_match_catalog(self) -> None:
-        """backends.py 的 MODEL_ID 常量与 model_catalog 一致。"""
-        from app.analysis.transcription.backends import FunASRBackend
-
-        be = FunASRBackend
-        assert be.MODEL_ID_PRIMARY, "MODEL_ID_PRIMARY is empty"
-        assert be.MODEL_ID_SENSEVOICE, "MODEL_ID_SENSEVOICE is empty"
-        assert be.MODEL_ID_NANO, "MODEL_ID_NANO is empty"
-        # Nano must be the correct repo
-        assert "FunAudioLLM/Fun-ASR-Nano-2512" == be.MODEL_ID_NANO, f"NANO ID wrong: {be.MODEL_ID_NANO}"
-        assert "iic/Fun-ASR-Nano" not in be.MODEL_ID_NANO, "Old Nano ID still present"
-
-    def test_revisions_are_stable_not_master(self) -> None:
-        """所有运行时 revision 都不得回退到浮动 master。"""
-        from app.analysis.transcription.backends import FunASRBackend
-
-        be = FunASRBackend
-        assert "master" not in {
-            be._REVISION_PRIMARY,
-            be._REVISION_SENSEVOICE,
-            be._REVISION_NANO,
-        }
-
-    def test_runtime_revisions_match_portable_model_lock(self) -> None:
-        """运行时 provenance 必须报告模型锁中的真实 resolved_revision。"""
-        from app.analysis.transcription.backends import FunASRBackend
-
-        lock_path = _REPO_ROOT / "packaging" / "portable" / "config" / "model_sources.lock.json"
-        engines = {
-            item["engine_id"]: item["resolved_revision"]
-            for item in json.loads(lock_path.read_text(encoding="utf-8"))["engines"]
-        }
-        assert FunASRBackend._REVISION_PRIMARY == engines["paraformer"]
-        assert FunASRBackend._REVISION_SENSEVOICE == engines["sensevoice"]
-        assert FunASRBackend._REVISION_NANO == engines["funasr_nano"]
-
-    def test_no_short_hash_revisions(self) -> None:
-        """每个 revision 不应是短 hash (< 7 chars)。"""
-        from app.analysis.transcription.backends import FunASRBackend
-
-        be = FunASRBackend
-        for name, val in [
-            ("_REVISION_PRIMARY", be._REVISION_PRIMARY),
-            ("_REVISION_SENSEVOICE", be._REVISION_SENSEVOICE),
-            ("_REVISION_NANO", be._REVISION_NANO),
-        ]:
-            if val and val != "master":
-                assert len(val) >= 5, f"{name}={val!r} too short to be a revision"
 
     def test_empty_files_not_in_production(self) -> None:
         """model catalog 中每个 engine 都有 required_files (非空)。"""

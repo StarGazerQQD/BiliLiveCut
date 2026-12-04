@@ -65,6 +65,7 @@ LABELS: dict[str, str] = {
     "asr_fallback_whisper": "Whisper 兜底",
     "asr_review_risk_threshold": "复核风险阈值",
     "asr_sensevoice_enabled": "使用 SenseVoice 辅助特征",
+    "asr_vad_enabled": "使用 Silero 检测人声",
     "asr_vad_max_segment_s": "语音活动切句上限",
     "asr_task_max_concurrency": "同时转写任务数",
     "asr_inference_base_timeout_s": "ASR 加载及推理基础超时（秒）",

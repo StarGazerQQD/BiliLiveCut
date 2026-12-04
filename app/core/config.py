@@ -132,12 +132,12 @@ class Settings(BaseSettings):
     whisper_model: str = "small"
     whisper_device: str = "cpu"
     whisper_compute_type: str = "int8"
-    # V0.1.13: ASR 资源检查策略 — "strict"=资源不足抛异常, "warn"=仅警告
+    # 保留旧 .env 的配置读取兼容。
     asr_resource_policy: Literal["strict", "warn"] = "warn"
 
     # ---------- AI:多引擎 ASR 流水线 (V0.1.12) ----------
     # 只有显式选择 openai_compatible 才上传音频到远程转写服务。
-    asr_primary: Literal["funasr_nano", "paraformer", "whisper", "openai_compatible"] = "funasr_nano"
+    asr_primary: Literal["funasr_nano", "qwen3_asr", "openai_compatible", "paraformer", "whisper"] = "funasr_nano"
     asr_remote_route_id: str = Field(
         default="",
         max_length=128,
@@ -175,7 +175,7 @@ class Settings(BaseSettings):
         default=300, ge=1, le=600, description="远程音频分块秒数，单块最多 600 秒且低于 20 MB。"
     )
     # 辅助特征提取: SenseVoice-Small (情感/笑声/音乐/事件)
-    asr_sensevoice: bool = True
+    asr_sensevoice: bool = False
     # 低置信度复核: Fun-ASR-Nano
     asr_funasr_review: bool = True
     # 最终兜底: Whisper (large-v3 / turbo), 保留切换
@@ -184,7 +184,7 @@ class Settings(BaseSettings):
     asr_review_risk_threshold: float = 0.65
     # V0.1.12.2: SenseVoice 使用开关 (独立于模型加载开关 asr_sensevoice)
     asr_sensevoice_enabled: bool = True  # False=关闭辅助特征,不参与评分
-    # FunASR 长音频先由 FSMN-VAD 切为短句，避免生成式解码器处理五分钟单句。
+    asr_vad_enabled: bool = Field(default=True, description="使用独立 Silero VAD 检测人声并验证无语音结果。")
     asr_vad_max_segment_s: int = Field(default=30, ge=5, le=120)
     # 同时执行的分段 ASR 任务数；实际模型实例由共享池按角色并发上限分配。
     asr_task_max_concurrency: int = Field(default=1, ge=1, le=8)

@@ -52,8 +52,8 @@ def test_runtime_locks_are_complete_and_strict() -> None:
     py311 = _load_lock("py311")
     py312 = _load_lock("py312")
 
-    assert len(py311) == 123
-    assert len(py312) == 122
+    assert len(py311) == 121
+    assert len(py312) == 120
     assert set(py311) == set(py312) | {"audioread"}
     assert "audioread" not in py312
     assert _direct_requirement_names() <= set(py312)
@@ -61,13 +61,11 @@ def test_runtime_locks_are_complete_and_strict() -> None:
     assert py312["numpy"][0] == "2.5.5"
 
 
-def test_optional_cublas_is_packaged_without_changing_cpu_lock() -> None:
-    assert "nvidia-cublas-cu12" not in _load_lock("py312")
-    assert (_lock_dir / "requirements-cublas-win-x64.in").is_file()
-    assert (_lock_dir / "requirements-cublas-win-x64.lock").is_file()
-    assert "requirements-cublas-win-x64.lock" in (_portable_dir / "specs/portable_launcher.spec").read_text(
-        encoding="utf-8"
-    )
+def test_local_asr_closure_uses_standalone_vad() -> None:
+    for target in ("py311", "py312"):
+        packages = _load_lock(target)
+        assert {"silero-vad", "onnxruntime", "funasr", "transformers"} <= packages.keys()
+        assert {"nvidia-cublas-cu12", "nvidia-cuda-nvrtc-cu12", "ctranslate2", "faster-whisper"}.isdisjoint(packages)
 
 
 def test_runtime_locks_cover_core_application_imports() -> None:
@@ -99,7 +97,7 @@ def test_runtime_locks_keep_security_upgrades_pinned() -> None:
         "brotli": "1.2.1",
         "cryptography": "51.0.1",
         "fastapi": "0.165.1",
-        "faster-whisper": "1.2.1",
+        "silero-vad": "6.3",
         "filelock": "4.3.2",
         "funasr": "1.4.29",
         "hydra-core": "1.3.8",

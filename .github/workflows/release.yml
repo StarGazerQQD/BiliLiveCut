@@ -593,6 +593,7 @@ jobs:
               Sort-Object LastWriteTime -Descending | Select-Object -First 1
             if (-not $fixturePack) { throw "Fixture Engine Pack not found" }
 
+            $env:BLC_RELEASE_SMOKE_FIXTURE_PACK = "1"
             $stdoutLog = "$root\frozen-launcher.stdout.log"
             $stderrLog = "$root\frozen-launcher.stderr.log"
             $launcherProcess = Start-Process -FilePath "$root\BiliLiveCut-Portable.exe" `

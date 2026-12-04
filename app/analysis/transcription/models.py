@@ -1,32 +1,11 @@
-"""多引擎 ASR 流水线重构)。
-
-架构:
-    音频
-    ├─ Fun-ASR-Nano : 中文语音识别 (默认主引擎)
-    ├─ Paraformer-zh : 中文文本、时间戳、标点 (次级回退或可选主引擎)
-    ├─ SenseVoice-Small : 情感、笑声、音乐、事件 (辅助特征, 与主引擎并行)
-    ├─ Whisper large-v3 / turbo : 保留切换开关, 最终兜底
-    └─ OpenAI 兼容远程转写 : 显式选择后上传音频，可按配置回退本地 Whisper
-
-使用方式:
-    backend = FunASRBackend()          # Paraformer + SenseVoice + FunASR-Nano
-    pipeline = ASRPipeline(backend)    # 含 Whisper 兜底
-    result = pipeline.transcribe(audio_path)  # 返回 ASRTranscriptResult
-
-V0.1.12.2 变更:
-    - 新增 ASRSegmentResult / ASRTranscriptResult 统一结果结构, 消除各后端置信度歧义。
-    - 不再给无置信度字段伪造 0.0, 改为 None。
-"""
+"""转写、辅助声音事件和可回读的历史识别结果。"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import Literal, Protocol
 
 from pydantic import TypeAdapter
-
-if TYPE_CHECKING:
-    pass
 
 # ═══════════════════════════════════════════════════════════
 # 统一 ASR 结果模型 (V0.1.12.2)
@@ -49,7 +28,7 @@ class EmotionEvent:
     event_type: str  # "laughter" / "music" / "applause" / "emotion:HAPPY" / ...
     start: float  # 秒, 不得为 0.0 除非整个音频为此事件 (需明确标记)
     end: float
-    confidence: float = 1.0
+    confidence: float | None = None
 
 
 @dataclass(slots=True)
@@ -125,8 +104,35 @@ class ASRTranscriptResult:
 
     # V0.1.14.11: 模型 provenance (实际解析后的模型标识)
     model_source: str = ""  # "local" / "online" / "fallback" / "remote"
-    model_catalog_id: str = ""  # Engine Pack ID (whisper/paraformer/sensevoice/funasr_nano)
+    model_catalog_id: str = ""  # 保留产生该记录的模型目录 ID
     loaded_from: str = ""  # 实际加载路径、仓库 ID 或远程服务基础地址
+
+
+def recognition_evidence(result: ASRTranscriptResult) -> dict[str, object]:
+    """保留可核对的检测结果、实际模型调用和辅助特征状态。"""
+    keys = (
+        "audio_evidence",
+        "primary_invoked",
+        "vad_backend",
+        "vad_speech_segments",
+        "sensevoice_status",
+        "sensevoice_error_type",
+        "repetition_repair",
+    )
+    evidence = {key: result.metadata[key] for key in keys if key in result.metadata}
+    evidence.update(
+        result_type=result.result_type, primary_backend=result.primary_backend, primary_status=result.primary_status
+    )
+    if result.metadata.get("sensevoice_status") == "available" or result.emotions or result.reviewed_segments:
+        evidence.update(
+            emotions=[
+                {"type": event.event_type, "start": event.start, "end": event.end, "confidence": event.confidence}
+                for event in result.emotions
+            ],
+            reviewed_segments=result.reviewed_segments,
+            engine=result.backend,
+        )
+    return evidence
 
 
 def transcript_from_payload(value: object) -> ASRTranscriptResult:
