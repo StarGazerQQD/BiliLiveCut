@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from app.accelerators.dispatcher import levenshtein_distance, review_text_statistics
+from app.analysis.asr_metrics import measure_time
 from app.analysis.model_pool import model_pool
 from app.analysis.transcription.models import (  # single source of truth — no duplicates
     ASRSegmentResult,
@@ -213,7 +214,8 @@ class FunASRBackend:
         with model_pool.use("auxiliary", self.sensevoice_identity, self._load_sensevoice) as sv:
             for start in range(0, len(samples), window):
                 stop = min(start + window, len(samples))
-                response = sv.generate(input=samples[start:stop], language="auto")
+                with measure_time("sensevoice_generate"):
+                    response = sv.generate(input=samples[start:stop], language="auto")
                 if (
                     not isinstance(response, list)
                     or len(response) != 1
@@ -257,7 +259,8 @@ class FunASRBackend:
         if hotword:
             generate_kwargs["hotwords"] = [term.strip() for term in hotword.split(",") if term.strip()]
         with model_pool.use("primary", self.nano_identity, self._load_funasr) as model:
-            result = model.generate(**generate_kwargs)
+            with measure_time("funasr_nano_generate"):
+                result = model.generate(**generate_kwargs)
         elapsed = time.time() - t0
         logger.info("Fun-ASR-Nano 转写完成, 耗时 {:.1f}s", elapsed)
 

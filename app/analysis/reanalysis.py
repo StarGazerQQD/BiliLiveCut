@@ -28,7 +28,7 @@ from app.db.entities import (
     Transcript,
 )
 from app.db.session import get_session
-from app.pipeline.stage_result import make_pipeline_key, make_stage_key
+from app.pipeline.stage_result import make_pipeline_key, make_stage_key, record_queue_entry
 from app.pipeline.task_context import event_first_context, update_event_first_context
 from app.recording.intents import terminal_settlement_pending
 
@@ -307,6 +307,7 @@ def _reset_task(task: SegmentTask, *, reason: str, rerun_asr: bool, refinement_o
             asr_mode="background" if rerun_asr else "completed",
             asr_evidence_state="pending" if rerun_asr else previous_context.get("asr_evidence_state"),
         )
+    record_queue_entry(task)
 
 
 def _session_analysis_unsettled(session_id: int) -> bool:

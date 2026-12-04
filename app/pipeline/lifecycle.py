@@ -39,6 +39,16 @@ def finish_execution(task_id: int, lease_token: str) -> None:
         _executions.discard((task_id, lease_token))
 
 
+def release_task_resources(task_id: int, lease_token: str | None) -> None:
+    """按领取轮次归还一次预算，保留同一任务的新租约。"""
+    from app.core.resource_budget import release_resources
+
+    with _task_resources_lock:
+        cost = _task_resources.pop((task_id, lease_token), None)
+    if cost:
+        release_resources(**cost)
+
+
 def execution_active(task_id: int, lease_token: str) -> bool:
     """确认原执行是否仍在本实例中，包括尚未返回的同步 LLM/媒体调用。"""
     with _executions_lock:

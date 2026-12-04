@@ -401,33 +401,41 @@ class ASRProcessPool:
         on_checkpoint: Callable[[dict[str, object]], None] | None = None,
     ) -> dict[str, Any]:
         """等待资源、运行并监管一次请求，退出确认完成后才归还槽与角色名额。"""
+        from app.analysis.asr_metrics import measure_time
         from app.core.config import Settings
+        from app.core.resource_budget import asr_has_reservation, asr_slot_limit
         from app.core.runtime_settings import process_settings
 
         config = Settings.model_validate(request["settings"])
         scope = device_failure_scope(config.model_dump())
         roles = _roles(config)
-        deadline = time.monotonic() + timeout_s
+        queued_at = time.monotonic()
+        deadline = queued_at + timeout_s
         slot: _Slot | None = None
         request = {**request, "request_id": uuid4().hex, "device_scope": scope}
         with self._condition:
-            while True:
-                self._check(deadline, check_cancelled, "resource_wait")
-                if self._closed:
-                    raise ASRShutdownError("ASR pool is stopping")
-                latest = process_settings()
-                active = sum(item.busy for item in self._slots) + len(self._starting)
-                task_id = request["context"].get("task_id")
-                same_task_active = task_id is not None and any(
-                    item.busy and item.context.get("task_id") == task_id for item in self._slots
-                )
-                if (
-                    not same_task_active
-                    and active < latest.asr_task_max_concurrency
-                    and all(self._roles.get(role, 0) < getattr(latest, f"asr_{role}_max_concurrency") for role in roles)
-                ):
-                    break
-                self._condition.wait(0.2)
+            wait_stage = "preload_pool_wait" if request.get("operation") == "preload" else "pool_wait"
+            with measure_time(wait_stage, started=queued_at):
+                while True:
+                    self._check(deadline, check_cancelled, "resource_wait")
+                    if self._closed:
+                        raise ASRShutdownError("ASR pool is stopping")
+                    latest = process_settings()
+                    limit = latest.asr_task_max_concurrency if asr_has_reservation() else asr_slot_limit(config, latest)
+                    active = sum(item.busy for item in self._slots) + len(self._starting)
+                    task_id = request["context"].get("task_id")
+                    same_task_active = task_id is not None and any(
+                        item.busy and item.context.get("task_id") == task_id for item in self._slots
+                    )
+                    if (
+                        not same_task_active
+                        and active < limit
+                        and all(
+                            self._roles.get(role, 0) < getattr(latest, f"asr_{role}_max_concurrency") for role in roles
+                        )
+                    ):
+                        break
+                    self._condition.wait(0.2)
             for item in list(self._slots):
                 if not item.busy and (not item.process.is_alive() or item.device_scope != scope):
                     self._retire(item)
@@ -641,6 +649,7 @@ class ASRProcessPool:
 
     def cleanup_idle(self) -> None:
         """回收闲置过期槽，正在推理的进程不受影响。"""
+        from app.core.resource_budget import asr_slot_limit
         from app.core.runtime_settings import process_settings
 
         config = process_settings()
@@ -675,7 +684,7 @@ class ASRProcessPool:
                 )
                 if (
                     slot.settings != latest_settings
-                    or len(self._slots) > config.asr_task_max_concurrency
+                    or len(self._slots) > asr_slot_limit(config, config)
                     or (expired and not any(getattr(config, f"asr_{role}_keep_loaded") for role in _roles(config)))
                 ):
                     self._retire(slot)

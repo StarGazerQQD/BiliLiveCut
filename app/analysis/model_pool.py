@@ -167,17 +167,17 @@ def preload_models(*, refresh: bool = True) -> None:
             loads.append(("primary", qwen.identity, qwen.load))
         if loads and settings.asr_sensevoice and settings.asr_sensevoice_enabled:
             loads.append(("auxiliary", backend.sensevoice_identity, backend._load_sensevoice))
-        from loguru import logger
-
         from app.pipeline.lifecycle import shutdown_event
 
         for role, identity, loader in loads:
             if shutdown_event.is_set():
-                break
+                from app.core.cancellation import OperationShutdownError
+
+                raise OperationShutdownError("服务关闭期间停止预加载模型")
             try:
                 with model_pool.use(role, identity, loader):
                     pass
             except (RuntimeError, OSError, ValueError, ImportError) as exc:
-                logger.opt(exception=exc).warning(
-                    "ASR 预加载失败 role={} model={} error={}", role, identity, safe_exception_summary(exc)
-                )
+                raise RuntimeError(
+                    f"ASR 预加载失败 role={role} model={identity} error={safe_exception_summary(exc)}"
+                ) from exc

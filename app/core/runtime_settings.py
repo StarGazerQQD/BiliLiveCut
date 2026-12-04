@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import wraps
@@ -181,15 +181,23 @@ def settings_scope(
         from app.core.configuration import reload_configuration
 
         reload_configuration()
-    state = _published
-    base = get_settings()
-    active = state is not None and state.base is base
-    snapshot = base.model_copy(update=(state.overrides | state.restart) if active else {}, deep=True)
-    token = _task_view.set(snapshot)
-    extras = dict(state.extras) if active else {}
-    extra_token = _task_extras.set(extras)
+    with use_configuration(capture_configuration(boundary)):
+        yield
+
+
+def capture_configuration(boundary: Literal["task", "recording"] = "task") -> ConfigurationSnapshot:
+    """一次读取已发布的设备、模型和关联配置，供资源准入及执行共同使用。"""
+    config, extras, _ = process_configuration()
+    return ConfigurationSnapshot(config, extras, boundary)
+
+
+@contextmanager
+def use_configuration(snapshot: ConfigurationSnapshot) -> Iterator[None]:
+    """将已取得的快照登记至本次执行结束。"""
+    token = _task_view.set(snapshot.settings)
+    extra_token = _task_extras.set(snapshot.extras)
     with _active_lock:
-        _active_views[id(snapshot)] = ConfigurationSnapshot(snapshot, extras, boundary)
+        _active_views[id(snapshot)] = snapshot
     try:
         yield
     finally:
@@ -220,18 +228,24 @@ def configured_task(function: Callable[P, R], *, fresh: bool = False) -> Callabl
 
     @wraps(function)
     def wrapped(*args: P.args, **kwargs: P.kwargs) -> R:
-        from contextlib import nullcontext
-
-        from app.core.config import get_settings
-        from app.core.execution import resource_scope
-        from app.core.media_usage import media_operation
-
-        state = _published
-        usage = media_operation() if state is not None and state.base is get_settings() else nullcontext()
-        with settings_scope(fresh=fresh), usage, resource_scope():
+        with configured_execution(fresh=fresh):
             return function(*args, **kwargs)
 
     return wrapped
+
+
+@contextmanager
+def configured_execution(*, fresh: bool = False, snapshot: ConfigurationSnapshot | None = None) -> Iterator[None]:
+    """在有效配置、媒体使用登记和物理资源清理范围内执行业务。"""
+    from app.core.config import get_settings
+    from app.core.execution import resource_scope
+    from app.core.media_usage import media_operation
+
+    state = _published
+    usage = media_operation() if state is not None and state.base is get_settings() else nullcontext()
+    configuration = use_configuration(snapshot) if snapshot is not None else settings_scope(fresh=fresh)
+    with configuration, usage, resource_scope():
+        yield
 
 
 def configured_entry(function: Callable[P, R]) -> Callable[P, R]:

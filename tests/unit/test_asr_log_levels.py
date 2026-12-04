@@ -113,6 +113,7 @@ def test_remote_failure_propagates_status_without_logging_response_or_success(
 
 
 async def test_optional_preload_failure_is_warning(
+    temp_db: None,
     monkeypatch: pytest.MonkeyPatch,
     captured_logs: tuple[list[LogEntry], list[ProgressEntry]],
 ) -> None:
@@ -126,3 +127,18 @@ async def test_optional_preload_failure_is_warning(
     records, _ = captured_logs
     assert any(level == "WARNING" and "ASR 预加载失败" in message for level, message, _ in records)
     assert not any(level == "ERROR" for level, _, _ in records)
+
+
+def test_unavailable_preload_reports_role_and_releases_model_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.analysis.model_pool import preload_models
+    from app.pipeline.lifecycle import shutdown_event
+
+    shutdown_event.clear()
+    monkeypatch.setenv("BLC_MODELS_DIR", str(tmp_path))
+    monkeypatch.setattr(settings, "asr_primary", "qwen3_asr")
+    with pytest.raises(RuntimeError, match="role=primary") as failure:
+        preload_models(refresh=False)
+    assert isinstance(failure.value.__cause__, FileNotFoundError)
+    assert all(entry["active_users"] == 0 for entry in model_pool.infos())

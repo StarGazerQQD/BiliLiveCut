@@ -38,7 +38,7 @@ from app.db.entities import (
     Transcript,
 )
 from app.db.session import get_session
-from app.pipeline.stage_result import make_pipeline_key, make_stage_key
+from app.pipeline.stage_result import make_pipeline_key, make_stage_key, record_queue_entry
 
 
 class TranscriptNotFoundError(LookupError):
@@ -775,6 +775,7 @@ def retranscribe_transcript(transcript_id: int) -> dict[str, int]:
             )
         else:
             _reset_task_for_transcription(task)
+        record_queue_entry(task)
         db.add(task)
         db.flush()
         if task.id is None:

@@ -486,6 +486,9 @@ def test_cancel_confirms_old_process_exit_before_retry(tmp_path: Path) -> None:
 
 
 def test_cancel_while_waiting_does_not_start_another_process(tmp_path: Path) -> None:
+    from app.analysis.asr_metrics import get_snapshot
+
+    before = get_snapshot()["timings"].get("pool_wait", {})
     pool = ASRProcessPool(sdk_process)
     cancelled = threading.Event()
 
@@ -508,6 +511,9 @@ def test_cancel_while_waiting_does_not_start_another_process(tmp_path: Path) -> 
         with pytest.raises(LeaseLostError):
             waiting.result(timeout=10)
         assert not (tmp_path / "waiting").exists()
+        measured = get_snapshot()["timings"]["pool_wait"]
+        assert measured["completed"] == before.get("completed", 0) + 1
+        assert measured["interrupted"] == before.get("interrupted", 0) + 1
         pool.shutdown(0)
         with pytest.raises(ASRShutdownError):
             active.result(timeout=15)
@@ -677,6 +683,23 @@ def test_idle_configuration_change_discards_old_process(monkeypatch: pytest.Monk
         assert not psutil.pid_exists(first["pid"])
         second = pool.execute(request(), timeout_s=15, check_cancelled=no_cancel)
         assert second["pid"] != first["pid"]
+    finally:
+        pool.shutdown(0)
+
+
+def test_lower_budget_allows_reserved_work_then_retires_idle_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core.resource_budget import reserved_asr_scope
+
+    pool = ASRProcessPool(sdk_process)
+    try:
+        monkeypatch.setattr(settings, "worker_memory_budget_mb", 1)
+        with pytest.raises(ASRTimeoutError, match="resource_wait"):
+            pool.execute(request(), timeout_s=0.1, check_cancelled=no_cancel)
+        assert not pool.infos()
+        with reserved_asr_scope():
+            result = pool.execute(request(), timeout_s=15, check_cancelled=no_cancel)
+        pool.cleanup_idle()
+        assert not psutil.pid_exists(result["pid"])
     finally:
         pool.shutdown(0)
 

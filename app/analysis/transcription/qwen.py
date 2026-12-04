@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from app.analysis.asr_metrics import measure_time
 from app.analysis.model_pool import model_pool
 from app.analysis.transcription.local_audio import transcribe_local_audio
 from app.analysis.transcription.models import ASRSegmentResult, ASRTranscriptResult
@@ -58,7 +59,8 @@ class QwenASRBackend:
                     audio=samples, prompt=initial_prompt, language=None, return_tensors="pt"
                 )
                 inputs = inputs.to(model.device, model.dtype)
-                output = model.generate(**inputs)
+                with measure_time("qwen3_asr_generate"):
+                    output = model.generate(**inputs)
                 generated = output[:, inputs["input_ids"].shape[1] :]
                 eos = model.generation_config.eos_token_id
                 end_ids = eos if isinstance(eos, list) else [eos]

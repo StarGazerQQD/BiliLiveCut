@@ -204,7 +204,8 @@ class OpenAICompatibleBackend:
                             offset_s=offset,
                             duration_s=duration,
                         )
-                        response, size = _request_chunk(client, audio, initial_prompt)
+                        with asr_metrics.measure_time("remote_chunk_request"):
+                            response, size = _request_chunk(client, audio, initial_prompt)
                     response_bytes += size
                     if response_bytes > _MAX_TOTAL_RESPONSE_BYTES:
                         raise RemoteTranscriptionError("远程 ASR 本次任务累计响应超过 8 MiB 上限")

@@ -16,7 +16,6 @@
 from __future__ import annotations
 
 import asyncio
-import threading
 import time
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -26,7 +25,16 @@ from sqlmodel import select
 
 from app.core.config import settings
 from app.core.execution import run_sync as _thread_io
+from app.core.execution import start_thread
 from app.core.media_usage import media_reference_scope
+from app.core.resource_budget import (
+    acquire_resources,
+    available_resources,
+    background_task_cost,
+    release_resources,
+    reserved_asr_scope,
+)
+from app.core.runtime_settings import capture_configuration, use_configuration
 from app.core.sanitize import safe_exception_summary
 from app.core.supervisor import remaining_shutdown, shutdown_deadline, shutdown_scope
 from app.db.entities import (
@@ -41,7 +49,10 @@ from app.db.session import get_session
 from app.pipeline.claiming import pop_and_claim, release_unstarted_claim
 from app.pipeline.lifecycle import (
     _WORKER_ID,
+    _task_resources,
+    _task_resources_lock,
     cleanup_subprocesses,
+    release_task_resources,
     shutdown_event,
 )
 from app.pipeline.scheduler import (
@@ -57,6 +68,7 @@ from app.pipeline.scheduler import (
 from app.pipeline.stage_result import (
     active_stage,
     make_stage_key,
+    record_queue_entry,
     request_cancellation,
 )
 from app.pipeline.stale_recovery import (
@@ -64,6 +76,7 @@ from app.pipeline.stale_recovery import (
     recover_stale,
     resume_stage,
 )
+from app.pipeline.storage_lifecycle import RecordingPressure, recording_pressure
 
 # ── 并发配置 ──────────────────────────────────────────────────────
 
@@ -145,6 +158,7 @@ def retry_task(task_id: int) -> bool:
         reset_recovery(db, task, all_stages=True)
         res = resume_stage(task.failed_stage or task.stage)
         task.stage = res
+        record_queue_entry(task)
         task.stage_key = make_stage_key(task.segment_id, res)
         task.attempts = 0
         task.last_error = None
@@ -242,14 +256,13 @@ def _task_to_dict(t: SegmentTask) -> dict[str, Any]:
 # ═══════════════════════════════════════════════════
 
 
-def _observe_execution(future: asyncio.Task[None]) -> None:
+def _observe_execution(future: asyncio.Future[None], *, name: str | None = None) -> None:
     """读取每个后台 Future 的异常，持久化失败也不能成为未观察的线程错误。"""
+    label = future.get_name() if isinstance(future, asyncio.Task) else name
     if future.cancelled():
-        _logger.warning("worker_execution_cancelled task={}", future.get_name())
+        _logger.warning("worker_execution_cancelled task={}", label)
     elif (exc := future.exception()) is not None:
-        _logger.opt(exception=exc).error(
-            "worker_execution_failed task={} error={}", future.get_name(), safe_exception_summary(exc)
-        )
+        _logger.opt(exception=exc).error("worker_execution_failed task={} error={}", label, safe_exception_summary(exc))
 
 
 class TaskWorker:
@@ -260,10 +273,10 @@ class TaskWorker:
     """
 
     def __init__(self) -> None:
-        self._transcribing: set[asyncio.Task[None]] = set()
-        self._analyzing: set[asyncio.Task[None]] = set()
-        self._rendering: set[asyncio.Task[None]] = set()
-        self._publishing: set[asyncio.Task[None]] = set()
+        self._transcribing: set[asyncio.Future[None]] = set()
+        self._analyzing: set[asyncio.Future[None]] = set()
+        self._rendering: set[asyncio.Future[None]] = set()
+        self._publishing: set[asyncio.Future[None]] = set()
         self._session_summaries: set[asyncio.Task[bool]] = set()
         self._segment_summaries: set[asyncio.Task[bool]] = set()
         self._segment_summary_claims: dict[asyncio.Task[bool], SegmentSummaryClaim] = {}
@@ -276,6 +289,8 @@ class TaskWorker:
         self._summary_scan_cursor = 0
         self._segment_summary_scan_cursor = ""
         self._next_maintenance = time.monotonic() + 3600
+        self._pressure = RecordingPressure()
+        self._disk_state = "unknown"
         _logger.info("TaskWorker init worker_id={}", _WORKER_ID)
 
     async def start(self) -> None:
@@ -316,10 +331,19 @@ class TaskWorker:
         """后台预加载失败后允许任务按配置重新加载所选模型。"""
         from app.analysis.transcription.isolated import preload_isolated_models
 
+        pressure = await _thread_io(recording_pressure)
+        snapshot = capture_configuration()
+        cost = background_task_cost("asr", snapshot.settings)
+        if pressure.disk_state != "ok" or not acquire_resources(**cost, recording=pressure.recording):
+            _logger.info("预加载延后，模型将在取得转写资源后按需加载")
+            return
         try:
-            await _thread_io(preload_isolated_models)
+            with use_configuration(snapshot), reserved_asr_scope():
+                await _thread_io(preload_isolated_models)
         except (RuntimeError, OSError, ValueError, ImportError) as exc:
             _logger.warning("ASR 预加载失败，任务将按配置重新加载所选模型: {}", safe_exception_summary(exc, limit=500))
+        finally:
+            release_resources(**cost)
 
     def request_stop(self) -> None:
         """只广播停止意图，不在广播期间访问数据库或等待执行。"""
@@ -349,7 +373,7 @@ class TaskWorker:
         """保留真实执行句柄直至数据库、模型与媒体资源完成清理。"""
         deadline = shutdown_deadline(settings.worker_shutdown_timeout_seconds)
         errors: list[Exception] = []
-        unfinished: set[asyncio.Task[None] | asyncio.Task[bool]] = set()
+        unfinished: set[asyncio.Future[None] | asyncio.Future[bool]] = set()
 
         if self._main_task is not None:
             self._main_task.cancel()
@@ -432,7 +456,7 @@ class TaskWorker:
             raise ExceptionGroup("Worker 关闭期间发现异常", errors)
         _logger.info("TaskWorker stopped.")
 
-    def _executions(self) -> tuple[asyncio.Task[None] | asyncio.Task[bool], ...]:
+    def _executions(self) -> tuple[asyncio.Future[None] | asyncio.Future[bool], ...]:
         tasks = (
             *self._transcribing,
             *self._analyzing,
@@ -494,19 +518,31 @@ class TaskWorker:
                 # V0.1.13: Disk protection
                 from app.pipeline.storage_lifecycle import is_safe_for_new_tasks
 
-                disk_safe = await _thread_io(is_safe_for_new_tasks)
-                if disk_safe:
+                previous_invalid = self._pressure.invalid_location_session_id
+                self._pressure = await _thread_io(recording_pressure)
+                invalid = self._pressure.invalid_location_session_id
+                if invalid is not None and invalid != previous_invalid:
+                    _logger.warning("活动场次存储位置记录无效 session={}，等待位置恢复后继续处理分段", invalid)
+                state = self._pressure.disk_state
+                if state == "ok" and not await _thread_io(is_safe_for_new_tasks):
+                    state = "clips_low"
+                if state != self._disk_state:
+                    _logger.info("后台任务磁盘状态从 {} 变为 {}", self._disk_state, state)
+                    self._disk_state = state
+                if state == "ok":
                     from app.core.settings_store import asr_task_max_concurrency
 
-                    await self._dispatch(
-                        TaskStatus.QUEUED_FOR_TRANS,
-                        self._transcribing,
-                        await _thread_io(asr_task_max_concurrency),
+                    media_stages = (
+                        (TaskStatus.QUEUED_FOR_TRANS, self._transcribing, await _thread_io(asr_task_max_concurrency)),
+                        (TaskStatus.QUEUED_FOR_ANALYSIS, self._analyzing, settings.max_analyzing),
+                        (TaskStatus.QUEUED_FOR_RENDER, self._rendering, settings.max_rendering),
                     )
-                    await self._dispatch(TaskStatus.QUEUED_FOR_ANALYSIS, self._analyzing, settings.max_analyzing)
-                    await self._dispatch(TaskStatus.QUEUED_FOR_RENDER, self._rendering, settings.max_rendering)
-                else:
-                    _logger.warning("磁盘空间不足, 跳过 transcribe/analyze/render 调度")
+                    # 活动场次的其他阶段也可先领 CPU，避免历史转写排在刚登记的直播分析前面。
+                    if self._pressure.sessions:
+                        for stage, running, limit in media_stages:
+                            await self._dispatch(stage, running, limit, recording_only=True)
+                    for stage, running, limit in media_stages:
+                        await self._dispatch(stage, running, limit)
                 await self._dispatch(TaskStatus.QUEUED_FOR_PUBLISH, self._publishing, settings.max_publishing)
                 self._transcribing = {t for t in self._transcribing if not t.done()}
                 self._analyzing = {t for t in self._analyzing if not t.done()}
@@ -612,60 +648,54 @@ class TaskWorker:
     async def _dispatch(
         self,
         queued_stage: str,
-        running: set[asyncio.Task[None]],
+        running: set[asyncio.Future[None]],
         max_concurrent: int,
+        *,
+        recording_only: bool = False,
     ) -> None:
-        _STAGE_TO_RESOURCE: dict[str, str] = {
+        stages = {
+            TaskStatus.QUEUED_FOR_TRANS: "asr",
             TaskStatus.QUEUED_FOR_ANALYSIS: "analysis",
             TaskStatus.QUEUED_FOR_RENDER: "render",
             TaskStatus.QUEUED_FOR_PUBLISH: "publish",
         }
-        resource_key = _STAGE_TO_RESOURCE.get(queued_stage)
+        resource_key = stages[queued_stage]
+        claim = partial(pop_and_claim, queued_stage)
+        if self._pressure.sessions:
+            claim = partial(
+                pop_and_claim, queued_stage, recording_sessions=self._pressure.sessions, recording_only=recording_only
+            )
         while self._running and not shutdown_event.is_set() and len(running) < max_concurrent:
-            if resource_key:
-                from app.core.resource_budget import acquire_resources, get_task_cost
-
-                cost_spec = get_task_cost(resource_key)  # dict, e.g. {"cpu": 1, "memory_mb": 500}
-                acquired = acquire_resources(**cost_spec)  # bool: True = acquired, False = insufficient
-                if not acquired:
-                    _logger.debug("资源不足, 跳过阶段 {} (resource_key={})", queued_stage, resource_key)
-                    break
-            else:
-                cost_spec = {}
-                acquired = True
+            snapshot = capture_configuration()
+            cost = background_task_cost(resource_key, snapshot.settings)
+            if not acquire_resources(**cost, recording=self._pressure.recording):
+                break
             try:
                 task = await _thread_io(
-                    partial(pop_and_claim, queued_stage),
+                    claim,
                     partial(release_unstarted_claim, queued_stage=queued_stage),
                 )
             except BaseException:
-                if acquired and cost_spec:
-                    from app.core.resource_budget import release_resources
-
-                    release_resources(**cost_spec)
+                release_resources(**cost)
                 raise
             if task is None:
-                if acquired and cost_spec:
-                    from app.core.resource_budget import release_resources
-
-                    release_resources(**cost_spec)
+                release_resources(**cost)
                 break
 
-            if acquired and cost_spec:
-                from app.pipeline.lifecycle import _task_resources, _task_resources_lock
-
-                if _task_resources_lock is None:
-                    _task_resources_lock = threading.Lock()
-                with _task_resources_lock:
-                    _task_resources[(task.id, task.lease_token)] = cost_spec
+            with _task_resources_lock:
+                _task_resources[(task.id, task.lease_token)] = cost
 
             act_stage = active_stage(queued_stage)
             lease = task.lease_token
-            t = asyncio.create_task(
-                _thread_io(partial(execute_task, task.id, act_stage, lease)),
-                name=f"task:{task.id}:segment:{task.segment_id}:{act_stage}:lease:{lease}",
+            try:
+                t = start_thread(partial(execute_task, task.id, act_stage, lease, snapshot=snapshot, claim=task))
+            except BaseException:
+                release_task_resources(task.id, lease)
+                await _thread_io(partial(release_unstarted_claim, task, queued_stage))
+                raise
+            t.add_done_callback(
+                partial(_observe_execution, name=f"task:{task.id}:segment:{task.segment_id}:{act_stage}")
             )
-            t.add_done_callback(_observe_execution)
             running.add(t)
 
     @property
@@ -681,6 +711,11 @@ class TaskWorker:
             "analyzing": len(self._analyzing),
             "rendering": len(self._rendering),
             "publishing": len(self._publishing),
+            "recording_sessions": list(self._pressure.sessions),
+            "recording_cpu_reserved": self._pressure.recording,
+            "disk_state": self._disk_state,
+            "invalid_location_session_id": self._pressure.invalid_location_session_id,
+            "available_resources": available_resources(recording=self._pressure.recording),
         }
         return counts
 
