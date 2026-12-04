@@ -49,8 +49,8 @@ ENV PKG_CONFIG_PATH=/opt/ffmpeg/lib/pkgconfig LD_LIBRARY_PATH=/opt/ffmpeg/lib
 ENV UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy UV_NO_BINARY_PACKAGE=av
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
-RUN --mount=type=bind,source=packaging/docker/uv.toml,target=/etc/uv/uv.toml \
-    uv sync --locked --no-dev --extra asr-all --extra llm --extra web --no-install-project
+COPY packaging/docker/uv.toml /etc/uv/uv.toml
+RUN uv sync --locked --no-dev --extra asr-all --extra llm --extra web --no-install-project
 
 # PyTorch 不在项目 extras 中，单独安装配套的官方 CPU wheel 和锁定依赖。
 COPY packaging/docker/requirements-cpu.lock ./requirements-cpu.lock
