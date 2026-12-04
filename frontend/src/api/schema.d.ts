@@ -2623,7 +2623,10 @@ export interface components {
         };
         /** Body_import_ass_file_api_templates_import_ass_post */
         Body_import_ass_file_api_templates_import_ass_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /**
