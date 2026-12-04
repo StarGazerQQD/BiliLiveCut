@@ -15,7 +15,7 @@ from sqlalchemy import func
 from sqlmodel import Session, select
 
 from app.analysis.transcript_windows import full_text_precision
-from app.analysis.transcription.content import refined_transcript_text, transcript_text
+from app.analysis.transcription.content import auxiliary_fields, refined_transcript_text, transcript_text
 from app.analysis.transcription.timing import stored_sentences
 from app.core.media_usage import media_reference_scope
 from app.core.runtime_settings import configured_task
@@ -53,6 +53,10 @@ class TranscriptMediaError(RuntimeError):
     """转写关联的原始媒体无法安全导出。"""
 
 
+class TranscriptMediaIdentityError(TranscriptMediaError):
+    """现有文件不能证实属于登记场次。"""
+
+
 _SOURCE_EXPORT_LOCKS: dict[int, threading.Lock] = {}
 _SOURCE_EXPORT_LOCKS_GUARD = threading.Lock()
 _GMT8 = timezone(timedelta(hours=8), name="GMT+8")
@@ -65,6 +69,7 @@ def correct_transcript(
     aliases: dict[str, str] | None = None,
     learn_dictionary: bool = True,
     actor: str = "local-admin",
+    source_message_ids: list[int] | None = None,
 ) -> dict[str, Any]:
     """保存人工转写并把可信纠错回流到当前直播间词典。"""
     corrected = corrected_text.strip()
@@ -73,7 +78,11 @@ def correct_transcript(
     if len(corrected) > 200_000:
         raise ValueError("纠正后的转写超过 200000 字符")
 
+    from app.analysis.source_history import append_revision, correction_sources, ensure_history, remember_hint_sources
+
     with get_session() as db:
+        if db.get_bind().dialect.name == "sqlite":
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
         transcript = db.get(Transcript, transcript_id)
         if transcript is None:
             raise TranscriptNotFoundError("转写不存在")
@@ -84,6 +93,8 @@ def correct_transcript(
 
         session = db.get(RecordingSession, segment.session_id)
         room = db.get(LiveRoom, session.room_id) if session is not None else None
+        ensure_history(db, transcript)
+        roots = correction_sources(db, segment, source_message_ids or [])
         original = transcript.final_text
         inferred = derive_aliases_from_correction(original, corrected)
         learned = {**inferred, **(aliases or {})}
@@ -92,8 +103,10 @@ def correct_transcript(
 
             room.room_config_json = json.dumps(learn_room_aliases(room, learned), ensure_ascii=False)
             db.add(room)
+            if roots:
+                remember_hint_sources(db, room.id, list(learned.values()), roots)
 
-        auxiliary = _decode_auxiliary(transcript.auxiliary_json)
+        auxiliary = auxiliary_fields(transcript.auxiliary_json)
         history = auxiliary.setdefault("corrections", [])
         if not isinstance(history, list) or any(not isinstance(row, dict) for row in history):
             raise ValueError("人工校正历史格式无效，无法安全追加")
@@ -109,6 +122,8 @@ def correct_transcript(
             "corrected_at": datetime.now(UTC).isoformat(),
             "learned_aliases": learned if learn_dictionary else {},
         }
+        if roots:
+            correction["source_refs"] = roots
         if "transcript_refinement" in auxiliary:
             correction["refinement"] = auxiliary.pop("transcript_refinement")
         if "asr_timing" in auxiliary:
@@ -117,11 +132,14 @@ def correct_transcript(
             correction["previous_words_json"] = transcript.words_json
         history.append(correction)
         auxiliary["manual_correction"] = {key: correction[key] for key in ("actor", "original_text", "learned_aliases")}
+        if roots:
+            auxiliary["manual_correction"]["source_refs"] = roots
         transcript.final_text = corrected
         transcript.final_text_source = "manual"
         transcript.words_json = None
         transcript.auxiliary_json = json.dumps(auxiliary, ensure_ascii=False)
         db.add(transcript)
+        append_revision(db, transcript, "manual", actor=actor)
         session_id = segment.session_id
         from app.analysis.segment_summary import request_segment_summary
 
@@ -177,16 +195,6 @@ def _clean_alias_term(value: str) -> str:
     return value[start:end]
 
 
-def _decode_auxiliary(raw: str | None) -> dict[str, Any]:
-    if not raw:
-        return {}
-    try:
-        value = json.loads(raw)
-    except (json.JSONDecodeError, TypeError):
-        return {}
-    return value if isinstance(value, dict) else {}
-
-
 def _source_file_name(file_path: str | None) -> str | None:
     """从跨平台保存的原始片段路径中提取文件名。"""
     normalized = (file_path or "").strip().replace("\\", "/")
@@ -234,7 +242,12 @@ def _registered_media(db: Session, segment: RawSegment) -> Path:
     from app.core.config import settings
     from app.core.paths import resolve_storage_path
     from app.db.entities import AppSetting
-    from app.recording.session_storage import LEGACY_FILE_PREFIX, get_locations, managed_media_root
+    from app.recording.session_storage import (
+        LEGACY_FILE_PREFIX,
+        StorageIdentityError,
+        get_locations,
+        managed_media_root,
+    )
 
     reference = segment.file_path
     try:
@@ -254,6 +267,8 @@ def _registered_media(db: Session, segment: RawSegment) -> Path:
             )
             if Path(reference).name and resolve_storage_path(reference).parent == flat_root:
                 legacy_file = resolve_storage_path(reference)
+    except StorageIdentityError as exc:
+        raise TranscriptMediaIdentityError("原片存储目录身份不符") from exc
     except (OSError, ValueError) as exc:
         raise TranscriptMediaError("原片存储目录不可用或场次身份不符") from exc
 
@@ -262,7 +277,7 @@ def _registered_media(db: Session, segment: RawSegment) -> Path:
     except ValueError as exc:
         raise TranscriptMediaError("原始片段路径无效") from exc
     if not source.is_relative_to(raw_root) and source != legacy_file:
-        raise TranscriptMediaError("原始片段不在受控录像目录内")
+        raise TranscriptMediaIdentityError("原始片段不在受控录像目录内")
     if not source.is_file():
         raise TranscriptMediaError("原始片段文件不存在")
     return source
@@ -761,7 +776,9 @@ def retranscribe_transcript(transcript_id: int) -> dict[str, int]:
             db.delete(candidate)
             db.flush()
 
-        db.delete(transcript)
+        from app.analysis.source_history import withdraw_transcript
+
+        withdraw_transcript(db, transcript)
         segment.status = SegmentStatus.RECORDED
         db.add(segment)
 

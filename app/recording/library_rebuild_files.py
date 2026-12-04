@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import math
 import re
@@ -224,6 +225,10 @@ def _index_detached_imports(
         room = _insert(db, LiveRoom(platform="local", input_url=f"import:{directory.name}"))
         started = datetime.fromtimestamp(min(path.stat().st_mtime for path, _ in media), UTC)
         sid = _insert(db, RecordingSession(room_id=room, started_at=started, status="archived"))
+        identity = evidence_identity(directory.name, "local", directory.name, started, sid)
+        identity.origin = "archive"
+        identity.library_id = f"archive-import-{directory.name}"
+        put_setting(db, f"{IDENTITY_PREFIX}{sid}", identity.model_dump_json())
         put_setting(
             db, f"{LOCATION_PREFIX}{sid}", layout.model_copy(update={"source_session_id": sid}).model_dump_json()
         )
@@ -292,6 +297,9 @@ def index_files(
         put_setting(db, f"{LOCATION_PREFIX}{sid}", layout.model_dump_json())
         identity = evidence_identity(owner, platform, header.source_id if header else "", started, physical)
         identity.origin = "archive"
+        archive_origin = owner or f"{raw.as_posix()}\0{chat.as_posix()}"
+        identity.library_id = "archive-" + hashlib.sha256(archive_origin.encode()).hexdigest()
+        identity.original_session_id = physical
         put_setting(db, f"{IDENTITY_PREFIX}{sid}", identity.model_dump_json())
         if owner:
             put_setting(db, f"{OWNER_PREFIX}{sid}", owner)

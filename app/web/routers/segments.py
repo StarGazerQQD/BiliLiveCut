@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from starlette.background import BackgroundTask
 
 from app.web.editorial_contracts import EditorialTimelineResponse
@@ -16,6 +16,7 @@ from app.web.services import dashboard as dashboard_service
 from app.web.services import rooms as rooms_service
 from app.web.services import transcripts as transcripts_service
 from app.web.services.session_directories import DirectoryKind, SessionDirectories, session_directories
+from app.web.services.source_replay import ReplayMode, ReplayTimeError, SourceReplay, replay
 from app.web.services.transcripts import (
     TranscriptMediaError,
     TranscriptNotFoundError,
@@ -41,6 +42,7 @@ class TranscriptCorrectionRequest(BaseModel):
     corrected_text: str = Field(min_length=1, max_length=200_000)
     aliases: dict[str, str] = Field(default_factory=dict)
     learn_dictionary: bool = True
+    source_message_ids: list[int] = Field(default_factory=list, max_length=32)
 
 
 class ReanalysisRequest(BaseModel):
@@ -227,6 +229,19 @@ def export_transcript_source_mp4(transcript_id: int) -> MediaFileResponse:
     )
 
 
+@router.get("/sessions/{session_id}/segments/{segment_id}/evidence")
+def get_source_replay(
+    session_id: int, segment_id: int, mode: ReplayMode = "current", at: AwareDatetime | None = None
+) -> SourceReplay:
+    """选择当前、当时或采用后续校正的分段来源记录。"""
+    try:
+        return replay(session_id, segment_id, mode, at)
+    except TranscriptNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ReplayTimeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.get("/sessions/{session_id}/segments/{segment_id}/source")
 def get_segment_source(session_id: int, segment_id: int) -> MediaFileResponse:
     """按场次和分段定位已登记的原片，用于受鉴权的可跳转播放。"""
@@ -265,6 +280,7 @@ def correct_transcript(
             aliases=payload.aliases,
             learn_dictionary=payload.learn_dictionary,
             actor=actor,
+            source_message_ids=payload.source_message_ids,
         )
     except TranscriptNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

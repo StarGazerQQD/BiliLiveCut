@@ -244,6 +244,50 @@
         "title": "ConnectionView",
         "type": "object"
       },
+      "ConsumedSource": {
+        "description": "冻结操作消费的来源角色、修订及证据根。",
+        "properties": {
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "role": {
+            "enum": [
+              "target",
+              "history",
+              "following",
+              "memory"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "roots": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Roots",
+            "type": "array"
+          },
+          "segment_id": {
+            "title": "Segment Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "role",
+          "segment_id",
+          "revision"
+        ],
+        "title": "ConsumedSource",
+        "type": "object"
+      },
       "EditorialEvidence": {
         "additionalProperties": false,
         "description": "明确记录来源和时间精度的一条不可信素材证据。",
@@ -1153,6 +1197,94 @@
           }
         },
         "title": "EvidenceDetail",
+        "type": "object"
+      },
+      "FrozenSummary": {
+        "description": "不可变的模型输入依据与成功产出，不保存运行租约。",
+        "properties": {
+          "available_at": {
+            "format": "date-time",
+            "title": "Available At",
+            "type": "string"
+          },
+          "compact_operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compact Operation"
+          },
+          "input_memory": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Input Memory",
+            "type": "array"
+          },
+          "operation": {
+            "title": "Operation",
+            "type": "string"
+          },
+          "output_memory": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Output Memory",
+            "type": "array"
+          },
+          "parent_operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Operation"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/ConsumedSource"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "stage": {
+            "enum": [
+              "compact",
+              "summary"
+            ],
+            "title": "Stage",
+            "type": "string"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          }
+        },
+        "required": [
+          "operation",
+          "stage",
+          "available_at",
+          "sources",
+          "input_memory",
+          "output_memory"
+        ],
+        "title": "FrozenSummary",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -2859,6 +2991,80 @@
         "title": "ReorderTopicRequest",
         "type": "object"
       },
+      "ReplaySource": {
+        "description": "同一项来源在冻结摘要和选定视图中的版本。",
+        "properties": {
+          "consumed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceRevision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "location": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "media_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Media Url"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "segment_id": {
+            "title": "Segment Id",
+            "type": "integer"
+          },
+          "selected": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceRevision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "available",
+              "transcript_only",
+              "unavailable",
+              "ambiguous"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "segment_id",
+          "role",
+          "consumed",
+          "selected",
+          "state",
+          "media_url"
+        ],
+        "title": "ReplaySource",
+        "type": "object"
+      },
       "ReviewDraftRequest": {
         "additionalProperties": false,
         "description": "审核草稿请求。",
@@ -3145,6 +3351,106 @@
         "title": "SessionSummaryPresentation",
         "type": "object"
       },
+      "SourceAddress": {
+        "description": "原始库与媒体编号在重建后仍保留，播放时另行解析当前库的位置。",
+        "properties": {
+          "duration_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration S"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "library": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Library"
+          },
+          "segment": {
+            "title": "Segment",
+            "type": "integer"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session"
+          },
+          "session_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Key"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "uploader": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploader"
+          }
+        },
+        "required": [
+          "library",
+          "session_key",
+          "session",
+          "segment",
+          "uploader",
+          "start",
+          "end",
+          "duration_s"
+        ],
+        "title": "SourceAddress",
+        "type": "object"
+      },
       "SourceLocation": {
         "description": "证据的稳定身份、原始时钟和对应的场次与文件时间。",
         "properties": {
@@ -3232,6 +3538,282 @@
           "time_basis"
         ],
         "title": "SourceLocation",
+        "type": "object"
+      },
+      "SourceReplay": {
+        "description": "分段修订、实际消费记录和去重后的来源。",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "compression": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FrozenSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "consumed_roots": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Consumed Roots",
+            "type": "array"
+          },
+          "evidence_roots": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Evidence Roots",
+            "type": "array"
+          },
+          "frozen": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FrozenSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mode": {
+            "enum": [
+              "current",
+              "as_of",
+              "corrected"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "revisions": {
+            "items": {
+              "$ref": "#/components/schemas/SourceRevision"
+            },
+            "title": "Revisions",
+            "type": "array"
+          },
+          "selected": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceRevision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/ReplaySource"
+            },
+            "title": "Sources",
+            "type": "array"
+          }
+        },
+        "required": [
+          "mode",
+          "at",
+          "revisions",
+          "selected",
+          "frozen",
+          "compression",
+          "sources",
+          "evidence_roots",
+          "consumed_roots"
+        ],
+        "title": "SourceReplay",
+        "type": "object"
+      },
+      "SourceRevision": {
+        "description": "一次可回放的原文状态；重写回相同正文仍是新的修订。",
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor"
+          },
+          "address": {
+            "$ref": "#/components/schemas/SourceAddress"
+          },
+          "aliases": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Aliases"
+          },
+          "available_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available At"
+          },
+          "base_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Text"
+          },
+          "correction_sources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Correction Sources",
+            "type": "array"
+          },
+          "engine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Engine"
+          },
+          "hint_sources": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Hint Sources",
+            "type": "object"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "asr",
+              "manual",
+              "withdrawn",
+              "legacy"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "model_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Id"
+          },
+          "model_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Revision"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous"
+          },
+          "prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt"
+          },
+          "sequence": {
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          },
+          "words_json": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Words Json"
+          }
+        },
+        "required": [
+          "id",
+          "sequence",
+          "previous",
+          "available_at",
+          "kind",
+          "address",
+          "text"
+        ],
+        "title": "SourceRevision",
         "type": "object"
       },
       "SourceSpan": {
@@ -3799,6 +4381,14 @@
             "default": true,
             "title": "Learn Dictionary",
             "type": "boolean"
+          },
+          "source_message_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 32,
+            "title": "Source Message Ids",
+            "type": "array"
           }
         },
         "required": [
@@ -7705,6 +8295,87 @@
           }
         },
         "summary": "Reanalyze Session"
+      }
+    },
+    "/api/sessions/{session_id}/segments/{segment_id}/evidence": {
+      "get": {
+        "description": "选择当前、当时或采用后续校正的分段来源记录。",
+        "operationId": "get_source_replay_api_sessions__session_id__segments__segment_id__evidence_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "segment_id",
+            "required": true,
+            "schema": {
+              "title": "Segment Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "mode",
+            "required": false,
+            "schema": {
+              "default": "current",
+              "enum": [
+                "current",
+                "as_of",
+                "corrected"
+              ],
+              "title": "Mode",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "at",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "At"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceReplay"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Source Replay"
       }
     },
     "/api/sessions/{session_id}/segments/{segment_id}/source": {

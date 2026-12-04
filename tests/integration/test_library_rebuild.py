@@ -34,8 +34,9 @@ from app.recording.source_clocks import CLOCK_PREFIX, MessageClock
 from app.recording.source_location import message_clocks, session_maps
 
 
-def _source(storage: Path, version: int, name: str) -> LibrarySource:
-    media = storage / "raw" / "session_1" / "part.ts"
+def _source(storage: Path, version: int, name: str, *, session_id: int = 1) -> LibrarySource:
+    relative = f"raw/session_{session_id}/part.ts"
+    media = storage / relative
     media.parent.mkdir(parents=True)
     media.write_bytes(name.encode())
     database = storage / "blc.db"
@@ -44,10 +45,10 @@ def _source(storage: Path, version: int, name: str) -> LibrarySource:
         with Session(engine) as db:
             create_schema(db)
             db.add(LiveRoom(id=1, input_url=name, platform="local", uploader_name=name))
-            db.add(RecordingSession(id=1, room_id=1))
-            db.add(RawSegment(id=1, session_id=1, seq=0, file_path="raw/session_1/part.ts"))
+            db.add(RecordingSession(id=session_id, room_id=1))
+            db.add(RawSegment(id=1, session_id=session_id, seq=0, file_path=relative))
             db.add(Transcript(id=1, segment_id=1, final_text=name))
-            db.add(Danmaku(id=1, session_id=1, room_id=1, content=name))
+            db.add(Danmaku(id=1, session_id=session_id, room_id=1, content=name))
             db.commit()
     finally:
         engine.dispose()
@@ -85,6 +86,70 @@ def test_rebuild_maps_overlapping_ids_and_keeps_original_media_and_databases(tmp
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
         assert db.execute("SELECT schema_version FROM schema_meta").fetchone() == (6,)
     assert all(hashlib.sha256(p.read_bytes()).digest() == digest for p, digest in original.items())
+
+
+def test_session_17_from_two_libraries_keeps_revision_media_and_sc_through_two_rebuilds(tmp_path: Path) -> None:
+    from app.analysis.room_config import learn_room_aliases
+    from app.analysis.source_history import (
+        correction_sources,
+        ensure_history,
+        observed_revisions,
+        prompt_sources,
+        remember_hint_sources,
+        source_address,
+    )
+    from app.db.entities import DanmakuType
+    from app.web.services.transcripts import _registered_media
+
+    inputs = [_source(tmp_path / name, 6, name, session_id=17) for name in ("left", "right")]
+    expected = {}
+    for index, source in enumerate(inputs):
+        engine = create_engine(URL.create("sqlite", database=str(source.database)))
+        try:
+            with Session(engine) as db:
+                session = db.get_one(RecordingSession, 17)
+                session.started_at = datetime(2026, 10, 21, tzinfo=UTC)
+                room = db.get_one(LiveRoom, 1)
+                room.input_url = "same-room"
+                room.room_config_json = json.dumps(learn_room_aliases(room, {"闻": "文"}))
+                msg = db.get_one(Danmaku, 1)
+                msg.msg_type = DanmakuType.SUPERCHAT
+                db.add_all([msg, session, room])
+                db.flush()
+                raw, transcript = db.get_one(RawSegment, 1), db.get_one(Transcript, 1)
+                roots = correction_sources(db, raw, [1])
+                remember_hint_sources(db, 1, ["文"], roots)
+                addr = source_address(db, raw)
+                version = ensure_history(db, transcript)[0] if index == 0 else observed_revisions(transcript, addr)[0]
+                expected[room.uploader_name] = (addr.library, addr.session_key, version.id, roots)
+                db.commit()
+        finally:
+            engine.dispose()
+    assert expected["left"][0] != expected["right"][0]
+    assert expected["left"][1] == expected["right"][1]
+    originals = {src.database: hashlib.sha256(src.database.read_bytes()).digest() for src in inputs}
+    original_roots = {str(src.storage): src.storage for src in inputs}
+    for out in (tmp_path / "merged", tmp_path / "again"):
+        rebuilt = rebuild_library(LibraryRebuild(sources=inputs), out)
+        engine = create_engine(URL.create("sqlite", database=str(rebuilt.database)))
+        try:
+            with Session(engine) as db:
+                from sqlmodel import select
+
+                raws = db.exec(select(RawSegment).order_by(RawSegment.id)).all()
+                assert len(raws) == 2
+                for raw in raws:
+                    transcript = db.exec(select(Transcript).where(Transcript.segment_id == raw.id)).one()
+                    addr = source_address(db, raw)
+                    name = addr.uploader
+                    assert addr.session == 17 and addr.segment == 1
+                    assert _registered_media(db, raw).read_text() == name
+                    assert (addr.library, addr.session_key, ensure_history(db, transcript)[0].id) == expected[name][:3]
+                    assert prompt_sources(db, raw, ["文"]) == {"文": expected[name][3]}
+        finally:
+            engine.dispose()
+        inputs = [LibrarySource(database=rebuilt.database, storage=out, directory_maps=original_roots)]
+    assert all(hashlib.sha256(path.read_bytes()).digest() == value for path, value in originals.items())
 
 
 def test_files_only_cli_preserves_archive_and_uses_manifest_timing(tmp_path: Path) -> None:

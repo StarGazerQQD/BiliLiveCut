@@ -1,4 +1,5 @@
 import { copyText } from "@/lib/clipboard";
+import { SourceReplayPanel } from "@/components/source-replay";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
@@ -765,6 +766,13 @@ export function TranscriptsPage() {
                           </p>
                         </div>
                       ) : null}
+                      {number(entry.session_id) > 0 &&
+                        number(entry.segment_id) > 0 && (
+                          <SourceReplayPanel
+                            session={number(entry.session_id)}
+                            segment={number(entry.segment_id)}
+                          />
+                        )}
                       {hasContextStatus ? (
                         <p className="mt-2 text-xs text-muted-foreground">
                           {entry.summary_status === "ready"
@@ -809,6 +817,11 @@ export function TranscriptsPage() {
                               type: "json",
                             },
                             {
+                              name: "source_message_ids",
+                              label: "参考的本场醒目留言编号（可选，每行一个）",
+                              type: "lines",
+                            },
+                            {
                               name: "learn_dictionary",
                               label: "保存到房间词典",
                               type: "boolean",
@@ -821,6 +834,18 @@ export function TranscriptsPage() {
                             learn_dictionary: true,
                           }}
                           onSubmit={async (body) => {
+                            const ids = (
+                              body.source_message_ids as string[]
+                            ).map(Number);
+                            if (
+                              ids.length > 32 ||
+                              ids.some(
+                                (id) => !Number.isSafeInteger(id) || id <= 0,
+                              )
+                            ) {
+                              throw new Error("请填写最多 32 个正整数留言编号");
+                            }
+                            body.source_message_ids = ids;
                             await send(`/api/transcripts/${id}`, "PATCH", body);
                             await cache.invalidateQueries({
                               queryKey: ["api"],
@@ -1020,7 +1045,11 @@ export function DanmakuPage() {
                   <p className="min-w-0 flex-1 break-words">
                     {text(entry.content)}
                   </p>
-                  <Badge variant="outline">{text(entry.type, "弹幕")}</Badge>
+                  <Badge variant="outline">
+                    {entry.type === "superchat" && number(entry.id) > 0
+                      ? `醒目留言 #${number(entry.id)}`
+                      : text(entry.type, "弹幕")}
+                  </Badge>
                   {entry.source_location !== undefined && (
                     <SourceLocationButton value={entry.source_location} />
                   )}

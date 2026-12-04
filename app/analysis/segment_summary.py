@@ -105,6 +105,7 @@ class SummaryStep(BaseModel):
     operation_id: str
     lease: str
     status: Literal["pending", "running", "ready", "failed"]
+    published_operation: str | None = None
     summary: str | None = None
     memory: list[MemoryItem] = Field(default_factory=list)
     history_ids: list[int] = Field(default_factory=list)
@@ -129,6 +130,7 @@ class SegmentSummaryClaim:
     memory: tuple[MemoryItem, ...]
     history_ids: tuple[int, ...]
     policy: str
+    parent_operation: str | None = None
 
 
 def summary_policy() -> str:
@@ -181,6 +183,8 @@ def request_segment_summary(db: Session, session_id: int, *, force: bool = False
 
 
 def _chunks(db: Session, session_id: int) -> list[SourceChunk]:
+    from app.analysis.source_history import revision_marker
+
     segments = db.exec(
         select(RawSegment)
         .where(RawSegment.session_id == session_id)
@@ -226,6 +230,7 @@ def _chunks(db: Session, session_id: int) -> list[SourceChunk]:
                         text,
                         transcript.words_json if transcript else None,
                         transcript.final_text_source if transcript else None,
+                        *([version] if (version := revision_marker(transcript)) else []),
                     ]
                 ),
             )
@@ -326,6 +331,7 @@ def _candidate(db: Session, queue: SummaryQueue, policy: str, now: datetime) -> 
             tuple(memory),
             tuple(history),
             policy,
+            (parent.published_operation or parent.operation_id) if parent else None,
         )
     return None
 
@@ -464,6 +470,7 @@ def _instructions(base: str, allowed: set[int], *, compact: bool = False) -> str
 @configured_entry
 def execute_segment_summary_claim(claim: SegmentSummaryClaim) -> bool:
     """在事务外调用模型，同步记账、压缩检查点及可撤销的最终提交。"""
+    from app.analysis.summary_history import save_consumption
 
     def validate(db: Session) -> None:
         _validate_claim(db, claim)
@@ -523,11 +530,12 @@ def execute_segment_summary_claim(claim: SegmentSummaryClaim) -> bool:
                     stage = "context"
                     retry_after_s = compact.retry_after_s
             else:
-                memory, history = compact.value.memory, history[-2:]
                 with get_session() as db:
                     if db.get_bind().dialect.name == "sqlite":
                         db.connection().exec_driver_sql("BEGIN IMMEDIATE")
                     step = _validate_claim(db, claim)
+                    save_consumption(db, claim, "compact", memory, history, compact.value.memory)
+                    memory, history = compact.value.memory, history[-2:]
                     step.prepared_memory, step.prepared_history_ids = memory, history
                     _put(db, f"{_STEP}{step.session_id}:{step.segment_id}", step)
                 payload = _payload(claim, memory, history)
@@ -571,6 +579,8 @@ def execute_segment_summary_claim(claim: SegmentSummaryClaim) -> bool:
                 and budget.remaining_requests > 0
             )
             if value is not None:
+                save_consumption(db, claim, "summary", memory, history, value.memory, value.summary)
+                step.published_operation = step.operation_id
                 step.status, step.summary, step.error = "ready", value.summary, None
                 step.memory, step.needs_context = value.memory, value.needs_context
                 step.history_ids = [*history, step.segment_id]
@@ -579,6 +589,7 @@ def execute_segment_summary_claim(claim: SegmentSummaryClaim) -> bool:
                 step.retry_at = datetime.now(UTC) + timedelta(seconds=retry_delay)
             elif step.previous and step.previous.get("signature") == step.signature:
                 previous = SummaryStep.model_validate(step.previous)
+                step.published_operation = previous.published_operation or previous.operation_id
                 step.status, step.summary, step.memory = "ready", previous.summary, previous.memory
                 step.history_ids, step.needs_context = previous.history_ids, previous.needs_context
                 step.error = error
@@ -616,6 +627,7 @@ def release_segment_summary(claim: SegmentSummaryClaim, *, failed: bool = False)
             step.error = "provider_error"
             if step.previous and step.previous.get("signature") == step.signature:
                 previous = SummaryStep.model_validate(step.previous)
+                step.published_operation = previous.published_operation or previous.operation_id
                 step.status, step.summary, step.memory = "ready", previous.summary, previous.memory
                 step.history_ids, step.needs_context = previous.history_ids, previous.needs_context
         _put(db, f"{_STEP}{step.session_id}:{step.segment_id}", step)

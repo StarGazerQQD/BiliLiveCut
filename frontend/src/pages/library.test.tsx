@@ -1,9 +1,10 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { DanmakuPage, TranscriptsPage } from "./library";
+import { SourceReplayPanel } from "@/components/source-replay";
 
 vi.mock("@/api/auth", () => ({
   authHeaders: () => ({}),
@@ -12,6 +13,50 @@ vi.mock("@/api/auth", () => ({
   refreshAuth: vi.fn(),
 }));
 afterEach(() => vi.unstubAllGlobals());
+
+it("requests only the selected segment and time after opening its evidence", async () => {
+  const fetcher = vi.fn(async (path: string) => {
+    const url = new URL(path, "http://localhost");
+    return Response.json({
+      mode: url.searchParams.get("mode"),
+      revisions: [],
+      sources: [],
+      selected: null,
+      frozen: null,
+      compression: null,
+      evidence_roots: [],
+      consumed_roots: [],
+    });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const client = new QueryClient();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <SourceReplayPanel session={17} segment={2} />
+    </QueryClientProvider>,
+  );
+  expect(fetcher).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByText("来源与版本"));
+  expect(await screen.findByText("该时点没有可核对的转写。")).toBeVisible();
+  const first = new URL(fetcher.mock.calls[0][0], "http://localhost");
+  expect(first.pathname).toBe("/api/sessions/17/segments/2/evidence");
+  expect(first.searchParams.get("mode")).toBe("current");
+  await userEvent.selectOptions(screen.getByLabelText("查看方式"), "as_of");
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  fireEvent.change(screen.getByLabelText("回放时点（本地时间）"), {
+    target: { value: "2026-11-04T10:15" },
+  });
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+  const second = new URL(fetcher.mock.calls[1][0], "http://localhost");
+  expect(second.searchParams.get("mode")).toBe("as_of");
+  expect(second.searchParams.get("at")).toBe(
+    new Date("2026-11-04T10:15").toISOString(),
+  );
+  await userEvent.selectOptions(screen.getByLabelText("查看方式"), "corrected");
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3));
+  view.unmount();
+  client.clear();
+});
 
 it("opens the original segment of a paid message and shows its receipt-based estimate", async () => {
   vi.stubGlobal(

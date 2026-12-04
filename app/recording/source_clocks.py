@@ -26,6 +26,8 @@ class SourceIdentity(BaseModel):
 
     namespace: str
     origin: Literal["recording", "legacy", "archive"]
+    library_id: str | None = None
+    original_session_id: int | None = None
     offsets: dict[str, int] = Field(default_factory=dict)
     attempts: list[str] = Field(default_factory=list)
 

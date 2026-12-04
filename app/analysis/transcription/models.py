@@ -7,6 +7,8 @@ from typing import Literal, Protocol
 
 from pydantic import TypeAdapter
 
+REMOTE_PROMPT_LIMIT = 4096
+
 # ═══════════════════════════════════════════════════════════
 # 统一 ASR 结果模型 (V0.1.12.2)
 # ═══════════════════════════════════════════════════════════
@@ -106,6 +108,27 @@ class ASRTranscriptResult:
     model_source: str = ""  # "local" / "online" / "fallback" / "remote"
     model_catalog_id: str = ""  # 保留产生该记录的模型目录 ID
     loaded_from: str = ""  # 实际加载路径、仓库 ID 或远程服务基础地址
+
+
+def prompt_evidence(
+    result: ASRTranscriptResult, terms: list[str], sources: dict[str, list[str]], aliases: dict[str, str]
+) -> dict[str, object]:
+    """登记引擎实际接收的提示范围，保留已应用的文本别名。"""
+    prompt = ", ".join(terms)
+    if result.metadata.get("primary_invoked") is False:
+        prompt = ""
+    elif result.backend == "openai_compatible":
+        prompt = prompt[:REMOTE_PROMPT_LIMIT]
+    used: dict[str, list[str]] = {}
+    end = 0
+    for term in terms:
+        end += len(term)
+        if end > len(prompt):
+            break
+        if term in sources:
+            used[term] = sources[term]
+        end += 2
+    return {"asr_prompt": prompt or None, "asr_hint_sources": used, "asr_aliases": aliases}
 
 
 def recognition_evidence(result: ASRTranscriptResult) -> dict[str, object]:

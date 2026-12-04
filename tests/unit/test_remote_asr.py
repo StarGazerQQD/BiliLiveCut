@@ -115,6 +115,33 @@ def test_verbose_chunks_shift_provider_word_timestamps(
     assert all(segment.normalized_confidence is None for segment in result.segments)
 
 
+def test_only_complete_hotwords_in_the_sent_request_retain_sc_sources(
+    remote_config: None, pcm_wav: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.analysis.transcription.models import ASRTranscriptResult, prompt_evidence
+
+    terms = ["甲,乙", *[str(i).zfill(80) for i in range(50)], "末尾提示"]
+    prompt = ", ".join(terms)
+    roots = {terms[0]: ["首条留言"], terms[-1]: ["末条留言"]}
+    received = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        received.append(_parts(request)["prompt"][0].decode())
+        return _response({"text": "这是一条测试转写。"})
+
+    _transport(monkeypatch, handler)
+    result = ASRPipeline().transcribe(str(pcm_wav), prompt)
+    record = prompt_evidence(result, terms, roots, {})
+    assert received == [record["asr_prompt"]] == [prompt[:4096]]
+    assert record["asr_hint_sources"] == {"甲,乙": ["首条留言"]}
+    detected = ASRTranscriptResult(text="", result_type="no_speech", metadata={"primary_invoked": False})
+    assert prompt_evidence(detected, terms, roots, {}) == {
+        "asr_prompt": None,
+        "asr_hint_sources": {},
+        "asr_aliases": {},
+    }
+
+
 def test_partial_language_evidence_remains_local_to_each_chunk(
     remote_config: None, pcm_wav: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -57,19 +57,24 @@ def _load_segment_ctx(segment_id: int) -> dict[str, Any]:
 
     :returns: 文件、提示词、所属场次与已知时间范围内的片段时长。
     """
-    from app.analysis.transcription.pipeline import _build_asr_prompt
+    from app.analysis.source_history import prompt_sources
+    from app.analysis.transcription.pipeline import _segment_hotwords
 
     with get_session() as db:
         segment = db.get(RawSegment, segment_id)
         if segment is None:
             raise ValueError(f"片段不存在: id={segment_id}")
         file_path = segment.file_path
-        initial_prompt = _build_asr_prompt(db, segment)
+        terms = _segment_hotwords(db, segment)
+        initial_prompt = ", ".join(terms) or None
+        hint_sources = prompt_sources(db, segment, terms)
         session_id = segment.session_id
         duration_s = segment_clock_duration(segment)
     return {
         "file_path": str(resolve_storage_path(file_path)),
         "initial_prompt": initial_prompt,
+        "terms": terms,
+        "hint_sources": hint_sources,
         "session_id": session_id,
         "duration_s": duration_s,
         "full_duration_s": segment.duration_s or duration_s,
@@ -89,10 +94,10 @@ def transcribe_compute(task_id: int, pipeline: ASRExecutor | None = None) -> dic
     :param task_id: SegmentTask ID。
     :returns: 纯计算产物, 包含 transcribed=True 或 error 标记。
     """
-    from app.analysis.transcription.models import recognition_evidence
+    from app.analysis.transcription.models import prompt_evidence, recognition_evidence
     from app.analysis.transcription.pipeline import (  # noqa: PLC0415
-        _apply_room_aliases,
         _refine_transcript_for_storage,
+        _segment_aliases,
         get_task_pipeline,
     )
     from app.analysis.transcription.quality import (  # noqa: PLC0415
@@ -154,8 +159,11 @@ def transcribe_compute(task_id: int, pipeline: ASRExecutor | None = None) -> dic
     require_final_result(result)
 
     # 4) 阿里别名纠错
-    text = _apply_room_aliases(result.text, segment_id)
-    final_text = _apply_room_aliases(result.final_text or result.text, segment_id)
+    from app.analysis.room_config import apply_aliases
+
+    aliases = _segment_aliases(segment_id)
+    text = apply_aliases(result.text, aliases)
+    final_text = apply_aliases(result.final_text or result.text, aliases)
     raw_text = final_text or text
     quality = assess_transcript_quality(raw_text)
     if not quality.usable:
@@ -176,6 +184,7 @@ def transcribe_compute(task_id: int, pipeline: ASRExecutor | None = None) -> dic
 
     # 6) 辅助特征 JSON
     auxiliary_payload = recognition_evidence(result)
+    auxiliary_payload.update(prompt_evidence(result, ctx["terms"], ctx["hint_sources"], aliases))
     auxiliary_payload.update(asr_timing=timing, asr_quality=transcript_quality_payload(quality))
     auxiliary_json = json.dumps(auxiliary_payload, ensure_ascii=False) if auxiliary_payload else None
 
@@ -285,7 +294,8 @@ def _transcribe_hotspot_attention(
     windows: list[object],
 ) -> dict[str, Any]:
     """先识别持久化 attention windows，不在本次任务中执行完整转写。"""
-    from app.analysis.transcription.pipeline import _apply_room_aliases  # noqa: PLC0415
+    from app.analysis.room_config import apply_aliases
+    from app.analysis.transcription.pipeline import _segment_aliases
     from app.analysis.transcription.quality import (  # noqa: PLC0415
         assess_transcript_quality,
         transcript_quality_payload,
@@ -306,7 +316,7 @@ def _transcribe_hotspot_attention(
                 end_s,
                 initial_prompt=initial_prompt,
             )
-            text = _apply_room_aliases(result.final_text or result.text, segment_id).strip()
+            text = apply_aliases(result.final_text or result.text, _segment_aliases(segment_id)).strip()
             quality = assess_transcript_quality(text)
             timing, words = asr_timing(result, "hotspot_window", start_s, end_s, text=text)
             results.append(
@@ -488,6 +498,9 @@ def commit_transcript(lease: TaskLease, compute_result: dict[str, Any], ms: int)
             db.add(transcript)
             db.flush()
             db.refresh(transcript)
+            from app.analysis.source_history import append_revision
+
+            append_revision(db, transcript, "asr")
             draft = compute_result.get("refinement_draft")
             if isinstance(draft, RefinementDraft):
                 store_refinement(db, transcript, draft)

@@ -121,7 +121,9 @@ def queue_session_reanalysis(
             _reset_task(task, reason=reason, rerun_asr=needs_asr, refinement_only=refinement_only)
             if needs_asr:
                 if rerun_asr and transcript is not None:
-                    db.delete(transcript)
+                    from app.analysis.source_history import withdraw_transcript
+
+                    withdraw_transcript(db, transcript)
                     result.retranscribe += 1
                 segment.status = SegmentStatus.RECORDED
             else:

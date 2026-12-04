@@ -8,8 +8,10 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from app.core.recording_storage import RecordingStorage
+from app.db.library_identity import LIBRARY_ID_KEY
 from app.db.schema import CURRENT_SCHEMA_VERSION
 from app.recording.danmaku_journal import _MAX_LINE_BYTES, _Cursor, _Message, _record_adapter
 from app.recording.intents import SESSION_PREFIX, RecordingExecution
@@ -322,6 +324,15 @@ def import_library(
 ) -> dict[str, Any]:
     """复制历史业务行，分别映射来源库内部主键和原文件编号。"""
     version = _verify_input(db, target)
+    library_id = _setting(db, LIBRARY_ID_KEY)
+    if library_id is None:
+        # 只读旧库没有持久 UUID；标注本次输入快照，随后嵌套重建时沿用原值。
+        path = Path(db.execute("PRAGMA database_list").fetchone()[2]).resolve(strict=True)
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        library_id = "snapshot-" + digest
+    else:
+        library_id = UUID(library_id).hex
     offsets = {table: target.execute(f"SELECT coalesce(max(id),0) FROM {table}").fetchone()[0] for table in RELATIONS}
     rooms: dict[int, int] = {}
     platforms: dict[int, str] = {}
@@ -413,6 +424,14 @@ def import_library(
                         ]
                 for kind in ("raw_segments", "danmaku", "transcripts", "highlight_candidates", "hotspot_events"):
                     identity.offsets[kind] = identity.offsets.get(kind, 0) + offsets[kind]
+                if identity.library_id is None:
+                    previous_import = _setting(db, f"library_rebuild:session:{old_id}")
+                    if previous_import and (previous_source := json.loads(previous_import).get("source")) is not None:
+                        identity.library_id = f"{library_id}-source-{previous_source}"
+                    else:
+                        identity.library_id = library_id
+                if identity.original_session_id is None and identity.origin != "archive":
+                    identity.original_session_id = physical
                 put_setting(target, f"{IDENTITY_PREFIX}{sid}", identity.model_dump_json())
                 for folder in {location.session_dir(sid, root), location.session_dir(sid, root, danmaku=True)}:
                     if folder.exists() and session_identity(folder) != owner:
@@ -451,6 +470,7 @@ def import_library(
                     if value:
                         put_setting(target, f"{prefix}{sid}", value)
                 _archive_summaries(db, target, old_id, sid, offsets["raw_segments"])
+                _copy_evidence(db, target, old_id, sid, offsets["raw_segments"])
                 prefix = f"session_title_change:{old_id}:"
                 for key, value in db.execute(
                     "SELECT key,value FROM app_settings WHERE substr(key,1,?)=?", (len(prefix), prefix)
@@ -499,6 +519,7 @@ def import_library(
                         missing += int(not path.is_file())
             _settle(table, row, number)
             target.execute(sql, tuple(row[column] for column in columns))
+    _copy_hint_sources(db, target, rooms)
     for key, value in db.execute("SELECT key,value FROM app_settings WHERE key GLOB ?", (f"{CLOCK_PREFIX}[0-9]*",)):
         old_id = int(key.removeprefix(CLOCK_PREFIX))
         if db.execute("SELECT 1 FROM danmaku WHERE id=?", (old_id,)).fetchone():
@@ -506,3 +527,49 @@ def import_library(
     for original_id, sid, room_id, physical, journal, owner in journals:
         _pending(db, target, original_id, sid, room_id, physical, journal, owner, check_cancelled)
     return {"schema": version, "id_offsets": offsets, "rooms": rooms, "missing_files": missing}
+
+
+def _copy_hint_sources(db: sqlite3.Connection, target: sqlite3.Connection, rooms: dict[int, int]) -> None:
+    from app.analysis.room_config import effective_hotwords, load_room_config
+    from app.analysis.source_history import HINT_PREFIX
+    from app.db.entities import LiveRoom
+
+    for old, new in rooms.items():
+        bindings = _setting(db, f"{HINT_PREFIX}{old}")
+        if not bindings:
+            continue
+        key = f"{HINT_PREFIX}{new}"
+        config = target.execute("SELECT room_config_json FROM live_rooms WHERE id=?", (new,)).fetchone()[0]
+        terms = set(effective_hotwords(load_room_config(LiveRoom(room_config_json=config))))
+        existing = _setting(target, key)
+        retained = json.loads(existing or "{}")
+        for term, roots in json.loads(bindings).items():
+            if term in terms:
+                retained[term] = sorted(set(retained.get(term, [])) | set(roots))
+        if retained:
+            value = json.dumps(retained, ensure_ascii=False)
+            if existing is None:
+                put_setting(target, key, value)
+            else:
+                target.execute("UPDATE app_settings SET value=? WHERE key=?", (value, key))
+
+
+def _copy_evidence(db: sqlite3.Connection, target: sqlite3.Connection, old: int, new: int, offset: int) -> None:
+    """复制不可变来源修订和冻结输入，只有当前库的分段索引随导入重映射。"""
+    from app.analysis.source_history import REVISION_PREFIX, SUMMARY_PREFIX, SourceRevision
+    from app.analysis.summary_history import FrozenSummary
+
+    for namespace in (REVISION_PREFIX, SUMMARY_PREFIX):
+        prefix = f"{namespace}{old}:"
+        for key, value in db.execute("SELECT key,value FROM app_settings WHERE key GLOB ?", (prefix + "*",)):
+            segment, suffix = key[len(prefix) :].split(":", 1)
+            if namespace == SUMMARY_PREFIX:
+                frozen = FrozenSummary.model_validate_json(value)
+                for source in frozen.sources:
+                    source.segment_id += offset
+                for item in frozen.input_memory + frozen.output_memory:
+                    item["source_ids"] = [i + offset for i in item["source_ids"]]
+                value = frozen.model_dump_json()
+            else:
+                SourceRevision.model_validate_json(value)
+            put_setting(target, f"{namespace}{new}:{int(segment) + offset}:{suffix}", value)

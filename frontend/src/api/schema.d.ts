@@ -1537,6 +1537,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/segments/{segment_id}/evidence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Source Replay
+         * @description 选择当前、当时或采用后续校正的分段来源记录。
+         */
+        get: operations["get_source_replay_api_sessions__session_id__segments__segment_id__evidence_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/segments/{segment_id}/source": {
         parameters: {
             query?: never;
@@ -2713,6 +2733,23 @@ export interface components {
             name: string;
         };
         /**
+         * ConsumedSource
+         * @description 冻结操作消费的来源角色、修订及证据根。
+         */
+        ConsumedSource: {
+            /** Revision */
+            revision: string | null;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "target" | "history" | "following" | "memory";
+            /** Roots */
+            roots?: string[];
+            /** Segment Id */
+            segment_id: number;
+        };
+        /**
          * EditorialEvidence
          * @description 明确记录来源和时间精度的一条不可信素材证据。
          */
@@ -2989,6 +3026,40 @@ export interface components {
             role?: string | null;
             /** Segment Id */
             segment_id?: number | null;
+        };
+        /**
+         * FrozenSummary
+         * @description 不可变的模型输入依据与成功产出，不保存运行租约。
+         */
+        FrozenSummary: {
+            /**
+             * Available At
+             * Format: date-time
+             */
+            available_at: string;
+            /** Compact Operation */
+            compact_operation?: string | null;
+            /** Input Memory */
+            input_memory: {
+                [key: string]: unknown;
+            }[];
+            /** Operation */
+            operation: string;
+            /** Output Memory */
+            output_memory: {
+                [key: string]: unknown;
+            }[];
+            /** Parent Operation */
+            parent_operation?: string | null;
+            /** Sources */
+            sources: components["schemas"]["ConsumedSource"][];
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "compact" | "summary";
+            /** Summary */
+            summary?: string | null;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -3695,6 +3766,26 @@ export interface components {
             event_ids: number[];
         };
         /**
+         * ReplaySource
+         * @description 同一项来源在冻结摘要和选定视图中的版本。
+         */
+        ReplaySource: {
+            consumed: components["schemas"]["SourceRevision"] | null;
+            location?: components["schemas"]["SourceLocation"] | null;
+            /** Media Url */
+            media_url: string | null;
+            /** Role */
+            role: string;
+            /** Segment Id */
+            segment_id: number;
+            selected: components["schemas"]["SourceRevision"] | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "available" | "transcript_only" | "unavailable" | "ambiguous";
+        };
+        /**
          * ReviewDraftRequest
          * @description 审核草稿请求。
          */
@@ -3813,6 +3904,28 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * SourceAddress
+         * @description 原始库与媒体编号在重建后仍保留，播放时另行解析当前库的位置。
+         */
+        SourceAddress: {
+            /** Duration S */
+            duration_s: number | null;
+            /** End */
+            end: string | null;
+            /** Library */
+            library: string | null;
+            /** Segment */
+            segment: number;
+            /** Session */
+            session: number | null;
+            /** Session Key */
+            session_key: string | null;
+            /** Start */
+            start: string | null;
+            /** Uploader */
+            uploader: string | null;
+        };
+        /**
          * SourceLocation
          * @description 证据的稳定身份、原始时钟和对应的场次与文件时间。
          */
@@ -3838,6 +3951,76 @@ export interface components {
             status: "located" | "partial" | "gap" | "ambiguous" | "unknown";
             /** Time Basis */
             time_basis: string;
+        };
+        /**
+         * SourceReplay
+         * @description 分段修订、实际消费记录和去重后的来源。
+         */
+        SourceReplay: {
+            /** At */
+            at: string | null;
+            compression: components["schemas"]["FrozenSummary"] | null;
+            /** Consumed Roots */
+            consumed_roots: string[];
+            /** Evidence Roots */
+            evidence_roots: string[];
+            frozen: components["schemas"]["FrozenSummary"] | null;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "current" | "as_of" | "corrected";
+            /** Revisions */
+            revisions: components["schemas"]["SourceRevision"][];
+            selected: components["schemas"]["SourceRevision"] | null;
+            /** Sources */
+            sources: components["schemas"]["ReplaySource"][];
+        };
+        /**
+         * SourceRevision
+         * @description 一次可回放的原文状态；重写回相同正文仍是新的修订。
+         */
+        SourceRevision: {
+            /** Actor */
+            actor?: string | null;
+            address: components["schemas"]["SourceAddress"];
+            /** Aliases */
+            aliases?: {
+                [key: string]: string;
+            } | null;
+            /** Available At */
+            available_at: string | null;
+            /** Base Text */
+            base_text?: string | null;
+            /** Correction Sources */
+            correction_sources?: string[];
+            /** Engine */
+            engine?: string | null;
+            /** Hint Sources */
+            hint_sources?: {
+                [key: string]: string[];
+            };
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "asr" | "manual" | "withdrawn" | "legacy";
+            /** Model Id */
+            model_id?: string | null;
+            /** Model Revision */
+            model_revision?: string | null;
+            /** Previous */
+            previous: string | null;
+            /** Prompt */
+            prompt?: string | null;
+            /** Sequence */
+            sequence: number;
+            /** Text */
+            text: string | null;
+            /** Words Json */
+            words_json?: string | null;
         };
         /**
          * SourceSpan
@@ -4067,6 +4250,8 @@ export interface components {
              * @default true
              */
             learn_dictionary: boolean;
+            /** Source Message Ids */
+            source_message_ids?: number[];
         };
         /**
          * TrendCollectRequest
@@ -6727,6 +6912,41 @@ export interface operations {
                     "application/json": {
                         [key: string]: number | boolean;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_source_replay_api_sessions__session_id__segments__segment_id__evidence_get: {
+        parameters: {
+            query?: {
+                mode?: "current" | "as_of" | "corrected";
+                at?: string | null;
+            };
+            header?: never;
+            path: {
+                session_id: number;
+                segment_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceReplay"];
                 };
             };
             /** @description Validation Error */

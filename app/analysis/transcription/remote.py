@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.analysis import asr_metrics
 from app.analysis.transcription.audio_normalization import inspect_pcm_audio, normalized_asr_audio_window
-from app.analysis.transcription.models import ASRSegmentResult, ASRTranscriptResult, Word
+from app.analysis.transcription.models import REMOTE_PROMPT_LIMIT, ASRSegmentResult, ASRTranscriptResult, Word
 from app.analysis.transcription.progress import report_progress
 from app.core.config import settings
 
@@ -87,7 +87,7 @@ def _request_chunk(client: httpx.Client, audio: bytes, prompt: str | None) -> tu
     if settings.asr_remote_language:
         fields["language"] = settings.asr_remote_language
     if prompt:
-        fields["prompt"] = prompt[:4096]
+        fields["prompt"] = prompt[:REMOTE_PROMPT_LIMIT]
     if settings.asr_remote_response_format == "verbose_json":
         fields["timestamp_granularities[]"] = ["word", "segment"]
     endpoint = settings.asr_remote_base_url.rstrip("/") + "/audio/transcriptions"
