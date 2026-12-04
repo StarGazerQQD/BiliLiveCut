@@ -7,6 +7,35 @@ import json
 import pytest
 
 from app.analysis.transcript_windows import extract_transcript_window
+from app.analysis.transcription.models import ASRSegmentResult, ASRTranscriptResult, Word
+from app.analysis.transcription.timing import asr_timing, stored_sentences
+
+
+def test_window_coordinates_and_provider_only_sentence_evidence() -> None:
+    result = ASRTranscriptResult(
+        text="第一句。下一句。",
+        segments=[
+            ASRSegmentResult(0, 4, "第一句。", metadata={"timestamp_source": "provider"}),
+            ASRSegmentResult(4, 7, "下一句。", words=[Word("下一句。", 4, 7)]),
+            ASRSegmentResult(0, 8, "解码块估时", metadata={"timestamp_source": "estimated_chunk"}),
+        ],
+    )
+    window, words = asr_timing(result, "hotspot_window", 20, 28)
+    assert window["sentences"] == [{"text": "第一句。", "start": 20, "end": 24}]
+    assert window["precision"] == "sentence"
+    assert words == [{"w": "下一句。", "start": 24, "end": 27}]
+    assert stored_sentences(json.dumps({"asr_timing": window})) == []
+    full, words = asr_timing(result, "full_segment", 0, 8)
+    spans = stored_sentences(json.dumps({"asr_timing": full}))
+    partial = extract_transcript_window(
+        result.text, json.dumps(words), start_s=0, end_s=7, duration_s=8, sentences=spans
+    )
+    assert partial.text == result.text and not partial.precise
+    assert partial.sentences == [{"text": "第一句。", "start": 0, "end": 4}]
+    clipped = extract_transcript_window(result.text, None, start_s=1, end_s=4, duration_s=8, sentences=spans)
+    assert not clipped.text and not clipped.sentences
+    changed, _ = asr_timing(result, "full_segment", 0, 8, text="不同的人工正文")
+    assert changed["precision"] == "segment"
 
 
 def test_refined_text_preserves_precise_partial_window_with_uneven_speech() -> None:
@@ -16,6 +45,7 @@ def test_refined_text_preserves_precise_partial_window_with_uneven_speech() -> N
     assert partial.text == "结尾一句" and partial.precise
     complete = extract_transcript_window("raw", words, start_s=0, end_s=100, duration_s=100, semantic_text=refined)
     assert complete.text == refined and len(complete.words) == 2
+    assert not complete.precise
 
 
 def test_extract_transcript_window_uses_word_timestamps() -> None:

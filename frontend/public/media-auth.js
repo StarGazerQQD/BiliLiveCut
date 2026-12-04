@@ -40,7 +40,7 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin || event.request.method !== "GET")
     return;
   if (
-    !/^\/(?:api\/clips\/\d+\/(?:video|cover)|api\/transcripts\/\d+\/source-mp4|review\/api\/\d+\/(?:preview|waveform))$/.test(
+    !/^\/(?:api\/clips\/\d+\/(?:video|cover)|api\/transcripts\/\d+\/source-mp4|api\/sessions\/\d+\/segments\/\d+\/source|review\/api\/\d+\/(?:preview|waveform))$/.test(
       url.pathname,
     )
   )

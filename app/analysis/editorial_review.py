@@ -262,6 +262,15 @@ def editorial_candidate(execution: EditorialExecutionV1 | None, *, technical_sco
     return technical_score >= threshold
 
 
+def _clip_speech_boundaries_known(result: EditorialReviewResultV1, source: EditorialReviewInputV1) -> bool:
+    """成片引用转写时，用已定位的词核对切点；句段范围只支持语义判断。"""
+    return all(
+        item.timing_precision == "word"
+        for item in source.evidence
+        if item.evidence_id in result.evidence_ids and item.type in {"asr", "context_asr"} and item.excerpts
+    )
+
+
 def final_bounds_metadata(
     review: EditorialReviewDraft,
     bounds: TimeRange | None,
@@ -287,6 +296,7 @@ def final_bounds_metadata(
         and not source.truncated
         and result.standalone is True
         and result.boundary_status == "complete"
+        and _clip_speech_boundaries_known(result, source)
     )
     error = None
     if not confirmed:
@@ -300,6 +310,8 @@ def final_bounds_metadata(
             error = "实际成片未完整覆盖判断范围，或超出已提供的连续素材。"
         elif source.truncated:
             error = "输入素材已截断，实际成片的独立理解尚未确认。"
+        elif result is not None and not _clip_speech_boundaries_known(result, source):
+            error = "所引转写缺少词级时间，成片语音边界待确认。"
         else:
             error = "模型尚未确认该范围可独立理解。"
     return {
@@ -462,7 +474,13 @@ def review_final_bounds(
     metadata["provenance"] = review.provenance.model_copy(
         update={"subsequent_attempts": [*review.provenance.subsequent_attempts, *attempts]}
     ).model_dump(mode="json")
-    confirmed = checked is not None and checked.standalone is True and checked.boundary_status == "complete"
+    confirmed = bool(
+        checked is not None
+        and fixed is not None
+        and checked.standalone is True
+        and checked.boundary_status == "complete"
+        and _clip_speech_boundaries_known(checked, fixed)
+    )
     metadata.update(
         evaluated_bounds=bounds.model_dump(mode="json"),
         bounds_complete=fixed is not None,
@@ -512,10 +530,13 @@ def confirmed_clip_result(metadata: object) -> EditorialReviewResultV1 | None:
             ):
                 return None
             result = validate_review_evidence(final.execution.result, fixed)
+            if not _clip_speech_boundaries_known(result, fixed):
+                return None
             if result.suggested_bounds is not None or result.missing_context is not None:
                 return None
         elif (
-            not source.window.contains(actual)
+            not _clip_speech_boundaries_known(result, source)
+            or not source.window.contains(actual)
             or not actual.contains(result.suggested_bounds or source.target.bounds)
             or (result.suggested_bounds is not None and metadata.get("suggested_bounds_applied") is not True)
         ):

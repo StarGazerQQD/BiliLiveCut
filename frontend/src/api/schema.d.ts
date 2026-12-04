@@ -1537,6 +1537,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/segments/{segment_id}/source": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Segment Source
+         * @description 按场次和分段定位已登记的原片，用于受鉴权的可跳转播放。
+         */
+        get: operations["get_segment_source_api_sessions__session_id__segments__segment_id__source_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/timeline": {
         parameters: {
             query?: never;
@@ -2717,7 +2737,7 @@ export interface components {
              * Timing Precision
              * @enum {string}
              */
-            timing_precision: "word" | "segment" | "event" | "unknown";
+            timing_precision: "word" | "sentence" | "segment" | "event" | "unknown";
             /**
              * Type
              * @enum {string}
@@ -2918,6 +2938,7 @@ export interface components {
             point_type: "hotspot" | "segment";
             /** Rejected */
             rejected: boolean;
+            source_location?: components["schemas"]["SourceLocation"] | null;
             /** Summary */
             summary: string;
             /** Title */
@@ -3787,6 +3808,63 @@ export interface components {
             verification?: components["schemas"]["SummaryVerificationPresentation"];
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * SourceLocation
+         * @description 证据的稳定身份、原始时钟和对应的场次与文件时间。
+         */
+        SourceLocation: {
+            /** Collected At */
+            collected_at?: string | null;
+            /** Evidence Id */
+            evidence_id: string;
+            /** Occurred At */
+            occurred_at?: string | null;
+            /** Session End S */
+            session_end_s?: number | null;
+            /** Session Id */
+            session_id: number;
+            /** Session Start S */
+            session_start_s?: number | null;
+            /** Spans */
+            spans?: components["schemas"]["SourceSpan"][];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "located" | "partial" | "gap" | "ambiguous" | "unknown";
+            /** Time Basis */
+            time_basis: string;
+        };
+        /**
+         * SourceSpan
+         * @description 一个有明确归属的文件范围，或该范围内的缺口和歧义。
+         */
+        SourceSpan: {
+            /** File Name */
+            file_name?: string | null;
+            /** Media Url */
+            media_url?: string | null;
+            /**
+             * Reconnect
+             * @default false
+             */
+            reconnect: boolean;
+            /** Segment Id */
+            segment_id?: number | null;
+            /** Session End S */
+            session_end_s?: number | null;
+            /** Session Start S */
+            session_start_s?: number | null;
+            /** Source End S */
+            source_end_s?: number | null;
+            /** Source Start S */
+            source_start_s?: number | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "located" | "gap" | "ambiguous" | "unknown";
         };
         /**
          * SplitTopicRequest
@@ -6646,6 +6724,38 @@ export interface operations {
                     "application/json": {
                         [key: string]: number | boolean;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_segment_source_api_sessions__session_id__segments__segment_id__source_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: number;
+                segment_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

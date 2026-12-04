@@ -49,6 +49,8 @@ def _lease(task_id: int):  # noqa: ANN202
 
 def test_transcribe_compute_does_not_read_undefined_settings(temp_db: None, monkeypatch: MonkeyPatch) -> None:
     """ASR 成功后应返回可提交结果，不读取不存在的转写版本配置。"""
+    import json
+
     from app.analysis.transcription import pipeline as pipeline_module
     from app.analysis.transcription.models import ASRSegmentResult, ASRTranscriptResult, Word
     from app.pipeline.workers.transcribe import transcribe_compute
@@ -84,6 +86,9 @@ def test_transcribe_compute_does_not_read_undefined_settings(temp_db: None, monk
     assert result["segment_id"] == segment_id
     assert result["text"] == "测试转写"
     assert result["primary_backend"] == "paraformer"
+    timing = json.loads(result["auxiliary_json"])["asr_timing"]
+    assert timing["scope"] == "full_segment"
+    assert timing["precision"] == "unknown"
     assert "text_version" not in result
 
 

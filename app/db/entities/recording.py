@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from pydantic import PrivateAttr
 from sqlmodel import Field, SQLModel
 
 from app.db.entities.base import DanmakuType, SegmentStatus, utcnow
+from app.recording.source_clocks import MessageClock
 
 
 class RawSegment(SQLModel, table=True):
@@ -35,6 +37,8 @@ class Danmaku(SQLModel, table=True):
     """
 
     __tablename__ = "danmaku"
+
+    _source_clock: MessageClock | None = PrivateAttr(default=None)
 
     id: int | None = Field(default=None, primary_key=True)
     session_id: int = Field(index=True, description="所属 recording_sessions.id")

@@ -7,8 +7,13 @@ import math
 import re
 from bisect import bisect_left
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from sys import float_info
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from app.analysis.transcription.timing import SentenceSpan
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +28,7 @@ class TranscriptWindow:
     text: str
     words: list[dict[str, object]]
     precise: bool
+    sentences: list[SentenceSpan] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +40,7 @@ class TimedTranscriptPart:
     text: str
     words_json: str | None = None
     semantic_text: str | None = None
+    sentences: Sequence[SentenceSpan] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,11 +104,12 @@ def extract_transcript_window(
     semantic_text: str | None = None,
     word_cache: TranscriptWindowCache | None = None,
     whole_words_only: bool = False,
+    sentences: Sequence[SentenceSpan] = (),
 ) -> TranscriptWindow:
     """只返回与指定片内时间窗重叠的转写内容。
 
-    优先使用 ASR 词级时间戳。缺少词级时间时，仅在目标覆盖完整分段时提供
-    正文；局部窗口返回空正文，避免把字符位置当作真实媒体时间。
+    优先使用 ASR 词级时间戳，词条不全的语句只在整句位于窗口内时引用。
+    仅有段级信息的正文须由窗口完整覆盖分段。
 
     :param text: 原始片段的完整转写正文。
     :param words_json: 词级时间戳 JSON。
@@ -118,14 +126,27 @@ def extract_transcript_window(
         start = min(start, duration)
         end = min(end, duration)
 
-    if word_cache is None:
+    index = None
+    if word_cache is None and not sentences:
         words = _decode_words(words_json)
         has_words = bool(words)
         selected = [word for word in words if _word_overlaps(word, start, end)]
     else:
-        index = word_cache.get(words_json)
+        index = word_cache.get(words_json) if word_cache is not None else _WordIndex.build(words_json)
         has_words = bool(index.words)
         selected = index.select(start, end)
+    # 句内缺少词时间时只引用完整位于窗口内的句子，避免越界引入前后文。
+    selected_sentences: list[SentenceSpan] = []
+    replaced: set[tuple[object, object, object]] = set()
+    for sentence in sentences:
+        if start <= sentence["start"] < sentence["end"] <= end:
+            covered = index.select(sentence["start"], sentence["end"]) if index is not None else []
+            if _same_tokens(_join_word_tokens(covered), sentence["text"]):
+                continue
+            selected_sentences.append(sentence)
+            replaced.update((word["w"], word["start"], word["end"]) for word in covered)
+    if replaced:
+        selected = [word for word in selected if (word["w"], word["start"], word["end"]) not in replaced]
     if whole_words_only:
         selected = [word for word in selected if start <= float(word["start"]) <= float(word["end"]) <= end]
     complete = duration > 0 and start <= 0 and end >= duration
@@ -135,9 +156,23 @@ def extract_transcript_window(
         return TranscriptWindow(
             text=semantic_text.strip(),
             words=selected,
-            precise=has_words,
+            precise=bool(selected)
+            and not selected_sentences
+            and _same_tokens(_join_word_tokens(selected), semantic_text),
+            sentences=selected_sentences,
         )
     if has_words:
+        if selected_sentences:
+            tokens = selected + [
+                {"w": sentence["text"], "start": sentence["start"], "end": sentence["end"]}
+                for sentence in selected_sentences
+            ]
+            return TranscriptWindow(
+                text=_join_word_tokens(sorted(tokens, key=lambda token: float(token["start"]))),
+                words=selected,
+                precise=False,
+                sentences=selected_sentences,
+            )
         return TranscriptWindow(
             text=_join_word_tokens(selected),
             words=selected,
@@ -145,10 +180,43 @@ def extract_transcript_window(
         )
 
     return TranscriptWindow(
-        text=text.strip() if complete else "",
+        text=text.strip() if complete else "\n".join(sentence["text"] for sentence in selected_sentences),
         words=[],
         precise=False,
+        sentences=selected_sentences,
     )
+
+
+def _same_tokens(left: str, right: str) -> bool:
+    return "".join(left.split()) == "".join(right.split())
+
+
+def full_text_precision(
+    text: str,
+    words_json: str | None,
+    sentences: Sequence[SentenceSpan],
+    start: float,
+    end: float | None,
+) -> Literal["word", "sentence", "segment", "unknown"]:
+    """按完整正文实际覆盖的最低精度分级；局部有词时间不代表整段精确。"""
+    if not text.strip():
+        return "unknown"
+    window = extract_transcript_window(
+        text,
+        words_json,
+        start_s=start,
+        end_s=end if end is not None else float_info.max,
+        duration_s=end or 0.0,
+        sentences=sentences,
+        whole_words_only=True,
+    )
+    if window.words and window.precise and _same_tokens(window.text, text):
+        return "word"
+    if window.sentences:
+        timed_text = window.text if window.words else "".join(sentence["text"] for sentence in window.sentences)
+        if _same_tokens(timed_text, text):
+            return "sentence"
+    return "segment" if end is not None and end > start else "unknown"
 
 
 def extract_session_transcript_window(
@@ -170,6 +238,7 @@ def extract_session_transcript_window(
 
     texts: list[str] = []
     words: list[dict[str, object]] = []
+    sentences: list[SentenceSpan] = []
     precise = True
     matched = False
     for part in sorted(parts, key=lambda item: _datetime_epoch(item.start_ts)):
@@ -191,12 +260,17 @@ def extract_session_transcript_window(
             duration_s=duration,
             semantic_text=part.semantic_text,
             word_cache=word_cache,
+            sentences=part.sentences,
         )
         if window.text:
             texts.append(window.text)
         if not window.precise:
             precise = False
         shift = (part_start - normalized_start).total_seconds()
+        for sentence in window.sentences:
+            sentences.append(
+                {"start": sentence["start"] + shift, "end": sentence["end"] + shift, "text": sentence["text"]}
+            )
         for word in window.words:
             shifted = dict(word)
             shifted["start"] = float(word["start"]) + shift
@@ -207,6 +281,7 @@ def extract_session_transcript_window(
         text="\n".join(texts).strip(),
         words=words,
         precise=matched and precise,
+        sentences=sentences,
     )
 
 

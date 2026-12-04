@@ -318,6 +318,7 @@
           "timing_precision": {
             "enum": [
               "word",
+              "sentence",
               "segment",
               "event",
               "unknown"
@@ -978,6 +979,16 @@
           "rejected": {
             "title": "Rejected",
             "type": "boolean"
+          },
+          "source_location": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "summary": {
             "title": "Summary",
@@ -3131,6 +3142,197 @@
           "status"
         ],
         "title": "SessionSummaryPresentation",
+        "type": "object"
+      },
+      "SourceLocation": {
+        "description": "证据的稳定身份、原始时钟和对应的场次与文件时间。",
+        "properties": {
+          "collected_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collected At"
+          },
+          "evidence_id": {
+            "title": "Evidence Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occurred At"
+          },
+          "session_end_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session End S"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "integer"
+          },
+          "session_start_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Start S"
+          },
+          "spans": {
+            "items": {
+              "$ref": "#/components/schemas/SourceSpan"
+            },
+            "title": "Spans",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "located",
+              "partial",
+              "gap",
+              "ambiguous",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "time_basis": {
+            "title": "Time Basis",
+            "type": "string"
+          }
+        },
+        "required": [
+          "evidence_id",
+          "session_id",
+          "status",
+          "time_basis"
+        ],
+        "title": "SourceLocation",
+        "type": "object"
+      },
+      "SourceSpan": {
+        "description": "一个有明确归属的文件范围，或该范围内的缺口和歧义。",
+        "properties": {
+          "file_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Name"
+          },
+          "media_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Media Url"
+          },
+          "reconnect": {
+            "default": false,
+            "title": "Reconnect",
+            "type": "boolean"
+          },
+          "segment_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Segment Id"
+          },
+          "session_end_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session End S"
+          },
+          "session_start_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Start S"
+          },
+          "source_end_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source End S"
+          },
+          "source_start_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Start S"
+          },
+          "status": {
+            "enum": [
+              "located",
+              "gap",
+              "ambiguous",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "SourceSpan",
         "type": "object"
       },
       "SplitTopicRequest": {
@@ -7502,6 +7704,53 @@
           }
         },
         "summary": "Reanalyze Session"
+      }
+    },
+    "/api/sessions/{session_id}/segments/{segment_id}/source": {
+      "get": {
+        "description": "按场次和分段定位已登记的原片，用于受鉴权的可跳转播放。",
+        "operationId": "get_segment_source_api_sessions__session_id__segments__segment_id__source_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "segment_id",
+            "required": true,
+            "schema": {
+              "title": "Segment Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Segment Source"
       }
     },
     "/api/sessions/{session_id}/timeline": {

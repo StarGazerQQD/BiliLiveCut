@@ -22,6 +22,7 @@ from app.analysis import llm as llm_mod
 from app.analysis.keywords import match_keywords
 from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.content import refined_transcript_text
+from app.analysis.transcription.timing import stored_sentences
 from app.clipping.core import select_covering_segments
 from app.core.cancellation import check_shutdown
 from app.core.config import settings
@@ -144,6 +145,7 @@ def gather_clip_text(candidate_id: int) -> tuple[str, str]:
             transcript.final_text,
             transcript.words_json,
             semantic_text=refined_transcript_text(transcript),
+            sentences=stored_sentences(transcript.auxiliary_json),
             start_s=max(0.0, (window_start - segment_start).total_seconds()),
             end_s=max(0.0, (window_end - segment_start).total_seconds()),
             duration_s=float(duration or 0.0),

@@ -17,6 +17,7 @@ from sqlmodel import select as _sql_select
 
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import extract_transcript_window
+from app.analysis.transcription.timing import stored_sentences
 from app.core.execution import run_sync
 from app.core.media_usage import media_reference_scope
 from app.core.sanitize import safe_exception_summary
@@ -170,6 +171,7 @@ def _candidate_transcript(
             start_s=max(0.0, -offset),
             end_s=max(0.0, candidate_duration - offset),
             duration_s=float(segment_duration or 0.0),
+            sentences=stored_sentences(transcript.auxiliary_json),
         )
         if window.text:
             texts.append(window.text)
@@ -435,6 +437,24 @@ def get_review_data(request: Request, candidate_id: int) -> dict:
             end_ts=transcript_end,
         )
         session = db.get(RecordingSession, c.session_id)
+        from app.recording.source_location import session_maps
+        from app.web.services.review_workflow import public_workflow, review_actor
+
+        actor, role = review_actor(request)
+        media = session_maps(db, [c.session_id]).get(c.session_id)
+        location = (
+            media.locate(
+                media.candidate_key(c),
+                transcript_start,
+                transcript_end,
+                time_basis="candidate_window",
+                occurred_at=c.peak_ts,
+                owner=event.segment_id,
+                allow_media=role == "admin",
+            ).model_dump(mode="json")
+            if media
+            else None
+        )
 
         # 弹幕密度数据:按 5 秒分桶。
         start = c.start_ts
@@ -539,9 +559,7 @@ def get_review_data(request: Request, candidate_id: int) -> dict:
     from app.core.config import settings
     from app.db.entities import ReviewStatus
     from app.web.services.editorial_view import editorial_presentation, legacy_model_score
-    from app.web.services.review_workflow import public_workflow, review_actor
 
-    actor, role = review_actor(request)
     reviewed = event.review_status != ReviewStatus.PENDING
     blinded = bool(settings.review_blind_mode and role == "reviewer" and (not reviewed or event.review_by == "auto"))
     if settings.review_blind_mode and role == "reviewer":
@@ -596,6 +614,7 @@ def get_review_data(request: Request, candidate_id: int) -> dict:
             **source,
         },
         "source": source,
+        "source_location": location,
         "editorial": None
         if blinded
         else editorial_presentation(hotspot=hotspot, candidate=c, event=event).model_dump(mode="json"),
@@ -816,6 +835,7 @@ def adjust_boundary(
                 proposed_start,
                 proposed_end,
                 max_duration_s=float(ClipOptions.from_settings().max_duration_s),
+                candidate_id=candidate_id,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1121,6 +1141,7 @@ def _prepare_rerender(candidate_id: int, request: Request) -> tuple[int, datetim
                 start_ts,
                 end_ts,
                 max_duration_s=float(ClipOptions.from_settings().max_duration_s),
+                candidate_id=candidate_id,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc

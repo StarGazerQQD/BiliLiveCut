@@ -28,6 +28,8 @@ from app.recording.session_storage import (
     check_journal_header,
     session_identity,
 )
+from app.recording.source_clocks import CLOCK_PREFIX, IDENTITY_PREFIX, MessageClock, bilibili_clock
+from app.recording.source_clocks import session_identity as evidence_identity
 from app.sources.bilibili.danmaku import parse_message
 from app.sources.rooms import SourceBinding, _identity_key
 
@@ -87,20 +89,18 @@ def _events(
         has_messages = False
         with _regular(journal).open("rb") as stream:
             check_journal_header(stream, physical_id, owner)
-            for line in _records(stream):
+            for index, line in enumerate(_records(stream), 1):
                 item = _record_adapter.validate_json(line)
                 if isinstance(item, _Message):
                     if platform == "bilibili" and header and str(item.room_id) != header.source_id:
                         raise ValueError("补做弹幕的房间号与原档不一致")
                     has_messages = True
-                    yield (
-                        "journal",
-                        Danmaku(
-                            session_id=session_id,
-                            room_id=item.room_id if platform == "bilibili" else room_id,
-                            **item.model_dump(exclude={"kind", "room_id"}),
-                        ),
-                    )
+                    row = item.to_row(session_id, item.room_id if platform == "bilibili" else room_id)
+                    clock = item.clock or MessageClock()
+                    if clock.archive_record is None:
+                        clock.archive_record = f"journal:{index}"
+                    row._source_clock = clock
+                    yield "journal", row
                 else:
                     yield "journal", item.evidence
         if has_messages:
@@ -108,7 +108,7 @@ def _events(
     if header:
         with _regular(archive).open("rb") as stream:
             check_archive_header(stream, physical_id, owner)
-            for line in _records(stream):
+            for index, line in enumerate(_records(stream), 1):
                 event = _ArchiveEvent.model_validate_json(line)
                 if (event.session_id, event.platform, event.source_id) != (
                     physical_id,
@@ -120,30 +120,30 @@ def _events(
                     parsed = parse_message(event.payload)
                     if parsed:
                         kind, user, content, value = parsed
-                        yield (
-                            "archive",
-                            Danmaku(
-                                session_id=session_id,
-                                room_id=int(header.source_id),
-                                ts=event.received_at,
-                                msg_type=kind,
-                                user=user,
-                                content=content,
-                                value=value,
-                            ),
+                        row = Danmaku(
+                            session_id=session_id,
+                            room_id=int(header.source_id),
+                            ts=event.received_at,
+                            msg_type=kind,
+                            user=user,
+                            content=content,
+                            value=value,
                         )
+                        row._source_clock = (bilibili_clock(event.payload) or MessageClock()).model_copy(
+                            update={"archive_record": f"archive:{index}"}
+                        )
+                        yield "archive", row
                 elif event.kind == "normalized":
                     message = DanmakuEvent.model_validate(event.payload)
-                    yield (
-                        "archive",
-                        Danmaku(
-                            session_id=session_id,
-                            room_id=room_id,
-                            ts=message.occurred_at,
-                            user=message.user_name,
-                            content=message.content,
-                        ),
+                    row = Danmaku(
+                        session_id=session_id,
+                        room_id=room_id,
+                        ts=message.occurred_at,
+                        user=message.user_name,
+                        content=message.content,
                     )
+                    row._source_clock = MessageClock(collected_at=event.received_at, archive_record=f"archive:{index}")
+                    yield "archive", row
                 else:
                     raise ValueError("原档含未支持的弹幕记录格式")
 
@@ -290,6 +290,9 @@ def index_files(
         )
         sid = _insert(db, RecordingSession(room_id=room, started_at=started, status="archived"))
         put_setting(db, f"{LOCATION_PREFIX}{sid}", layout.model_dump_json())
+        identity = evidence_identity(owner, platform, header.source_id if header else "", started, physical)
+        identity.origin = "archive"
+        put_setting(db, f"{IDENTITY_PREFIX}{sid}", identity.model_dump_json())
         if owner:
             put_setting(db, f"{OWNER_PREFIX}{sid}", owner)
         message_source = None
@@ -300,7 +303,9 @@ def index_files(
             if isinstance(item, DanmakuEvidence):
                 last_observation = item
             else:
-                _insert(db, item)
+                row_id = _insert(db, item)
+                if item._source_clock:
+                    put_setting(db, f"{CLOCK_PREFIX}{row_id}", item._source_clock.model_dump_json())
                 message_source = source
         if last_observation:
             put_setting(db, f"session_danmaku:{sid}", last_observation.model_dump_json())

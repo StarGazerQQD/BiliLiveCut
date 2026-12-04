@@ -124,6 +124,7 @@ def test_nano_generate_uses_batched_input_cache_and_sentence_timestamps(monkeypa
         (11.0, 12.5, "第一句。"),
         (12.5, 14.0, "第二句。"),
     ]
+    assert all(item.metadata.get("timestamp_source") == "provider" for item in result.segments)
 
 
 def test_nano_generate_receives_room_hotwords(monkeypatch: MonkeyPatch) -> None:

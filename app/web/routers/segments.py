@@ -227,6 +227,18 @@ def export_transcript_source_mp4(transcript_id: int) -> MediaFileResponse:
     )
 
 
+@router.get("/sessions/{session_id}/segments/{segment_id}/source")
+def get_segment_source(session_id: int, segment_id: int) -> MediaFileResponse:
+    """按场次和分段定位已登记的原片，用于受鉴权的可跳转播放。"""
+    try:
+        path = transcripts_service.play_segment_source(session_id, segment_id)
+    except TranscriptNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except TranscriptMediaError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return MediaFileResponse(path, media_type="video/webm" if path.suffix.lower() == ".webm" else "video/mp4")
+
+
 @router.post("/transcripts/{transcript_id}/retranscribe")
 def retranscribe_transcript(transcript_id: int) -> dict[str, int]:
     """安全清理旧自动分析结果并重新排队识别。"""

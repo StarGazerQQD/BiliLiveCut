@@ -25,6 +25,7 @@ from app.db.entities import (
     TaskStatus,
 )
 from app.db.session import get_session
+from app.recording.source_location import SessionMedia, session_maps
 from app.web.services.editorial_view import editorial_presentation, legacy_model_score
 from app.web.services.review_workflow import decode_features
 from app.web.services.source_identity import source_identities_for_sessions, unknown_source_identity
@@ -197,13 +198,9 @@ def get_session_timeline(
         ).all()
         pending_reanalysis = db.get(AppSetting, f"{_PENDING_REANALYSIS_PREFIX}{session_id}") is not None
         source = source_identities_for_sessions(db, [session_id]).get(session_id, unknown_source_identity())
+        media = session_maps(db, [session_id])[session_id]
 
-    origin = min(
-        [
-            datetime_epoch(session.started_at),
-            *[datetime_epoch(item.start_ts) for item in segments if item.start_ts is not None],
-        ]
-    )
+    origin = media.origin
     candidate_by_id = {candidate.id: candidate for candidate in candidates if candidate.id is not None}
     all_points: list[dict[str, Any]] = []
     for hotspot in hotspots:
@@ -218,9 +215,12 @@ def get_session_timeline(
                 event,
                 rejected=rejected,
                 origin=origin,
+                media=media,
             )
         )
-    all_points.extend(_legacy_timeline_points(candidates, event_by_candidate, records, hotspots, origin=origin))
+    all_points.extend(
+        _legacy_timeline_points(candidates, event_by_candidate, records, hotspots, origin=origin, media=media)
+    )
     all_points.sort(key=lambda point: (float(point["offset_s"]), str(point["key"])))
     points = [point for point in all_points if include_rejected or not point["rejected"]]
 
@@ -271,6 +271,7 @@ def _hotspot_timeline_point(
     *,
     rejected: bool,
     origin: float,
+    media: SessionMedia,
 ) -> dict[str, Any]:
     """把一等热点事件转换为时间线节点，并可选附加既有候选审核入口。"""
     event_features = decode_features(hotspot.features_json)
@@ -296,6 +297,13 @@ def _hotspot_timeline_point(
     span = round(max(0.0, datetime_epoch(hotspot.end_ts) - datetime_epoch(hotspot.start_ts)), 3)
     return {
         "key": f"hotspot:{hotspot.id}",
+        "source_location": media.locate(
+            media.key("hotspot_events", hotspot.id),
+            hotspot.start_ts,
+            hotspot.end_ts,
+            time_basis="event_window",
+            occurred_at=hotspot.peak_ts,
+        ).model_dump(mode="json"),
         "point_type": "hotspot",
         "hotspot_event_id": hotspot.id,
         "candidate_id": candidate.id if candidate is not None else None,
@@ -354,6 +362,7 @@ def _legacy_timeline_points(
     hotspots: list[HotspotEvent],
     *,
     origin: float,
+    media: SessionMedia | None = None,
 ) -> list[dict[str, Any]]:
     """补充旧链候选和未入选窗口，拒绝的机器判断仍可检索和重评。"""
     points: list[dict[str, Any]] = []
@@ -368,6 +377,16 @@ def _legacy_timeline_points(
         points.append(
             {
                 "key": f"candidate:{candidate.id}",
+                "source_location": media.locate(
+                    media.candidate_key(candidate),
+                    start,
+                    end,
+                    time_basis="candidate_window",
+                    occurred_at=candidate.peak_ts,
+                    owner=event.segment_id,
+                ).model_dump(mode="json")
+                if media
+                else None,
                 "point_type": "segment",
                 "hotspot_event_id": None,
                 "candidate_id": candidate.id,
@@ -406,6 +425,16 @@ def _legacy_timeline_points(
             points.append(
                 {
                     "key": f"segment:{payload['segment_id']}:{peak:.6f}",
+                    "source_location": media.locate(
+                        media.key("raw_segments", payload["segment_id"], f"window:{peak:.6f}"),
+                        start,
+                        end,
+                        time_basis="event_window",
+                        occurred_at=datetime.fromisoformat(window["peak_ts"]),
+                        owner=payload["segment_id"],
+                    ).model_dump(mode="json")
+                    if media
+                    else None,
                     "point_type": "segment",
                     "hotspot_event_id": None,
                     "candidate_id": None,

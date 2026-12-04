@@ -114,7 +114,7 @@ class EditorialEvidence(_StrictContract):
     state: EvidenceState
     start_s: Seconds | None
     end_s: Seconds | None
-    timing_precision: Literal["word", "segment", "event", "unknown"]
+    timing_precision: Literal["word", "sentence", "segment", "event", "unknown"]
     context_role: Literal["before", "event", "after", "mixed", "unknown"]
     excerpts: list[Annotated[str, Field(min_length=1, max_length=EXCERPT_MAX_CHARS, pattern=r"\S")]] = Field(
         max_length=8

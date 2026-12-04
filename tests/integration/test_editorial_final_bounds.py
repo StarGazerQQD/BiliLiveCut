@@ -41,6 +41,22 @@ def _reply(prompt: str, **_kwargs: object) -> str:
     )
 
 
+@pytest.mark.parametrize("precision", ["segment", "sentence"])
+def test_coarse_asr_keeps_actual_clip_boundaries_pending(
+    temp_db: None, monkeypatch: pytest.MonkeyPatch, precision: str
+) -> None:
+    source = _source(evidence=[_evidence(start_s=105.0, end_s=115.0, timing_precision=precision)])
+    install_editorial_service(monkeypatch, _reply)
+    budget = ModelCallBudget(max_attempts=3, max_elapsed_s=30)
+    draft = judge_editorial(lambda _: source, revision="coarse", budget=budget)
+    metadata = review_final_bounds(
+        draft, TimeRange(start_s=100.0, end_s=120.0), media_accessible=True, suggestion_applied=False, budget=budget
+    )
+    assert draft.execution.result.standalone is True
+    assert metadata["clip_standalone"] is None and metadata["clip_boundary_status"] == "uncertain"
+    assert not editorial_auto_approvable(metadata)
+
+
 def test_fixed_review_uses_only_clip_evidence_and_preserves_original_judgement(
     temp_db: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

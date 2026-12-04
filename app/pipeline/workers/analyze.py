@@ -37,6 +37,7 @@ from app.analysis.room_config import room_highlight_keywords
 from app.analysis.source_policy import session_danmaku_lag_s
 from app.analysis.transcript_windows import TranscriptWindowCache
 from app.analysis.transcription.content import refined_transcript_text
+from app.analysis.transcription.timing import stored_sentences
 from app.core.cancellation import check_cancellation, check_shutdown
 from app.core.config import settings
 from app.core.media_usage import media_reference_scope
@@ -1394,11 +1395,11 @@ def _build_hotspot_attention_windows(
     else:
         duration_s = float(segment.duration_s or settings.segment_duration_s)
     windows: list[dict[str, object]] = []
-    seen: set[str] = set()
+    seen: set[tuple[str, float, float]] = set()
     for hotspot in hotspots:
         event_key = hotspot.get("event_key")
         peak_ts = hotspot.get("peak_ts")
-        if not isinstance(event_key, str) or not event_key or event_key in seen:
+        if not isinstance(event_key, str) or not event_key:
             continue
         if not isinstance(peak_ts, datetime):
             continue
@@ -1407,12 +1408,17 @@ def _build_hotspot_attention_windows(
         end_offset_s = min(duration_s, peak_offset_s + settings.hotspot_asr_post_roll_s)
         if end_offset_s - start_offset_s < 1.0:
             continue
-        seen.add(event_key)
+        start_offset_s = round(start_offset_s, 3)
+        end_offset_s = min(duration_s, round(end_offset_s, 3))
+        identity = (event_key, start_offset_s, end_offset_s)
+        if identity in seen:
+            continue
+        seen.add(identity)
         windows.append(
             {
                 "event_key": event_key,
-                "start_offset_s": round(start_offset_s, 3),
-                "end_offset_s": min(duration_s, round(end_offset_s, 3)),
+                "start_offset_s": start_offset_s,
+                "end_offset_s": end_offset_s,
                 "status": "pending",
             }
         )
@@ -1909,6 +1915,7 @@ def _score_segment_draft(
             text=session_transcripts[item.id].final_text,
             words_json=session_transcripts[item.id].words_json,
             semantic_text=refined_transcript_text(session_transcripts[item.id]),
+            sentences=stored_sentences(session_transcripts[item.id].auxiliary_json),
         )
         for item in session_segments
         if item.id in session_transcripts and item.start_ts is not None and item.end_ts is not None

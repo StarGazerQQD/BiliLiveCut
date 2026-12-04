@@ -415,6 +415,9 @@ class FunASRBackend:
                     normalized_confidence=norm_conf,
                     confidence_available=norm_conf is not None,
                     language="zh",
+                    metadata={"timestamp_source": "provider"}
+                    if sent.get("start") is not None and sent.get("end") is not None
+                    else {},
                 )
             )
 
@@ -670,6 +673,9 @@ class FunASRBackend:
                     normalized_confidence=sentence_norm,
                     confidence_available=sentence_norm is not None,
                     language="zh",
+                    metadata={"timestamp_source": "provider"}
+                    if sentence.get("start") is not None and sentence.get("end") is not None
+                    else {},
                 )
             )
 
@@ -840,6 +846,7 @@ class FasterWhisperBackend:
                         confidence_available=True,
                         language=info.language,
                         words=seg_words,
+                        metadata={"timestamp_source": "provider"},
                     )
                 )
                 all_text.append(seg.text)

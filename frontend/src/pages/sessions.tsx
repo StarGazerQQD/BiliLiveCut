@@ -6,6 +6,7 @@ import { EditorialResult } from "@/components/editorial-result";
 import { EditorialReanalysis } from "@/components/editorial-reanalysis";
 import { SessionSummary } from "@/components/session-summary";
 import { SessionDirectoryButton } from "@/components/session-directories";
+import { SourceLocationButton } from "@/components/source-location";
 import {
   obj,
   rows,
@@ -293,6 +294,9 @@ export function SessionsPage() {
                         heading={false}
                       />
                     </div>
+                    {point.source_location !== undefined && (
+                      <SourceLocationButton value={point.source_location} />
+                    )}
                     {point.candidate_id ? (
                       <Button asChild size="sm" className="mt-4">
                         <Link to={`/review/${point.candidate_id}`}>

@@ -125,7 +125,8 @@ def test_real_media_import_is_atomic_idempotent_and_aligned(temp_db: None, monke
     from app.analysis.source_policy import session_danmaku_lag_s, session_has_danmaku
     from app.analysis.timeline import representative_danmaku
     from app.pipeline.scheduler import advance_recorded
-    from app.web.services.dashboard import dashboard_state
+    from app.web.services.dashboard import danmaku_overview, dashboard_state
+    from app.web.services.transcripts import play_segment_source
 
     import_id = _ready_import(monkeypatch)
     context = JobContext(import_id, threading.Event())
@@ -159,6 +160,12 @@ def test_real_media_import_is_atomic_idempotent_and_aligned(temp_db: None, monke
     assert session_danmaku_lag_s(session_id) == 0
     assert session_has_danmaku(session_id)
     assert representative_danmaku(session_id, start, start + timedelta(seconds=2))[0]["text"] == "第一条"
+    second = danmaku_overview(session_id=session_id)["recent"][0]["source_location"]
+    assert second["time_basis"] == "import_media_offset" and second["session_start_s"] == 8
+    span = second["spans"][0]
+    assert span["file_name"].endswith(".mkv") and span["source_start_s"] == pytest.approx(2, abs=0.01)
+    exported = play_segment_source(session_id, span["segment_id"])
+    assert exported.suffix == ".mp4" and exported.stat().st_size > 0
     buckets, _ = build_segment_signal_buckets(first_id)
     assert sum(bucket.danmaku_count or 0 for bucket in buckets) == 1
     assert dashboard_state()["rooms"] == []

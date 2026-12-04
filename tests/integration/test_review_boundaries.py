@@ -256,3 +256,59 @@ def test_validate_clip_boundary_rejects_recording_gap(temp_db: None, tmp_path: P
             base + timedelta(seconds=20),
             max_duration_s=180,
         )
+
+
+@pytest.mark.parametrize(
+    "first_duration,second_start,owner,begin,end,expected,error",
+    [
+        (10, 10, None, 5, 15, [0, 1], None),
+        (10, 10, None, 10, 15, [1], None),
+        (9.5, 10, None, 5, 15, [], "缺口"),
+        (10, 10.5, None, 5, 15, [], "缺口"),
+        (10, 5, None, 6, 9, [], "重叠"),
+        (10, 5, 1, 6, 9, [1], None),
+        (10, 5, 0, 4, 9, [0], None),
+        (10, 5, 0, 4, 14, [], "拼接"),
+        (11, 10, None, 5, 15, [], "拼接"),
+    ],
+)
+def test_render_boundaries_use_the_registered_media_spans(
+    temp_db: None,
+    tmp_path: Path,
+    first_duration: float,
+    second_start: float,
+    owner: int | None,
+    begin: int,
+    end: int,
+    expected: list[int],
+    error: str | None,
+) -> None:
+    from app.clipping.core import validate_clip_boundary
+    from app.db.entities import HighlightCandidate, HighlightEvent, RawSegment
+    from app.db.session import get_session
+
+    candidate_id, base = _seed_candidate(tmp_path)
+    with get_session() as db:
+        session_id = db.get(HighlightCandidate, candidate_id).session_id
+        first = db.exec(select(RawSegment).where(RawSegment.session_id == session_id)).one()
+        first.duration_s = first_duration
+        first.end_ts = base + timedelta(seconds=10)
+        second = RawSegment(
+            session_id=session_id,
+            seq=1,
+            file_path="other.ts",
+            start_ts=base + timedelta(seconds=second_start),
+            end_ts=base + timedelta(seconds=20),
+            duration_s=20 - second_start,
+        )
+        db.add(second)
+        db.flush()
+        event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate_id)).one()
+        event.segment_id = (first.id, second.id)[owner] if owner is not None else None
+    start_ts, end_ts = base + timedelta(seconds=begin), base + timedelta(seconds=end)
+    if error:
+        with pytest.raises(ValueError, match=error):
+            validate_clip_boundary(session_id, start_ts, end_ts, max_duration_s=180, candidate_id=candidate_id)
+    else:
+        segments = validate_clip_boundary(session_id, start_ts, end_ts, max_duration_s=180, candidate_id=candidate_id)
+        assert [seg.seq for seg in segments] == expected

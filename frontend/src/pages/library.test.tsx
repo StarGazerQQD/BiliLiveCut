@@ -13,6 +13,108 @@ vi.mock("@/api/auth", () => ({
 }));
 afterEach(() => vi.unstubAllGlobals());
 
+it("opens the original segment of a paid message and shows its receipt-based estimate", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({
+        sessions: [],
+        recent: [
+          {
+            id: 9,
+            type: "superchat",
+            content: "谢谢",
+            source_location: {
+              session_id: 7,
+              status: "located",
+              time_basis: "estimated_from_receipt",
+              collected_at: "2026-10-25T08:00:00Z",
+              spans: [
+                {
+                  status: "located",
+                  segment_id: 2,
+                  source_start_s: 1,
+                  source_end_s: 1,
+                  media_url: "/api/sessions/7/segments/2/source",
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    ),
+  );
+  const client = new QueryClient();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/?session=7"]}>
+        <DanmakuPage />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: "原片定位" }),
+  );
+  expect(screen.getByText(/按接收时间估算/)).toBeVisible();
+  expect(screen.getByLabelText("定位到原片")).toHaveAttribute(
+    "src",
+    "/api/sessions/7/segments/2/source",
+  );
+  view.unmount();
+  client.clear();
+});
+
+it("shows the searched manual text, its timing precision and earlier text versions", async () => {
+  const manual = "安静的答谢";
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      const url = new URL(path, "http://localhost");
+      expect(url.searchParams.get("q")).toBe("安静");
+      return Response.json([
+        {
+          id: 1,
+          session_id: 7,
+          scope: "full_segment",
+          timing_precision: "segment",
+          text: manual,
+          manual_text: manual,
+          refined_text: "旧整理结果",
+          raw_text: "识别原文",
+          source_location: null,
+          corrections: [
+            {
+              corrected_at: "2026-10-25T08:00:00Z",
+              actor: "审核员甲",
+              original_text: "先前正文",
+              corrected_text: manual,
+            },
+          ],
+        },
+      ]);
+    }),
+  );
+  const client = new QueryClient();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/?session=7&q=安静"]}>
+        <TranscriptsPage />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText("完整分段转写 · 段级定位")).toBeVisible();
+  expect(screen.getByText(manual, { selector: "p" })).toBeVisible();
+  await userEvent.click(screen.getByText("转写来源与校正记录"));
+  expect(screen.getByText("旧整理结果")).toBeVisible();
+  expect(screen.getByText("识别原文")).toBeVisible();
+  expect(screen.getByText(/修改前：先前正文/)).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "原片定位" }));
+  expect(screen.getByText("时间或分段未知")).toBeVisible();
+  expect(screen.queryByLabelText("定位到原片")).toBeNull();
+  view.unmount();
+  client.clear();
+});
+
 it("renders the API summary and its pending-context state beside unchanged ASR", async () => {
   vi.stubGlobal(
     "fetch",

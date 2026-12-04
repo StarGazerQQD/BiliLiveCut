@@ -21,6 +21,10 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import {
+  precisionLabels,
+  SourceLocationButton,
+} from "@/components/source-location";
+import {
   Dialog,
   DialogContent,
   DialogHeader,
@@ -657,6 +661,13 @@ export function TranscriptsPage() {
                             {text(entry.language)}
                           </Badge>
                         ) : null}
+                        {entry.scope === "full_segment" && (
+                          <Badge variant="outline">
+                            完整分段转写 ·{" "}
+                            {precisionLabels[text(entry.timing_precision)] ||
+                              precisionLabels.unknown}
+                          </Badge>
+                        )}
                         <span className="ml-auto">
                           {time(entry.created_at)}
                         </span>
@@ -684,12 +695,56 @@ export function TranscriptsPage() {
                       ) : null}
                       <p className="whitespace-pre-wrap text-sm leading-8">
                         {text(
-                          entry.corrected_text ||
-                            entry.refined_text ||
-                            entry.text,
+                          entry.text ??
+                            entry.manual_text ??
+                            entry.corrected_text ??
+                            entry.refined_text,
                           "当前分段没有可用语音文本",
                         )}
                       </p>
+                      {entry.scope === "full_segment" && (
+                        <details className="mt-3 text-sm">
+                          <summary className="cursor-pointer">
+                            转写来源与校正记录
+                          </summary>
+                          <dl className="space-y-2 py-2">
+                            <dt>原始识别</dt>
+                            <dd className="whitespace-pre-wrap">
+                              {text(entry.raw_text, "原文未记录")}
+                            </dd>
+                            {entry.refined_text != null && (
+                              <>
+                                <dt>模型整理</dt>
+                                <dd className="whitespace-pre-wrap">
+                                  {text(entry.refined_text)}
+                                </dd>
+                              </>
+                            )}
+                            {entry.manual_text != null && (
+                              <>
+                                <dt>当前人工校正</dt>
+                                <dd className="whitespace-pre-wrap">
+                                  {text(entry.manual_text)}
+                                </dd>
+                              </>
+                            )}
+                          </dl>
+                          {rows(entry.corrections).map((item, i) => (
+                            <div key={i} className="mt-2 border-l-2 pl-3">
+                              <p>
+                                {time(item.corrected_at)} ·{" "}
+                                {text(item.actor, "校正人未记录")}
+                              </p>
+                              <p className="whitespace-pre-wrap">
+                                修改前：{text(item.original_text, "未记录")}
+                              </p>
+                              <p className="whitespace-pre-wrap">
+                                修改后：{text(item.corrected_text, "未记录")}
+                              </p>
+                            </div>
+                          ))}
+                        </details>
+                      )}
                       {refinementSummary ? (
                         <div className="mt-4 rounded-xl bg-primary/5 p-4 text-xs leading-6 text-muted-foreground">
                           <p className="font-medium text-foreground">
@@ -785,15 +840,21 @@ export function TranscriptsPage() {
                           <RefreshCw className="size-3" />
                           重新转写
                         </ConfirmButton>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={!entry.source_mp4_available}
-                          onClick={() => setPreview(preview === id ? null : id)}
-                        >
-                          <Play className="size-3" />
-                          {preview === id ? "收起原片" : "查看原片"}
-                        </Button>
+                        {entry.source_location !== undefined ? (
+                          <SourceLocationButton value={entry.source_location} />
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={!entry.source_mp4_available}
+                            onClick={() =>
+                              setPreview(preview === id ? null : id)
+                            }
+                          >
+                            <Play className="size-3" />
+                            {preview === id ? "收起原片" : "查看原片"}
+                          </Button>
+                        )}
                         <Button
                           size="sm"
                           variant="ghost"
@@ -946,7 +1007,10 @@ export function DanmakuPage() {
           <Card className="gap-0 py-0 shadow-none">
             <CardContent className="divide-y px-5">
               {rows(data.recent).map((entry, index) => (
-                <div key={index} className="flex gap-4 py-3 text-sm">
+                <div
+                  key={text(entry.id, String(index))}
+                  className="flex flex-wrap items-center gap-4 py-3 text-sm"
+                >
                   <span className="shrink-0 text-xs text-muted-foreground">
                     {time(entry.ts)}
                   </span>
@@ -957,6 +1021,9 @@ export function DanmakuPage() {
                     {text(entry.content)}
                   </p>
                   <Badge variant="outline">{text(entry.type, "弹幕")}</Badge>
+                  {entry.source_location !== undefined && (
+                    <SourceLocationButton value={entry.source_location} />
+                  )}
                 </div>
               ))}
             </CardContent>

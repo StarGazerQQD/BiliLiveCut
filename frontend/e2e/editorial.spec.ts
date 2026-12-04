@@ -105,6 +105,45 @@ for (const url of ["/sessions?session=7", "/review/22"]) {
   });
 }
 
+test("keeps a reviewer's source coordinates separate from the candidate preview", async ({
+  page,
+}) => {
+  await basicRoutes(page);
+  await page.route("**/review/api/22", (route) =>
+    route.fulfill({
+      json: {
+        candidate: { id: 22, session_id: 7 },
+        viewer: { actor: "审核员", role: "reviewer", blinded: true },
+        media_url: "/review/api/22/preview",
+        source_location: {
+          session_id: 7,
+          status: "located",
+          time_basis: "candidate_window",
+          spans: [
+            {
+              status: "located",
+              file_name: "part.ts",
+              segment_id: 71,
+              source_start_s: 25.5,
+              source_end_s: 30,
+              media_url: null,
+            },
+          ],
+        },
+      },
+    }),
+  );
+  await page.goto("/review/22");
+  const preview = page.locator('video[src="/review/api/22/preview"]');
+  await expect(preview).toHaveCount(1);
+  await page.getByRole("button", { name: "原片定位" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText(/文件内 25.5–30 秒/)).toBeVisible();
+  await expect(dialog.getByText(/当前审核权限/)).toBeVisible();
+  await expect(dialog.locator("video")).toHaveCount(0);
+  await expect(preview).toHaveJSProperty("currentTime", 0);
+});
+
 test("previews exact targets before submitting and restores the persisted job", async ({
   page,
 }) => {

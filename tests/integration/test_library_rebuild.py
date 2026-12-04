@@ -5,6 +5,7 @@ import hashlib
 import json
 import sqlite3
 from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -16,10 +17,21 @@ from sqlmodel import Session, create_engine
 
 from app.cli import app
 from app.core.recording_storage import RecordingStorage
-from app.db.entities import Danmaku, LiveRoom, RawSegment, RecordingSession, Transcript
+from app.db.entities import (
+    AppSetting,
+    Danmaku,
+    HighlightCandidate,
+    HotspotEvent,
+    LiveRoom,
+    RawSegment,
+    RecordingSession,
+    Transcript,
+)
 from app.db.schema import create_schema
 from app.recording.library_rebuild import LibraryRebuild, LibrarySource, rebuild_library
 from app.recording.session_storage import LEGACY_FILE_PREFIX, LOCATION_PREFIX
+from app.recording.source_clocks import CLOCK_PREFIX, MessageClock
+from app.recording.source_location import message_clocks, session_maps
 
 
 def _source(storage: Path, version: int, name: str) -> LibrarySource:
@@ -96,6 +108,70 @@ def test_files_only_cli_preserves_archive_and_uses_manifest_timing(tmp_path: Pat
         )
         assert db.execute("SELECT content FROM danmaku").fetchone() == ("fixture message",)
     assert archive.read_bytes() == before
+
+
+def test_rebuild_retains_original_evidence_identity_and_remaps_each_hotspot_segment(tmp_path: Path) -> None:
+    sources = [_source(tmp_path / name, 6, name) for name in ("first", "second")]
+    legacy_keys = []
+    candidate_keys = []
+    stamp = datetime(2026, 1, 1, tzinfo=UTC)
+    for source in sources:
+        engine = create_engine(URL.create("sqlite", database=str(source.database)))
+        try:
+            with Session(engine) as db:
+                identity = session_maps(db, [1])[1]
+                legacy_keys.append(identity.transcript(db.get(RawSegment, 1)).evidence_id)
+                candidate = HighlightCandidate(
+                    session_id=1, peak_ts=stamp, start_ts=stamp, end_ts=stamp, dedup_hash="original"
+                )
+                db.add(candidate)
+                db.flush()
+                candidate_keys.append(identity.candidate_key(candidate))
+                db.add(AppSetting(key=f"{CLOCK_PREFIX}1", value=MessageClock(collected_at=stamp).model_dump_json()))
+                db.add(RawSegment(id=2, session_id=1, seq=1, file_path="raw/session_1/missing.ts"))
+                items = [{"id": f"observation:{seg_id}", "detail": {"segment_id": seg_id}} for seg_id in (1, 2, 99)]
+                db.add(
+                    HotspotEvent(
+                        id=1,
+                        session_id=1,
+                        event_key="shared-key",
+                        start_ts=stamp,
+                        end_ts=stamp,
+                        peak_ts=stamp,
+                        evidence_json=json.dumps({"items": items}),
+                    )
+                )
+                db.add(
+                    AppSetting(
+                        key="editorial_segment:2",
+                        value=json.dumps({"schema_version": "segment-editorial-v1", "segment_id": 2, "windows": []}),
+                    )
+                )
+                db.commit()
+        finally:
+            engine.dispose()
+    result = rebuild_library(LibraryRebuild(sources=sources), tmp_path / "recovered")
+    engine = create_engine(URL.create("sqlite", database=str(result.database)))
+    try:
+        with Session(engine) as db:
+            media = session_maps(db, [1, 2])
+            for sid, segment_id in ((1, 1), (2, 3)):
+                assert media[sid].transcript(db.get(RawSegment, segment_id)).evidence_id == legacy_keys[sid - 1]
+                assert media[sid].candidate_key(db.get(HighlightCandidate, sid)) == candidate_keys[sid - 1]
+            assert legacy_keys[0] != legacy_keys[1]
+            assert [clock.collected_at for clock in message_clocks(db, [1, 2]).values()] == [stamp, stamp]
+            second_hotspot = db.get(HotspotEvent, 2)
+            assert second_hotspot is not None
+            items = json.loads(second_hotspot.evidence_json)["items"]
+            assert [(e["id"], e["detail"]["segment_id"]) for e in items] == [
+                ("observation:1", 3),
+                ("observation:2", 4),
+                ("observation:99", None),
+            ]
+            assert items[2]["detail"]["source_segment_id"] == 99
+            assert json.loads(db.get(AppSetting, "editorial_segment:4").value)["segment_id"] == 4
+    finally:
+        engine.dispose()
 
 
 def test_invalid_source_or_existing_destination_never_publishes_partial_database(tmp_path: Path) -> None:

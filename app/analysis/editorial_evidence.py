@@ -30,9 +30,10 @@ from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.content import refined_transcript_text
 from app.analysis.transcription.quality import assess_transcript_quality
+from app.analysis.transcription.timing import stored_sentences
 from app.db.entities import HotspotEvent, RawSegment, RecordingSession, Transcript
 
-EVIDENCE_POLICY_VERSION = "bounded-evidence-v6-segment-context"
+EVIDENCE_POLICY_VERSION = "bounded-evidence-v7-sentence-context"
 AUDIENCE_PROFILE = "面向不了解该场次前后经过的普通观众，证据不足时保留人工复核。"
 PREFERENCE_VERSION = "general-audience-v1"
 _TYPES = {"asr", "context_asr", "danmaku", "audio", "sensevoice", "trend", "visual"}
@@ -116,6 +117,46 @@ def _timing(raw: Mapping[str, object], origin: float, window: TimeRange, bounds:
     return dict(start_s=lower, end_s=upper, timing_precision="event", context_role=_role(lower, upper, bounds))
 
 
+def _window_words(
+    raw: dict[str, object], origin: float, window: TimeRange, bounds: TimeRange
+) -> tuple[str, dict[str, object]] | None:
+    """将局部识别的实际词时间转换为场次秒，只引用完整位于输入范围内的词。"""
+    detail = raw.get("detail")
+    if raw.get("type") != "asr" or not isinstance(detail, dict):
+        return None
+    timing = detail.get("asr_timing")
+    if not isinstance(timing, dict) or timing.get("scope") != "hotspot_window":
+        return None
+    if (
+        timing.get("coordinate") != "source_segment_seconds"
+        or timing.get("precision") != "word"
+        or not timing.get("words")
+    ):
+        return None
+    offset, end, utc_start = detail.get("start_offset_s"), detail.get("end_offset_s"), raw.get("start_ts")
+    if not isinstance(utc_start, str) or type(offset) not in {float, int} or type(end) not in {float, int}:
+        return None
+    try:
+        zero = datetime_epoch(datetime.fromisoformat(utc_start)) - origin - offset
+        selected = extract_transcript_window(
+            "",
+            json.dumps(timing["words"]),
+            start_s=max(offset, window.start_s - zero),
+            end_s=min(end, window.end_s - zero),
+            duration_s=end,
+            whole_words_only=True,
+        )
+    except ValueError:
+        return None
+    if not selected.words or not selected.text:
+        return None
+    lower = zero + min(float(word["start"]) for word in selected.words)
+    upper = zero + max(float(word["end"]) for word in selected.words)
+    return selected.text, dict(
+        start_s=lower, end_s=upper, timing_precision="word", context_role=_role(lower, upper, bounds)
+    )
+
+
 def _recording_ranges(segments: list[RawSegment], origin: float) -> list[TimeRange]:
     pairs = sorted(
         (datetime_epoch(item.start_ts) - origin, datetime_epoch(item.end_ts) - origin)
@@ -169,20 +210,25 @@ def _context_window(
                 end_s=upper - start,
                 duration_s=end - start,
                 whole_words_only=whole_words_only,
+                sentences=stored_sentences(transcript.auxiliary_json),
             )
         except ValueError:
             selected = None
             problem = "词级时间数据无效，未采用比例裁剪文本"
         text = ""
-        if selected is not None and selected.precise and selected.words:
-            word_start = start + min(float(word["start"]) for word in selected.words)
-            word_end = start + max(float(word["end"]) for word in selected.words)
+        if selected is not None and (selected.words or selected.sentences):
+            ranges = [(float(word["start"]), float(word["end"])) for word in selected.words]
+            ranges.extend((sentence["start"], sentence["end"]) for sentence in selected.sentences)
+            word_start = start + min(lower_s for lower_s, _ in ranges)
+            word_end = start + max(upper_s for _, upper_s in ranges)
             if lower <= word_start <= word_end <= upper:
-                text = selected.text
+                text = (
+                    selected.text if selected.words else "\n".join(sentence["text"] for sentence in selected.sentences)
+                )
                 timing = dict(
                     start_s=word_start,
                     end_s=word_end,
-                    timing_precision="word",
+                    timing_precision="sentence" if selected.sentences else "word",
                     context_role=_role(word_start, word_end, bounds),
                 )
             else:
@@ -226,7 +272,7 @@ def _context(
     result, truncated = _context_window(db, segments, origin, window, bounds, limit)
     by_id = {segment.id: segment for segment in segments}
     for item in list(result):
-        if item.timing_precision != "word" or item.context_role != "mixed":
+        if item.timing_precision not in {"sentence", "word"} or item.context_role != "mixed":
             continue
         segment = by_id.get(item.detail.segment_id)
         if segment is None:
@@ -245,7 +291,7 @@ def _context(
             result.extend(
                 part.model_copy(update={"evidence_id": f"{part.evidence_id}:{role}"})
                 for part in parts
-                if part.timing_precision == "word" and part.excerpts
+                if part.timing_precision in {"sentence", "word"} and part.excerpts
             )
     return result, truncated
 
@@ -297,7 +343,8 @@ def build_event_input(
     for index, raw in enumerate(raw_items[:128]):
         if not isinstance(raw, dict) or raw.get("type") not in _TYPES:
             continue
-        timing = _timing(raw, origin, window, bounds)
+        aligned = _window_words(raw, origin, window, bounds)
+        timing = aligned[1] if aligned is not None else _timing(raw, origin, window, bounds)
         if timing is None:
             truncated = True
             continue
@@ -313,7 +360,7 @@ def build_event_input(
         state = "missing" if state == "unavailable" else state
         if state not in _STATES:
             state = "degraded"
-        values = raw.get("excerpts", [])
+        values = [aligned[0]] if aligned is not None else raw.get("excerpts", [])
         if isinstance(values, list):
             truncated = (
                 truncated

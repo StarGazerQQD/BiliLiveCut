@@ -104,6 +104,16 @@ it("does not retain credentials after the source page logs out", async () => {
   ).toBe(false);
 });
 
+it("preserves the Range header and page credentials for registered segment media", async () => {
+  const current = worker(new Map([["tab-1", page(token)]]));
+  await current.request("tab-1", "/api/sessions/42/segments/7/source", {
+    headers: { Range: "bytes=8-15" },
+  });
+  const forwarded = current.fetch.mock.calls[0][0] as Request;
+  expect(forwarded.headers.get("Range")).toBe("bytes=8-15");
+  expect(forwarded.headers.get("Authorization")).toBe(token);
+});
+
 it.each([
   undefined,
   null,
@@ -166,6 +176,8 @@ it("ignores cross-origin, non-media and write requests", () => {
     ["https://other.test/api/clips/1/video", "GET"],
     ["/api/dashboard", "GET"],
     ["/api/clips/1/video", "POST"],
+    ["/api/sessions/42/segments/7/source/extra", "GET"],
+    ["/api/sessions/42/segments/7/source", "POST"],
   ])
     expect(current.request("tab-1", path, { method })).toBeUndefined();
   expect(current.get).not.toHaveBeenCalled();

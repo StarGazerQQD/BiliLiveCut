@@ -14,7 +14,9 @@ from uuid import uuid4
 from sqlalchemy import func
 from sqlmodel import Session, select
 
+from app.analysis.transcript_windows import full_text_precision
 from app.analysis.transcription.content import refined_transcript_text, transcript_text
+from app.analysis.transcription.timing import stored_sentences
 from app.core.media_usage import media_reference_scope
 from app.core.runtime_settings import configured_task
 from app.core.sanitize import safe_exception_summary, sanitize_diagnostic
@@ -92,12 +94,29 @@ def correct_transcript(
             db.add(room)
 
         auxiliary = _decode_auxiliary(transcript.auxiliary_json)
-        auxiliary.pop("transcript_refinement", None)
-        auxiliary["manual_correction"] = {
+        history = auxiliary.setdefault("corrections", [])
+        if not isinstance(history, list) or any(not isinstance(row, dict) for row in history):
+            raise ValueError("人工校正历史格式无效，无法安全追加")
+        previous = auxiliary.get("manual_correction")
+        if not history and isinstance(previous, dict):
+            history.append({**previous, "corrected_text": original})
+        if transcript.base_text is None and transcript.final_text_source != "manual":
+            transcript.base_text = original
+        correction = {
             "actor": actor,
             "original_text": original,
+            "corrected_text": corrected,
+            "corrected_at": datetime.now(UTC).isoformat(),
             "learned_aliases": learned if learn_dictionary else {},
         }
+        if "transcript_refinement" in auxiliary:
+            correction["refinement"] = auxiliary.pop("transcript_refinement")
+        if "asr_timing" in auxiliary:
+            correction["previous_timing"] = auxiliary.pop("asr_timing")
+        if transcript.words_json:
+            correction["previous_words_json"] = transcript.words_json
+        history.append(correction)
+        auxiliary["manual_correction"] = {key: correction[key] for key in ("actor", "original_text", "learned_aliases")}
         transcript.final_text = corrected
         transcript.final_text_source = "manual"
         transcript.words_json = None
@@ -189,10 +208,6 @@ def remux_transcript_source(transcript_id: int) -> Path:
     :raises TranscriptNotFoundError: 转写或片段不存在。
     :raises TranscriptMediaError: 源文件越界、缺失、探测或 FFmpeg 失败。
     """
-    from app.core.paths import resolve_storage_path, session_clips_dir
-    from app.db.entities import AppSetting
-    from app.recording.session_storage import LEGACY_FILE_PREFIX, managed_media_root
-
     with get_session() as db:
         transcript = db.get(Transcript, transcript_id)
         if transcript is None:
@@ -200,13 +215,47 @@ def remux_transcript_source(transcript_id: int) -> Path:
         segment = db.get(RawSegment, transcript.segment_id)
         if segment is None:
             raise TranscriptNotFoundError("转写对应的原始片段不存在")
-        reference = segment.file_path
-        try:
-            raw_root = managed_media_root(db, segment.session_id)
-            registered = db.get(AppSetting, f"{LEGACY_FILE_PREFIX}{segment.session_id}:{segment.id}")
-            legacy_file = Path(registered.value) if registered else None
-        except (OSError, ValueError) as exc:
-            raise TranscriptMediaError("原片存储目录不可用或场次身份不符") from exc
+        source = _registered_media(db, segment)
+    return _segment_media(segment, source, export_ts=True)
+
+
+@configured_task
+def play_segment_source(session_id: int, segment_id: int) -> Path:
+    """按已登记的场次与原片读取，同一文件可由多个时间点共用。"""
+    with get_session() as db:
+        segment = db.get(RawSegment, segment_id)
+        if segment is None or segment.session_id != session_id:
+            raise TranscriptNotFoundError("此场次没有登记该分段")
+        source = _registered_media(db, segment)
+    return _segment_media(segment, source, export_ts=False)
+
+
+def _registered_media(db: Session, segment: RawSegment) -> Path:
+    from app.core.config import settings
+    from app.core.paths import resolve_storage_path
+    from app.db.entities import AppSetting
+    from app.recording.session_storage import LEGACY_FILE_PREFIX, get_locations, managed_media_root
+
+    reference = segment.file_path
+    try:
+        raw_root = managed_media_root(db, segment.session_id)
+        registered = db.get(AppSetting, f"{LEGACY_FILE_PREFIX}{segment.session_id}:{segment.id}")
+        legacy_file = Path(registered.value) if registered else None
+        layout = get_locations(db, segment.session_id)
+        root = Path(settings.storage_root)
+        flat_root = layout.base(layout.raw, root)
+        if raw_root == flat_root:
+            local = db.get(AppSetting, f"local_source:{segment.session_id}")
+            import_id = json.loads(local.value).get("import_id") if local else None
+            raw_root = (
+                layout.import_dir(import_id, root) / "segments"
+                if import_id
+                else layout.media_root(segment.session_id, root)
+            )
+            if Path(reference).name and resolve_storage_path(reference).parent == flat_root:
+                legacy_file = resolve_storage_path(reference)
+    except (OSError, ValueError) as exc:
+        raise TranscriptMediaError("原片存储目录不可用或场次身份不符") from exc
 
     try:
         source = resolve_storage_path(reference)
@@ -216,8 +265,19 @@ def remux_transcript_source(transcript_id: int) -> Path:
         raise TranscriptMediaError("原始片段不在受控录像目录内")
     if not source.is_file():
         raise TranscriptMediaError("原始片段文件不存在")
-    if source.suffix.casefold() != ".ts":
+    return source
+
+
+def _segment_media(segment: RawSegment, source: Path, *, export_ts: bool) -> Path:
+    from app.core.paths import session_clips_dir
+
+    suffix = source.suffix.casefold()
+    if not export_ts and suffix in {".mp4", ".webm"}:
+        return source
+    if export_ts and suffix != ".ts":
         raise TranscriptMediaError("仅支持把 MPEG-TS 原片无损导出为 MP4")
+    if suffix not in {".ts", ".mkv", ".mov", ".flv", ".m4s"}:
+        raise TranscriptMediaError("原片文件格式不受支持")
 
     stat = source.stat()
     fingerprint = f"{stat.st_size:x}_{stat.st_mtime_ns:x}"
@@ -538,6 +598,9 @@ def list_transcripts(
             for transcript, _, sid in rows
             if sid is not None
         }
+        from app.recording.source_location import session_maps
+
+        maps = session_maps(db, by_session)
     result: list[dict[str, Any]] = []
     for transcript, segment, sid in rows:
         source = sources.get(sid, unknown_source_identity())
@@ -552,13 +615,56 @@ def list_transcripts(
                 auxiliary = {}
             if isinstance(auxiliary, dict) and isinstance(auxiliary.get("transcript_refinement"), dict):
                 refinement = auxiliary["transcript_refinement"]
+        history = auxiliary.get("corrections", [])
+        history = [row for row in history if isinstance(row, dict)] if isinstance(history, list) else []
+        if not history and isinstance(auxiliary.get("manual_correction"), dict):
+            history = [{**auxiliary["manual_correction"], "corrected_text": transcript.final_text}]
+        timing = auxiliary.get("asr_timing")
+        duration = timing.get("end") if isinstance(timing, dict) and timing.get("scope") == "full_segment" else None
+        if type(duration) not in {float, int}:
+            duration = segment.duration_s if segment else None
+        if duration is None and segment and segment.start_ts and segment.end_ts:
+            duration = (_as_utc(segment.end_ts) - _as_utc(segment.start_ts)).total_seconds()
+        has_media_time = duration is not None and duration > 0
+        sentences = stored_sentences(transcript.auxiliary_json)
+        display_text = transcript_text(transcript)
+        try:
+            precision = full_text_precision(display_text, transcript.words_json, sentences, 0.0, duration)
+        except ValueError:
+            precision = full_text_precision(display_text, None, sentences, 0.0, duration)
+        original_text = transcript.base_text
+        if original_text is None and transcript.final_text_source != "manual":
+            original_text = transcript.final_text
+        clean_text = refinement.get("clean_text")
+        if clean_text is None and history:
+            clean_text = next(
+                (
+                    row["refinement"].get("clean_text")
+                    for row in reversed(history)
+                    if isinstance(row.get("refinement"), dict)
+                ),
+                None,
+            )
+        location = maps[sid].transcript(segment) if sid in maps and segment else None
         result.append(
             {
                 "id": transcript.id,
                 "segment_id": transcript.segment_id,
+                "source_location": location.model_dump(mode="json") if location else None,
                 "language": transcript.language,
-                "text": transcript_text(transcript),
-                "raw_text": transcript.base_text or transcript.final_text,
+                "text": display_text,
+                "raw_text": original_text,
+                "manual_text": transcript.final_text if transcript.final_text_source == "manual" else None,
+                "refined_text": clean_text,
+                "corrections": [
+                    {key: row.get(key) for key in ("actor", "original_text", "corrected_text", "corrected_at")}
+                    for row in history
+                ],
+                "scope": "full_segment",
+                "evidence_id": location.evidence_id if location else None,
+                "timing_precision": precision,
+                "source_start_s": 0.0 if has_media_time else None,
+                "source_end_s": duration if has_media_time else None,
                 "summary": summary_views.get(transcript.id, {}).get("context_summary")
                 if summary_views.get(transcript.id, {}).get("summary_status", "legacy") != "legacy"
                 else str(refinement.get("summary", "")),

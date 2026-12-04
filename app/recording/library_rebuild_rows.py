@@ -12,6 +12,7 @@ from typing import Any
 from app.core.recording_storage import RecordingStorage
 from app.db.schema import CURRENT_SCHEMA_VERSION
 from app.recording.danmaku_journal import _MAX_LINE_BYTES, _Cursor, _Message, _record_adapter
+from app.recording.intents import SESSION_PREFIX, RecordingExecution
 from app.recording.session_storage import (
     CURSOR_PREFIX,
     LEGACY_FILE_PREFIX,
@@ -21,6 +22,8 @@ from app.recording.session_storage import (
     check_journal_header,
     session_identity,
 )
+from app.recording.source_clocks import CLOCK_PREFIX, IDENTITY_PREFIX, SourceIdentity
+from app.recording.source_clocks import session_identity as evidence_identity
 from app.sources.rooms import SourceBinding, _identity_key
 
 # SQLite 中部分历史关联没有声明外键，复制前按来源逐项验证。
@@ -204,6 +207,26 @@ def _settle(table: str, row: dict[str, Any], number: int) -> None:
         row.update(lease_token=None, created_by_worker=None)
 
 
+def _map_hotspot_segments(raw: str, ids: set[int], offset: int) -> str:
+    payload = json.loads(raw)
+    if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
+        return raw
+    changed = False
+    for item in payload["items"]:
+        detail = item.get("detail") if isinstance(item, dict) else None
+        if not isinstance(detail, dict) or type(detail.get("segment_id")) is not int:
+            continue
+        original = detail["segment_id"]
+        if original in ids:
+            detail["segment_id"] = original + offset
+        else:
+            # 旧引用缺失或指向其他场次，保留原值供追溯，禁止解析为新库中的同号文件。
+            detail["source_segment_id"] = original
+            detail["segment_id"] = None
+        changed = True
+    return json.dumps(payload, ensure_ascii=False) if changed else raw
+
+
 def _pending(
     db: sqlite3.Connection,
     target: sqlite3.Connection,
@@ -267,7 +290,7 @@ def _pending(
                 stamp = (
                     item.ts.replace(tzinfo=item.ts.tzinfo or UTC).astimezone(UTC).replace(tzinfo=None).isoformat(" ")
                 )
-                target.execute(
+                inserted = target.execute(
                     "INSERT INTO danmaku(session_id,room_id,ts,msg_type,user,content,value) VALUES(?,?,?,?,?,?,?)",
                     (
                         new,
@@ -279,6 +302,8 @@ def _pending(
                         item.value,
                     ),
                 )
+                if item.clock:
+                    put_setting(target, f"{CLOCK_PREFIX}{inserted.lastrowid}", item.clock.model_dump_json())
             else:
                 key = f"session_danmaku:{new}"
                 target.execute("DELETE FROM app_settings WHERE key=?", (key,))
@@ -301,6 +326,7 @@ def import_library(
     rooms: dict[int, int] = {}
     platforms: dict[int, str] = {}
     session_rooms: dict[int, int] = {}
+    session_segments: dict[int, set[int]] = {}
     paths: dict[int, dict[Path, Path]] = {}
     journals = []
     media_roots: dict[int, tuple[Path, Path]] = {}
@@ -370,6 +396,24 @@ def import_library(
                 )
                 media_roots[old_id] = location.media_root(sid, root), raw_root
                 owner = _setting(db, f"{OWNER_PREFIX}{old_id}")
+                evidence = _setting(db, f"{IDENTITY_PREFIX}{old_id}")
+                if evidence:
+                    identity = SourceIdentity.model_validate_json(evidence)
+                else:
+                    platform, source = db.execute(
+                        "SELECT platform,input_url FROM live_rooms WHERE id=?", (original["room_id"],)
+                    ).fetchone()
+                    identity = evidence_identity(
+                        owner, platform, source, datetime.fromisoformat(row["started_at"]), old_id
+                    )
+                    execution = _setting(db, f"{SESSION_PREFIX}{old_id}")
+                    if execution:
+                        identity.attempts = [
+                            attempt.prefix for attempt in RecordingExecution.model_validate_json(execution).attempts
+                        ]
+                for kind in ("raw_segments", "danmaku", "transcripts", "highlight_candidates", "hotspot_events"):
+                    identity.offsets[kind] = identity.offsets.get(kind, 0) + offsets[kind]
+                put_setting(target, f"{IDENTITY_PREFIX}{sid}", identity.model_dump_json())
                 for folder in {location.session_dir(sid, root), location.session_dir(sid, root, danmaku=True)}:
                     if folder.exists() and session_identity(folder) != owner:
                         raise ValueError(f"场次 {old_id} 与所选原件目录身份不一致")
@@ -412,10 +456,23 @@ def import_library(
                     "SELECT key,value FROM app_settings WHERE substr(key,1,?)=?", (len(prefix), prefix)
                 ):
                     put_setting(target, f"session_title_change:{sid}:{key[len(prefix) :]}", value)
+            elif table == "raw_segments":
+                session_segments.setdefault(original["session_id"], set()).add(old_id)
+                saved = _setting(db, f"editorial_segment:{old_id}")
+                if saved:
+                    snapshot = json.loads(saved)
+                    if snapshot.get("schema_version") != "segment-editorial-v1" or snapshot.get("segment_id") != old_id:
+                        raise ValueError(f"分段 {old_id} 的编辑窗口身份不一致")
+                    snapshot["segment_id"] = row["id"]
+                    put_setting(target, f"editorial_segment:{row['id']}", json.dumps(snapshot, ensure_ascii=False))
             elif table == "danmaku":
                 room = session_rooms[original["session_id"]]
                 if platforms[room] != "bilibili":
                     row["room_id"] = rooms[room]
+            elif table == "hotspot_events" and row["evidence_json"]:
+                row["evidence_json"] = _map_hotspot_segments(
+                    row["evidence_json"], session_segments.get(original["session_id"], set()), offsets["raw_segments"]
+                )
             elif table == "highlight_events" and row["features_json"]:
                 features = json.loads(row["features_json"])
                 workflow = features.pop("_review_workflow", None)
@@ -442,6 +499,10 @@ def import_library(
                         missing += int(not path.is_file())
             _settle(table, row, number)
             target.execute(sql, tuple(row[column] for column in columns))
+    for key, value in db.execute("SELECT key,value FROM app_settings WHERE key GLOB ?", (f"{CLOCK_PREFIX}[0-9]*",)):
+        old_id = int(key.removeprefix(CLOCK_PREFIX))
+        if db.execute("SELECT 1 FROM danmaku WHERE id=?", (old_id,)).fetchone():
+            put_setting(target, f"{CLOCK_PREFIX}{old_id + offsets['danmaku']}", value)
     for original_id, sid, room_id, physical, journal, owner in journals:
         _pending(db, target, original_id, sid, room_id, physical, journal, owner, check_cancelled)
     return {"schema": version, "id_offsets": offsets, "rooms": rooms, "missing_files": missing}

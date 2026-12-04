@@ -14,6 +14,7 @@ from app.analysis.editorial_contracts import (
     TimeRange,
 )
 from app.analysis.reanalysis_targets import ReanalysisSelection, ReanalysisTarget
+from app.recording.source_location import SourceLocation
 
 
 class EditorialPresentation(BaseModel):
@@ -48,6 +49,7 @@ class EditorialTimelinePoint(BaseModel):
     model_config = ConfigDict(extra="allow")
     key: str
     point_type: Literal["hotspot", "segment"]
+    source_location: SourceLocation | None = None
     hotspot_event_id: int | None = None
     candidate_id: int | None = None
     event_id: int | None = None

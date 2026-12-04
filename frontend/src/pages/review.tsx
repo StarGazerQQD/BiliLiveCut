@@ -40,6 +40,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { EditorialResult } from "@/components/editorial-result";
+import { SourceLocationButton } from "@/components/source-location";
 
 export const decisions = [
   ["approved_solo", "独立成片"],
@@ -530,6 +531,14 @@ function ReviewEditor() {
                 </span>
               </div>
             </div>
+            {data.source_location !== undefined && (
+              <SourceLocationButton
+                value={data.source_location}
+                restricted={
+                  obj(data.viewer).role !== "admin" || auth.role === "reviewer"
+                }
+              />
+            )}
             <Card className="gap-0 py-0">
               <CardContent className="p-5">
                 <h2 className="mb-4 text-sm font-semibold">音频波形</h2>
