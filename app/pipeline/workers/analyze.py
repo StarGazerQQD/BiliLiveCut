@@ -69,6 +69,7 @@ from app.pipeline.stage_result import enqueue_next, mark_completed, mark_failed
 from app.pipeline.task_context import event_first_context, update_event_first_context
 from app.plugins.highlight import HighlightDispatch
 from app.plugins.manager import plugin_manager
+from app.recording.source_location import recorded_segment_end
 
 _logger = logging.getLogger(__name__)
 
@@ -1862,7 +1863,9 @@ def _score_segment_draft(
         seg_end_ts = segment.end_ts
         if seg_start_ts is None or seg_end_ts is None:
             return None
-        duration = segment.duration_s or float(settings.segment_duration_s)
+        source_end = recorded_segment_end(segment)
+        if source_end is None or source_end <= seg_start_ts:
+            return None
         segment_seq = segment.seq
         session_id = segment.session_id
         room_id = room.id if room else None
@@ -1897,8 +1900,10 @@ def _score_segment_draft(
 
     # 1) 规则特征
     feats = audio_features or audio_mod.analyze_audio(file_path)
-    peak_off = feats.peak_offset() if peak_offset_s is None else max(0.0, min(float(peak_offset_s), duration))
+    peak_off = feats.peak_offset() if peak_offset_s is None else float(peak_offset_s)
     peak_ts = seg_start_ts + timedelta(seconds=peak_off)
+    if not seg_start_ts <= peak_ts < source_end:
+        return None
     analysis_start_ts = max(available_start, peak_ts - timedelta(seconds=cfg.pre_roll_s))
     analysis_end_ts = min(available_end, peak_ts + timedelta(seconds=cfg.post_roll_s))
     analysis_start_s = (analysis_start_ts - seg_start_ts).total_seconds()
@@ -2063,7 +2068,7 @@ def _score_segment_draft(
             proposed_start = seg_start_ts + timedelta(seconds=origin_offset + suggestion.start_s)
             proposed_end = seg_start_ts + timedelta(seconds=origin_offset + suggestion.end_s)
             if (
-                proposed_start <= peak_ts <= proposed_end
+                available_start <= proposed_start <= peak_ts < proposed_end <= available_end
                 and 5.0 < (proposed_end - proposed_start).total_seconds() <= settings.clip_max_duration_s
                 and media_bounds_accessible(db, source, proposed_start, proposed_end)
             ):

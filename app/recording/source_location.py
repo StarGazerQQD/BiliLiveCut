@@ -68,10 +68,29 @@ class SourceSection:
         assert self.segment.start_ts is not None and self.segment.end_ts is not None
         return round(datetime_epoch(self.segment.end_ts) - datetime_epoch(self.segment.start_ts), 6)
 
+    def can_join(self, following: SourceSection) -> bool:
+        """核对两份完整原片的物理切换点与录制时钟。"""
+        assert self.segment.start_ts is not None and following.segment.start_ts is not None
+        return (
+            self.end_s == round(self.file_duration, 6)
+            and following.start_s == 0
+            and datetime_epoch(self.segment.start_ts + timedelta(seconds=self.end_s))
+            == datetime_epoch(following.segment.start_ts)
+        )
+
 
 def can_concat_sections(sections: list[SourceSection]) -> bool:
     """完整原片拼接要求每处切换刚好对应前一文件终点及后一文件起点。"""
-    return all(a.end_s == round(a.file_duration, 6) and b.start_s == 0 for a, b in pairwise(sections))
+    return all(a.can_join(b) for a, b in pairwise(sections))
+
+
+def recorded_segment_end(segment: RawSegment) -> datetime | None:
+    """取已登记结束时间和物理文件终点中最早的可用时间。"""
+    ends = [segment.end_ts] if segment.end_ts is not None else []
+    duration = segment.duration_s
+    if segment.start_ts is not None and duration is not None and isfinite(duration) and duration > 0:
+        ends.append(segment.start_ts + timedelta(seconds=duration))
+    return min(ends, key=datetime_epoch, default=None)
 
 
 def _utc(value: datetime | None) -> datetime | None:
@@ -98,11 +117,9 @@ class SegmentCoverage:
                 continue
             start = datetime_epoch(seg.start_ts)
             self.origin = min(self.origin, start)
-            ends = [datetime_epoch(seg.end_ts)] if seg.end_ts else []
-            if seg.duration_s is not None and isfinite(seg.duration_s) and seg.duration_s > 0:
-                ends.append(start + seg.duration_s)
-            if ends and min(ends) > start:
-                self.intervals.append((start, min(ends), seg))
+            end = recorded_segment_end(seg)
+            if end is not None and (limit := datetime_epoch(end)) > start:
+                self.intervals.append((start, limit, seg))
             else:
                 self.unknown = True
         self.intervals.sort(key=lambda entry: (entry[0], entry[1], entry[2].seq))
@@ -125,6 +142,33 @@ class SegmentCoverage:
                 start = selected.pop().start_s
             selected.append(SourceSection(segment, start, span.source_end_s))
         return selected
+
+    def renderable_range(self, owner: RawSegment) -> tuple[datetime, datetime]:
+        """从峰值所属原片向两侧扩展，直到缺口、来源歧义或需要裁掉原片交叠部分。"""
+        if owner.id is None or owner.id not in self.by_id:
+            end = recorded_segment_end(owner)
+            if owner.start_ts is not None and end is not None and datetime_epoch(end) > datetime_epoch(owner.start_ts):
+                return owner.start_ts, end
+            raise ValueError("峰值分段没有可定位的原片范围")
+        location = self.locate(
+            "clip",
+            datetime.fromtimestamp(self.starts[0], UTC),
+            datetime.fromtimestamp(self.max_ends[-1], UTC),
+            owner=owner.id,
+            time_basis="candidate_window",
+            allow_media=False,
+        )
+        sections = self.sections(location)
+        left = right = next(i for i, section in enumerate(sections) if section.segment.id == owner.id)
+        while left > 0 and sections[left - 1].can_join(sections[left]):
+            left -= 1
+        while right + 1 < len(sections) and sections[right].can_join(sections[right + 1]):
+            right += 1
+        first, last = sections[left], sections[right]
+        assert first.segment.start_ts is not None and last.segment.start_ts is not None
+        return first.segment.start_ts + timedelta(seconds=first.start_s), last.segment.start_ts + timedelta(
+            seconds=last.end_s
+        )
 
     def _span(self, seg: RawSegment, lo: float, hi: float, *, allow_media: bool) -> SourceSpan:
         return SourceSpan(
@@ -168,12 +212,24 @@ class SegmentCoverage:
         left = bisect_right(self.max_ends, lo)
         right = bisect_right(self.starts, hi) if point else bisect_left(self.starts, hi)
         candidates = [item for item in self.intervals[left:right] if item[1] > lo]
-        boundaries = sorted({lo, hi, *(x for a, b, _ in candidates for x in (a, b) if lo < x < hi)})
+        # 维护边界处实际处于录制状态的来源；扫描长场次时每个分段只进入和离开一次。
+        arrivals: dict[float, list[tuple[float, RawSegment]]] = defaultdict(list)
+        departures: dict[float, list[RawSegment]] = defaultdict(list)
+        for begin, end_ts, segment in candidates:
+            arrivals[max(lo, begin)].append((begin, segment))
+            if end_ts < hi:
+                departures[end_ts].append(segment)
+        boundaries = sorted({lo, hi, *arrivals, *departures})
+        covering: dict[int, tuple[float, RawSegment]] = {}
+        preferred_source = self.by_id.get(owner) if owner is not None else None
         for a, b in [(lo, hi)] if point else pairwise(boundaries):
-            covering = [(s, seg) for s, e, seg in candidates if s <= a < e]
-            preferred = next((item for item in covering if owner is not None and item[1].id == owner), None)
+            for segment in departures.get(a, ()):
+                covering.pop(id(segment))
+            for begin, segment in arrivals.get(a, ()):
+                covering[id(segment)] = begin, segment
+            preferred = covering.get(id(preferred_source)) if preferred_source is not None else None
             if preferred or len(covering) == 1:
-                begin, seg = preferred or covering[0]
+                begin, seg = preferred or next(iter(covering.values()))
                 span = self._span(seg, a - begin, b - begin, allow_media=allow_media)
             elif covering:
                 span = SourceSpan(status="ambiguous")

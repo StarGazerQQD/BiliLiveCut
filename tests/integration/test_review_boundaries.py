@@ -81,6 +81,22 @@ def _seed_candidate(tmp_path: Path) -> tuple[int, datetime]:
     return candidate_id, base
 
 
+def test_clip_at_recorded_file_end_preserves_microsecond_boundary(temp_db: None, tmp_path: Path) -> None:
+    from app.clipping.core import validate_clip_boundary
+    from app.db.session import get_session
+    from app.recording.segments import register_segment
+
+    end = datetime(2026, 12, 4, 2, 6, 51, 3, tzinfo=UTC)
+    duration = 50.1
+    with get_session() as db:
+        segment, _ = register_segment(db, 7, tmp_path / "part.flv", duration=duration, ended_at=end, size=1024)
+        segment_id = segment.id
+    start = end - timedelta(seconds=duration)
+    assert [s.id for s in validate_clip_boundary(7, start, end, max_duration_s=60)] == [segment_id]
+    with pytest.raises(ValueError, match="剪辑终点晚于"):
+        validate_clip_boundary(7, start, end + timedelta(microseconds=1), max_duration_s=60)
+
+
 def test_cli_transcribe_preserves_provider_sentence_timing(
     temp_db: None, tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:

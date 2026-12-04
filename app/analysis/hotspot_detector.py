@@ -7,7 +7,7 @@ import json
 import math
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -382,12 +382,15 @@ def detect_segment_hotspots(
     config: HotspotDetectorConfig | None = None,
 ) -> list[HotspotDraft]:
     """从一个录制分段构建真实信号桶并生成 provisional 草稿。"""
-    buckets, session_id = build_segment_signal_buckets(
+    buckets, session_id, segment_seq = _segment_signal_buckets(
         segment_id,
         audio_features=audio_features,
         config=config,
     )
-    return HotspotDetector(config).detect(session_id, buckets)
+    return [
+        replace(draft, features={**draft.features, "peak_segment_seq": segment_seq})
+        for draft in HotspotDetector(config).detect(session_id, buckets)
+    ]
 
 
 def build_segment_signal_buckets(
@@ -397,13 +400,20 @@ def build_segment_signal_buckets(
     config: HotspotDetectorConfig | None = None,
 ) -> tuple[list[SignalBucket], int]:
     """把弹幕、音频、SenseVoice、ASR 与缓存趋势对齐为短时间桶。"""
+    buckets, session_id, _ = _segment_signal_buckets(segment_id, audio_features=audio_features, config=config)
+    return buckets, session_id
+
+
+def _segment_signal_buckets(
+    segment_id: int, *, audio_features: AudioFeatures | None, config: HotspotDetectorConfig | None
+) -> tuple[list[SignalBucket], int, int]:
     cfg = config or HotspotDetectorConfig.from_settings()
     with get_session() as db:
         segment = db.get(RawSegment, segment_id)
         if segment is None:
             raise ValueError(f"片段不存在: id={segment_id}")
         if segment.start_ts is None or segment.end_ts is None:
-            return [], segment.session_id
+            return [], segment.session_id, segment.seq
         transcript = db.exec(select(Transcript).where(Transcript.segment_id == segment_id)).first()
         recording = db.get(RecordingSession, segment.session_id)
         room = db.get(LiveRoom, recording.room_id) if recording is not None else None
@@ -426,6 +436,7 @@ def build_segment_signal_buckets(
         start_ts = segment.start_ts
         end_ts = segment.end_ts
         session_id = segment.session_id
+        segment_seq = segment.seq
 
     duration_s = max(0.0, datetime_epoch(end_ts) - datetime_epoch(start_ts))
     bucket_count = max(1, math.ceil(duration_s / cfg.bucket_s))
@@ -449,7 +460,7 @@ def build_segment_signal_buckets(
         )
         previous_audio_mean = bucket.audio_rms_mean
         buckets.append(bucket)
-    return buckets, session_id
+    return buckets, session_id, segment_seq
 
 
 def persist_provisional_hotspots(
