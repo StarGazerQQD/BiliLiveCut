@@ -14,9 +14,18 @@
 ```python
 from app.plugins import BasePlugin, PluginContext, PluginSetting
 from app.plugins.live_source import (
-    LiveSource, SourceDescriptor, SourceRoom, RoomSnapshot, LiveStatus,
-    StreamPreference, StreamSpec, SourceTemporaryError, SourceRateLimited,
-    SourceAuthenticationError, SourceInvalidInput, SourceUnavailable,
+    LiveSource,
+    SourceDescriptor,
+    SourceRoom,
+    RoomSnapshot,
+    LiveStatus,
+    StreamPreference,
+    StreamSpec,
+    SourceTemporaryError,
+    SourceRateLimited,
+    SourceAuthenticationError,
+    SourceInvalidInput,
+    SourceUnavailable,
 )
 ```
 
@@ -96,9 +105,8 @@ async def aclose(self) -> None: ...
 ```python
 from app.plugins.live_source import SourceRoom, LiveStateSink, DanmakuStateSink
 
-async def collect_live_events(
-    self, room: SourceRoom, emit: LiveStateSink, state: DanmakuStateSink
-) -> None: ...
+
+async def collect_live_events(self, room: SourceRoom, emit: LiveStateSink, state: DanmakuStateSink) -> None: ...
 ```
 
 `emit` 接收经过校验的 `RoomSnapshot`，只报告平台明确的 LIVE、OFFLINE 或 UNKNOWN 状态。连接建立后向 `state` 报告 `DanmakuStatus.AVAILABLE`，断线或重连时报告 CONNECTING、FAILED；连接状态复用同一状态枚举，但不是录制期间的弹幕采集证据。
@@ -118,9 +126,8 @@ from app.plugins.live_source import SourceRoom, DanmakuEvent, DanmakuStatus
 DanmakuSink = Callable[[DanmakuEvent], Awaitable[None]]
 DanmakuStateSink = Callable[[DanmakuStatus], Awaitable[None]]
 
-async def collect_danmaku(
-    self, room: SourceRoom, emit: DanmakuSink, state: DanmakuStateSink
-) -> None: ...
+
+async def collect_danmaku(self, room: SourceRoom, emit: DanmakuSink, state: DanmakuStateSink) -> None: ...
 ```
 
 `DanmakuSource.collect_danmaku(room, emit, state)` 为独立可选异步长任务协议。

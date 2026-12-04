@@ -4,6 +4,11 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from sqlalchemy import DateTime
+
+# Schema 6 把 UTC 存为无时区 DATETIME，重读已有记录时沿用相同语义。
+UTC_DATETIME = DateTime(timezone=False)
+
 
 def utcnow() -> datetime:
     """返回当前 UTC 时间(带时区)。

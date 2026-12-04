@@ -6,7 +6,7 @@ from datetime import datetime
 
 from sqlmodel import Field, SQLModel
 
-from app.db.entities.base import utcnow
+from app.db.entities.base import UTC_DATETIME, utcnow
 
 
 class ThresholdFeedback(SQLModel, table=True):
@@ -20,7 +20,7 @@ class ThresholdFeedback(SQLModel, table=True):
     action: str = Field(description="approved 或 rejected")
     old_threshold: float = Field(description="当前房间阈值快照")
     highlight_score: float = Field(description="候选的综合高光评分")
-    created_at: datetime = Field(default_factory=utcnow)
+    created_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
 
 
 class AppSetting(SQLModel, table=True):
@@ -34,7 +34,7 @@ class AppSetting(SQLModel, table=True):
 
     key: str = Field(primary_key=True, description="配置键")
     value: str = Field(default="", description="配置值(字符串)")
-    updated_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
 
 
 class SystemLog(SQLModel, table=True):
@@ -49,7 +49,7 @@ class SystemLog(SQLModel, table=True):
     event: str | None = Field(default=None, description="事件名")
     message: str = Field(default="", description="详情")
     context_json: str | None = Field(default=None, description="上下文 JSON")
-    created_at: datetime = Field(default_factory=utcnow)
+    created_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
 
 
 class TrendItem(SQLModel, table=True):
@@ -75,8 +75,8 @@ class TrendItem(SQLModel, table=True):
     heat_peak: float = Field(default=0.0, description="历史峰值热度")
     seen_count: int = Field(default=1, description="被采集到的次数(近期活跃度)")
     content_hash: str = Field(index=True, description="去重指纹(source+title 的 SHA1)")
-    first_seen_at: datetime = Field(default_factory=utcnow, description="首次采集时间")
-    collected_at: datetime = Field(default_factory=utcnow, index=True, description="最近采集时间")
+    first_seen_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME, description="首次采集时间")
+    collected_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME, index=True, description="最近采集时间")
     raw_json: str | None = Field(default=None, description="原始返回数据 JSON(留档)")
 
 
@@ -132,8 +132,8 @@ class SubtitleTemplate(SQLModel, table=True):
     raw_format_line: str | None = Field(default=None, description="原始 ASS Format 行文本")
 
     is_default: bool = Field(default=False, description="是否为默认模板")
-    created_at: datetime = Field(default_factory=utcnow)
-    updated_at: datetime = Field(default_factory=utcnow)
+    created_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
+    updated_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
 
 
 class IntroTemplate(SQLModel, table=True):
@@ -167,5 +167,5 @@ class IntroTemplate(SQLModel, table=True):
     outro_bg_color: str = Field(default="black@0.6", description="片尾背景色")
 
     is_default: bool = Field(default=False, description="是否为默认模板")
-    created_at: datetime = Field(default_factory=utcnow)
-    updated_at: datetime = Field(default_factory=utcnow)
+    created_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
+    updated_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)

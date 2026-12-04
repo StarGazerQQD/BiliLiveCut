@@ -91,7 +91,7 @@ def test_project_and_third_party_license_boundaries() -> None:
     assert project["license-files"] == ["LICENSE", "tools/native/repeat/vendor/libsais/LICENSE"]
     vendor_license = REPO_ROOT / "tools/native/repeat/vendor/libsais/LICENSE"
     assert "Apache License" in vendor_license.read_text(encoding="utf-8")
-    assert "setuptools>=84.1.0" in _pyproject()["build-system"]["requires"]
+    assert "setuptools>=84.2.1" in _pyproject()["build-system"]["requires"]
     for content in (readme, portable_readme):
         assert "Copyright (c) 2026 StarGazerQQD" in content
         assert "项目代码采用" in content

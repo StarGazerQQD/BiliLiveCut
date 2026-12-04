@@ -30,7 +30,7 @@ def base_lock(tmp_path: Path) -> Path:
     shutil.copy2(LOCKS / "requirements-cublas-win-x64.lock", tmp_path)
     base = tmp_path / "requirements-runtime-py312-win-x64.lock"
     base.write_text(
-        "torch==2.13.0 --hash=sha256:" + "a" * 64 + "\n"
+        "torch==2.14.1 --hash=sha256:" + "a" * 64 + "\n"
         "torchaudio==2.11.0 --hash=sha256:" + "b" * 64 + "\n"
         "example==1.0 --hash=sha256:" + "c" * 64 + "\n"
     )
@@ -48,7 +48,7 @@ def test_all_official_cuda_locks_match_base_versions_and_abi(abi: str, choice: s
 
 def test_recognized_manual_cuda_pair_is_preserved(base_lock: Path) -> None:
     selected = runtime.choose_torch_runtime(
-        base_lock, {"torch": "2.13.0+cu126", "torchaudio": "2.11.0+cu126"}, saved=None, requested=None
+        base_lock, {"torch": "2.14.1+cu126", "torchaudio": "2.11.0+cu126"}, saved=None, requested=None
     )
     assert selected == "cu126"
 
@@ -56,8 +56,8 @@ def test_recognized_manual_cuda_pair_is_preserved(base_lock: Path) -> None:
 @pytest.mark.parametrize(
     "installed",
     [
-        {"torch": "2.13.0+cu126", "torchaudio": "2.11.0"},
-        {"torch": "2.13.0+cu130", "torchaudio": "2.11.0+cu126"},
+        {"torch": "2.14.1+cu126", "torchaudio": "2.11.0"},
+        {"torch": "2.14.1+cu130", "torchaudio": "2.11.0+cu126"},
         {"torch": "2.12.0+cu126", "torchaudio": "2.11.0+cu126"},
     ],
 )
@@ -67,7 +67,7 @@ def test_unknown_or_mixed_cuda_pair_is_not_silently_overwritten(base_lock: Path,
 
 
 def test_explicit_cpu_selection_can_replace_cuda(base_lock: Path) -> None:
-    assert runtime.choose_torch_runtime(base_lock, {"torch": "2.13.0+cu130"}, saved="cu126", requested="cpu") == "cpu"
+    assert runtime.choose_torch_runtime(base_lock, {"torch": "2.14.1+cu130"}, saved="cu126", requested="cpu") == "cpu"
 
 
 def test_persisted_choice_survives_restart(tmp_path: Path) -> None:
@@ -110,7 +110,7 @@ def test_gpu_overlay_preserves_other_locked_dependencies(base_lock: Path, tmp_pa
     with runtime.install_lock(base_lock, "cu126", tmp_path, offline=False) as lock:
         text = lock.read_text()
         assert "example==1.0 --hash=sha256:" + "c" * 64 in text
-        assert "torch==2.13.0" not in text and "torchaudio==2.11.0" not in text
+        assert "torch==2.14.1" not in text and "torchaudio==2.11.0" not in text
         assert text.count(" @ https://download-r2.pytorch.org/whl/cu126/") == 2
         assert text.count("--hash=sha256:") == 3
         assert "nvidia-cublas-cu12" not in text
@@ -167,7 +167,7 @@ def test_selected_gpu_restart_does_not_reinstall_cpu(
         output = (
             json.dumps(
                 [
-                    {"name": "torch", "version": "2.13.0+cu126"},
+                    {"name": "torch", "version": "2.14.1+cu126"},
                     {"name": "torchaudio", "version": "2.11.0+cu126"},
                     {"name": "example", "version": "1.0"},
                     {"name": "nvidia-cublas-cu12", "version": "12.9.2.10"},
@@ -219,7 +219,7 @@ def test_gpu_preflight_failure_does_not_commit_new_choice(
         output = (
             json.dumps(
                 [
-                    {"name": "torch", "version": "2.13.0+cu126"},
+                    {"name": "torch", "version": "2.14.1+cu126"},
                     {"name": "torchaudio", "version": "2.11.0+cu126"},
                     {"name": "example", "version": "1.0"},
                     {"name": "nvidia-cublas-cu12", "version": "12.9.2.10"},
@@ -255,7 +255,7 @@ def test_offline_missing_gpu_wheels_stop_before_pip_install(
             0,
             stdout=json.dumps(
                 [
-                    {"name": "torch", "version": "2.13.0"},
+                    {"name": "torch", "version": "2.14.1"},
                     {"name": "torchaudio", "version": "2.11.0"},
                     {"name": "example", "version": "1.0"},
                 ]
@@ -313,7 +313,7 @@ def test_installed_cuda_runtime_requires_real_kernel_protocol(
         f"boundary = install_boundary(Path({str(tmp_path)!r}), MonkeyPatch())\n"
         "boundary.package('nvidia-cublas-cu12')\n"
         "from types import SimpleNamespace\n"
-        "__version__ = '2.13.0+cu126'\n"
+        "__version__ = '2.14.1+cu126'\n"
         "version = SimpleNamespace(cuda='12.6')\n"
         f"cuda = SimpleNamespace(is_available=lambda: {outcome != 'unavailable'}, device_count=lambda: 1,\n"
         " get_device_name=lambda index: 'RTX 5090', get_device_capability=lambda index: (12, 0),\n"

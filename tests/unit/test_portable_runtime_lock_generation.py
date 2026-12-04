@@ -41,7 +41,10 @@ def test_real_pip_resolution_preserves_only_requested_baseline_versions(
     old_lock = tmp_path / target.lock_filename
     old_lock.write_text(generator.render_lock(target, baseline), encoding="utf-8")
     requirements = tmp_path / "runtime.in"
-    requirements.write_text("application==2.0\n", encoding="utf-8")
+    requirements.write_text(
+        'application==1.0; python_version == "3.11"\napplication==2.0; python_version == "3.12"\n',
+        encoding="utf-8",
+    )
     constraints = None
     if targeted:
         constraints = tmp_path / "constraints.txt"
@@ -55,7 +58,10 @@ def test_real_pip_resolution_preserves_only_requested_baseline_versions(
     new_lock.write_text(generator.render_lock(target, output), encoding="utf-8")
     generator.verify_direct_requirements(requirements, new_lock.read_text(encoding="utf-8"), target)
     assert locked_dependencies(new_lock) == frozenset(
-        {("application", "2.0"), ("dependency", "1.0" if targeted else "2.0")}
+        {
+            ("application", "1.0" if target.python_version == "3.11" else "2.0"),
+            ("dependency", "1.0" if targeted else "2.0"),
+        }
     )
     if targeted:
         retained = next(line for line in old_lock.read_text().splitlines() if line.startswith("dependency=="))

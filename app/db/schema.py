@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from loguru import logger
+from sqlalchemy import DateTime
 from sqlmodel import Field, Session, SQLModel
 
 
@@ -51,7 +52,7 @@ class SchemaMeta(SQLModel, table=True):
     schema_version: int = Field(default=CURRENT_SCHEMA_VERSION)
     schema_fingerprint: str = Field(default="")
     app_version: str = Field(default="")
-    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC), sa_type=DateTime(timezone=False))
 
 
 # ── Schema 指纹 ───────────────────────────────────────────

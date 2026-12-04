@@ -314,8 +314,8 @@ def check_native_repeat_sources(audit: AuditResult) -> None:
         lock = json.loads((root / "UPSTREAM.json").read_text(encoding="utf-8"))
         names = {"src/libsais.c", "include/libsais.h", "LICENSE"}
         valid = (
-            lock["commit"] == "ce90878d784b5ff7d019300535675e4a2e22aae0"
-            and lock["license"] == "Apache-2.0"
+            lock["commit"] == "9dfb327003f4fd62a649ff31e5538e7f7b734cba"
+            and lock["license"] == "Apache-2.0 WITH LLVM-exception"
             and lock["openmp"] is False
             and set(lock["files"]) == names
         )
@@ -370,10 +370,10 @@ def check_distribution_config(audit: AuditResult) -> None:
     )
     audit.check(
         "构建后端支持 SPDX 许可证元数据",
-        "setuptools>=84.1.0" in pyproject["build-system"].get("requires", []),
+        "setuptools>=84.2.1" in pyproject["build-system"].get("requires", []),
     )
     check_native_repeat_sources(audit)
-    direct_build_requirements = 'python -m pip install --upgrade pip "setuptools>=84.1.0" "Cython==3.2.9"'
+    direct_build_requirements = 'python -m pip install --upgrade pip "setuptools>=84.2.1" "Cython==3.3.2"'
     audit.check(
         "直接 setup.py 构建显式安装声明的构建后端",
         all(

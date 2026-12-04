@@ -7,6 +7,7 @@ import hashlib
 import logging
 import os
 import random
+import re
 import time
 import traceback
 from collections.abc import Callable, Iterator, Sequence
@@ -58,18 +59,35 @@ def get_hf_endpoints() -> list[str]:
 
 def download_hf_snapshot(repo_id: str, target_dir: Path, revision: str | None, endpoint: str | None) -> None:
     """显式绑定 SDK 支持的端点，禁止将本机缓存令牌发送给模型镜像。"""
-    from huggingface_hub import snapshot_download
+    from huggingface_hub import HfApi, snapshot_download
+    from huggingface_hub.errors import FileMetadataError
 
     endpoint = _validate_hf_endpoint(endpoint) if endpoint is not None else get_hf_endpoints()[0]
     # SDK 的请求/退避日志也会输出签名 URL；在来源 logger 处脱敏，
     # 使其自身 handler 和向上传播的 handler 都只接收安全诊断。
     with _safe_sdk_logs():
         emit_progress("prepare", repo_id + "：获取文件清单")
+        api = HfApi(endpoint=endpoint, token=False)
+        commit = revision
+        if not commit or not re.fullmatch(r"[0-9a-f]{40}", commit):
+            commit = api.model_info(repo_id, revision=revision).sha
+        if not commit or not re.fullmatch(r"[0-9a-f]{40}", commit):
+            raise FileMetadataError("模型仓库没有提供可核对的提交号")
         progress = {"tqdm_class": hf_progress_class()} if os.environ.get("BLC_MODEL_PROGRESS") == "1" else {}
+        manifest = snapshot_download(
+            repo_id=repo_id, revision=commit, local_dir=str(target_dir), endpoint=endpoint, token=False, dry_run=True
+        )
+        if not manifest or any(file.file_size is None for file in manifest):
+            raise FileMetadataError("模型仓库没有提供完整的文件大小，无法校验下载")
+        if any(file.commit_hash != commit for file in manifest):
+            raise FileMetadataError("缓存文件与请求的模型提交不符")
         snapshot_download(
-            repo_id=repo_id, revision=revision, local_dir=str(target_dir), endpoint=endpoint, token=False, **progress
+            repo_id=repo_id, revision=commit, local_dir=str(target_dir), endpoint=endpoint, token=False, **progress
         )
         emit_progress("verify", repo_id)
+        verified = api.verify_repo_checksums(repo_id, revision=commit, local_dir=target_dir)
+        if verified.checked_count != len(manifest) or verified.missing_paths or verified.mismatches:
+            raise RuntimeError("phase=verify：模型文件与锁定提交的校验清单不符")
 
 
 def download_ms_snapshot(model_id: str, target_dir: Path, revision: str | None, endpoint: str) -> None:
@@ -128,7 +146,17 @@ def _safe_sdk_logs() -> Iterator[None]:
     """为锁定 SDK 的请求/下载 logger 安装临时脱敏边界。"""
     sources = [
         logging.getLogger(name)
-        for name in ("huggingface_hub.utils._http", "httpx", "modelscope_hub.download", "urllib3.connectionpool")
+        for name in (
+            "huggingface_hub.utils._http",
+            "huggingface_hub.utils._pagination",
+            "huggingface_hub.file_download",
+            "huggingface_hub._snapshot_download",
+            "httpx",
+            "httpx2",
+            "modelscope_hub.download",
+            "modelscope_hub.legacy_api",
+            "urllib3.connectionpool",
+        )
     ]
     diagnostic_filter = _DiagnosticFilter()
     for source in sources:
@@ -169,9 +197,10 @@ def _exception_chain(error: BaseException) -> Iterator[BaseException]:
         error = nested
 
 
-def _failure_kind(error: Exception) -> tuple[str, bool, str]:
+def _failure_kind(error: BaseException) -> tuple[str, bool, str]:
     """按本地错误、HTTP 状态和连接错误分流，未知错误不盲目切源。"""
     import httpx
+    import httpx2
     from huggingface_hub.errors import FileMetadataError
     from requests.exceptions import ConnectionError as RequestsConnectionError
     from requests.exceptions import Timeout as RequestsTimeout
@@ -186,11 +215,22 @@ def _failure_kind(error: Exception) -> tuple[str, bool, str]:
             errno.EROFS,
         }:
             return "local_io", False, "检查磁盘剩余空间和模型目录写入权限后再启动"
-    if any(isinstance(item, (httpx.UnsupportedProtocol, httpx.LocalProtocolError)) for item in chain):
+    if any(
+        isinstance(
+            item,
+            (
+                httpx.UnsupportedProtocol,
+                httpx.LocalProtocolError,
+                httpx2.UnsupportedProtocol,
+                httpx2.LocalProtocolError,
+            ),
+        )
+        for item in chain
+    ):
         return "configuration", False, "检查下载端点和代理协议配置后重新启动"
     for item in chain:
         response = getattr(item, "response", None)
-        status = getattr(response, "status_code", None)
+        status = getattr(response, "status_code", None) or getattr(item, "status_code", None)
         if status in (408, 429) or isinstance(status, int) and 500 <= status <= 599:
             return f"http_{status}", True, "检查网络、代理和上游服务，或提供当前版本的 Engine Pack"
         if isinstance(status, int) and 400 <= status <= 499:
@@ -204,7 +244,15 @@ def _failure_kind(error: Exception) -> tuple[str, bool, str]:
         )
     if any(
         isinstance(
-            item, (httpx.TransportError, RequestsConnectionError, RequestsTimeout, TimeoutError, ConnectionError)
+            item,
+            (
+                httpx.TransportError,
+                httpx2.TransportError,
+                RequestsConnectionError,
+                RequestsTimeout,
+                TimeoutError,
+                ConnectionError,
+            ),
         )
         for item in chain
     ):
@@ -215,6 +263,16 @@ def _failure_kind(error: Exception) -> tuple[str, bool, str]:
             "可配置独立 HF_ENDPOINT 或使用当前版本的 Engine Pack",
         )
     return "non_retryable", False, "根据根异常检查依赖、模型/revision 和本地文件；修复后重新启动"
+
+
+def _download_cause(error: BaseException) -> BaseException:
+    """保留批量下载中决定是否停止重试的具体异常及其来源。"""
+    for item in _exception_chain(error):
+        failed_files = getattr(item, "failed_files", None)
+        if isinstance(failed_files, dict) and failed_files:
+            failures = [_download_cause(failure) for failure in failed_files.values()]
+            return next((failure for failure in failures if not _failure_kind(failure)[1]), failures[0])
+    return error
 
 
 def download_with_retry(
@@ -234,8 +292,9 @@ def download_with_retry(
                 operation(endpoint)
                 return
             except Exception as exc:  # SDK 边界：分类后有限重试或保留异常链重新抛出。
-                kind, recoverable, action = _failure_kind(exc)
-                chain = list(_exception_chain(exc))
+                cause = _download_cause(exc)
+                kind, recoverable, action = _failure_kind(cause)
+                chain = list(_exception_chain(cause))
                 root = chain[-1]
                 failed_host = "unknown"
                 for item in reversed(chain):
@@ -245,6 +304,9 @@ def download_with_retry(
                         request = None
                     if request is not None:
                         failed_host = safe_host(str(request.url))
+                        break
+                    if getattr(item, "url", None):
+                        failed_host = safe_host(str(item.url))
                         break
                 retry_same_source = recoverable and kind != "metadata" and attempt < ATTEMPTS_PER_SOURCE
                 retry = recoverable and (retry_same_source or source_index + 1 < len(endpoints))

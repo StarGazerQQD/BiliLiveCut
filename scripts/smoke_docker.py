@@ -213,7 +213,7 @@ def main() -> int:
                     "from funasr.utils.load_utils import load_audio_text_image_video",
                     "import wave, av",
                     "from faster_whisper.audio import decode_audio",
-                    "assert av.ffmpeg_version_info == '9.0.2'",
+                    "assert av.ffmpeg_version_info == '9.1'",
                     "status = dict(line.split(':', 1) for line in Path('/proc/self/status').read_text().splitlines())",
                     "assert int(status['NoNewPrivs']) == 1",
                     "assert int(status['CapEff'], 16) == int(status['CapBnd'], 16) == 0",

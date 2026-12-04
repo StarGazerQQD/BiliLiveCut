@@ -151,7 +151,7 @@ resources/engine_pack_info.json (本地 Engine Pack 构建后可供 Lite/Full EX
 |------|------|------|------|
 | ① | 释放源码 Payload | ~426 KB | 从 EXE 内置 Payload 释放 `app/` `config/` `pyproject.toml` `setup.py` 等，**无需 GitHub** |
 | ② | 创建虚拟环境 | — | `.venv` 隔离 Python 依赖 |
-| ③ | 安装依赖 | ~500 MB | 内嵌 5 个经哈希校验的 bootstrap wheel，其余依赖从用户配置的 Python 包索引下载且只接受二进制 wheel |
+| ③ | 安装依赖 | ~500 MB | 内嵌 4 个经哈希校验的 bootstrap wheel，其余依赖从用户配置的 Python 包索引下载且只接受二进制 wheel |
 | ④ | 模型准备 | — | 校验当前内容清单 → 校验本地 Engine Pack → 逐引擎复用或在线补齐 |
 | ⑤ | 检查 FFmpeg | — | Lite 当前不内置 FFmpeg；需要系统 PATH 可用，或在 `bin/` 提供 `ffmpeg.exe`/`ffprobe.exe` |
 | ⑥ | 生成 `.env` 配置 | — | 含合理默认值 |
@@ -171,10 +171,10 @@ Web 端口可在控制台“配置 → 功能开关 → Web 管理端口”保�
 
 ### 运行依赖锁维护
 
-Portable 使用 Python 3.11 / 3.12 两套 Windows x64 完整依赖锁。锁文件覆盖直接依赖和全部传递依赖（包括大模型连通测试所需的 OpenAI 兼容 SDK），每个条目都固定为 `==` 版本并校验所选 wheel 的 SHA-256。`pip` 固定为 `26.2`，Launcher 使用 `pip freeze --all` 检查当前环境；不符合当前锁的环境会重建。PyPI 没有提供 wheel 的五个纯 Python 包由受控脚本从固定 SHA-256 的源码构建，构建工具版本和时间戳同样固定；这 5 个 wheel 会作为最小 bootstrap 集内嵌进 Lite EXE。Lite 联网安装其余依赖时使用 `--only-binary=:all: --require-hashes`，不会静默回退到 sdist。
+Portable 使用 Python 3.11 / 3.12 两套 Windows x64 完整依赖锁。锁文件覆盖直接依赖和全部传递依赖（包括大模型连通测试所需的 OpenAI 兼容 SDK），每个条目都固定为 `==` 版本并校验所选 wheel 的 SHA-256。`pip` 固定为 `26.3`，Launcher 使用 `pip list --format=json` 检查当前环境；不符合当前锁的环境会重建。PyPI 没有提供 wheel 的四个纯 Python 包由受控脚本从固定 SHA-256 的源码构建，构建工具版本和时间戳同样固定；这 4 个 wheel 会作为最小 bootstrap 集内嵌进 Lite EXE。Lite 联网安装其余依赖时使用 `--only-binary=:all: --require-hashes`，不会静默回退到 sdist。
 
 ```powershell
-python -m pip install setuptools==84.1.0 wheel==0.47.0
+python -m pip install setuptools==84.2.1 wheel==0.48.0
 python scripts/build_portable_runtime_wheels.py --output-dir packaging/portable/dist/bootstrap-wheels
 python scripts/generate_portable_runtime_locks.py
 ```
@@ -279,7 +279,7 @@ packaging/portable/                     # ★ 即插即用分发版根目录 (�
 
 模型下载进度按 SDK 实际计数显示，突发传输后的慢速小增量也会继续刷新；停滞时仍显示用时，未知总量或速率不伪造百分比和 ETA。下载完成后的文件校验独立执行。
 
-启动器、Engine Pack 构建器及缓存下载器使用锁定的 `huggingface-hub==1.30.0`。SDK 支持镜像向官方 Hub 的绝对 308，以及带查询参数的相对跳转；文件元数据校验、固定 revision 和断点续传保持生效。
+启动器、Engine Pack 构建器及缓存下载器使用 `huggingface-hub==2.5.0`。SDK 支持镜像向官方 Hub 的绝对 308，以及带查询参数的相对跳转。下载前核对文件清单的提交号和大小，下载后按同一提交核对文件摘要。已有的断点续传文件可以继续使用。
 
 默认按 `hf-mirror.com`、`huggingface.co` 有限回退。镜像若委派回官方，最终仍需要能访问官方站点；主页能打开并不能证明模型文件可下载。若有独立且可信的 Hub 镜像，可在启动前设置进程环境变量：
 

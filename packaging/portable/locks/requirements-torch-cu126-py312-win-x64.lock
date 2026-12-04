@@ -1,4 +1,4 @@
 # Official Windows x64 CUDA wheels; keep all other dependencies from the runtime lock.
 # Sources: https://download.pytorch.org/whl/torch/ and https://download.pytorch.org/whl/torchaudio/
-torch @ https://download-r2.pytorch.org/whl/cu126/torch-2.13.0%2Bcu126-cp312-cp312-win_amd64.whl --hash=sha256:380081ea098bf2b9e727aa85205d94790d884d17c62df3bb00a4f6a1047010a2
+torch @ https://download-r2.pytorch.org/whl/cu126/torch-2.14.1%2Bcu126-cp312-cp312-win_amd64.whl --hash=sha256:97e3bc87ea74367518b740d912a7f5259c25a3c8115bf5916abee1d53ff115a4
 torchaudio @ https://download-r2.pytorch.org/whl/cu126/torchaudio-2.11.0%2Bcu126-cp312-cp312-win_amd64.whl --hash=sha256:ca5b7815c6952c79c65dce9a78eb96be8b73a8b291f82ca473812a910cdc9fbc

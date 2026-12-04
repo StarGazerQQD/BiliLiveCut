@@ -102,8 +102,8 @@ def test_kernel_lyndon_path_matches_exhaustive_oracle(length: int) -> None:
 def test_vendored_suffix_array_sources_match_reviewed_hashes() -> None:
     root = Path(__file__).resolve().parents[2] / "tools/native/repeat/vendor/libsais"
     lock = json.loads((root / "UPSTREAM.json").read_text(encoding="utf-8"))
-    assert lock["commit"] == "ce90878d784b5ff7d019300535675e4a2e22aae0"
-    assert lock["openmp"] is False and lock["license"] == "Apache-2.0"
+    assert lock["commit"] == "9dfb327003f4fd62a649ff31e5538e7f7b734cba"
+    assert lock["openmp"] is False and lock["license"] == "Apache-2.0 WITH LLVM-exception"
     assert set(lock["files"]) == {"src/libsais.c", "include/libsais.h", "LICENSE"}
     for name, entry in lock["files"].items():
         data = (root / name).read_bytes()
