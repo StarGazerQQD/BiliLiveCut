@@ -54,7 +54,7 @@ from app.db.entities import (
     Transcript,
 )
 from app.db.session import get_session
-from app.recording.source_location import session_maps
+from app.recording.source_location import SegmentCoverage
 
 if TYPE_CHECKING:
     from app.pipeline.lease import TaskLease
@@ -123,7 +123,8 @@ def validate_clip_boundary(
         raise ValueError(f"剪辑时长不能超过 {max_duration_s:g} 秒。")
 
     with get_session() as db:
-        media = session_maps(db, [session_id]).get(session_id)
+        segments = db.exec(select(RawSegment).where(RawSegment.session_id == session_id)).all()
+        media = SegmentCoverage(session_id, segments, start_ts)
         owner = (
             db.exec(
                 select(HighlightEvent.segment_id).where(
@@ -133,7 +134,7 @@ def validate_clip_boundary(
             if candidate_id is not None
             else None
         )
-    if media is None or not media.intervals:
+    if not media.intervals:
         raise ValueError("所选时间范围没有可用的原始录像。")
     if datetime_epoch(start_ts) < media.starts[0]:
         raise ValueError("剪辑起点早于现有录像范围。")

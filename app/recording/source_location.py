@@ -61,20 +61,12 @@ def message_clocks(db: Session, ids: Iterable[int]) -> dict[int, MessageClock]:
     return {int(row.key.removeprefix(CLOCK_PREFIX)): MessageClock.model_validate_json(row.value) for row in rows}
 
 
-class SessionMedia:
-    """换算同一场次已登记的原片区间，保留断点和重叠歧义。"""
+class SegmentCoverage:
+    """按已登记分段定位原片区间，保留缺口和来源重叠。"""
 
-    def __init__(
-        self, session: RecordingSession, segments: list[RawSegment], identity: SourceIdentity, platform: str, lag: float
-    ) -> None:
-        assert session.id is not None
-        self.session_id = session.id
-        self.identity = identity
-        self.platform = platform
-        self.lag = lag
-        self.origin = min(
-            [datetime_epoch(session.started_at), *[datetime_epoch(s.start_ts) for s in segments if s.start_ts]]
-        )
+    def __init__(self, session_id: int, segments: Iterable[RawSegment], origin: datetime) -> None:
+        self.session_id = session_id
+        self.origin = datetime_epoch(origin)
         self.unknown = False
         self.intervals: list[tuple[float, float, RawSegment]] = []
         for seg in segments:
@@ -82,6 +74,7 @@ class SessionMedia:
                 self.unknown = True
                 continue
             start = datetime_epoch(seg.start_ts)
+            self.origin = min(self.origin, start)
             ends = [datetime_epoch(seg.end_ts)] if seg.end_ts else []
             if seg.duration_s is not None and isfinite(seg.duration_s) and seg.duration_s > 0:
                 ends.append(start + seg.duration_s)
@@ -95,23 +88,6 @@ class SessionMedia:
         for _, end, _ in self.intervals:
             self.max_ends.append(max(end, self.max_ends[-1]) if self.max_ends else end)
         self.reconnect_ids: set[int] = set()
-        remaining = set(identity.attempts[1:])
-        for seg in sorted(segments, key=lambda s: s.seq):
-            prefix = PureWindowsPath(seg.file_path).name.rpartition("_")[0] + "_"
-            if prefix in remaining and seg.id is not None:
-                self.reconnect_ids.add(seg.id)
-                remaining.remove(prefix)
-
-    def key(self, kind: str, row_id: int, part: str | None = None) -> str:
-        """根据重建前的原始行编号生成证据引用。"""
-        number = row_id - self.identity.offsets.get(kind, 0)
-        return f"{self.identity.namespace}:{kind}:{number}" + (f":{part}" if part else "")
-
-    def candidate_key(self, candidate: HighlightCandidate) -> str:
-        """区分同一场次中先后复用数据库行号的候选。"""
-        assert candidate.id is not None
-        created = candidate.created_at.replace(tzinfo=candidate.created_at.tzinfo or UTC).astimezone(UTC)
-        return self.key("highlight_candidates", candidate.id, created.isoformat(timespec="microseconds"))
 
     def _span(self, seg: RawSegment, lo: float, hi: float, *, allow_media: bool) -> SourceSpan:
         return SourceSpan(
@@ -176,6 +152,36 @@ class SessionMedia:
         elif "ambiguous" in states:
             result.status = "ambiguous"
         return result
+
+
+class SessionMedia(SegmentCoverage):
+    """结合场次的来源身份、采集时钟和重连记录定位证据。"""
+
+    def __init__(
+        self, session: RecordingSession, segments: list[RawSegment], identity: SourceIdentity, platform: str, lag: float
+    ) -> None:
+        assert session.id is not None
+        super().__init__(session.id, segments, session.started_at)
+        self.identity = identity
+        self.platform = platform
+        self.lag = lag
+        remaining = set(identity.attempts[1:])
+        for seg in sorted(segments, key=lambda s: s.seq):
+            prefix = PureWindowsPath(seg.file_path).name.rpartition("_")[0] + "_"
+            if prefix in remaining and seg.id is not None:
+                self.reconnect_ids.add(seg.id)
+                remaining.remove(prefix)
+
+    def key(self, kind: str, row_id: int, part: str | None = None) -> str:
+        """根据重建前的原始行编号生成证据引用。"""
+        number = row_id - self.identity.offsets.get(kind, 0)
+        return f"{self.identity.namespace}:{kind}:{number}" + (f":{part}" if part else "")
+
+    def candidate_key(self, candidate: HighlightCandidate) -> str:
+        """区分同一场次中先后复用数据库行号的候选。"""
+        assert candidate.id is not None
+        created = candidate.created_at.replace(tzinfo=candidate.created_at.tzinfo or UTC).astimezone(UTC)
+        return self.key("highlight_candidates", candidate.id, created.isoformat(timespec="microseconds"))
 
     def transcript(self, seg: RawSegment) -> SourceLocation:
         """完整转写直接关联原始分段，不要求历史文件含场次时钟。"""
