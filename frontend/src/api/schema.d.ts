@@ -645,6 +645,26 @@ export interface paths {
         patch: operations["review_entry_api_knowledge__entry__patch"];
         trace?: never;
     };
+    "/api/knowledge/{entry}/uses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Entry Uses
+         * @description 查看指定场次或主播词条版本的使用记录，包括撤销前已经产生的结果。
+         */
+        get: operations["entry_uses_api_knowledge__entry__uses_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/live-sources": {
         parameters: {
             query?: never;
@@ -1623,6 +1643,50 @@ export interface paths {
          * @description 只读预览，查询失败或刷新都不启动模型和作业。
          */
         post: operations["preview_editorial_reanalysis_api_sessions__session_id__editorial_reanalysis_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/editorial-sample": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Editorial Sample
+         * @description 读取本场编辑反馈的用途。
+         */
+        get: operations["editorial_sample_api_sessions__session_id__editorial_sample_get"];
+        /**
+         * Assign Editorial Sample
+         * @description 在首次审核前固定本场样本用途。
+         */
+        put: operations["assign_editorial_sample_api_sessions__session_id__editorial_sample_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/editorial-selections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Edit Session Selection
+         * @description 从场次时间线补选、合并或拆分候选，产生独立的待审核记录。
+         */
+        post: operations["edit_session_selection_api_sessions__session_id__editorial_selections_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2900,6 +2964,10 @@ export interface components {
             action: "approve" | "reject" | "publish" | "delete";
             /** Candidate Ids */
             candidate_ids: number[];
+            /** Goal */
+            goal?: string | null;
+            /** Reason */
+            reason?: string | null;
         };
         /** Body_import_ass_file_api_templates_import_ass_post */
         Body_import_ass_file_api_templates_import_ass_post: {
@@ -2916,6 +2984,10 @@ export interface components {
         BoundaryAdjustRequest: {
             /** Adjust S */
             adjust_s: number;
+            /** Goal */
+            goal?: string | null;
+            /** Reason */
+            reason?: string | null;
             /**
              * Side
              * @enum {string}
@@ -3089,6 +3161,16 @@ export interface components {
             target_session: number;
         };
         /**
+         * DecisionNote
+         * @description 编辑可在快速或批量审核时说明同一目标与原因。
+         */
+        DecisionNote: {
+            /** Goal */
+            goal?: string | null;
+            /** Reason */
+            reason?: string | null;
+        };
+        /**
          * DecisionRequest
          * @description 用户决定及其审阅时的关系版本。
          */
@@ -3240,6 +3322,12 @@ export interface components {
             /** Clip Standalone */
             clip_standalone?: boolean | null;
             /**
+             * Cutability
+             * @default unknown
+             * @enum {string}
+             */
+            cutability: "verified" | "unavailable" | "unknown";
+            /**
              * Editorial State
              * @default not_run
              * @enum {string}
@@ -3259,6 +3347,8 @@ export interface components {
              * @enum {string}
              */
             explanation_state: "available" | "failed" | "unverified" | "not_run";
+            /** Heat Score */
+            heat_score?: number | null;
             /** Hotspot Event Id */
             hotspot_event_id?: number | null;
             /** Previous Attempts */
@@ -4439,6 +4529,8 @@ export interface components {
         ReviewDraftRequest: {
             /** Decision */
             decision?: string | null;
+            /** Goal */
+            goal?: string | null;
             /** Reason */
             reason?: string | null;
         };
@@ -4463,6 +4555,8 @@ export interface components {
         ReviewSubmitRequest: {
             /** Decision */
             decision: string;
+            /** Goal */
+            goal?: string | null;
             /** Reason */
             reason?: string | null;
         };
@@ -4505,6 +4599,34 @@ export interface components {
             items: components["schemas"]["Version"][];
             /** Total */
             total: number;
+        };
+        /**
+         * SelectionRequest
+         * @description 时间均相对场次时间线原点；合并和拆分保留原候选。
+         */
+        SelectionRequest: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "add" | "split" | "merge";
+            /** Cut S */
+            cut_s?: number | null;
+            /** End S */
+            end_s?: number | null;
+            /** Goal */
+            goal?: string | null;
+            /**
+             * Operation Id
+             * Format: uuid
+             */
+            operation_id: string;
+            /** Parents */
+            parents?: number[];
+            /** Reason */
+            reason: string;
+            /** Start S */
+            start_s?: number | null;
         };
         /**
          * SessionDirectories
@@ -4701,10 +4823,18 @@ export interface components {
             previous: string | null;
             /** Prompt */
             prompt?: string | null;
+            /** Sentence Timing */
+            sentence_timing?: {
+                [key: string]: unknown;
+            } | null;
             /** Sequence */
             sequence: number;
             /** Text */
             text: string | null;
+            /** Vocabulary */
+            vocabulary?: {
+                [key: string]: unknown;
+            } | null;
             /** Words Json */
             words_json?: string | null;
         };
@@ -4784,6 +4914,7 @@ export interface components {
             form: "statement" | "definition" | "alias" | "occurrence";
             /** Topic */
             topic: string;
+            vocabulary?: components["schemas"]["VocabularyTerm"] | null;
         };
         /**
          * StopRequest
@@ -4961,11 +5092,17 @@ export interface components {
             };
             /** Corrected Text */
             corrected_text: string;
+            /** Expected Revision */
+            expected_revision?: string | null;
             /**
              * Learn Dictionary
              * @default true
              */
             learn_dictionary: boolean;
+            /** Reason */
+            reason?: string | null;
+            /** Scope */
+            scope?: ("segment" | "session" | "creator") | null;
             /** Source Message Ids */
             source_message_ids?: number[];
         };
@@ -5080,6 +5217,28 @@ export interface components {
             /** Sequence */
             sequence: number;
             statement: components["schemas"]["Statement"];
+        };
+        /**
+         * VocabularyTerm
+         * @description 标准词用于识别提示；可选的误写仅用于识别后的文本替换。
+         */
+        VocabularyTerm: {
+            /** Term */
+            term: string;
+            /** Variant */
+            variant?: string | null;
+        };
+        /**
+         * VocabularyUse
+         * @description 已经保存的派生记录及其实际提示或文本替换状态。
+         */
+        VocabularyUse: {
+            /** Kind */
+            kind: string;
+            /** Reference */
+            reference: string;
+            /** Status */
+            status: string;
         };
         /**
          * WebPortRequest
@@ -5242,7 +5401,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DecisionNote"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -5275,7 +5438,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DecisionNote"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -6213,6 +6380,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Version"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    entry_uses_api_knowledge__entry__uses_get: {
+        parameters: {
+            query: {
+                sequence: number;
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                entry: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VocabularyUse"][];
                 };
             };
             /** @description Validation Error */
@@ -7876,6 +8078,105 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EditorialPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    editorial_sample_api_sessions__session_id__editorial_sample_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": ("tuning" | "holdout") | null;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    assign_editorial_sample_api_sessions__session_id__editorial_sample_put: {
+        parameters: {
+            query: {
+                split: "tuning" | "holdout";
+            };
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": "tuning" | "holdout";
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    edit_session_selection_api_sessions__session_id__editorial_selections_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SelectionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": number[];
                 };
             };
             /** @description Validation Error */

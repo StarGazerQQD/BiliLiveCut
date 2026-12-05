@@ -17,6 +17,84 @@ class SearchPage(BaseModel):
     total: int
 
 
+class VocabularyUse(BaseModel):
+    """已经保存的派生记录及其实际提示或文本替换状态。"""
+
+    kind: str
+    reference: str
+    status: str
+
+
+def vocabulary_uses(db: Session, entry: str, sequence: int, *, offset: int, limit: int) -> list[VocabularyUse]:
+    """按精确修订查找原文、窗口、使用过这些原文的摘要及云端请求。"""
+    from app.analysis.source_history import REVISION_PREFIX, SUMMARY_PREFIX
+    from app.analysis.transcription.vocabulary import WINDOW_USE
+    from app.clipping.approved_sources import APPROVAL_PREFIX
+
+    rows = db.connection().execute(
+        text("""
+        WITH receipts(kind, ref, receipt) AS (
+            SELECT CASE json_extract(value,'$.kind') WHEN 'manual' THEN 'corrected_transcript' ELSE 'transcript' END,
+                   json_extract(value,'$.id'), json_extract(value,'$.vocabulary')
+              FROM app_settings WHERE key GLOB :transcripts AND json_extract(value,'$.kind') != 'withdrawn'
+            UNION ALL
+            SELECT 'window', key, json_extract(value,'$.receipt.asr_vocabulary')
+              FROM app_settings WHERE key GLOB :windows
+            UNION ALL
+            SELECT 'window', json_extract(i.value,'$.id'),
+                   json_extract(i.value,'$.detail.prompt_evidence.asr_vocabulary')
+              FROM hotspot_events h,
+                   json_each(CASE WHEN json_valid(h.evidence_json) THEN h.evidence_json END,'$.items') i
+              WHERE json_extract(i.value,'$.detail.prompt_evidence.asr_vocabulary') IS NOT NULL
+                AND json_extract(i.value,'$.detail.vocabulary_ref') IS NULL
+        ), matches AS (
+            SELECT r.kind, r.ref,
+              CASE WHEN EXISTS (SELECT 1 FROM json_each(r.receipt,'$.applied_aliases') a
+                         WHERE a.value = json_extract(v.value,'$.alias_key'))
+                   THEN 'applied' ELSE t.value END status
+              FROM receipts r, json_each(r.receipt,'$.revisions') v, json_each(r.receipt,'$.terms') t
+              WHERE json_extract(v.value,'$.entry')=:entry AND json_extract(v.value,'$.sequence')=:seq
+                AND t.key=json_extract(v.value,'$.term')
+        ), source_revisions AS (
+            SELECT ref FROM matches WHERE kind IN ('transcript','corrected_transcript')
+                AND status IN ('supplied','applied','split')
+        )
+        SELECT DISTINCT kind, ref,
+               CASE WHEN kind='corrected_transcript' THEN 'inherited_' || status ELSE status END FROM matches
+        UNION
+        SELECT 'summary', json_extract(s.value,'$.operation') || '/' || json_extract(s.value,'$.stage'),
+               'source_revision'
+          FROM app_settings s, json_each(s.value,'$.sources') src
+          WHERE s.key GLOB :summaries AND json_extract(src.value,'$.revision') IN
+              (SELECT ref FROM source_revisions)
+        UNION
+        SELECT 'approval',cast(e.id as text),'source_revision' FROM highlight_events e
+              JOIN highlight_candidates c ON c.id=e.candidate_id
+              JOIN app_settings s ON s.key=(:approvals || c.id || ':' || c.dedup_hash),
+                   json_each(s.value,'$.snapshots') a, json_each(a.value,'$.revisions') rev
+          WHERE rev.value IN (SELECT ref FROM source_revisions)
+        UNION
+        SELECT 'model_request',json_extract(m.value,'$.operation_id') || '/' || json_extract(m.value,'$.number'),
+               coalesce(json_extract(m.value,'$.cloud_evidence.delivery'),'unconfirmed')
+          FROM app_settings m,json_each(m.value,'$.cloud_evidence.knowledge') k
+          WHERE m.key GLOB 'model_request:v1:*' AND json_extract(k.value,'$.entry')=:entry
+            AND json_extract(k.value,'$.sequence')=:seq
+        ORDER BY 1,2,3 LIMIT :limit OFFSET :offset
+    """),
+        {
+            "transcripts": REVISION_PREFIX + "*",
+            "summaries": SUMMARY_PREFIX + "*",
+            "entry": entry,
+            "windows": WINDOW_USE + "*",
+            "approvals": APPROVAL_PREFIX,
+            "seq": sequence,
+            "offset": offset,
+            "limit": limit,
+        },
+    )
+    return [VocabularyUse(kind=kind, reference=ref, status=status) for kind, ref, status in rows]
+
+
 def _index(db: Session, *, rebuild: bool = False) -> None:
     conn = db.connection()
     if rebuild:
@@ -28,6 +106,8 @@ def _index(db: Session, *, rebuild: bool = False) -> None:
     conn.exec_driver_sql(
         """INSERT INTO temp.knowledge_fts(rowid,topic,body)
            SELECT rowid, json_extract(value,'$.statement.topic'), json_extract(value,'$.statement.body')
+             || char(10) || coalesce(json_extract(value,'$.statement.vocabulary.term'),'')
+             || char(10) || coalesce(json_extract(value,'$.statement.vocabulary.variant'),'')
            FROM main.app_settings
            WHERE rowid > coalesce((SELECT max(rowid) FROM temp.knowledge_fts),0) AND key GLOB ?""",
         (REVISION + "*",),
@@ -51,6 +131,7 @@ def search(
     effective_at: datetime | None = None,
     known_at: datetime | None = None,
     mentioned_in: str | None = None,
+    vocabulary_only: bool = False,
     limit: int = 50,
     offset: int = 0,
 ) -> SearchPage:
@@ -75,6 +156,8 @@ def search(
     if category is not None:
         conditions.append("json_extract(s.value,'$.statement.category') = :category")
         args["category"] = category
+    if vocabulary_only:
+        conditions.append("json_type(s.value,'$.statement.vocabulary') = 'object'")
     if decision is not None:
         conditions.append("json_extract(s.value,'$.decision') = :decision")
         args["decision"] = decision

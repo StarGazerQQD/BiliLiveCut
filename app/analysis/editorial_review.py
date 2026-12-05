@@ -67,6 +67,7 @@ def review_policy_identity(*, providers: list[llm_providers.LLMProvider] | None 
     return {
         "policy": REVIEW_POLICY_VERSION,
         "prompt": hashlib.sha256(REVIEW_PROMPT.encode()).hexdigest(),
+        **({"editorial_goal": settings.editorial_goal} if settings.editorial_goal != "general" else {}),
         "routes": [
             {
                 "id": route.id,
@@ -187,6 +188,13 @@ def _validate_references(payload: dict[str, object], references: EvidenceReferen
 
 def _review_payload(references: EvidenceReferences, *, fixed: bool = False) -> dict[str, object]:
     payload = references.payload()
+    goals = {
+        "explanation": "优先选择讲清一个问题、方法或观点的片段。",
+        "story": "优先选择具备起因、经过与结局的故事。",
+        "interaction": "优先选择能定位双方发言或反应的互动。",
+    }
+    if settings.editorial_goal in goals:
+        payload["editorial_goal"] = goals[settings.editorial_goal]
     payload["clip_constraints"] = {
         "minimum_duration_exclusive_s": 5.0,
         "maximum_duration_s": float(settings.clip_max_duration_s),

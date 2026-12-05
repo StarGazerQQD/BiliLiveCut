@@ -66,7 +66,12 @@ def test_raw_checkpoint_preserves_fields_and_rejects_old_lease(temp_db: None, pc
     )
     first.save_raw(result)
     next_lease = expire(lease)
-    resumed = ASRCheckpoint(next_lease, str(pcm_wav), asr_worker_settings(), "prompt", None, no_cancel)
+    from app.analysis.transcription.vocabulary import Vocabulary
+
+    legacy = Vocabulary(terms=["prompt"], aliases={}, sources={})
+    resumed = ASRCheckpoint(
+        next_lease, str(pcm_wav), asr_worker_settings(), "prompt", None, no_cancel, vocabulary=legacy.fingerprint()
+    )
     saved = resumed.raw()
     assert saved is not None and asdict(saved) == asdict(result)
     assert saved.segments[0].raw_confidence is None

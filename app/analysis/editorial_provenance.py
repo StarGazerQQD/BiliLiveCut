@@ -30,7 +30,7 @@ def semantic_policy_identity(policy: dict[str, object]) -> dict[str, object]:
         "policy": policy["policy"],
         "prompt": policy["prompt"],
         **({"clip_max_duration_s": policy["clip_max_duration_s"]} if "clip_max_duration_s" in policy else {}),
-        **{key: policy[key] for key in ("cloud_frames", "cloud_knowledge") if key in policy},
+        **{key: policy[key] for key in ("cloud_frames", "cloud_knowledge", "editorial_goal") if key in policy},
         "routes": [
             {
                 name: route[name]
@@ -135,6 +135,7 @@ class _Policy(BaseModel):
     clip_max_duration_s: float | None = Field(default=None, ge=5)
     cloud_frames: bool = False
     cloud_knowledge: bool = False
+    editorial_goal: Literal["general", "explanation", "story", "interaction"] = "general"
 
 
 class ReviewProvenance(BaseModel):

@@ -37,6 +37,8 @@ class EditorialPresentation(BaseModel):
     time_origin_epoch_s: float | None = None
     expanded_context: ContextDirection | None = None
     technical_score: float | None = None
+    heat_score: float | None = None
+    cutability: Literal["verified", "unavailable", "unknown"] = "unknown"
     clip_standalone: bool | None = None
     clip_boundary_status: Literal["complete", "uncertain"] = "uncertain"
     clip_bounds: TimeRange | None = None

@@ -5,7 +5,7 @@ import hashlib
 import json
 import sqlite3
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -150,6 +150,55 @@ def test_session_17_from_two_libraries_keeps_revision_media_and_sc_through_two_r
             engine.dispose()
         inputs = [LibrarySource(database=rebuilt.database, storage=out, directory_maps=original_roots)]
     assert all(hashlib.sha256(path.read_bytes()).digest() == value for path, value in originals.items())
+
+
+def test_rebuild_preserves_approved_subtitles_for_overlapping_candidate_ids(tmp_path: Path) -> None:
+    from sqlmodel import select
+
+    from app.analysis.source_history import append_revision
+    from app.clipping.approved_sources import for_render, subtitle_rows
+    from app.db.entities import HighlightEvent
+    from app.pipeline.approval import approve_event_and_task
+
+    start = datetime(2026, 11, 18, 9, tzinfo=UTC)
+    end = start + timedelta(seconds=30)
+    sources = [_source(tmp_path / name, 6, name, session_id=17) for name in ("甲", "乙")]
+    folders = {str(source.storage): source.storage for source in sources}
+    for source in sources:
+        engine = create_engine(URL.create("sqlite", database=str(source.database)))
+        try:
+            with Session(engine) as db:
+                segment = db.get_one(RawSegment, 1)
+                segment.start_ts, segment.end_ts = start, end
+                db.add(segment)
+                db.add(
+                    HighlightCandidate(id=1, session_id=17, start_ts=start, end_ts=end, peak_ts=end, dedup_hash="同号")
+                )
+                db.flush()
+                db.add(HighlightEvent(id=1, candidate_id=1, session_id=17, segment_id=1))
+                db.flush()
+                assert approve_event_and_task(task_id=None, event_id=1, approved_by="admin", source="human", db=db)
+                transcript = db.get_one(Transcript, 1)
+                transcript.final_text = "后来修正的字幕"
+                append_revision(db, transcript, "manual", actor="admin")
+                db.commit()
+        finally:
+            engine.dispose()
+    for output in (tmp_path / "merged", tmp_path / "again"):
+        rebuilt = rebuild_library(LibraryRebuild(sources=sources), output)
+        engine = create_engine(URL.create("sqlite", database=str(rebuilt.database)))
+        try:
+            with Session(engine) as db:
+                texts = []
+                for event in db.exec(select(HighlightEvent).order_by(HighlightEvent.id)):
+                    snapshot = for_render(db, event, start, end)
+                    assert snapshot and event.segment_id is not None
+                    segment = db.get_one(RawSegment, event.segment_id)
+                    texts.append(subtitle_rows(db, [segment], snapshot)[event.segment_id].final_text)
+                assert texts == ["甲", "乙"]
+        finally:
+            engine.dispose()
+        sources = [LibrarySource(database=rebuilt.database, storage=output, directory_maps=folders)]
 
 
 def test_knowledge_restores_independent_evidence_and_withdrawals_from_overlapping_sessions(tmp_path: Path) -> None:

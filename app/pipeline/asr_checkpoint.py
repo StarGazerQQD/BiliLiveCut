@@ -62,6 +62,8 @@ class ASRCheckpoint:
         prompt: str | None,
         window: tuple[float, float] | None,
         check_cancelled: Callable[[], None],
+        *,
+        vocabulary: str | None = None,
     ) -> None:
         self.lease = lease
         audio_hash = hashlib.sha256()
@@ -89,6 +91,7 @@ class ASRCheckpoint:
         identity = {
             "pcm": audio_hash.hexdigest(),
             "prompt": prompt,
+            **({"vocabulary": vocabulary} if vocabulary else {}),
             "window": window,
             "settings": relevant_settings,
             "installed_models": _installed_models(selected),

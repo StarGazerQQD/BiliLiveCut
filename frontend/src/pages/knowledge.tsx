@@ -57,6 +57,7 @@ const card = "space-y-3 rounded-xl border bg-card p-4";
 function CreateEntry({ onCreated }: { onCreated: (entry: string) => void }) {
   const action = useAction();
   const [scope, setScope] = useState<Scope>("global");
+  const [category, setCategory] = useState("knowledge");
   const [sources, setSources] = useState<LocalSource[]>([]);
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -75,6 +76,12 @@ function CreateEntry({ onCreated }: { onCreated: (entry: string) => void }) {
             body: data.get("body"),
             category: data.get("category"),
             form: data.get("form"),
+            vocabulary: data.get("term")
+              ? {
+                  term: data.get("term"),
+                  variant: data.get("variant") || null,
+                }
+              : null,
             effective_from: instant("from"),
             effective_until: instant("until"),
           },
@@ -85,6 +92,7 @@ function CreateEntry({ onCreated }: { onCreated: (entry: string) => void }) {
         onSuccess: (result) => {
           form.reset();
           setScope("global");
+          setCategory("knowledge");
           setSources([]);
           onCreated((result as Version).entry);
         },
@@ -117,7 +125,8 @@ function CreateEntry({ onCreated }: { onCreated: (entry: string) => void }) {
             <select
               name="category"
               className="native-select"
-              defaultValue="knowledge"
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
             >
               {options(categories)}
             </select>
@@ -142,6 +151,21 @@ function CreateEntry({ onCreated }: { onCreated: (entry: string) => void }) {
             maxLength={8000}
           />
         </label>
+        {category === "knowledge" &&
+          (scope === "creator" || scope === "session") && (
+            <details>
+              <summary>用于后续转写的词条</summary>
+              <label>
+                标准词
+                <Input name="term" maxLength={200} />
+              </label>
+              <label>
+                识别后需要替换的误写（可选）
+                <Input name="variant" maxLength={200} />
+              </label>
+              <p>确认后，标准词会随本范围内后续转写的提示发送给所选引擎。</p>
+            </details>
+          )}
         <details>
           <summary>有效时间</summary>
           <div className="flex flex-wrap gap-3">
@@ -242,16 +266,78 @@ function CreateEntry({ onCreated }: { onCreated: (entry: string) => void }) {
   );
 }
 
+function TermUses({ id, sequence }: { id: string; sequence: number }) {
+  const [offset, setOffset] = useState(0);
+  const query = useApi<Schema["VocabularyUse"][]>(
+    `/api/knowledge/${id}/uses?sequence=${sequence}&offset=${offset}`,
+    false,
+  );
+  return (
+    <QueryState query={query}>
+      {query.data?.length ? (
+        <ul>
+          {query.data.map((item) => (
+            <li key={item.kind + item.reference + item.status}>
+              {
+                (
+                  {
+                    transcript: "转写修订",
+                    corrected_transcript: "继承原识别依据的人工修订",
+                    window: "热点窗口",
+                    summary: "摘要",
+                    model_request: "模型请求",
+                    approval: "审批记录",
+                  } as Record<string, string>
+                )[item.kind]
+              }{" "}
+              {item.reference} ·{" "}
+              {(
+                {
+                  applied: "已替换文本",
+                  supplied: "已传给引擎",
+                  truncated: "提示被裁剪",
+                  split: "引擎拆词",
+                  response_received: "已收到服务商回复",
+                  unconfirmed: "送达未确认",
+                  not_invoked: "未调用",
+                  unsupported: "引擎未确认支持",
+                  source_revision: "引用该转写",
+                } as Record<string, string>
+              )[item.status.replace(/^inherited_/, "")] ?? item.status}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p>本页没有已登记的使用记录。</p>
+      )}
+      {offset > 0 && (
+        <Button variant="link" onClick={() => setOffset(offset - 50)}>
+          上一页
+        </Button>
+      )}
+      {query.data?.length === 50 && (
+        <Button variant="link" onClick={() => setOffset(offset + 50)}>
+          下一页
+        </Button>
+      )}
+    </QueryState>
+  );
+}
+
 function Detail({ id, open }: { id: string; open: (id: string) => void }) {
   const [sequence, setSequence] = useState<number | null>(null);
+  const [showUses, setShowUses] = useState(false);
   const query = useApi<Schema["EntryDetail"]>(
     "/api/knowledge/" + id + (sequence === null ? "" : "?sequence=" + sequence),
     false,
   );
   const action = useAction();
-  const [draft, setDraft] = useState<{ expected: number; text: string } | null>(
-    null,
-  );
+  const [draft, setDraft] = useState<{
+    expected: number;
+    text: string;
+    term: string;
+    variant: string;
+  } | null>(null);
   const entry =
     sequence === null
       ? query.data?.history.at(-1)
@@ -266,7 +352,15 @@ function Detail({ id, open }: { id: string; open: (id: string) => void }) {
           expected: kind === "correct" ? draft?.expected : entry.sequence,
           action: kind,
           ...(kind === "correct"
-            ? { correction: { ...entry.statement, body: draft?.text } }
+            ? {
+                correction: {
+                  ...entry.statement,
+                  body: draft?.text,
+                  vocabulary: draft?.term
+                    ? { term: draft.term, variant: draft.variant || null }
+                    : null,
+                },
+              }
             : {}),
         },
       },
@@ -285,6 +379,25 @@ function Detail({ id, open }: { id: string; open: (id: string) => void }) {
         <section className={card}>
           <h2 className="text-lg font-semibold">{entry.statement.topic}</h2>
           <p className="whitespace-pre-wrap">{entry.statement.body}</p>
+          {entry.statement.vocabulary && (
+            <>
+              <p>
+                转写标准词　{entry.statement.vocabulary.term}
+                {entry.statement.vocabulary.variant &&
+                  `（替换 ${entry.statement.vocabulary.variant}）`}
+              </p>
+              <Button variant="link" onClick={() => setShowUses(!showUses)}>
+                {showUses ? "收起" : "查看"}本版本使用记录
+              </Button>
+              {showUses && (
+                <TermUses
+                  key={entry.entry + entry.sequence}
+                  id={entry.entry}
+                  sequence={entry.sequence}
+                />
+              )}
+            </>
+          )}
           <p>
             {scopeNames[entry.scope.kind]} {entry.scope.label} ·{" "}
             {categories[entry.statement.category]} ·{" "}
@@ -328,6 +441,8 @@ function Detail({ id, open }: { id: string; open: (id: string) => void }) {
                   setDraft({
                     expected: entry.sequence,
                     text: entry.statement.body,
+                    term: entry.statement.vocabulary?.term ?? "",
+                    variant: entry.statement.vocabulary?.variant ?? "",
                   })
                 }
               >
@@ -352,6 +467,31 @@ function Detail({ id, open }: { id: string; open: (id: string) => void }) {
                   onChange={(e) => setDraft({ ...draft, text: e.target.value })}
                 />
               </label>
+              {entry.statement.category === "knowledge" &&
+                ["creator", "session"].includes(entry.scope.kind) && (
+                  <>
+                    <label>
+                      转写标准词
+                      <Input
+                        maxLength={200}
+                        value={draft.term}
+                        onChange={(e) =>
+                          setDraft({ ...draft, term: e.target.value })
+                        }
+                      />
+                    </label>
+                    <label>
+                      误写（可选）
+                      <Input
+                        maxLength={200}
+                        value={draft.variant}
+                        onChange={(e) =>
+                          setDraft({ ...draft, variant: e.target.value })
+                        }
+                      />
+                    </label>
+                  </>
+                )}
               {draft.expected !== entry.sequence && (
                 <p role="alert">
                   记录已更新。核对上方新版本后，可保留草稿继续修改。

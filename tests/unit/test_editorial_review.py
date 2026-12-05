@@ -131,9 +131,15 @@ def test_hotspot_editorial_verdict_controls_candidate(
     from app.pipeline.workers.analyze import score_hotspot_event
 
     event_id, _ = _seed(pcm_wav, heat=0.95 if verdict == "reject" else 0.1)
+    from app.core.config import settings
+
+    if verdict == "recommend":
+        monkeypatch.setattr(settings, "editorial_goal", "explanation")
     requests = _service(monkeypatch, verdict)
     candidate = score_hotspot_event(event_id)
     assert (candidate is not None) is expected
+    if verdict == "recommend":
+        assert any("优先选择讲清一个问题" in json.dumps(call, ensure_ascii=False) for call in requests)
     with get_session() as db:
         event = db.get(HotspotEvent, event_id)
         features = json.loads(event.features_json)

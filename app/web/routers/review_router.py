@@ -15,6 +15,7 @@ from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import select as _sql_select
 
+from app.analysis.editorial_samples import split_for
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.timing import stored_sentences
@@ -26,6 +27,7 @@ from app.web.media_response import MediaFileResponse
 if TYPE_CHECKING:
     from sqlmodel import Session
 
+    from app.clipping.approved_sources import ApprovedSources
     from app.db.entities import HighlightCandidate, HighlightEvent, SegmentTask
     from app.recording.source_location import SourceSection
 
@@ -42,6 +44,8 @@ class BoundaryAdjustRequest(BaseModel):
 
     adjust_s: float = Field(ge=-900.0, le=900.0, allow_inf_nan=False)
     side: Literal["start", "end", "both"]
+    reason: str | None = Field(default=None, max_length=2000)
+    goal: str | None = Field(default=None, max_length=200)
 
 
 class ReviewSubmitRequest(BaseModel):
@@ -51,6 +55,7 @@ class ReviewSubmitRequest(BaseModel):
 
     decision: str = Field(min_length=1, max_length=64)
     reason: str | None = Field(default=None, max_length=2000)
+    goal: str | None = Field(default=None, max_length=200)
 
 
 class ClaimRequest(BaseModel):
@@ -68,6 +73,7 @@ class ReviewDraftRequest(BaseModel):
 
     decision: str | None = Field(default=None, max_length=64)
     reason: str | None = Field(default=None, max_length=2000)
+    goal: str | None = Field(default=None, max_length=200)
 
 
 def _require_event(db: Session, candidate: HighlightCandidate) -> HighlightEvent:
@@ -105,6 +111,7 @@ def _candidate_transcript(
     sections: list[SourceSection],
     start_ts: datetime,
     end_ts: datetime,
+    snapshot: ApprovedSources | None = None,
 ) -> dict | None:
     """合并候选覆盖片段的转写，并换算为候选播放器相对时间。"""
     from app.db.entities import Transcript
@@ -112,8 +119,13 @@ def _candidate_transcript(
     segment_ids = {section.segment.id for section in sections}
     if not segment_ids:
         return None
-    transcripts = db.exec(_sql_select(Transcript).where(Transcript.segment_id.in_(segment_ids))).all()
-    transcript_by_segment = {transcript.segment_id: transcript for transcript in transcripts}
+    if snapshot is None:
+        transcripts = db.exec(_sql_select(Transcript).where(Transcript.segment_id.in_(segment_ids))).all()
+        transcript_by_segment = {transcript.segment_id: transcript for transcript in transcripts}
+    else:
+        from app.clipping.approved_sources import subtitle_rows
+
+        transcript_by_segment = subtitle_rows(db, [s.segment for s in sections], snapshot)
     candidate_start = _as_utc_naive(start_ts)
     candidate_duration = (_as_utc_naive(end_ts) - candidate_start).total_seconds()
     texts: list[str] = []
@@ -298,8 +310,9 @@ def get_review_queue(
             total += 1
             if total <= safe_offset or len(items) >= safe_limit:
                 continue
-            blinded = bool(
-                settings.review_blind_mode and role == "reviewer" and (not reviewed or event.review_by == "auto")
+            split = split_for(db, candidate.session_id)
+            blinded = role == "reviewer" and (
+                split == "holdout" or (settings.review_blind_mode and (not reviewed or event.review_by == "auto"))
             )
             items.append(
                 {
@@ -313,6 +326,7 @@ def get_review_queue(
                     "reason": None if blinded else candidate.reason,
                     "claim": claim,
                     "blinded": blinded,
+                    "sample_split": split,
                 }
             )
         sources = source_identities_for_sessions(db, (item["session_id"] for item in items))
@@ -418,7 +432,15 @@ def get_review_data(request: Request, candidate_id: int) -> dict:
             owner=event.segment_id,
             allow_media=media is not None and role == "admin",
         )
-        transcript_data = _candidate_transcript(db, coverage.sections(location), transcript_start, transcript_end)
+        from app.clipping.approved_sources import for_render
+
+        transcript_data = _candidate_transcript(
+            db,
+            coverage.sections(location),
+            transcript_start,
+            transcript_end,
+            for_render(db, event, transcript_start, transcript_end),
+        )
 
         # 弹幕密度数据:按 5 秒分桶。
         start = c.start_ts
@@ -478,6 +500,7 @@ def get_review_data(request: Request, candidate_id: int) -> dict:
         # 评分解释。
         from app.web.services.review_workflow import model_features
 
+        split = split_for(db, c.session_id)
         features = model_features(c.features_json)
         danmaku_explain = {}
         # 尝试提取 danmaku 解释。
@@ -525,8 +548,10 @@ def get_review_data(request: Request, candidate_id: int) -> dict:
     from app.web.services.editorial_view import editorial_presentation, legacy_model_score
 
     reviewed = event.review_status != ReviewStatus.PENDING
-    blinded = bool(settings.review_blind_mode and role == "reviewer" and (not reviewed or event.review_by == "auto"))
-    if settings.review_blind_mode and role == "reviewer":
+    blinded = role == "reviewer" and (
+        split == "holdout" or (settings.review_blind_mode and (not reviewed or event.review_by == "auto"))
+    )
+    if (settings.review_blind_mode or split == "holdout") and role == "reviewer":
         for adjacent in (*prev_candidates, *next_candidates):
             adjacent["score"] = None
             adjacent["reason"] = None
@@ -599,7 +624,7 @@ def get_review_data(request: Request, candidate_id: int) -> dict:
             "adjusted_end_ts": (event.adjusted_end_ts or c.end_ts).isoformat(),
         },
         "workflow": public_workflow(event, actor, role),
-        "viewer": {"actor": actor, "role": role, "blinded": blinded},
+        "viewer": {"actor": actor, "role": role, "blinded": blinded, "sample_split": split},
     }
 
 
@@ -716,6 +741,10 @@ def undo_review_action(candidate_id: int, request: Request) -> dict:
         event.review_reason = snapshot["review_reason"]
         event.review_by = str(snapshot["review_by"])
         candidate.status = str(snapshot["candidate_status"])
+        if "subtitle_version" in snapshot:
+            from app.clipping.approved_sources import restore_version
+
+            restore_version(db, candidate, snapshot["subtitle_version"])
         restore_related_state(db, candidate_id, snapshot)
         refresh_claim(event, actor)
         db.add(event)
@@ -730,6 +759,7 @@ def undo_review_action(candidate_id: int, request: Request) -> dict:
         restored_review_status = event.review_status
         adjusted_start_ts = event.adjusted_start_ts
         adjusted_end_ts = event.adjusted_end_ts
+    from app.analysis.threshold_learning import sync_candidate_feedback
     from app.pipeline.highlight_feedback import record_candidate_review_feedback
 
     record_candidate_review_feedback(
@@ -737,6 +767,8 @@ def undo_review_action(candidate_id: int, request: Request) -> dict:
         decision=restored_review_status,
         reviewed_by=actor,
     )
+    if snapshot["action"] == "submit_review":
+        sync_candidate_feedback(candidate_id, decision=restored_review_status)
     return {
         "undone": snapshot["action"],
         "review_status": restored_review_status,
@@ -806,6 +838,12 @@ def adjust_boundary(
         push_history(db, event, c, action="adjust_boundary", actor=actor)
         event.adjusted_start_ts = proposed_start
         event.adjusted_end_ts = proposed_end
+        from app.db.entities import ReviewStatus
+
+        if event.review_status in ReviewStatus.POSITIVE:
+            from app.clipping.approved_sources import freeze
+
+            freeze(db, c, event)
         event.updated_at = _dt.now(UTC)
         event.review_by = actor
         refresh_claim(event, actor)
@@ -815,7 +853,12 @@ def adjust_boundary(
             actor=actor,
             action="adjust_boundary",
             candidate_id=candidate_id,
-            details={"side": payload.side, "adjust_s": payload.adjust_s},
+            details={
+                "side": payload.side,
+                "adjust_s": payload.adjust_s,
+                "reason": payload.reason,
+                "goal": payload.goal,
+            },
         )
 
         return {
@@ -994,7 +1037,7 @@ def _submit_review_sync(
             actor=actor,
             action="submit_review",
             candidate_id=candidate_id,
-            details={"decision": decision, "reason": reason},
+            details={"decision": decision, "reason": reason, "goal": payload.goal},
         )
         candidate_session_id = c.session_id
 

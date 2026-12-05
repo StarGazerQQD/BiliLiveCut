@@ -7,6 +7,7 @@ import subprocess
 import threading
 from datetime import UTC, datetime, timedelta, timezone
 from difflib import SequenceMatcher
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
@@ -17,6 +18,7 @@ from sqlmodel import Session, select
 from app.analysis.transcript_windows import full_text_precision
 from app.analysis.transcription.content import auxiliary_fields, refined_transcript_text, transcript_text
 from app.analysis.transcription.timing import stored_sentences
+from app.analysis.transcription.vocabulary import search_terms
 from app.core.media_usage import media_reference_scope
 from app.core.runtime_settings import configured_task
 from app.core.sanitize import safe_exception_summary, sanitize_diagnostic
@@ -65,6 +67,9 @@ def correct_transcript(
     learn_dictionary: bool = True,
     actor: str = "local-admin",
     source_message_ids: list[int] | None = None,
+    scope: Literal["segment", "session", "creator"] | None = None,
+    expected_revision: str | None = None,
+    reason: str | None = None,
 ) -> dict[str, Any]:
     """保存人工转写并把可信纠错回流到当前直播间词典。"""
     corrected = corrected_text.strip()
@@ -88,12 +93,18 @@ def correct_transcript(
 
         session = db.get(RecordingSession, segment.session_id)
         room = db.get(LiveRoom, session.room_id) if session is not None else None
+        if scope is not None and not expected_revision:
+            raise ValueError("请先读取当前转写版本后再提交校正")
+        if expected_revision is not None and expected_revision != _editing_revision(transcript):
+            raise TranscriptRetranscribeConflict("转写已更新，请核对最新原文后再提交；校正草稿仍保留")
         ensure_history(db, transcript)
         roots = correction_sources(db, segment, source_message_ids or [])
         original = transcript.final_text
         inferred = derive_aliases_from_correction(original, corrected)
         learned = {**inferred, **(aliases or {})}
-        if learn_dictionary and room is not None and learned:
+        if scope == "segment" or (scope is None and not learn_dictionary):
+            learned = {}
+        if scope is None and room is not None and learned:
             from app.analysis.room_config import learn_room_aliases
 
             room.room_config_json = json.dumps(learn_room_aliases(room, learned), ensure_ascii=False)
@@ -115,7 +126,9 @@ def correct_transcript(
             "original_text": original,
             "corrected_text": corrected,
             "corrected_at": datetime.now(UTC).isoformat(),
-            "learned_aliases": learned if learn_dictionary else {},
+            "learned_aliases": learned,
+            "scope": scope or ("room" if learn_dictionary else "segment"),
+            "reason": reason,
         }
         if roots:
             correction["source_refs"] = roots
@@ -134,7 +147,25 @@ def correct_transcript(
         transcript.words_json = None
         transcript.auxiliary_json = json.dumps(auxiliary, ensure_ascii=False)
         db.add(transcript)
-        append_revision(db, transcript, "manual", actor=actor)
+        revision = append_revision(db, transcript, "manual", actor=actor)
+        if scope in {"session", "creator"} and learned:
+            from app.analysis.knowledge import Statement, VocabularyTerm, create_entry, decide, scope_for
+            from app.analysis.knowledge_sources import LocalSource, audio_reference, capture
+
+            owner = scope_for(db, scope, segment.session_id, actor, initialize=True)
+            assert revision is not None
+            evidence = [audio_reference(db, segment, revision.id)]
+            evidence.extend(
+                capture(db, LocalSource(kind="chat", session_id=segment.session_id, row_id=mid))
+                for mid in dict.fromkeys(source_message_ids or [])
+            )
+            for variant, term in learned.items():
+                word = VocabularyTerm(term=term, variant=variant)
+                statement = Statement(
+                    topic=word.term, body=f"{word.variant} → {word.term}", form="alias", vocabulary=word
+                )
+                item = create_entry(db, owner, statement, evidence, actor=actor)
+                decide(db, item.entry, item.sequence, "confirm", actor)
         session_id = segment.session_id
         from app.analysis.segment_summary import request_segment_summary
 
@@ -150,9 +181,16 @@ def correct_transcript(
     return {
         "transcript_id": transcript_id,
         "session_id": session_id,
-        "learned_aliases": learned if learn_dictionary else {},
+        "learned_aliases": learned,
         "reanalysis": {"session_id": session_id, "requested": reanalysis_requested},
     }
+
+
+def _editing_revision(transcript: Transcript) -> str:
+    from app.analysis.source_history import revision_marker
+    from app.analysis.transcription.refinement import transcript_refinement_revision
+
+    return revision_marker(transcript) or transcript_refinement_revision(transcript)
 
 
 def derive_aliases_from_correction(original: str, corrected: str) -> dict[str, str]:
@@ -503,8 +541,10 @@ def transcript_session_counts(*, q: str = "") -> dict[int | None, int]:
             .outerjoin(RecordingSession, RecordingSession.id == RawSegment.session_id)
             .execution_options(yield_per=100)
         )
+        terms_for = lru_cache(maxsize=None)(partial(search_terms, db, query=query))
         for transcript, sid in db.exec(statement):
-            if query in transcript_text(transcript).casefold():
+            display = transcript_text(transcript).casefold()
+            if any(term in display for term in terms_for(sid)):
                 matches[sid] = matches.get(sid, 0) + 1
         return matches
 
@@ -539,8 +579,10 @@ def list_transcripts(
         if query:
             rows = []
             matched = 0
+            terms_for = lru_cache(maxsize=None)(partial(search_terms, db, query=query))
             for row in db.exec(statement.execution_options(yield_per=100)):
-                if query not in transcript_text(row[0]).casefold():
+                display = transcript_text(row[0]).casefold()
+                if not any(term in display for term in terms_for(row[2])):
                     continue
                 if matched >= offset:
                     rows.append(row)
@@ -614,15 +656,20 @@ def list_transcripts(
         result.append(
             {
                 "id": transcript.id,
+                "revision": _editing_revision(transcript),
                 "segment_id": transcript.segment_id,
                 "source_location": location.model_dump(mode="json") if location else None,
                 "language": transcript.language,
                 "text": display_text,
                 "raw_text": original_text,
+                "source_text": transcript.final_text,
                 "manual_text": transcript.final_text if transcript.final_text_source == "manual" else None,
                 "refined_text": clean_text,
                 "corrections": [
-                    {key: row.get(key) for key in ("actor", "original_text", "corrected_text", "corrected_at")}
+                    {
+                        key: row.get(key)
+                        for key in ("actor", "original_text", "corrected_text", "corrected_at", "reason", "scope")
+                    }
                     for row in history
                 ],
                 "scope": "full_segment",

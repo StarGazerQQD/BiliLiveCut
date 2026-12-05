@@ -243,3 +243,112 @@ def test_identical_display_names_keep_asr_hotwords_in_their_own_room(temp_db: No
     with get_session() as db:
         assert "限定热词" in _segment_hotwords(db, db.get_one(RawSegment, first))
         assert "限定热词" not in _segment_hotwords(db, db.get_one(RawSegment, second))
+
+
+def test_confirmed_creator_terms_freeze_engine_input_and_survive_withdrawal(temp_db: None) -> None:
+    import json
+
+    from app.analysis.knowledge import VocabularyTerm
+    from app.analysis.knowledge_search import vocabulary_uses
+    from app.analysis.room_config import apply_aliases
+    from app.analysis.source_history import append_revision
+    from app.analysis.transcription.content import auxiliary_fields
+    from app.analysis.transcription.models import ASRTranscriptResult
+    from app.analysis.transcription.vocabulary import for_segment
+
+    with get_session() as db:
+        sid, _, _ = _media(db, 101, "001")
+        _, other, _ = _media(db, 202, "002")
+        _, same, _ = _media(db, 303, "001")
+        owner = scope_for(db, "creator", sid, "admin", initialize=True)
+        item = create_entry(
+            db,
+            owner,
+            Statement(topic="专有词", body="现场别名", vocabulary=VocabularyTerm(term="正确名", variant="错名")),
+            [],
+            actor="admin",
+        )
+        source = db.get_one(RawSegment, same)
+        assert not for_segment(db, source).terms
+        confirmed = decide(db, item.entry, 1, "confirm", "admin")
+        frozen = for_segment(db, source)
+        assert frozen.prompt == "正确名"
+        assert not for_segment(db, db.get_one(RawSegment, other)).terms
+        assert search(db, "admin", scope=owner, query="正确名").total == 1
+        decide(db, item.entry, 2, "withdraw", "admin")
+        assert not for_segment(db, source).terms
+        applied: set[str] = set()
+        assert apply_aliases("输入错名", frozen.aliases, applied=applied) == "输入正确名"
+        result = ASRTranscriptResult(text="输入错名", backend="qwen3_asr")
+        transcript = db.exec(select(Transcript).where(Transcript.segment_id == same)).one()
+        transcript.auxiliary_json = json.dumps(frozen.evidence(result, applied))
+        rev = append_revision(db, transcript, "asr")
+        assert rev and rev.vocabulary == auxiliary_fields(transcript.auxiliary_json)["asr_vocabulary"]
+        uses = vocabulary_uses(db, item.entry, confirmed.sequence, offset=0, limit=10)
+        assert [(use.kind, use.reference, use.status) for use in uses] == [("transcript", rev.id, "applied")]
+
+
+def test_explicit_transcript_scope_checks_editor_revision_and_preserves_other_rooms(temp_db: None) -> None:
+    from app.analysis.transcription.vocabulary import for_segment
+    from app.web.services.transcripts import TranscriptRetranscribeConflict, correct_transcript, list_transcripts
+
+    with get_session() as db:
+        sid, raw, _ = _media(db, 101, "001")
+        _, same_creator, _ = _media(db, 202, "001")
+    row = list_transcripts(session_id=sid)[0]
+    correct_transcript(
+        row["id"],
+        "现场正确名",
+        aliases={"错名": "正确名"},
+        scope="session",
+        expected_revision=row["revision"],
+        reason="专名",
+    )
+    with pytest.raises(TranscriptRetranscribeConflict):
+        correct_transcript(row["id"], "过期草稿", scope="creator", expected_revision=row["revision"])
+    with get_session() as db:
+        assert "正确名" in for_segment(db, db.get_one(RawSegment, raw)).terms
+        assert "正确名" not in for_segment(db, db.get_one(RawSegment, same_creator)).terms
+    row = list_transcripts(session_id=sid)[0]
+    assert row["manual_text"] == "现场正确名" and row["corrections"][-1]["reason"] == "专名"
+    from app.web.services.transcripts import transcript_session_counts
+
+    assert [r["id"] for r in list_transcripts(q="错名")] == [row["id"]]
+    assert transcript_session_counts(q="错名") == {sid: 1}
+
+
+def test_window_vocabulary_survives_new_input_and_manual_edits_are_derivatives(temp_db: None) -> None:
+    import json
+
+    from app.analysis.knowledge import VocabularyTerm
+    from app.analysis.knowledge_search import vocabulary_uses
+    from app.analysis.source_history import append_revision
+    from app.analysis.transcription.models import ASRTranscriptResult
+    from app.analysis.transcription.vocabulary import for_segment, remember_window
+
+    with get_session() as db:
+        sid, raw, _ = _media(db, 101, "001")
+        scope = scope_for(db, "creator", sid, "admin", initialize=True)
+        item = create_entry(
+            db, scope, Statement(topic="名称", body="示例", vocabulary=VocabularyTerm(term="示例")), [], actor="admin"
+        )
+        registered = decide(db, item.entry, 1, "confirm", "admin")
+        segment = db.get_one(RawSegment, raw)
+        result = ASRTranscriptResult(text="示例", backend="qwen3_asr")
+        receipt = for_segment(db, segment).evidence(result, set())
+        first = remember_window(db, segment, "sample", 1, 3, receipt)
+        transcript = db.exec(select(Transcript).where(Transcript.segment_id == raw)).one()
+        transcript.auxiliary_json = json.dumps(receipt)
+        rev = append_revision(db, transcript, "asr")
+        transcript.final_text = "人工修改"
+        edited = append_revision(db, transcript, "manual", actor="admin")
+        decide(db, item.entry, registered.sequence, "withdraw", "admin")
+        second = remember_window(db, segment, "sample", 1, 3, for_segment(db, segment).evidence(result, set()))
+        assert second != first
+    with get_session() as db:
+        uses = vocabulary_uses(db, item.entry, registered.sequence, offset=0, limit=10)
+        assert {(u.kind, u.reference, u.status) for u in uses} == {
+            ("window", first, "supplied"),
+            ("transcript", rev.id, "supplied"),
+            ("corrected_transcript", edited.id, "inherited_supplied"),
+        }

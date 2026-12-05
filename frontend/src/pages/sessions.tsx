@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router";
 import { Clock3, Sparkles } from "lucide-react";
 import { useAction, useApi } from "@/api/client";
 import { EditorialResult } from "@/components/editorial-result";
+import { EditorialSelection } from "@/components/editorial-selection";
 import { EditorialReanalysis } from "@/components/editorial-reanalysis";
 import { SessionSummary } from "@/components/session-summary";
 import { SessionDirectoryButton } from "@/components/session-directories";
@@ -221,6 +222,10 @@ export function SessionsPage() {
               </CardContent>
             </Card>
             <EditorialReanalysis key={session} sessionId={Number(session)} />
+            <EditorialSelection
+              key={"selection:" + session}
+              session={Number(session)}
+            />
             <SessionInteractions
               key={
                 "interactions:" + session + (params.get("interaction") || "")
@@ -290,7 +295,7 @@ export function SessionsPage() {
                         {point.heat_score == null
                           ? "未知"
                           : number(point.heat_score).toFixed(2)}{" "}
-                        · 技术分数{" "}
+                        · 候选排序分{" "}
                         {point.clip_score == null
                           ? "未知"
                           : number(point.clip_score).toFixed(2)}

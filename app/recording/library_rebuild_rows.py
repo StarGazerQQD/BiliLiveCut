@@ -518,10 +518,36 @@ def import_library(
                         row[field] = str(path)
                         missing += int(not path.is_file())
             _settle(table, row, number)
+            if table == "highlight_candidates":
+                from app.clipping.approved_sources import ApprovalHistory, approval_key
+
+                saved = _setting(db, approval_key(old_id, original["dedup_hash"]))
+                if saved is not None:
+                    ApprovalHistory.model_validate_json(saved)
+                    put_setting(target, approval_key(row["id"], row["dedup_hash"]), saved)
             target.execute(sql, tuple(row[column] for column in columns))
     _copy_hint_sources(db, target, rooms)
     _copy_knowledge(db, target, offsets, check_cancelled)
     _copy_interactions(db, target, offsets["recording_sessions"], check_cancelled)
+    from app.analysis.editorial_samples import PREFIX as sample_prefix
+    from app.analysis.knowledge import stable_id
+    from app.analysis.transcription.vocabulary import WINDOW_USE
+
+    for key, value in db.execute("SELECT key,value FROM app_settings WHERE key GLOB ?", (WINDOW_USE + "*",)):
+        if key != WINDOW_USE + stable_id(value):
+            raise ValueError("窗口词表收据与保存时的摘要不同")
+        saved = _setting(target, key)
+        if saved is None:
+            put_setting(target, key, value)
+        elif saved != value:
+            raise ValueError("同一窗口的词表收据内容冲突")
+
+    for key, value in db.execute("SELECT key,value FROM app_settings WHERE key GLOB ?", (sample_prefix + "*",)):
+        saved = _setting(target, key)
+        if value not in {"tuning", "holdout"} or (saved is not None and saved != value):
+            raise ValueError("编辑样本分组无效或与同源场次冲突")
+        if saved is None:
+            put_setting(target, key, value)
     for key, value in db.execute("SELECT key,value FROM app_settings WHERE key GLOB ?", (f"{CLOCK_PREFIX}[0-9]*",)):
         old_id = int(key.removeprefix(CLOCK_PREFIX))
         if db.execute("SELECT 1 FROM danmaku WHERE id=?", (old_id,)).fetchone():

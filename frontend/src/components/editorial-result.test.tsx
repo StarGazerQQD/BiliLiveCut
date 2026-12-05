@@ -87,7 +87,11 @@ it("separates identities, unknown scores and actual model failure", () => {
   expect(screen.getByText("热点 #81")).toBeInTheDocument();
   expect(screen.getByText("候选 #22")).toBeInTheDocument();
   expect(screen.getByText("复核事件 #17")).toBeInTheDocument();
-  expect(screen.getByText(/技术分数 未知 · 兴趣等级 未知/)).toBeInTheDocument();
+  expect(
+    screen.getByText(
+      /观众热度 未知 · 技术可剪性 待核验 · 内容价值（兴趣等级） 未知/,
+    ),
+  ).toHaveTextContent("候选排序分 未知");
   expect(screen.getByRole("status")).toHaveTextContent("响应为空");
   expect(screen.queryByText("不建议剪辑")).not.toBeInTheDocument();
   expect(screen.getByText(/输入 token：未知/)).toBeInTheDocument();
@@ -99,6 +103,8 @@ it("keeps a real zero ordinal distinct from unknown and escapes evidence text", 
       value={{
         ...base,
         technical_score: 0,
+        heat_score: 0.1,
+        cutability: "verified",
         evidence: [
           {
             evidence_id: "asr:1",
@@ -129,8 +135,10 @@ it("keeps a real zero ordinal distinct from unknown and escapes evidence text", 
     />,
   );
   expect(
-    screen.getByText(/技术分数 0.000 · 兴趣等级 0 \/ 4/),
-  ).toBeInTheDocument();
+    screen.getByText(
+      /观众热度 0.100 · 技术可剪性 原片可读，范围连续 · 内容价值（兴趣等级） 0 \/ 4/,
+    ),
+  ).toHaveTextContent("候选排序分 0.000");
   expect(screen.getByText(/语音转写 · 可用 · 时间未知/)).toBeInTheDocument();
   expect(screen.getByText(/无精确起止时间/)).toBeInTheDocument();
   expect(screen.getByText("<script>alert('x')</script>")).toBeInTheDocument();

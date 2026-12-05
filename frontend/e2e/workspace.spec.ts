@@ -957,6 +957,25 @@ test("queue selection uses candidate ids and reports partial failure", async ({
   await expect(
     page.getByRole("checkbox", { name: "选择候选 17" }),
   ).toBeChecked();
+  await page.getByLabel("批量审核原因").fill("讲解完整");
+  await page.getByLabel("编辑目标").fill("知识讲解");
+  await page.route("**/api/candidates/batch", async (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      action: "approve",
+      candidate_ids: [17],
+      reason: "讲解完整",
+      goal: "知识讲解",
+    });
+    await route.fulfill({ json: { success: [17], failed: [] } });
+  });
+  await page.getByRole("button", { name: "通过并渲染", exact: true }).click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "确认操作" })
+    .click();
+  await expect(
+    page.getByRole("checkbox", { name: "选择候选 17" }),
+  ).not.toBeChecked();
 });
 
 test("a missing QR task stops polling and keeps recovery explicit", async ({

@@ -82,6 +82,7 @@ class EvaluationSession(_Contract):
     session_id: int = Field(gt=0)
     recording_ranges: list[TimeRange] = Field(min_length=1, max_length=1000)
     analysis_complete: bool
+    sample_split: Literal["tuning", "holdout"] | None = None
 
     @model_validator(mode="after")
     def ordered(self) -> Self:
@@ -195,7 +196,10 @@ def snapshot_payload(snapshot: EvaluationSnapshot) -> dict[str, object]:
             if "subsequent_attempts" not in record.provenance.model_fields_set:
                 omitted["provenance"]["subsequent_attempts"] = True
         records[index] = omitted
-    return snapshot.model_dump(mode="json", exclude={"records": records})
+    sessions = {
+        i: {"sample_split"} for i, s in enumerate(snapshot.sessions) if "sample_split" not in s.model_fields_set
+    }
+    return snapshot.model_dump(mode="json", exclude={"records": records, "sessions": sessions})
 
 
 def snapshot_digest(snapshot: EvaluationSnapshot) -> str:
@@ -214,6 +218,11 @@ def label_template(
     ids = {s.session_id for s in snapshot.sessions}
     if not holdout_sessions or len(set(holdout_sessions)) != len(holdout_sessions) or set(holdout_sessions) - ids:
         raise ValueError("独立评估场次必须存在且不能重复")
+    if any(
+        s.sample_split and (s.sample_split == "holdout") != (s.session_id in holdout_sessions)
+        for s in snapshot.sessions
+    ):
+        raise ValueError("标注分组与已登记的场次用途冲突")
     return EvaluationLabels(
         snapshot_sha256=snapshot_digest(snapshot),
         annotator=annotator,
@@ -371,6 +380,8 @@ def evaluate(
     sessions = {s.session_id: s for s in snapshot.sessions}
     if {s.session_id for s in labels.sessions} != set(sessions):
         raise ValueError("每个导出场次都必须明确标注分组")
+    if any(sessions[s.session_id].sample_split not in (None, s.split) for s in labels.sessions):
+        raise ValueError("标注分组与已登记的场次用途冲突")
     by_key = {r.key: r for r in snapshot.records}
     results: dict[str, object] = {}
     for split in ("tuning", "holdout"):

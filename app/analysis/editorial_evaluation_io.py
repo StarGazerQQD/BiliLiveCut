@@ -236,7 +236,14 @@ def _session_records(db: Session, session_id: int) -> tuple[EvaluationSession, l
         and {t.segment_id for t in tasks if t.stage in analyzed and not t.lease_token} == {s.id for s in segments}
         and not any(h.status in {HotspotStatus.PROVISIONAL, HotspotStatus.ENRICHING} for h in hotspots)
     )
-    return EvaluationSession(session_id=session_id, recording_ranges=ranges, analysis_complete=complete), records
+    from app.analysis.editorial_samples import split_for
+
+    return EvaluationSession(
+        session_id=session_id,
+        recording_ranges=ranges,
+        analysis_complete=complete,
+        sample_split=split_for(db, session_id),
+    ), records
 
 
 def export_snapshot(database: Path, *, dataset_id: str, session_ids: list[int]) -> EvaluationSnapshot:

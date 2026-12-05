@@ -33,6 +33,7 @@ from app.accelerators.dispatcher import group_srt_blocks
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.timing import stored_sentences
+from app.clipping.approved_sources import ApprovedSources, for_render, subtitle_rows
 from app.clipping.danmaku import write_danmaku_ass
 from app.clipping.drafts import ClipDraft, input_fingerprint, publication, publish_draft
 from app.clipping.models import ClipOptions
@@ -574,7 +575,9 @@ def _prepend_intro_cards(
         return sum(durations)
 
 
-def _build_srt(segments: list[RawSegment], cut_offset: float, duration: float) -> str:
+def _build_srt(
+    segments: list[RawSegment], cut_offset: float, duration: float, snapshot: ApprovedSources | None = None
+) -> str:
     """从转写构造剪辑相对字幕，无词级时间戳时按正文长度与片段时长估时。
 
     片段内时间戳相对各自起点(录制时 reset),需按片段在拼接流中的累计偏移换算,
@@ -587,8 +590,11 @@ def _build_srt(segments: list[RawSegment], cut_offset: float, duration: float) -
     """
     seg_ids = [s.id for s in segments if s.id is not None]
     with get_session() as db:
-        rows = db.exec(select(Transcript).where(Transcript.segment_id.in_(seg_ids))).all()  # type: ignore[attr-defined]
-    by_seg = {t.segment_id: t for t in rows}
+        if snapshot is None:
+            rows = db.exec(select(Transcript).where(Transcript.segment_id.in_(seg_ids))).all()  # type: ignore[attr-defined]
+            by_seg = {t.segment_id: t for t in rows}
+        else:
+            by_seg = subtitle_rows(db, segments, snapshot)
 
     # V0.1.8 P1.3:加载字幕模板断句配置。
     max_chars = 14
@@ -760,9 +766,11 @@ def render_clip_to_file(
         session_id = cand.session_id
         if (start_ts is None) != (end_ts is None):
             raise ValueError("显式剪辑起点和终点必须同时提供。")
-        resolved_start_ts = _as_utc_naive(start_ts or cand.start_ts)
-        resolved_end_ts = _as_utc_naive(end_ts or cand.end_ts)
+        event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate_id)).first()
+        resolved_start_ts = _as_utc_naive(start_ts or (event.adjusted_start_ts if event else None) or cand.start_ts)
+        resolved_end_ts = _as_utc_naive(end_ts or (event.adjusted_end_ts if event else None) or cand.end_ts)
         peak_ts = _as_utc_naive(cand.peak_ts)
+        subtitle_snapshot = for_render(db, event, resolved_start_ts, resolved_end_ts)
 
     segments = validate_clip_boundary(
         session_id,
@@ -788,7 +796,7 @@ def render_clip_to_file(
 
         srt_path: _P | None = None
         if options.subtitle:
-            srt_text = _build_srt(segments, cut_offset, duration)
+            srt_text = _build_srt(segments, cut_offset, duration, subtitle_snapshot)
             if srt_text:
                 srt_path = work_dir / "sub.srt"
                 srt_path.write_text(srt_text, encoding="utf-8")
@@ -922,9 +930,11 @@ def _prepare_clip(
             raise ValueError("候选所属场次已变化，拒绝写入其他场次目录")
         if (start_ts is None) != (end_ts is None):
             raise ValueError("显式剪辑起点和终点必须同时提供。")
-        resolved_start_ts = _as_utc_naive(start_ts or cand.start_ts)
-        resolved_end_ts = _as_utc_naive(end_ts or cand.end_ts)
+        event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate_id)).first()
+        resolved_start_ts = _as_utc_naive(start_ts or (event.adjusted_start_ts if event else None) or cand.start_ts)
+        resolved_end_ts = _as_utc_naive(end_ts or (event.adjusted_end_ts if event else None) or cand.end_ts)
         peak_ts = _as_utc_naive(cand.peak_ts)
+        subtitle_snapshot = for_render(db, event, resolved_start_ts, resolved_end_ts)
 
     segments = validate_clip_boundary(
         session_id,
@@ -955,7 +965,7 @@ def _prepare_clip(
 
         srt_path: Path | None = None
         if options.subtitle or render_variants:
-            srt_text = _build_srt(segments, cut_offset, duration)
+            srt_text = _build_srt(segments, cut_offset, duration, subtitle_snapshot)
             if srt_text:
                 srt_path = work_dir / "sub.srt"
                 srt_path.write_text(srt_text, encoding="utf-8")

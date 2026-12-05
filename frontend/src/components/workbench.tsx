@@ -469,6 +469,7 @@ export function FormDialog({
   onSubmit,
   submit = "保存修改",
   onSaved,
+  revisionText,
 }: {
   id: string;
   title: string;
@@ -476,9 +477,10 @@ export function FormDialog({
   trigger: ReactNode;
   fields: FieldSpec[];
   initial?: Row;
-  onSubmit: (value: Row) => Promise<unknown>;
+  onSubmit: (value: Row, draft: Row) => Promise<unknown>;
   submit?: string;
   onSaved?: () => void;
+  revisionText?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -489,7 +491,7 @@ export function FormDialog({
     setBusy(true);
     setError("");
     try {
-      await onSubmit(serializeFields(draft.value, fields));
+      await onSubmit(serializeFields(draft.value, fields), draft.value);
       draft.reset();
       toast.success(submit === "保存修改" ? "修改已保存" : "请求已提交");
       setOpen(false);
@@ -533,6 +535,28 @@ export function FormDialog({
               {error}；未保存的草稿已保留。
             </div>
           )}
+          {revisionText !== undefined &&
+            draft.dirty &&
+            draft.value.expected_revision !== initial.expected_revision && (
+              <div className="space-y-2">
+                <p>当前已保存的转写</p>
+                <p className="whitespace-pre-wrap">{revisionText}</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => {
+                    draft.update({
+                      ...draft.value,
+                      expected_revision: initial.expected_revision,
+                    });
+                    setError("");
+                  }}
+                >
+                  已核对新版，保留我的校正
+                </Button>
+              </div>
+            )}
           <div className="flex items-center justify-between gap-3 border-t pt-4">
             <Button
               type="button"

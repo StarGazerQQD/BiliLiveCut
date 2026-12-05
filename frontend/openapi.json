@@ -70,6 +70,30 @@
             },
             "title": "Candidate Ids",
             "type": "array"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           }
         },
         "required": [
@@ -103,6 +127,30 @@
             "minimum": -900.0,
             "title": "Adjust S",
             "type": "number"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           },
           "side": {
             "enum": [
@@ -502,6 +550,38 @@
           "expected"
         ],
         "title": "CorrectionRequest",
+        "type": "object"
+      },
+      "DecisionNote": {
+        "additionalProperties": false,
+        "description": "编辑可在快速或批量审核时说明同一目标与原因。",
+        "properties": {
+          "goal": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "title": "DecisionNote",
         "type": "object"
       },
       "DecisionRequest": {
@@ -912,6 +992,16 @@
             ],
             "title": "Clip Standalone"
           },
+          "cutability": {
+            "default": "unknown",
+            "enum": [
+              "verified",
+              "unavailable",
+              "unknown"
+            ],
+            "title": "Cutability",
+            "type": "string"
+          },
           "editorial_state": {
             "default": "not_run",
             "enum": [
@@ -1005,6 +1095,17 @@
             ],
             "title": "Explanation State",
             "type": "string"
+          },
+          "heat_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Heat Score"
           },
           "hotspot_event_id": {
             "anyOf": [
@@ -4114,6 +4215,18 @@
             ],
             "title": "Decision"
           },
+          "goal": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal"
+          },
           "reason": {
             "anyOf": [
               {
@@ -4175,6 +4288,18 @@
             "minLength": 1,
             "title": "Decision",
             "type": "string"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal"
           },
           "reason": {
             "anyOf": [
@@ -4277,6 +4402,95 @@
           "total"
         ],
         "title": "SearchPage",
+        "type": "object"
+      },
+      "SelectionRequest": {
+        "additionalProperties": false,
+        "description": "时间均相对场次时间线原点；合并和拆分保留原候选。",
+        "properties": {
+          "action": {
+            "enum": [
+              "add",
+              "split",
+              "merge"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "cut_s": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cut S"
+          },
+          "end_s": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End S"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal"
+          },
+          "operation_id": {
+            "format": "uuid",
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "parents": {
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 16,
+            "title": "Parents",
+            "type": "array"
+          },
+          "reason": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "start_s": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start S"
+          }
+        },
+        "required": [
+          "operation_id",
+          "action",
+          "reason"
+        ],
+        "title": "SelectionRequest",
         "type": "object"
       },
       "SessionDirectories": {
@@ -4905,6 +5119,18 @@
             ],
             "title": "Prompt"
           },
+          "sentence_timing": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sentence Timing"
+          },
           "sequence": {
             "title": "Sequence",
             "type": "integer"
@@ -4919,6 +5145,18 @@
               }
             ],
             "title": "Text"
+          },
+          "vocabulary": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vocabulary"
           },
           "words_json": {
             "anyOf": [
@@ -5149,6 +5387,16 @@
             "minLength": 1,
             "title": "Topic",
             "type": "string"
+          },
+          "vocabulary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VocabularyTerm"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -5601,10 +5849,51 @@
             "title": "Corrected Text",
             "type": "string"
           },
+          "expected_revision": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Revision"
+          },
           "learn_dictionary": {
             "default": true,
             "title": "Learn Dictionary",
             "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "enum": [
+                  "segment",
+                  "session",
+                  "creator"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
           },
           "source_message_ids": {
             "items": {
@@ -5982,6 +6271,60 @@
         "title": "Version",
         "type": "object"
       },
+      "VocabularyTerm": {
+        "additionalProperties": false,
+        "description": "标准词用于识别提示；可选的误写仅用于识别后的文本替换。",
+        "properties": {
+          "term": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Term",
+            "type": "string"
+          },
+          "variant": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Variant"
+          }
+        },
+        "required": [
+          "term"
+        ],
+        "title": "VocabularyTerm",
+        "type": "object"
+      },
+      "VocabularyUse": {
+        "description": "已经保存的派生记录及其实际提示或文本替换状态。",
+        "properties": {
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "reference": {
+            "title": "Reference",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "reference",
+          "status"
+        ],
+        "title": "VocabularyUse",
+        "type": "object"
+      },
       "WebPortRequest": {
         "additionalProperties": false,
         "description": "下次启动时生效的 Web 端口。",
@@ -6212,6 +6555,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DecisionNote"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Note"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -6254,6 +6614,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DecisionNote"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Note"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -7724,6 +8101,84 @@
           }
         },
         "summary": "Review Entry"
+      }
+    },
+    "/api/knowledge/{entry}/uses": {
+      "get": {
+        "description": "查看指定场次或主播词条版本的使用记录，包括撤销前已经产生的结果。",
+        "operationId": "entry_uses_api_knowledge__entry__uses_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entry",
+            "required": true,
+            "schema": {
+              "pattern": "^(?:[0-9a-f]{32}|[0-9a-f]{64})$",
+              "title": "Entry",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sequence",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Sequence",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/VocabularyUse"
+                  },
+                  "title": "Response Entry Uses Api Knowledge  Entry  Uses Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Entry Uses"
       }
     },
     "/api/live-sources": {
@@ -9977,6 +10432,168 @@
           }
         },
         "summary": "Preview Editorial Reanalysis"
+      }
+    },
+    "/api/sessions/{session_id}/editorial-sample": {
+      "get": {
+        "description": "读取本场编辑反馈的用途。",
+        "operationId": "editorial_sample_api_sessions__session_id__editorial_sample_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "tuning",
+                        "holdout"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Editorial Sample Api Sessions  Session Id  Editorial Sample Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Editorial Sample"
+      },
+      "put": {
+        "description": "在首次审核前固定本场样本用途。",
+        "operationId": "assign_editorial_sample_api_sessions__session_id__editorial_sample_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "split",
+            "required": true,
+            "schema": {
+              "enum": [
+                "tuning",
+                "holdout"
+              ],
+              "title": "Split",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "enum": [
+                    "tuning",
+                    "holdout"
+                  ],
+                  "title": "Response Assign Editorial Sample Api Sessions  Session Id  Editorial Sample Put",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Assign Editorial Sample"
+      }
+    },
+    "/api/sessions/{session_id}/editorial-selections": {
+      "post": {
+        "description": "从场次时间线补选、合并或拆分候选，产生独立的待审核记录。",
+        "operationId": "edit_session_selection_api_sessions__session_id__editorial_selections_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SelectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "title": "Response Edit Session Selection Api Sessions  Session Id  Editorial Selections Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Edit Session Selection"
       }
     },
     "/api/sessions/{session_id}/open-storage-directory": {

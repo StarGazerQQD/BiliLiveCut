@@ -20,7 +20,7 @@ from app.analysis.knowledge import (
     set_automatic,
     versions,
 )
-from app.analysis.knowledge_search import SearchPage, rebuild_index, related, search
+from app.analysis.knowledge_search import SearchPage, VocabularyUse, rebuild_index, related, search, vocabulary_uses
 from app.analysis.knowledge_sources import EvidenceView, LocalSource, capture
 from app.db.session import get_session
 from app.plugins.live_source import SourceError
@@ -181,3 +181,18 @@ def review_entry(entry: EntryId, payload: ReviewRequest, request: Request) -> Ve
             raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+
+
+@router.get("/{entry}/uses")
+def entry_uses(
+    entry: EntryId,
+    sequence: int = Query(ge=1),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=100),
+) -> list[VocabularyUse]:
+    """查看指定场次或主播词条版本的使用记录，包括撤销前已经产生的结果。"""
+    with get_session() as db:
+        item = next((v for v in versions(db, entry) if v.sequence == sequence), None)
+        if item is None or item.scope.kind not in {"session", "creator"} or not item.statement.vocabulary:
+            raise HTTPException(404, "词典修订不存在")
+        return vocabulary_uses(db, entry, sequence, offset=offset, limit=limit)

@@ -13,7 +13,6 @@ from sqlmodel import Session, select
 from app.analysis.source_history import original_session
 from app.db.entities import AppSetting, LiveRoom, RecordingSession
 from app.db.library_identity import media_library_id
-from app.recording.metadata import SessionMetadata, read_metadata
 
 REVISION = "knowledge:v1:revision:"
 LOCATOR = "knowledge:v1:locator:"
@@ -26,6 +25,18 @@ Decision = Literal["pending", "confirmed", "withdrawn"]
 
 class KnowledgeConflict(ValueError):
     """该记录已被其他操作更新。"""
+
+
+class MissingKnowledgeScope(ValueError):
+    """当前素材缺少可核对的归属。"""
+
+
+class VocabularyTerm(BaseModel):
+    """标准词用于识别提示；可选的误写仅用于识别后的文本替换。"""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    term: str = Field(min_length=1, max_length=200)
+    variant: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 class Scope(BaseModel):
@@ -54,6 +65,7 @@ class Statement(BaseModel):
     body: str = Field(min_length=1, max_length=8000)
     category: Category = "knowledge"
     form: EntryForm = "statement"
+    vocabulary: VocabularyTerm | None = None
     effective_from: AwareDatetime | None = None
     effective_until: AwareDatetime | None = None
 
@@ -62,6 +74,8 @@ class Statement(BaseModel):
         """有效区间使用包含起点、不含终点的时间范围。"""
         if self.effective_from and self.effective_until and self.effective_until <= self.effective_from:
             raise ValueError("截止时刻必须晚于开始时刻")
+        if self.vocabulary and self.category != "knowledge":
+            raise ValueError("只有知识条目可以登记转写词条")
         return self
 
 
@@ -96,11 +110,13 @@ def scope_for(db: Session, kind: ScopeKind, sid: int | None, actor: str, *, init
     session = db.get(RecordingSession, sid) if sid is not None else None
     room = db.get(LiveRoom, session.room_id) if session else None
     if session is None or room is None:
-        raise ValueError("请选择一个已有场次以确定归属")
+        raise MissingKnowledgeScope("请选择一个已有场次以确定归属")
     if kind == "creator":
+        from app.recording.metadata import SessionMetadata, read_metadata
+
         meta = read_metadata(db, f"session_metadata:{sid}", SessionMetadata)
         if meta is None or not meta.uploader_id:
-            raise ValueError("本场缺少平台确认的主播账号，可使用房间或场次范围")
+            raise MissingKnowledgeScope("本场缺少平台确认的主播账号，可使用房间或场次范围")
         return Scope(
             kind=kind, key=stable_id(room.platform, meta.uploader_id), label=f"{room.platform} · {meta.uploader_id}"
         )
@@ -123,7 +139,7 @@ def scope_for(db: Session, kind: ScopeKind, sid: int | None, actor: str, *, init
     identity = original_session(db, session, room)
     library = identity.library_id or media_library_id(db, create=initialize)
     if library is None:
-        raise ValueError("媒体库尚未登记来源身份")
+        raise MissingKnowledgeScope("媒体库尚未登记来源身份")
     return Scope(
         kind=kind,
         key=stable_id(library, identity.namespace),
@@ -169,6 +185,8 @@ def create_entry(
     operation: str | None = None,
 ) -> Version:
     """模型重复分析同一素材和结论时保留既有人工决定。"""
+    if statement.vocabulary and scope.kind not in {"creator", "session"}:
+        raise ValueError("转写词条只支持本场或已确认的主播账号")
     if (statement.category == "evidence" or statement.form == "occurrence") and not evidence:
         raise ValueError("证据和出现记录必须关联原片或弹幕")
     if statement.category == "relation" and len({s.root for s in evidence}) < 2:
@@ -226,6 +244,8 @@ def decide(
         raise ValueError("纠正操作必须提供修订后的内容")
     if correction and (correction.category, correction.form) != (current.statement.category, current.statement.form):
         raise ValueError("纠正不能改变记录类型")
+    if correction and correction.vocabulary and current.scope.kind not in {"creator", "session"}:
+        raise ValueError("转写词条只支持本场或已确认的主播账号")
     if current.decision == "withdrawn":
         raise KnowledgeConflict("此记录已撤销，请保留历史并另行创建新记录")
     if action == "confirm" and current.decision == "confirmed":

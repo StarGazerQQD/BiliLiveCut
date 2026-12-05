@@ -52,6 +52,8 @@ class SourceRevision(BaseModel):
     actor: str | None = None
     prompt: str | None = None
     aliases: dict[str, str] | None = None
+    vocabulary: dict[str, object] | None = None
+    sentence_timing: dict[str, object] | None = None
     hint_sources: dict[str, list[str]] = Field(default_factory=dict)
     correction_sources: list[str] = Field(default_factory=list)
 
@@ -189,11 +191,13 @@ def observed_revisions(transcript: Transcript, address: SourceAddress) -> list[S
         text=initial,
         base_text=transcript.base_text,
         words_json=edits[0].get("previous_words_json") if edits else transcript.words_json,
+        sentence_timing=edits[0].get("previous_timing") if edits else aux.get("asr_timing"),
         engine=transcript.primary_backend,
         model_id=transcript.primary_model_id,
         model_revision=transcript.primary_model_revision,
         prompt=aux.get("asr_prompt"),
         aliases=aux.get("asr_aliases"),
+        vocabulary=aux.get("asr_vocabulary"),
         hint_sources=aux.get("asr_hint_sources", {}),
     )
     states = [first]
@@ -209,6 +213,7 @@ def observed_revisions(transcript: Transcript, address: SourceAddress) -> list[S
                     "kind": "manual",
                     "text": edit.get("corrected_text", next_edit.get("original_text", transcript.final_text)),
                     "words_json": next_edit.get("previous_words_json"),
+                    "sentence_timing": next_edit.get("previous_timing"),
                     "available_at": _utc(datetime.fromisoformat(stamp)) if stamp else None,
                     "actor": edit.get("actor"),
                     "correction_sources": edit.get("source_refs", []),
@@ -256,6 +261,7 @@ def append_revision(
         address=source_address(db, segment, initialize=True),
         text=None if kind == "withdrawn" else transcript.final_text,
         words_json=None if kind == "withdrawn" else transcript.words_json,
+        sentence_timing=aux.get("asr_timing") if kind != "withdrawn" else None,
         base_text=transcript.base_text,
         engine=transcript.primary_backend,
         actor=actor,
@@ -263,6 +269,7 @@ def append_revision(
         model_revision=transcript.primary_model_revision,
         prompt=aux.get("asr_prompt"),
         aliases=aux.get("asr_aliases"),
+        vocabulary=aux.get("asr_vocabulary"),
         hint_sources=aux.get("asr_hint_sources", {}),
         correction_sources=aux.get("manual_correction", {}).get("source_refs", []) if kind == "manual" else [],
     )

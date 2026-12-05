@@ -97,6 +97,105 @@ def test_clip_at_recorded_file_end_preserves_microsecond_boundary(temp_db: None,
         validate_clip_boundary(7, start, end + timedelta(microseconds=1), max_duration_s=60)
 
 
+def test_approved_subtitles_keep_the_adjusted_source_after_later_edit(temp_db: None, tmp_path: Path) -> None:
+    from app.analysis.source_history import append_revision
+    from app.clipping.approved_sources import for_render
+    from app.clipping.core import _build_srt
+    from app.db.entities import HighlightEvent, RawSegment, Transcript
+    from app.db.session import get_session
+    from app.pipeline.approval import approve_event_and_task
+
+    candidate, base = _seed_candidate(tmp_path)
+    start, end = base + timedelta(seconds=12), base + timedelta(seconds=35)
+    with get_session() as db:
+        segment = db.exec(select(RawSegment)).one()
+        segment.end_ts = None
+        db.add(segment)
+        transcript = Transcript(
+            segment_id=segment.id, final_text="原字幕", words_json=json.dumps([{"w": "原字幕", "start": 15, "end": 20}])
+        )
+        db.add(transcript)
+        event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate)).one()
+        event.adjusted_start_ts, event.adjusted_end_ts = start, end
+        db.add(event)
+        assert approve_event_and_task(task_id=None, event_id=event.id, approved_by="admin", source="human", db=db)
+        snapshot = for_render(db, event, start, end)
+        assert snapshot and len(snapshot.revisions) == 1
+    with get_session() as db:
+        transcript = db.exec(select(Transcript)).one()
+        transcript.final_text = "新版"
+        transcript.words_json = json.dumps([{"w": "新版", "start": 15, "end": 20}])
+        append_revision(db, transcript, "manual", actor="admin")
+        db.add(transcript)
+    assert "原字幕" in _build_srt([segment], 12, 23, snapshot)
+    assert "新版" in _build_srt([segment], 12, 23)
+
+    from app.web.main import app
+
+    path = f"/review/api/{candidate}"
+    with TestClient(app) as client:
+        for decision in ("rejected", "approved_collection"):
+            response = client.post(path + "/review", json={"decision": decision, "reason": "复审"})
+            assert response.status_code == 200, response.text
+        with get_session() as db:
+            event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate)).one()
+            recent = for_render(db, event, start, end)
+            assert recent and recent.revisions != snapshot.revisions
+        for status in ("rejected", "approved_solo"):
+            undone = client.post(path + "/undo")
+            assert undone.status_code == 200, undone.text
+            assert undone.json()["review_status"] == status
+        with get_session() as db:
+            event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate)).one()
+            assert for_render(db, event, start, end) == snapshot
+
+
+def test_manual_selection_retries_split_merge_and_protects_sample_groups(temp_db: None, tmp_path: Path) -> None:
+    from uuid import uuid4
+
+    from fastapi import FastAPI
+
+    from app.db.entities import HighlightCandidate, HighlightEvent
+    from app.db.session import get_session
+    from app.web.routers.segments import router
+
+    candidate, _ = _seed_candidate(tmp_path)
+    with get_session() as db:
+        sid = db.get_one(HighlightCandidate, candidate).session_id
+    api = FastAPI()
+    api.include_router(router)
+    path = f"/sessions/{sid}"
+    with TestClient(api) as client:
+        request = {
+            "action": "add",
+            "operation_id": str(uuid4()),
+            "start_s": 10,
+            "end_s": 40,
+            "reason": "安静的规则讲解",
+            "goal": "explanation",
+        }
+
+        def edit(body: dict[str, object]) -> list[int]:
+            response = client.post(path + "/editorial-selections", json=body)
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        added = edit(request)
+        assert edit(request) == added
+        conflict = client.post(path + "/editorial-selections", json={**request, "reason": "另一操作"})
+        assert conflict.status_code == 409
+        parts = edit(
+            {"action": "split", "operation_id": str(uuid4()), "parents": added, "cut_s": 22, "reason": "拆分两个解释"}
+        )
+        assert len(parts) == 2
+        merged = edit({"action": "merge", "operation_id": str(uuid4()), "parents": parts, "reason": "完整说明"})
+        assert len(merged) == 1
+        assert client.get(path + "/editorial-sample").json() == "tuning"
+        assert client.put(path + "/editorial-sample?split=holdout").status_code == 409
+    with get_session() as db:
+        assert len(db.exec(select(HighlightEvent)).all()) == 5
+
+
 def test_cli_transcribe_preserves_provider_sentence_timing(
     temp_db: None, tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:

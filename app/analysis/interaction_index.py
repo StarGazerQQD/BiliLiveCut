@@ -270,13 +270,16 @@ def active_records(db: Session, sid: int, kind: EventKind | None = None) -> Iter
 
 def list_events(db: Session, sid: int, q: str, kind: EventKind | None, offset: int, limit: int) -> EventPage:
     """从已有索引分页，普通页面查询不会扫描弹幕文件。"""
+    from app.analysis.transcription.vocabulary import search_terms
+
     if db.get(RecordingSession, sid) is None:
         raise KeyError(sid)
     where = (
         _ACTIVE
         + """AND (:kind IS NULL OR json_extract(s.value,'$.event.kind')=:kind)
-        AND (:q='' OR instr(lower(json_extract(s.value,'$.event.text')),lower(:q))
-             OR instr(lower(json_extract(s.value,'$.event.actor')),lower(:q))
+        AND (:q='' OR EXISTS (SELECT 1 FROM json_each(:terms) t
+             WHERE instr(lower(json_extract(s.value,'$.event.text')),lower(t.value))
+                OR instr(lower(json_extract(s.value,'$.event.actor')),lower(t.value)))
              OR json_extract(s.value,'$.event.uid')=:q)"""
     )
     params = {
@@ -284,6 +287,7 @@ def list_events(db: Session, sid: int, q: str, kind: EventKind | None, offset: i
         "members": f"{MEMBERS}{sid}",
         "kind": kind,
         "q": q.strip(),
+        "terms": json.dumps(search_terms(db, sid, q.strip()), ensure_ascii=False),
         "offset": offset,
         "limit": limit,
     }

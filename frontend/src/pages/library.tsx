@@ -798,6 +798,9 @@ export function TranscriptsPage() {
                         <FormDialog
                           id={`transcript-${id}`}
                           title="校正转写"
+                          revisionText={String(
+                            entry.source_text ?? entry.text ?? "",
+                          )}
                           description="原始 ASR 保留。校正会让旧的整理结果失效，重新分析前请确认文本。"
                           trigger={
                             <Button size="sm" variant="outline">
@@ -822,18 +825,35 @@ export function TranscriptsPage() {
                               type: "lines",
                             },
                             {
-                              name: "learn_dictionary",
-                              label: "保存到房间词典",
-                              type: "boolean",
+                              name: "scope",
+                              label: "纠错适用范围",
+                              required: true,
+                              options: [
+                                { value: "segment", label: "仅本段" },
+                                { value: "session", label: "本场词典" },
+                                {
+                                  value: "creator",
+                                  label: "主播词典（按平台账号）",
+                                },
+                              ],
+                            },
+                            {
+                              name: "reason",
+                              label: "校正原因",
                             },
                           ]}
                           initial={{
                             corrected_text:
-                              entry.corrected_text || entry.text || "",
+                              entry.source_text ??
+                              entry.manual_text ??
+                              entry.text ??
+                              "",
                             aliases: {},
-                            learn_dictionary: true,
+                            expected_revision: entry.revision,
+                            scope: "segment",
                           }}
-                          onSubmit={async (body) => {
+                          onSubmit={async (body, draft) => {
+                            body.expected_revision = draft.expected_revision;
                             const ids = (
                               body.source_message_ids as string[]
                             ).map(Number);
@@ -846,10 +866,17 @@ export function TranscriptsPage() {
                               throw new Error("请填写最多 32 个正整数留言编号");
                             }
                             body.source_message_ids = ids;
-                            await send(`/api/transcripts/${id}`, "PATCH", body);
-                            await cache.invalidateQueries({
-                              queryKey: ["api"],
-                            });
+                            try {
+                              await send(
+                                `/api/transcripts/${id}`,
+                                "PATCH",
+                                body,
+                              );
+                            } finally {
+                              await cache.invalidateQueries({
+                                queryKey: ["api"],
+                              });
+                            }
                           }}
                         />
                         <ConfirmButton

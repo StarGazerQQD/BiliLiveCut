@@ -115,15 +115,22 @@ export function EditorialResult({
         </p>
       )}
       <p className="text-xs text-muted-foreground">
-        技术分数{" "}
-        {view.technical_score == null
-          ? "未知"
-          : view.technical_score.toFixed(3)}{" "}
-        · 兴趣等级{" "}
+        观众热度 {view.heat_score == null ? "未知" : view.heat_score.toFixed(3)}
+        {" · "}技术可剪性{" "}
+        {view.cutability === "verified"
+          ? "原片可读，范围连续"
+          : view.cutability === "unavailable"
+            ? "原片不可用"
+            : "待核验"}
+        {" · "}内容价值（兴趣等级）{" "}
         {result?.interest_rating == null
           ? "未知"
           : `${result.interest_rating} / 4`}
         （序数等级）
+        {" · "}候选排序分{" "}
+        {view.technical_score == null
+          ? "未知"
+          : view.technical_score.toFixed(3)}
       </p>
       {result && (
         <>

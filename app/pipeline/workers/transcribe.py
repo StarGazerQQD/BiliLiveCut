@@ -27,6 +27,7 @@ from app.analysis.transcription.refinement import (
     transcript_refinement_revision,
 )
 from app.analysis.transcription.timing import asr_timing, full_segment_timing, segment_clock_duration
+from app.analysis.transcription.vocabulary import Vocabulary, for_segment, remember_window
 from app.core.cancellation import check_cancellation, check_shutdown
 from app.core.config import settings
 from app.core.paths import resolve_storage_path
@@ -57,24 +58,18 @@ def _load_segment_ctx(segment_id: int) -> dict[str, Any]:
 
     :returns: 文件、提示词、所属场次与已知时间范围内的片段时长。
     """
-    from app.analysis.source_history import prompt_sources
-    from app.analysis.transcription.pipeline import _segment_hotwords
-
     with get_session() as db:
+        db.connection().exec_driver_sql("BEGIN")
         segment = db.get(RawSegment, segment_id)
         if segment is None:
             raise ValueError(f"片段不存在: id={segment_id}")
         file_path = segment.file_path
-        terms = _segment_hotwords(db, segment)
-        initial_prompt = ", ".join(terms) or None
-        hint_sources = prompt_sources(db, segment, terms)
+        vocabulary = for_segment(db, segment)
         session_id = segment.session_id
         duration_s = segment_clock_duration(segment)
     return {
         "file_path": str(resolve_storage_path(file_path)),
-        "initial_prompt": initial_prompt,
-        "terms": terms,
-        "hint_sources": hint_sources,
+        "vocabulary": vocabulary,
         "session_id": session_id,
         "duration_s": duration_s,
         "full_duration_s": segment.duration_s or duration_s,
@@ -94,10 +89,10 @@ def transcribe_compute(task_id: int, pipeline: ASRExecutor | None = None) -> dic
     :param task_id: SegmentTask ID。
     :returns: 纯计算产物, 包含 transcribed=True 或 error 标记。
     """
-    from app.analysis.transcription.models import prompt_evidence, recognition_evidence
+    from app.analysis.transcription.isolated import IsolatedPipeline
+    from app.analysis.transcription.models import recognition_evidence
     from app.analysis.transcription.pipeline import (  # noqa: PLC0415
         _refine_transcript_for_storage,
-        _segment_aliases,
         get_task_pipeline,
     )
     from app.analysis.transcription.quality import (  # noqa: PLC0415
@@ -126,7 +121,8 @@ def transcribe_compute(task_id: int, pipeline: ASRExecutor | None = None) -> dic
         return {"error": str(exc)}
 
     file_path = ctx["file_path"]
-    initial_prompt = ctx["initial_prompt"]
+    vocabulary: Vocabulary = ctx["vocabulary"]
+    initial_prompt = vocabulary.prompt
     if ctx["session_id"] != task_session_id:
         return {
             "error": (
@@ -141,12 +137,14 @@ def transcribe_compute(task_id: int, pipeline: ASRExecutor | None = None) -> dic
     # 3) 热点局部 ASR 与完整后台 ASR 使用同一 production pipeline，
     #    但作为两次独立可调度工作负载执行。
     pipeline = pipeline if pipeline is not None else get_task_pipeline()
+    if isinstance(pipeline, IsolatedPipeline):
+        pipeline.bind_vocabulary(vocabulary.fingerprint())
     if task_event_first.get("asr_mode") == "hotspot":
         windows = task_event_first.get("attention_windows")
         return _transcribe_hotspot_attention(
             pipeline=pipeline,
             file_path=file_path,
-            initial_prompt=initial_prompt,
+            vocabulary=vocabulary,
             segment_id=segment_id,
             session_id=task_session_id,
             segment_duration_s=ctx["duration_s"],
@@ -161,9 +159,9 @@ def transcribe_compute(task_id: int, pipeline: ASRExecutor | None = None) -> dic
     # 4) 阿里别名纠错
     from app.analysis.room_config import apply_aliases
 
-    aliases = _segment_aliases(segment_id)
-    text = apply_aliases(result.text, aliases)
-    final_text = apply_aliases(result.final_text or result.text, aliases)
+    applied: set[str] = set()
+    text = apply_aliases(result.text, vocabulary.aliases)
+    final_text = apply_aliases(result.final_text or result.text, vocabulary.aliases, applied=applied)
     raw_text = final_text or text
     quality = assess_transcript_quality(raw_text)
     if not quality.usable:
@@ -184,7 +182,7 @@ def transcribe_compute(task_id: int, pipeline: ASRExecutor | None = None) -> dic
 
     # 6) 辅助特征 JSON
     auxiliary_payload = recognition_evidence(result)
-    auxiliary_payload.update(prompt_evidence(result, ctx["terms"], ctx["hint_sources"], aliases))
+    auxiliary_payload.update(vocabulary.evidence(result, applied))
     auxiliary_payload.update(asr_timing=timing, asr_quality=transcript_quality_payload(quality))
     auxiliary_json = json.dumps(auxiliary_payload, ensure_ascii=False) if auxiliary_payload else None
 
@@ -287,7 +285,7 @@ def _transcribe_hotspot_attention(
     *,
     pipeline: ASRExecutor,
     file_path: str,
-    initial_prompt: str | None,
+    vocabulary: Vocabulary,
     segment_id: int,
     session_id: int,
     segment_duration_s: float | None,
@@ -295,7 +293,6 @@ def _transcribe_hotspot_attention(
 ) -> dict[str, Any]:
     """先识别持久化 attention windows，不在本次任务中执行完整转写。"""
     from app.analysis.room_config import apply_aliases
-    from app.analysis.transcription.pipeline import _segment_aliases
     from app.analysis.transcription.quality import (  # noqa: PLC0415
         assess_transcript_quality,
         transcript_quality_payload,
@@ -314,9 +311,10 @@ def _transcribe_hotspot_attention(
                 file_path,
                 start_s,
                 end_s,
-                initial_prompt=initial_prompt,
+                initial_prompt=vocabulary.prompt,
             )
-            text = apply_aliases(result.final_text or result.text, _segment_aliases(segment_id)).strip()
+            applied: set[str] = set()
+            text = apply_aliases(result.final_text or result.text, vocabulary.aliases, applied=applied).strip()
             quality = assess_transcript_quality(text)
             timing, words = asr_timing(result, "hotspot_window", start_s, end_s, text=text)
             results.append(
@@ -327,6 +325,7 @@ def _transcribe_hotspot_attention(
                     "text": text,
                     "quality": transcript_quality_payload(quality),
                     "asr_timing": {**timing, "words": words},
+                    "prompt_evidence": vocabulary.evidence(result, applied),
                     "backend": result.backend,
                     "model_id": result.model_id,
                     "model_revision": result.model_revision,
@@ -557,7 +556,7 @@ def _commit_hotspot_attention(
     }
 
     states: list[str] = []
-    for (event_key, _, _), item in result_by_window.items():
+    for (event_key, start, end), item in result_by_window.items():
         event = db.exec(
             select(HotspotEvent).where(
                 HotspotEvent.event_key == event_key,
@@ -570,6 +569,9 @@ def _commit_hotspot_attention(
         event = resolve_merged_hotspot_event(db, event)
         state = _attention_result_state(item)
         states.append(state)
+        evidence = item.get("prompt_evidence")
+        if isinstance(evidence, dict):
+            item["vocabulary_ref"] = remember_window(db, segment, event_key, start, end, evidence)
         event.evidence_json, event.transcript_text = _merge_attention_evidence(
             event.evidence_json, event_key, item, state, segment=segment, previous_text=event.transcript_text
         )
@@ -689,6 +691,10 @@ def _merge_attention_evidence(
     }
     if result.get("asr_timing") is not None:
         detail["asr_timing"] = result["asr_timing"]
+    if result.get("prompt_evidence") is not None:
+        detail["prompt_evidence"] = result["prompt_evidence"]
+    if result.get("vocabulary_ref") is not None:
+        detail["vocabulary_ref"] = result["vocabulary_ref"]
     if result.get("error_type") is not None:
         detail["error_type"] = result.get("error_type")
     if result.get("error") is not None:

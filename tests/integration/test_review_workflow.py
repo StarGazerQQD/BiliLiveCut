@@ -175,6 +175,42 @@ def test_reviewer_role_is_limited_to_review_routes(review_client: TestClient) ->
     assert forbidden.status_code == 403
 
 
+@pytest.mark.parametrize("holdout", [False, True])
+def test_review_feedback_respects_frozen_split_and_undo(review_client: TestClient, holdout: bool) -> None:
+    from app.db.entities import HighlightCandidate, LiveRoom, RecordingSession, ThresholdFeedback
+    from app.db.session import get_session
+
+    cid = _seed_candidate()
+    with get_session() as db:
+        sid = db.get_one(HighlightCandidate, cid).session_id
+        room = db.get_one(LiveRoom, db.get_one(RecordingSession, sid).room_id)
+        room.auto_threshold_enabled = True
+        db.add(room)
+    reviewer = ("alice", "alice-pass")
+    with review_client as client:
+        sample = f"/api/sessions/{sid}/editorial-sample"
+        if holdout:
+            assert client.put(sample + "?split=holdout", auth=("admin", "admin-pass")).status_code == 200
+        path = f"/review/api/{cid}"
+        assert client.post(path + "/claim", json={"force": False}, auth=reviewer).status_code == 200
+        assert (
+            client.post(
+                path + "/review", json={"decision": "rejected", "reason": "边界较早", "goal": "故事"}, auth=reviewer
+            ).status_code
+            == 200
+        )
+        with get_session() as db:
+            feedback = db.exec(select(ThresholdFeedback).where(ThresholdFeedback.candidate_id == cid)).all()
+            assert [r.action for r in feedback] == ([] if holdout else ["rejected"])
+        if holdout:
+            assert client.get(path, auth=reviewer).json()["viewer"]["blinded"]
+        assert client.post(path + "/claim", json={"force": False}, auth=reviewer).status_code == 200
+        assert client.post(path + "/undo", auth=reviewer).status_code == 200
+        assert client.get(sample, auth=("admin", "admin-pass")).json() == ("holdout" if holdout else "tuning")
+    with get_session() as db:
+        assert not db.exec(select(ThresholdFeedback).where(ThresholdFeedback.candidate_id == cid)).all()
+
+
 def test_claim_collision_blind_queue_and_draft_privacy(review_client: TestClient) -> None:
     """有效领取不可被覆盖，盲审隐藏评分，草稿不泄露给其他审核员。"""
     candidate_id = _seed_candidate()

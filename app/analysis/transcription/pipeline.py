@@ -18,7 +18,6 @@ from app.analysis.transcription.backends import FunASRBackend
 from app.analysis.transcription.models import (  # single source — no duplicates
     ASRTranscriptResult,
     TranscriberBackend,
-    prompt_evidence,
     recognition_evidence,
 )
 from app.analysis.transcription.quality import (
@@ -176,15 +175,15 @@ def transcribe_segment(
     :raises ValueError: 片段不存在时。
     """
     with get_session() as db:
+        db.connection().exec_driver_sql("BEGIN")
         segment = db.get(RawSegment, segment_id)
         if segment is None:
             raise ValueError(f"片段不存在: id={segment_id}")
         file_path = segment.file_path
-        from app.analysis.source_history import prompt_sources
+        from app.analysis.transcription.vocabulary import for_segment
 
-        terms = _segment_hotwords(db, segment)
-        initial_prompt = ", ".join(terms) or None
-        hint_sources = prompt_sources(db, segment, terms)
+        vocabulary = for_segment(db, segment)
+        initial_prompt = vocabulary.prompt
 
     file_path = str(resolve_storage_path(file_path))
     logger.info("开始转写 segment={} -> {}", segment_id, file_path)
@@ -203,9 +202,9 @@ def transcribe_segment(
     # 应用房间级 aliases 纠错
     from app.analysis.room_config import apply_aliases
 
-    aliases = _segment_aliases(segment_id)
-    text = apply_aliases(result.text, aliases)
-    final_text = apply_aliases(result.final_text or result.text, aliases)
+    applied: set[str] = set()
+    text = apply_aliases(result.text, vocabulary.aliases)
+    final_text = apply_aliases(result.final_text or result.text, vocabulary.aliases, applied=applied)
     result.final_text = final_text
     quality = assess_transcript_quality(final_text or text)
     if not quality.usable:
@@ -225,7 +224,7 @@ def transcribe_segment(
 
     # V0.1.12.2: 序列化辅助特征 + reviewed_segments
     auxiliary_payload = recognition_evidence(result)
-    auxiliary_payload.update(prompt_evidence(result, terms, hint_sources, aliases))
+    auxiliary_payload.update(vocabulary.evidence(result, applied))
     auxiliary_payload.update(asr_timing=timing, asr_quality=transcript_quality_payload(quality))
     auxiliary_json = json.dumps(auxiliary_payload, ensure_ascii=False) if auxiliary_payload else None
 
@@ -294,41 +293,10 @@ def transcribe_segment(
 
 
 def _segment_hotwords(db: Session, segment: RawSegment) -> list[str]:
-    """保留房间配置中的完整词条及顺序。"""
-    from app.analysis.room_config import effective_hotwords, load_room_config
-    from app.db.entities import LiveRoom, RecordingSession
+    """返回当前分段可以采用的全部词条。"""
+    from app.analysis.transcription.vocabulary import for_segment
 
-    session = db.get(RecordingSession, segment.session_id) if segment.session_id else None
-    if session is None:
-        return []
-    room = db.get(LiveRoom, session.room_id) if session.room_id else None
-    if room is None:
-        return []
-
-    cfg = load_room_config(room)
-    return effective_hotwords(cfg)
-
-
-def _segment_aliases(segment_id: int) -> dict[str, str]:
-    """按分段读取本次文本纠错采用的别名。"""
-    from app.analysis.room_config import load_room_config
-    from app.db.entities import LiveRoom, RawSegment, RecordingSession
-    from app.db.session import get_session as _gs
-
-    with _gs() as db:
-        seg = db.get(RawSegment, segment_id)
-        if seg is None:
-            return {}
-        session = db.get(RecordingSession, seg.session_id) if seg.session_id else None
-        if session is None:
-            return {}
-        room = db.get(LiveRoom, session.room_id) if session.room_id else None
-        if room is None:
-            return {}
-        cfg = load_room_config(room)
-
-    aliases: dict[str, str] = cfg.get("aliases", {})
-    return aliases
+    return for_segment(db, segment).terms
 
 
 def _refine_transcript_for_storage(text: str, *, target: str | None = None) -> RefinementDraft:

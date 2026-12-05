@@ -10,11 +10,13 @@ from fastapi.responses import StreamingResponse
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from starlette.background import BackgroundTask
 
+from app.analysis.editorial_samples import SampleSplit, assign, split_for
 from app.web.editorial_contracts import EditorialTimelineResponse
 from app.web.media_response import MediaFileResponse
 from app.web.services import dashboard as dashboard_service
 from app.web.services import rooms as rooms_service
 from app.web.services import transcripts as transcripts_service
+from app.web.services.editorial_selection import SelectionRequest, select_candidates
 from app.web.services.session_directories import DirectoryKind, SessionDirectories, session_directories
 from app.web.services.source_replay import ReplayMode, ReplayTimeError, SourceReplay, replay
 from app.web.services.transcripts import (
@@ -42,6 +44,9 @@ class TranscriptCorrectionRequest(BaseModel):
     corrected_text: str = Field(min_length=1, max_length=200_000)
     aliases: dict[str, str] = Field(default_factory=dict)
     learn_dictionary: bool = True
+    scope: Literal["segment", "session", "creator"] | None = None
+    expected_revision: str | None = Field(default=None, min_length=1, max_length=64)
+    reason: str | None = Field(default=None, max_length=500)
     source_message_ids: list[int] = Field(default_factory=list, max_length=32)
 
 
@@ -128,6 +133,44 @@ def get_session_titles(session_id: int) -> dict[str, object]:
             if observation:
                 changes.append(observation.model_dump(mode="json"))
         return {"snapshot": snapshot.model_dump(mode="json") if snapshot else None, "changes": changes}
+
+
+@router.post("/sessions/{session_id}/editorial-selections")
+def edit_session_selection(session_id: int, payload: SelectionRequest, request: Request) -> list[int]:
+    """从场次时间线补选、合并或拆分候选，产生独立的待审核记录。"""
+    from app.db.session import get_session
+
+    with get_session(operation="editorial_selection") as db:
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        try:
+            return select_candidates(db, session_id, payload, str(getattr(request.state, "auth_user", "local-admin")))
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+
+@router.get("/sessions/{session_id}/editorial-sample")
+def editorial_sample(session_id: int) -> SampleSplit | None:
+    """读取本场编辑反馈的用途。"""
+    from app.db.entities import RecordingSession
+    from app.db.session import get_session
+
+    with get_session() as db:
+        if db.get(RecordingSession, session_id) is None:
+            raise HTTPException(404, "场次不存在")
+        return split_for(db, session_id)
+
+
+@router.put("/sessions/{session_id}/editorial-sample")
+def assign_editorial_sample(session_id: int, split: SampleSplit) -> SampleSplit:
+    """在首次审核前固定本场样本用途。"""
+    from app.db.session import get_session
+
+    with get_session(operation="editorial_sample") as db:
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        try:
+            return assign(db, session_id, split)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
 
 @router.get("/sessions/{session_id}/danmaku-archive")
@@ -281,9 +324,14 @@ def correct_transcript(
             learn_dictionary=payload.learn_dictionary,
             actor=actor,
             source_message_ids=payload.source_message_ids,
+            scope=payload.scope,
+            expected_revision=payload.expected_revision,
+            reason=payload.reason,
         )
     except TranscriptNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except TranscriptRetranscribeConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
