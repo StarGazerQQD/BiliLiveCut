@@ -5,6 +5,7 @@ import json
 import socket
 import time
 from collections.abc import AsyncIterator, Callable
+from functools import partialmethod
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Thread, Timer
 from typing import TYPE_CHECKING
@@ -86,12 +87,16 @@ def transport(monkeypatch: MonkeyPatch) -> Transport:
         pending = iter(replies)
         requests: list[httpx.Request] = []
 
-        async def send(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        async def send(request: httpx.Request) -> httpx.Response:
             requests.append(request)
             status, payload = next(pending)
             return httpx.Response(status, json=payload, request=request)
 
-        monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+        monkeypatch.setattr(
+            httpx.AsyncClient,
+            "__init__",
+            partialmethod(httpx.AsyncClient.__init__, transport=httpx.MockTransport(send), trust_env=False),
+        )
         return requests
 
     return install
@@ -522,7 +527,7 @@ def test_unbounded_usage_count_cannot_overflow_cost_or_create_success(
 ) -> None:
     save_model_configuration(catalog())
     transport([(200, response(usage={"prompt_tokens": tokens, "completion_tokens": 20}))])
-    budget = ModelCallBudget(max_attempts=1, max_elapsed_s=5)
+    budget = ModelCallBudget(max_attempts=1, max_elapsed_s=settings.editorial_model_deadline_s)
     result = call(budget)
     assert result.value is None
     assert budget.attempts[0].error == "invalid_output"
@@ -536,9 +541,10 @@ def test_cost_math_preserves_finite_estimates_and_rejects_overflow(
     configuration = catalog()
     configuration.routes[0].price_input_per_m = 1e308
     save_model_configuration(configuration)
-    transport([(200, response(usage={"prompt_tokens": tokens, "completion_tokens": 0}))])
-    budget = ModelCallBudget(max_attempts=1, max_elapsed_s=5)
+    requests = transport([(200, response(usage={"prompt_tokens": tokens, "completion_tokens": 0}))])
+    budget = ModelCallBudget(max_attempts=1, max_elapsed_s=settings.editorial_model_deadline_s)
     result = call(budget)
+    assert len(requests) == len(budget.attempts) == 1
     if success:
         assert result.value is not None
         assert budget.attempts[0].usage.estimated_cost_usd == pytest.approx(1e303)
