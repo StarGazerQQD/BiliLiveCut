@@ -8,6 +8,9 @@ import { EditorialReanalysis } from "@/components/editorial-reanalysis";
 import { SessionSummary } from "@/components/session-summary";
 import { SessionDirectoryButton } from "@/components/session-directories";
 import { SessionInteractions } from "@/components/session-interactions";
+import { SessionHistory } from "@/components/session-history";
+import { SessionChapters } from "@/components/session-chapters";
+import { ReanalysisVersions } from "@/components/reanalysis-versions";
 import { SourceLocationButton } from "@/components/source-location";
 import {
   obj,
@@ -70,6 +73,7 @@ export function SessionsPage() {
         </>
       }
     >
+      {!session && <SessionHistory />}
       {!session ? (
         <QueryState query={query}>
           {rows(query.data).length ? (
@@ -131,7 +135,15 @@ export function SessionsPage() {
         </QueryState>
       ) : (
         <>
-          <Button variant="ghost" onClick={() => setParams({})}>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              const next = new URLSearchParams(params);
+              next.delete("session");
+              next.delete("interaction");
+              setParams(next);
+            }}
+          >
             ← 返回全部场次
           </Button>
           <QueryState query={detail}>
@@ -222,6 +234,14 @@ export function SessionsPage() {
               </CardContent>
             </Card>
             <EditorialReanalysis key={session} sessionId={Number(session)} />
+            <ReanalysisVersions
+              key={"versions:" + session}
+              sid={Number(session)}
+            />
+            <SessionChapters
+              key={"chapters:" + session}
+              sid={Number(session)}
+            />
             <EditorialSelection
               key={"selection:" + session}
               session={Number(session)}

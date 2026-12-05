@@ -4,14 +4,23 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Path, Query, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from app.analysis.history_search import (
+    ArchiveHit,
+    ArchiveSession,
+    ArchiveSource,
+    InvalidArchiveQuery,
+    catalog,
+    search_archive,
+)
 from app.analysis.interaction_evidence import EventKind
 from app.analysis.interaction_graph import Edge, Relation, history, link, review, suggest
 from app.analysis.interaction_index import EventPage, IndexState, list_events, lookup, refresh
 from app.analysis.knowledge import KnowledgeConflict
 from app.db.session import get_session
-from app.web.services.interactions import EventDetails, detail
+from app.recording.source_location import SourceLocation
+from app.web.services.interactions import EventDetails, detail, endpoint
 
 router = APIRouter()
 EventId = Annotated[str, Path(pattern=r"^[0-9a-f]{64}$")]
@@ -46,6 +55,83 @@ class CorrectionRequest(LinkRequest):
 
 def _actor(request: Request) -> str:
     return str(getattr(request.state, "auth_user", "local-admin"))
+
+
+@router.get("/history/sessions")
+def archive_sessions() -> list[ArchiveSession]:
+    """列出可选的主播和待建立历史索引的场次。"""
+    with get_session() as db:
+        return catalog(db)
+
+
+class LocatedArchiveHit(ArchiveHit):
+    """命中筛选条件的本机副本及实际可回看的位置。"""
+
+    model_config = ConfigDict(extra="forbid")
+    location: SourceLocation | None
+
+
+class LocatedArchivePage(BaseModel):
+    """按原始事件身份计数，从符合筛选的副本中选择可播放的原片。"""
+
+    model_config = ConfigDict(extra="forbid")
+    items: list[LocatedArchiveHit]
+    total: int
+    indexed_sessions: int
+    pending_sessions: int
+
+
+@router.get("/history/search")
+def find_history(
+    q: str = Query("", max_length=200),
+    session_id: int | None = Query(None, gt=0),
+    platform: str | None = Query(None, max_length=100),
+    creator: str | None = Query(None, max_length=200),
+    kind: EventKind | None = None,
+    source: ArchiveSource | None = None,
+    relation: Relation | None = None,
+    since: AwareDatetime | None = None,
+    until: AwareDatetime | None = None,
+    offset: int = Query(0, ge=0),
+    limit: int = Query(30, ge=1, le=100),
+) -> LocatedArchivePage:
+    """按时间、主播、来源和已确认的互动关系检索原片。"""
+    with get_session() as db:
+        db.connection().exec_driver_sql("BEGIN")
+        try:
+            page = search_archive(
+                db,
+                q,
+                session_id=session_id,
+                platform=platform,
+                creator=creator,
+                kind=kind,
+                source=source,
+                relation=relation,
+                since=since,
+                until=until,
+                offset=offset,
+                limit=limit,
+            )
+            items = []
+            for item in page.items:
+                best = endpoint(db, item.hit)
+                for sid in item.sessions:
+                    if best.location and best.location.status == "located":
+                        break
+                    if sid != item.hit.session_id:
+                        other = endpoint(db, lookup(db, sid, item.hit.record.event.id))
+                        if other.location and (best.location is None or other.location.status == "located"):
+                            best = other
+                items.append(LocatedArchiveHit(hit=best.hit, sessions=item.sessions, location=best.location))
+            return LocatedArchivePage(
+                items=items,
+                total=page.total,
+                indexed_sessions=page.indexed_sessions,
+                pending_sessions=page.pending_sessions,
+            )
+        except InvalidArchiveQuery as exc:
+            raise HTTPException(422, str(exc)) from exc
 
 
 @router.post("/sessions/{sid}/interactions/refresh")

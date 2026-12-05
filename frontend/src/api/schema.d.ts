@@ -381,6 +381,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/history/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Find History
+         * @description 按时间、主播、来源和已确认的互动关系检索原片。
+         */
+        get: operations["find_history_api_history_search_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/history/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Archive Sessions
+         * @description 列出可选的主播和待建立历史索引的场次。
+         */
+        get: operations["archive_sessions_api_history_sessions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/interaction-links/{eid}": {
         parameters: {
             query?: never;
@@ -1569,6 +1609,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/chapters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Session Chapters
+         * @description 读取章节、版本及原片定位。
+         */
+        get: operations["session_chapters_api_sessions__session_id__chapters_get"];
+        /**
+         * Edit Chapters
+         * @description 保存用户实际核对过的章节和边界。
+         */
+        put: operations["edit_chapters_api_sessions__session_id__chapters_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/cluster": {
         parameters: {
             query?: never;
@@ -1643,6 +1707,46 @@ export interface paths {
          * @description 只读预览，查询失败或刷新都不启动模型和作业。
          */
         post: operations["preview_editorial_reanalysis_api_sessions__session_id__editorial_reanalysis_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/editorial-reanalysis/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Editorial Versions
+         * @description 查看本场机器判断的前后差异。
+         */
+        get: operations["editorial_versions_api_sessions__session_id__editorial_reanalysis_versions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/editorial-reanalysis/versions/{group}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore Editorial Version
+         * @description 采用已保存的结果，并登记一次新的版本变更。
+         */
+        post: operations["restore_editorial_version_api_sessions__session_id__editorial_reanalysis_versions__group__restore_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2953,6 +3057,22 @@ export interface components {
             url: string;
         };
         /**
+         * ArchiveSession
+         * @description 本机场次及来源平台确认过的主播身份。
+         */
+        ArchiveSession: {
+            /** Creator */
+            creator: string | null;
+            /** Indexed */
+            indexed: boolean;
+            /** Name */
+            name: string | null;
+            /** Platform */
+            platform: string;
+            /** Session Id */
+            session_id: number;
+        };
+        /**
          * BatchRequest
          * @description 批量审批/发布/删除请求体。
          */
@@ -2993,6 +3113,61 @@ export interface components {
              * @enum {string}
              */
             side: "start" | "end" | "both";
+        };
+        /**
+         * Chapter
+         * @description 章节使用原片时钟，标题及起止时间可以由编辑调整。
+         */
+        Chapter: {
+            /**
+             * End
+             * Format: date-time
+             */
+            end: string;
+            /** Evidence */
+            evidence?: string | null;
+            /**
+             * Start
+             * Format: date-time
+             */
+            start: string;
+            /** Title */
+            title: string;
+        };
+        /**
+         * ChapterEdit
+         * @description 每次更新须提交打开编辑器时看到的版本及素材依据。
+         */
+        ChapterEdit: {
+            /** Chapters */
+            chapters: components["schemas"]["Chapter"][];
+            /** Expected */
+            expected: string;
+        };
+        /**
+         * ChapterEdition
+         * @description 一个场次的一版章节，相邻章节可以在同一时刻交接。
+         */
+        ChapterEdition: {
+            /** Actor */
+            actor?: string | null;
+            /** Chapters */
+            chapters: components["schemas"]["Chapter"][];
+            /** Revision */
+            revision: number;
+        };
+        /**
+         * ChapterView
+         * @description 当前章节及其实际可播放区间。
+         */
+        ChapterView: {
+            /** Basis */
+            basis: string;
+            edition: components["schemas"]["ChapterEdition"];
+            /** Locations */
+            locations: components["schemas"]["SourceLocation"][];
+            /** Origin */
+            origin: number;
         };
         /**
          * ClaimRequest
@@ -3055,6 +3230,24 @@ export interface components {
             entry: string;
             /** Sequence */
             sequence: number;
+        };
+        /**
+         * ComparedResult
+         * @description 供界面比较的评分、决定、边界与说明。
+         */
+        ComparedResult: {
+            /** End */
+            end?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Score */
+            score?: number | null;
+            /** Start */
+            start?: string | null;
+            /** Status */
+            status?: string | null;
+            /** Verdict */
+            verdict?: string | null;
         };
         /**
          * ConfigurationChange
@@ -3222,6 +3415,38 @@ export interface components {
             target: string;
             /** Version */
             version: number;
+        };
+        /**
+         * EditionView
+         * @description 同一原片位置的历史版本及其恢复所需的当前序号。
+         */
+        EditionView: {
+            /** Actor */
+            actor: string;
+            after: components["schemas"]["ComparedResult"];
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            before: components["schemas"]["ComparedResult"];
+            /** Before Verifiable */
+            before_verifiable: boolean;
+            /** Group */
+            group: string;
+            /** Latest */
+            latest: number;
+            /**
+             * Peak
+             * Format: date-time
+             */
+            peak: string;
+            /** Restored */
+            restored: number | null;
+            /** Revision */
+            revision: number;
+            /** Segment */
+            segment: number;
         };
         /**
          * EditorialEvidence
@@ -4014,6 +4239,30 @@ export interface components {
             session_id: number;
         };
         /**
+         * LocatedArchiveHit
+         * @description 命中筛选条件的本机副本及实际可回看的位置。
+         */
+        LocatedArchiveHit: {
+            hit: components["schemas"]["EventHit"];
+            location: components["schemas"]["SourceLocation"] | null;
+            /** Sessions */
+            sessions: number[];
+        };
+        /**
+         * LocatedArchivePage
+         * @description 按原始事件身份计数，从符合筛选的副本中选择可播放的原片。
+         */
+        LocatedArchivePage: {
+            /** Indexed Sessions */
+            indexed_sessions: number;
+            /** Items */
+            items: components["schemas"]["LocatedArchiveHit"][];
+            /** Pending Sessions */
+            pending_sessions: number;
+            /** Total */
+            total: number;
+        };
+        /**
          * MarkerRequest
          * @description 直播中人工高光打点请求体。
          */
@@ -4521,6 +4770,21 @@ export interface components {
              * @enum {string}
              */
             state: "available" | "transcript_only" | "unavailable" | "ambiguous";
+        };
+        /**
+         * RestoreEdition
+         * @description 恢复明确选择的版本，并核对用户看到的当前版本。
+         */
+        RestoreEdition: {
+            /** Expected */
+            expected: number;
+            /** Revision */
+            revision: number;
+            /**
+             * Side
+             * @enum {string}
+             */
+            side: "before" | "after";
         };
         /**
          * ReviewDraftRequest
@@ -5829,6 +6093,67 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    find_history_api_history_search_get: {
+        parameters: {
+            query?: {
+                q?: string;
+                session_id?: number | null;
+                platform?: string | null;
+                creator?: string | null;
+                kind?: ("chat" | "sc" | "guard" | "gift" | "speech") | null;
+                source?: ("archive" | "database" | "transcript") | null;
+                relation?: ("reply" | "thanks" | "fulfillment") | null;
+                since?: string | null;
+                until?: string | null;
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocatedArchivePage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    archive_sessions_api_history_sessions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveSession"][];
                 };
             };
         };
@@ -7957,6 +8282,72 @@ export interface operations {
             };
         };
     };
+    session_chapters_api_sessions__session_id__chapters_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChapterView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    edit_chapters_api_sessions__session_id__chapters_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChapterEdit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChapterView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     cluster_session_candidates_api_sessions__session_id__cluster_post: {
         parameters: {
             query?: never;
@@ -8078,6 +8469,78 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EditorialPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    editorial_versions_api_sessions__session_id__editorial_reanalysis_versions_get: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EditionView"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    restore_editorial_version_api_sessions__session_id__editorial_reanalysis_versions__group__restore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: number;
+                group: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestoreEdition"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: number;
+                    };
                 };
             };
             /** @description Validation Error */

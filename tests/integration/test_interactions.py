@@ -5,6 +5,7 @@ import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import perf_counter_ns
 
 import pytest
 from fastapi import FastAPI
@@ -13,6 +14,7 @@ from sqlalchemy import URL
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, create_engine, select
 
+from app.analysis.history_search import search_archive
 from app.analysis.interaction_graph import connected, suggest
 from app.analysis.interaction_index import MEMBERS, EventPage, copies, list_events, refresh
 from app.db.entities import AppSetting, Danmaku, LiveRoom, RawSegment, RecordingSession, Transcript
@@ -92,6 +94,85 @@ def _archive(sid: int) -> DanmakuArchive:
     return DanmakuArchive(
         sid, SourceRoom(platform="bilibili", source_id="123", canonical_url="https://live.bilibili.com/123")
     )
+
+
+def test_archive_fixed_queries_scope_withdrawal_and_reopening(temp_db: None, tmp_path: Path) -> None:
+    from app.analysis.knowledge import Statement, VocabularyTerm, create_entry, decide, scope_for
+    from app.analysis.source_history import withdraw_transcript
+    from app.db import session as database
+    from app.db.schema import validate_schema
+
+    room = _room()
+    sid = _session(tmp_path, room, START, ["今夜は春。", "现场点歌。"], playable=True)
+    other = _session(tmp_path, room, START + timedelta(days=1), ["春日限定。"], playable=True)
+    _archive(sid).append([_sc(617, 81, "小春日和", second=1)], event_format="raw")
+    for target in (sid, other):
+        refresh(target)
+    with get_session() as db:
+        db.add(AppSetting(key=f"session_metadata:{sid}", value='{"uploader_id":"072"}'))
+        db.add(AppSetting(key=f"session_metadata:{other}", value='{"uploader_id":"073"}'))
+        db.flush()
+        owner = scope_for(db, "creator", sid, "编辑")
+        entry = create_entry(
+            db,
+            owner,
+            Statement(topic="词典", body="别称", vocabulary=VocabularyTerm(term="春日", variant="はる")),
+            [],
+            actor="编辑",
+        )
+        decide(db, entry.entry, 1, "confirm", "编辑")
+    suite = [
+        ("今夜は", {"今夜は春。"}),
+        ("春", {"今夜は春。", "小春日和", "春日限定。"}),
+        ("はる", {"小春日和"}),
+        ("小雨", {"小春日和"}),
+        ("617", {"小春日和"}),
+        ("81", {"小春日和"}),
+        ("从未点过的歌", set()),
+    ]
+    with get_session() as db:
+        conn = db.connection()
+        pages = conn.exec_driver_sql("PRAGMA main.page_count").scalar_one()
+        cold = perf_counter_ns()
+        assert search_archive(db, suite[0][0]).total == 1
+        elapsed_cold = perf_counter_ns() - cold
+        warm = perf_counter_ns()
+        for query, names in suite:
+            found = search_archive(db, query)
+            assert {h.hit.record.event.text for h in found.items} == names and found.total == len(names)
+        elapsed_warm = perf_counter_ns() - warm
+        temp_bytes = (
+            conn.exec_driver_sql("PRAGMA temp.page_count").scalar_one()
+            * conn.exec_driver_sql("PRAGMA temp.page_size").scalar_one()
+        )
+        assert conn.exec_driver_sql("PRAGMA main.page_count").scalar_one() == pages
+        print(
+            f"archive_sample cold_ms={elapsed_cold / 1e6:.3f} warm_mean_ms={elapsed_warm / len(suite) / 1e6:.3f} temp_database_bytes={temp_bytes}"
+        )
+        assert search_archive(db, "春", platform="bilibili", creator="073").total == 1
+        assert search_archive(db, "春", kind="speech", since=START, until=START + timedelta(days=1)).total == 1
+        past = search_archive(db, "春", offset=5)
+        assert past.total == 3 and not past.items
+        decide(db, entry.entry, 2, "withdraw", "编辑")
+        assert search_archive(db, "はる").total == 0
+        raw = db.exec(select(RawSegment).where(RawSegment.session_id == sid)).one()
+        transcript = db.exec(select(Transcript).where(Transcript.segment_id == raw.id)).one()
+        withdraw_transcript(db, transcript)
+        db.flush()
+        assert search_archive(db, "今夜は").total == 0
+    database.engine.dispose()
+    assert validate_schema()
+    api = FastAPI()
+    api.include_router(router)
+    with TestClient(api) as client:
+        original = tmp_path / "storage" / "raw" / f"session_{sid}" / "part.mp4"
+        moved = original.with_suffix(".offline")
+        original.rename(moved)
+        found = client.get("/history/search", params={"q": "小春日和"}).json()
+        assert found["total"] == 1 and found["items"][0]["location"]["status"] == "gap"
+        moved.rename(original)
+        found = client.get("/history/search", params={"q": "小春日和"}).json()
+        assert found["items"][0]["location"]["spans"][0]["source_start_s"] == 1
 
 
 def test_unfiltered_archive_preserves_distinct_payments_and_unknown_identity(temp_db: None, tmp_path: Path) -> None:
@@ -218,6 +299,13 @@ def test_request_response_later_performance_and_shared_thanks_survive_rebuild(te
             ).json()["state"]
             == "confirmed"
         )
+        result = client.get("/history/search", params={"q": "点歌《春日》", "relation": changed["relation"]})
+        assert result.status_code == 200
+        assert [x["hit"]["record"]["event"]["id"] for x in result.json()["items"]] == [a]
+        assert (
+            client.get("/history/search", params={"q": "点歌《夏夜》", "relation": changed["relation"]}).json()["total"]
+            == 0
+        )
     snapshot = tmp_path / "offline.db"
     with closing(sqlite3.connect(tmp_path / "test.db")) as source, closing(sqlite3.connect(snapshot)) as backup:
         source.backup(backup)
@@ -244,6 +332,89 @@ def test_request_response_later_performance_and_shared_thanks_survive_rebuild(te
             assert len(views) == 2
             assert all(v.selected.location and v.selected.location.spans[0].media_url for v in views)
             assert len({v.selected.location.session_id for v in views if v.selected.location}) == 2
+            for phrase, eid, expected_start in (
+                ("点歌《春日》", a, 1.0),
+                ("明天会唱", midpoint, 2.75),
+                ("现在来唱", third, 1.25),
+            ):
+                result = search_archive(db, phrase)
+                assert result.total == 1 and result.items[0].hit.record.event.id == eid
+                assert len(result.items[0].sessions) == 2
+                located = detail(db, result.items[0].hit).selected.location
+                assert located and located.spans[0].source_start_s == expected_start and located.spans[0].media_url
+            assert search_archive(db, "并未出现的歌名").total == 0
+    finally:
+        engine.dispose()
+
+
+def test_long_session_chapters_round_trip_through_edit_and_stored_edition() -> None:
+    from app.analysis.chapter_contracts import Chapter, ChapterEdition
+    from app.web.services.session_chapters import ChapterEdit
+
+    chapters = [
+        Chapter(title=str(i), start=START + timedelta(seconds=i), end=START + timedelta(seconds=i + 1))
+        for i in range(3001)
+    ]
+    generated = ChapterEdition(revision=0, chapters=chapters)
+    edit = ChapterEdit.model_validate({"expected": "original", "chapters": generated.chapters})
+    edit.chapters[-1].title = "结束"
+    saved = ChapterEdition.model_validate_json(ChapterEdition(revision=1, chapters=edit.chapters).model_dump_json())
+    assert len(saved.chapters) == 3001 and saved.chapters[-1].title == "结束"
+
+
+def test_chapters_edit_conflict_reconnect_and_duplicate_libraries(temp_db: None, tmp_path: Path) -> None:
+    from app.web.routers.editorial import router as editorial
+    from app.web.services.session_chapters import read_chapters
+
+    sid = _session(tmp_path, _room(), START, [], playable=True)
+    with get_session() as db:
+        db.add(
+            RawSegment(
+                session_id=sid,
+                seq=2,
+                file_path=f"raw/session_{sid}/later.mp4",
+                start_ts=START + timedelta(seconds=9),
+                end_ts=START + timedelta(seconds=12),
+                duration_s=3,
+            )
+        )
+    api = FastAPI()
+    api.include_router(editorial)
+    path = f"/sessions/{sid}/chapters"
+    with TestClient(api) as client:
+        initial = client.get(path).json()
+        parts = initial["edition"]["chapters"]
+        assert len(parts) == 2 and initial["edition"]["revision"] == 0
+        assert initial["locations"][0]["status"] == "located" and initial["locations"][1]["status"] == "gap"
+        for invalid in (
+            [dict(parts[0], end=parts[1]["end"])],
+            [parts[1], parts[0]],
+            [dict(parts[0], evidence="另一场的证据")],
+        ):
+            assert client.put(path, json={"expected": initial["basis"], "chapters": invalid}).status_code == 422
+        changed = [
+            dict(parts[0], title="第一首歌", end=(START + timedelta(seconds=2, microseconds=123)).isoformat()),
+            dict(parts[0], title="第二首歌", start=(START + timedelta(seconds=2, microseconds=123)).isoformat()),
+        ]
+        body = {"expected": initial["basis"], "chapters": changed}
+        saved = client.put(path, json=body)
+        assert saved.status_code == 200 and saved.json()["edition"]["revision"] == 1
+        assert client.put(path, json=body).status_code == 409
+        assert [c["title"] for c in client.get(path).json()["edition"]["chapters"]] == ["第一首歌", "第二首歌"]
+    sources = []
+    with closing(sqlite3.connect(tmp_path / "test.db")) as src:
+        for name in ("first.db", "second.db"):
+            with closing(sqlite3.connect(tmp_path / name)) as dst:
+                src.backup(dst)
+            sources.append(LibrarySource(database=tmp_path / name, storage=tmp_path / "storage"))
+    rebuilt = rebuild_library(LibraryRebuild(sources=sources), tmp_path / "rebuild")
+    engine = create_engine(URL.create("sqlite", database=str(rebuilt.database)))
+    try:
+        with Session(engine) as db:
+            for local in db.exec(select(RecordingSession.id)):
+                view = read_chapters(db, local)
+                assert view.edition.revision == 1 and view.edition.chapters[1].start.microsecond == 123
+                assert view.locations[0].session_id == local and view.locations[0].status == "located"
     finally:
         engine.dispose()
 

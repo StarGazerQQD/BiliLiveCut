@@ -82,6 +82,7 @@ if TYPE_CHECKING:
     from openai import OpenAI
     from openai.types.chat import ChatCompletionMessageParam
     from openai.types.chat.completion_create_params import ResponseFormat
+    from sqlmodel import Session
 
 _Result = TypeVar("_Result")
 
@@ -726,13 +727,20 @@ def _complete_using_client(
     )
 
 
-def new_editorial_budget(*, cancelled: Callable[[], bool] | None = None, target: str | None = None) -> ModelCallBudget:
+def new_editorial_budget(
+    *,
+    cancelled: Callable[[], bool] | None = None,
+    target: str | None = None,
+    operation_id: str | None = None,
+    guard: Callable[[Session], None] | None = None,
+) -> ModelCallBudget:
     """从当前任务配置创建一次编辑操作预算，调用方跨步骤与重算复用。"""
     return ModelCallBudget(
         max_attempts=settings.editorial_model_max_attempts,
         max_elapsed_s=settings.editorial_model_deadline_s,
         cancelled=cancelled,
-        journal=ModelRequestJournal(target=target),
+        journal=ModelRequestJournal(target=target, guard=guard),
+        operation_id=operation_id,
     )
 
 

@@ -1,14 +1,21 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request
+from typing import Annotated, Literal
 
+from fastapi import APIRouter, HTTPException, Path, Query, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.analysis.editorial_review_sources import media_validation_scope
+from app.analysis.knowledge import KnowledgeConflict
 from app.analysis.reanalysis_targets import ReanalysisSelection, preview_reanalysis
+from app.analysis.reanalysis_versions import EditionView, editions, restore, restore_windows
 from app.db.session import get_session
 from app.web.editorial_contracts import EditorialJobAccepted, EditorialPreview, EditorialSubmission
 from app.web.services.background_jobs import web_job_manager
 from app.web.services.editorial_reanalysis import enqueue_editorial_reanalysis
 from app.web.services.review_workflow import review_actor
+from app.web.services.session_chapters import ChapterEdit, ChapterView, read_chapters, save_chapters
 
 router = APIRouter()
 
@@ -16,13 +23,78 @@ router = APIRouter()
 def _admin(request: Request) -> str:
     actor, role = review_actor(request)
     if role != "admin":
-        raise HTTPException(status_code=403, detail="仅管理员可以重新分析编辑判断")
+        raise HTTPException(status_code=403, detail="此编辑操作需要管理员权限")
     return actor
 
 
 def _session_selection(session_id: int, selection: ReanalysisSelection) -> None:
     if session_id != selection.session_id:
         raise HTTPException(status_code=422, detail="选择的场次与请求路径不一致")
+
+
+class RestoreEdition(BaseModel):
+    """恢复明确选择的版本，并核对用户看到的当前版本。"""
+
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=1)
+    expected: int = Field(ge=1)
+    side: Literal["before", "after"]
+
+
+@router.get("/sessions/{session_id}/editorial-reanalysis/versions")
+def editorial_versions(
+    session_id: int, request: Request, offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=100)
+) -> list[EditionView]:
+    """查看本场机器判断的前后差异。"""
+    _admin(request)
+    with get_session() as db:
+        return editions(db, session_id, offset, limit)
+
+
+@router.post("/sessions/{session_id}/editorial-reanalysis/versions/{group}/restore")
+def restore_editorial_version(
+    session_id: int, group: Annotated[str, Path(pattern=r"^[0-9a-f]{64}$")], payload: RestoreEdition, request: Request
+) -> dict[str, int]:
+    """采用已保存的结果，并登记一次新的版本变更。"""
+    actor = _admin(request)
+    with (
+        media_validation_scope(load_windows=lambda db: restore_windows(db, session_id, group)),
+        get_session(operation="editorial_restore") as db,
+    ):
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        try:
+            saved = restore(db, session_id, group, payload.revision, payload.side, payload.expected, actor)
+        except KeyError as exc:
+            raise HTTPException(404, "重评版本不存在") from exc
+        except KnowledgeConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"revision": saved.revision}
+
+
+@router.get("/sessions/{session_id}/chapters")
+def session_chapters(session_id: int) -> ChapterView:
+    """读取章节、版本及原片定位。"""
+    with get_session() as db:
+        try:
+            return read_chapters(db, session_id)
+        except KeyError as exc:
+            raise HTTPException(404, "场次不存在") from exc
+
+
+@router.put("/sessions/{session_id}/chapters")
+def edit_chapters(session_id: int, payload: ChapterEdit, request: Request) -> ChapterView:
+    """保存用户实际核对过的章节和边界。"""
+    actor = _admin(request)
+    with get_session(operation="session_chapters") as db:
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        try:
+            return save_chapters(db, session_id, payload, actor)
+        except KeyError as exc:
+            raise HTTPException(404, "场次不存在") from exc
+        except KnowledgeConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
 
 @router.post("/sessions/{session_id}/editorial-reanalysis/preview", response_model=EditorialPreview)

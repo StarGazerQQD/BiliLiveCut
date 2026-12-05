@@ -6,6 +6,7 @@ import json
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from uuid import uuid4
 
 from loguru import logger
 from sqlalchemy import delete
@@ -297,6 +298,7 @@ def _reset_task(task: SegmentTask, *, reason: str, rerun_asr: bool, refinement_o
                 "retranscribe": rerun_asr,
                 "refinement_only": refinement_only,
                 "preserve_identity": True,
+                "operation_id": uuid4().hex,
             }
         },
         ensure_ascii=False,

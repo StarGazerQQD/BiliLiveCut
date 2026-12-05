@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from app.analysis.chapter_contracts import CHAPTERS, ChapterEdition
 from app.core.recording_storage import RecordingStorage
 from app.db.library_identity import LIBRARY_ID_KEY
 from app.db.schema import CURRENT_SCHEMA_VERSION
@@ -471,6 +472,24 @@ def import_library(
                         put_setting(target, f"{prefix}{sid}", value)
                 _archive_summaries(db, target, old_id, sid, offsets["raw_segments"])
                 _copy_evidence(db, target, old_id, sid, offsets["raw_segments"])
+                from app.analysis.reanalysis_versions import PREFIX, Edition
+
+                for key, raw_version in db.execute(
+                    "SELECT key,value FROM app_settings WHERE key GLOB ?", (f"{PREFIX}{old_id}:*",)
+                ):
+                    edition = Edition.model_validate_json(raw_version)
+                    suffix = f"{edition.group}:{edition.revision:016d}"
+                    if key != f"{PREFIX}{old_id}:{suffix}" or edition.target.session_id != old_id:
+                        raise ValueError("重评版本与来源场次不一致")
+                    put_setting(target, f"{PREFIX}{sid}:{suffix}", edition.remap(sid, offsets).model_dump_json())
+                chapters_prefix = f"{CHAPTERS}{old_id}:"
+                for key, saved_edition in db.execute(
+                    "SELECT key,value FROM app_settings WHERE key GLOB ?", (chapters_prefix + "*",)
+                ):
+                    edition = ChapterEdition.model_validate_json(saved_edition)
+                    if key[len(chapters_prefix) :] != f"{edition.revision:016d}":
+                        raise ValueError("章节序号与保存的修订不符")
+                    put_setting(target, f"{CHAPTERS}{sid}:{edition.revision:016d}", saved_edition)
                 prefix = f"session_title_change:{old_id}:"
                 for key, value in db.execute(
                     "SELECT key,value FROM app_settings WHERE substr(key,1,?)=?", (len(prefix), prefix)
@@ -484,6 +503,9 @@ def import_library(
                     if snapshot.get("schema_version") != "segment-editorial-v1" or snapshot.get("segment_id") != old_id:
                         raise ValueError(f"分段 {old_id} 的编辑窗口身份不一致")
                     snapshot["segment_id"] = row["id"]
+                    for window in snapshot.get("windows", []):
+                        if window.get("candidate_id") is not None:
+                            window["candidate_id"] += offsets["highlight_candidates"]
                     put_setting(target, f"editorial_segment:{row['id']}", json.dumps(snapshot, ensure_ascii=False))
             elif table == "danmaku":
                 room = session_rooms[original["session_id"]]
@@ -493,17 +515,20 @@ def import_library(
                 row["evidence_json"] = _map_hotspot_segments(
                     row["evidence_json"], session_segments.get(original["session_id"], set()), offsets["raw_segments"]
                 )
-            elif table == "highlight_events" and row["features_json"]:
-                features = json.loads(row["features_json"])
+            elif table == "highlight_events":
+                features = json.loads(row["features_json"] or "{}")
                 workflow = features.pop("_review_workflow", None)
+                previous = _setting(db, f"library_rebuild:review:{old_id}")
+                history = json.loads(previous) if previous else []
                 if workflow is not None:
                     # 来源库的撤销快照含旧编号和运行状态，只保留历史动作，不接管领取或撤销权。
-                    history = [
+                    history.extend(
                         {k: v for k, v in item.items() if k not in {"task_states", "clip_statuses"}}
                         for item in workflow.get("history", [])
-                    ]
-                    put_setting(target, f"library_rebuild:review:{row['id']}", json.dumps(history, ensure_ascii=False))
+                    )
                     row["features_json"] = json.dumps(features, ensure_ascii=False)
+                if previous is not None or workflow is not None:
+                    put_setting(target, f"library_rebuild:review:{row['id']}", json.dumps(history, ensure_ascii=False))
             if table in {"raw_segments", "clip_variants", "final_clips"}:
                 mapping = paths[original["session_id"]] if table == "raw_segments" else directory_maps
                 for field in ("file_path", "cover_path"):

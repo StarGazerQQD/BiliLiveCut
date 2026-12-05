@@ -232,7 +232,9 @@ def list_reanalysis_targets(
     candidates = db.exec(
         select(HighlightCandidate).where(HighlightCandidate.session_id == session_id).order_by(HighlightCandidate.id)
     ).all()
-    used: set[int] = set()
+    from app.analysis.reanalysis_versions import dormant_targets
+
+    used = {item.candidate_id for item in dormant_targets(db, session_id).values()}
     targets: list[ReanalysisTarget] = []
     for hotspot in db.exec(
         select(HotspotEvent)

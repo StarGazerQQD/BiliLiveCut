@@ -50,6 +50,54 @@
         "title": "AddRoomRequest",
         "type": "object"
       },
+      "ArchiveSession": {
+        "description": "本机场次及来源平台确认过的主播身份。",
+        "properties": {
+          "creator": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Creator"
+          },
+          "indexed": {
+            "title": "Indexed",
+            "type": "boolean"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "platform": {
+            "title": "Platform",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_id",
+          "platform",
+          "creator",
+          "name",
+          "indexed"
+        ],
+        "title": "ArchiveSession",
+        "type": "object"
+      },
       "BatchRequest": {
         "additionalProperties": false,
         "description": "批量审批/发布/删除请求体。",
@@ -167,6 +215,135 @@
           "side"
         ],
         "title": "BoundaryAdjustRequest",
+        "type": "object"
+      },
+      "Chapter": {
+        "additionalProperties": false,
+        "description": "章节使用原片时钟，标题及起止时间可以由编辑调整。",
+        "properties": {
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "start",
+          "end"
+        ],
+        "title": "Chapter",
+        "type": "object"
+      },
+      "ChapterEdit": {
+        "additionalProperties": false,
+        "description": "每次更新须提交打开编辑器时看到的版本及素材依据。",
+        "properties": {
+          "chapters": {
+            "items": {
+              "$ref": "#/components/schemas/Chapter"
+            },
+            "title": "Chapters",
+            "type": "array"
+          },
+          "expected": {
+            "title": "Expected",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected",
+          "chapters"
+        ],
+        "title": "ChapterEdit",
+        "type": "object"
+      },
+      "ChapterEdition": {
+        "description": "一个场次的一版章节，相邻章节可以在同一时刻交接。",
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor"
+          },
+          "chapters": {
+            "items": {
+              "$ref": "#/components/schemas/Chapter"
+            },
+            "title": "Chapters",
+            "type": "array"
+          },
+          "revision": {
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "chapters",
+          "revision"
+        ],
+        "title": "ChapterEdition",
+        "type": "object"
+      },
+      "ChapterView": {
+        "description": "当前章节及其实际可播放区间。",
+        "properties": {
+          "basis": {
+            "title": "Basis",
+            "type": "string"
+          },
+          "edition": {
+            "$ref": "#/components/schemas/ChapterEdition"
+          },
+          "locations": {
+            "items": {
+              "$ref": "#/components/schemas/SourceLocation"
+            },
+            "title": "Locations",
+            "type": "array"
+          },
+          "origin": {
+            "title": "Origin",
+            "type": "number"
+          }
+        },
+        "required": [
+          "edition",
+          "locations",
+          "basis",
+          "origin"
+        ],
+        "title": "ChapterView",
         "type": "object"
       },
       "ClaimRequest": {
@@ -301,6 +478,79 @@
           "sequence"
         ],
         "title": "CloudKnowledgeVersion",
+        "type": "object"
+      },
+      "ComparedResult": {
+        "description": "供界面比较的评分、决定、边界与说明。",
+        "properties": {
+          "end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verdict"
+          }
+        },
+        "title": "ComparedResult",
         "type": "object"
       },
       "ConfigurationChange": {
@@ -698,6 +948,77 @@
           "at"
         ],
         "title": "Edge",
+        "type": "object"
+      },
+      "EditionView": {
+        "description": "同一原片位置的历史版本及其恢复所需的当前序号。",
+        "properties": {
+          "actor": {
+            "title": "Actor",
+            "type": "string"
+          },
+          "after": {
+            "$ref": "#/components/schemas/ComparedResult"
+          },
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "before": {
+            "$ref": "#/components/schemas/ComparedResult"
+          },
+          "before_verifiable": {
+            "title": "Before Verifiable",
+            "type": "boolean"
+          },
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "latest": {
+            "title": "Latest",
+            "type": "integer"
+          },
+          "peak": {
+            "format": "date-time",
+            "title": "Peak",
+            "type": "string"
+          },
+          "restored": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restored"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "segment": {
+            "title": "Segment",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "group",
+          "revision",
+          "latest",
+          "before_verifiable",
+          "actor",
+          "at",
+          "segment",
+          "peak",
+          "before",
+          "after",
+          "restored"
+        ],
+        "title": "EditionView",
         "type": "object"
       },
       "EditorialEvidence": {
@@ -2874,6 +3195,72 @@
         "title": "LocalSource",
         "type": "object"
       },
+      "LocatedArchiveHit": {
+        "additionalProperties": false,
+        "description": "命中筛选条件的本机副本及实际可回看的位置。",
+        "properties": {
+          "hit": {
+            "$ref": "#/components/schemas/EventHit"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sessions": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Sessions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "hit",
+          "sessions",
+          "location"
+        ],
+        "title": "LocatedArchiveHit",
+        "type": "object"
+      },
+      "LocatedArchivePage": {
+        "additionalProperties": false,
+        "description": "按原始事件身份计数，从符合筛选的副本中选择可播放的原片。",
+        "properties": {
+          "indexed_sessions": {
+            "title": "Indexed Sessions",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/LocatedArchiveHit"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "pending_sessions": {
+            "title": "Pending Sessions",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "indexed_sessions",
+          "pending_sessions"
+        ],
+        "title": "LocatedArchivePage",
+        "type": "object"
+      },
       "MarkerRequest": {
         "additionalProperties": false,
         "description": "直播中人工高光打点请求体。",
@@ -4197,6 +4584,37 @@
           "media_url"
         ],
         "title": "ReplaySource",
+        "type": "object"
+      },
+      "RestoreEdition": {
+        "additionalProperties": false,
+        "description": "恢复明确选择的版本，并核对用户看到的当前版本。",
+        "properties": {
+          "expected": {
+            "minimum": 1.0,
+            "title": "Expected",
+            "type": "integer"
+          },
+          "revision": {
+            "minimum": 1.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "side": {
+            "enum": [
+              "before",
+              "after"
+            ],
+            "title": "Side",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "expected",
+          "side"
+        ],
+        "title": "RestoreEdition",
         "type": "object"
       },
       "ReviewDraftRequest": {
@@ -7246,6 +7664,244 @@
         "summary": "List Variants"
       }
     },
+    "/api/history/search": {
+      "get": {
+        "description": "按时间、主播、来源和已确认的互动关系检索原片。",
+        "operationId": "find_history_api_history_search_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 200,
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "platform",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 100,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Platform"
+            }
+          },
+          {
+            "in": "query",
+            "name": "creator",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Creator"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "chat",
+                    "sc",
+                    "guard",
+                    "gift",
+                    "speech"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "archive",
+                    "database",
+                    "transcript"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source"
+            }
+          },
+          {
+            "in": "query",
+            "name": "relation",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "reply",
+                    "thanks",
+                    "fulfillment"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Relation"
+            }
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
+            }
+          },
+          {
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Until"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocatedArchivePage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Find History"
+      }
+    },
+    "/api/history/sessions": {
+      "get": {
+        "description": "列出可选的主播和待建立历史索引的场次。",
+        "operationId": "archive_sessions_api_history_sessions_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ArchiveSession"
+                  },
+                  "title": "Response Archive Sessions Api History Sessions Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Archive Sessions"
+      }
+    },
     "/api/interaction-links/{eid}": {
       "patch": {
         "description": "确认、驳回或撤销关联。",
@@ -10254,6 +10910,94 @@
         "summary": "Get Session Timelines"
       }
     },
+    "/api/sessions/{session_id}/chapters": {
+      "get": {
+        "description": "读取章节、版本及原片定位。",
+        "operationId": "session_chapters_api_sessions__session_id__chapters_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChapterView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Session Chapters"
+      },
+      "put": {
+        "description": "保存用户实际核对过的章节和边界。",
+        "operationId": "edit_chapters_api_sessions__session_id__chapters_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChapterEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChapterView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Edit Chapters"
+      }
+    },
     "/api/sessions/{session_id}/cluster": {
       "post": {
         "description": "对一场直播的候选进行主题聚类。",
@@ -10432,6 +11176,137 @@
           }
         },
         "summary": "Preview Editorial Reanalysis"
+      }
+    },
+    "/api/sessions/{session_id}/editorial-reanalysis/versions": {
+      "get": {
+        "description": "查看本场机器判断的前后差异。",
+        "operationId": "editorial_versions_api_sessions__session_id__editorial_reanalysis_versions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/EditionView"
+                  },
+                  "title": "Response Editorial Versions Api Sessions  Session Id  Editorial Reanalysis Versions Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Editorial Versions"
+      }
+    },
+    "/api/sessions/{session_id}/editorial-reanalysis/versions/{group}/restore": {
+      "post": {
+        "description": "采用已保存的结果，并登记一次新的版本变更。",
+        "operationId": "restore_editorial_version_api_sessions__session_id__editorial_reanalysis_versions__group__restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "group",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Group",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreEdition"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "integer"
+                  },
+                  "title": "Response Restore Editorial Version Api Sessions  Session Id  Editorial Reanalysis Versions  Group  Restore Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Restore Editorial Version"
       }
     },
     "/api/sessions/{session_id}/editorial-sample": {

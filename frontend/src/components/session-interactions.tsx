@@ -11,14 +11,14 @@ import { time } from "@/lib/data";
 type S = components["schemas"];
 type Edge = S["Edge"];
 type Hit = S["EventHit"];
-const kinds = {
+export const kinds = {
   chat: "普通弹幕",
   sc: "SC",
   guard: "上舰",
   gift: "礼物",
   speech: "完整转写",
 };
-const relations = { reply: "回应", thanks: "答谢", fulfillment: "履约" };
+export const relations = { reply: "回应", thanks: "答谢", fulfillment: "履约" };
 const strengths = {
   explicit: "明确回指",
   possible: "待核对关联",
@@ -34,7 +34,7 @@ const states = {
 const itemUrl = (sid: number, id: string) =>
   `/api/sessions/${sid}/interactions/${id}`;
 
-function Label({ hit }: { hit: Hit }) {
+export function InteractionLabel({ hit }: { hit: Hit }) {
   const e = hit.record.event;
   const stamp = e.media_offset_at || e.occurred || e.received;
   const basis = e.media_offset_at
@@ -131,7 +131,7 @@ function Picker({ sid, onPick }: { sid: number; onPick: (hit: Hit) => void }) {
                     className="w-full py-2 text-left hover:underline"
                     onClick={() => onPick(hit)}
                   >
-                    <Label hit={hit} />
+                    <InteractionLabel hit={hit} />
                   </button>
                 </li>
               ))}
@@ -180,7 +180,7 @@ function Source({ endpoint }: { endpoint?: S["Endpoint"] | null }) {
         场次 #{hit.session_id}
       </Link>
       <p>
-        <Label hit={hit} />
+        <InteractionLabel hit={hit} />
       </p>
       {!hit.record.active && <p>此记录已由后续索引替代</p>}
       {hit.record.event.precision === "segment" && (
@@ -343,7 +343,7 @@ function Selected({ sid, eid }: { sid: number; eid: string }) {
                 <Picker key={other} sid={other} onPick={setTarget} />
                 {target && (
                   <p>
-                    已选目标 · <Label hit={target} />
+                    已选目标 · <InteractionLabel hit={target} />
                   </p>
                 )}
                 <select

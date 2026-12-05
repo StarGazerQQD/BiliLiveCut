@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from functools import partial
 from typing import Any, Literal
+from uuid import NAMESPACE_URL, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 from sqlalchemy.exc import IntegrityError as _IntegrityError
@@ -285,12 +286,13 @@ def _record_plugin_dispatch(db: Session, compute_result: dict[str, Any]) -> None
 
 
 @configured_task
-def analyze_compute(task_id: int) -> dict[str, Any]:
+def analyze_compute(task_id: int, *, lease: TaskLease | None = None) -> dict[str, Any]:
     """仅执行分析计算, 不写 DB, 不创建 Candidate/Event。
 
     返回结构化决策: HighlightDecision + 必要上下文数据。
 
     :param task_id: SegmentTask ID。
+    :param lease: 调度器授予此次执行的身份。
     :returns: 纯计算产物 dict, decision 字段明确表示决策类型。
     """
     with get_session() as db:
@@ -298,11 +300,11 @@ def analyze_compute(task_id: int) -> dict[str, Any]:
         if task is None:
             return {"error": "task not found", "decision": HighlightDecision.SKIPPED}
         segment_id = task.segment_id
-        lease = (
-            TaskLease(task.id, task.claimed_by, task.lease_token, task.stage)
-            if task.id is not None and task.claimed_by and task.lease_token
-            else None
-        )
+        if lease is not None:
+            if lease.task_id != task_id or not still_owns_lease(db, lease):
+                raise LeaseLostError(f"任务领取身份已更新: task={task_id}")
+        elif task.id is not None and task.claimed_by and task.lease_token:
+            lease = TaskLease(task.id, task.claimed_by, task.lease_token, task.stage)
         analysis_pass = event_first_context(task.context_json).get("analysis_pass")
         segment = db.get(RawSegment, segment_id)
         if segment is not None and segment.session_id != task.session_id:
@@ -328,17 +330,43 @@ def analyze_compute(task_id: int) -> dict[str, Any]:
         with get_session() as db:
             targets = list_reanalysis_targets(db, session_id, own_task_id=task_id, segment_id=segment_id)
         if targets:
+            # 升级前已排队的任务没有操作编号，同一旧任务在重启后仍使用首次分配的额度。
+            operation_id = reanalysis.get("operation_id")
+            if operation_id is None:
+                operation_id = uuid5(
+                    NAMESPACE_URL, f"bililivecut:legacy-reanalysis:{session_id}:{segment_id}:{task_id}"
+                ).hex
+
+            def is_current(db: Session) -> bool:
+                if lease is not None:
+                    return still_owns_lease(db, lease)
+                current = db.get(SegmentTask, task_id)
+                return (
+                    current is not None
+                    and current.claimed_by is None
+                    and current.lease_token is None
+                    and current.stage == task.stage
+                    and _json_object(current.context_json).get("reanalysis") == reanalysis
+                )
+
+            def require_current(db: Session) -> None:
+                if not is_current(db):
+                    raise LeaseLostError(f"重评任务领取身份已更新: task={task_id}")
 
             def reanalysis_cancelled() -> bool:
-                if lease is None:
-                    return False
                 with get_session() as db:
-                    return not still_owns_lease(db, lease)
+                    return not is_current(db)
 
             return {
                 "segment_id": segment_id,
                 "session_id": session_id,
-                "reanalysis_results": compute_reanalysis(targets, cancelled=reanalysis_cancelled, own_task_id=task_id),
+                "reanalysis_results": compute_reanalysis(
+                    targets,
+                    cancelled=reanalysis_cancelled,
+                    own_task_id=task_id,
+                    operation_id=operation_id,
+                    guard=require_current,
+                ),
             }
 
     if checkpoint is not None:
@@ -1712,7 +1740,7 @@ def run_analyze(lease: TaskLease) -> None:
     :param lease: 任务租约。
     """
     t0 = time.monotonic()
-    compute_result = analyze_compute(lease.task_id)
+    compute_result = analyze_compute(lease.task_id, lease=lease)
     ms_val = int((time.monotonic() - t0) * 1000)
     commit_highlight(lease, compute_result, ms_val)
 

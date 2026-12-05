@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
-from sqlmodel import select
+from sqlmodel import Session, select
 
 from app.analysis.timeline import datetime_epoch
 from app.db.entities import (
@@ -169,9 +170,10 @@ def get_session_timeline(
     *,
     include_rejected: bool = False,
     include_summary: bool = True,
+    connection: Session | None = None,
 ) -> dict[str, Any]:
     """返回一场录制的 GMT+8 时间轴与所有高光节点。"""
-    with get_session() as db:
+    with nullcontext(connection) if connection is not None else get_session() as db:
         session = db.get(RecordingSession, session_id)
         if session is None:
             raise ValueError(f"录制会话不存在: session_id={session_id}")
