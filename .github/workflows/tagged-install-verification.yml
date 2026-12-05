@@ -7,6 +7,7 @@ on:
       - '.github/workflows/tagged-install-verification.yml'
       - '.github/workflows/release.yml'
       - 'tests/integration/check_installed_release_identity.py'
+      - 'tests/integration/check_portable_upgrade.py'
       - 'app/_build_identity.py'
       - 'app/_source_identity.py'
       - 'app/_packaging_identity.py'
@@ -131,7 +132,12 @@ jobs:
       - name: Verify release manifests, payload and artifact hashes
         id: artifacts
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           python scripts/verify_release_artifacts.py --payload-dir packaging/portable/dist/payload --lite-dir packaging/portable/dist/lite --full-dir packaging/portable/dist/full --expected-builder-commit $env:CANDIDATE_SHA
+          foreach ($file in (Get-Item packaging/portable/dist/lite/*.exe, packaging/portable/dist/full/*.zip)) {
+            $manifest = Get-Content -Raw (Join-Path $file.DirectoryName 'build-manifest.json') | ConvertFrom-Json
+            [ordered]@{file=$file.Name; bytes=$file.Length; sha256=$manifest.artifact_sha256; crc32=$manifest.artifact_crc32; source=$manifest.source_commit; builder=$manifest.builder_commit} | ConvertTo-Json -Compress
+          }
       - name: Check Lite version and install into an empty directory
         timeout-minutes: 45
         run: |
@@ -176,3 +182,15 @@ jobs:
           $cli = & $python -m app.cli version
           $cli | Out-Host
           if ($cli -cnotcontains "BiliLiveCut $($active.release_version) / $label") { throw "Installed Full CLI identity mismatch" }
+      - name: Upgrade the previous published runtime and repair the candidate offline
+        timeout-minutes: 60
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $previous = Join-Path $env:RUNNER_TEMP 'BiliLiveCut-Portable-Lite-v0.1.20.6-alpha-x64.exe'
+          $uri = 'https://github.com/StarGazerQQD/BiliLiveCut/releases/download/v0.1.20.6-Alpha/BiliLiveCut-Portable-Lite-v0.1.20.6-alpha-x64.exe'
+          Invoke-WebRequest -Uri $uri -OutFile $previous
+          python packaging/portable/build_engine_pack.py --fixture
+          $pack = (Get-Item packaging/portable/dist/engine-pack/*.zip).FullName
+          $full = (Get-Item "$env:RUNNER_TEMP/full-tagged-install/BiliLiveCut-Portable-Full-*").FullName
+          $release = $env:TEST_TAG.Substring(1).ToLowerInvariant()
+          python tests/integration/check_portable_upgrade.py $previous $full $pack $env:CANDIDATE_SHA $release

@@ -114,7 +114,7 @@ python build_engine_pack.py --from-cache  # 从已验证缓存构建
 
 输出:
 
-- dist/engine-pack/BiliLiveCut-EnginePack-0.1.20.6-alpha.zip
+- `dist/engine-pack/BiliLiveCut-EnginePack-<版本>.zip`
 - dist/engine-pack/engine-pack-manifest.json
 - dist/engine-pack/CRC32SUMS.txt
 - dist/engine-pack/SHA256SUMS.txt
@@ -432,7 +432,7 @@ BILIUP_UPLOAD_CMD=                          # 自定义上传命令模板
 
 ## 首次使用完整流程
 
-1. **双击发行包中的 Portable EXE** → 等待自动部署完成（Lite 版需联网安装依赖；Full 版依赖离线安装，但两者在没有 Engine Pack 时都需联网下载约 5.5 GB 模型）
+1. **双击发行包中的 Portable EXE**，等待部署完成。Lite 首次安装需准备运行依赖，Full 自带离线依赖。首次准备本地转写只安装 Nano 与 Silero VAD，可从本地 Engine Pack 导入或联网获取。选用 Qwen 或 SenseVoice 时再补装对应模型。
 2. 打开 Web 控制台；Cookie 为可选项，首次公开直播录制可跳过「账号管理」
 3. **「直播间」Tab** → 粘贴直播间链接（如 `https://live.bilibili.com/123456`）→ 勾选授权确认 → 添加
 4. **「功能开关」Tab** → 为该房间逐项开启所需的自动录制、分析、渲染、审核和上传；首次测试建议只开启到“自动分析”，确认各阶段后再逐步扩大

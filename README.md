@@ -31,7 +31,7 @@
 2. 按 [Portable 小白使用说明](https://stargazerqqd.github.io/BiliLiveCut/guide/portable.html) 完成启动和模型准备。两种发行包均不含 ASR 模型，可在线下载，或使用单独的 Engine Pack。
 3. 在 Web 控制台添加已获授权的直播间，开始录制；需要无人值守时开启“开播后自动录制并分析”。
 
-Engine Pack 的本地构建与导入方式见 [Portable 构建说明](https://stargazerqqd.github.io/BiliLiveCut/development/portable.html)。模型包约 5.5 GiB，GitHub Release 不提供该文件。
+0.2.0 候选版本首次安装准备 Fun-ASR-Nano-2512 和 Silero VAD。Qwen3-ASR-0.6B 与 SenseVoice-Small 按需补装。离线部署可自行构建完整 Engine Pack，文件大小和校验值以该次构建的清单为准。[Portable 构建与导入说明](packaging/portable/README.md)
 
 ### 源码运行
 
