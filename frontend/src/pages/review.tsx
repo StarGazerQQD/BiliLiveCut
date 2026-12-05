@@ -565,6 +565,15 @@ function ReviewEditor() {
                 </span>
               </div>
             </div>
+            {auth.role === "admin" && candidate.session_id != null && (
+              <Button asChild variant="outline">
+                <Link
+                  to={`/sessions?session=${Number(candidate.session_id)}&candidate=${id}`}
+                >
+                  打开候选多段剪辑草稿
+                </Link>
+              </Button>
+            )}
             {data.source_location !== undefined && (
               <SourceLocationButton
                 value={data.source_location}

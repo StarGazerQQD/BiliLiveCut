@@ -15,7 +15,7 @@ import {
   Send,
 } from "lucide-react";
 import { toast } from "sonner";
-import { send, useAction, useApi } from "@/api/client";
+import { ApiError, send, useAction, useApi } from "@/api/client";
 import { authHeaders, expireAuth } from "@/api/auth";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -68,7 +68,7 @@ export async function download(path: string, filename: string) {
     } catch {
       /* Keep the HTTP diagnostic. */
     }
-    throw new Error(message);
+    throw new ApiError(message, response.status);
   }
   const url = URL.createObjectURL(await response.blob());
   const link = document.createElement("a");

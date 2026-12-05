@@ -10,6 +10,7 @@ import { SessionDirectoryButton } from "@/components/session-directories";
 import { SessionInteractions } from "@/components/session-interactions";
 import { SessionHistory } from "@/components/session-history";
 import { SessionChapters } from "@/components/session-chapters";
+import { NarrativeEditor } from "@/components/narrative-editor";
 import { ReanalysisVersions } from "@/components/reanalysis-versions";
 import { SourceLocationButton } from "@/components/source-location";
 import {
@@ -245,6 +246,11 @@ export function SessionsPage() {
             <EditorialSelection
               key={"selection:" + session}
               session={Number(session)}
+            />
+            <NarrativeEditor
+              key={"narrative:" + session + ":" + params.get("candidate")}
+              sid={Number(session)}
+              candidate={Number(params.get("candidate")) || undefined}
             />
             <SessionInteractions
               key={

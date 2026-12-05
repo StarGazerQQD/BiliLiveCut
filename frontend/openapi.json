@@ -802,6 +802,79 @@
         "title": "CorrectionRequest",
         "type": "object"
       },
+      "CutRange": {
+        "additionalProperties": false,
+        "description": "一个左闭右开的场次时钟区间；同一场次可在序列中出现多次。",
+        "properties": {
+          "end_us": {
+            "maximum": 1000000000000000.0,
+            "minimum": -1000000000000000.0,
+            "title": "End Us",
+            "type": "integer"
+          },
+          "label": {
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "origin_us": {
+            "anyOf": [
+              {
+                "maximum": 2.53402300799e+17,
+                "minimum": -6.21355968e+16,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Us"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner"
+          },
+          "session_id": {
+            "exclusiveMinimum": 0.0,
+            "title": "Session Id",
+            "type": "integer"
+          },
+          "source_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Key"
+          },
+          "start_us": {
+            "maximum": 1000000000000000.0,
+            "minimum": -1000000000000000.0,
+            "title": "Start Us",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_id",
+          "start_us",
+          "end_us",
+          "label"
+        ],
+        "title": "CutRange",
+        "type": "object"
+      },
       "DecisionNote": {
         "additionalProperties": false,
         "description": "编辑可在快速或批量审核时说明同一目标与原因。",
@@ -4137,6 +4210,74 @@
         "title": "ModelRoute",
         "type": "object"
       },
+      "NarrativeDraft": {
+        "additionalProperties": false,
+        "description": "保存的多段草稿使用原始场次身份，并保留用户选择的次序。",
+        "properties": {
+          "ranges": {
+            "items": {
+              "$ref": "#/components/schemas/CutRange"
+            },
+            "title": "Ranges",
+            "type": "array"
+          },
+          "revision": {
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "ranges"
+        ],
+        "title": "NarrativeDraft",
+        "type": "object"
+      },
+      "NarrativeView": {
+        "description": "当前多段草稿和解析后的可播放区间。",
+        "properties": {
+          "cues": {
+            "items": {
+              "$ref": "#/components/schemas/TimelineCue"
+            },
+            "title": "Cues",
+            "type": "array"
+          },
+          "draft": {
+            "$ref": "#/components/schemas/NarrativeDraft"
+          },
+          "fps": {
+            "default": 30,
+            "title": "Fps",
+            "type": "integer"
+          },
+          "frames": {
+            "default": 0,
+            "title": "Frames",
+            "type": "integer"
+          },
+          "pieces": {
+            "items": {
+              "$ref": "#/components/schemas/TimelinePiece"
+            },
+            "title": "Pieces",
+            "type": "array"
+          },
+          "unindexed_sessions": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Unindexed Sessions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "draft"
+        ],
+        "title": "NarrativeView",
+        "type": "object"
+      },
       "PluginSettingsBody": {
         "additionalProperties": false,
         "description": "插件设置保存请求。",
@@ -6100,6 +6241,103 @@
           "end_s"
         ],
         "title": "TimeRange",
+        "type": "object"
+      },
+      "TimelineCue": {
+        "description": "字幕或互动在成片中的位置。",
+        "properties": {
+          "end": {
+            "title": "End",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "subtitle",
+              "interaction",
+              "cut"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "start": {
+            "title": "Start",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "start",
+          "end",
+          "text"
+        ],
+        "title": "TimelineCue",
+        "type": "object"
+      },
+      "TimelinePiece": {
+        "description": "预览、字幕和编辑工程共享的帧区间，out 表示下一帧。",
+        "properties": {
+          "item": {
+            "title": "Item",
+            "type": "integer"
+          },
+          "media_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Media Url"
+          },
+          "segment_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Segment Id"
+          },
+          "sequence_in": {
+            "title": "Sequence In",
+            "type": "integer"
+          },
+          "sequence_out": {
+            "title": "Sequence Out",
+            "type": "integer"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "integer"
+          },
+          "source_in": {
+            "title": "Source In",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item",
+          "session_id",
+          "segment_id",
+          "source_in",
+          "sequence_in",
+          "sequence_out",
+          "media_url",
+          "status"
+        ],
+        "title": "TimelinePiece",
         "type": "object"
       },
       "TokenUsage": {
@@ -11469,6 +11707,255 @@
           }
         },
         "summary": "Edit Session Selection"
+      }
+    },
+    "/api/sessions/{session_id}/narrative": {
+      "get": {
+        "description": "打开本场草稿或从候选的历史审核边界取得单区间草稿。",
+        "operationId": "narrative_api_sessions__session_id__narrative_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "candidate",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Candidate"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NarrativeView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Narrative"
+      },
+      "put": {
+        "description": "在写事务中核对修订并保存顺序，随后只读解析预览。",
+        "operationId": "update_narrative_api_sessions__session_id__narrative_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "candidate",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Candidate"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NarrativeDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NarrativeView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Narrative"
+      }
+    },
+    "/api/sessions/{session_id}/narrative/preview": {
+      "post": {
+        "description": "用相同的工程时钟预览未保存的剪辑区间。",
+        "operationId": "preview_narrative_api_sessions__session_id__narrative_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "candidate",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Candidate"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NarrativeDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NarrativeView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Narrative"
+      }
+    },
+    "/api/sessions/{session_id}/narrative/project": {
+      "get": {
+        "description": "下载所选修订的原片引用、可编辑字幕及弹幕标记。",
+        "operationId": "download_project_api_sessions__session_id__narrative_project_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "minimum": 0,
+              "title": "Revision",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "candidate",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Candidate"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download Project"
       }
     },
     "/api/sessions/{session_id}/open-storage-directory": {

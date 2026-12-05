@@ -1797,6 +1797,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/narrative": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Narrative
+         * @description 打开本场草稿或从候选的历史审核边界取得单区间草稿。
+         */
+        get: operations["narrative_api_sessions__session_id__narrative_get"];
+        /**
+         * Update Narrative
+         * @description 在写事务中核对修订并保存顺序，随后只读解析预览。
+         */
+        put: operations["update_narrative_api_sessions__session_id__narrative_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/narrative/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Narrative
+         * @description 用相同的工程时钟预览未保存的剪辑区间。
+         */
+        post: operations["preview_narrative_api_sessions__session_id__narrative_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/narrative/project": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Project
+         * @description 下载所选修订的原片引用、可编辑字幕及弹幕标记。
+         */
+        get: operations["download_project_api_sessions__session_id__narrative_project_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/open-storage-directory": {
         parameters: {
             query?: never;
@@ -3354,6 +3418,26 @@ export interface components {
             target_session: number;
         };
         /**
+         * CutRange
+         * @description 一个左闭右开的场次时钟区间；同一场次可在序列中出现多次。
+         */
+        CutRange: {
+            /** End Us */
+            end_us: number;
+            /** Label */
+            label: string;
+            /** Origin Us */
+            origin_us?: number | null;
+            /** Owner */
+            owner?: number | null;
+            /** Session Id */
+            session_id: number;
+            /** Source Key */
+            source_key?: string | null;
+            /** Start Us */
+            start_us: number;
+        };
+        /**
          * DecisionNote
          * @description 编辑可在快速或批量审核时说明同一目标与原因。
          */
@@ -4583,6 +4667,39 @@ export interface components {
             web_search_param: string;
         };
         /**
+         * NarrativeDraft
+         * @description 保存的多段草稿使用原始场次身份，并保留用户选择的次序。
+         */
+        NarrativeDraft: {
+            /** Ranges */
+            ranges: components["schemas"]["CutRange"][];
+            /** Revision */
+            revision: number;
+        };
+        /**
+         * NarrativeView
+         * @description 当前多段草稿和解析后的可播放区间。
+         */
+        NarrativeView: {
+            /** Cues */
+            cues?: components["schemas"]["TimelineCue"][];
+            draft: components["schemas"]["NarrativeDraft"];
+            /**
+             * Fps
+             * @default 30
+             */
+            fps: number;
+            /**
+             * Frames
+             * @default 0
+             */
+            frames: number;
+            /** Pieces */
+            pieces?: components["schemas"]["TimelinePiece"][];
+            /** Unindexed Sessions */
+            unindexed_sessions?: number[];
+        };
+        /**
          * PluginSettingsBody
          * @description 插件设置保存请求。
          */
@@ -5310,6 +5427,45 @@ export interface components {
             end_s: number;
             /** Start S */
             start_s: number;
+        };
+        /**
+         * TimelineCue
+         * @description 字幕或互动在成片中的位置。
+         */
+        TimelineCue: {
+            /** End */
+            end: number;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "subtitle" | "interaction" | "cut";
+            /** Start */
+            start: number;
+            /** Text */
+            text: string;
+        };
+        /**
+         * TimelinePiece
+         * @description 预览、字幕和编辑工程共享的帧区间，out 表示下一帧。
+         */
+        TimelinePiece: {
+            /** Item */
+            item: number;
+            /** Media Url */
+            media_url: string | null;
+            /** Segment Id */
+            segment_id: number | null;
+            /** Sequence In */
+            sequence_in: number;
+            /** Sequence Out */
+            sequence_out: number;
+            /** Session Id */
+            session_id: number;
+            /** Source In */
+            source_in: number;
+            /** Status */
+            status: string;
         };
         /**
          * TokenUsage
@@ -8641,6 +8797,145 @@ export interface operations {
                 content: {
                     "application/json": number[];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    narrative_api_sessions__session_id__narrative_get: {
+        parameters: {
+            query?: {
+                candidate?: number | null;
+            };
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NarrativeView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_narrative_api_sessions__session_id__narrative_put: {
+        parameters: {
+            query?: {
+                candidate?: number | null;
+            };
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NarrativeDraft"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NarrativeView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_narrative_api_sessions__session_id__narrative_preview_post: {
+        parameters: {
+            query?: {
+                candidate?: number | null;
+            };
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NarrativeDraft"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NarrativeView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_project_api_sessions__session_id__narrative_project_get: {
+        parameters: {
+            query: {
+                revision: number;
+                candidate?: number | null;
+            };
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

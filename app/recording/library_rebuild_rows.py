@@ -11,6 +11,7 @@ from typing import Any
 from uuid import UUID
 
 from app.analysis.chapter_contracts import CHAPTERS, ChapterEdition
+from app.clipping.narrative import NarrativeDraft, narrative_key
 from app.core.recording_storage import RecordingStorage
 from app.db.library_identity import LIBRARY_ID_KEY
 from app.db.schema import CURRENT_SCHEMA_VERSION
@@ -483,6 +484,10 @@ def import_library(
                         raise ValueError("重评版本与来源场次不一致")
                     put_setting(target, f"{PREFIX}{sid}:{suffix}", edition.remap(sid, offsets).model_dump_json())
                 chapters_prefix = f"{CHAPTERS}{old_id}:"
+                stored_cut = _setting(db, narrative_key(old_id))
+                if stored_cut is not None:
+                    cut = NarrativeDraft.model_validate_json(stored_cut)
+                    put_setting(target, narrative_key(sid), cut.remap(offsets).model_dump_json())
                 for key, saved_edition in db.execute(
                     "SELECT key,value FROM app_settings WHERE key GLOB ?", (chapters_prefix + "*",)
                 ):
@@ -550,6 +555,12 @@ def import_library(
                 if saved is not None:
                     ApprovalHistory.model_validate_json(saved)
                     put_setting(target, approval_key(row["id"], row["dedup_hash"]), saved)
+                cut_key = narrative_key(original["session_id"], old_id, original["dedup_hash"])
+                stored_cut = _setting(db, cut_key)
+                if stored_cut is not None:
+                    cut = NarrativeDraft.model_validate_json(stored_cut)
+                    new_cut_key = narrative_key(row["session_id"], row["id"], row["dedup_hash"])
+                    put_setting(target, new_cut_key, cut.remap(offsets).model_dump_json())
             target.execute(sql, tuple(row[column] for column in columns))
     _copy_hint_sources(db, target, rooms)
     _copy_knowledge(db, target, offsets, check_cancelled)
