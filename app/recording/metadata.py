@@ -31,6 +31,7 @@ class RoomMetadata(BaseModel):
     observed_at: AwareDatetime | None = None
     error: str | None = None
     source: SourceRoom | None = None
+    uploader_id: str | None = None
     source_revision: str | None = None
     consecutive_failures: int = Field(default=0, ge=0)
     next_retry_at: AwareDatetime | None = None
@@ -43,6 +44,7 @@ class SessionMetadata(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version: Literal[1] = 1
     start_title: str | None = None
+    uploader_id: str | None = None
     start_state: Literal["fresh", "stale", "unavailable"] = "unavailable"
     last_title: str | None = None
     observed_at: AwareDatetime | None = None
@@ -103,6 +105,18 @@ def room_metadata_view(db: Session, room: LiveRoom) -> dict[str, object]:
     return {**metadata.model_dump(mode="json"), "state": metadata_state(metadata, room.title)}
 
 
+def remember_registered_uploader(db: Session, room: LiveRoom, uploader_id: str) -> None:
+    """保存登记房间时已取得的平台账号，不改变标题刷新时刻。"""
+    key = f"room_metadata:{room.id}"
+    revision = _source_revision(db, room)
+    metadata = read_metadata(db, key, RoomMetadata)
+    if metadata is None or metadata.source_revision not in {None, revision}:
+        metadata = RoomMetadata()
+    metadata.source_revision = revision
+    metadata.uploader_id = uploader_id
+    _save(db, key, metadata)
+
+
 def begin_session_metadata(session_id: int) -> None:
     """只创建一次开录快照；恢复及断流重连不覆盖既有记录。"""
     with get_session() as db:
@@ -118,6 +132,7 @@ def begin_session_metadata(session_id: int) -> None:
             db,
             key,
             SessionMetadata(
+                uploader_id=metadata.uploader_id if metadata.source_revision == _source_revision(db, room) else None,
                 start_title=room.title,
                 last_title=room.title,
                 start_state=metadata_state(metadata, room.title),
@@ -260,6 +275,7 @@ async def refresh_room_metadata(db_id: int) -> None:
             room.updated_at = now
             db.add(room)
             metadata.observed_at = info.observed_at
+            metadata.uploader_id = info.uploader_id
             metadata.error = None
             failures = metadata.consecutive_failures
             metadata.consecutive_failures = 0
@@ -287,6 +303,8 @@ async def refresh_room_metadata(db_id: int) -> None:
                 snapshot = read_metadata(db, key, SessionMetadata) or SessionMetadata()
                 if snapshot.ended_at is not None:
                     continue
+                if snapshot.uploader_id is None and info.uploader_id is not None:
+                    snapshot.uploader_id = info.uploader_id
                 if snapshot.last_title != room.title:
                     snapshot.change_count += 1
                     _save(

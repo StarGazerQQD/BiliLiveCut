@@ -520,6 +520,7 @@ def import_library(
             _settle(table, row, number)
             target.execute(sql, tuple(row[column] for column in columns))
     _copy_hint_sources(db, target, rooms)
+    _copy_knowledge(db, target, offsets, check_cancelled)
     for key, value in db.execute("SELECT key,value FROM app_settings WHERE key GLOB ?", (f"{CLOCK_PREFIX}[0-9]*",)):
         old_id = int(key.removeprefix(CLOCK_PREFIX))
         if db.execute("SELECT 1 FROM danmaku WHERE id=?", (old_id,)).fetchone():
@@ -552,6 +553,43 @@ def _copy_hint_sources(db: sqlite3.Connection, target: sqlite3.Connection, rooms
                 put_setting(target, key, value)
             else:
                 target.execute("UPDATE app_settings SET value=? WHERE key=?", (value, key))
+
+
+def _copy_knowledge(
+    db: sqlite3.Connection,
+    target: sqlite3.Connection,
+    offsets: dict[str, int],
+    check_cancelled: Callable[[], None] | None,
+) -> None:
+    """只搬运权威记录与本机索引；两个快照含同一版本时必须逐项相符。"""
+    from app.analysis.knowledge import LOCATOR, REVISION, Version
+    from app.analysis.knowledge_sources import LocalSource
+
+    for prefix in (REVISION, LOCATOR):
+        for index, (key, value) in enumerate(
+            db.execute("SELECT key,value FROM app_settings WHERE key GLOB ?", (prefix + "*",))
+        ):
+            if check_cancelled and index % 1024 == 0:
+                check_cancelled()
+            if prefix == REVISION:
+                existing = _setting(target, key)
+                entry = Version.model_validate_json(value)
+                if key != f"{REVISION}{entry.entry}:{entry.sequence:016d}":
+                    raise ValueError("知识修订编号与来源记录不一致")
+                if existing is not None and Version.model_validate_json(existing) != entry:
+                    raise ValueError("所选媒体库含有同一知识修订的不同内容")
+            else:
+                local = LocalSource.model_validate_json(value)
+                root_hash = key.removeprefix(LOCATOR).partition(":")[0]
+                if key != local.locator_key(root_hash) or len(root_hash) != 64:
+                    raise ValueError("知识来源索引编号与本机位置不一致")
+                local.session_id += offsets["recording_sessions"]
+                local.row_id += offsets["raw_segments" if local.kind == "audio" else "danmaku"]
+                key = local.locator_key(root_hash)
+                value = local.model_dump_json()
+                existing = _setting(target, key)
+            if existing is None:
+                put_setting(target, key, value)
 
 
 def _copy_evidence(db: sqlite3.Connection, target: sqlite3.Connection, old: int, new: int, offset: int) -> None:

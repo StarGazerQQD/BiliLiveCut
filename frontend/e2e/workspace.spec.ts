@@ -22,6 +22,8 @@ async function mock(page: Page) {
       };
     if (path === "/api/jobs") data = { jobs: [] };
     if (path === "/api/topics") data = { topics: [] };
+    if (path === "/api/knowledge") data = { items: [], total: 0 };
+    if (path === "/api/knowledge/accumulation") data = { enabled: false };
     if (path === "/api/plugins") data = { plugins: [] };
     if (path === "/api/model-configuration")
       data = {
@@ -531,6 +533,7 @@ test("workspace renders and opens every navigation page without errors", async (
     ["/schedules", "录制预约"],
     ["/transcripts", "语音转写"],
     ["/danmaku", "弹幕热度"],
+    ["/knowledge", "知识库"],
     ["/sessions", "场次时间线"],
     ["/review", "人工审片"],
     ["/topics", "主题与合集"],

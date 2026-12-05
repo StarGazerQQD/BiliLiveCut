@@ -152,6 +152,102 @@ def test_session_17_from_two_libraries_keeps_revision_media_and_sc_through_two_r
     assert all(hashlib.sha256(path.read_bytes()).digest() == value for path, value in originals.items())
 
 
+def test_knowledge_restores_independent_evidence_and_withdrawals_from_overlapping_sessions(tmp_path: Path) -> None:
+    from app.analysis.knowledge import Scope, Statement, create_entry, decide, versions
+    from app.analysis.knowledge_sources import LocalSource, capture
+    from app.web.services.knowledge import resolve
+
+    inputs = [_source(tmp_path / name, 6, name, session_id=17) for name in ("left", "right")]
+    expected = {}
+    for source in inputs:
+        name = source.storage.name
+        engine = create_engine(URL.create("sqlite", database=str(source.database)))
+        with Session(engine) as db:
+            audio = capture(db, LocalSource(kind="audio", session_id=17, row_id=1))
+            chat = capture(db, LocalSource(kind="chat", session_id=17, row_id=1))
+            item = create_entry(
+                db, Scope(kind="global", key="global"), Statement(topic="赛制", body=name), [audio, chat], actor="admin"
+            )
+            decide(db, item.entry, 1, "confirm", "admin")
+            decide(db, item.entry, 2, "withdraw", "admin")
+            expected[name] = item.entry
+            db.commit()
+        engine.dispose()
+    roots = {str(src.storage): src.storage for src in inputs}
+    for target in (tmp_path / "merged", tmp_path / "again"):
+        result = rebuild_library(LibraryRebuild(sources=inputs), target)
+        engine = create_engine(URL.create("sqlite", database=str(result.database)))
+        with Session(engine) as db:
+            sessions = set()
+            for name, key in expected.items():
+                history = versions(db, key)
+                assert [v.decision for v in history] == ["pending", "confirmed", "withdrawn"]
+                audio, chat = [resolve(db, ref) for ref in history[0].evidence]
+                assert audio.local and chat.local and audio.local.session_id == chat.local.session_id
+                assert audio.excerpt == chat.excerpt == name
+                sessions.add(audio.local.session_id)
+            assert len(sessions) == 2
+        engine.dispose()
+        inputs = [LibrarySource(database=result.database, storage=target, directory_maps=roots)]
+
+
+def test_knowledge_from_two_snapshots_finds_pinned_revision_without_adopting_private_preferences(
+    tmp_path: Path,
+) -> None:
+    from app.analysis.knowledge import Scope, Statement, create_entry, decide, scope_for, versions
+    from app.analysis.knowledge_search import search
+    from app.analysis.knowledge_sources import LocalSource, capture
+    from app.analysis.source_history import append_revision
+    from app.web.services.knowledge import resolve
+
+    source = _source(tmp_path / "source", 6, "甲", session_id=17)
+    backup_file = tmp_path / "earlier.db"
+    engine = create_engine(URL.create("sqlite", database=str(source.database)))
+    try:
+        with Session(engine) as db:
+            ref = capture(db, LocalSource(kind="audio", session_id=17, row_id=1))
+            first = create_entry(
+                db, Scope(kind="global", key="global"), Statement(topic="初始", body="甲"), [ref], actor="admin"
+            )
+            private = create_entry(
+                db,
+                scope_for(db, "user", None, "admin", initialize=True),
+                Statement(topic="偏好", body="个人说明"),
+                [],
+                actor="admin",
+            )
+            db.commit()
+        with closing(sqlite3.connect(source.database)) as db, closing(sqlite3.connect(backup_file)) as backup:
+            db.backup(backup)
+        with Session(engine) as db:
+            transcript = db.get_one(Transcript, 1)
+            transcript.final_text = "乙"
+            append_revision(db, transcript, "manual", actor="admin")
+            ref = capture(db, LocalSource(kind="audio", session_id=17, row_id=1))
+            second = create_entry(
+                db, Scope(kind="global", key="global"), Statement(topic="纠正", body="乙"), [ref], actor="admin"
+            )
+            db.commit()
+    finally:
+        engine.dispose()
+    older = source.model_copy(update={"database": backup_file})
+    result = rebuild_library(LibraryRebuild(sources=[older, source]), tmp_path / "merged")
+    engine = create_engine(URL.create("sqlite", database=str(result.database)))
+    try:
+        with Session(engine) as db:
+            old = resolve(db, versions(db, first.entry)[0].evidence[0])
+            new = resolve(db, versions(db, second.entry)[0].evidence[0])
+            assert old.excerpt == "甲" and new.excerpt == "乙"
+            assert old.local and new.local and old.local.session_id != new.local.session_id
+            assert capture(db, new.local).revision == ref.revision
+            assert search(db, "admin", query="个人说明").total == 0
+            assert len(versions(db, private.entry)) == 1
+            with pytest.raises(KeyError):
+                decide(db, private.entry, 1, "confirm", "admin")
+    finally:
+        engine.dispose()
+
+
 def test_files_only_cli_preserves_archive_and_uses_manifest_timing(tmp_path: Path) -> None:
     storage = tmp_path / "original"
     directory = storage / "raw" / "session_7"

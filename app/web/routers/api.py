@@ -14,6 +14,7 @@ from app.web.routers.editorial import router as editorial_router
 from app.web.routers.email_notifications import router as email_notifications_router
 from app.web.routers.events import router as events_router
 from app.web.routers.jobs import router as jobs_router
+from app.web.routers.knowledge import router as knowledge_router
 from app.web.routers.lark_notifications import router as lark_notifications_router
 from app.web.routers.llm import router as llm_router
 from app.web.routers.logs import router as logs_router
@@ -37,6 +38,7 @@ router.include_router(events_router)
 router.include_router(email_notifications_router)
 router.include_router(lark_notifications_router)
 router.include_router(jobs_router)
+router.include_router(knowledge_router)
 router.include_router(recording_imports_router)
 router.include_router(rooms_router)
 router.include_router(segments_router)

@@ -109,21 +109,30 @@ def _utc(value: datetime) -> datetime:
     return value.replace(tzinfo=value.tzinfo or UTC).astimezone(UTC)
 
 
+def original_session(db: Session, session: RecordingSession, room: LiveRoom | None) -> SourceIdentity:
+    """读取重建前的场次归属，沿用旧库已有的身份算法。"""
+    assert session.id is not None
+    saved = db.get(AppSetting, f"{IDENTITY_PREFIX}{session.id}")
+    if saved:
+        return SourceIdentity.model_validate_json(saved.value)
+    owner = db.get(AppSetting, f"{OWNER_PREFIX}{session.id}")
+    return session_identity(
+        owner.value if owner else None,
+        room.platform if room else "unknown",
+        room.input_url if room else "",
+        session.started_at,
+        session.id,
+    )
+
+
 def source_address(db: Session, segment: RawSegment, *, initialize: bool = False) -> SourceAddress:
     """读取场次最初的库、编号和主播归属，孤立的历史分段保留未知状态。"""
     session = db.get(RecordingSession, segment.session_id)
     room = db.get(LiveRoom, session.room_id) if session is not None else None
-    saved = db.get(AppSetting, f"{IDENTITY_PREFIX}{segment.session_id}")
-    identity = SourceIdentity.model_validate_json(saved.value) if saved else None
-    if identity is None and session is not None:
-        owner = db.get(AppSetting, f"{OWNER_PREFIX}{segment.session_id}")
-        identity = session_identity(
-            owner.value if owner else None,
-            room.platform if room else "unknown",
-            room.input_url if room else "",
-            session.started_at,
-            segment.session_id,
-        )
+    identity = original_session(db, session, room) if session else None
+    if session is None:
+        saved = db.get(AppSetting, f"{IDENTITY_PREFIX}{segment.session_id}")
+        identity = SourceIdentity.model_validate_json(saved.value) if saved else None
     assert segment.id is not None
     return SourceAddress(
         library=(identity.library_id if identity else None) or media_library_id(db, create=initialize),

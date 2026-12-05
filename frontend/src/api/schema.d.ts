@@ -513,6 +513,98 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/knowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Find Entries
+         * @description 按证据类型、确认状态、有效时点及用户可见的范围查找。
+         */
+        get: operations["find_entries_api_knowledge_get"];
+        put?: never;
+        /**
+         * Add Entry
+         * @description 从本库登记的素材或人工意见创建待核对条目。
+         */
+        post: operations["add_entry_api_knowledge_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/knowledge/accumulation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Accumulation
+         * @description 读取本媒体库的自动积累开关。
+         */
+        get: operations["accumulation_api_knowledge_accumulation_get"];
+        /**
+         * Change Accumulation
+         * @description 控制此后产生的模型判断能否进入知识库。
+         */
+        put: operations["change_accumulation_api_knowledge_accumulation_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/knowledge/rebuild-index": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Regenerate Index
+         * @description 从仍保留的权威记录重建当前数据库连接的全文索引。
+         */
+        post: operations["regenerate_index_api_knowledge_rebuild_index_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/knowledge/{entry}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Entry Details
+         * @description 归属不符或原件丢失时保留人工记录，避免指向其他文件。
+         */
+        get: operations["entry_details_api_knowledge__entry__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Review Entry
+         * @description 追加人工确认、纠正或撤销；原始证据及历史意见继续保留。
+         */
+        patch: operations["review_entry_api_knowledge__entry__patch"];
+        trace?: never;
+    };
     "/api/live-sources": {
         parameters: {
             query?: never;
@@ -2614,6 +2706,14 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
+         * Accumulation
+         * @description 是否将后续成功的分段摘要作为待审知识记录。
+         */
+        Accumulation: {
+            /** Enabled */
+            enabled: boolean;
+        };
+        /**
          * AddRoomRequest
          * @description 添加直播间请求体。
          */
@@ -3006,6 +3106,54 @@ export interface components {
             whole_session_summary?: components["schemas"]["SessionSummaryPresentation"] | null;
         };
         /**
+         * EntryDetail
+         * @description 版本、独立来源及同主题的其他解释。
+         */
+        EntryDetail: {
+            /** Conflicts */
+            conflicts: components["schemas"]["Version"][];
+            first_occurrence: components["schemas"]["Version"] | null;
+            /** History */
+            history: components["schemas"]["Version"][];
+            /** Sources */
+            sources: components["schemas"]["EvidenceView"][];
+        };
+        /**
+         * EntryRequest
+         * @description 创建人工知识或单独的出现、别名、关系记录。
+         */
+        EntryRequest: {
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "global" | "creator" | "room" | "session" | "user";
+            /** Session Id */
+            session_id?: number | null;
+            /** Sources */
+            sources?: components["schemas"]["LocalSource"][];
+            statement: components["schemas"]["Statement"];
+        };
+        /**
+         * Evidence
+         * @description 不可变引用只使用原库身份，本机行号另存并在重建时映射。
+         */
+        Evidence: {
+            /** Chat Text */
+            chat_text?: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "audio" | "chat";
+            /** Observed At */
+            observed_at?: string | null;
+            /** Revision */
+            revision?: string | null;
+            /** Root */
+            root: string;
+        };
+        /**
          * EvidenceDetail
          * @description 允许进入模型输入的有限诊断字段，不接收路径、凭据或任意元数据。
          */
@@ -3026,6 +3174,23 @@ export interface components {
             role?: string | null;
             /** Segment Id */
             segment_id?: number | null;
+        };
+        /**
+         * EvidenceView
+         * @description 保存的历史版本及当前可定位的位置。
+         */
+        EvidenceView: {
+            evidence: components["schemas"]["Evidence"];
+            /** Excerpt */
+            excerpt?: string | null;
+            local?: components["schemas"]["LocalSource"] | null;
+            location?: components["schemas"]["SourceLocation"] | null;
+            /**
+             * State
+             * @default missing
+             * @enum {string}
+             */
+            state: "located" | "missing" | "ambiguous" | "revision_missing";
         };
         /**
          * FrozenSummary
@@ -3283,6 +3448,21 @@ export interface components {
              * Format: path
              */
             storage: string;
+        };
+        /**
+         * LocalSource
+         * @description 本库内的素材编号，重建时只改写这组定位信息。
+         */
+        LocalSource: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "audio" | "chat";
+            /** Row Id */
+            row_id: number;
+            /** Session Id */
+            session_id: number;
         };
         /**
          * MarkerRequest
@@ -3796,6 +3976,20 @@ export interface components {
             reason?: string | null;
         };
         /**
+         * ReviewRequest
+         * @description 用打开编辑器时的版本校验并发修改。
+         */
+        ReviewRequest: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "confirm" | "correct" | "withdraw";
+            correction?: components["schemas"]["Statement"] | null;
+            /** Expected */
+            expected: number;
+        };
+        /**
          * ReviewSubmitRequest
          * @description 人工审核决策请求。
          */
@@ -3819,6 +4013,31 @@ export interface components {
             room_id: number;
             /** Scheduled At */
             scheduled_at: string;
+        };
+        /**
+         * Scope
+         * @description 名称可变，检索仅使用归属标识。
+         */
+        Scope: {
+            /** Key */
+            key: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "global" | "creator" | "room" | "session" | "user";
+            /** Label */
+            label?: string | null;
+        };
+        /**
+         * SearchPage
+         * @description 返回匹配总数，分页不会改变筛选和排序。
+         */
+        SearchPage: {
+            /** Items */
+            items: components["schemas"]["Version"][];
+            /** Total */
+            total: number;
         };
         /**
          * SessionDirectories
@@ -4074,6 +4293,32 @@ export interface components {
             produce: boolean;
         };
         /**
+         * Statement
+         * @description 同一主题的解释、别名和出现记录分别保存。
+         */
+        Statement: {
+            /** Body */
+            body: string;
+            /**
+             * Category
+             * @default knowledge
+             * @enum {string}
+             */
+            category: "evidence" | "relation" | "knowledge" | "feedback";
+            /** Effective From */
+            effective_from?: string | null;
+            /** Effective Until */
+            effective_until?: string | null;
+            /**
+             * Form
+             * @default statement
+             * @enum {string}
+             */
+            form: "statement" | "definition" | "alias" | "occurrence";
+            /** Topic */
+            topic: string;
+        };
+        /**
          * StopRequest
          * @description 停止录制请求体。
          */
@@ -4326,6 +4571,44 @@ export interface components {
             challenge_id: string;
             /** Code */
             code: string;
+        };
+        /**
+         * Version
+         * @description 每次人工决定追加一个有序版本，保留生成来源与操作人。
+         */
+        Version: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "create" | "propose" | "confirm" | "correct" | "withdraw";
+            /** Actor */
+            actor: string | null;
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "pending" | "confirmed" | "withdrawn";
+            /** Entry */
+            entry: string;
+            /** Evidence */
+            evidence: components["schemas"]["Evidence"][];
+            /** Operation */
+            operation?: string | null;
+            /**
+             * Origin
+             * @enum {string}
+             */
+            origin: "manual" | "model";
+            /**
+             * Recorded At
+             * Format: date-time
+             */
+            recorded_at: string;
+            scope: components["schemas"]["Scope"];
+            /** Sequence */
+            sequence: number;
+            statement: components["schemas"]["Statement"];
         };
         /**
          * WebPortRequest
@@ -5179,6 +5462,220 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    find_entries_api_knowledge_get: {
+        parameters: {
+            query?: {
+                q?: string;
+                scope?: ("global" | "creator" | "room" | "session" | "user") | null;
+                session_id?: number | null;
+                category?: ("evidence" | "relation" | "knowledge" | "feedback") | null;
+                decision?: ("pending" | "confirmed" | "withdrawn") | null;
+                effective_at?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_entry_api_knowledge_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EntryRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Version"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    accumulation_api_knowledge_accumulation_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Accumulation"];
+                };
+            };
+        };
+    };
+    change_accumulation_api_knowledge_accumulation_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Accumulation"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Accumulation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    regenerate_index_api_knowledge_rebuild_index_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: number;
+                    };
+                };
+            };
+        };
+    };
+    entry_details_api_knowledge__entry__get: {
+        parameters: {
+            query?: {
+                sequence?: number | null;
+            };
+            header?: never;
+            path: {
+                entry: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EntryDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    review_entry_api_knowledge__entry__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Version"];
                 };
             };
             /** @description Validation Error */

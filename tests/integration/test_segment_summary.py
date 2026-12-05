@@ -86,6 +86,35 @@ def run_one() -> summaries.SegmentSummaryClaim:
     return claim
 
 
+def test_knowledge_switch_and_withdrawal_survive_summary_reanalysis(service: list[dict[str, object]]) -> None:
+    from app.analysis.knowledge import decide, set_automatic, versions
+    from app.analysis.knowledge_search import search
+    from app.web.services.transcripts import correct_transcript
+
+    _, (segment,) = seed(["甲"])
+    run_one()
+    with get_session() as db:
+        assert search(db, "admin").total == 0
+        set_automatic(db, True)
+        tid = db.exec(select(Transcript.id).where(Transcript.segment_id == segment)).one()
+    correct_transcript(tid, "乙")
+    run_one()
+    with get_session() as db:
+        (entry,) = search(db, "admin").items
+        assert entry.origin == "model" and entry.evidence[0].revision and entry.operation
+        decide(db, entry.entry, 1, "withdraw", "admin")
+    correct_transcript(tid, "甲")
+    run_one()
+    with get_session() as db:
+        assert [v.decision for v in versions(db, entry.entry)] == ["pending", "withdrawn"]
+        assert search(db, "admin").total == 1
+        set_automatic(db, False)
+    correct_transcript(tid, "丙")
+    run_one()
+    with get_session() as db:
+        assert search(db, "admin").items[0].decision == "withdrawn"
+
+
 def test_frozen_summary_tracks_three_revisions_sc_and_earlier_time(service: list[dict[str, object]]) -> None:
     from app.db.entities import Danmaku, DanmakuType
     from app.web.services.source_replay import replay

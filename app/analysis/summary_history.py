@@ -89,6 +89,10 @@ def save_consumption(
     )
     db.add(AppSetting(key=key, value=frozen.model_dump_json()))
     db.flush()
+    if stage == "summary":
+        from app.analysis.knowledge_sources import accumulate_summary
+
+        accumulate_summary(db, step.session_id, frozen)
 
 
 def frozen_summaries(db: Session, session_id: int, segment_id: int) -> list[FrozenSummary]:
