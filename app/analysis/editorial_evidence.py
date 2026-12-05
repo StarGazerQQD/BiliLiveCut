@@ -555,7 +555,9 @@ def build_event_input(
             continue
         remaining -= length
         selected.append(item)
-    return EditorialReviewInputV1(**base, evidence=selected)
+    from app.analysis.cloud_evidence import bind_source
+
+    return bind_source(db, EditorialReviewInputV1(**base, evidence=selected))
 
 
 def build_segment_input(
@@ -662,4 +664,6 @@ def build_segment_input(
             continue
         selected_evidence.append(item)
         remaining -= length
-    return EditorialReviewInputV1.model_validate(dict(source.model_dump(), evidence=selected_evidence))
+    from app.analysis.cloud_evidence import bind_source
+
+    return bind_source(db, EditorialReviewInputV1.model_validate(dict(source.model_dump(), evidence=selected_evidence)))

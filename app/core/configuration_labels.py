@@ -80,6 +80,8 @@ LABELS: dict[str, str] = {
     "llm_daily_budget": "LLM 每日预算（美元，0 不限）",
     "llm_request_timeout_s": "LLM 单次请求超时（秒）",
     "editorial_model_max_attempts": "编辑分析总请求次数上限",
+    "editorial_cloud_frames_enabled": "允许向支持视觉的分析路由发送候选原片画面",
+    "editorial_cloud_knowledge_enabled": "允许向分析路由发送本主播已确认的相关知识",
     "summary_model_max_attempts": "整场总结总请求次数上限",
     "editorial_model_deadline_s": "编辑分析总时间预算（秒）",
     "transcript_llm_refine_enabled": "LLM 整理转写与摘要",

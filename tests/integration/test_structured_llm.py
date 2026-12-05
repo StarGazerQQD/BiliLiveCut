@@ -123,6 +123,74 @@ def test_actual_sdk_records_routing_usage_and_separates_untrusted_input(temp_db:
     assert "fixture.invalid" not in record.model_dump_json()
 
 
+def test_deepseek_keeps_shared_input_and_repair_prefix_and_reads_cache_receipts(
+    temp_db: None, transport: Transport
+) -> None:
+    config = catalog(base_url="https://api.deepseek.com/v1")
+    config.routes[0].price_cached_input_per_m = 0.25
+    save_model_configuration(config)
+    measured = {
+        "prompt_tokens": 100,
+        "prompt_cache_hit_tokens": 80,
+        "prompt_cache_miss_tokens": 20,
+        "completion_tokens": 5,
+    }
+    requests = transport(
+        [
+            (200, response('{"answer":12}', usage=measured)),
+            (200, response(usage=measured)),
+            (200, response(usage={"prompt_tokens": 100, "completion_tokens": 5})),
+        ]
+    )
+    budgets = [llm.new_editorial_budget(), llm.new_editorial_budget()]
+    for target, budget in enumerate(budgets):
+        result = llm.call_structured(
+            "只依据原文回答",
+            {"target": target, "evidence": ["合成原文"]},
+            schema=Answer.model_json_schema(),
+            validate=Answer.model_validate,
+            budget=budget,
+            purpose="review",
+            max_tokens=512,
+        )
+        assert result.value == Answer(answer="有效正文")
+    first, repair, other = [json.loads(req.content)["messages"] for req in requests]
+    assert first == repair[: len(first)]
+    assert first[:2] == other[:2] and first[2] != other[2]
+    assert json.loads(first[1]["content"]) == {"evidence": ["合成原文"]}
+    assert [a.error for a in budgets[0].attempts] == ["invalid_output", None]
+    assert [a.usage.prompt_cache_hit_tokens for a in budgets[0].attempts] == [80, 80]
+    assert budgets[0].attempts[0].usage.estimated_cost_usd == pytest.approx(0.000050)
+    assert budgets[1].attempts[0].usage.prompt_cache_hit_tokens is None
+    assert budgets[1].attempts[0].usage.estimated_cost_usd is None
+
+
+def test_invalid_cache_counter_preserves_valid_response_and_usage(temp_db: None, transport: Transport) -> None:
+    cfg = catalog()
+    cfg.routes[0].price_cached_input_per_m = 0.1
+    save_model_configuration(cfg)
+    requests = transport(
+        [
+            (
+                200,
+                response(
+                    usage={
+                        "prompt_tokens": 100,
+                        "completion_tokens": 5,
+                        "prompt_cache_hit_tokens": 10**30,
+                        "prompt_cache_miss_tokens": 20,
+                    }
+                ),
+            )
+        ]
+    )
+    budget = llm.new_editorial_budget()
+    assert call(budget).value == Answer(answer="有效正文") and len(requests) == 1
+    usage = budget.attempts[0].usage
+    assert usage.input_tokens == 100 and usage.output_tokens == 5
+    assert usage.prompt_cache_hit_tokens is None and usage.estimated_cost_usd is None
+
+
 def test_explicit_format_unsupported_uses_bounded_protocol_fallback(temp_db: None, transport: Transport) -> None:
     save_model_configuration(catalog())
     unsupported = {

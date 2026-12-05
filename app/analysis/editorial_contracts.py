@@ -140,6 +140,9 @@ class EditorialReviewInputV1(_StrictContract):
     """完整且有大小上限的编辑输入，范围由实际录制来源确定。"""
 
     schema_version: Literal["editorial-input-v1"] = "editorial-input-v1"
+    cloud_source_sha256: str | None = Field(
+        default=None, pattern=r"^[0-9a-f]{64}$", exclude_if=lambda value: value is None
+    )
     time_base: Literal["session_seconds"] = "session_seconds"
     time_origin_epoch_s: Seconds | None = None
     target: EditorialTarget
@@ -228,6 +231,8 @@ class TokenUsage(_StrictContract):
     """服务实际报告的用量；缺失值保留为空，价格为配置估算。"""
 
     input_tokens: int | None = Field(default=None, ge=0, le=MAX_TOKEN_COUNT)
+    prompt_cache_hit_tokens: int | None = Field(default=None, ge=0, le=MAX_TOKEN_COUNT)
+    prompt_cache_miss_tokens: int | None = Field(default=None, ge=0, le=MAX_TOKEN_COUNT)
     output_tokens: int | None = Field(default=None, ge=0, le=MAX_TOKEN_COUNT)
     reasoning_tokens: int | None = Field(default=None, ge=0, le=MAX_TOKEN_COUNT)
     estimated_cost_usd: float | None = Field(default=None, ge=0)
@@ -251,6 +256,33 @@ class ModelFailureDiagnostic(_StrictContract):
     request_id: str | None = Field(default=None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
 
 
+class CloudFrame(_StrictContract):
+    """实际送给模型的画面身份和原片时刻，不包含文件路径或图片正文。"""
+
+    segment_id: int = Field(ge=1)
+    session_id: int = Field(ge=1)
+    file_seconds: Seconds
+    session_seconds: Seconds
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class CloudKnowledgeVersion(_StrictContract):
+    """历史背景的条目与修订，逐项可追到本地知识库。"""
+
+    entry: Identity
+    sequence: int = Field(ge=1)
+
+
+class CloudEvidenceReceipt(_StrictContract):
+    """逐请求记录发出的附加材料，估算上界与供应商实报 token 分开。"""
+
+    delivery: Literal["unconfirmed", "response_received"] = "unconfirmed"
+    frame_status: Literal["disabled", "unsupported", "missing", "out_of_range", "timeout", "decode_failed", "attached"]
+    frame: CloudFrame | None = None
+    knowledge: list[CloudKnowledgeVersion] = Field(default_factory=list, max_length=4)
+    knowledge_token_upper_bound: int = Field(default=0, ge=0)
+
+
 class ModelAttempt(_StrictContract):
     """单次实际请求的诊断，不保存地址、凭据、原始正文或异常。"""
 
@@ -266,6 +298,7 @@ class ModelAttempt(_StrictContract):
     error: FailureCode | None
     elapsed_s: Seconds
     usage: TokenUsage = Field(default_factory=TokenUsage)
+    cloud_evidence: CloudEvidenceReceipt | None = None
     diagnostic: ModelFailureDiagnostic | None = None
 
     @model_validator(mode="after")

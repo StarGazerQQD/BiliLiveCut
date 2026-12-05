@@ -208,6 +208,51 @@ it("shows unknown usage when the optional usage object is absent", () => {
   expect(screen.getByText(/估算费用（USD）：未知/)).toBeInTheDocument();
 });
 
+it("shows measured cache hits and frame provenance when delivery is unconfirmed", () => {
+  render(
+    <EditorialResult
+      value={{
+        ...base,
+        execution: {
+          status: "failed",
+          elapsed_s: 0.5,
+          attempts: [
+            {
+              number: 1,
+              provider_id: "analysis",
+              model: "test",
+              status: "failed",
+              usage: {
+                prompt_cache_hit_tokens: 0,
+                prompt_cache_miss_tokens: 83,
+              },
+              cloud_evidence: {
+                delivery: "unconfirmed",
+                frame_status: "attached",
+                frame: {
+                  segment_id: 7,
+                  file_seconds: 1.5,
+                  session_seconds: 21.5,
+                },
+                knowledge: [{ entry: "item-1", sequence: 2 }],
+                knowledge_token_upper_bound: 38,
+              },
+            },
+          ],
+        },
+      }}
+    />,
+  );
+  expect(
+    screen.getByText(/缓存命中 0 token · 未命中 83 token/),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText(/分段 #7 · 原片第 1.5 秒 · 场次第 21.5 秒/),
+  ).toBeInTheDocument();
+  expect(screen.getByText(/item-1 第 2 版/)).toBeInTheDocument();
+  expect(screen.getByText("材料是否送达尚未确认")).toBeInTheDocument();
+});
+
 it("shows bounded service diagnostics and keeps failed judgments unresolved", () => {
   render(
     <EditorialResult

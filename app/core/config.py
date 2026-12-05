@@ -211,6 +211,8 @@ class Settings(BaseSettings):
     llm_daily_budget: float = Field(default=0.0, ge=0.0)
     llm_request_timeout_s: float = Field(default=600.0, ge=1.0, le=3600.0)
     editorial_model_max_attempts: int = Field(default=8, ge=1, le=32)
+    editorial_cloud_frames_enabled: bool = False
+    editorial_cloud_knowledge_enabled: bool = False
     summary_model_max_attempts: int = Field(default=32, ge=1, le=32)
     editorial_model_deadline_s: float = Field(default=1800.0, ge=1.0, le=14400.0)
     # 每个录制切片完成 ASR 后，是否调用 LLM 整理正文并生成摘要。

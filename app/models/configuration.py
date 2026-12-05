@@ -282,7 +282,7 @@ def _invalidate_probe_diagnostics(db: Session, previous: ModelConfiguration, cur
     old_connections = {item.id: item for item in previous.connections}
     new_connections = {item.id: item for item in current.connections}
     new_routes = {item.id: item for item in current.routes}
-    ignored = {"name", "priority", "price_input_per_m", "price_output_per_m"}
+    ignored = {"name", "priority", "price_input_per_m", "price_cached_input_per_m", "price_output_per_m"}
     for route in previous.routes:
         new_route = new_routes.get(route.id)
         if (

@@ -2934,6 +2934,57 @@ export interface components {
             force: boolean;
         };
         /**
+         * CloudEvidenceReceipt
+         * @description 逐请求记录发出的附加材料，估算上界与供应商实报 token 分开。
+         */
+        CloudEvidenceReceipt: {
+            /**
+             * Delivery
+             * @default unconfirmed
+             * @enum {string}
+             */
+            delivery: "unconfirmed" | "response_received";
+            frame?: components["schemas"]["CloudFrame"] | null;
+            /**
+             * Frame Status
+             * @enum {string}
+             */
+            frame_status: "disabled" | "unsupported" | "missing" | "out_of_range" | "timeout" | "decode_failed" | "attached";
+            /** Knowledge */
+            knowledge?: components["schemas"]["CloudKnowledgeVersion"][];
+            /**
+             * Knowledge Token Upper Bound
+             * @default 0
+             */
+            knowledge_token_upper_bound: number;
+        };
+        /**
+         * CloudFrame
+         * @description 实际送给模型的画面身份和原片时刻，不包含文件路径或图片正文。
+         */
+        CloudFrame: {
+            /** File Seconds */
+            file_seconds: number;
+            /** Segment Id */
+            segment_id: number;
+            /** Session Id */
+            session_id: number;
+            /** Session Seconds */
+            session_seconds: number;
+            /** Sha256 */
+            sha256: string;
+        };
+        /**
+         * CloudKnowledgeVersion
+         * @description 历史背景的条目与修订，逐项可追到本地知识库。
+         */
+        CloudKnowledgeVersion: {
+            /** Entry */
+            entry: string;
+            /** Sequence */
+            sequence: number;
+        };
+        /**
          * ConfigurationChange
          * @description 省略或空白密钥保留，clear 明确清空，reset 删除覆盖。
          */
@@ -3905,6 +3956,7 @@ export interface components {
          * @description 单次实际请求的诊断，不保存地址、凭据、原始正文或异常。
          */
         ModelAttempt: {
+            cloud_evidence?: components["schemas"]["CloudEvidenceReceipt"] | null;
             diagnostic?: components["schemas"]["ModelFailureDiagnostic"] | null;
             /** Elapsed S */
             elapsed_s: number;
@@ -4163,6 +4215,8 @@ export interface components {
             model: string;
             /** Name */
             name: string;
+            /** Price Cached Input Per M */
+            price_cached_input_per_m?: number | null;
             /**
              * Price Input Per M
              * @default 0
@@ -4178,6 +4232,11 @@ export interface components {
              * @default 100
              */
             priority: number;
+            /**
+             * Supports Image Input
+             * @default false
+             */
+            supports_image_input: boolean;
             /**
              * Web Search Param
              * @default
@@ -4868,6 +4927,10 @@ export interface components {
             input_tokens?: number | null;
             /** Output Tokens */
             output_tokens?: number | null;
+            /** Prompt Cache Hit Tokens */
+            prompt_cache_hit_tokens?: number | null;
+            /** Prompt Cache Miss Tokens */
+            prompt_cache_miss_tokens?: number | null;
             /** Reasoning Tokens */
             reasoning_tokens?: number | null;
         };

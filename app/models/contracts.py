@@ -71,10 +71,12 @@ class ModelRoute(BaseModel):
     priority: int = Field(default=100, ge=-1000000, le=1000000)
     web_search_param: str = Field(default="", max_length=64, pattern=r"^(?:[A-Za-z][A-Za-z0-9_]*)?$")
     deepseek_search_enabled: bool = False
+    supports_image_input: bool = False
     context_window_tokens: int | None = Field(default=None, ge=1024, le=MAX_CONFIGURABLE_TOKENS)
     max_input_tokens: int | None = Field(default=None, ge=128, le=MAX_CONFIGURABLE_TOKENS)
     max_output_tokens: int | None = Field(default=None, ge=16, le=MAX_CONFIGURABLE_TOKENS)
     price_input_per_m: float = Field(default=0.0, ge=0)
+    price_cached_input_per_m: float | None = Field(default=None, ge=0)
     price_output_per_m: float = Field(default=0.0, ge=0)
 
     @model_validator(mode="after")
@@ -93,10 +95,12 @@ class ModelRoute(BaseModel):
         if self.capability == "asr" and (
             self.web_search_param
             or self.deepseek_search_enabled
+            or self.supports_image_input
             or self.context_window_tokens is not None
             or self.max_input_tokens is not None
             or self.max_output_tokens is not None
             or self.price_input_per_m
+            or self.price_cached_input_per_m is not None
             or self.price_output_per_m
         ):
             raise ValueError("ASR 路由不接受搜索、文本 token 上限或文本计费参数")

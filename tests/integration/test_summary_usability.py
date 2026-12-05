@@ -9,7 +9,7 @@ import pytest
 from sqlmodel import select
 
 from app.analysis import llm, session_summary
-from app.analysis.llm_providers import LLMProvider
+from app.analysis.llm_providers import active_providers
 from app.analysis.model_execution import ModelCallBudget
 from app.analysis.model_journal import ModelRequestJournal
 from app.analysis.summary_verification import VERIFICATION_PROMPT, verification_fits
@@ -21,7 +21,7 @@ from app.models.capacity import output_budget
 from app.models.configuration import configured_models, save_model_configuration
 from app.models.contracts import ConnectionChange, ModelConfigurationChange
 from tests.integration.test_session_summary_recovery import _continue, _payload, _run, _seed
-from tests.integration.test_structured_llm import call, response
+from tests.integration.test_structured_llm import call, catalog, response
 
 
 def _support(payload: dict[str, object]) -> dict[str, object]:
@@ -191,10 +191,13 @@ def test_previous_operation_draft_cannot_waive_new_root_request_budget(
     assert not calls
 
 
-def test_json_object_verification_plan_uses_actual_wire_format_at_context_boundary() -> None:
-    provider = LLMProvider(
-        id="capacity", name="边界", base_url="https://api.deepseek.com", api_key="unused", model="deepseek-flash"
-    )
+def test_json_object_verification_plan_uses_actual_wire_format_at_context_boundary(
+    temp_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = catalog(base_url="https://api.deepseek.com")
+    config.routes[0].model = "deepseek-flash"
+    save_model_configuration(config)
+    provider = active_providers()[0]
     schema: dict[str, object] = {
         "type": "object",
         "properties": {
@@ -205,16 +208,36 @@ def test_json_object_verification_plan_uses_actual_wire_format_at_context_bounda
         "candidate": "原文事实",
         "material": [{"evidence_id": "S0000000000000000", "text": "原文"}],
     }
-    messages = [
-        {"role": "system", "content": llm.structured_system_prompt(VERIFICATION_PROMPT, schema)},
-        {"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))},
-    ]
-    wire_format = {"type": "json_object"}
+    requests: list[httpx.Request] = []
+    expected = {"evidence_ids": ["S0000000000000000"]}
+
+    async def send(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=response(json.dumps(expected)), request=request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    result = llm.call_structured(
+        VERIFICATION_PROMPT,
+        payload,
+        schema=schema,
+        validate=dict.copy,
+        budget=llm.new_editorial_budget(),
+        purpose="grounding",
+        max_tokens=512,
+    )
+    assert result.value == expected and len(requests) == 1
+    wire = json.loads(requests[0].content)
+    messages, wire_format = wire["messages"], wire["response_format"]
+    assert wire_format == {"type": "json_object"}
+    assert json.loads(messages[1]["content"])["material"] == payload["material"]
+    assert json.loads(messages[2]["content"])["response_schema"] == schema
     provider.context_window_tokens = (
         len(json.dumps([messages, wire_format], ensure_ascii=False, separators=(",", ":")).encode()) + 1024
     )
     assert output_budget(provider, settings.highlight_llm_max_tokens, messages, wire_format) == 512
     assert verification_fits(payload, schema, [provider])
+    provider.context_window_tokens -= 1
+    assert not verification_fits(payload, schema, [provider])
 
 
 def test_whole_revision_cannot_spend_last_request_on_an_unverifiable_result(

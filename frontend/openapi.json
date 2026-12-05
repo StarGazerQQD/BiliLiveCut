@@ -134,6 +134,127 @@
         "title": "ClaimRequest",
         "type": "object"
       },
+      "CloudEvidenceReceipt": {
+        "additionalProperties": false,
+        "description": "逐请求记录发出的附加材料，估算上界与供应商实报 token 分开。",
+        "properties": {
+          "delivery": {
+            "default": "unconfirmed",
+            "enum": [
+              "unconfirmed",
+              "response_received"
+            ],
+            "title": "Delivery",
+            "type": "string"
+          },
+          "frame": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CloudFrame"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "frame_status": {
+            "enum": [
+              "disabled",
+              "unsupported",
+              "missing",
+              "out_of_range",
+              "timeout",
+              "decode_failed",
+              "attached"
+            ],
+            "title": "Frame Status",
+            "type": "string"
+          },
+          "knowledge": {
+            "items": {
+              "$ref": "#/components/schemas/CloudKnowledgeVersion"
+            },
+            "maxItems": 4,
+            "title": "Knowledge",
+            "type": "array"
+          },
+          "knowledge_token_upper_bound": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Knowledge Token Upper Bound",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "frame_status"
+        ],
+        "title": "CloudEvidenceReceipt",
+        "type": "object"
+      },
+      "CloudFrame": {
+        "additionalProperties": false,
+        "description": "实际送给模型的画面身份和原片时刻，不包含文件路径或图片正文。",
+        "properties": {
+          "file_seconds": {
+            "minimum": 0.0,
+            "title": "File Seconds",
+            "type": "number"
+          },
+          "segment_id": {
+            "minimum": 1.0,
+            "title": "Segment Id",
+            "type": "integer"
+          },
+          "session_id": {
+            "minimum": 1.0,
+            "title": "Session Id",
+            "type": "integer"
+          },
+          "session_seconds": {
+            "minimum": 0.0,
+            "title": "Session Seconds",
+            "type": "number"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "segment_id",
+          "session_id",
+          "file_seconds",
+          "session_seconds",
+          "sha256"
+        ],
+        "title": "CloudFrame",
+        "type": "object"
+      },
+      "CloudKnowledgeVersion": {
+        "additionalProperties": false,
+        "description": "历史背景的条目与修订，逐项可追到本地知识库。",
+        "properties": {
+          "entry": {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$",
+            "title": "Entry",
+            "type": "string"
+          },
+          "sequence": {
+            "minimum": 1.0,
+            "title": "Sequence",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entry",
+          "sequence"
+        ],
+        "title": "CloudKnowledgeVersion",
+        "type": "object"
+      },
       "ConfigurationChange": {
         "additionalProperties": false,
         "description": "省略或空白密钥保留，clear 明确清空，reset 删除覆盖。",
@@ -2710,6 +2831,16 @@
         "additionalProperties": false,
         "description": "单次实际请求的诊断，不保存地址、凭据、原始正文或异常。",
         "properties": {
+          "cloud_evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CloudEvidenceReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "diagnostic": {
             "anyOf": [
               {
@@ -3464,6 +3595,18 @@
             "title": "Name",
             "type": "string"
           },
+          "price_cached_input_per_m": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Cached Input Per M"
+          },
           "price_input_per_m": {
             "default": 0.0,
             "minimum": 0.0,
@@ -3482,6 +3625,11 @@
             "minimum": -1000000.0,
             "title": "Priority",
             "type": "integer"
+          },
+          "supports_image_input": {
+            "default": false,
+            "title": "Supports Image Input",
+            "type": "boolean"
           },
           "web_search_param": {
             "default": "",
@@ -5329,6 +5477,32 @@
               }
             ],
             "title": "Output Tokens"
+          },
+          "prompt_cache_hit_tokens": {
+            "anyOf": [
+              {
+                "maximum": 9.223372036854776e+18,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt Cache Hit Tokens"
+          },
+          "prompt_cache_miss_tokens": {
+            "anyOf": [
+              {
+                "maximum": 9.223372036854776e+18,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt Cache Miss Tokens"
           },
           "reasoning_tokens": {
             "anyOf": [

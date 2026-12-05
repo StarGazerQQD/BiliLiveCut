@@ -49,6 +49,8 @@ def search(
     category: Category | None = None,
     decision: Decision | None = None,
     effective_at: datetime | None = None,
+    known_at: datetime | None = None,
+    mentioned_in: str | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> SearchPage:
@@ -86,6 +88,12 @@ def search(
             ]
         )
         args["at"] = effective_at.isoformat()
+    if known_at is not None:
+        conditions.append("julianday(json_extract(s.value,'$.recorded_at')) <= julianday(:known)")
+        args["known"] = known_at.isoformat()
+    if mentioned_in is not None:
+        conditions.append("instr(lower(:material), lower(json_extract(s.value,'$.statement.topic'))) > 0")
+        args["material"] = mentioned_in
     query = query.strip()
     if query:
         _index(db)

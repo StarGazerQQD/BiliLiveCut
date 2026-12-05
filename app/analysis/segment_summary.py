@@ -398,11 +398,8 @@ def _fits(instructions: str, payload: dict[str, object], schema: dict[str, objec
     encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     if len(encoded.encode()) > INPUT_MAX_BYTES:
         return False
-    messages = [
-        {"role": "system", "content": llm.structured_system_prompt(instructions, schema)},
-        {"role": "user", "content": encoded},
-    ]
     for route in llm_providers.active_providers("transcript"):
+        messages = llm.structured_messages(route, instructions, schema, payload)
         try:
             available = output_budget(
                 route,
@@ -458,13 +455,14 @@ def _provided_ids(memory: list[MemoryItem], chunks: list[SourceChunk]) -> set[in
     return {c.segment_id for c in chunks if not c.gap} | {i for item in memory for i in item.source_ids}
 
 
-def _instructions(base: str, allowed: set[int], *, compact: bool = False) -> str:
-    example: dict[str, object] = {
-        "memory": [{"text": "原文明确表达的内容及其不确定性。", "source_ids": [min(allowed)]}] if allowed else []
-    }
-    if not compact:
-        example.update({"summary": "当前段新增内容的概括。", "needs_context": False})
-    return base + "\n以下仅为本次合法格式示例，正文须依据实际素材重新生成：" + json.dumps(example, ensure_ascii=False)
+def _instructions(base: str, *, compact: bool = False) -> str:
+    shape = "只输出 memory 数组。" if compact else "输出 summary、needs_context 和 memory。"
+    return (
+        base
+        + "\n"
+        + shape
+        + "每条记忆含 text 和 source_ids，编号须取自本次模式允许的原文。没有依据时 memory 为空数组。"
+    )
 
 
 @configured_entry
@@ -499,7 +497,7 @@ def execute_segment_summary_claim(claim: SegmentSummaryClaim) -> bool:
         payload = _payload(claim, memory, history)
         allowed = _provided_ids(memory, [c for c in claim.prefix if c.segment_id in history] + [claim.prefix[-1]])
         schema = _schema(SegmentSummaryOutput, allowed)
-        instructions = _instructions(_PROMPT, allowed)
+        instructions = _instructions(_PROMPT)
         error: FailureCode | None = None
         retry_after_s: float | None = None
         value: SegmentSummaryOutput | None = None
@@ -508,7 +506,7 @@ def execute_segment_summary_claim(claim: SegmentSummaryClaim) -> bool:
             compact_payload = {"memory": payload["memory"], "history": payload["history"]}
             compact_allowed = _provided_ids(memory, [c for c in claim.prefix[:-1] if c.segment_id in history])
             compact_schema = _schema(MemoryOutput, compact_allowed)
-            compact_instructions = _instructions(_COMPACT, compact_allowed, compact=True)
+            compact_instructions = _instructions(_COMPACT, compact=True)
             compact = (
                 llm.call_structured(
                     compact_instructions,
@@ -544,7 +542,7 @@ def execute_segment_summary_claim(claim: SegmentSummaryClaim) -> bool:
                     [c for c in claim.prefix if c.segment_id in history] + [claim.prefix[-1]],
                 )
                 schema = _schema(SegmentSummaryOutput, allowed)
-                instructions = _instructions(_PROMPT, allowed)
+                instructions = _instructions(_PROMPT)
         if error is None and not _fits(instructions, payload, schema):
             error = "context_unavailable"
         if error is None:

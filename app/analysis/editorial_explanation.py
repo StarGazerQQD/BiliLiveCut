@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.analysis import llm
+from app.analysis.cloud_evidence import CloudCandidate
 from app.analysis.editorial_contracts import EditorialReviewInputV1, FailureCode, Identity, citable_evidence_ids
 from app.analysis.editorial_provenance import canonical_hash
 from app.analysis.editorial_references import EvidenceReferences
@@ -240,6 +241,7 @@ def explain(
         purpose="explanation",
         max_tokens=max_tokens,
         repair_scope=canonical_hash([EXPLANATION_POLICY_VERSION, "explanation", references.payload(), schema]),
+        cloud_candidate=CloudCandidate.from_source(source),
         search_query=" ".join(text for item in wire_source.evidence for text in item.excerpts),
     )
     if generated.value is None:
@@ -284,6 +286,7 @@ def explain(
         purpose="grounding",
         max_tokens=max_tokens,
         repair_scope=canonical_hash([EXPLANATION_POLICY_VERSION, "grounding", payload, grounding_schema]),
+        cloud_candidate=CloudCandidate.from_source(source, fixed=True),
         search_query=" ".join(text for item in wire_source.evidence for text in item.excerpts),
     )
     if checked.value is None:

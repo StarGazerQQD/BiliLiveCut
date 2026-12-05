@@ -166,12 +166,18 @@ class EvaluationLabels(_Contract):
         return self
 
 
-def _absent_request_metadata(attempts: list[ModelAttempt]) -> dict[int, set[str]]:
-    return {
-        index: absent
-        for index, attempt in enumerate(attempts)
-        if (absent := {"request_id", "output_tokens_limit"} - attempt.model_fields_set)
-    }
+def _absent_request_metadata(attempts: list[ModelAttempt]) -> dict[int, dict[str, object]]:
+    omitted: dict[int, dict[str, object]] = {}
+    for index, attempt in enumerate(attempts):
+        fields: dict[str, object] = dict.fromkeys(
+            {"request_id", "output_tokens_limit", "cloud_evidence"} - attempt.model_fields_set, True
+        )
+        absent_usage = {"prompt_cache_hit_tokens", "prompt_cache_miss_tokens"} - attempt.usage.model_fields_set
+        if absent_usage:
+            fields["usage"] = absent_usage
+        if fields:
+            omitted[index] = fields
+    return omitted
 
 
 def snapshot_payload(snapshot: EvaluationSnapshot) -> dict[str, object]:
@@ -298,10 +304,39 @@ def _cost(records: list[EvaluationRecord]) -> dict[str, object]:
             unique[key] = attempt
     attempts = list(unique.values())
     known = [a.usage.estimated_cost_usd for a in attempts if a.usage.estimated_cost_usd is not None]
+    hit = [a.usage.prompt_cache_hit_tokens for a in attempts if a.usage.prompt_cache_hit_tokens is not None]
+    miss = [a.usage.prompt_cache_miss_tokens for a in attempts if a.usage.prompt_cache_miss_tokens is not None]
+    paired = [
+        a.usage
+        for a in attempts
+        if a.usage.prompt_cache_hit_tokens is not None and a.usage.prompt_cache_miss_tokens is not None
+    ]
+    paired_hits = sum(u.prompt_cache_hit_tokens for u in paired if u.prompt_cache_hit_tokens is not None)
+    paired_misses = sum(u.prompt_cache_miss_tokens for u in paired if u.prompt_cache_miss_tokens is not None)
+    verified = sum(record.explanation_verified and bool(record.summary) for record in records)
+    complete = bool(attempts) and all(record.provenance is not None for record in records)
     return {
         "scope": "stored_shared_budget_attempts",
         "legacy_records_without_prior_cost": sum(r.provenance is None for r in records),
         "attempts": len(attempts),
+        "cache_usage_reported_attempts": len(paired),
+        "reported_cache_hit_tokens": sum(hit) if hit else None,
+        "reported_cache_miss_tokens": sum(miss) if miss else None,
+        "cache_hit_ratio_on_reported_tokens": _ratio(paired_hits, paired_hits + paired_misses),
+        "repair_attempts": sum(a.purpose == "repair" for a in attempts),
+        "attempts_by_purpose": {
+            purpose: sum(a.purpose == purpose for a in attempts) for purpose in sorted({a.purpose for a in attempts})
+        },
+        "knowledge_token_upper_bound": sum(
+            a.cloud_evidence.knowledge_token_upper_bound for a in attempts if a.cloud_evidence
+        ),
+        "model_verified_summaries": verified,
+        "miss_tokens_per_model_verified_summary": _ratio(paired_misses, verified)
+        if complete and len(paired) == len(attempts)
+        else None,
+        "estimated_usd_per_model_verified_summary": sum(known) / verified
+        if complete and verified and len(known) == len(attempts)
+        else None,
         "unknown_cost_attempts": len(attempts) - len(known),
         "known_estimated_cost_usd": sum(known) if known else None,
         "complete_estimated_cost_usd": sum(known) if attempts and len(known) == len(attempts) else None,

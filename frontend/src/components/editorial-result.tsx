@@ -297,6 +297,57 @@ export function EditorialResult({
                 估算费用（USD）：
                 {text(attempt.usage?.estimated_cost_usd, "未知")}
               </p>
+              {(attempt.usage?.prompt_cache_hit_tokens != null ||
+                attempt.usage?.prompt_cache_miss_tokens != null) && (
+                <p>
+                  缓存命中 {text(attempt.usage.prompt_cache_hit_tokens, "未知")}{" "}
+                  token · 未命中{" "}
+                  {text(attempt.usage.prompt_cache_miss_tokens, "未知")} token
+                </p>
+              )}
+              {attempt.cloud_evidence?.frame && (
+                <p>
+                  候选画面 · 分段 #{attempt.cloud_evidence.frame.segment_id} ·
+                  原片第 {attempt.cloud_evidence.frame.file_seconds} 秒 · 场次第{" "}
+                  {attempt.cloud_evidence.frame.session_seconds} 秒
+                </p>
+              )}
+              {attempt.cloud_evidence &&
+                !attempt.cloud_evidence.frame &&
+                attempt.cloud_evidence.frame_status !== "disabled" && (
+                  <p>
+                    画面未附加 ·{" "}
+                    {
+                      (
+                        {
+                          unsupported: "路由仅支持文字",
+                          missing: "缺少原片",
+                          out_of_range: "实际帧超出登记范围",
+                          timeout: "抽帧超时",
+                          decode_failed: "无法解码原片",
+                        } as Record<string, string>
+                      )[attempt.cloud_evidence.frame_status]
+                    }
+                  </p>
+                )}
+              {(attempt.cloud_evidence?.frame ||
+                !!attempt.cloud_evidence?.knowledge?.length) && (
+                <p>
+                  {attempt.cloud_evidence.delivery === "response_received"
+                    ? "服务已返回 HTTP 响应"
+                    : "材料是否送达尚未确认"}
+                </p>
+              )}
+              {!!attempt.cloud_evidence?.knowledge?.length && (
+                <p>
+                  历史背景 ·{" "}
+                  {attempt.cloud_evidence.knowledge
+                    .map((item) => `${item.entry} 第 ${item.sequence} 版`)
+                    .join("、")}{" "}
+                  · 估算上限{" "}
+                  {attempt.cloud_evidence.knowledge_token_upper_bound} token
+                </p>
+              )}
             </div>
           ))}
         </details>

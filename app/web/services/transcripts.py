@@ -39,6 +39,9 @@ from app.db.entities import (
 )
 from app.db.session import get_session
 from app.pipeline.stage_result import make_pipeline_key, make_stage_key, record_queue_entry
+from app.recording.registered_media import TranscriptMediaError
+from app.recording.registered_media import TranscriptMediaIdentityError as TranscriptMediaIdentityError
+from app.recording.registered_media import registered_media as _registered_media
 
 
 class TranscriptNotFoundError(LookupError):
@@ -47,14 +50,6 @@ class TranscriptNotFoundError(LookupError):
 
 class TranscriptRetranscribeConflict(RuntimeError):
     """当前转写关联的人工或成片资产不允许自动覆盖。"""
-
-
-class TranscriptMediaError(RuntimeError):
-    """转写关联的原始媒体无法安全导出。"""
-
-
-class TranscriptMediaIdentityError(TranscriptMediaError):
-    """现有文件不能证实属于登记场次。"""
 
 
 _SOURCE_EXPORT_LOCKS: dict[int, threading.Lock] = {}
@@ -236,51 +231,6 @@ def play_segment_source(session_id: int, segment_id: int) -> Path:
             raise TranscriptNotFoundError("此场次没有登记该分段")
         source = _registered_media(db, segment)
     return _segment_media(segment, source, export_ts=False)
-
-
-def _registered_media(db: Session, segment: RawSegment) -> Path:
-    from app.core.config import settings
-    from app.core.paths import resolve_storage_path
-    from app.db.entities import AppSetting
-    from app.recording.session_storage import (
-        LEGACY_FILE_PREFIX,
-        StorageIdentityError,
-        get_locations,
-        managed_media_root,
-    )
-
-    reference = segment.file_path
-    try:
-        raw_root = managed_media_root(db, segment.session_id)
-        registered = db.get(AppSetting, f"{LEGACY_FILE_PREFIX}{segment.session_id}:{segment.id}")
-        legacy_file = Path(registered.value) if registered else None
-        layout = get_locations(db, segment.session_id)
-        root = Path(settings.storage_root)
-        flat_root = layout.base(layout.raw, root)
-        if raw_root == flat_root:
-            local = db.get(AppSetting, f"local_source:{segment.session_id}")
-            import_id = json.loads(local.value).get("import_id") if local else None
-            raw_root = (
-                layout.import_dir(import_id, root) / "segments"
-                if import_id
-                else layout.media_root(segment.session_id, root)
-            )
-            if Path(reference).name and resolve_storage_path(reference).parent == flat_root:
-                legacy_file = resolve_storage_path(reference)
-    except StorageIdentityError as exc:
-        raise TranscriptMediaIdentityError("原片存储目录身份不符") from exc
-    except (OSError, ValueError) as exc:
-        raise TranscriptMediaError("原片存储目录不可用或场次身份不符") from exc
-
-    try:
-        source = resolve_storage_path(reference)
-    except ValueError as exc:
-        raise TranscriptMediaError("原始片段路径无效") from exc
-    if not source.is_relative_to(raw_root) and source != legacy_file:
-        raise TranscriptMediaIdentityError("原始片段不在受控录像目录内")
-    if not source.is_file():
-        raise TranscriptMediaError("原始片段文件不存在")
-    return source
 
 
 def _segment_media(segment: RawSegment, source: Path, *, export_ts: bool) -> Path:
