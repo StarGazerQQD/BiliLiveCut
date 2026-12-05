@@ -6,6 +6,7 @@ import { EditorialResult } from "@/components/editorial-result";
 import { EditorialReanalysis } from "@/components/editorial-reanalysis";
 import { SessionSummary } from "@/components/session-summary";
 import { SessionDirectoryButton } from "@/components/session-directories";
+import { SessionInteractions } from "@/components/session-interactions";
 import { SourceLocationButton } from "@/components/source-location";
 import {
   obj,
@@ -220,6 +221,13 @@ export function SessionsPage() {
               </CardContent>
             </Card>
             <EditorialReanalysis key={session} sessionId={Number(session)} />
+            <SessionInteractions
+              key={
+                "interactions:" + session + (params.get("interaction") || "")
+              }
+              sid={Number(session)}
+              initial={params.get("interaction")}
+            />
             <details className="rounded-2xl border bg-card p-5">
               <summary className="cursor-pointer font-medium">
                 整场高光总结

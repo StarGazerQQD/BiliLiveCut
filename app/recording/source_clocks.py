@@ -50,10 +50,16 @@ def bilibili_clock(payload: dict[str, object]) -> MessageClock | None:
     data = payload.get("data")
     if command == "SUPER_CHAT_MESSAGE" and isinstance(data, dict):
         value = data.get("start_time")
+    elif command == "SEND_GIFT" and isinstance(data, dict):
+        value = data.get("timestamp")
     elif command == "DANMU_MSG":
         info = payload.get("info")
         if isinstance(info, list) and len(info) > 9 and isinstance(info[9], dict):
             value = info[9].get("ts")
+        if value is None and isinstance(info, list) and info and isinstance(info[0], list) and len(info[0]) > 4:
+            millis = info[0][4]
+            if type(millis) is int and 1_000_000_000_000 <= millis < 253402300800000:
+                value = millis / 1000
     if type(value) not in (int, float) or not 0 < value < 253402300800 or not math.isfinite(value):
         return None
     try:

@@ -521,6 +521,7 @@ def import_library(
             target.execute(sql, tuple(row[column] for column in columns))
     _copy_hint_sources(db, target, rooms)
     _copy_knowledge(db, target, offsets, check_cancelled)
+    _copy_interactions(db, target, offsets["recording_sessions"], check_cancelled)
     for key, value in db.execute("SELECT key,value FROM app_settings WHERE key GLOB ?", (f"{CLOCK_PREFIX}[0-9]*",)):
         old_id = int(key.removeprefix(CLOCK_PREFIX))
         if db.execute("SELECT 1 FROM danmaku WHERE id=?", (old_id,)).fetchone():
@@ -553,6 +554,72 @@ def _copy_hint_sources(db: sqlite3.Connection, target: sqlite3.Connection, rooms
                 put_setting(target, key, value)
             else:
                 target.execute("UPDATE app_settings SET value=? WHERE key=?", (value, key))
+
+
+def _copy_interactions(
+    db: sqlite3.Connection, target: sqlite3.Connection, session_offset: int, check_cancelled: Callable[[], None] | None
+) -> None:
+    """重编号本机索引；指向原始两端的关系历史按内容合并。"""
+    from app.analysis.interaction_graph import Edge
+    from app.analysis.interaction_index import EDGE, EVENT, INDEX, MEMBERS, EventRecord, IndexState, edge_id
+    from app.analysis.knowledge import stable_id
+
+    for prefix in (INDEX, MEMBERS, EDGE):
+        for n, (key, value) in enumerate(
+            db.execute("SELECT key,value FROM app_settings WHERE key GLOB ?", (prefix + "*",))
+        ):
+            if check_cancelled and n % 1024 == 0:
+                check_cancelled()
+            suffix = key.removeprefix(prefix)
+            if prefix == EDGE:
+                edge = Edge.model_validate_json(value)
+                if suffix != f"{edge.id}:{edge.version:016d}" or edge.id != edge_id(
+                    edge.relation, edge.source, edge.target
+                ):
+                    raise ValueError("互动关系编号与来源不符")
+                existing = _setting(target, key)
+                if existing is not None:
+                    previous = Edge.model_validate_json(existing)
+                    if previous != edge:
+                        if (
+                            edge.version != 1
+                            or edge.state != "pending"
+                            or edge.actor is not None
+                            or previous.model_dump(exclude={"at"}) != edge.model_dump(exclude={"at"})
+                        ):
+                            raise ValueError("所选媒体库包含同一互动关系修订的不同内容")
+                        if edge.at < previous.at:
+                            target.execute("UPDATE app_settings SET value=? WHERE key=?", (value, key))
+                    continue
+            else:
+                sid, separator, eid = suffix.partition(":")
+                if (
+                    separator
+                    or not sid.isdecimal()
+                    or not db.execute("SELECT 1 FROM recording_sessions WHERE id=?", (int(sid),)).fetchone()
+                ):
+                    raise ValueError("互动来源场次不存在")
+                new_sid = int(sid) + session_offset
+                if prefix == MEMBERS:
+                    members = json.loads(value)
+                    if not isinstance(members, dict):
+                        raise ValueError("互动成员清单无效")
+                    for i, (eid, digest) in enumerate(members.items()):
+                        if check_cancelled and i % 256 == 0:
+                            check_cancelled()
+                        digest = digest.removeprefix("~")
+                        record = _setting(db, f"{EVENT}{sid}:{eid}:{digest}")
+                        if (
+                            record is None
+                            or stable_id(record) != digest
+                            or EventRecord.model_validate_json(record).event.id != eid
+                        ):
+                            raise ValueError("互动索引编号与来源不符")
+                        put_setting(target, f"{EVENT}{new_sid}:{eid}:{digest}", record)
+                else:
+                    IndexState.model_validate_json(value)
+                key = f"{prefix}{new_sid}"
+            put_setting(target, key, value)
 
 
 def _copy_knowledge(

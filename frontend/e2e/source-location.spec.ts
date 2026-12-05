@@ -69,3 +69,114 @@ test("seeks each source segment in its own time coordinates and preserves a gap"
   await expect(player).toHaveJSProperty("currentTime", 0);
   await expect(dialog.getByText(/重连后的首段/)).toBeVisible();
 });
+
+test("从一笔互动回看原片并跳到另一场的回应", async ({ page }) => {
+  const sourceId = "1".repeat(64);
+  const targetId = "2".repeat(64);
+  const hit = (sid: number, id: string, text: string) => ({
+    session_id: sid,
+    record: {
+      community: "同一直播间",
+      active: true,
+      event: {
+        id,
+        kind: sid === 7 ? "sc" : "speech",
+        text,
+        occurred: "2026-01-01T00:00:02.500Z",
+        precision: sid === 7 ? "point" : "segment",
+      },
+    },
+  });
+  const source = {
+    hit: hit(7, sourceId, "想听春日"),
+    location: {
+      evidence_id: sourceId,
+      session_id: 7,
+      status: "located",
+      time_basis: "platform_event",
+      session_start_s: 2.5,
+      session_end_s: 2.5,
+      spans: [
+        {
+          status: "located",
+          segment_id: 71,
+          file_name: "sample.mp4",
+          source_start_s: 2.5,
+          source_end_s: 2.5,
+          session_start_s: 2.5,
+          session_end_s: 2.5,
+          media_url: "/api/sessions/7/segments/71/source",
+          reconnect: false,
+        },
+      ],
+    },
+  };
+  const target = { hit: hit(8, targetId, "现在来唱春日"), location: null };
+  const edge = {
+    id: "3".repeat(64),
+    source: sourceId,
+    target: targetId,
+    relation: "fulfillment",
+    strength: "possible",
+    reason: "作品名相同",
+    state: "pending",
+    version: 1,
+  };
+  for (const endpoint of [source, target]) {
+    const sid = endpoint.hit.session_id;
+    await page.route(`**/api/sessions/${sid}/timeline?**`, (route) =>
+      route.fulfill({
+        json: {
+          session: { session_id: sid },
+          counts: { visible: 0 },
+          points: [],
+        },
+      }),
+    );
+    await page.route(`**/api/sessions/${sid}/interactions?**`, (route) =>
+      route.fulfill({
+        json: {
+          index: {
+            archive: "available",
+            observations: 1,
+            covered: 1,
+            total_segments: 1,
+            missing_sequences: [],
+          },
+          total: 1,
+          items: [endpoint.hit],
+        },
+      }),
+    );
+    await page.route(
+      `**/api/sessions/${sid}/interactions/${endpoint.hit.record.event.id}`,
+      (route) =>
+        route.fulfill({
+          json: {
+            selected: endpoint,
+            links: [{ edge, source, target }],
+          },
+        }),
+    );
+  }
+  await page.goto(`/sessions?session=7&interaction=${sourceId}`);
+  await page.getByLabel("账号", { exact: true }).fill("admin");
+  await page
+    .getByLabel("密码", { exact: true })
+    .fill("browser-fixture-password");
+  await page.getByRole("button", { name: "进入工作台" }).click();
+  const review = page.getByRole("article").filter({ hasText: "作品名相同" });
+  await expect(review).toContainText("履约 · 待确认");
+  await review.getByRole("button", { name: "原片定位" }).click();
+  await expect(
+    page.getByRole("dialog").getByLabel("定位到原片"),
+  ).toHaveJSProperty("currentTime", 2.5);
+  await page.keyboard.press("Escape");
+  await review.getByRole("link", { name: "场次 #8" }).click();
+  await expect(page).toHaveURL(
+    new RegExp(`session=8&interaction=${targetId}$`),
+  );
+  await expect(
+    page.getByText("仅有分段级时间，播放从整段开始。").first(),
+  ).toBeVisible();
+});

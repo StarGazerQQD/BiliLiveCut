@@ -13,6 +13,7 @@ from app.web.routers.dashboard import router as dashboard_router
 from app.web.routers.editorial import router as editorial_router
 from app.web.routers.email_notifications import router as email_notifications_router
 from app.web.routers.events import router as events_router
+from app.web.routers.interactions import router as interactions_router
 from app.web.routers.jobs import router as jobs_router
 from app.web.routers.knowledge import router as knowledge_router
 from app.web.routers.lark_notifications import router as lark_notifications_router
@@ -35,6 +36,7 @@ router = APIRouter(prefix="/api")
 
 router.include_router(dashboard_router)
 router.include_router(events_router)
+router.include_router(interactions_router)
 router.include_router(email_notifications_router)
 router.include_router(lark_notifications_router)
 router.include_router(jobs_router)
