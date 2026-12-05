@@ -8,10 +8,15 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
+from app.analysis.chapter_contracts import CHAPTERS, ChapterEdition
+from app.clipping.narrative import NarrativeDraft, narrative_key
 from app.core.recording_storage import RecordingStorage
+from app.db.library_identity import LIBRARY_ID_KEY
 from app.db.schema import CURRENT_SCHEMA_VERSION
 from app.recording.danmaku_journal import _MAX_LINE_BYTES, _Cursor, _Message, _record_adapter
+from app.recording.intents import SESSION_PREFIX, RecordingExecution
 from app.recording.session_storage import (
     CURSOR_PREFIX,
     LEGACY_FILE_PREFIX,
@@ -21,6 +26,8 @@ from app.recording.session_storage import (
     check_journal_header,
     session_identity,
 )
+from app.recording.source_clocks import CLOCK_PREFIX, IDENTITY_PREFIX, SourceIdentity
+from app.recording.source_clocks import session_identity as evidence_identity
 from app.sources.rooms import SourceBinding, _identity_key
 
 # SQLite 中部分历史关联没有声明外键，复制前按来源逐项验证。
@@ -204,6 +211,26 @@ def _settle(table: str, row: dict[str, Any], number: int) -> None:
         row.update(lease_token=None, created_by_worker=None)
 
 
+def _map_hotspot_segments(raw: str, ids: set[int], offset: int) -> str:
+    payload = json.loads(raw)
+    if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
+        return raw
+    changed = False
+    for item in payload["items"]:
+        detail = item.get("detail") if isinstance(item, dict) else None
+        if not isinstance(detail, dict) or type(detail.get("segment_id")) is not int:
+            continue
+        original = detail["segment_id"]
+        if original in ids:
+            detail["segment_id"] = original + offset
+        else:
+            # 旧引用缺失或指向其他场次，保留原值供追溯，禁止解析为新库中的同号文件。
+            detail["source_segment_id"] = original
+            detail["segment_id"] = None
+        changed = True
+    return json.dumps(payload, ensure_ascii=False) if changed else raw
+
+
 def _pending(
     db: sqlite3.Connection,
     target: sqlite3.Connection,
@@ -267,7 +294,7 @@ def _pending(
                 stamp = (
                     item.ts.replace(tzinfo=item.ts.tzinfo or UTC).astimezone(UTC).replace(tzinfo=None).isoformat(" ")
                 )
-                target.execute(
+                inserted = target.execute(
                     "INSERT INTO danmaku(session_id,room_id,ts,msg_type,user,content,value) VALUES(?,?,?,?,?,?,?)",
                     (
                         new,
@@ -279,6 +306,8 @@ def _pending(
                         item.value,
                     ),
                 )
+                if item.clock:
+                    put_setting(target, f"{CLOCK_PREFIX}{inserted.lastrowid}", item.clock.model_dump_json())
             else:
                 key = f"session_danmaku:{new}"
                 target.execute("DELETE FROM app_settings WHERE key=?", (key,))
@@ -297,10 +326,20 @@ def import_library(
 ) -> dict[str, Any]:
     """复制历史业务行，分别映射来源库内部主键和原文件编号。"""
     version = _verify_input(db, target)
+    library_id = _setting(db, LIBRARY_ID_KEY)
+    if library_id is None:
+        # 只读旧库没有持久 UUID；标注本次输入快照，随后嵌套重建时沿用原值。
+        path = Path(db.execute("PRAGMA database_list").fetchone()[2]).resolve(strict=True)
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        library_id = "snapshot-" + digest
+    else:
+        library_id = UUID(library_id).hex
     offsets = {table: target.execute(f"SELECT coalesce(max(id),0) FROM {table}").fetchone()[0] for table in RELATIONS}
     rooms: dict[int, int] = {}
     platforms: dict[int, str] = {}
     session_rooms: dict[int, int] = {}
+    session_segments: dict[int, set[int]] = {}
     paths: dict[int, dict[Path, Path]] = {}
     journals = []
     media_roots: dict[int, tuple[Path, Path]] = {}
@@ -370,6 +409,32 @@ def import_library(
                 )
                 media_roots[old_id] = location.media_root(sid, root), raw_root
                 owner = _setting(db, f"{OWNER_PREFIX}{old_id}")
+                evidence = _setting(db, f"{IDENTITY_PREFIX}{old_id}")
+                if evidence:
+                    identity = SourceIdentity.model_validate_json(evidence)
+                else:
+                    platform, source = db.execute(
+                        "SELECT platform,input_url FROM live_rooms WHERE id=?", (original["room_id"],)
+                    ).fetchone()
+                    identity = evidence_identity(
+                        owner, platform, source, datetime.fromisoformat(row["started_at"]), old_id
+                    )
+                    execution = _setting(db, f"{SESSION_PREFIX}{old_id}")
+                    if execution:
+                        identity.attempts = [
+                            attempt.prefix for attempt in RecordingExecution.model_validate_json(execution).attempts
+                        ]
+                for kind in ("raw_segments", "danmaku", "transcripts", "highlight_candidates", "hotspot_events"):
+                    identity.offsets[kind] = identity.offsets.get(kind, 0) + offsets[kind]
+                if identity.library_id is None:
+                    previous_import = _setting(db, f"library_rebuild:session:{old_id}")
+                    if previous_import and (previous_source := json.loads(previous_import).get("source")) is not None:
+                        identity.library_id = f"{library_id}-source-{previous_source}"
+                    else:
+                        identity.library_id = library_id
+                if identity.original_session_id is None and identity.origin != "archive":
+                    identity.original_session_id = physical
+                put_setting(target, f"{IDENTITY_PREFIX}{sid}", identity.model_dump_json())
                 for folder in {location.session_dir(sid, root), location.session_dir(sid, root, danmaku=True)}:
                     if folder.exists() and session_identity(folder) != owner:
                         raise ValueError(f"场次 {old_id} 与所选原件目录身份不一致")
@@ -407,26 +472,68 @@ def import_library(
                     if value:
                         put_setting(target, f"{prefix}{sid}", value)
                 _archive_summaries(db, target, old_id, sid, offsets["raw_segments"])
+                _copy_evidence(db, target, old_id, sid, offsets["raw_segments"])
+                from app.analysis.reanalysis_versions import PREFIX, Edition
+
+                for key, raw_version in db.execute(
+                    "SELECT key,value FROM app_settings WHERE key GLOB ?", (f"{PREFIX}{old_id}:*",)
+                ):
+                    edition = Edition.model_validate_json(raw_version)
+                    suffix = f"{edition.group}:{edition.revision:016d}"
+                    if key != f"{PREFIX}{old_id}:{suffix}" or edition.target.session_id != old_id:
+                        raise ValueError("重评版本与来源场次不一致")
+                    put_setting(target, f"{PREFIX}{sid}:{suffix}", edition.remap(sid, offsets).model_dump_json())
+                chapters_prefix = f"{CHAPTERS}{old_id}:"
+                stored_cut = _setting(db, narrative_key(old_id))
+                if stored_cut is not None:
+                    cut = NarrativeDraft.model_validate_json(stored_cut)
+                    put_setting(target, narrative_key(sid), cut.remap(offsets).model_dump_json())
+                for key, saved_edition in db.execute(
+                    "SELECT key,value FROM app_settings WHERE key GLOB ?", (chapters_prefix + "*",)
+                ):
+                    edition = ChapterEdition.model_validate_json(saved_edition)
+                    if key[len(chapters_prefix) :] != f"{edition.revision:016d}":
+                        raise ValueError("章节序号与保存的修订不符")
+                    put_setting(target, f"{CHAPTERS}{sid}:{edition.revision:016d}", saved_edition)
                 prefix = f"session_title_change:{old_id}:"
                 for key, value in db.execute(
                     "SELECT key,value FROM app_settings WHERE substr(key,1,?)=?", (len(prefix), prefix)
                 ):
                     put_setting(target, f"session_title_change:{sid}:{key[len(prefix) :]}", value)
+            elif table == "raw_segments":
+                session_segments.setdefault(original["session_id"], set()).add(old_id)
+                saved = _setting(db, f"editorial_segment:{old_id}")
+                if saved:
+                    snapshot = json.loads(saved)
+                    if snapshot.get("schema_version") != "segment-editorial-v1" or snapshot.get("segment_id") != old_id:
+                        raise ValueError(f"分段 {old_id} 的编辑窗口身份不一致")
+                    snapshot["segment_id"] = row["id"]
+                    for window in snapshot.get("windows", []):
+                        if window.get("candidate_id") is not None:
+                            window["candidate_id"] += offsets["highlight_candidates"]
+                    put_setting(target, f"editorial_segment:{row['id']}", json.dumps(snapshot, ensure_ascii=False))
             elif table == "danmaku":
                 room = session_rooms[original["session_id"]]
                 if platforms[room] != "bilibili":
                     row["room_id"] = rooms[room]
-            elif table == "highlight_events" and row["features_json"]:
-                features = json.loads(row["features_json"])
+            elif table == "hotspot_events" and row["evidence_json"]:
+                row["evidence_json"] = _map_hotspot_segments(
+                    row["evidence_json"], session_segments.get(original["session_id"], set()), offsets["raw_segments"]
+                )
+            elif table == "highlight_events":
+                features = json.loads(row["features_json"] or "{}")
                 workflow = features.pop("_review_workflow", None)
+                previous = _setting(db, f"library_rebuild:review:{old_id}")
+                history = json.loads(previous) if previous else []
                 if workflow is not None:
                     # 来源库的撤销快照含旧编号和运行状态，只保留历史动作，不接管领取或撤销权。
-                    history = [
+                    history.extend(
                         {k: v for k, v in item.items() if k not in {"task_states", "clip_statuses"}}
                         for item in workflow.get("history", [])
-                    ]
-                    put_setting(target, f"library_rebuild:review:{row['id']}", json.dumps(history, ensure_ascii=False))
+                    )
                     row["features_json"] = json.dumps(features, ensure_ascii=False)
+                if previous is not None or workflow is not None:
+                    put_setting(target, f"library_rebuild:review:{row['id']}", json.dumps(history, ensure_ascii=False))
             if table in {"raw_segments", "clip_variants", "final_clips"}:
                 mapping = paths[original["session_id"]] if table == "raw_segments" else directory_maps
                 for field in ("file_path", "cover_path"):
@@ -441,7 +548,195 @@ def import_library(
                         row[field] = str(path)
                         missing += int(not path.is_file())
             _settle(table, row, number)
+            if table == "highlight_candidates":
+                from app.clipping.approved_sources import ApprovalHistory, approval_key
+
+                saved = _setting(db, approval_key(old_id, original["dedup_hash"]))
+                if saved is not None:
+                    ApprovalHistory.model_validate_json(saved)
+                    put_setting(target, approval_key(row["id"], row["dedup_hash"]), saved)
+                cut_key = narrative_key(original["session_id"], old_id, original["dedup_hash"])
+                stored_cut = _setting(db, cut_key)
+                if stored_cut is not None:
+                    cut = NarrativeDraft.model_validate_json(stored_cut)
+                    new_cut_key = narrative_key(row["session_id"], row["id"], row["dedup_hash"])
+                    put_setting(target, new_cut_key, cut.remap(offsets).model_dump_json())
             target.execute(sql, tuple(row[column] for column in columns))
+    _copy_hint_sources(db, target, rooms)
+    _copy_knowledge(db, target, offsets, check_cancelled)
+    _copy_interactions(db, target, offsets["recording_sessions"], check_cancelled)
+    from app.analysis.editorial_samples import PREFIX as sample_prefix
+    from app.analysis.knowledge import stable_id
+    from app.analysis.transcription.vocabulary import WINDOW_USE
+
+    for key, value in db.execute("SELECT key,value FROM app_settings WHERE key GLOB ?", (WINDOW_USE + "*",)):
+        if key != WINDOW_USE + stable_id(value):
+            raise ValueError("窗口词表收据与保存时的摘要不同")
+        saved = _setting(target, key)
+        if saved is None:
+            put_setting(target, key, value)
+        elif saved != value:
+            raise ValueError("同一窗口的词表收据内容冲突")
+
+    for key, value in db.execute("SELECT key,value FROM app_settings WHERE key GLOB ?", (sample_prefix + "*",)):
+        saved = _setting(target, key)
+        if value not in {"tuning", "holdout"} or (saved is not None and saved != value):
+            raise ValueError("编辑样本分组无效或与同源场次冲突")
+        if saved is None:
+            put_setting(target, key, value)
+    for key, value in db.execute("SELECT key,value FROM app_settings WHERE key GLOB ?", (f"{CLOCK_PREFIX}[0-9]*",)):
+        old_id = int(key.removeprefix(CLOCK_PREFIX))
+        if db.execute("SELECT 1 FROM danmaku WHERE id=?", (old_id,)).fetchone():
+            put_setting(target, f"{CLOCK_PREFIX}{old_id + offsets['danmaku']}", value)
     for original_id, sid, room_id, physical, journal, owner in journals:
         _pending(db, target, original_id, sid, room_id, physical, journal, owner, check_cancelled)
     return {"schema": version, "id_offsets": offsets, "rooms": rooms, "missing_files": missing}
+
+
+def _copy_hint_sources(db: sqlite3.Connection, target: sqlite3.Connection, rooms: dict[int, int]) -> None:
+    from app.analysis.room_config import effective_hotwords, load_room_config
+    from app.analysis.source_history import HINT_PREFIX
+    from app.db.entities import LiveRoom
+
+    for old, new in rooms.items():
+        bindings = _setting(db, f"{HINT_PREFIX}{old}")
+        if not bindings:
+            continue
+        key = f"{HINT_PREFIX}{new}"
+        config = target.execute("SELECT room_config_json FROM live_rooms WHERE id=?", (new,)).fetchone()[0]
+        terms = set(effective_hotwords(load_room_config(LiveRoom(room_config_json=config))))
+        existing = _setting(target, key)
+        retained = json.loads(existing or "{}")
+        for term, roots in json.loads(bindings).items():
+            if term in terms:
+                retained[term] = sorted(set(retained.get(term, [])) | set(roots))
+        if retained:
+            value = json.dumps(retained, ensure_ascii=False)
+            if existing is None:
+                put_setting(target, key, value)
+            else:
+                target.execute("UPDATE app_settings SET value=? WHERE key=?", (value, key))
+
+
+def _copy_interactions(
+    db: sqlite3.Connection, target: sqlite3.Connection, session_offset: int, check_cancelled: Callable[[], None] | None
+) -> None:
+    """重编号本机索引；指向原始两端的关系历史按内容合并。"""
+    from app.analysis.interaction_graph import Edge
+    from app.analysis.interaction_index import EDGE, EVENT, INDEX, MEMBERS, EventRecord, IndexState, edge_id
+    from app.analysis.knowledge import stable_id
+
+    for prefix in (INDEX, MEMBERS, EDGE):
+        for n, (key, value) in enumerate(
+            db.execute("SELECT key,value FROM app_settings WHERE key GLOB ?", (prefix + "*",))
+        ):
+            if check_cancelled and n % 1024 == 0:
+                check_cancelled()
+            suffix = key.removeprefix(prefix)
+            if prefix == EDGE:
+                edge = Edge.model_validate_json(value)
+                if suffix != f"{edge.id}:{edge.version:016d}" or edge.id != edge_id(
+                    edge.relation, edge.source, edge.target
+                ):
+                    raise ValueError("互动关系编号与来源不符")
+                existing = _setting(target, key)
+                if existing is not None:
+                    previous = Edge.model_validate_json(existing)
+                    if previous != edge:
+                        if (
+                            edge.version != 1
+                            or edge.state != "pending"
+                            or edge.actor is not None
+                            or previous.model_dump(exclude={"at"}) != edge.model_dump(exclude={"at"})
+                        ):
+                            raise ValueError("所选媒体库包含同一互动关系修订的不同内容")
+                        if edge.at < previous.at:
+                            target.execute("UPDATE app_settings SET value=? WHERE key=?", (value, key))
+                    continue
+            else:
+                sid, separator, eid = suffix.partition(":")
+                if (
+                    separator
+                    or not sid.isdecimal()
+                    or not db.execute("SELECT 1 FROM recording_sessions WHERE id=?", (int(sid),)).fetchone()
+                ):
+                    raise ValueError("互动来源场次不存在")
+                new_sid = int(sid) + session_offset
+                if prefix == MEMBERS:
+                    members = json.loads(value)
+                    if not isinstance(members, dict):
+                        raise ValueError("互动成员清单无效")
+                    for i, (eid, digest) in enumerate(members.items()):
+                        if check_cancelled and i % 256 == 0:
+                            check_cancelled()
+                        digest = digest.removeprefix("~")
+                        record = _setting(db, f"{EVENT}{sid}:{eid}:{digest}")
+                        if (
+                            record is None
+                            or stable_id(record) != digest
+                            or EventRecord.model_validate_json(record).event.id != eid
+                        ):
+                            raise ValueError("互动索引编号与来源不符")
+                        put_setting(target, f"{EVENT}{new_sid}:{eid}:{digest}", record)
+                else:
+                    IndexState.model_validate_json(value)
+                key = f"{prefix}{new_sid}"
+            put_setting(target, key, value)
+
+
+def _copy_knowledge(
+    db: sqlite3.Connection,
+    target: sqlite3.Connection,
+    offsets: dict[str, int],
+    check_cancelled: Callable[[], None] | None,
+) -> None:
+    """只搬运权威记录与本机索引；两个快照含同一版本时必须逐项相符。"""
+    from app.analysis.knowledge import LOCATOR, REVISION, Version
+    from app.analysis.knowledge_sources import LocalSource
+
+    for prefix in (REVISION, LOCATOR):
+        for index, (key, value) in enumerate(
+            db.execute("SELECT key,value FROM app_settings WHERE key GLOB ?", (prefix + "*",))
+        ):
+            if check_cancelled and index % 1024 == 0:
+                check_cancelled()
+            if prefix == REVISION:
+                existing = _setting(target, key)
+                entry = Version.model_validate_json(value)
+                if key != f"{REVISION}{entry.entry}:{entry.sequence:016d}":
+                    raise ValueError("知识修订编号与来源记录不一致")
+                if existing is not None and Version.model_validate_json(existing) != entry:
+                    raise ValueError("所选媒体库含有同一知识修订的不同内容")
+            else:
+                local = LocalSource.model_validate_json(value)
+                root_hash = key.removeprefix(LOCATOR).partition(":")[0]
+                if key != local.locator_key(root_hash) or len(root_hash) != 64:
+                    raise ValueError("知识来源索引编号与本机位置不一致")
+                local.session_id += offsets["recording_sessions"]
+                local.row_id += offsets["raw_segments" if local.kind == "audio" else "danmaku"]
+                key = local.locator_key(root_hash)
+                value = local.model_dump_json()
+                existing = _setting(target, key)
+            if existing is None:
+                put_setting(target, key, value)
+
+
+def _copy_evidence(db: sqlite3.Connection, target: sqlite3.Connection, old: int, new: int, offset: int) -> None:
+    """复制不可变来源修订和冻结输入，只有当前库的分段索引随导入重映射。"""
+    from app.analysis.source_history import REVISION_PREFIX, SUMMARY_PREFIX, SourceRevision
+    from app.analysis.summary_history import FrozenSummary
+
+    for namespace in (REVISION_PREFIX, SUMMARY_PREFIX):
+        prefix = f"{namespace}{old}:"
+        for key, value in db.execute("SELECT key,value FROM app_settings WHERE key GLOB ?", (prefix + "*",)):
+            segment, suffix = key[len(prefix) :].split(":", 1)
+            if namespace == SUMMARY_PREFIX:
+                frozen = FrozenSummary.model_validate_json(value)
+                for source in frozen.sources:
+                    source.segment_id += offset
+                for item in frozen.input_memory + frozen.output_memory:
+                    item["source_ids"] = [i + offset for i in item["source_ids"]]
+                value = frozen.model_dump_json()
+            else:
+                SourceRevision.model_validate_json(value)
+            put_setting(target, f"{namespace}{new}:{int(segment) + offset}:{suffix}", value)

@@ -22,6 +22,8 @@ async function mock(page: Page) {
       };
     if (path === "/api/jobs") data = { jobs: [] };
     if (path === "/api/topics") data = { topics: [] };
+    if (path === "/api/knowledge") data = { items: [], total: 0 };
+    if (path === "/api/knowledge/accumulation") data = { enabled: false };
     if (path === "/api/plugins") data = { plugins: [] };
     if (path === "/api/model-configuration")
       data = {
@@ -531,6 +533,7 @@ test("workspace renders and opens every navigation page without errors", async (
     ["/schedules", "录制预约"],
     ["/transcripts", "语音转写"],
     ["/danmaku", "弹幕热度"],
+    ["/knowledge", "知识库"],
     ["/sessions", "场次时间线"],
     ["/review", "人工审片"],
     ["/topics", "主题与合集"],
@@ -954,6 +957,25 @@ test("queue selection uses candidate ids and reports partial failure", async ({
   await expect(
     page.getByRole("checkbox", { name: "选择候选 17" }),
   ).toBeChecked();
+  await page.getByLabel("批量审核原因").fill("讲解完整");
+  await page.getByLabel("编辑目标").fill("知识讲解");
+  await page.route("**/api/candidates/batch", async (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      action: "approve",
+      candidate_ids: [17],
+      reason: "讲解完整",
+      goal: "知识讲解",
+    });
+    await route.fulfill({ json: { success: [17], failed: [] } });
+  });
+  await page.getByRole("button", { name: "通过并渲染", exact: true }).click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "确认操作" })
+    .click();
+  await expect(
+    page.getByRole("checkbox", { name: "选择候选 17" }),
+  ).not.toBeChecked();
 });
 
 test("a missing QR task stops polling and keeps recovery explicit", async ({

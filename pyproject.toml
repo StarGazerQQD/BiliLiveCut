@@ -8,14 +8,14 @@ license-files = ["LICENSE", "tools/native/repeat/vendor/libsais/LICENSE"]
 requires-python = ">=3.11"
 
 # 阶段1(本地录制 MVP)所需的核心运行依赖。
-# AI 相关重型依赖(faster-whisper / anthropic 等)放到可选 extras,
+# 本地语音模型和远程模型客户端使用可选 extras，
 # 避免在仅需录制时被迫安装,也规避新版本 Python 的 wheel 兼容问题。
 dependencies = [
     "anyio>=4.0",             # 同步模型 SDK 通过可取消的异步 HTTP 连接执行请求
     "httpx>=0.27",            # 异步 HTTP 客户端:调用 B 站公开接口
     "pydantic>=2.7",          # 数据校验
     "pydantic-settings>=2.3", # 从 .env / 环境变量读取配置
-    "sqlmodel>=0.0.22,<0.0.45", # 0.0.45 改变默认 datetime 存储语义，当前 Schema 仍使用无时区 UTC
+    "sqlmodel>=0.0.50",       # 持久化时间列显式指定 Schema 6 的存储类型
     "loguru>=0.7",            # 结构化日志
     "click>=8.1.7,<9",        # 命令行入口
     "rich>=13.7",             # 终端美化输出
@@ -29,25 +29,20 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# 阶段2+: 语音转写。faster-whisper 依赖 ctranslate2,
-# 若当前 Python 版本无预编译 wheel,请改用 Python 3.11/3.12 虚拟环境。
-asr-whisper = [
-    "faster-whisper>=1.0",
-    "huggingface-hub==1.30.0", # 修复 Hub 绝对重定向；与 Portable 和真实 SDK 回归测试一致
-    "setuptools>=84.1.0", # ASR 传递依赖与构建工具保持已修复的安全下限
-    "av>=11,<19", # faster-whisper 1.2.1 仍使用 PyAV 19 已移除的 metadata_errors 参数
-]
-# V0.1.12.2: Paraformer-zh / SenseVoice-Small / Fun-ASR-Nano 所需依赖。
+docker-media = ["av==18.1.1"] # 容器用 PyAV 核验实际加载的 FFmpeg 共享库
+asr-vad = ["silero-vad[onnx-cpu]==6.3", "torch>=2.11"]
+asr-qwen = ["bili-live-cut[asr-vad]", "transformers>=5.13,<6", "huggingface-hub==2.5.0"]
+# Nano 和选装 SenseVoice 共用 FunASR。Nano 的词级时间戳需要 torchaudio。
 asr-funasr = [
-    "bili-live-cut[asr-whisper]", # 所有后端共用 faster-whisper 提供的 CPU Silero VAD
-    "funasr>=1.0",
+    "bili-live-cut[asr-vad]",
+    "funasr>=1.4.29",
+    "torchaudio>=2.11.0,<2.12",
     "modelscope>=1.20",
     "hydra-core>=1.3.8", # 阻止通过模型配置调用不安全的 YAML 加载器
     "msgpack>=1.2.4", # 修复解码内存安全问题并限制容器预分配
 ]
-# V0.1.12.2: 全部 ASR 后端 (Whisper + FunASR 多引擎)。
 asr-all = [
-    "bili-live-cut[asr-whisper,asr-funasr]",
+    "bili-live-cut[asr-funasr,asr-qwen]",
 ]
 # 阶段3+:文案与高光 LLM 复核(OpenAI 兼容协议,境内对接 DeepSeek/通义/Kimi/GLM)。
 llm = [
@@ -58,23 +53,25 @@ web = [
     "fastapi>=0.111",
     "uvicorn[standard]>=0.30",
     "python-multipart>=0.0.18",
-    "playwright>=1.61,<1.62",
+    "playwright>=1.65.3,<1.66",
     "qrcode==8.2",           # 网页扫码生成 SVG，无需 Pillow 或服务器浏览器
 ]
 # 开发与测试工具。
 dev = [
+    "bili-live-cut[asr-vad]",
     "bili-live-cut[llm]", # 路由回归通过真实 SDK 验证请求，仅替换外部 HTTP 边界
-    "bili-live-cut[asr-whisper]", # 回归测试使用真实 CPU VAD/音频解码，不下载转写模型
-    "modelscope-hub==0.2.0", # 验证锁定 SDK 的文件清单与半下载失败边界
-    "Cython==3.2.9",
+    "huggingface-hub==2.5.0", # 验证便携版模型下载协议
+    "httpx2>=2.17.1,<3",
+    "modelscope-hub==0.7.3", # 验证锁定 SDK 的文件清单与半下载失败边界
+    "Cython==3.3.2",
     "pytest>=8.2",
-    "pytest-asyncio>=0.23",
+    "pytest-asyncio>=1.5",
     "pytest-mock>=3.14",
     "pytest-cov>=5.0",
     "pytest-timeout>=2.4,<3",
-    "pre-commit==4.6.2",
+    "pre-commit==4.7.0",
     "pip-audit>=2.7",
-    "ruff==0.16.10", # 与 .pre-commit-config.yaml 保持一致
+    "ruff==0.17.6", # 与 .pre-commit-config.yaml 保持一致
     "Pillow>=10.0",
     "build>=1.2",
     "check-manifest>=0.51",
@@ -89,7 +86,7 @@ blc = "app.cli:main"
 [dependency-groups]
 # uv 默认安装开发环境；复用 pip extras，避免维护两份依赖清单。
 # 构建工具与可复现 bootstrap wheel 构建器一致。
-dev = ["bili-live-cut[dev,web]", "setuptools==84.1.0", "wheel==0.47.0"]
+dev = ["bili-live-cut[dev,web]", "setuptools==84.2.1", "wheel==0.48.0"]
 
 [tool.uv]
 # 原生源文件或跳过开关变化后重新构建，避免复用不匹配的 editable wheel。
@@ -115,8 +112,17 @@ cache-keys = [
     { env = "BLC_SKIP_C_EXTENSIONS" },
 ]
 
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+torchaudio = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
 [build-system]
-requires = ["setuptools>=84.1.0", "Cython==3.2.9"]
+requires = ["setuptools>=84.2.1", "Cython==3.3.2"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
@@ -170,6 +176,7 @@ convention = "pep257"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests", "packaging/portable/tests"]
 addopts = "--tb=short -q"
 markers = [

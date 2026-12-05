@@ -11,6 +11,7 @@ type Selection = Schemas["ReanalysisSelection"];
 type Preview = Schemas["EditorialPreview"];
 const protections: Record<string, string> = {
   human_decision: "已有人工决定",
+  approved_draft: "当前或历史版本已有审批记录",
   active_claim: "已被人工领取",
   human_workflow: "存在人工草稿或历史",
   manual_bounds: "人工调整过边界",

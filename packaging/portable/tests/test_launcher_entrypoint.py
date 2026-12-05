@@ -484,7 +484,7 @@ def test_doctor_returns_zero_when_required_checks_pass(tmp_path: Path, monkeypat
     portable_python = tmp_path / "portable-python" / "python.exe"
     portable_python.parent.mkdir(parents=True)
     portable_python.write_bytes(b"fixture")
-    for engine_id in ("whisper", "paraformer", "sensevoice", "funasr_nano"):
+    for engine_id in ("qwen3_asr", "sensevoice", "funasr_nano"):
         engine_dir = tmp_path / "models" / engine_id
         engine_dir.mkdir(parents=True)
         (engine_dir / "model.bin").write_bytes(b"fixture")

@@ -266,6 +266,13 @@ def test_hotspot_asr_compute_runs_window_without_background(
     assert result["hotspot_asr"] is True
     assert calls == [(str(resolve_storage_path("segment.ts")), 25.0, 115.0)]
     assert result["attention_results"][0]["quality"]["state"] == "available"
+    timing = result["attention_results"][0]["asr_timing"]
+    assert (timing["scope"], timing["start"], timing["end"], timing["precision"]) == (
+        "hotspot_window",
+        25,
+        115,
+        "segment",
+    )
 
 
 @pytest.mark.parametrize("segment_offset", [0, 300])
@@ -331,7 +338,7 @@ def test_hotspot_asr_commit_requeues_background_and_updates_event(temp_db: None,
 
     assert event.transcript_text == "热点局部转写"
     evidence = json.loads(event.evidence_json)
-    assert evidence["items"][0]["id"] == "hotspot-asr:detector-v1:event-1"
+    assert evidence["items"][0]["id"] == f"hotspot-asr:detector-v1:event-1:segment:{segment_id}:25.0:115.0"
     local = evidence["items"][0]
     assert local["detail"]["segment_id"] == segment_id
     assert datetime.fromisoformat(local["start_ts"]) == _START.replace(tzinfo=UTC) + timedelta(
@@ -416,7 +423,7 @@ def test_hotspot_asr_for_merged_alias_updates_canonical_event(temp_db: None) -> 
     assert alias.status == HotspotStatus.MERGED
     assert alias.transcript_text is None
     evidence = json.loads(canonical.evidence_json or "{}")
-    assert evidence["items"][0]["id"] == f"hotspot-asr:{alias_key}"
+    assert evidence["items"][0]["id"] == f"hotspot-asr:{alias_key}:segment:{segment_id}:25.0:115.0"
     assert evidence["items"][0]["detail"]["segment_id"] == segment_id
     assert datetime.fromisoformat(evidence["items"][0]["start_ts"]) == _START.replace(tzinfo=UTC) + timedelta(
         seconds=25
@@ -438,18 +445,109 @@ def test_hotspot_asr_invalid_window_is_rejected(start: object, end: object) -> N
         )
 
 
+def test_same_detection_persists_each_window_and_updates_its_own_state(temp_db: None) -> None:
+    from app.analysis.event_enricher import build_event_evidence_bundle
+    from app.pipeline.workers.transcribe import commit_transcript
+
+    key = "detector-v1:event-1"
+    windows = [
+        {"event_key": key, "start_offset_s": start, "end_offset_s": end, "error": "旧错误"}
+        for start, end in [(45, 60), (60, 75)]
+    ]
+    context = json.dumps({"event_first": {"asr_mode": "hotspot", "attention_windows": windows}})
+    task_id, segment_id, session_id = _seed_pipeline_task(stage=TaskStatus.TRANSCRIBING, context_json=context)
+    with get_session() as db:
+        event = HotspotEvent(**_hotspot_payload(session_id))
+        event.transcript_text = "已失效的原文"
+        event.evidence_json = json.dumps(
+            {
+                "items": [
+                    {
+                        "id": f"hotspot-asr:{key}",
+                        "type": "asr",
+                        "excerpts": [event.transcript_text],
+                        "detail": {"segment_id": segment_id, **windows[0]},
+                    }
+                ]
+            }
+        )
+        db.add(event)
+    commit_transcript(
+        _lease(task_id, TaskStatus.TRANSCRIBING),
+        {
+            "hotspot_asr": True,
+            "segment_id": segment_id,
+            "session_id": session_id,
+            "attention_results": [
+                {**windows[0], "quality": {"state": "unavailable"}, "error": "本次失败"},
+                {**windows[1], "quality": {"state": "available"}, "text": "另一窗口独立的新原文", "error": None},
+            ],
+        },
+        1,
+    )
+    with get_session() as db:
+        event = db.exec(select(HotspotEvent)).one()
+        assert event.transcript_text == "另一窗口独立的新原文"
+        evidence = json.loads(event.evidence_json)["items"]
+        assert [(item["id"], item["excerpts"]) for item in evidence] == [
+            (f"hotspot-asr:{key}", []),
+            (f"hotspot-asr:{key}:segment:{segment_id}:60.0:75.0", [event.transcript_text]),
+        ]
+        states = json.loads(db.get(SegmentTask, task_id).context_json)["event_first"]["attention_windows"]
+        assert [(s["status"], s.get("error")) for s in states] == [("failed", "本次失败"), ("completed", None)]
+        source = build_event_evidence_bundle(db, event.id).source
+        assert source is not None
+        assert all("已失效的原文" not in item.excerpts for item in source.evidence)
+        assert [item.evidence_id for item in source.evidence if event.transcript_text in item.excerpts] == [
+            evidence[1]["id"]
+        ]
+
+
+def test_retry_keeps_distinct_segments_sparse_history_and_original_window_reference() -> None:
+    from app.pipeline.workers.transcribe import _merge_attention_evidence
+
+    first = RawSegment(
+        id=3, session_id=1, seq=0, file_path="first", start_ts=_START, end_ts=_START + timedelta(seconds=115.000625)
+    )
+    second = RawSegment(
+        id=4, session_id=1, seq=1, file_path="second", start_ts=_START, end_ts=_START + timedelta(seconds=115.000625)
+    )
+    bounds = {"start_offset_s": 25.0, "end_offset_s": 115.000625}
+    legacy = {
+        "id": "hotspot-asr:key",
+        "type": "asr",
+        "detail": {"segment_id": 3, **bounds, "end_offset_s": 115.001},
+        "excerpts": ["先前识别的原文"],
+    }
+    raw = json.dumps({"items": [legacy]})
+    raw, current = _merge_attention_evidence(raw, "key", {**bounds, "text": "第二段"}, "available", segment=second)
+    raw, current = _merge_attention_evidence(
+        raw, "key", bounds, "unavailable", segment=first, previous_text="先前识别的原文"
+    )
+    assert current == "第二段"
+    for _ in range(2):
+        raw, current = _merge_attention_evidence(raw, "key", {**bounds, "text": "重新识别"}, "available", segment=first)
+    items = json.loads(raw)["items"]
+    assert [(row["id"], row["excerpts"]) for row in items] == [
+        ("hotspot-asr:key:segment:4:25.0:115.000625", ["第二段"]),
+        ("hotspot-asr:key", ["重新识别"]),
+    ]
+    sparse = {**legacy, "detail": {"segment_id": 3}}
+    raw, _ = _merge_attention_evidence(json.dumps({"items": [sparse]}), "key", bounds, "unavailable", segment=first)
+    assert json.loads(raw)["items"][0] == sparse
+    assert len({row["id"] for row in json.loads(raw)["items"]}) == 2
+
+
 @pytest.mark.parametrize("known_start", [False, True])
 def test_hotspot_asr_time_uses_actual_segment_timezone_or_remains_unknown(known_start: bool) -> None:
     from app.pipeline.workers.transcribe import _merge_attention_evidence
 
     start = _START.replace(tzinfo=UTC).astimezone(timezone(timedelta(hours=8))) if known_start else None
     segment = RawSegment(id=7, session_id=1, seq=3, file_path="x.ts", start_ts=start)
-    payload = json.loads(
-        _merge_attention_evidence(
-            None, "event", {"start_offset_s": 25, "end_offset_s": 115}, "available", segment=segment
-        )
+    payload, _ = _merge_attention_evidence(
+        None, "event", {"start_offset_s": 25, "end_offset_s": 115}, "available", segment=segment
     )
-    item = payload["items"][0]
+    item = json.loads(payload)["items"][0]
     assert item["detail"]["segment_id"] == 7
     assert item["start_ts"] == (
         (_START.replace(tzinfo=UTC) + timedelta(seconds=25)).isoformat() if known_start else None
@@ -466,8 +564,11 @@ def test_attention_window_preserves_timezone_and_exact_segment_end() -> None:
         id=1, session_id=1, seq=0, file_path="x.ts", start_ts=_START, end_ts=_START + timedelta(seconds=120.0006)
     )
     peak = (_START.replace(tzinfo=UTC) + timedelta(seconds=110)).astimezone(timezone(timedelta(hours=8)))
-    windows = _build_hotspot_attention_windows(segment, [{"event_key": "event", "peak_ts": peak}])
-    assert len(windows) == 1
+    windows = _build_hotspot_attention_windows(
+        segment, [{"event_key": "event", "peak_ts": peak + timedelta(seconds=shift)} for shift in (0, 0, 1)]
+    )
+    assert len(windows) == 2
+    assert windows[1]["start_offset_s"] == windows[0]["start_offset_s"] + 1
     assert 0 <= windows[0]["start_offset_s"] < 110
     assert windows[0]["end_offset_s"] == 120.0006
 
@@ -476,7 +577,11 @@ def test_attention_window_preserves_timezone_and_exact_segment_end() -> None:
 def test_persisted_rounded_attention_end_recovers_before_real_asr(
     temp_db: None, tmp_path: Path, monkeypatch: MonkeyPatch, stored_end: float
 ) -> None:
-    from app.analysis.transcription.backends import FunASRBackend
+    import sys
+    from types import SimpleNamespace
+
+    import torch
+
     from app.analysis.transcription.pipeline import ASRPipeline
     from app.core.config import settings
     from app.db.entities import Transcript
@@ -512,19 +617,30 @@ def test_persisted_rounded_attention_end_recovers_before_real_asr(
         db.add(segment)
         db.add(HotspotEvent(**_hotspot_payload(session_id)))
     observed_durations: list[float] = []
+    words = [
+        "片尾仍有一段完整讲话，需要保留原文。",
+        "开场正在介绍今天的节目。",
+        "现在讨论第一轮的问题。",
+        "嘉宾开始回答第二轮提问。",
+        "今天的直播即将结束。",
+        "好。",
+    ]
 
     class ModelBoundary:
         def generate(self, **kwargs: object) -> list[dict[str, str]]:
             inputs = kwargs["input"]
             assert isinstance(inputs, list) and len(inputs) == 1
-            with wave.open(inputs[0], "rb") as audio:
-                observed_durations.append(audio.getnframes() / audio.getframerate())
-            return [{"text": "片尾仍有一段完整讲话，需要保留原文。"}]
+            assert isinstance(inputs[0], torch.Tensor) and inputs[0].ndim == 1
+            text = words[len(observed_durations)]
+            observed_durations.append(inputs[0].numel() / 16000)
+            return [{"text": text}]
 
-    backend = FunASRBackend(sensevoice=False)
-    monkeypatch.setattr(backend, "_load_funasr", lambda *, for_primary=False: ModelBoundary())
+    monkeypatch.setitem(sys.modules, "funasr", SimpleNamespace(AutoModel=lambda **kwargs: ModelBoundary()))
     monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
-    pipeline = ASRPipeline(primary_backend=backend)
+    monkeypatch.setattr(settings, "asr_vad_enabled", False)
+    monkeypatch.setattr(settings, "asr_sensevoice_enabled", False)
+    monkeypatch.setattr(settings, "asr_vad_max_segment_s", 30)
+    pipeline = ASRPipeline()
     if stored_end != round(duration, 3):
         with pytest.raises(ValueError, match="超出执行片段"):
             transcribe_compute(task_id, pipeline=pipeline)
@@ -551,7 +667,7 @@ def test_persisted_rounded_attention_end_recovers_before_real_asr(
     assert claimed.claimed_by is not None and claimed.lease_token is not None
     background = transcribe_compute(task_id, pipeline=pipeline)
     assert background["transcribed"] is True
-    assert observed_durations == [pytest.approx(duration - 110, abs=1 / 16000), duration]
+    assert observed_durations == pytest.approx([duration - 110, 30, 30, 30, 30, duration - 120], abs=1 / 16000)
     commit_transcript(TaskLease(task_id, claimed.claimed_by, claimed.lease_token, claimed.stage), background, 1)
     with get_session() as db:
         task = db.get(SegmentTask, task_id)
@@ -559,7 +675,7 @@ def test_persisted_rounded_attention_end_recovers_before_real_asr(
         assert task.claimed_by is None and task.lease_token is None
         transcripts = db.exec(select(Transcript)).all()
         assert len(transcripts) == 1 and transcripts[0].segment_id == segment_id
-        assert transcripts[0].final_text == "片尾仍有一段完整讲话，需要保留原文。"
+        assert transcripts[0].final_text == "\n".join(words[1:])
 
 
 def test_background_asr_still_runs_after_hotspot_pass(

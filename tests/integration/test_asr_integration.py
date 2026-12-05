@@ -1,200 +1,71 @@
-"""ASR 集成测试 (V0.1.12.2)。
-
-测试端到端 ASR Pipeline 场景:
-    1. 正常主模型识别
-    2. 局部复核
-    3. 差异过大保留基础文本
-    4. 主模型失败 fallback
-    5. SenseVoice 辅助特征
-    6. 辅助缺失降级
-    7. (需要真实模型的场景已标记为 skip)
-"""
-
 from __future__ import annotations
 
+import sys
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
-from app.analysis.transcription.backends import (
-    _compute_review_risk_score,
-    _merge_review_text,
-    _normalize_confidence_sentence,
-    _normalize_whisper_logprob,
-)
+import pytest
+
 from app.analysis.transcription.models import ASRSegmentResult, ASRTranscriptResult
 from app.analysis.transcription.pipeline import ASRPipeline
+from app.core.config import settings
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from _pytest.monkeypatch import MonkeyPatch
 
+@pytest.mark.parametrize("case", ["success", "empty", "repetition", "local_loop", "exception"])
+def test_nano_pipeline_keeps_primary_result_or_original_error(
+    case: str, monkeypatch: pytest.MonkeyPatch, pcm_wav: Path
+) -> None:
+    prefix = "".join(f"这是第{index}段正常内容，主播正在讲解当前画面。" for index in range(12))
+    suffix = "".join(f"之后主播继续讲解第{index}种玩法和队伍安排。" for index in range(12))
+    phrase = "等一下我们先看看"
+    inputs = {
+        "success": "现在开始讲解这一场比赛。",
+        "empty": "",
+        "repetition": phrase * 20,
+        "local_loop": prefix + phrase * 4 + suffix,
+    }
+    loads: list[str] = []
+    calls: list[str] = []
+    original = OSError("nano crashed")
 
-class TestPipelineIntegration:
-    """Pipeline 集成测试 (无需真实模型)。"""
+    class SDK:
+        def __init__(self, *, model: str, **kwargs: object) -> None:
+            loads.append(model)
 
-    def test_pipeline_construction(self) -> None:
-        """Pipeline 构造无异常。"""
-        pipeline = ASRPipeline()
-        assert pipeline is not None
+        def generate(self, **kwargs: object) -> list[dict[str, str]]:
+            calls.append(case)
+            if case == "exception":
+                raise original
+            return [{"text": inputs[case]}]
 
-    def test_review_risk_computation(self) -> None:
-        """复核风险评分计算。"""
-        seg = ASRSegmentResult(
-            start=0.0,
-            end=5.0,
-            text="",
-            confidence_available=False,
-        )
-        risk, reasons = _compute_review_risk_score(seg)
-        assert risk >= 0.5
-
-    def test_merge_decision(self) -> None:
-        """文本合并决策。"""
-        final, decision, _ = _merge_review_text("你好", "你好吗", 0.9)
-        assert final in ("你好", "你好吗")
-
-    def test_normalization(self) -> None:
-        """置信度归一化。"""
-        assert _normalize_confidence_sentence({"confidence": 0.85}) == 0.85
-        assert _normalize_confidence_sentence({"test": "无"}) is None
-
-    def test_whisper_logprob_mapping(self) -> None:
-        """Whisper avg_logprob 映射。"""
-        val = _normalize_whisper_logprob(0.0)
-        assert 0.0 <= val <= 1.0
-
-    def test_funasr_nano_is_default_primary(self, monkeypatch: MonkeyPatch, pcm_wav: Path) -> None:
-        """默认主引擎应直接调用 Fun-ASR-Nano，而不是 Paraformer。"""
-        from app.analysis.transcription import pipeline as pipeline_module
-
-        calls: list[str] = []
-
-        class FakePrimary:
-            nano_revision = "master"
-
-            def transcribe_funasr(self, _audio_path: str, _initial_prompt: str | None = None) -> ASRTranscriptResult:
-                calls.append("funasr")
-                return ASRTranscriptResult(
-                    text="Nano 主引擎文本",
-                    final_text="Nano 主引擎文本",
-                    backend="funasr-nano",
-                )
-
-            def transcribe(self, _audio_path: str, _initial_prompt: str | None = None) -> ASRTranscriptResult:
-                calls.append("paraformer")
-                return ASRTranscriptResult(text="不应调用")
-
-        monkeypatch.setattr(pipeline_module.settings, "asr_primary", "funasr_nano")
-        pipeline = ASRPipeline(primary_backend=FakePrimary())  # type: ignore[arg-type]
-
+    monkeypatch.delenv("BLC_MODELS_DIR", raising=False)
+    monkeypatch.setitem(sys.modules, "funasr", SimpleNamespace(AutoModel=SDK))
+    monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
+    monkeypatch.setattr(settings, "asr_sensevoice", False)
+    monkeypatch.setattr(settings, "asr_vad_enabled", False)
+    pipeline = ASRPipeline()
+    if case in {"empty", "repetition"}:
+        with pytest.raises(RuntimeError, match="ASREmptyOutput" if case == "empty" else "ASRQualityError"):
+            pipeline.transcribe(str(pcm_wav))
+    elif case == "exception":
+        with pytest.raises(OSError) as caught:
+            pipeline.transcribe(str(pcm_wav))
+        assert caught.value is original
+    else:
         result = pipeline.transcribe(str(pcm_wav))
-
-        assert result.text == "Nano 主引擎文本"
-        assert calls == ["funasr"]
-
-    def test_funasr_empty_falls_back_to_paraformer(self, monkeypatch: MonkeyPatch, pcm_wav: Path) -> None:
-        """Fun-ASR-Nano 空输出应先回退 Paraformer，并保留主引擎 provenance。"""
-        from app.analysis.transcription import pipeline as pipeline_module
-
-        class FakePrimary:
-            nano_revision = "master"
-
-            def transcribe_funasr(self, _audio_path: str, _initial_prompt: str | None = None) -> ASRTranscriptResult:
-                return ASRTranscriptResult(text="", backend="funasr-nano")
-
-            def transcribe(self, _audio_path: str, _initial_prompt: str | None = None) -> ASRTranscriptResult:
-                return ASRTranscriptResult(text="Paraformer 回退文本", backend="paraformer")
-
-        monkeypatch.setattr(pipeline_module.settings, "asr_primary", "funasr_nano")
-        pipeline = ASRPipeline(primary_backend=FakePrimary())  # type: ignore[arg-type]
-
-        result = pipeline.transcribe(str(pcm_wav))
-
-        assert result.final_text == "Paraformer 回退文本"
-        assert result.primary_backend == "funasr-nano"
-        assert result.fallback_backend == "paraformer"
-        assert result.fallback_trigger_reason == "primary_empty_output"
-        assert result.primary_error_type == "ASRQualityError"
-        assert result.final_text_source == "fallback"
-
-    def test_funasr_degenerate_repetition_falls_back_to_paraformer(
-        self, monkeypatch: MonkeyPatch, pcm_wav: Path
-    ) -> None:
-        """Nano 解码循环必须丢弃，并由 Paraformer 产生正式文本。"""
-        from app.analysis.transcription import pipeline as pipeline_module
-
-        class FakePrimary:
-            nano_revision = "master"
-
-            def transcribe_funasr(self, _audio_path: str, _initial_prompt: str | None = None) -> ASRTranscriptResult:
-                repeated = "等一下我们先看看" * 20
-                return ASRTranscriptResult(text=repeated, final_text=repeated, backend="funasr-nano")
-
-            def transcribe(self, _audio_path: str, _initial_prompt: str | None = None) -> ASRTranscriptResult:
-                return ASRTranscriptResult(text="Paraformer 给出的正常回退文本。", backend="paraformer")
-
-        monkeypatch.setattr(pipeline_module.settings, "asr_primary", "funasr_nano")
-        pipeline = ASRPipeline(primary_backend=FakePrimary())  # type: ignore[arg-type]
-
-        result = pipeline.transcribe(str(pcm_wav))
-
-        assert result.final_text == "Paraformer 给出的正常回退文本。"
-        assert result.fallback_backend == "paraformer"
-        assert result.fallback_trigger_reason == "primary_degenerate_repetition"
-        assert result.primary_error_type == "ASRQualityError"
-
-    def test_funasr_local_decode_loop_is_repaired_without_discarding_primary(
-        self, monkeypatch: MonkeyPatch, pcm_wav: Path
-    ) -> None:
-        """占比较小的局部 Nano 复读应折叠，不应丢弃整段主引擎文本。"""
-        from app.analysis.transcription import pipeline as pipeline_module
-
-        class FakePrimary:
-            nano_revision = "master"
-
-            def transcribe_funasr(self, _audio_path: str, _initial_prompt: str | None = None) -> ASRTranscriptResult:
-                prefix = "".join(f"这是第{index}段正常内容，主播正在讲解当前画面。" for index in range(12))
-                repeated = "等一下我们先看看" * 4
-                suffix = "".join(f"之后主播继续讲解第{index}种玩法和队伍安排。" for index in range(12))
-                text = prefix + repeated + suffix
-                return ASRTranscriptResult(text=text, final_text=text, backend="funasr-nano")
-
-            def transcribe(self, _audio_path: str, _initial_prompt: str | None = None) -> ASRTranscriptResult:
-                return ASRTranscriptResult(text="Paraformer 已消除局部复读。", backend="paraformer")
-
-        monkeypatch.setattr(pipeline_module.settings, "asr_primary", "funasr_nano")
-        pipeline = ASRPipeline(primary_backend=FakePrimary())  # type: ignore[arg-type]
-
-        result = pipeline.transcribe(str(pcm_wav))
-
-        assert result.final_text != "Paraformer 已消除局部复读。"
-        assert result.final_text.count("等一下我们先看看") == 2
+        assert result.base_text == inputs[case]
+        assert result.backend == result.primary_backend == "funasr-nano"
         assert result.fallback_backend == ""
-        assert result.metadata["repetition_repair"]["applied"] is True
-
-    def test_funasr_exception_provenance_survives_paraformer_fallback(
-        self, monkeypatch: MonkeyPatch, pcm_wav: Path
-    ) -> None:
-        """模型异常与空输出应使用不同回退原因，并保留原始异常类型。"""
-        from app.analysis.transcription import pipeline as pipeline_module
-
-        class FakePrimary:
-            nano_revision = "master"
-
-            def transcribe_funasr(self, _audio_path: str, _initial_prompt: str | None = None) -> ASRTranscriptResult:
-                raise RuntimeError("nano crashed")
-
-            def transcribe(self, _audio_path: str, _initial_prompt: str | None = None) -> ASRTranscriptResult:
-                return ASRTranscriptResult(text="Paraformer 异常回退文本。", backend="paraformer")
-
-        monkeypatch.setattr(pipeline_module.settings, "asr_primary", "funasr_nano")
-        pipeline = ASRPipeline(primary_backend=FakePrimary())  # type: ignore[arg-type]
-
-        result = pipeline.transcribe(str(pcm_wav))
-
-        assert result.fallback_trigger_reason == "primary_exception"
-        assert result.primary_error_type == "RuntimeError"
-        assert result.primary_error_message == "RuntimeError: nano crashed"
+        if case == "local_loop":
+            assert result.final_text == prefix + phrase * 2 + suffix
+            assert result.metadata["repetition_repair"]["applied"] is True
+        else:
+            assert result.final_text == inputs[case]
+    assert calls == [case]
+    assert loads == ["FunAudioLLM/Fun-ASR-Nano-2512"]
 
 
 class TestASRTranscriptResultIntegration:

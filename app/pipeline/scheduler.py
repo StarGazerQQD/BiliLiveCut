@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time as _time_mod
 from collections import Counter
+from contextlib import ExitStack
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -20,7 +21,7 @@ from app.core.config import settings
 from app.core.execution import resource_scope
 from app.core.media_usage import media_reference_scope
 from app.core.process_control import ProcessShutdownError
-from app.core.runtime_settings import configured_entry
+from app.core.runtime_settings import configured_execution
 from app.core.sanitize import safe_exception_summary
 from app.db.entities import (
     HighlightCandidate,
@@ -37,10 +38,11 @@ from app.db.notifications import log_after_commit
 from app.db.session import get_session
 from app.pipeline.heartbeat import clear_heartbeat_if_own, start_heartbeat_thread
 from app.pipeline.lease import LeaseLostError, TaskLease, still_owns_lease
-from app.pipeline.lifecycle import _WORKER_ID, finish_execution, now_utc, register_execution
+from app.pipeline.lifecycle import _WORKER_ID, finish_execution, now_utc, register_execution, release_task_resources
 from app.pipeline.stage_result import (
     enqueue_next,
     mark_failed,
+    record_queue_entry,
 )
 from app.pipeline.stale_recovery import resume_stage
 from app.pipeline.task_context import update_event_first_context
@@ -53,6 +55,8 @@ from app.pipeline.workers import (
 
 if TYPE_CHECKING:
     from sqlmodel import Session
+
+    from app.core.runtime_settings import ConfigurationSnapshot
 
 
 _waiting_counts: dict[str, tuple[dict[str, int], tuple[int, ...]]] = {}
@@ -490,6 +494,7 @@ def retry_expired() -> None:
             else:
                 res = resume_stage(task.failed_stage)
                 task.stage = res
+                record_queue_entry(task)
                 task.next_retry_at = None
                 log_after_commit(db, partial(_logger.info, "任务 %s 重试: %s -> %s", task.id, task.failed_stage, res))
             release_lease(task)
@@ -497,16 +502,41 @@ def retry_expired() -> None:
             db.add(task)
 
 
-@configured_entry
-def execute_task(task_id: int, active_stage_val: str, lease_token: str | None = None) -> None:
+def execute_task(
+    task_id: int,
+    active_stage_val: str,
+    lease_token: str | None = None,
+    *,
+    snapshot: ConfigurationSnapshot | None = None,
+    claim: SegmentTask | None = None,
+) -> None:
+    """领取和执行共用配置，初始化失败时撤回尚未运行的领取。"""
+    from app.core.resource_budget import reserved_asr_scope
+    from app.pipeline.claiming import release_unstarted_claim
+
+    try:
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(configured_execution(fresh=True, snapshot=snapshot))
+                if claim is not None and active_stage_val == TaskStatus.TRANSCRIBING:
+                    stack.enter_context(reserved_asr_scope())
+                hb_stop = start_heartbeat_thread(task_id, lease_token, active_stage_val)
+            except BaseException:
+                release_unstarted_claim(claim, resume_stage(active_stage_val))
+                raise
+            _execute_task(task_id, active_stage_val, lease_token, hb_stop)
+    finally:
+        release_task_resources(task_id, lease_token)
+
+
+def _execute_task(task_id: int, active_stage_val: str, lease_token: str | None, hb_stop: threading.Event) -> None:
     """执行耗时任务, 传递 lease_token 用于条件提交。
 
     流程:
-    1. 启动心跳线程
-    2. 构建 TaskLease
-    3. 分发到对应阶段 Worker (run_transcribe/analyze/render/publish)
-    4. 处理 LeaseLostError 和通用异常
-    5. 清理心跳和资源
+    1. 使用已启动的心跳构建 TaskLease
+    2. 分发到对应阶段 Worker (run_transcribe/analyze/render/publish)
+    3. 处理 LeaseLostError 和通用异常
+    4. 清理心跳和资源
 
     :param task_id: SegmentTask ID。
     :param active_stage_val: 活跃阶段 (如 TRANSCRIBING)。
@@ -517,10 +547,8 @@ def execute_task(task_id: int, active_stage_val: str, lease_token: str | None = 
     _logger = logging.getLogger(__name__)
 
     t0 = _time_mod.time()
-    hb_stop: threading.Event | None = None
     lease: TaskLease | None = None
     try:
-        hb_stop = start_heartbeat_thread(task_id, lease_token, active_stage_val)
         lease = TaskLease(
             task_id=task_id, worker_id=_WORKER_ID, lease_token=lease_token, expected_stage=active_stage_val
         )
@@ -604,23 +632,13 @@ def execute_task(task_id: int, active_stage_val: str, lease_token: str | None = 
             elif t is not None:
                 _logger.warning("stale_result_discarded: task=%s 已失去租约, 丢弃失败结果", task_id)
     finally:
-        if hb_stop is not None:
-            hb_stop.set()
-        clear_heartbeat_if_own(task_id, lease_token)
-        # V0.1.13: Release tracked resources
-        from app.pipeline.lifecycle import _task_resources, _task_resources_lock
-
-        if _task_resources_lock is None:
-            _task_resources_lock = threading.Lock()
-        with _task_resources_lock:
-            task_cost = _task_resources.pop((task_id, lease_token), None)
-        if task_cost:
-            from app.core.resource_budget import release_resources
-
-            release_resources(**task_cost)
-        if lease is not None:
-            finish_execution(lease.task_id, lease.lease_token)
-            settle_cancellation(lease)
+        hb_stop.set()
+        try:
+            clear_heartbeat_if_own(task_id, lease_token)
+        finally:
+            if lease is not None:
+                finish_execution(lease.task_id, lease.lease_token)
+                settle_cancellation(lease)
 
 
 def settle_cancellation(lease: TaskLease) -> None:

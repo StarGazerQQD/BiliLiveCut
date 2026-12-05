@@ -23,6 +23,21 @@ from app.db.session import get_session
 
 _LOCK = RLock()
 _REVISION = "configuration_revision"
+_RETIRED_ASR_KEYS = {
+    "asr_resource_policy",
+    "whisper_model",
+    "whisper_device",
+    "whisper_compute_type",
+    "asr_funasr_review",
+    "asr_fallback_whisper",
+    "asr_review_risk_threshold",
+    "asr_review_device",
+    "asr_fallback_device",
+    "asr_review_max_concurrency",
+    "asr_fallback_max_concurrency",
+    "asr_review_keep_loaded",
+    "asr_fallback_keep_loaded",
+}
 SECRETS = {
     "admin_password",
     "reviewer_accounts_json",
@@ -79,7 +94,7 @@ class ConfigurationConflict(ValueError):
 
 
 def _known_keys() -> set[str]:
-    return set(Settings.model_fields) | set(RuntimeOptions.model_fields)
+    return (set(Settings.model_fields) | set(RuntimeOptions.model_fields)) - _RETIRED_ASR_KEYS
 
 
 def _decode(key: str, value: str) -> JsonValue:
@@ -111,6 +126,17 @@ def _read_rows(db: Session | None = None) -> tuple[dict[str, str], int]:
     values = {row.key: row.value for row in rows if row.key not in BOOTSTRAP}
     revision = int(values.pop(_REVISION, "0"))
     return values, revision
+
+
+def read_asr_configuration(db: Session) -> Settings:
+    """读取当前事务中的转写配置，供独立诊断使用。"""
+    from app.models.configuration import validate_asr_selection
+
+    stored, _ = _read_rows(db)
+    core, _ = _validated(stored)
+    if core.asr_primary == "openai_compatible" and core.asr_remote_route_id:
+        validate_asr_selection(db, core)
+    return core
 
 
 def reload_configuration() -> None:
@@ -178,6 +204,8 @@ def configuration_transaction(revision: int | None = None) -> Iterator[tuple[Ses
 def save_configuration(change: ConfigurationChange) -> dict[str, JsonValue]:
     """完整验证后在一个 SQLite 事务内保存，非法或冲突请求零写入。"""
     requested = set(change.values) | set(change.clear) | set(change.reset)
+    if change.values.get("asr_primary") in ("paraformer", "whisper"):
+        raise ValueError("该本地转写引擎已退出支持，请选择 Nano、Qwen 或已配置的远程服务")
     unknown = requested - _known_keys()
     if unknown:
         raise ValueError("存在未注册的配置项")
@@ -343,6 +371,8 @@ def _configuration_view(
     schemas = Settings.model_json_schema()["properties"] | RuntimeOptions.model_json_schema()["properties"]
     fields: list[JsonValue] = []
     for key, schema in schemas.items():
+        if key in _RETIRED_ASR_KEYS:
+            continue
         secret = key in SECRETS
         group = _group(key)
         reason = BOOTSTRAP.get(key)
@@ -371,7 +401,9 @@ def _configuration_view(
                 "scope": "new_room_default" if room_default else "global",
                 "type": "object" if key == "scoring_configuration" else schema.get("type", "string"),
                 "schema": ScoringOptions.model_json_schema() if key == "scoring_configuration" else None,
-                "enum": schema.get("enum"),
+                "enum": [name for name in schema["enum"] if name not in ("paraformer", "whisper")]
+                if key == "asr_primary"
+                else schema.get("enum"),
                 "minimum": schema.get("minimum"),
                 "maximum": schema.get("maximum"),
                 "default": None if secret else schema.get("default", baseline[key]),

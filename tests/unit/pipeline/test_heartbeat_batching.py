@@ -4,6 +4,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 import pytest
 from loguru import logger
@@ -15,6 +16,9 @@ from app.db import session as database
 from app.db.entities import SegmentTask, TaskStatus
 from app.db.session import get_session
 from app.pipeline import heartbeat
+
+if TYPE_CHECKING:
+    from pytest import MonkeyPatch
 
 
 def seed_tasks(count: int) -> list[int]:
@@ -38,6 +42,44 @@ def wait_for_worker_exit() -> None:
     with heartbeat._CONDITION:
         assert heartbeat._CONDITION.wait_for(lambda: heartbeat._worker is None, timeout=5)
         assert not heartbeat._REGISTRATIONS
+
+
+def test_heartbeat_start_failure_returns_claim_and_next_claim_starts_worker(
+    temp_db: None, monkeypatch: MonkeyPatch
+) -> None:
+    from app.pipeline.claiming import pop_and_claim
+    from app.pipeline.scheduler import execute_task
+
+    wait_for_worker_exit()
+    with get_session() as db:
+        db.add(SegmentTask(segment_id=1, session_id=1, stage=TaskStatus.QUEUED_FOR_ANALYSIS))
+    claim = pop_and_claim(TaskStatus.QUEUED_FOR_ANALYSIS)
+    assert claim is not None
+    start = threading.Thread.start
+
+    def fail_heartbeat(worker: threading.Thread) -> None:
+        if worker.name == "lease-heartbeats":
+            raise RuntimeError("cannot start heartbeat thread")
+        start(worker)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(threading.Thread, "start", fail_heartbeat)
+        with pytest.raises(RuntimeError, match="cannot start heartbeat thread"):
+            execute_task(claim.id, claim.stage, claim.lease_token, claim=claim)
+    wait_for_worker_exit()
+    with get_session() as db:
+        task = db.get(SegmentTask, claim.id)
+        assert task is not None and task.stage == TaskStatus.QUEUED_FOR_ANALYSIS
+        assert task.attempts == 0 and task.lease_token is None
+
+    retry = pop_and_claim(TaskStatus.QUEUED_FOR_ANALYSIS)
+    assert retry is not None and retry.id == claim.id and retry.attempts == 1
+    stop = heartbeat.start_heartbeat_thread(retry.id, retry.lease_token, retry.stage)
+    try:
+        assert heartbeat._worker is not None and heartbeat._worker.is_alive()
+    finally:
+        stop.set()
+        wait_for_worker_exit()
 
 
 def test_many_leases_share_bounded_batch_updates(temp_db: None, monkeypatch: pytest.MonkeyPatch) -> None:

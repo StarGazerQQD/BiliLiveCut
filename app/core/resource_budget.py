@@ -10,12 +10,33 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import TYPE_CHECKING
 
-# ── 全局资源上限 ────────────────────────────────────────────────────────────
-GLOBAL_CPU_TASKS_MAX = 2
-GLOBAL_GPU_TASKS_MAX = 1
-GLOBAL_MEMORY_BUDGET_MB = 4096
-GLOBAL_VRAM_BUDGET_MB = 2048
+from app.core.runtime_settings import process_settings
+
+if TYPE_CHECKING:
+    from app.core.config import Settings
+
+_reserved_asr: ContextVar[bool] = ContextVar("reserved_worker_asr", default=False)
+
+
+@contextmanager
+def reserved_asr_scope() -> Iterator[None]:
+    """将已领取的资源随同一次转写或预加载传至进程池。"""
+    token = _reserved_asr.set(True)
+    try:
+        yield
+    finally:
+        _reserved_asr.reset(token)
+
+
+def asr_has_reservation() -> bool:
+    """检查当前执行是否已由分段调度器按设备预留额度。"""
+    return _reserved_asr.get()
+
 
 # ── 任务阶段资源预估 ────────────────────────────────────────────────────────
 # 各阶段在 CPU / GPU 模式下的资源消耗估算。
@@ -24,25 +45,27 @@ _TASK_COST: dict[str, dict[str, dict[str, int | float]]] = {
         "cpu": {
             "cpu": 1,
             "gpu": 0,
-            "memory_mb": 1500,
+            "memory_mb": 5632,
             "vram_mb": 0,
         },
         "gpu": {
-            "cpu": 0,
+            "cpu": 1,
             "gpu": 1,
-            "memory_mb": 500,
-            "vram_mb": 2000,
+            "memory_mb": 5632,
+            "vram_mb": 4096,
         },
+        "remote": {"cpu": 1, "gpu": 0, "memory_mb": 200, "vram_mb": 0},
     },
     "analysis": {
         "cpu": {
-            "cpu": 0,
+            "cpu": 1,
             "gpu": 0,
             "memory_mb": 200,
             "vram_mb": 0,
         },
     },
     "render": {
+        "gpu": {"cpu": 1, "gpu": 1, "memory_mb": 500, "vram_mb": 256},
         "cpu": {
             "cpu": 1,
             "gpu": 0,
@@ -59,6 +82,38 @@ _TASK_COST: dict[str, dict[str, dict[str, int | float]]] = {
         },
     },
 }
+
+
+def asr_budget_device(config: Settings) -> str:
+    """按主引擎和实际启用的辅助引擎预留设备，远程转写只占本地解码资源。"""
+    if config.asr_primary == "openai_compatible":
+        return "remote"
+    auxiliary = config.asr_sensevoice_enabled and config.asr_sensevoice
+    if config.asr_primary_device.startswith("cuda") or auxiliary and config.asr_auxiliary_device.startswith("cuda"):
+        return "gpu"
+    return "cpu"
+
+
+def background_task_cost(stage: str, config: Settings) -> dict[str, int | float]:
+    """按任务使用的模型或视频编码设备核算同一份配额。"""
+    if stage == "asr":
+        return get_task_cost(stage, asr_budget_device(config))
+    return get_task_cost(stage, "gpu" if stage == "render" and config.clip_video_encoder != "cpu" else "cpu")
+
+
+def asr_slot_limit(config: Settings, limits: Settings) -> int:
+    """按模型所需额度计算池的容量，设备配置与当前资源上限分别取值。"""
+    cost = background_task_cost("asr", config)
+    capacity = limits.asr_task_max_concurrency
+    for resource, limit in (
+        ("cpu", limits.worker_cpu_slots),
+        ("gpu", limits.worker_gpu_slots),
+        ("memory_mb", limits.worker_memory_budget_mb),
+        ("vram_mb", limits.worker_vram_budget_mb),
+    ):
+        if cost[resource]:
+            capacity = min(capacity, int(limit // cost[resource]))
+    return capacity
 
 
 def get_task_cost(stage: str, device: str = "cpu") -> dict[str, int | float]:
@@ -82,7 +137,7 @@ class ResourceBudget:
     """全局资源预算追踪器。
 
     以线程安全的方式管理 CPU / GPU / 内存 / 显存的并发占用,
-    所有操作受模块级上限常量约束。
+    已领取的资源持续保留，新请求按当前配置判断。
     """
 
     def __init__(self) -> None:
@@ -123,6 +178,8 @@ class ResourceBudget:
         gpu: int = 0,
         memory_mb: float = 0.0,
         vram_mb: float = 0.0,
+        *,
+        recording: bool = False,
     ) -> bool:
         """尝试预留资源。若资源不足则不做任何修改。
 
@@ -132,6 +189,7 @@ class ResourceBudget:
         :param vram_mb: 需要的显存(MB)。
         :returns: 资源充足并预留成功返回 ``True``,否则返回 ``False``。
         """
+        limits = process_settings()
         with self._lock:
             new_cpu = self._cpu_tasks + cpu
             new_gpu = self._gpu_tasks + gpu
@@ -139,10 +197,10 @@ class ResourceBudget:
             new_vram = self._vram_mb + vram_mb
 
             if (
-                new_cpu > GLOBAL_CPU_TASKS_MAX
-                or new_gpu > GLOBAL_GPU_TASKS_MAX
-                or new_mem > GLOBAL_MEMORY_BUDGET_MB
-                or new_vram > GLOBAL_VRAM_BUDGET_MB
+                (cpu and new_cpu > limits.worker_cpu_slots - int(recording))
+                or (gpu and new_gpu > limits.worker_gpu_slots)
+                or (memory_mb and new_mem > limits.worker_memory_budget_mb)
+                or (vram_mb and new_vram > limits.worker_vram_budget_mb)
             ):
                 return False
 
@@ -172,17 +230,18 @@ class ResourceBudget:
             self._memory_mb = max(0.0, self._memory_mb - memory_mb)
             self._vram_mb = max(0.0, self._vram_mb - vram_mb)
 
-    def available(self) -> dict[str, int | float]:
+    def available(self, *, recording: bool = False) -> dict[str, int | float]:
         """返回当前可用的各类资源余量。
 
         :returns: 包含 ``cpu`` / ``gpu`` / ``memory_mb`` / ``vram_mb`` 可用余量的字典。
         """
+        limits = process_settings()
         with self._lock:
             return {
-                "cpu": GLOBAL_CPU_TASKS_MAX - self._cpu_tasks,
-                "gpu": GLOBAL_GPU_TASKS_MAX - self._gpu_tasks,
-                "memory_mb": GLOBAL_MEMORY_BUDGET_MB - self._memory_mb,
-                "vram_mb": GLOBAL_VRAM_BUDGET_MB - self._vram_mb,
+                "cpu": max(0, limits.worker_cpu_slots - int(recording) - self._cpu_tasks),
+                "gpu": max(0, limits.worker_gpu_slots - self._gpu_tasks),
+                "memory_mb": max(0, limits.worker_memory_budget_mb - self._memory_mb),
+                "vram_mb": max(0, limits.worker_vram_budget_mb - self._vram_mb),
             }
 
 
@@ -190,11 +249,18 @@ class ResourceBudget:
 _budget = ResourceBudget()
 
 
+def available_resources(*, recording: bool = False) -> dict[str, int | float]:
+    """读取本进程的后台任务预算余量。"""
+    return _budget.available(recording=recording)
+
+
 def acquire_resources(
     cpu: int = 0,
     gpu: int = 0,
     memory_mb: float = 0.0,
     vram_mb: float = 0.0,
+    *,
+    recording: bool = False,
 ) -> bool:
     """便捷函数:尝试预留资源。
 
@@ -204,7 +270,7 @@ def acquire_resources(
     :param vram_mb: 需要的显存(MB)。
     :returns: 资源充足并预留成功返回 ``True``,否则返回 ``False``。
     """
-    return _budget.acquire(cpu=cpu, gpu=gpu, memory_mb=memory_mb, vram_mb=vram_mb)
+    return _budget.acquire(cpu=cpu, gpu=gpu, memory_mb=memory_mb, vram_mb=vram_mb, recording=recording)
 
 
 def release_resources(

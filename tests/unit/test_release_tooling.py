@@ -348,7 +348,7 @@ def test_source_manifest_job_installs_pinned_cython() -> None:
     steps = release_workflow["jobs"]["build-sdist"]["steps"]
     install_step = next(step for step in steps if step.get("name") == "Install build tools")
 
-    assert "Cython==3.2.9" in install_step["run"]
+    assert "Cython==3.3.2" in install_step["run"]
     assert "--no-build-isolation" in next(
         step["run"] for step in steps if step.get("name") == "Validate source manifest"
     )
@@ -366,8 +366,8 @@ def test_direct_setup_builds_install_declared_backend_requirements() -> None:
                 command = step.get("run", "")
                 if "python setup.py build_ext --inplace" in command:
                     matched_commands.append(command)
-                    assert '"setuptools>=84.1.0"' in command
-                    assert '"Cython==3.2.9"' in command
+                    assert '"setuptools>=84.2.1"' in command
+                    assert '"Cython==3.3.2"' in command
 
     assert len(matched_commands) == 2
 

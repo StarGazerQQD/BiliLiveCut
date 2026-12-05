@@ -78,7 +78,7 @@ def check_engine_pack_info() -> None:
     - artifact_class 必须显式存在 — 缺失或为 fixture → 失败
     - format_version == 当前 Engine Pack Schema
     - content_manifest_sha256 / model_lock_sha256 非空且 64 hex
-    - expected_engine_ids 为 [whisper, paraformer, sensevoice, funasr_nano]
+    - expected_engine_ids 与锁定的模型目录一致
     - engine_pack_api_version / model_set_version 存在
     - size_bytes >= 500 MB (排除 fixture)
 
@@ -147,6 +147,8 @@ def _generate_default_engine_pack_info() -> dict:
 
     :returns: 默认占位字典。
     """
+    from blc_portable.engine_pack.manifest import get_all_engine_ids
+
     return {
         "format_version": ENGINE_PACK_SCHEMA_VERSION,
         "artifact_class": "fixture",
@@ -163,7 +165,7 @@ def _generate_default_engine_pack_info() -> dict:
         "source_commit": "",
         "builder_commit": "",
         "build_timestamp": "",
-        "expected_engine_ids": ["whisper", "paraformer", "sensevoice", "funasr_nano"],
+        "expected_engine_ids": get_all_engine_ids(),
     }
 
 

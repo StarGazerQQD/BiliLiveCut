@@ -17,6 +17,20 @@ import yaml
 from scripts import ci_gate
 
 
+@pytest.mark.parametrize("workflow_name", ["ci", "codeql", "docker", "docs", "frontend", "tagged-install-verification"])
+def test_integration_branch_triggers_project_checks(workflow_name: str) -> None:
+    path = ci_gate.REPO_ROOT / ".github/workflows" / f"{workflow_name}.yml"
+    events = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["on"]
+    expected = {"main", "develop/v0.2.0"}
+    pull_request = events["pull_request"]
+    if workflow_name == "frontend":
+        assert "branches" not in pull_request and "branches-ignore" not in pull_request
+    else:
+        assert expected <= set(pull_request["branches"])
+    if workflow_name != "tagged-install-verification":
+        assert expected <= set(events["push"]["branches"])
+
+
 def test_hook_tool_versions_match_development_and_ci() -> None:
     root = ci_gate.REPO_ROOT
     config = yaml.safe_load((root / ".pre-commit-config.yaml").read_text(encoding="utf-8"))

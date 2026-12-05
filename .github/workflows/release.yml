@@ -39,7 +39,7 @@ jobs:
     name: "Validate tag"
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -55,12 +55,12 @@ jobs:
     needs: validate-tag
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -71,10 +71,10 @@ jobs:
 
       - name: Install dev dependencies
         run: |
-          python -m pip install --upgrade pip "setuptools>=84.1.0" "Cython==3.2.9"
+          python -m pip install --upgrade pip "setuptools>=84.2.1" "Cython==3.3.2"
           pip install -e ".[dev,web]" --index-url https://pypi.org/simple
           python setup.py build_ext --inplace
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -103,16 +103,16 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -120,7 +120,7 @@ jobs:
 
       - name: Install build tools
         run: |
-          python -m pip install --upgrade pip build wheel check-manifest twine Cython==3.2.9
+          python -m pip install --upgrade pip build wheel check-manifest twine Cython==3.3.2
 
       - name: Validate source manifest
         run: check-manifest --no-build-isolation --ignore ".cursor/*,.cursor/rules/*,.dockerignore"
@@ -164,7 +164,7 @@ jobs:
           sha256sum -c SHA256SUMS
 
       - name: Upload sdist artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sdist
           path: dist/*
@@ -178,16 +178,16 @@ jobs:
     needs: test
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -196,7 +196,7 @@ jobs:
       - name: Build source payload
         run: |
           python -m pip install --upgrade pip
-          pip install setuptools Cython==3.2.9
+          pip install setuptools Cython==3.3.2
           cd packaging/portable
           python build_payload.py
         timeout-minutes: 20
@@ -243,7 +243,7 @@ jobs:
         timeout-minutes: 2
 
       - name: Upload Payload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: payload
           path: |
@@ -259,14 +259,14 @@ jobs:
     needs: build-payload
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12.8"
+          python-version: "3.12.10"
 
       - name: Prepare relocatable Python 3.12 runtime
         shell: pwsh
@@ -280,7 +280,7 @@ jobs:
         timeout-minutes: 5
 
       - name: Download Payload
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: payload
           path: packaging/portable/dist/payload/
@@ -288,7 +288,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pyinstaller setuptools==84.1.0 wheel==0.47.0
+          pip install pyinstaller setuptools==84.2.1 wheel==0.48.0
           pip install -e ".[dev,web]"
         timeout-minutes: 10
 
@@ -344,7 +344,7 @@ jobs:
         timeout-minutes: 5
 
       - name: Set up Python 3.11 for offline validation
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
 
@@ -360,14 +360,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Error "Python 3.11 offline install failed"; exit 1 }
           & $venvPython -m pip check
           if ($LASTEXITCODE -ne 0) { Write-Error "Python 3.11 pip check failed"; exit 1 }
-          & $venvPython -c "import importlib.metadata as m; assert m.version('pip') == '26.2', m.version('pip'); print('pip', m.version('pip'))"
+          & $venvPython -c "import importlib.metadata as m; assert m.version('pip') == '26.3', m.version('pip'); print('pip', m.version('pip'))"
           if ($LASTEXITCODE -ne 0) { Write-Error "Python 3.11 locked pip version check failed"; exit 1 }
           & $venvPython -c "import brotli, fastapi, funasr, loguru, modelscope, playwright, psutil, pydantic_settings, sqlmodel, torch, torchaudio, uvicorn; assert psutil.virtual_memory().total > 0"
           if ($LASTEXITCODE -ne 0) { Write-Error "Python 3.11 runtime import smoke failed"; exit 1 }
         timeout-minutes: 15
 
       - name: Upload Lite EXE
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-lite
           path: |
@@ -378,7 +378,7 @@ jobs:
           retention-days: 1
 
       - name: Upload Full ZIP
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-full
           path: |
@@ -396,14 +396,14 @@ jobs:
     needs: build-windows-lite
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12.8"
+          python-version: "3.12.10"
 
       - name: Build Fixture Engine Pack for smoke tests
         shell: pwsh
@@ -415,19 +415,19 @@ jobs:
           if (-not $fixturePack) { Write-Error "Fixture Engine Pack not found"; exit 1 }
 
       - name: Download Lite EXE
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-lite
           path: smoke/lite/
 
       - name: Download Full ZIP
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-full
           path: smoke/full/
 
       - name: Download Payload
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: payload
           path: smoke/payload/
@@ -481,7 +481,7 @@ jobs:
         timeout-minutes: 45
 
       - name: Set up actual Python 3.14 for unsupported-version smoke
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
 
@@ -571,7 +571,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Full Bundle launcher dependency install failed" }
             & $venvPython -m pip check
             if ($LASTEXITCODE -ne 0) { throw "Full Bundle pip check failed" }
-            & $venvPython -c "import importlib.metadata as m; assert m.version('pip') == '26.2', m.version('pip'); print('pip', m.version('pip'))"
+            & $venvPython -c "import importlib.metadata as m; assert m.version('pip') == '26.3', m.version('pip'); print('pip', m.version('pip'))"
             if ($LASTEXITCODE -ne 0) { throw "Full Bundle locked pip version check failed" }
             & $venvPython -c "import brotli, fastapi, funasr, loguru, modelscope, playwright, psutil, pydantic_settings, sqlmodel, torch, torchaudio, uvicorn; assert psutil.virtual_memory().total > 0"
             if ($LASTEXITCODE -ne 0) { throw "Full Bundle runtime import smoke failed" }
@@ -593,6 +593,7 @@ jobs:
               Sort-Object LastWriteTime -Descending | Select-Object -First 1
             if (-not $fixturePack) { throw "Fixture Engine Pack not found" }
 
+            $env:BLC_RELEASE_SMOKE_FIXTURE_PACK = "1"
             $stdoutLog = "$root\frozen-launcher.stdout.log"
             $stderrLog = "$root\frozen-launcher.stderr.log"
             $launcherProcess = Start-Process -FilePath "$root\BiliLiveCut-Portable.exe" `
@@ -609,6 +610,15 @@ jobs:
             Get-Content $stderrLog -ErrorAction SilentlyContinue | Out-Host
             if (-not (Test-Path $installedManifest)) {
               throw "Frozen Full launcher did not complete Fixture Engine Pack preparation"
+            }
+            $installed = Get-Content -LiteralPath $installedManifest -Raw | ConvertFrom-Json -AsHashtable
+            if ($installed.engines.Count -ne 1 -or -not $installed.engines.ContainsKey("funasr_nano")) {
+              throw "Default Full install must contain only Fun-ASR-Nano"
+            }
+            foreach ($optionalModel in "qwen3_asr", "sensevoice") {
+              if (Test-Path -LiteralPath (Join-Path "$root/models" $optionalModel)) {
+                throw "Default Full install created an unselected model: $optionalModel"
+              }
             }
             Write-Output "Frozen Full launcher model preparation OK"
           }
@@ -636,25 +646,25 @@ jobs:
     needs: [build-sdist, build-windows-lite, smoke-test]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
 
       - name: Download sdist
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sdist
           path: dist/sdist/
 
       - name: Download Lite EXE
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-lite
           path: dist/lite/
 
       - name: Download Full ZIP
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-full
           path: dist/full/

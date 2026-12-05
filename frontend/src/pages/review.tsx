@@ -40,6 +40,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { EditorialResult } from "@/components/editorial-result";
+import { SourceLocationButton } from "@/components/source-location";
 
 export const decisions = [
   ["approved_solo", "独立成片"],
@@ -63,6 +64,8 @@ export function ReviewQueuePage() {
   const offset = number(params.get("offset"));
   const mine = params.get("mine") === "1";
   const [selected, setSelected] = useState<number[]>([]);
+  const [batchReason, setBatchReason] = useState("");
+  const [batchGoal, setBatchGoal] = useState("");
   const [audit, setAudit] = useState(false);
   const query = useApi(
     `/review/api/queue?status=${status}&mine=${mine}&limit=30&offset=${offset}`,
@@ -84,10 +87,23 @@ export function ReviewQueuePage() {
   async function batch(kind: string) {
     const result = await action.mutateAsync({
       path: "/api/candidates/batch",
-      body: { action: kind, candidate_ids: selected },
+      body: {
+        action: kind,
+        candidate_ids: selected,
+        ...(["approve", "reject"].includes(kind)
+          ? {
+              reason: batchReason.trim() || undefined,
+              goal: batchGoal.trim() || undefined,
+            }
+          : {}),
+      },
     });
     const failures = rows(obj(result).failed);
     setSelected(failures.map((entry) => number(entry.candidate_id)));
+    if (!failures.length) {
+      setBatchReason("");
+      setBatchGoal("");
+    }
     if (failures.length)
       toast.error(
         failures
@@ -147,6 +163,24 @@ export function ReviewQueuePage() {
           <span className="mr-auto text-sm">
             已选择 {selected.length} 个候选
           </span>
+          <label>
+            批量审核原因
+            <input
+              className="native-select"
+              value={batchReason}
+              maxLength={2000}
+              onChange={(e) => setBatchReason(e.target.value)}
+            />
+          </label>
+          <label>
+            编辑目标
+            <input
+              className="native-select"
+              value={batchGoal}
+              maxLength={200}
+              onChange={(e) => setBatchGoal(e.target.value)}
+            />
+          </label>
           {[
             ["approve", "通过并渲染"],
             ["reject", "拒绝"],
@@ -418,6 +452,7 @@ function ReviewEditor() {
   const draft = useDraft<Row>(`review-${id}`, {
     decision: serverDraft.decision || "hold",
     reason: serverDraft.reason || "",
+    goal: serverDraft.goal || "",
   });
   const video = useRef<HTMLVideoElement>(null);
   const [side, setSide] = useState("both");
@@ -530,6 +565,23 @@ function ReviewEditor() {
                 </span>
               </div>
             </div>
+            {auth.role === "admin" && candidate.session_id != null && (
+              <Button asChild variant="outline">
+                <Link
+                  to={`/sessions?session=${Number(candidate.session_id)}&candidate=${id}`}
+                >
+                  打开候选多段剪辑草稿
+                </Link>
+              </Button>
+            )}
+            {data.source_location !== undefined && (
+              <SourceLocationButton
+                value={data.source_location}
+                restricted={
+                  obj(data.viewer).role !== "admin" || auth.role === "reviewer"
+                }
+              />
+            )}
             <Card className="gap-0 py-0">
               <CardContent className="p-5">
                 <h2 className="mb-4 text-sm font-semibold">音频波形</h2>
@@ -615,9 +667,12 @@ function ReviewEditor() {
                     variant="outline"
                     disabled={disabled}
                     onClick={() =>
-                      void write("adjust", { side, adjust_s: adjust }).catch(
-                        () => {},
-                      )
+                      void write("adjust", {
+                        side,
+                        adjust_s: adjust,
+                        reason: draft.value.reason,
+                        goal: draft.value.goal,
+                      }).catch(() => {})
                     }
                   >
                     移动 {adjust} 秒
@@ -632,6 +687,8 @@ function ReviewEditor() {
                         void write("adjust", {
                           side,
                           adjust_s: side === "start" ? -seconds : seconds,
+                          reason: draft.value.reason,
+                          goal: draft.value.goal,
                         }).catch(() => {})
                       }
                     >
@@ -748,6 +805,17 @@ function ReviewEditor() {
                   disabled={disabled}
                   onChange={(next) =>
                     draft.update({ ...draft.value, decision: next })
+                  }
+                />
+                <FormField
+                  field={{
+                    name: "goal",
+                    label: "本次编辑目标",
+                  }}
+                  value={draft.value.goal}
+                  disabled={disabled}
+                  onChange={(next) =>
+                    draft.update({ ...draft.value, goal: next })
                   }
                 />
                 <FormField

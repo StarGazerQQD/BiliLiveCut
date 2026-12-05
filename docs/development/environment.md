@@ -10,7 +10,7 @@ Windows CUDA 运行时额外使用 `packaging/portable/locks/requirements-torch-
 
 ### uv
 
-先按 [uv 官方说明](https://docs.astral.sh/uv/getting-started/installation/)安装 uv，当前 CI 验证版本为 `0.12.18`。在项目根目录执行：
+先按 [uv 官方说明](https://docs.astral.sh/uv/getting-started/installation/)安装 uv，当前 CI 验证版本为 `0.13.12`。在项目根目录执行：
 
 ```bash
 uv sync --locked
@@ -39,7 +39,7 @@ uv run --locked --extra asr-all --extra llm blc start
 先用 `python -m venv .venv` 创建环境，Linux/macOS 执行 `source .venv/bin/activate`，PowerShell 执行 `.\.venv\Scripts\Activate.ps1`，再安装开发依赖：
 
 ```powershell
-python -m pip install "setuptools>=77"
+python -m pip install "setuptools>=84.2.1"
 pip install -e ".[dev,web,asr-all,llm]"
 python -m pre_commit install
 ```
@@ -50,7 +50,7 @@ python -m pre_commit install
 
 Ruff 与 pre-commit 的版本固定在项目配置中，外部 hook 和新增 Action 使用经核对的完整 Git 提交；更新 Ruff 时同步修改 `pyproject.toml`、hook 提交与 `additional_dependencies`。更新 pre-commit 时同步修改开发依赖、配置最低版本和 CI 安装版本。新增超过上限且确需入库的文件应明确调整 hook 配置；录像、模型及发行产物应继续放在存储或构建目录中。
 
-源码依赖要求 `sqlmodel>=0.0.22,<0.0.45`，Portable 完整锁继续使用 `0.0.39`。当前 Schema 与 API 使用既有无时区 UTC 时间约定；[SQLModel 0.0.45 起改变默认日期时间行为](https://sqlmodel.tiangolo.com/advanced/datetime/#upgrade-existing-applications)，直接升级会影响入库、查询、时间比较与响应格式。依赖上限用于保持现有数据契约，不触发数据库迁移。
+源码要求 SQLModel 0.0.50 或更新的兼容版本，Portable 锁定为 0.0.50。Schema 6 的时间列显式使用无时区 UTC，保留既有 SQLite 文件的字段指纹及 API 时间格式。数据库兼容测试同时核对发行版指纹、旧库打开与跨库重建。
 
 Portable 依赖锁固定 `hydra-core==1.3.8`、`msgpack==1.2.4` 和 `urllib3==2.8.0`，对应 [Hydra 安全修复](https://github.com/hydra-ecosystem/hydra/releases/tag/v1.3.8)、[MessagePack 解码修复](https://github.com/msgpack/msgpack-python/blob/v1.2.4/CHANGELOG.md)与 [urllib3 安全修复](https://github.com/urllib3/urllib3/releases/tag/2.8.0)。源码 ASR 依赖同步要求 Hydra 和 MessagePack 的修复版本。Hydra 拒绝不安全的 YAML 配置目标，MessagePack 修复解码内存安全问题并限制容器预分配，urllib3 更严格地隔离 HTTPS 代理和目标站点 TLS 配置；自定义第三方配置不能依赖旧的不安全行为。更新 `requirements-runtime.in` 后使用 `scripts/generate_portable_runtime_locks.py` 生成两个 Windows ABI 的完整锁，核对实际 wheel 的 SHA-256、传递依赖变更及审计结果；MessagePack 分别使用 CPython 3.11/3.12 的 Windows wheel。
 
@@ -60,9 +60,9 @@ Windows 的 `FFMPEG_PATH`、`FFPROBE_PATH` 应指向真实二进制文件，避�
 
 ### 原生扩展构建与安装排错
 
-重复检测扩展按语言分别编译：libsais 保持 C 源码，Cython 包装与内核使用 C++17，再链接为同一扩展。C++ 标准参数不会传入 C 编译器。macOS CI 使用 Clang 构建并强制验证三个原生扩展可加载，然后运行完整测试；Python 回退安装继续由独立矩阵验证。
+重复检测扩展按语言分别编译：libsais 保持 C 源码，Cython 包装与内核使用 C++17，再链接为同一扩展。C++ 标准参数不会传入 C 编译器。macOS CI 使用 Clang 和 Cargo 构建四个原生扩展，逐一导入后运行完整测试；Python 回退安装继续由独立矩阵验证。
 
-Python 镜像配置见[使用指南](../guide/getting-started.md#python-依赖源)。普通源码运行缺少原生扩展时可按函数回退到 Python 参考实现；完整验证和 Portable 发行需要对应 ABI 的 C、Cython、C++、Rust 四个扩展。Windows C/Cython 构建需要可用的 MSVC 工具链，Rust 需要 Rust 工具链。
+Python 镜像配置见[使用指南](../guide/getting-started.md#python-依赖源)。普通源码运行缺少原生扩展时可按函数回退到 Python 参考实现。完整验证和 Portable 发行需要对应 ABI 的 C、Cython、C++、Rust 四个扩展。Windows C/Cython 构建需要可用的 MSVC 工具链。PyO3 0.30.1 要求 Rust 1.85 或更新版本。
 
 默认安装编译 C/Cython；uv 与 pip 使用相同构建后端。Ubuntu 使用系统 Python 3.12 时，`Python.h: No such file or directory` 表示缺少开发头文件，可执行 `sudo apt-get install build-essential python3.12-dev`（其他 Python 版本安装对应的开发包）。uv 也可管理 Python：`uv python install 3.12` 后使用 `uv sync --locked --managed-python`，仍需 C 编译器；若已有使用系统 Python 的 `.venv`，应先退出并将该环境移走，再创建新环境。
 
@@ -94,9 +94,9 @@ wheel 安装后，直播源接口文档位于 `share/bili-live-cut/docs/developm
 
 先执行改动对应的目标测试，再运行完整测试和质量检查。项目的 `pytest` 默认收集 `tests/` 与 `packaging/portable/tests/`：
 
-CI 使用 `pip install -e ".[dev,web]"` 安装依赖。`dev` 复用 `asr-whisper` extra，包含无语音分类与独立 ASR 子进程回归需要的真实音频解码、CPU Silero VAD 及其 SDK 依赖；这些测试不需要 GPU，也不下载转写模型。验证依赖变更时应新建隔离虚拟环境，避免开发机已安装的 ASR SDK 掩盖声明遗漏；CI 保持 `ASR_NO_MODEL_DOWNLOAD=1`。
+CI 使用 `pip install -e ".[dev,web]"` 安装依赖。`dev` 复用 `asr-vad`，使用随包的 Silero ONNX 模型在 CPU 上验证语音检测。FFmpeg 将源音频解码为 PCM。CI 设置 `ASR_NO_MODEL_DOWNLOAD=1`，在独立环境验证子进程和模型接口。
 
-`asr-whisper` 显式要求 `av>=11,<19`。当前 faster-whisper 1.2.1 仍向 `av.open()` 传入 `metadata_errors`，而 PyAV 19 已移除此参数（见[上游兼容性问题](https://github.com/SYSTRAN/faster-whisper/issues/1492)）；无上限安装会在音频解码前抛出 `TypeError`。Portable 的两个 ABI 锁继续使用已验证的 `av==18.0.0`。将来放开上限前，应先验证真实解码、CPU VAD 及独立子进程回归。
+真实转写按所选主引擎安装 `asr-funasr` 或 `asr-qwen`。可选的 SenseVoice 与 Nano 共用 FunASR。Docker 使用 `docker-media` 中的 PyAV 核对镜像实际加载的 FFmpeg 共享库。
 
 ```powershell
 python -m pytest
@@ -109,7 +109,7 @@ CI 的每周定时任务只运行依赖审计，避免无源码变更时重复�
 
 Release 工作流在 Ubuntu / Python 3.12 上执行完整 `tests/`，测试步骤上限为 30 分钟，保留发行包集成测试、`--fail-on-skip` 和 `ASR_NO_MODEL_DOWNLOAD=1`。测试失败或达到总时限后，后续构建与发布作业不会执行。
 
-GitHub Actions 的 macOS 全量测试在 `main` 推送、面向 `main` 的 PR 和手动运行 CI（`workflow_dispatch`）时执行；三种事件的 `CI status` 都要求 macOS 成功，不接受跳过，从而在合并前发现平台问题。macOS 先运行进程清理与真实服务退出回归，失败时保留子进程诊断，再执行完整覆盖率测试。覆盖率测试步骤上限为 90 分钟，整个 job 上限为 120 分钟，为依赖安装和报告上传保留余量。
+GitHub Actions 在推送至 `main`、`develop/v0.2.0`，提交面向这两个分支的 PR，或手动运行 CI（`workflow_dispatch`）时执行 macOS 全量测试。这些事件的 `CI status` 都要求 macOS 成功。macOS 先运行进程清理与真实服务退出回归，失败时保留子进程诊断，再执行完整覆盖率测试。覆盖率测试步骤上限为 90 分钟，整个 job 上限为 120 分钟，为依赖安装和报告上传保留余量。
 
 macOS 字幕和片头测试需要带 `subtitles`、`drawtext` 滤镜的 FFmpeg。CI 安装 Homebrew 的 [`ffmpeg-full`](https://formulae.brew.sh/formula/ffmpeg-full)，通过 `brew --prefix --installed ffmpeg-full` 解析路径，并显式设置 `FFMPEG_PATH`、`FFPROBE_PATH` 和后续步骤的 `PATH`。该配方为 keg-only，仅安装它不会替换默认路径中的普通 `ffmpeg`；普通版缺少这些滤镜时会导致真实烧录测试失败。安装步骤检查两个可执行文件和所需滤镜，缺失时在完整测试前直接报错，不跳过字幕或片头测试。
 
@@ -150,13 +150,13 @@ Web 启动时的空密码安全提示直接枚举本机 IPv4/IPv6 网卡地址�
 
 ## 可选本地 ASR 集成检查
 
-完成 Engine Pack 安装后，可以显式运行真实模型检查（默认 CPU/int8），不会自动下载模型、调用 LLM 或访问现有业务数据库：
+安装 Engine Pack 后，可在独立环境运行真实模型检查。默认设备为 CPU，所选模型从指定目录读取。
 
 ```powershell
-python scripts/check_local_asr.py --models-dir "D:/测试安装/models" --audio "D:/测试音频/speech.wav" --engine whisper --expect speech --contains "已知的语音文字" --output .local/local-asr.json
+python scripts/check_local_asr.py --models-dir "D:/测试安装/models" --audio "D:/测试音频/speech.wav" --engine funasr_nano --expect speech --contains "已知的语音文字" --output .local/local-asr.json
 ```
 
-`--engine` 可选 `whisper`、`paraformer`、`funasr_nano`；`--device cuda` 用于具备匹配驱动的 GPU 环境；合法静音使用 `--expect no_speech` 并去掉 `--contains`。命令先逐文件重算已安装模型的 SHA-256，再执行生产隔离流水线，核对结果分类、非空语音文本和时间戳，并确认进程回收。输入、依赖、模型或推理异常直接失败，报告不包含转写正文。运行前按当前依赖安装运行环境并提供 FFmpeg；该检查独立于 CI 的确定性回归，CPU 通过不能代替现场 GPU 故障复现。
+`--engine` 可选 `funasr_nano` 或 `qwen3_asr`。选装 SenseVoice 后可加 `--sensevoice`。用 `--device cuda` 在配备对应驱动的 GPU 上复验。无语音样例使用 `--expect no_speech` 并去掉 `--contains`。命令先核验模型文件摘要，再通过生产进程池检查结果分类、语音文本、时间范围与进程回收。报告保留测量结果，省略转写正文。运行前请安装所需依赖并提供 FFmpeg。
 
 ## 文档约定
 

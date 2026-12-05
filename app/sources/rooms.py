@@ -169,6 +169,10 @@ def _register(source: SourceRoom, snapshot: RoomSnapshot, authorized: bool) -> L
             stored.value = binding.model_dump_json()
             db.add(stored)
         db.flush()
+        if snapshot.uploader_id is not None:
+            from app.recording.metadata import remember_registered_uploader
+
+            remember_registered_uploader(db, room, snapshot.uploader_id)
         return room
 
 

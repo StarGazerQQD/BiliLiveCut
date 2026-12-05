@@ -107,6 +107,7 @@ class SessionTranscriptBlock:
     start_at: datetime | None
     end_at: datetime | None
     text: str
+    source_revision: str | None = None
 
 
 class SessionSummaryNotReady(RuntimeError):
@@ -656,6 +657,7 @@ def session_transcript_signature(blocks: list[SessionTranscriptBlock]) -> str:
             "start_at": block.start_at,
             "end_at": block.end_at,
             "text": block.text,
+            **({"revision": block.source_revision} if block.source_revision else {}),
         }
         for block in blocks
     ]
@@ -824,6 +826,8 @@ def _session_ready(db: Session, session_id: int) -> bool:
 
 def _session_transcript_blocks(db: Session, session_id: int) -> list[SessionTranscriptBlock]:
     """按片段时间和序号读取一场直播的全部最终 ASR。"""
+    from app.analysis.source_history import revision_marker
+
     segments = db.exec(
         select(RawSegment)
         .where(RawSegment.session_id == session_id)
@@ -850,6 +854,7 @@ def _session_transcript_blocks(db: Session, session_id: int) -> list[SessionTran
                 start_at=start_at.astimezone(_GMT8) if start_at is not None else None,
                 end_at=end_at.astimezone(_GMT8) if end_at is not None else None,
                 text=text,
+                source_revision=revision_marker(transcript),
             )
         )
     return blocks

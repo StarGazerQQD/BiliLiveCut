@@ -6,7 +6,7 @@ from datetime import datetime
 
 from sqlmodel import Field, SQLModel
 
-from app.db.entities.base import TaskStatus, utcnow
+from app.db.entities.base import UTC_DATETIME, TaskStatus, utcnow
 
 
 class SegmentTask(SQLModel, table=True):
@@ -52,19 +52,23 @@ class SegmentTask(SQLModel, table=True):
 
     attempts: int = Field(default=0, description="当前阶段已尝试次数")
     max_retries: int = Field(default=5, description="当前阶段最大重试次数(默认5)")
-    next_retry_at: datetime | None = Field(default=None, description="下次重试时间(指数退避,含随机抖动)")
+    next_retry_at: datetime | None = Field(
+        default=None, sa_type=UTC_DATETIME, description="下次重试时间(指数退避,含随机抖动)"
+    )
     last_error: str | None = Field(default=None, description="最近一次错误信息")
     error_is_permanent: bool = Field(default=False, description="是否为不可恢复的永久错误")
 
     # V0.1.11-alpha: 并发控制与崩溃恢复
     claimed_by: str | None = Field(default=None, description="领取该任务的 Worker ID(防重复领取)")
-    claimed_at: datetime | None = Field(default=None, description="任务被领取的时间")
-    heartbeat_at: datetime | None = Field(default=None, description="最后心跳时间(超时判定 stale)")
+    claimed_at: datetime | None = Field(default=None, sa_type=UTC_DATETIME, description="任务被领取的时间")
+    heartbeat_at: datetime | None = Field(
+        default=None, sa_type=UTC_DATETIME, description="最后心跳时间(超时判定 stale)"
+    )
     lease_token: str | None = Field(default=None, description="V0.1.12.5: 租约令牌(UUID), 条件提交时校验所有权")
 
-    created_at: datetime = Field(default_factory=utcnow)
-    started_at: datetime | None = Field(default=None, description="当前阶段开始处理时间")
-    completed_at: datetime | None = Field(default=None, description="当前阶段完成时间")
+    created_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
+    started_at: datetime | None = Field(default=None, sa_type=UTC_DATETIME, description="当前阶段开始处理时间")
+    completed_at: datetime | None = Field(default=None, sa_type=UTC_DATETIME, description="当前阶段完成时间")
     processing_time_ms: int | None = Field(default=None, description="当前阶段处理耗时(毫秒)")
     total_elapsed_ms: int | None = Field(default=None, description="任务总耗时(创建到完成,毫秒)")
 

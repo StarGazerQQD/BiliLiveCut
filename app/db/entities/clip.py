@@ -7,7 +7,7 @@ from datetime import datetime
 from sqlalchemy import UniqueConstraint
 from sqlmodel import Field, SQLModel
 
-from app.db.entities.base import ClipStatus, ClipVariantType, RenderStatus, utcnow
+from app.db.entities.base import UTC_DATETIME, ClipStatus, ClipVariantType, RenderStatus, utcnow
 
 
 class FinalClip(SQLModel, table=True):
@@ -28,7 +28,7 @@ class FinalClip(SQLModel, table=True):
     publish_suggestion: str | None = Field(default=None, description="发布时间/是否值得发布建议")
     content_hash: str | None = Field(default=None, index=True, description="内容指纹")
     status: str = Field(default=ClipStatus.GENERATED, description="切片状态")
-    created_at: datetime = Field(default_factory=utcnow)
+    created_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
 
 
 class ClipVariant(SQLModel, table=True):
@@ -54,8 +54,8 @@ class ClipVariant(SQLModel, table=True):
     )  # noqa: E501
 
     # 渲染参数。
-    start_ts: datetime | None = Field(default=None, description="实际渲染起点")
-    end_ts: datetime | None = Field(default=None, description="实际渲染终点")
+    start_ts: datetime | None = Field(default=None, sa_type=UTC_DATETIME, description="实际渲染起点")
+    end_ts: datetime | None = Field(default=None, sa_type=UTC_DATETIME, description="实际渲染终点")
     has_subtitles: bool = Field(default=True, description="是否包含字幕")
     resolution: str | None = Field(default=None, description="输出分辨率,如 1920×1080")
     codec_params: str | None = Field(default=None, description="编码参数")
@@ -70,7 +70,7 @@ class ClipVariant(SQLModel, table=True):
     version_number: int = Field(default=1, description="版本号(同 variant_type 同 event 递增)")
     generation: int = Field(default=1, description="文件替换代数 (每次重渲染递增, 崩溃恢复用)")
 
-    created_at: datetime = Field(default_factory=utcnow)
+    created_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
 
     # V0.1.12.7: event_id + variant_type + render_config_hash 三维唯一, 支持同类型多版本
     __table_args__ = (

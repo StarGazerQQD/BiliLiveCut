@@ -10,7 +10,7 @@ from typing import Any
 from pydantic import JsonValue
 from sqlmodel import Session, select
 
-from app.analysis import llm
+from app.analysis import llm, reanalysis_versions
 from app.analysis.clip_scorer import EventClipDraft, mark_event_clip_evaluated, validate_event_clip_draft
 from app.analysis.editorial_review import EditorialReviewDraft
 from app.analysis.editorial_review_sources import (
@@ -31,6 +31,7 @@ from app.analysis.reanalysis_targets import (
 from app.analysis.timeline import datetime_epoch
 from app.core.cancellation import check_shutdown
 from app.core.runtime_settings import configured_task
+from app.db import job_store
 from app.db.entities import (
     AppSetting,
     CandidateStatus,
@@ -75,15 +76,20 @@ def compute_reanalysis(
     *,
     cancelled: Callable[[], bool],
     own_task_id: int | None = None,
+    operation_id: str | None = None,
+    guard: Callable[[Session], None] | None = None,
 ) -> list[ReanalysisDraft]:
     """依次重评冻结对象；同一次操作共享模型次数和绝对时间预算。"""
     from app.pipeline.workers.analyze import _compute_event_clip_result, _score_segment_draft
 
     if len(targets) > 100 or len({item.key for item in targets}) != len(targets):
         raise ValueError("重分析每次最多选择 100 个不同对象")
+
     budget = llm.new_editorial_budget(
         cancelled=cancelled,
         target=f"task:{own_task_id}:reanalysis" if own_task_id is not None else "editorial_reanalysis",
+        operation_id=operation_id,
+        guard=guard,
     )
     results: list[ReanalysisDraft] = []
     for target in targets:
@@ -304,7 +310,7 @@ def _update_idle_tasks(db: Session, candidate: HighlightCandidate, own_task_id: 
 
 
 def commit_reanalysis(
-    db: Session, drafts: list[ReanalysisDraft], *, own_task_id: int | None = None
+    db: Session, drafts: list[ReanalysisDraft], *, own_task_id: int | None = None, actor: str = "pipeline"
 ) -> dict[str, JsonValue]:
     """在调用方的写事务内核验整批快照，再原位更新结果和闲置任务。"""
     checked = [(draft, draft.skip_reason or _current(db, draft.target, own_task_id)) for draft in drafts]
@@ -318,12 +324,18 @@ def commit_reanalysis(
         if reason is not None or payload is None:
             results.append({"key": target.key, "status": "skipped", "reason": reason})
             continue
+        retained = None
+        if target.kind == "hotspot" and target.candidate_id is None:
+            retained = reanalysis_versions.dormant_targets(db, target.session_id).get(target.source_id)
+        before = reanalysis_versions.capture(db, retained or target)
         if target.kind == "hotspot":
             clip = payload["clip_draft"]
             enrichment = payload["enrichment"]
             if enrichment is not None and not commit_event_enrichment(db, enrichment):
                 raise ValueError("已校验的热点解释在同一事务中失效")
-            candidate = _persist_candidate(db, target, clip.to_payload())
+            candidate = _persist_candidate(
+                db, retained if retained and clip.decision == "candidate" else target, clip.to_payload()
+            )
             hotspot = db.get(HotspotEvent, target.source_id)
             assert hotspot is not None
             if candidate is not None:
@@ -333,16 +345,23 @@ def commit_reanalysis(
                 committed_clip = replace(clip, decision="duplicate")
             mark_event_clip_evaluated(db, hotspot, committed_clip)
             execution = payload["review"].execution
+            if retained is not None and candidate is None:
+                target = retained
         else:
             candidate = _persist_candidate(db, target, payload)
             _persist_window(db, target, payload, candidate.id if candidate else None)
             execution = payload["editorial_snapshot"].review.execution
         if candidate is not None:
             _update_idle_tasks(db, candidate, own_task_id)
+            eid = db.exec(select(HighlightEvent.id).where(HighlightEvent.candidate_id == candidate.id)).one()
+            target = target.model_copy(update={"candidate_id": candidate.id, "event_id": eid})
+        db.flush()
+        version = reanalysis_versions.record(db, target, before, actor)
         results.append(
             {
                 "key": target.key,
                 "status": "updated",
+                "revision": version.revision,
                 "candidate_id": candidate.id if candidate else None,
                 "execution": execution.model_dump(mode="json"),
             }
@@ -372,13 +391,19 @@ def run_editorial_reanalysis(context: JobContext, payload: dict[str, JsonValue])
                     if getattr(live, name) != getattr(target, name):
                         raise ValueError("重分析载荷与服务端业务身份不一致")
     context.report(5, "正在核验重分析对象")
-    drafts = compute_reanalysis(targets, cancelled=context.cancelled)
+
+    def require_attempt(db: Session) -> None:
+        job_store.require_running(db, context.token)
+
+    drafts = compute_reanalysis(
+        targets, cancelled=context.cancelled, operation_id=context.token.job_id, guard=require_attempt
+    )
     context.check_cancelled()
     with (
         media_validation_scope(load_windows=lambda db: reanalysis_media_windows(db, drafts)),
         context.result_transaction() as db,
     ):
-        result = commit_reanalysis(db, drafts)
+        result = commit_reanalysis(db, drafts, actor=job_store.require_running(db, context.token)["owner"])
         context.check_cancelled()
         context.complete(db, result)
     return result

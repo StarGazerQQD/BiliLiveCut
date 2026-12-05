@@ -14,6 +14,7 @@ from loguru import logger
 from sqlmodel import Session, select
 
 from app.analysis.editorial_contracts import TimeRange
+from app.analysis.editorial_evidence import hotspot_source_segment
 from app.analysis.editorial_review import (
     EditorialReviewDraft,
     editorial_auto_approvable,
@@ -36,7 +37,7 @@ from app.analysis.event_enricher import (
     enrichment_matches_source,
     enrichment_source_is_current,
 )
-from app.analysis.highlight import candidate_time_bounds, contiguous_recording_range
+from app.analysis.highlight import candidate_time_bounds
 from app.analysis.scoring_config import get_scoring_config
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcription.quality import assess_transcript_quality, transcript_quality_payload
@@ -51,12 +52,13 @@ from app.db.entities import (
     RecordingSession,
 )
 from app.db.session import get_session
+from app.recording.source_location import SegmentCoverage
 
 if TYPE_CHECKING:
     from app.analysis.audio import AudioFeatures
     from app.analysis.model_execution import ModelCallBudget
 
-EVENT_CLIP_SCORER_VERSION = 2
+EVENT_CLIP_SCORER_VERSION = 3
 
 _DEFAULT_WEIGHTS: dict[str, float] = {
     "heat": 0.22,
@@ -103,7 +105,7 @@ class ClipScorerConfig:
 
     @classmethod
     def from_settings(cls) -> ClipScorerConfig:
-        """复用现有评分留白、最大时长与录制连续性配置。"""
+        """读取候选的评分留白和最大时长。"""
         scoring = get_scoring_config()
         return cls(
             pre_roll_s=scoring.pre_roll_s,
@@ -315,7 +317,7 @@ def compute_hotspot_clip_draft(
                 proposed_start = _epoch_like(source.time_origin_epoch_s + suggestion.start_s, start_ts)
                 proposed_end = _epoch_like(source.time_origin_epoch_s + suggestion.end_s, end_ts)
                 if (
-                    proposed_start <= peak_ts <= proposed_end
+                    context.block_start <= proposed_start <= peak_ts < proposed_end <= context.block_end
                     and 5.0 < (proposed_end - proposed_start).total_seconds() <= cfg.max_duration_s
                     and media_bounds_accessible(db, source, proposed_start, proposed_end)
                 ):
@@ -507,7 +509,6 @@ class _EventContext:
 def _event_recording_context(
     db: Session,
     event: HotspotEvent,
-    config: ClipScorerConfig,
 ) -> tuple[tuple[RawSegment, ...], RawSegment, datetime, datetime]:
     segments = tuple(
         db.exec(
@@ -520,17 +521,29 @@ def _event_recording_context(
             .order_by(RawSegment.seq.asc())
         ).all()
     )
-    segment = _segment_for_peak(segments, event.peak_ts)
-    if segment.id is None or segment.start_ts is None or segment.end_ts is None:
-        raise ValueError(f"HotspotEvent 峰值没有可用录像分段: event_id={event.id}")
-    block_start, block_end = contiguous_recording_range(list(segments), segment, gap_tolerance_s=config.gap_tolerance_s)
+    coverage = SegmentCoverage(event.session_id, segments, event.peak_ts)
+    peak = datetime_epoch(event.peak_ts)
+    containing = [row for start, end, row in coverage.intervals if start <= peak < end]
+    owner = hotspot_source_segment(db, event)
+    if owner is not None:
+        containing = [row for row in containing if row.id == owner]
+        if not containing:
+            raise EventTargetUnavailableError(f"已登记原片未覆盖热点峰值: event_id={event.id} segment_id={owner}")
+    else:
+        peak_seq = _json_mapping(event.features_json).get("peak_segment_seq")
+        if peak_seq is not None:
+            containing = [row for row in containing if type(peak_seq) is int and row.seq == peak_seq]
+    if len(containing) != 1:
+        raise EventTargetUnavailableError(f"热点峰值无法定位到唯一原片: event_id={event.id}")
+    segment = containing[0]
+    block_start, block_end = coverage.renderable_range(segment)
     return segments, segment, block_start, block_end
 
 
 def event_clip_media_bounds(db: Session, event: HotspotEvent) -> tuple[int, datetime, datetime]:
     """与正式评分共用峰值分段及连续块，只读取元数据以安排文件预检。"""
     config = ClipScorerConfig.from_settings()
-    _, segment, block_start, block_end = _event_recording_context(db, event, config)
+    _, segment, block_start, block_end = _event_recording_context(db, event)
     assert segment.id is not None
     return (
         segment.id,
@@ -554,7 +567,7 @@ def _load_event_context(
     if session is None:
         raise ValueError(f"RecordingSession 不存在: session_id={event.session_id}")
     room = db.get(LiveRoom, session.room_id)
-    segments, segment, block_start, block_end = _event_recording_context(db, event, config)
+    segments, segment, block_start, block_end = _event_recording_context(db, event)
     event_features = _json_mapping(event.features_json)
     review_meta = review.metadata() if review is not None else event_features.get("editorial_review")
     review_execution = review_meta.get("execution") if isinstance(review_meta, Mapping) else None
@@ -609,6 +622,7 @@ def _load_event_context(
                 "file": identity,
                 "start": str(item.start_ts),
                 "end": str(item.end_ts),
+                "duration_s": item.duration_s,
             }
         )
     fingerprint_payload = {
@@ -639,6 +653,7 @@ def _load_event_context(
         "novelty": novelty,
         "asr_quality_score": speech_completeness,
         "recording_window": [media_start.isoformat(), media_end.isoformat()],
+        "peak_segment_id": segment.id,
         "media_identity": media_identity,
         "threshold": threshold,
         "review_threshold": review_threshold,
@@ -920,29 +935,6 @@ def _representative_danmaku(raw: str | None) -> tuple[Mapping[str, object], ...]
     if not isinstance(values, list):
         return ()
     return tuple(dict(value) for value in values if isinstance(value, Mapping))
-
-
-def _segment_for_peak(segments: Sequence[RawSegment], peak_ts: datetime) -> RawSegment:
-    peak_epoch = datetime_epoch(peak_ts)
-    containing = [
-        segment
-        for segment in segments
-        if segment.start_ts is not None
-        and segment.end_ts is not None
-        and datetime_epoch(segment.start_ts) <= peak_epoch <= datetime_epoch(segment.end_ts)
-    ]
-    if containing:
-        return min(containing, key=lambda item: (abs(datetime_epoch(item.start_ts) - peak_epoch), item.seq))
-    available = [segment for segment in segments if segment.start_ts is not None and segment.end_ts is not None]
-    if not available:
-        raise ValueError("录制场次没有带时间戳的分段")
-    return min(
-        available,
-        key=lambda item: (
-            min(abs(datetime_epoch(item.start_ts) - peak_epoch), abs(datetime_epoch(item.end_ts) - peak_epoch)),
-            item.seq,
-        ),
-    )
 
 
 def _clip_reason(

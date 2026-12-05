@@ -5,6 +5,7 @@ import json
 import socket
 import time
 from collections.abc import AsyncIterator, Callable
+from functools import partialmethod
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Thread, Timer
 from typing import TYPE_CHECKING
@@ -86,12 +87,16 @@ def transport(monkeypatch: MonkeyPatch) -> Transport:
         pending = iter(replies)
         requests: list[httpx.Request] = []
 
-        async def send(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        async def send(request: httpx.Request) -> httpx.Response:
             requests.append(request)
             status, payload = next(pending)
             return httpx.Response(status, json=payload, request=request)
 
-        monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+        monkeypatch.setattr(
+            httpx.AsyncClient,
+            "__init__",
+            partialmethod(httpx.AsyncClient.__init__, transport=httpx.MockTransport(send), trust_env=False),
+        )
         return requests
 
     return install
@@ -116,6 +121,74 @@ def test_actual_sdk_records_routing_usage_and_separates_untrusted_input(temp_db:
     assert llm._today_spend() == pytest.approx(0.00005)
     assert "private-test-key" not in record.model_dump_json()
     assert "fixture.invalid" not in record.model_dump_json()
+
+
+def test_deepseek_keeps_shared_input_and_repair_prefix_and_reads_cache_receipts(
+    temp_db: None, transport: Transport
+) -> None:
+    config = catalog(base_url="https://api.deepseek.com/v1")
+    config.routes[0].price_cached_input_per_m = 0.25
+    save_model_configuration(config)
+    measured = {
+        "prompt_tokens": 100,
+        "prompt_cache_hit_tokens": 80,
+        "prompt_cache_miss_tokens": 20,
+        "completion_tokens": 5,
+    }
+    requests = transport(
+        [
+            (200, response('{"answer":12}', usage=measured)),
+            (200, response(usage=measured)),
+            (200, response(usage={"prompt_tokens": 100, "completion_tokens": 5})),
+        ]
+    )
+    budgets = [llm.new_editorial_budget(), llm.new_editorial_budget()]
+    for target, budget in enumerate(budgets):
+        result = llm.call_structured(
+            "只依据原文回答",
+            {"target": target, "evidence": ["合成原文"]},
+            schema=Answer.model_json_schema(),
+            validate=Answer.model_validate,
+            budget=budget,
+            purpose="review",
+            max_tokens=512,
+        )
+        assert result.value == Answer(answer="有效正文")
+    first, repair, other = [json.loads(req.content)["messages"] for req in requests]
+    assert first == repair[: len(first)]
+    assert first[:2] == other[:2] and first[2] != other[2]
+    assert json.loads(first[1]["content"]) == {"evidence": ["合成原文"]}
+    assert [a.error for a in budgets[0].attempts] == ["invalid_output", None]
+    assert [a.usage.prompt_cache_hit_tokens for a in budgets[0].attempts] == [80, 80]
+    assert budgets[0].attempts[0].usage.estimated_cost_usd == pytest.approx(0.000050)
+    assert budgets[1].attempts[0].usage.prompt_cache_hit_tokens is None
+    assert budgets[1].attempts[0].usage.estimated_cost_usd is None
+
+
+def test_invalid_cache_counter_preserves_valid_response_and_usage(temp_db: None, transport: Transport) -> None:
+    cfg = catalog()
+    cfg.routes[0].price_cached_input_per_m = 0.1
+    save_model_configuration(cfg)
+    requests = transport(
+        [
+            (
+                200,
+                response(
+                    usage={
+                        "prompt_tokens": 100,
+                        "completion_tokens": 5,
+                        "prompt_cache_hit_tokens": 10**30,
+                        "prompt_cache_miss_tokens": 20,
+                    }
+                ),
+            )
+        ]
+    )
+    budget = llm.new_editorial_budget()
+    assert call(budget).value == Answer(answer="有效正文") and len(requests) == 1
+    usage = budget.attempts[0].usage
+    assert usage.input_tokens == 100 and usage.output_tokens == 5
+    assert usage.prompt_cache_hit_tokens is None and usage.estimated_cost_usd is None
 
 
 def test_explicit_format_unsupported_uses_bounded_protocol_fallback(temp_db: None, transport: Transport) -> None:
@@ -522,7 +595,7 @@ def test_unbounded_usage_count_cannot_overflow_cost_or_create_success(
 ) -> None:
     save_model_configuration(catalog())
     transport([(200, response(usage={"prompt_tokens": tokens, "completion_tokens": 20}))])
-    budget = ModelCallBudget(max_attempts=1, max_elapsed_s=5)
+    budget = ModelCallBudget(max_attempts=1, max_elapsed_s=settings.editorial_model_deadline_s)
     result = call(budget)
     assert result.value is None
     assert budget.attempts[0].error == "invalid_output"
@@ -536,9 +609,10 @@ def test_cost_math_preserves_finite_estimates_and_rejects_overflow(
     configuration = catalog()
     configuration.routes[0].price_input_per_m = 1e308
     save_model_configuration(configuration)
-    transport([(200, response(usage={"prompt_tokens": tokens, "completion_tokens": 0}))])
-    budget = ModelCallBudget(max_attempts=1, max_elapsed_s=5)
+    requests = transport([(200, response(usage={"prompt_tokens": tokens, "completion_tokens": 0}))])
+    budget = ModelCallBudget(max_attempts=1, max_elapsed_s=settings.editorial_model_deadline_s)
     result = call(budget)
+    assert len(requests) == len(budget.attempts) == 1
     if success:
         assert result.value is not None
         assert budget.attempts[0].usage.estimated_cost_usd == pytest.approx(1e303)

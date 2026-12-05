@@ -2,7 +2,7 @@ name: Tagged installation verification
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, develop/v0.2.0]
     paths:
       - '.github/workflows/tagged-install-verification.yml'
       - '.github/workflows/release.yml'
@@ -40,7 +40,7 @@ jobs:
       matrix:
         method: [uv, pip-editable, docker]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
@@ -48,14 +48,14 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
           git tag "$TEST_TAG" "$CANDIDATE_SHA"
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: matrix.method != 'docker'
         with:
           python-version: '3.12'
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         if: matrix.method == 'uv'
         with:
-          version: '0.12.18'
+          version: '0.13.12'
           enable-cache: false
       - name: Install with uv from the tagged checkout
         if: matrix.method == 'uv'
@@ -88,7 +88,7 @@ jobs:
       BLC_RELEASE_TAG: v0.0.1-RC.${{ github.run_number }}
       PYTHONUTF8: '1'
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
@@ -97,10 +97,10 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
           git tag "$TEST_TAG" "$CANDIDATE_SHA"
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.12.8'
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+          python-version: '3.12.10'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       - name: Prepare the bundled interpreter and build tools
@@ -109,7 +109,7 @@ jobs:
           $pythonRoot = Split-Path -Parent (Get-Command python).Source
           New-Item -ItemType Directory portable-python | Out-Null
           Get-ChildItem -LiteralPath $pythonRoot -Force | Copy-Item -Destination portable-python -Recurse -Force
-          python -m pip install pyinstaller setuptools==84.1.0 wheel==0.47.0 Cython==3.2.9
+          python -m pip install pyinstaller setuptools==84.2.1 wheel==0.48.0 Cython==3.3.2
           python -m pip install -e ".[dev,web]"
       - name: Build the Payload and frozen Lite launcher
         run: |

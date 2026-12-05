@@ -2,7 +2,7 @@
 
 本文件依据 tools/native/rust/Cargo.lock 与 Cargo 已校验的发行源码生成，保留运行与构建依赖的许可证及归属。
 
-## crossbeam-deque 0.8.7
+## crossbeam-deque 0.8.8
 
 许可证：MIT OR Apache-2.0
 上游：https://github.com/crossbeam-rs/crossbeam
@@ -243,7 +243,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-## crossbeam-epoch 0.9.20
+## crossbeam-epoch 0.9.21
 
 许可证：MIT OR Apache-2.0
 上游：https://github.com/crossbeam-rs/crossbeam
@@ -484,7 +484,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-## crossbeam-utils 0.8.22
+## crossbeam-utils 0.8.23
 
 许可证：MIT OR Apache-2.0
 上游：https://github.com/crossbeam-rs/crossbeam
@@ -725,7 +725,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-## either 1.16.0
+## either 1.19.0
 
 许可证：MIT OR Apache-2.0
 上游：https://github.com/rayon-rs/either
@@ -1203,7 +1203,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-## libc 0.2.186
+## libc 0.2.191
 
 许可证：MIT OR Apache-2.0
 上游：https://github.com/rust-lang/libc
@@ -1654,7 +1654,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-## portable-atomic 1.13.1
+## portable-atomic 1.15.0
 
 许可证：Apache-2.0 OR MIT
 上游：https://github.com/taiki-e/portable-atomic
@@ -1867,7 +1867,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-## proc-macro2 1.0.106
+## proc-macro2 1.0.107
 
 许可证：MIT OR Apache-2.0
 上游：https://github.com/dtolnay/proc-macro2
@@ -2079,7 +2079,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-## pyo3 0.29.3
+## pyo3 0.30.1
 
 许可证：MIT OR Apache-2.0
 上游：https://github.com/pyo3/pyo3
@@ -2295,7 +2295,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-## pyo3-build-config 0.29.3
+## pyo3-build-config 0.30.1
 
 许可证：MIT OR Apache-2.0
 上游：https://github.com/pyo3/pyo3
@@ -2511,7 +2511,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-## pyo3-ffi 0.29.3
+## pyo3-ffi 0.30.1
 
 许可证：MIT OR Apache-2.0
 上游：https://github.com/pyo3/pyo3
@@ -2727,7 +2727,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-## pyo3-macros 0.29.3
+## pyo3-macros 0.30.1
 
 许可证：MIT OR Apache-2.0
 上游：https://github.com/pyo3/pyo3
@@ -2943,7 +2943,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-## pyo3-macros-backend 0.29.3
+## pyo3-macros-backend 0.30.1
 
 许可证：MIT OR Apache-2.0
 上游：https://github.com/pyo3/pyo3
@@ -3159,7 +3159,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-## quote 1.0.46
+## quote 1.0.47
 
 许可证：MIT OR Apache-2.0
 上游：https://github.com/dtolnay/quote
@@ -3849,7 +3849,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-## syn 2.0.118
+## syn 3.0.10
 
 许可证：MIT OR Apache-2.0
 上游：https://github.com/dtolnay/syn
@@ -4061,7 +4061,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-## target-lexicon 0.13.5
+## target-lexicon 0.13.6
 
 许可证：Apache-2.0 WITH LLVM-exception
 上游：https://github.com/bytecodealliance/target-lexicon
@@ -4289,8 +4289,7 @@ the License, but only in their entirety and only with respect to the Combined
 Software.
 
 
-
-## unicode-ident 1.0.24
+## unicode-ident 1.0.27
 
 许可证：(MIT OR Apache-2.0) AND Unicode-3.0
 上游：https://github.com/dtolnay/unicode-ident

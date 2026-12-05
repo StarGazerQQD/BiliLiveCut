@@ -45,11 +45,11 @@ def _write_required_files(root: Path, relative_paths: list[str]) -> None:
         target.write_bytes(f"fixture: {relative}\n".encode())
 
 
-def _prepare_with_real_child(app_root: Path) -> dict[str, Any]:
+def _prepare_with_real_child(app_root: Path, optional: tuple[str, ...] = ()) -> dict[str, Any]:
     """Invoke the production helper using this test process interpreter."""
     from blc_portable.launcher.main import prepare_models
 
-    return prepare_models(Path(sys.executable), app_root)
+    return prepare_models(Path(sys.executable), app_root, optional_models=optional)
 
 
 def test_repair_flag_reaches_real_provisioner(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
@@ -58,12 +58,12 @@ def test_repair_flag_reaches_real_provisioner(tmp_path: Path, monkeypatch: Monke
     _enable_tiny_provider(monkeypatch)
     _prepare_with_real_child(tmp_path)
     installed = json.loads((tmp_path / "models/engine-pack-installed.json").read_text(encoding="utf-8"))
-    relative = next(iter(installed["engines"]["whisper"]["files"]))
-    damaged = tmp_path / "models/whisper" / relative
+    relative = next(iter(installed["engines"]["funasr_nano"]["files"]))
+    damaged = tmp_path / "models/funasr_nano" / relative
     original = damaged.read_bytes()
     damaged.write_bytes(b"x" * len(original))
     repaired = prepare_models(Path(sys.executable), tmp_path, repair=True)
-    assert repaired["installed_engines"] == ["whisper"]
+    assert repaired["installed_engines"] == ["funasr_nano"]
     assert damaged.read_bytes() == original
 
 
@@ -71,7 +71,7 @@ def test_clean_install_runs_real_external_provisioner(
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
 ) -> None:
-    """A clean app root crosses the child boundary and commits all engines."""
+    """A clean app root crosses the child boundary and commits the default Nano model."""
     _enable_tiny_provider(monkeypatch)
 
     from blc_portable.launcher.main import prepare_models
@@ -83,16 +83,16 @@ def test_clean_install_runs_real_external_provisioner(
 
     assert result["source"] == "online_download"
     assert result["provider"] == "release_smoke_tiny"
-    assert result["network_requests"] == 4
-    assert result["installed_engines"] == ["whisper", "paraformer", "sensevoice", "funasr_nano"]
+    assert result["network_requests"] == 1
+    assert result["installed_engines"] == ["funasr_nano"]
     assert Path(result["provisioning_interpreter"]) == interpreter.resolve()
     installed = json.loads((tmp_path / "models" / "engine-pack-installed.json").read_text(encoding="utf-8"))
     assert installed["schema_version"] == 7
-    assert set(installed["engines"]) == {"whisper", "paraformer", "sensevoice", "funasr_nano"}
+    assert set(installed["engines"]) == {"funasr_nano"}
 
 
 @pytest.mark.parametrize(
-    "field,value,expected_requests", [("schema_version", 6, 4), ("release_version", "0.1.18.4-alpha", 0)]
+    "field,value,expected_requests", [("schema_version", 6, 1), ("release_version", "0.1.18.4-alpha", 0)]
 )
 def test_schema_change_reprovisions_but_release_provenance_reuses_content(
     tmp_path: Path, monkeypatch: MonkeyPatch, field: str, value: str | int, expected_requests: int
@@ -144,7 +144,7 @@ def test_relocated_frozen_provisioner_uses_explicit_config_root(
     result = launcher_module.prepare_models(interpreter, app_root)
 
     assert result["provider"] == "release_smoke_tiny"
-    assert result["network_requests"] == 4
+    assert result["network_requests"] == 1
     assert Path(result["provisioning_interpreter"]) == interpreter.resolve()
 
 
@@ -152,23 +152,23 @@ def test_hub_failure_preserves_runtime_and_completed_engine_for_retry(
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
 ) -> None:
-    """A later hub failure preserves Whisper and the same child can resume."""
+    """A later hub failure preserves Nano and the same child can resume."""
     _enable_tiny_provider(monkeypatch)
-    monkeypatch.setenv(_FAIL_ENGINE_ENV, "paraformer")
+    monkeypatch.setenv(_FAIL_ENGINE_ENV, "qwen3_asr")
 
-    with pytest.raises(RuntimeError, match="Injected release-smoke hub unavailable for engine paraformer"):
-        _prepare_with_real_child(tmp_path)
+    with pytest.raises(RuntimeError, match="Injected release-smoke hub unavailable for engine qwen3_asr"):
+        _prepare_with_real_child(tmp_path, ("qwen3_asr", "sensevoice"))
 
     assert Path(sys.executable).is_file()
-    assert (tmp_path / "models" / "whisper").is_dir()
-    assert not (tmp_path / "models" / "paraformer").exists()
+    assert (tmp_path / "models" / "funasr_nano").is_dir()
+    assert not (tmp_path / "models" / "qwen3_asr").exists()
 
     monkeypatch.delenv(_FAIL_ENGINE_ENV)
-    result = _prepare_with_real_child(tmp_path)
+    result = _prepare_with_real_child(tmp_path, ("qwen3_asr", "sensevoice"))
 
-    assert result["network_requests"] == 3
-    assert result["reused_engines"] == ["whisper"]
-    assert set(result["installed_engines"]) == {"paraformer", "sensevoice", "funasr_nano"}
+    assert result["network_requests"] == 2
+    assert result["reused_engines"] == ["funasr_nano"]
+    assert set(result["installed_engines"]) == {"qwen3_asr", "sensevoice"}
 
 
 def test_only_stale_engine_is_reprovisioned_through_real_child(
@@ -177,17 +177,17 @@ def test_only_stale_engine_is_reprovisioned_through_real_child(
 ) -> None:
     """Changing one persisted identity causes exactly one provider request."""
     _enable_tiny_provider(monkeypatch)
-    _prepare_with_real_child(tmp_path)
+    _prepare_with_real_child(tmp_path, ("qwen3_asr", "sensevoice"))
     manifest_path = tmp_path / "models" / "engine-pack-installed.json"
     installed = json.loads(manifest_path.read_text(encoding="utf-8"))
-    installed["engines"]["whisper"]["content_fingerprint"] = "0" * 64
+    installed["engines"]["funasr_nano"]["content_fingerprint"] = "0" * 64
     manifest_path.write_text(json.dumps(installed), encoding="utf-8")
 
-    result = _prepare_with_real_child(tmp_path)
+    result = _prepare_with_real_child(tmp_path, ("qwen3_asr", "sensevoice"))
 
     assert result["network_requests"] == 1
-    assert result["installed_engines"] == ["whisper"]
-    assert set(result["reused_engines"]) == {"paraformer", "sensevoice", "funasr_nano"}
+    assert result["installed_engines"] == ["funasr_nano"]
+    assert set(result["reused_engines"]) == {"qwen3_asr", "sensevoice"}
 
 
 def test_tiny_provider_refuses_non_ci_use(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:

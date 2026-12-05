@@ -428,13 +428,23 @@ def test_doctor_fails_explicit_cuda_and_caches_identical_backend_probes(
     monkeypatch.setattr(doctor, "console", Console(file=output, width=240, color_system=None))
     monkeypatch.setattr(asr_detection, "detect_resources", lambda: asr_detection.ResourceInfo())
     monkeypatch.setattr(httpx, "get", lambda *args, **kwargs: httpx.Response(200))
-    monkeypatch.setattr(settings, "asr_primary", "paraformer")
-    monkeypatch.setattr(settings, "asr_sensevoice_enabled", True)
-    monkeypatch.setattr(settings, "asr_sensevoice", True)
-    monkeypatch.setattr(settings, "asr_funasr_review", True)
-    monkeypatch.setattr(settings, "asr_fallback_whisper", False)
-    for field in ("asr_primary_device", "asr_auxiliary_device", "asr_review_device"):
-        monkeypatch.setattr(settings, field, "cuda")
+    from app.db.entities import AppSetting
+    from app.db.session import get_session
+
+    with get_session() as db:
+        for key, value in {
+            "asr_primary": "qwen3_asr",
+            "asr_sensevoice": "true",
+            "asr_sensevoice_enabled": "true",
+            "asr_primary_device": "cuda",
+            "asr_auxiliary_device": "cuda",
+        }.items():
+            row = db.get(AppSetting, key)
+            if row is None:
+                db.add(AppSetting(key=key, value=value))
+            else:
+                row.value = value
+        db.commit()
     calls: list[tuple[str, str]] = []
 
     def probe(backend: str, device: str) -> dict[str, str | bool | None]:
@@ -447,7 +457,8 @@ def test_doctor_fails_explicit_cuda_and_caches_identical_backend_probes(
     assert caught.value.exit_code == 1
     assert calls == [("torch", "cuda")]
     text = output.getvalue()
-    assert all(f"ASR 设备 {role}" in text for role in ("primary", "auxiliary", "review"))
+    assert all(f"ASR 设备 {role}" in text for role in ("primary", "auxiliary"))
+    assert "qwen3_asr" in text and "ASR 设备 review" not in text
     assert "2.13.0+cpu" in text and "CPU 版" in text
 
 
@@ -494,6 +505,7 @@ def test_doctor_summarizes_broken_database(temp_db: None, monkeypatch: pytest.Mo
         doctor.cmd_doctor(yes=True)
     assert caught.value.exit_code == 1
     assert "no such table" in output.getvalue() and "存在关键问题需修复" in output.getvalue()
+    assert "ASR 设备 primary" not in output.getvalue()
 
 
 def test_disk_probe_never_substitutes_another_volume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

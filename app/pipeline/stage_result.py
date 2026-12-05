@@ -6,6 +6,7 @@ Worker 和阶段 worker 共享的任务状态变更函数。
 
 from __future__ import annotations
 
+import json
 import random
 from datetime import UTC, datetime, timedelta
 
@@ -13,6 +14,7 @@ from sqlalchemy.orm import object_session
 
 from app.core.sanitize import sanitize_diagnostic
 from app.db.entities import SegmentTask, TaskStatus
+from app.pipeline.task_context import load_task_context
 
 _RETRY_BASE_S = 10
 _RETRY_MAX_S = 600
@@ -152,6 +154,30 @@ def make_stage_key(segment_id: int, stage: str) -> str:
     return f"stage:{segment_id}:{stage}"
 
 
+def record_queue_entry(task: SegmentTask) -> None:
+    """只登记这一次进入可领取队列的时间，保留任务的业务上下文。"""
+    if active_stage(task.stage) == task.stage:
+        return
+    context = load_task_context(task.context_json)
+    context["queue_entry"] = {"stage": task.stage, "at": _now().isoformat()}
+    task.context_json = json.dumps(context, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def queue_wait_seconds(task: SegmentTask, queued_stage: str, claimed_at: datetime) -> float | None:
+    """旧任务、跨阶段或时钟回拨时保留未知。"""
+    entry = load_task_context(task.context_json).get("queue_entry")
+    if not isinstance(entry, dict) or entry.get("stage") != queued_stage or not isinstance(entry.get("at"), str):
+        return None
+    try:
+        started = datetime.fromisoformat(entry["at"])
+    except ValueError:
+        return None
+    if started.tzinfo is None:
+        return None
+    elapsed = (claimed_at - started).total_seconds()
+    return elapsed if elapsed >= 0 else None
+
+
 def _jitter(base: float, jitter_s: float = _RETRY_JITTER_S) -> float:
     return base + random.uniform(0, jitter_s)
 
@@ -247,6 +273,7 @@ def enqueue_next(
     if not can_transition(current, next_stage):
         raise ValueError(f"非法转换: {current} -> {next_stage}")
     task.stage = next_stage
+    record_queue_entry(task)
     task.stage_key = make_stage_key(task.segment_id, next_stage)
     task.attempts = 0
     task.last_error = None

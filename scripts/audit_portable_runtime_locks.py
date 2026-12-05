@@ -39,7 +39,6 @@ LOCK_DIR = REPO_ROOT / "packaging" / "portable" / "locks"
 DEFAULT_LOCKS = (
     LOCK_DIR / "requirements-runtime-py311-win-x64.lock",
     LOCK_DIR / "requirements-runtime-py312-win-x64.lock",
-    LOCK_DIR / "requirements-cublas-win-x64.lock",
 )
 LOCK_ENTRY_PATTERN = re.compile(r"^(?P<name>[^=\s]+)==(?P<version>\S+)\s+--hash=sha256:[0-9a-f]{64}")
 AUDIT_ATTEMPTS = 3

@@ -7,7 +7,7 @@ from datetime import datetime
 from sqlalchemy import UniqueConstraint
 from sqlmodel import Field, SQLModel
 
-from app.db.entities.base import UploadStatus, utcnow
+from app.db.entities.base import UTC_DATETIME, UploadStatus, utcnow
 
 
 class UploadTask(SQLModel, table=True):
@@ -28,11 +28,11 @@ class UploadTask(SQLModel, table=True):
     last_error: str | None = Field(default=None, description="最后错误")
     remote_id: str | None = Field(default=None, description="平台返回的稿件号(若有)")
     precheck_json: str | None = Field(default=None, description="预检结果 JSON")
-    scheduled_at: datetime | None = Field(default=None, description="计划上传时间")
+    scheduled_at: datetime | None = Field(default=None, sa_type=UTC_DATETIME, description="计划上传时间")
     publish_generation: int = Field(default=0, description="发布代数 (每次重发递增, 业务排他用)")
     claimed_by: str | None = Field(default=None, description="当前持有 publish 锁的 Worker ID")
-    created_at: datetime = Field(default_factory=utcnow)
-    updated_at: datetime = Field(default_factory=utcnow)
+    created_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
+    updated_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
 
     __table_args__ = (UniqueConstraint("clip_id", "uploader", name="uq_upload_target"),)
 
@@ -72,8 +72,8 @@ class UploadAttempt(SQLModel, table=True):
         ),
     )
 
-    started_at: datetime | None = Field(default=None, description="开始执行时间")
-    finished_at: datetime | None = Field(default=None, description="完成/失败时间")
+    started_at: datetime | None = Field(default=None, sa_type=UTC_DATETIME, description="开始执行时间")
+    finished_at: datetime | None = Field(default=None, sa_type=UTC_DATETIME, description="完成/失败时间")
     remote_id: str | None = Field(default=None, description="平台稿件 ID")
     remote_url: str | None = Field(default=None, description="平台稿件链接")
     error_type: str | None = Field(default=None, description="错误分类")
@@ -82,7 +82,7 @@ class UploadAttempt(SQLModel, table=True):
     created_by_worker: str | None = Field(default=None, description="发起 Worker ID")
     lease_token: str | None = Field(default=None, description="Worker 租约令牌")
 
-    created_at: datetime = Field(default_factory=utcnow)
+    created_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
 
     # 业务排他键: (upload_task_id, publish_generation) — generation 保证每次尝试独立
     __table_args__ = (UniqueConstraint("upload_task_id", "publish_generation", name="uq_upload_attempt_generation"),)

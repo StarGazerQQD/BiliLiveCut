@@ -273,8 +273,9 @@ function SetupSummary() {
   const labels: Record<string, string> = {
     openai_compatible: "远程 API",
     funasr_nano: "本地 FunASR Nano",
-    paraformer: "本地 Paraformer",
-    whisper: "本地 Whisper",
+    qwen3_asr: "本地 Qwen3-ASR-0.6B",
+    paraformer: "Paraformer 已停止支持，请重新选择转写方式",
+    whisper: "Whisper 已停止支持，请重新选择转写方式",
   };
   return (
     <div className="space-y-5">

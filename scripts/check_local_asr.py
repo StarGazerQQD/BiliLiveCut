@@ -61,12 +61,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--models-dir", required=True, type=Path, help="Verified installed Engine Pack models directory"
     )
-    parser.add_argument("--engine", choices=("whisper", "paraformer", "funasr_nano"), default="whisper")
+    parser.add_argument("--engine", choices=("funasr_nano", "qwen3_asr"), default="funasr_nano")
+    parser.add_argument("--sensevoice", action="store_true", help="Include the installed auxiliary model in this check")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--expect", choices=("speech", "no_speech"), default="speech")
+    parser.add_argument("--repeat", type=int, default=1, help="Run the same audio repeatedly in one ASR process pool")
+    parser.add_argument(
+        "--window", type=float, nargs=2, metavar=("START", "END"), help="Check a hotspot window (seconds)"
+    )
     parser.add_argument("--contains", default="", help="Optional expected text fragment; not included in the report")
     parser.add_argument("--output", type=Path, help="Optional JSON report (does not include transcript text)")
     args = parser.parse_args(argv)
+    if args.repeat < 1:
+        parser.error("--repeat must be at least 1")
+    if args.window and not (0 <= args.window[0] < args.window[1] < math.inf):
+        parser.error("--window requires finite increasing times starting at or after zero")
     audio = args.audio.resolve()
     models = args.models_dir.resolve()
     output = args.output.resolve() if args.output else None
@@ -81,9 +90,13 @@ def main(argv: list[str] | None = None) -> int:
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     sys.path.insert(0, str(REPO_ROOT))
     sys.path.insert(0, str(REPO_ROOT / "packaging/portable/src"))
-    from blc_portable.engine_pack.installer import check_installed_models
+    from blc_portable.engine_pack.installer import _catalog_engines, check_installed_models
 
-    valid, errors = check_installed_models(models, full_rehash=True)
+    required = {args.engine, "sensevoice"} if args.sensevoice else {args.engine}
+    selected = [engine for engine in _catalog_engines() if engine.engine_id in required]
+    if {engine.engine_id for engine in selected} != required:
+        raise ValueError("所选模型未在当前目录清单中注册")
+    valid, errors = check_installed_models(models, full_rehash=True, desired_engines=selected)
     if not valid:
         raise RuntimeError("Installed model verification failed: " + "; ".join(errors))
 
@@ -112,10 +125,8 @@ def main(argv: list[str] | None = None) -> int:
             ASR_PRIMARY=args.engine,
             ASR_PRIMARY_DEVICE=args.device,
             ASR_AUXILIARY_DEVICE=args.device,
-            ASR_FALLBACK_DEVICE=args.device,
-            ASR_REVIEW_DEVICE=args.device,
-            WHISPER_DEVICE=args.device,
-            WHISPER_COMPUTE_TYPE="int8",
+            ASR_SENSEVOICE=str(args.sensevoice).lower(),
+            ASR_SENSEVOICE_ENABLED="true",
             ASR_PRELOAD_ON_START="false",
         )
         try:
@@ -124,15 +135,34 @@ def main(argv: list[str] | None = None) -> int:
 
             pool = ASRProcessPool()
             started = time.monotonic()
+            runs = []
             try:
-                result = IsolatedPipeline(pool=pool, context={"operation": "local_asr_check"}).transcribe(str(audio))
-                model_states = pool.infos()
+                pipeline = IsolatedPipeline(pool=pool, context={"operation": "local_asr_check"})
+                for _ in range(args.repeat):
+                    call_started = time.monotonic()
+                    if args.window:
+                        result = pipeline.transcribe_window(str(audio), *args.window)
+                    else:
+                        result = pipeline.transcribe(str(audio))
+                    call_seconds = time.monotonic() - call_started
+                    model_states = pool.infos()
+                    target_engine_verified = validate_result(result, engine=args.engine, expect=args.expect)
+                    text = (result.final_text or result.text).strip()
+                    if args.contains and args.contains not in text:
+                        raise AssertionError("ASR text does not contain the requested fragment")
+                    runs.append(
+                        {
+                            "elapsed_s": round(call_seconds, 3),
+                            "audio_duration_s": result.audio_duration,
+                            "model_states": model_states,
+                            "target_engine_verified": target_engine_verified,
+                            "text_chars": len(text),
+                            "segments": len(result.segments),
+                            "segments_with_words": sum(bool(segment.words) for segment in result.segments),
+                        }
+                    )
             finally:
                 pool.shutdown(0)
-            text = (result.final_text or result.text).strip()
-            target_engine_verified = validate_result(result, engine=args.engine, expect=args.expect)
-            if args.contains and args.contains not in text:
-                raise AssertionError("ASR text does not contain the requested fragment")
             report = {
                 "engine": args.engine,
                 "device": args.device,
@@ -143,13 +173,14 @@ def main(argv: list[str] | None = None) -> int:
                 "review_backend": result.review_backend,
                 "target_engine_verified": target_engine_verified,
                 "model_states": model_states,
-                "cuda_libraries": result.metadata.get("cuda_libraries"),
                 "result_type": result.result_type,
                 "text_chars": len(text),
                 "segments": len(result.segments),
                 "elapsed_s": round(time.monotonic() - started, 3),
                 "audio_duration_s": result.audio_duration,
                 "models_full_rehash": True,
+                "runs": runs,
+                "window_s": args.window,
             }
         finally:
             os.chdir(original_cwd)

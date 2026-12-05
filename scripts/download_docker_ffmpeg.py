@@ -9,10 +9,10 @@ import tempfile
 from pathlib import Path
 
 SOURCE_URLS = (
-    "https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz",
-    "https://distfiles.macports.org/ffmpeg/ffmpeg-9.0.2.tar.xz",
+    "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
+    "https://distfiles.macports.org/ffmpeg/ffmpeg-9.1.tar.xz",
 )
-SOURCE_SHA256 = "8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e"
+SOURCE_SHA256 = "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
 # 仅恢复传输故障；证书、权限、参数及本地写入错误直接终止。
 RECOVERABLE_CURL_CODES = frozenset({5, 6, 7, 18, 22, 28, 35, 52, 55, 56, 92})
 DOWNLOAD_TIMEOUT_SECONDS = 270

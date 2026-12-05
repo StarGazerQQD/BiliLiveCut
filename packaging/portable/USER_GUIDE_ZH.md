@@ -1,6 +1,6 @@
 # BiliLiveCut Portable 小白使用说明
 
-适用版本：`v0.1.20.6-Alpha` · 适用系统：Windows 10/11 x64
+适用版本：`v0.2.0` 开发版 · 适用系统：Windows 10/11 x64
 
 本版重构任务提交、执行资源、配置生效、模型路由和页面状态恢复。设置中心显示配置何时生效，同一模型连接可供不同业务独立选择模型；取消任务后不会被迟到结果改成成功。下载、录制和运行失败继续保留根因，Web 错误提供日志定位编号。启动失败记录保存在 `logs/launcher-error.log`，详细排错见[使用指南](../../docs/features/README.md#排错)。升级前应停止服务并备份；数据库完整格式校验通过时可以复用，操作边界见第 13 节。
 
@@ -36,8 +36,8 @@
 - 热点由弹幕、音频、SenseVoice、ASR 和趋势共同召回；ASR 不可用或质量不足时不会停掉整条高光流水线。事件可跨连续 TS 分段合并，一个分段也可有多个无关事件；真实断流缺口不可跨越，成片边界按完整事件和前后文动态计算。
 - 整场结束并完成最终分析后，系统按时间顺序综合同场全部最终 ASR。输入能放入模型容量时一次分析，超出容量时按原分段与字符范围生成摘要节点，再逐层综合为全场高光总结；成功节点可以恢复复用，各层共享请求次数和总时限。
 - Portable 首次在线准备模型时会使用已经装好依赖的 `.venv` Python。程序托管的 `.venv` 损坏会自动重建，依赖或单个模型下载中断可在下次启动续跑；真实 Python 3.10/3.13/3.14 等不支持版本会明确拒绝且不会被误删。
-- Engine Pack ZIP 只接受 schema 5 内容清单，安装后的 `models/` 只接受 schema 7 清单。四个引擎按各自不可变来源与内容指纹独立校验；全部未变时不会下载，只有一个变化时只更新一个。其他 schema 不会被迁移或补写。
-- 当前 Payload 内置 C、Cython、Rust 三个 `app.accelerators` 原生模块：候选聚类和弹幕文本特征使用 Rust/rayon，音频峰值、静音区间和热点滚动基线使用 Cython；不提供旧模块路径。源码环境没有编译扩展时会按函数使用等价 Python 实现。
+- Engine Pack ZIP 使用 schema 5 内容清单，安装后的 `models/` 使用 schema 7 清单。安装器按各模型的固定来源和内容指纹校验，复用已安装的相同模型，只补装本次所需的权重。
+- 当前 Payload 内置 C、Cython、C++、Rust 四个 `app.accelerators` 原生模块：候选聚类和弹幕文本特征使用 Rust/rayon，音频峰值、静音区间和热点滚动基线使用 Cython，文本重复检测使用 C++ 与 libsais。源码环境没有编译扩展时会按函数使用等价 Python 实现。
 - 设置页的“Web 服务端口”保存的是下次启动值；当前服务不会重新绑定。重启后 Launcher 读取程序根目录 `config\launcher.json`，默认仍为 `8000`，监听地址固定为 `127.0.0.1`。
 - Bilibili 弹幕默认向前校正 `7.5` 秒来对齐画面，同场过近且内容相似的节点会去重，减少一个爆点重复出片。
 - “实时转写”按场次卡片浏览并分页，“弹幕热度”可用“录制场次”下拉查看完整历史；新增直播不会把旧转写挤掉。“实时转写”支持校正正文和保存房间词典别名；每条记录会显示并可复制对应的源 TS 文件名，也可下载无损导出的 MP4 直接进入剪辑软件。导出保留原始编码并校准首个视频帧到 `0s`，不会因 AAC 预滚在开头留下黑帧。
@@ -147,7 +147,7 @@ BiliLiveCut-EnginePack-0.1.20.6-alpha.zip
 [2/6] 创建 .env 配置
 [3/6] 创建 Python 虚拟环境
 [4/6] 从 vendor/wheels 离线安装依赖
-[5/6] 校验或下载四引擎模型
+[5/6] 校验或下载所选模型
 [6/6] 启动 Web 控制台
 ```
 
@@ -244,8 +244,8 @@ TREND_ENABLED=false
 - `DANMAKU_LOGIN_RETRY_INTERVAL_S=60`：匿名连接存活期间，每 60 秒后台探测一次登录链路。
 - 若日志出现 `code=-352`，表示请求触发平台风控，不能只据此判定 Cookie 过期。登录请求失败会匿名兜底；匿名请求也失败时会按配置间隔重试，录像与实时转写仍会继续。
 - `RECORDING_PIPELINE_ENABLED=true`：新开始或恢复的录制默认实时转写；也可在“配置 → 功能开关”中修改，下一次录制生效。
-- `ASR_PRIMARY=funasr_nano`：优先使用本地 Fun-ASR-Nano；无有效输出时自动回退 Paraformer，再回退 Whisper。
-- `ASR_VAD_MAX_SEGMENT_S=30`：先把 TS 标准化为 16 kHz 单声道 WAV，再由 FSMN-VAD 把 Nano 的单句限制在 30 秒；建议保持默认值。
+- 默认主引擎为 `funasr_nano`。使用 `--with-model qwen3_asr` 安装备选主引擎，或用 `--with-model sensevoice` 安装辅助模型，然后在设置中心启用对应组件。两个选项可以同时使用。
+- `ASR_VAD_MAX_SEGMENT_S=30` 控制单次本地识别的最长音频。独立 Silero VAD 随基础依赖安装。
 - `ASR_TASK_MAX_CONCURRENCY=1`：同时转写的录制分段数。CUDA 可在“配置 → 功能开关”中逐步提高到 2～8，但每个独立 ASR worker 进程会加载模型，显存占用通常近似线性增加；CPU 或显存不足时保持 1。
 - `TRANSCRIPT_LLM_REFINE_ENABLED=true`：每个切片完成 ASR 后，用已配置的大模型整理正文并生成概括；失败时保留原始 ASR，不中断分析。
 - `TRANSCRIPT_LLM_REFINE_MAX_TOKENS=1048576` 与 `HIGHLIGHT_LLM_MAX_TOKENS=1048576`：分别控制转写整理和高光复核的业务输出预算。实际请求取业务预算、路由限制、型号上限与剩余上下文的较小值；未知输出能力的路由默认沿用 `65536`，已保存设置不自动覆盖。实际消耗以服务商返回为准。
@@ -265,17 +265,12 @@ TREND_ENABLED=false
 ```ini
 ASR_PRIMARY_DEVICE=cpu
 ASR_AUXILIARY_DEVICE=cpu
-ASR_REVIEW_DEVICE=cpu
-ASR_FALLBACK_DEVICE=cpu
-WHISPER_DEVICE=cpu
-WHISPER_COMPUTE_TYPE=int8
 ASR_TASK_MAX_CONCURRENCY=1
 ```
 
-首次启动后，可在“设置中心”的 ASR 分类直接修改设备、计算类型及并发；上面的环境配置作为部署默认。先证明录制链路正常，再单独测试 GPU。启用 CUDA 后可逐步提高“ASR 分段并行数”；实际模型由共享池按角色并发上限分配，过高的模型并发仍可能导致显存不足。页面标明下一任务或下一检查生效，已有任务保留启动快照。
-如果显式设置的 `WHISPER_COMPUTE_TYPE` 不受当前 CPU/CUDA 支持，Whisper 兜底会自动改用 CTranslate2 `auto` 并记录告警；CUDA 驱动、模型文件或显存本身的错误不会被该回退隐藏。
+首次启动后，可在“设置中心”的 ASR 分类直接修改设备及并发；上面的环境配置作为部署默认。先证明录制链路正常，再单独测试 GPU。启用 CUDA 后可逐步提高“ASR 分段并行数”；实际模型由共享池按角色并发上限分配，过高的模型并发仍可能导致显存不足。页面标明下一任务或下一检查生效，已有任务保留启动快照。
 
-需要 GPU 时，停止服务后使用 `--torch-runtime cu126`；RTX 50 系列等 Blackwell 显卡使用 `--torch-runtime cu130`。安装器核验真实 CUDA 运算，并为 Whisper 配齐官方锁定的 cuBLAS 12 与 NVRTC；cu130 Torch 自带的 CUDA 13 库无法替代这组库。cu126 复用 Torch 自带的配套库。安装器和转写共用 DLL 来源检查，防止从旧安装或系统目录误用动态库。完全离线时需要准备当前 Python ABI 对应的 Torch、TorchAudio，cu130 还需要 `requirements-cublas-win-x64.lock` 指定的两个 NVIDIA wheel，放入 `vendor/wheels/` 后加 `--offline`。默认 CPU 安装保持原依赖范围；`--torch-runtime cpu` 可显式切回 CPU。完整命令及故障恢复见 [ASR 说明](../../docs/features/asr.md#cuda-安装与实际设备确认)。
+需要 GPU 时，停止服务后使用 `--torch-runtime cu126` 或 `--torch-runtime cu130`。完全离线安装时，将所选 ABI 和运行时对应的 Torch、TorchAudio 两个 wheel 放入 `vendor/wheels/`，再加 `--offline`。安装器将执行实际的 CUDA 运算。[CUDA 安装与设备验证](../../docs/features/asr.md#cuda-安装与实际设备确认)
 
 ## 8. 添加直播间并完成第一次录制
 
@@ -449,7 +444,7 @@ storage\
 
 ### 控制台提示 pip 有新版本
 
-最新构建已将 `pip 26.2` 连同 SHA-256 一起纳入 Portable 依赖锁。关闭服务并重新运行 Launcher 即会按锁自动升级；不要在 `.venv` 中手工执行 `pip install --upgrade pip`，否则本地版本会偏离发布时验证过的依赖集合。
+最新构建已将 `pip 26.3` 连同 SHA-256 一起纳入 Portable 依赖锁。关闭服务并重新运行 Launcher 即会按锁自动升级；不要在 `.venv` 中手工执行 `pip install --upgrade pip`，否则本地版本会偏离发布时验证过的依赖集合。
 
 ### 出现 `THESE PACKAGES DO NOT MATCH THE HASHES`
 

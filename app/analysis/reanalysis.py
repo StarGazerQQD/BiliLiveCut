@@ -6,6 +6,7 @@ import json
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from uuid import uuid4
 
 from loguru import logger
 from sqlalchemy import delete
@@ -28,7 +29,7 @@ from app.db.entities import (
     Transcript,
 )
 from app.db.session import get_session
-from app.pipeline.stage_result import make_pipeline_key, make_stage_key
+from app.pipeline.stage_result import make_pipeline_key, make_stage_key, record_queue_entry
 from app.pipeline.task_context import event_first_context, update_event_first_context
 from app.recording.intents import terminal_settlement_pending
 
@@ -121,7 +122,9 @@ def queue_session_reanalysis(
             _reset_task(task, reason=reason, rerun_asr=needs_asr, refinement_only=refinement_only)
             if needs_asr:
                 if rerun_asr and transcript is not None:
-                    db.delete(transcript)
+                    from app.analysis.source_history import withdraw_transcript
+
+                    withdraw_transcript(db, transcript)
                     result.retranscribe += 1
                 segment.status = SegmentStatus.RECORDED
             else:
@@ -295,6 +298,7 @@ def _reset_task(task: SegmentTask, *, reason: str, rerun_asr: bool, refinement_o
                 "retranscribe": rerun_asr,
                 "refinement_only": refinement_only,
                 "preserve_identity": True,
+                "operation_id": uuid4().hex,
             }
         },
         ensure_ascii=False,
@@ -307,6 +311,7 @@ def _reset_task(task: SegmentTask, *, reason: str, rerun_asr: bool, refinement_o
             asr_mode="background" if rerun_asr else "completed",
             asr_evidence_state="pending" if rerun_asr else previous_context.get("asr_evidence_state"),
         )
+    record_queue_entry(task)
 
 
 def _session_analysis_unsettled(session_id: int) -> bool:

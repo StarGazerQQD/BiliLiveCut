@@ -18,7 +18,7 @@ Payload 从 **EXE 内置资源**释放，版本固定并校验 SHA-256，安装�
 
 ## 系统要求
 
-Full 默认随附 CPU 版依赖。使用 NVIDIA GPU 转写前，可运行 `BiliLiveCut-Portable.exe --torch-runtime cu126`（或 `cu130`）安装官方哈希锁定的 CUDA 配套包，完成后退出；选择持久化并在后续启动、虚拟环境修复时保留。完全离线需把对应 ABI 的 CUDA wheel 放入 `vendor/wheels/` 并加 `--offline`，恢复 CPU 使用 `--torch-runtime cpu`。实际显卡、驱动、Torch 与 CTranslate2 能力分别诊断，详见[CUDA 使用说明](../../docs/features/asr.md#cuda-安装与实际设备确认)。
+Full 默认随附 CPU 版依赖。使用 NVIDIA GPU 转写前，可运行 `BiliLiveCut-Portable.exe --torch-runtime cu126`（或 `cu130`）安装官方哈希锁定的 CUDA 配套包，完成后退出；选择持久化并在后续启动、虚拟环境修复时保留。完全离线需把对应 ABI 的 CUDA wheel 放入 `vendor/wheels/` 并加 `--offline`，恢复 CPU 使用 `--torch-runtime cpu`。启动器可诊断显卡、驱动与 Torch 设备，详见[CUDA 使用说明](../../docs/features/asr.md#cuda-安装与实际设备确认)。
 
 | 项目 | 最低 | 推荐 |
 |------|------|------|
@@ -55,20 +55,16 @@ Engine Pack 内容清单仅支持 schema 5，已安装模型清单仅支持 sche
 
 ---
 
-## Portable Engine Pack — 独立四引擎模型包
+## Portable Engine Pack 模型包
 
-Lite 和 Full 均不携带 ASR 模型。四个引擎模型统一由独立的 **Engine Pack** 提供。
+Lite 和 Full 通过独立的 Engine Pack 准备本地转写模型。默认只安装 Fun-ASR-Nano，Silero VAD 随 Python 运行依赖提供。需要选装时，以 `--with-model qwen3_asr` 或 `--with-model sensevoice` 运行启动器，然后在设置中心选用。两个参数可以同时指定，安装器会复用已有模型。
 
-### 四种引擎
-
-| 引擎 | 模型 ID | 来源 | 版本 |
-|------|---------|------|------|
-| Whisper (兜底) | faster-whisper-large-v3-turbo | Hugging Face (dropbox-dash/) | 0a363e9161cb |
-| Paraformer-zh (次级回退) | paraformer-zh | ModelScope | v2.0.4 |
-| SenseVoice-Small (辅助特征) | iic/SenseVoiceSmall | ModelScope | 7bf452403abd |
-| Fun-ASR-Nano (主引擎) | FunAudioLLM/Fun-ASR-Nano-2512 | ModelScope | 05201c46f1c3 |
-
-> Paraformer 额外需要 `fsmn-vad` / `ct-punc` 两个子模型（自动下载）。
+| 用途 | 模型 | 来源 | 锁定版本 |
+|------|------|------|------|
+| 默认主引擎 | FunAudioLLM/Fun-ASR-Nano-2512 | ModelScope | `05201c46f1c3` |
+| 可选主引擎 | Qwen/Qwen3-ASR-0.6B-hf | Hugging Face | `7f1569a48a89` |
+| 可选辅助特征 | iic/SenseVoiceSmall | ModelScope | `7bf452403abd` |
+| 语音活动检测 | Silero VAD | Python 运行依赖 | 以运行依赖锁为准 |
 
 ### 使用方式
 
@@ -96,10 +92,9 @@ Engine Pack 内容清单仅支持 schema 5，已安装模型清单仅支持 sche
 <程序根目录>/
 ├── BiliLiveCut-Portable.exe
 ├── models/
-│   ├── whisper/                    # Whisper large-v3-turbo
-│   ├── paraformer/                 # Paraformer-zh + vad/punc
-│   ├── sensevoice/                 # SenseVoice-Small
-│   ├── funasr_nano/                # Fun-ASR-Nano
+│   ├── funasr_nano/                # 默认主引擎
+│   ├── qwen3_asr/                  # 可选主引擎
+│   ├── sensevoice/                 # 可选辅助特征
 │   └── engine-pack-installed.json  # 安装清单 (自动生成)
 ```
 
@@ -109,7 +104,7 @@ Engine Pack 内容清单仅支持 schema 5，已安装模型清单仅支持 sche
 
 ```powershell
 cd packaging\portable
-python build_engine_pack.py           # 真实下载四引擎模型并打包
+python build_engine_pack.py           # 下载并校验锁定的模型，生成完整引擎包
 python build_engine_pack.py --fixture # 生成测试用小型 Fixture
 python download_engines.py            # 可选：按锁定 revision 建立本地缓存
 python build_engine_pack.py --from-cache  # 从已验证缓存构建
@@ -127,7 +122,7 @@ python build_engine_pack.py --from-cache  # 从已验证缓存构建
 
 resources/engine_pack_info.json (本地 Engine Pack 构建后可供 Lite/Full EXE 嵌入；GitHub Release 不嵌入 fixture)
 
-正式构建会执行再分发门禁：主模型、Paraformer 子模型及 Fun-ASR-Nano 随附的 Qwen3 组件必须具有固定来源、许可证证据、验证日期和随包许可证文件；任一项缺失都会终止构建。完整归属见 [`licenses/THIRD_PARTY_NOTICES.md`](licenses/THIRD_PARTY_NOTICES.md)。
+正式构建会执行再分发门禁：模型及 Fun-ASR-Nano 随附的 Qwen3 组件必须具有固定来源、许可证证据、验证日期和随包许可证文件；任一项缺失都会终止构建。完整归属见 [`licenses/THIRD_PARTY_NOTICES.md`](licenses/THIRD_PARTY_NOTICES.md)。
 
 > BiliLiveCut 项目代码采用仓库根目录的 [MIT License](../../LICENSE)，Copyright (c) 2026 StarGazerQQD。上述第三方 MIT / Apache-2.0 文件仅适用于所列模型及组件；项目许可证不改变任何第三方条款。
 
@@ -151,7 +146,7 @@ resources/engine_pack_info.json (本地 Engine Pack 构建后可供 Lite/Full EX
 |------|------|------|------|
 | ① | 释放源码 Payload | ~426 KB | 从 EXE 内置 Payload 释放 `app/` `config/` `pyproject.toml` `setup.py` 等，**无需 GitHub** |
 | ② | 创建虚拟环境 | — | `.venv` 隔离 Python 依赖 |
-| ③ | 安装依赖 | ~500 MB | 内嵌 5 个经哈希校验的 bootstrap wheel，其余依赖从用户配置的 Python 包索引下载且只接受二进制 wheel |
+| ③ | 安装依赖 | ~500 MB | 内嵌 4 个经哈希校验的 bootstrap wheel，其余依赖从用户配置的 Python 包索引下载且只接受二进制 wheel |
 | ④ | 模型准备 | — | 校验当前内容清单 → 校验本地 Engine Pack → 逐引擎复用或在线补齐 |
 | ⑤ | 检查 FFmpeg | — | Lite 当前不内置 FFmpeg；需要系统 PATH 可用，或在 `bin/` 提供 `ffmpeg.exe`/`ffprobe.exe` |
 | ⑥ | 生成 `.env` 配置 | — | 含合理默认值 |
@@ -171,10 +166,10 @@ Web 端口可在控制台“配置 → 功能开关 → Web 管理端口”保�
 
 ### 运行依赖锁维护
 
-Portable 使用 Python 3.11 / 3.12 两套 Windows x64 完整依赖锁。锁文件覆盖直接依赖和全部传递依赖（包括大模型连通测试所需的 OpenAI 兼容 SDK），每个条目都固定为 `==` 版本并校验所选 wheel 的 SHA-256。`pip` 固定为 `26.2`，Launcher 使用 `pip freeze --all` 检查当前环境；不符合当前锁的环境会重建。PyPI 没有提供 wheel 的五个纯 Python 包由受控脚本从固定 SHA-256 的源码构建，构建工具版本和时间戳同样固定；这 5 个 wheel 会作为最小 bootstrap 集内嵌进 Lite EXE。Lite 联网安装其余依赖时使用 `--only-binary=:all: --require-hashes`，不会静默回退到 sdist。
+Portable 使用 Python 3.11 / 3.12 两套 Windows x64 完整依赖锁。锁文件覆盖直接依赖和全部传递依赖（包括大模型连通测试所需的 OpenAI 兼容 SDK），每个条目都固定为 `==` 版本并校验所选 wheel 的 SHA-256。`pip` 固定为 `26.3`，Launcher 使用 `pip list --format=json` 检查当前环境；不符合当前锁的环境会重建。PyPI 没有提供 wheel 的四个纯 Python 包由受控脚本从固定 SHA-256 的源码构建，构建工具版本和时间戳同样固定；这 4 个 wheel 会作为最小 bootstrap 集内嵌进 Lite EXE。Lite 联网安装其余依赖时使用 `--only-binary=:all: --require-hashes`，不会静默回退到 sdist。
 
 ```powershell
-python -m pip install setuptools==84.1.0 wheel==0.47.0
+python -m pip install setuptools==84.2.1 wheel==0.48.0
 python scripts/build_portable_runtime_wheels.py --output-dir packaging/portable/dist/bootstrap-wheels
 python scripts/generate_portable_runtime_locks.py
 ```
@@ -233,11 +228,10 @@ packaging/portable/                     # ★ 即插即用分发版根目录 (�
 │       └── 0.1.20.6-alpha+<source-sha>+<payload-hash>/  # 内容寻址的固定版本源码
 │
 ├── .venv/                    # Python 虚拟环境（launcher.exe 自动创建）
-├── models/                   # 四引擎 ASR 模型 (由 Engine Pack 或在线下载安装)
-│   ├── whisper/               #   Whisper large-v3-turbo (兜底引擎)
-│   ├── paraformer/            #   Paraformer-zh (次级回退)
-│   ├── sensevoice/            #   SenseVoice-Small (辅助特征)
-│   └── funasr_nano/           #   Fun-ASR-Nano (主引擎)
+├── models/                   # 仅安装选定的 ASR 模型
+│   ├── funasr_nano/           #   默认主引擎
+│   ├── qwen3_asr/             #   可选主引擎
+│   └── sensevoice/            #   可选辅助特征
 ├── bin/                      # ffmpeg.exe / ffprobe.exe（首次运行下载，约 80 MB）
 │
 ├── vendor/wheels/            # Full 构建使用的严格哈希离线依赖
@@ -279,7 +273,7 @@ packaging/portable/                     # ★ 即插即用分发版根目录 (�
 
 模型下载进度按 SDK 实际计数显示，突发传输后的慢速小增量也会继续刷新；停滞时仍显示用时，未知总量或速率不伪造百分比和 ETA。下载完成后的文件校验独立执行。
 
-启动器、Engine Pack 构建器及缓存下载器使用锁定的 `huggingface-hub==1.30.0`。SDK 支持镜像向官方 Hub 的绝对 308，以及带查询参数的相对跳转；文件元数据校验、固定 revision 和断点续传保持生效。
+启动器、Engine Pack 构建器及缓存下载器使用 `huggingface-hub==2.5.0`。SDK 支持镜像向官方 Hub 的绝对 308，以及带查询参数的相对跳转。下载前核对文件清单的提交号和大小，下载后按同一提交核对文件摘要。已有的断点续传文件可以继续使用。
 
 默认按 `hf-mirror.com`、`huggingface.co` 有限回退。镜像若委派回官方，最终仍需要能访问官方站点；主页能打开并不能证明模型文件可下载。若有独立且可信的 Hub 镜像，可在启动前设置进程环境变量：
 
@@ -351,27 +345,16 @@ BILIBILI_COOKIE=            # 可选登录态 Cookie，用于平台允许的部�
 ### ASR 语音转写（本地多引擎，无需联网）
 
 ```ini
-# 主引擎（V0.1.12）
-ASR_PRIMARY=funasr_nano                 # 默认 FunASR；也可设为 paraformer / whisper
-ASR_VAD_MAX_SEGMENT_S=30                # Nano 的 FSMN-VAD 单句上限（秒）
-ASR_PRIMARY_DEVICE=cpu                  # 主引擎设备，首次测试保持 cpu
-ASR_AUXILIARY_DEVICE=cpu                # 辅助引擎设备
-ASR_REVIEW_DEVICE=cpu                   # 复核引擎设备
-ASR_FALLBACK_DEVICE=cpu                 # 兜底引擎设备
-# 辅助层
-ASR_SENSEVOICE=true                     # 情感/笑声/音乐/事件检测（需 funasr + modelscope）
-ASR_FUNASR_REVIEW=true                  # Paraformer 主路径下启用低置信片段 FunASR 复核
-ASR_FALLBACK_WHISPER=true               # 主引擎失败时自动回退 Whisper
-WHISPER_MODEL=small                      # Whisper 兜底模型
-WHISPER_DEVICE=cpu                       # Whisper 设备
-WHISPER_COMPUTE_TYPE=int8                # CPU 推荐 int8
+# 本地主引擎可选 funasr_nano 或 qwen3_asr
+ASR_PRIMARY=funasr_nano
+ASR_VAD_ENABLED=true                    # 使用 Silero VAD 检测语音
+ASR_VAD_MAX_SEGMENT_S=30                # 本地转写窗口上限（秒）
+ASR_PRIMARY_DEVICE=cpu
+ASR_AUXILIARY_DEVICE=cpu
+ASR_SENSEVOICE=false                    # 需要情感、笑声等特征时启用
 ```
 
-若显式配置的 `WHISPER_COMPUTE_TYPE` 不受当前 CPU/CUDA 后端支持，Whisper
-兜底会记录一次明确告警并改用 CTranslate2 的 `auto` 类型重试；模型损坏、CUDA
-驱动不匹配和显存不足等其他错误仍会原样报告。
-
-录制 TS 会先转换为 16 kHz 单声道 PCM WAV，Nano 再复用 Engine Pack 中的 FSMN-VAD 拆句。空输出、整段重复退化或长正文中的局部解码循环会依次切换 Paraformer、Whisper；最终仍不合格时不会落库，也不会调用 LLM 或高光分析。LLM 整理会保守清除残余的 ASR/VAD 边界复读，并保留有语义的强调、复述和口头禅。实时转写页可对历史污染结果执行“重新识别”，人工审核、确认主题与成片资产不会被自动覆盖。
+录制音频先转换为 16 kHz 单声道 PCM。Silero 检测出语音后，由选定的主引擎按段转写。没有检测到语音时返回 `no_speech`。主引擎失败时记录失败原因。启用 SenseVoice 后，辅助特征缺失时仍保留主引擎的有效转写。实时转写页可对历史结果执行“重新识别”。
 
 ### 大模型（可选，用于转写梳理 / 高光复核 / 文案 / 网感采集）
 

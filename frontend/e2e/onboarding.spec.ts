@@ -7,7 +7,7 @@ async function fixture(
 ) {
   let authenticated = mode !== "basic";
   let cookie = false;
-  let asr = "whisper";
+  let asr = "funasr_nano";
   let providers: Record<string, unknown>[] = [];
   const writes: string[] = [];
   await page.route("**/*", async (route) => {
@@ -288,16 +288,19 @@ test("configuration conflicts require reading the latest revision before retry",
       }
       expect(route.request().postDataJSON()).toEqual({
         revision: 2,
-        values: { asr_primary: "paraformer" },
+        values: { asr_primary: "qwen3_asr" },
       });
       return route.fulfill({ json: { revision: 3 } });
     }
     return route.fulfill({
-      json: { revision, fields: [{ key: "asr_primary", value: "whisper" }] },
+      json: {
+        revision,
+        fields: [{ key: "asr_primary", value: "funasr_nano" }],
+      },
     });
   });
   await page.goto("/");
-  await page.getByLabel("转写方式", { exact: true }).selectOption("paraformer");
+  await page.getByLabel("转写方式", { exact: true }).selectOption("qwen3_asr");
   await page.getByRole("button", { name: "保存转写设置", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "保存转写设置", exact: true }),
@@ -306,7 +309,7 @@ test("configuration conflicts require reading the latest revision before retry",
     .getByRole("button", { name: "读取最新配置，保留本步输入", exact: true })
     .click();
   await expect(page.getByLabel("转写方式", { exact: true })).toHaveValue(
-    "paraformer",
+    "qwen3_asr",
   );
   await page.getByRole("button", { name: "保存转写设置", exact: true }).click();
   await expect(

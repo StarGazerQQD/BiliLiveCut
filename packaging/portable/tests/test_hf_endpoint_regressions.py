@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 if TYPE_CHECKING:
@@ -113,6 +113,46 @@ def test_custom_source_works_without_contacting_blocked_default_hosts(
     assert (tmp_path / "config.json").read_bytes() == PAYLOAD
     assert {r.url.host for r in requests} == {"independent.example"}
     assert model_download.HF_MIRRORS == ["https://hf-mirror.com", "https://huggingface.co"]
+
+
+@pytest.mark.parametrize("failed_head", [1, 2])
+def test_cached_other_revision_cannot_complete_requested_snapshot(
+    tmp_path: Path, install_hf_client: InstallClient, failed_head: int
+) -> None:
+    old_commit = "b" * 40
+    old_payload = b'{"complete":null}'
+    assert len(old_payload) == len(PAYLOAD)
+    old_etag = hashlib.sha1(b"blob " + str(len(old_payload)).encode() + b"\0" + old_payload).hexdigest()
+    requested_heads = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal requested_heads
+        old = old_commit in request.url.path
+        commit, etag, data = (old_commit, old_etag, old_payload) if old else (REVISION, ETAG, PAYLOAD)
+        assert commit in request.url.path
+        if "/tree/" in request.url.path:
+            return httpx.Response(200, json=[{"type": "file", "path": "config.json", "size": len(data), "oid": etag}])
+        if not old and request.method == "HEAD":
+            requested_heads += 1
+            if requested_heads >= failed_head:
+                return httpx.Response(403)
+        return httpx.Response(
+            200,
+            headers={"X-Repo-Commit": commit, "ETag": etag, "Content-Length": str(len(data))},
+            content=b"" if request.method == "HEAD" else data,
+        )
+
+    from huggingface_hub.errors import FileMetadataError
+
+    requests = install_hf_client(respond)
+    endpoint = "https://independent.example"
+    model_download.download_hf_snapshot("fixture/model", tmp_path, old_commit, endpoint)
+    requests.clear()
+    with pytest.raises((FileMetadataError, RuntimeError), match="提交"):
+        model_download.download_hf_snapshot("fixture/model", tmp_path, REVISION, endpoint)
+    assert requested_heads >= failed_head
+    assert not any(old_commit in request.url.path for request in requests)
+    assert (tmp_path / "config.json").read_bytes() == old_payload
 
 
 def test_mirror_delegation_does_not_hide_blocked_official_host(

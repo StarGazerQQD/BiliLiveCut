@@ -28,7 +28,12 @@ from app.db.entities import (
 )
 from app.db.session import get_session
 from app.pipeline.task_context import event_first_context, update_event_first_context
-from app.web.services.transcripts import _clean_alias_term, correct_transcript, derive_aliases_from_correction
+from app.web.services.transcripts import (
+    _clean_alias_term,
+    correct_transcript,
+    derive_aliases_from_correction,
+    list_transcripts,
+)
 
 
 def _seed_session() -> tuple[int, int, int, int]:
@@ -263,7 +268,20 @@ def test_manual_transcript_correction_learns_room_alias_and_requeues_analysis(te
         )
         db.add(segment)
         db.flush()
-        transcript = Transcript(segment_id=segment.id, final_text="查里斯进房")
+        transcript = Transcript(
+            segment_id=segment.id,
+            final_text="查里斯进房",
+            auxiliary_json=json.dumps(
+                {
+                    "transcript_refinement": {
+                        "version": 1,
+                        "applied": True,
+                        "clean_text": "查里斯进房。",
+                        "summary": "进房",
+                    }
+                }
+            ),
+        )
         db.add(transcript)
         db.flush()
         transcript_id = transcript.id
@@ -293,6 +311,16 @@ def test_manual_transcript_correction_learns_room_alias_and_requeues_analysis(te
         assert "查理斯" in config["hotwords"]
         task = db.exec(select(SegmentTask).where(SegmentTask.segment_id == transcript.segment_id)).one()
         assert task.stage == TaskStatus.QUEUED_FOR_ANALYSIS
+
+    correct_transcript(transcript_id, "查理斯进入直播间", learn_dictionary=False, actor="reviewer")
+    row = list_transcripts(session_id=result["session_id"])[0]
+    assert (row["raw_text"], row["refined_text"], row["manual_text"]) == (
+        "查里斯进房",
+        "查里斯进房。",
+        "查理斯进入直播间",
+    )
+    assert [entry["actor"] for entry in row["corrections"]] == ["tester", "reviewer"]
+    assert row["scope"] == "full_segment" and row["timing_precision"] == "segment"
 
 
 def test_reanalysis_without_transcript_returns_segment_to_transcription(temp_db: None) -> None:

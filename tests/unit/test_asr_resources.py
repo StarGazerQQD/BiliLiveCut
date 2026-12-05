@@ -10,6 +10,7 @@ import psutil
 import pytest
 
 from app.core import asr_detection
+from app.core.asr_devices import cuda_device_index
 from app.core.asr_failures import ASRDeviceError
 
 
@@ -74,34 +75,34 @@ class ResourceBoundary:
         return 0
 
 
-@pytest.mark.parametrize("device,expected", [("cuda", False), ("cuda:0", False), ("cuda:1", True)])
+@pytest.mark.parametrize("device,expected", [("cuda", 100), ("cuda:0", 100), ("cuda:1", 9000)])
 def test_selected_cuda_resources_follow_driver_order(
-    monkeypatch: pytest.MonkeyPatch, device: str, expected: bool
+    monkeypatch: pytest.MonkeyPatch, device: str, expected: int
 ) -> None:
     boundary = ResourceBoundary(monkeypatch)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1,0")
-    sufficient, message = asr_detection.check_resources_sufficient("large-v3", device)
-    assert sufficient is expected
+    info = asr_detection.detect_resources(cuda_index=cuda_device_index(device))
+    assert info.gpu_available and info.vram_free_mb == expected
     index = 1 if device == "cuda:1" else 0
     assert boundary.ordinals == [index]
     identifier = boundary.identifiers[boundary.logical_order[index]]
     assert boundary.queries[0][-1] == f"--id=GPU-{identifier}"
-    assert ("显存不足" in message) is (not expected)
+    assert info.ram_free_mb == 32768
 
 
 @pytest.mark.parametrize("stage", ["cuInit", "cuDeviceGet", "cuDeviceGetUuid_v2"])
 def test_driver_failure_keeps_selected_resources_unknown(monkeypatch: pytest.MonkeyPatch, stage: str) -> None:
     boundary = ResourceBoundary(monkeypatch)
     setattr(boundary.driver, stage, Mock(return_value=999))
-    sufficient, message = asr_detection.check_resources_sufficient("small", "cuda:0")
-    assert not sufficient and "cuda:0" in message and "检测失败" in message
+    info = asr_detection.detect_resources(cuda_index=0)
+    assert not info.gpu_available and info.vram_free_mb is None
     assert boundary.queries == []
 
 
 def test_unavailable_cuda_index_does_not_query_other_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
     boundary = ResourceBoundary(monkeypatch)
-    sufficient, message = asr_detection.check_resources_sufficient("small", "cuda:7")
-    assert not sufficient and "cuda:7" in message
+    info = asr_detection.detect_resources(cuda_index=7)
+    assert not info.gpu_available and info.vram_free_mb is None
     assert boundary.queries == []
 
 
@@ -109,7 +110,7 @@ def test_unavailable_cuda_index_does_not_query_other_gpu(monkeypatch: pytest.Mon
 def test_invalid_cuda_device_is_rejected(monkeypatch: pytest.MonkeyPatch, device: str) -> None:
     boundary = ResourceBoundary(monkeypatch)
     with pytest.raises(ASRDeviceError, match="非负整数"):
-        asr_detection.check_resources_sufficient("small", device)
+        cuda_device_index(device)
     assert boundary.ordinals == [] and boundary.queries == []
 
 
@@ -119,38 +120,5 @@ def test_selected_gpu_query_has_no_fallback(monkeypatch: pytest.MonkeyPatch, out
     monkeypatch.setattr(
         subprocess, "run", lambda command, **kwargs: subprocess.CompletedProcess(command, 0, output, "")
     )
-    sufficient, message = asr_detection.check_resources_sufficient("small", "cuda:0")
-    assert not sufficient and "检测失败" in message
-
-
-@pytest.mark.parametrize(
-    "model,vram,ram", [("tiny", 500, 1000), ("small", 1500, 2000), ("medium", 3000, 4000), ("large-v3", 6000, 8000)]
-)
-@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
-def test_known_model_estimates_keep_existing_thresholds(
-    monkeypatch: pytest.MonkeyPatch, model: str, vram: int, ram: int, device: str
-) -> None:
-    boundary = ResourceBoundary(monkeypatch)
-    boundary.ram_mb = int(ram * 0.8) - 1
-    boundary.free_mb[1] = int(vram * 0.8) - 1
-    assert not asr_detection.check_resources_sufficient(model, device)[0]
-    boundary.ram_mb += 1
-    boundary.free_mb[1] += 1
-    assert asr_detection.check_resources_sufficient(model, device)[0]
-    if device == "cpu":
-        assert boundary.ordinals == []
-
-
-@pytest.mark.parametrize("model", ["large-v3-turbo", "some/local-model", "unknown"])
-def test_unknown_models_never_inherit_small_estimate(monkeypatch: pytest.MonkeyPatch, model: str) -> None:
-    boundary = ResourceBoundary(monkeypatch)
-    sufficient, message = asr_detection.check_resources_sufficient(model, "cuda:0")
-    assert not sufficient and "资源需求未知" in message and repr(model) in message
-    assert boundary.queries == []
-
-
-def test_unresolved_auto_device_is_not_treated_as_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
-    boundary = ResourceBoundary(monkeypatch)
-    sufficient, message = asr_detection.check_resources_sufficient("small", "auto")
-    assert not sufficient and "尚未明确" in message
-    assert boundary.queries == []
+    info = asr_detection.detect_resources(cuda_index=0)
+    assert not info.gpu_available and info.vram_free_mb is None

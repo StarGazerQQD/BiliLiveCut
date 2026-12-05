@@ -372,7 +372,8 @@ async def test_bilibili_adapter_preserves_qn_protocol_and_error_meaning(
     source = BilibiliSource()
     room = await source.resolve_room("1")
     assert room.source_id == "123"
-    assert (await source.get_room_info(room)).status == LiveStatus.UNKNOWN
+    snapshot = await source.get_room_info(room)
+    assert snapshot.status == LiveStatus.UNKNOWN and snapshot.uploader_id == "99"
     result = await source.get_streams(room, StreamPreference())
     assert [item.quality_id for item in result] == ["250"]
     assert all("Cookie" not in item.headers for item in result)

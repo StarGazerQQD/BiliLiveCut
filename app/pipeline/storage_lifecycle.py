@@ -11,10 +11,12 @@
 from __future__ import annotations
 
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from loguru import logger
+from pydantic import ValidationError
 
 from app.core.config import settings
 from app.core.media_usage import media_cleanup_scope, media_in_use
@@ -142,6 +144,74 @@ def is_safe_for_new_tasks() -> bool:
     """
     level, _ = check_disk_level()
     return level == "ok"
+
+
+@dataclass(frozen=True)
+class RecordingPressure:
+    """本轮调度对应的录制场次、预留槽位和录制磁盘状态。"""
+
+    sessions: tuple[int, ...] = ()
+    recording: bool = False
+    disk_state: str = "ok"
+    invalid_location_session_id: int | None = None
+
+
+def recording_pressure() -> RecordingPressure:
+    """读取跨进程的活动场次和固定存储位置，在数据库事务结束后检查磁盘。"""
+    from sqlmodel import select
+
+    from app.core.recording_storage import RecordingStorage
+    from app.core.runtime_settings import active_configuration_snapshots, process_settings
+    from app.db.entities import RecordingSession, SessionStatus
+    from app.db.session import get_session
+    from app.recording.session_storage import get_locations
+
+    active = (
+        SessionStatus.STARTING,
+        SessionStatus.RECORDING,
+        SessionStatus.RECONNECTING,
+        SessionStatus.RECONNECTED,
+        SessionStatus.STOPPING,
+        SessionStatus.FINALIZING,
+    )
+    with get_session() as db:
+        ids = tuple(
+            db.exec(
+                select(RecordingSession.id)
+                .where(RecordingSession.ended_at.is_(None), RecordingSession.status.in_(active))
+                .order_by(RecordingSession.id)
+            ).all()
+        )
+        locations = []
+        for session_id in ids:
+            try:
+                locations.append(get_locations(db, session_id))
+            except ValidationError:
+                return RecordingPressure(ids, True, "unavailable", session_id)
+    views = [view.settings for view in active_configuration_snapshots() if view.boundary == "recording"]
+    current = process_settings()
+    roots = {
+        (current.storage_root, reference) for location in locations for reference in (location.raw, location.danmaku)
+    }
+    roots.update(
+        (view.storage_root, reference or "raw")
+        for view in views
+        for reference in (view.storage_raw_dir, view.storage_danmaku_dir)
+    )
+    disk_state = "ok"
+    for root, reference in roots:
+        try:
+            path = RecordingStorage.base(reference, Path(root))
+            if not path.is_dir():
+                disk_state = "unavailable"
+                break
+            free = shutil.disk_usage(path).free
+        except (OSError, ValueError):
+            disk_state = "unavailable"
+            break
+        if free < current.low_disk_threshold_gb * 1024**3:
+            disk_state = "low"
+    return RecordingPressure(ids, bool(ids or views), disk_state)
 
 
 def should_stop_recording() -> bool:

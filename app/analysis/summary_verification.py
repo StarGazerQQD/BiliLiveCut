@@ -165,11 +165,8 @@ def verification_fits(
     encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     if len(encoded.encode()) > INPUT_MAX_BYTES:
         return False
-    messages = [
-        {"role": "system", "content": llm.structured_system_prompt(VERIFICATION_PROMPT, schema)},
-        {"role": "user", "content": encoded},
-    ]
     for route in routes:
+        messages = llm.structured_messages(route, VERIFICATION_PROMPT, schema, payload)
         try:
             available = output_budget(
                 route,

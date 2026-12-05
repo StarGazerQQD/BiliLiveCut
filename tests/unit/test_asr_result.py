@@ -9,9 +9,8 @@ from __future__ import annotations
 from app.analysis.transcription.backends import (
     _levenshtein_distance,
     _normalize_confidence_sentence,
-    _normalize_whisper_logprob,
 )
-from app.analysis.transcription.models import ASRSegmentResult, ASRTranscriptResult
+from app.analysis.transcription.models import ASRSegmentResult, ASRTranscriptResult, transcript_from_payload
 
 
 class TestASRSegmentResult:
@@ -51,26 +50,48 @@ class TestASRSegmentResult:
 class TestNormalizeConfidence:
     """置信度归一化。"""
 
-    def test_paraformer_confidence_normal(self) -> None:
+    def test_reported_confidence_normal(self) -> None:
         sent = {"text": "测试", "confidence": 0.85}
         result = _normalize_confidence_sentence(sent)
         assert result == 0.85
 
-    def test_paraformer_confidence_clamp(self) -> None:
+    def test_reported_confidence_clamp(self) -> None:
         sent = {"confidence": 1.5}
         result = _normalize_confidence_sentence(sent)
         assert result == 1.0
 
-    def test_paraformer_no_confidence(self) -> None:
+    def test_missing_or_nonfinite_confidence_is_unknown(self) -> None:
         sent = {"text": "无置信度"}
         result = _normalize_confidence_sentence(sent)
         assert result is None
+        assert _normalize_confidence_sentence({"confidence": float("nan")}) is None
 
-    def test_whisper_logprob_mapping(self) -> None:
-        """Whisper avg_logprob 映射到 0-1。"""
-        assert _normalize_whisper_logprob(0.0) > 0.9  # 可信
-        assert _normalize_whisper_logprob(-1.0) > 0.4
-        assert _normalize_whisper_logprob(-2.0) < 0.2
+    def test_legacy_whisper_keeps_original_logprob_and_fallback_source(self) -> None:
+        result = transcript_from_payload(
+            {
+                "text": "历史文本",
+                "backend": "faster-whisper",
+                "primary_backend": "paraformer",
+                "fallback_backend": "faster-whisper",
+                "final_text_source": "fallback",
+                "segments": [
+                    {
+                        "start": 0,
+                        "end": 1,
+                        "text": "历史文本",
+                        "raw_confidence": -1.0,
+                        "confidence_type": "avg_logprob",
+                        "normalized_confidence": 0.45,
+                        "confidence_available": True,
+                    }
+                ],
+            }
+        )
+        assert result.fallback_backend == "faster-whisper"
+        assert result.final_text_source == "fallback" and result.primary_backend == "paraformer"
+        segment = result.segments[0]
+        assert segment.confidence_type == "avg_logprob"
+        assert segment.raw_confidence == -1.0 and segment.normalized_confidence == 0.45
 
 
 class TestASRTranscriptResult:

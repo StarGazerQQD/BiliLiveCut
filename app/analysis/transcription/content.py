@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from app.db.entities import Transcript
 
 
+def auxiliary_fields(raw: str | None) -> dict[str, Any]:
+    """读取历史转写的可选元数据；旧记录可以只有正文。"""
+    try:
+        payload = json.loads(raw or "{}")
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
 def refined_transcript_text(transcript: Transcript) -> str | None:
     """仅返回当前格式中已成功持久化的非空整理正文。"""
-    try:
-        payload = json.loads(transcript.auxiliary_json or "{}")
-    except (ValueError, TypeError):
-        return None
-    refinement = payload.get("transcript_refinement") if isinstance(payload, dict) else None
+    refinement = auxiliary_fields(transcript.auxiliary_json).get("transcript_refinement")
     if (
         not isinstance(refinement, dict)
         or set(refinement) != {"version", "applied", "clean_text", "summary"}

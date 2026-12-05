@@ -803,6 +803,7 @@ def prepare_models(
     offline: bool = False,
     fallback_online: bool = False,
     repair: bool = False,
+    optional_models: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Run all model provisioning in the managed virtual environment.
 
@@ -845,6 +846,8 @@ def prepare_models(
         "--expected-sha256",
         str(pack_info.get("sha256", "")),
     ]
+    for model in optional_models:
+        command.extend(("--with-model", model))
     if user_engine_pack_path:
         command.extend(("--engine-pack", str(Path(user_engine_pack_path).resolve())))
     if offline:
@@ -1074,10 +1077,10 @@ def _run_doctor(app_root: Path) -> int:
                 [
                     str(venv_python),
                     "-c",
-                    "import json, sys, torch, ctranslate2; "
+                    "import json, sys, torch, torchaudio; "
                     "print(json.dumps({'python':sys.executable,'torch':str(torch.__version__),"
                     "'torch_cuda_build':torch.version.cuda,'torch_cuda_available':torch.cuda.is_available(),"
-                    "'ctranslate2_cuda_devices':ctranslate2.get_cuda_device_count()}))",
+                    "'torchaudio':str(torchaudio.__version__)}))",
                 ],
                 capture_output=True,
                 text=True,
@@ -1096,9 +1099,9 @@ def _run_doctor(app_root: Path) -> int:
 
     # 5. Models
     models_dir = app_root / "models"
-    from blc_portable.engine_pack.installer import check_installed_models
+    from blc_portable.engine_pack.installer import check_installed_models, selected_engines
 
-    models_ok, model_errors = check_installed_models(models_dir)
+    models_ok, model_errors = check_installed_models(models_dir, desired_engines=selected_engines(models_dir))
     _check("models", models_ok, "; ".join(model_errors) if model_errors else "current release verified")
 
     # 6. FFmpeg
@@ -1116,12 +1119,12 @@ def _run_doctor(app_root: Path) -> int:
     return 0 if checks_failed == 0 else 1
 
 
-def _verify_installed_models(app_root: Path) -> None:
+def _verify_installed_models(app_root: Path, optional_models: tuple[str, ...] = ()) -> None:
     """验证已安装模型完整性（per-file SHA-256 recompute）。
 
     :param app_root: app root dir。
     """
-    from blc_portable.engine_pack.installer import _read_installed_manifest, check_installed_models
+    from blc_portable.engine_pack.installer import _read_installed_manifest, check_installed_models, selected_engines
 
     models_dir = app_root / "models"
     installed = _read_installed_manifest(models_dir)
@@ -1138,17 +1141,20 @@ def _verify_installed_models(app_root: Path) -> None:
     records = installed.get("engines", {})
     print(f"  engines: {sorted(records) if isinstance(records, dict) else '<invalid>'}")
     print()
-    ok, errors = check_installed_models(models_dir, full_rehash=True)
+    selected = selected_engines(models_dir, optional_models)
+    ok, errors = check_installed_models(models_dir, full_rehash=True, desired_engines=selected)
     if not ok:
         for error in errors:
             print(f"  [FAIL] {error}")
         sys.exit(1)
-    for engine_id, info in sorted(records.items()):
+    for engine in selected:
+        engine_id = engine.engine_id
+        info = records[engine_id]
         print(
             f"  [PASS] engine {engine_id}: {info.get('file_count', 0)} files, "
             f"fingerprint={str(info.get('content_fingerprint', ''))[:16]}..."
         )
-    print(f"\n  [PASS] All {len(records)} engines verified by SHA-256")
+    print(f"\n  [PASS] {len(selected)} selected engines verified by SHA-256")
 
 
 def _repair_runtime(app_root: Path) -> None:
@@ -1187,6 +1193,13 @@ Examples:
     )
     parser.add_argument(
         "--engine-pack", type=str, default=None, metavar="PATH", help="Specify local Engine Pack ZIP path"
+    )
+    parser.add_argument(
+        "--with-model",
+        action="append",
+        choices=("qwen3_asr", "sensevoice"),
+        default=[],
+        help="Install an optional ASR model alongside Nano; repeat to select both.",
     )
     parser.add_argument(
         "--offline", action="store_true", help="Offline mode: block network model download (local Engine Pack only)"
@@ -1427,7 +1440,7 @@ def _run_launcher(args: argparse.Namespace) -> int:
 
         # --verify-models 模式
         if args.verify_models:
-            _verify_installed_models(app_root)
+            _verify_installed_models(app_root, tuple(args.with_model))
             return 0
 
         installation.enter_context(FileLock(app_root.resolve() / ".service.lock").acquire(timeout=0))
@@ -1488,6 +1501,7 @@ def _run_launcher(args: argparse.Namespace) -> int:
             offline=args.offline,
             fallback_online=args.fallback_online,
             repair=args.repair,
+            optional_models=tuple(args.with_model),
         )
         model_source = model_result.get("source", "unknown")
         network_reqs = model_result.get("network_requests", 0)

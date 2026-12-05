@@ -1,4 +1,5 @@
 import { copyText } from "@/lib/clipboard";
+import { SourceReplayPanel } from "@/components/source-replay";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
@@ -14,12 +15,16 @@ import {
   Send,
 } from "lucide-react";
 import { toast } from "sonner";
-import { send, useAction, useApi } from "@/api/client";
+import { ApiError, send, useAction, useApi } from "@/api/client";
 import { authHeaders, expireAuth } from "@/api/auth";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import {
+  precisionLabels,
+  SourceLocationButton,
+} from "@/components/source-location";
 import {
   Dialog,
   DialogContent,
@@ -63,7 +68,7 @@ export async function download(path: string, filename: string) {
     } catch {
       /* Keep the HTTP diagnostic. */
     }
-    throw new Error(message);
+    throw new ApiError(message, response.status);
   }
   const url = URL.createObjectURL(await response.blob());
   const link = document.createElement("a");
@@ -657,6 +662,13 @@ export function TranscriptsPage() {
                             {text(entry.language)}
                           </Badge>
                         ) : null}
+                        {entry.scope === "full_segment" && (
+                          <Badge variant="outline">
+                            完整分段转写 ·{" "}
+                            {precisionLabels[text(entry.timing_precision)] ||
+                              precisionLabels.unknown}
+                          </Badge>
+                        )}
                         <span className="ml-auto">
                           {time(entry.created_at)}
                         </span>
@@ -684,12 +696,56 @@ export function TranscriptsPage() {
                       ) : null}
                       <p className="whitespace-pre-wrap text-sm leading-8">
                         {text(
-                          entry.corrected_text ||
-                            entry.refined_text ||
-                            entry.text,
+                          entry.text ??
+                            entry.manual_text ??
+                            entry.corrected_text ??
+                            entry.refined_text,
                           "当前分段没有可用语音文本",
                         )}
                       </p>
+                      {entry.scope === "full_segment" && (
+                        <details className="mt-3 text-sm">
+                          <summary className="cursor-pointer">
+                            转写来源与校正记录
+                          </summary>
+                          <dl className="space-y-2 py-2">
+                            <dt>原始识别</dt>
+                            <dd className="whitespace-pre-wrap">
+                              {text(entry.raw_text, "原文未记录")}
+                            </dd>
+                            {entry.refined_text != null && (
+                              <>
+                                <dt>模型整理</dt>
+                                <dd className="whitespace-pre-wrap">
+                                  {text(entry.refined_text)}
+                                </dd>
+                              </>
+                            )}
+                            {entry.manual_text != null && (
+                              <>
+                                <dt>当前人工校正</dt>
+                                <dd className="whitespace-pre-wrap">
+                                  {text(entry.manual_text)}
+                                </dd>
+                              </>
+                            )}
+                          </dl>
+                          {rows(entry.corrections).map((item, i) => (
+                            <div key={i} className="mt-2 border-l-2 pl-3">
+                              <p>
+                                {time(item.corrected_at)} ·{" "}
+                                {text(item.actor, "校正人未记录")}
+                              </p>
+                              <p className="whitespace-pre-wrap">
+                                修改前：{text(item.original_text, "未记录")}
+                              </p>
+                              <p className="whitespace-pre-wrap">
+                                修改后：{text(item.corrected_text, "未记录")}
+                              </p>
+                            </div>
+                          ))}
+                        </details>
+                      )}
                       {refinementSummary ? (
                         <div className="mt-4 rounded-xl bg-primary/5 p-4 text-xs leading-6 text-muted-foreground">
                           <p className="font-medium text-foreground">
@@ -710,6 +766,13 @@ export function TranscriptsPage() {
                           </p>
                         </div>
                       ) : null}
+                      {number(entry.session_id) > 0 &&
+                        number(entry.segment_id) > 0 && (
+                          <SourceReplayPanel
+                            session={number(entry.session_id)}
+                            segment={number(entry.segment_id)}
+                          />
+                        )}
                       {hasContextStatus ? (
                         <p className="mt-2 text-xs text-muted-foreground">
                           {entry.summary_status === "ready"
@@ -735,6 +798,9 @@ export function TranscriptsPage() {
                         <FormDialog
                           id={`transcript-${id}`}
                           title="校正转写"
+                          revisionText={String(
+                            entry.source_text ?? entry.text ?? "",
+                          )}
                           description="原始 ASR 保留。校正会让旧的整理结果失效，重新分析前请确认文本。"
                           trigger={
                             <Button size="sm" variant="outline">
@@ -754,22 +820,63 @@ export function TranscriptsPage() {
                               type: "json",
                             },
                             {
-                              name: "learn_dictionary",
-                              label: "保存到房间词典",
-                              type: "boolean",
+                              name: "source_message_ids",
+                              label: "参考的本场醒目留言编号（可选，每行一个）",
+                              type: "lines",
+                            },
+                            {
+                              name: "scope",
+                              label: "纠错适用范围",
+                              required: true,
+                              options: [
+                                { value: "segment", label: "仅本段" },
+                                { value: "session", label: "本场词典" },
+                                {
+                                  value: "creator",
+                                  label: "主播词典（按平台账号）",
+                                },
+                              ],
+                            },
+                            {
+                              name: "reason",
+                              label: "校正原因",
                             },
                           ]}
                           initial={{
                             corrected_text:
-                              entry.corrected_text || entry.text || "",
+                              entry.source_text ??
+                              entry.manual_text ??
+                              entry.text ??
+                              "",
                             aliases: {},
-                            learn_dictionary: true,
+                            expected_revision: entry.revision,
+                            scope: "segment",
                           }}
-                          onSubmit={async (body) => {
-                            await send(`/api/transcripts/${id}`, "PATCH", body);
-                            await cache.invalidateQueries({
-                              queryKey: ["api"],
-                            });
+                          onSubmit={async (body, draft) => {
+                            body.expected_revision = draft.expected_revision;
+                            const ids = (
+                              body.source_message_ids as string[]
+                            ).map(Number);
+                            if (
+                              ids.length > 32 ||
+                              ids.some(
+                                (id) => !Number.isSafeInteger(id) || id <= 0,
+                              )
+                            ) {
+                              throw new Error("请填写最多 32 个正整数留言编号");
+                            }
+                            body.source_message_ids = ids;
+                            try {
+                              await send(
+                                `/api/transcripts/${id}`,
+                                "PATCH",
+                                body,
+                              );
+                            } finally {
+                              await cache.invalidateQueries({
+                                queryKey: ["api"],
+                              });
+                            }
                           }}
                         />
                         <ConfirmButton
@@ -785,15 +892,21 @@ export function TranscriptsPage() {
                           <RefreshCw className="size-3" />
                           重新转写
                         </ConfirmButton>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={!entry.source_mp4_available}
-                          onClick={() => setPreview(preview === id ? null : id)}
-                        >
-                          <Play className="size-3" />
-                          {preview === id ? "收起原片" : "查看原片"}
-                        </Button>
+                        {entry.source_location !== undefined ? (
+                          <SourceLocationButton value={entry.source_location} />
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={!entry.source_mp4_available}
+                            onClick={() =>
+                              setPreview(preview === id ? null : id)
+                            }
+                          >
+                            <Play className="size-3" />
+                            {preview === id ? "收起原片" : "查看原片"}
+                          </Button>
+                        )}
                         <Button
                           size="sm"
                           variant="ghost"
@@ -946,7 +1059,10 @@ export function DanmakuPage() {
           <Card className="gap-0 py-0 shadow-none">
             <CardContent className="divide-y px-5">
               {rows(data.recent).map((entry, index) => (
-                <div key={index} className="flex gap-4 py-3 text-sm">
+                <div
+                  key={text(entry.id, String(index))}
+                  className="flex flex-wrap items-center gap-4 py-3 text-sm"
+                >
                   <span className="shrink-0 text-xs text-muted-foreground">
                     {time(entry.ts)}
                   </span>
@@ -956,7 +1072,14 @@ export function DanmakuPage() {
                   <p className="min-w-0 flex-1 break-words">
                     {text(entry.content)}
                   </p>
-                  <Badge variant="outline">{text(entry.type, "弹幕")}</Badge>
+                  <Badge variant="outline">
+                    {entry.type === "superchat" && number(entry.id) > 0
+                      ? `醒目留言 #${number(entry.id)}`
+                      : text(entry.type, "弹幕")}
+                  </Badge>
+                  {entry.source_location !== undefined && (
+                    <SourceLocationButton value={entry.source_location} />
+                  )}
                 </div>
               ))}
             </CardContent>

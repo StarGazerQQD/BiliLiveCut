@@ -39,11 +39,15 @@ def _report(*, vulnerabilities: list[dict[str, object]] | None = None) -> str:
     )
 
 
-def test_default_audit_includes_optional_official_cublas_lock() -> None:
-    lock = next(path for path in lock_audit.DEFAULT_LOCKS if "cublas" in path.name)
-    assert lock_audit.locked_dependencies(lock) == frozenset(
-        {("nvidia-cublas-cu12", "12.9.2.10"), ("nvidia-cuda-nvrtc-cu12", "12.9.86")}
-    )
+def test_default_audit_covers_both_cpu_abis_and_standalone_vad() -> None:
+    assert {path.name for path in lock_audit.DEFAULT_LOCKS} == {
+        "requirements-runtime-py311-win-x64.lock",
+        "requirements-runtime-py312-win-x64.lock",
+    }
+    for lock in lock_audit.DEFAULT_LOCKS:
+        dependencies = dict(lock_audit.locked_dependencies(lock))
+        assert dependencies["silero-vad"] == "6.3"
+        assert "faster-whisper" not in dependencies
 
 
 @pytest.mark.parametrize(
@@ -63,11 +67,11 @@ def test_invalid_direct_audit_entry_fails_closed(tmp_path: Path, requirement: st
 
 
 def test_direct_wheel_audit_uses_version_inventory_without_downloading_wheel(monkeypatch: MonkeyPatch) -> None:
-    lock = next(path for path in lock_audit.DEFAULT_LOCKS if "cublas" in path.name)
+    lock = lock_audit.LOCK_DIR / "requirements-torch-cu130-py312-win-x64.lock"
 
     def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         normalized = Path(command[command.index("--requirement") + 1]).read_text()
-        assert normalized == "nvidia-cublas-cu12==12.9.2.10\nnvidia-cuda-nvrtc-cu12==12.9.86\n"
+        assert normalized == "torch==2.14.1+cu130\ntorchaudio==2.11.0+cu130\n"
         return subprocess.CompletedProcess(
             command,
             0,

@@ -7,7 +7,7 @@ from datetime import datetime
 from sqlalchemy import CheckConstraint, Index, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
-from app.db.entities.base import HotspotStatus, utcnow
+from app.db.entities.base import UTC_DATETIME, HotspotStatus, utcnow
 
 
 class HotspotEvent(SQLModel, table=True):
@@ -27,9 +27,9 @@ class HotspotEvent(SQLModel, table=True):
         description="所属 recording_sessions.id",
     )
 
-    start_ts: datetime = Field(description="事件起点")
-    peak_ts: datetime = Field(description="事件峰值时刻")
-    end_ts: datetime = Field(description="事件终点")
+    start_ts: datetime = Field(sa_type=UTC_DATETIME, description="事件起点")
+    peak_ts: datetime = Field(sa_type=UTC_DATETIME, description="事件峰值时刻")
+    end_ts: datetime = Field(sa_type=UTC_DATETIME, description="事件终点")
     status: str = Field(default=HotspotStatus.PROVISIONAL, index=True, description="热点生命周期状态")
 
     heat_score: float = Field(default=0.0, description="热度分")
@@ -58,8 +58,8 @@ class HotspotEvent(SQLModel, table=True):
         description="合并目标热点，可空",
     )
 
-    created_at: datetime = Field(default_factory=utcnow)
-    updated_at: datetime = Field(default_factory=utcnow)
+    created_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
+    updated_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
 
     __table_args__ = (
         UniqueConstraint("event_key", name="uq_hotspot_event_key"),

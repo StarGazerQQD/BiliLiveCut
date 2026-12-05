@@ -33,6 +33,7 @@ def _pack_fixture(staging: Path, archive: Path) -> None:
     builder.create_zip(staging, archive)
 
 
+@pytest.mark.usefixtures("release_fixture_environment")
 def test_release_builder_fixture_installs_all_catalog_engines(tmp_path: Path) -> None:
     staging = tmp_path / "staging"
     builder.build_fixture(staging)
@@ -42,11 +43,12 @@ def test_release_builder_fixture_installs_all_catalog_engines(tmp_path: Path) ->
     archive = tmp_path / "fixture.zip"
     _pack_fixture(staging, archive)
     app_root = tmp_path / "app"
-    result = install_from_engine_pack(app_root, archive, "", "")
+    result = install_from_engine_pack(app_root, archive, "", "", desired_engines=builder.load_engines())
     assert set(result["installed_engines"]) == {engine.engine_id for engine in builder.load_engines()}
     assert check_installed_models(app_root / "models", full_rehash=True) == (True, [])
 
 
+@pytest.mark.usefixtures("release_fixture_environment")
 @pytest.mark.parametrize("damage", ["missing", "empty"])
 def test_fixture_required_weight_is_validated_even_with_matching_manifest(tmp_path: Path, damage: str) -> None:
     staging = tmp_path / "staging"
@@ -61,8 +63,19 @@ def test_fixture_required_weight_is_validated_even_with_matching_manifest(tmp_pa
     _pack_fixture(staging, archive)
     app_root = tmp_path / "app"
     with pytest.raises(EnginePackValidationError, match="required file missing or empty"):
-        install_from_engine_pack(app_root, archive, "", "")
+        install_from_engine_pack(app_root, archive, "", "", desired_engines=builder.load_engines())
     assert not (app_root / "models").exists()
+
+
+def test_normal_install_rejects_fixture_pack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("BLC_RELEASE_SMOKE_FIXTURE_PACK", raising=False)
+    staging = tmp_path / "staging"
+    builder.build_fixture(staging)
+    archive = tmp_path / "fixture.zip"
+    _pack_fixture(staging, archive)
+    with pytest.raises(EnginePackValidationError, match="Fixture"):
+        install_from_engine_pack(tmp_path / "app", archive, "", "")
+    assert not (tmp_path / "app/models").exists()
 
 
 def test_fixture_builder_rejects_required_path_outside_model_directory(

@@ -14,6 +14,7 @@ from app.analysis.editorial_contracts import (
     TimeRange,
 )
 from app.analysis.reanalysis_targets import ReanalysisSelection, ReanalysisTarget
+from app.recording.source_location import SourceLocation
 
 
 class EditorialPresentation(BaseModel):
@@ -36,6 +37,8 @@ class EditorialPresentation(BaseModel):
     time_origin_epoch_s: float | None = None
     expanded_context: ContextDirection | None = None
     technical_score: float | None = None
+    heat_score: float | None = None
+    cutability: Literal["verified", "unavailable", "unknown"] = "unknown"
     clip_standalone: bool | None = None
     clip_boundary_status: Literal["complete", "uncertain"] = "uncertain"
     clip_bounds: TimeRange | None = None
@@ -48,6 +51,7 @@ class EditorialTimelinePoint(BaseModel):
     model_config = ConfigDict(extra="allow")
     key: str
     point_type: Literal["hotspot", "segment"]
+    source_location: SourceLocation | None = None
     hotspot_event_id: int | None = None
     candidate_id: int | None = None
     event_id: int | None = None

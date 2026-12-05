@@ -98,14 +98,14 @@ def resolve_target(
     target: Target, requirements: Path, source_wheels: Path, wheel_dir: Path, *, constraints: Path | None = None
 ) -> None:
     """Resolve one Windows target to binary wheels only."""
+    pins = target_requirements(requirements, target)
     command = [
         sys.executable,
         "-m",
         "pip",
         "download",
         "--disable-pip-version-check",
-        "--requirement",
-        str(requirements),
+        *map(str, pins),
         "--dest",
         str(wheel_dir),
         "--only-binary=:all:",
@@ -147,18 +147,22 @@ def retained_constraints(lock_path: Path, upgrade_packages: frozenset[str]) -> s
     return "".join(f"{name}=={version}\n" for name, version in sorted(dependencies) if name not in upgrade_packages)
 
 
-def direct_requirement_names(requirements: Path) -> set[str]:
-    """Return direct requirement names from the simple pinned input file."""
-    names = set()
+def target_requirements(requirements: Path, target: Target) -> list[Requirement]:
+    """按目标解释器选择直接依赖，避免 pip 按运行生成器的解释器解释条件。"""
+    selected = []
     for raw_line in requirements.read_text(encoding="utf-8").splitlines():
         line = raw_line.split("#", 1)[0].strip()
         if not line:
             continue
-        name, separator, _version = line.partition("==")
-        if not separator:
-            raise RuntimeError(f"Direct runtime requirement must use ==: {raw_line}")
-        names.add(canonicalize_name(name.split("[", 1)[0].strip()))
-    return names
+        requirement = Requirement(line)
+        specifiers = list(requirement.specifier)
+        if len(specifiers) != 1 or specifiers[0].operator != "==" or "*" in specifiers[0].version:
+            raise RuntimeError(f"Direct runtime requirement must have an exact version: {raw_line}")
+        if requirement.marker and not requirement.marker.evaluate({"python_version": target.python_version}):
+            continue
+        requirement.marker = None
+        selected.append(requirement)
+    return selected
 
 
 def verify_direct_requirements(requirements: Path, lock_text: str, target: Target) -> None:
@@ -168,7 +172,7 @@ def verify_direct_requirements(requirements: Path, lock_text: str, target: Targe
         for line in lock_text.splitlines()
         if line and not line.startswith("#")
     }
-    missing = direct_requirement_names(requirements) - locked_names
+    missing = {canonicalize_name(pin.name) for pin in target_requirements(requirements, target)} - locked_names
     if missing:
         raise RuntimeError(f"{target.abi} lock omitted direct requirements: {', '.join(sorted(missing))}")
 

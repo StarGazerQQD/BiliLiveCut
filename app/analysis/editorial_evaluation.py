@@ -82,6 +82,7 @@ class EvaluationSession(_Contract):
     session_id: int = Field(gt=0)
     recording_ranges: list[TimeRange] = Field(min_length=1, max_length=1000)
     analysis_complete: bool
+    sample_split: Literal["tuning", "holdout"] | None = None
 
     @model_validator(mode="after")
     def ordered(self) -> Self:
@@ -166,12 +167,18 @@ class EvaluationLabels(_Contract):
         return self
 
 
-def _absent_request_metadata(attempts: list[ModelAttempt]) -> dict[int, set[str]]:
-    return {
-        index: absent
-        for index, attempt in enumerate(attempts)
-        if (absent := {"request_id", "output_tokens_limit"} - attempt.model_fields_set)
-    }
+def _absent_request_metadata(attempts: list[ModelAttempt]) -> dict[int, dict[str, object]]:
+    omitted: dict[int, dict[str, object]] = {}
+    for index, attempt in enumerate(attempts):
+        fields: dict[str, object] = dict.fromkeys(
+            {"request_id", "output_tokens_limit", "cloud_evidence"} - attempt.model_fields_set, True
+        )
+        absent_usage = {"prompt_cache_hit_tokens", "prompt_cache_miss_tokens"} - attempt.usage.model_fields_set
+        if absent_usage:
+            fields["usage"] = absent_usage
+        if fields:
+            omitted[index] = fields
+    return omitted
 
 
 def snapshot_payload(snapshot: EvaluationSnapshot) -> dict[str, object]:
@@ -189,7 +196,10 @@ def snapshot_payload(snapshot: EvaluationSnapshot) -> dict[str, object]:
             if "subsequent_attempts" not in record.provenance.model_fields_set:
                 omitted["provenance"]["subsequent_attempts"] = True
         records[index] = omitted
-    return snapshot.model_dump(mode="json", exclude={"records": records})
+    sessions = {
+        i: {"sample_split"} for i, s in enumerate(snapshot.sessions) if "sample_split" not in s.model_fields_set
+    }
+    return snapshot.model_dump(mode="json", exclude={"records": records, "sessions": sessions})
 
 
 def snapshot_digest(snapshot: EvaluationSnapshot) -> str:
@@ -208,6 +218,11 @@ def label_template(
     ids = {s.session_id for s in snapshot.sessions}
     if not holdout_sessions or len(set(holdout_sessions)) != len(holdout_sessions) or set(holdout_sessions) - ids:
         raise ValueError("独立评估场次必须存在且不能重复")
+    if any(
+        s.sample_split and (s.sample_split == "holdout") != (s.session_id in holdout_sessions)
+        for s in snapshot.sessions
+    ):
+        raise ValueError("标注分组与已登记的场次用途冲突")
     return EvaluationLabels(
         snapshot_sha256=snapshot_digest(snapshot),
         annotator=annotator,
@@ -298,10 +313,39 @@ def _cost(records: list[EvaluationRecord]) -> dict[str, object]:
             unique[key] = attempt
     attempts = list(unique.values())
     known = [a.usage.estimated_cost_usd for a in attempts if a.usage.estimated_cost_usd is not None]
+    hit = [a.usage.prompt_cache_hit_tokens for a in attempts if a.usage.prompt_cache_hit_tokens is not None]
+    miss = [a.usage.prompt_cache_miss_tokens for a in attempts if a.usage.prompt_cache_miss_tokens is not None]
+    paired = [
+        a.usage
+        for a in attempts
+        if a.usage.prompt_cache_hit_tokens is not None and a.usage.prompt_cache_miss_tokens is not None
+    ]
+    paired_hits = sum(u.prompt_cache_hit_tokens for u in paired if u.prompt_cache_hit_tokens is not None)
+    paired_misses = sum(u.prompt_cache_miss_tokens for u in paired if u.prompt_cache_miss_tokens is not None)
+    verified = sum(record.explanation_verified and bool(record.summary) for record in records)
+    complete = bool(attempts) and all(record.provenance is not None for record in records)
     return {
         "scope": "stored_shared_budget_attempts",
         "legacy_records_without_prior_cost": sum(r.provenance is None for r in records),
         "attempts": len(attempts),
+        "cache_usage_reported_attempts": len(paired),
+        "reported_cache_hit_tokens": sum(hit) if hit else None,
+        "reported_cache_miss_tokens": sum(miss) if miss else None,
+        "cache_hit_ratio_on_reported_tokens": _ratio(paired_hits, paired_hits + paired_misses),
+        "repair_attempts": sum(a.purpose == "repair" for a in attempts),
+        "attempts_by_purpose": {
+            purpose: sum(a.purpose == purpose for a in attempts) for purpose in sorted({a.purpose for a in attempts})
+        },
+        "knowledge_token_upper_bound": sum(
+            a.cloud_evidence.knowledge_token_upper_bound for a in attempts if a.cloud_evidence
+        ),
+        "model_verified_summaries": verified,
+        "miss_tokens_per_model_verified_summary": _ratio(paired_misses, verified)
+        if complete and len(paired) == len(attempts)
+        else None,
+        "estimated_usd_per_model_verified_summary": sum(known) / verified
+        if complete and verified and len(known) == len(attempts)
+        else None,
         "unknown_cost_attempts": len(attempts) - len(known),
         "known_estimated_cost_usd": sum(known) if known else None,
         "complete_estimated_cost_usd": sum(known) if attempts and len(known) == len(attempts) else None,
@@ -336,6 +380,8 @@ def evaluate(
     sessions = {s.session_id: s for s in snapshot.sessions}
     if {s.session_id for s in labels.sessions} != set(sessions):
         raise ValueError("每个导出场次都必须明确标注分组")
+    if any(sessions[s.session_id].sample_split not in (None, s.split) for s in labels.sessions):
+        raise ValueError("标注分组与已登记的场次用途冲突")
     by_key = {r.key: r for r in snapshot.records}
     results: dict[str, object] = {}
     for split in ("tuning", "holdout"):

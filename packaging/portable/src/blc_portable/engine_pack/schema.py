@@ -24,7 +24,6 @@ _FIELDS = {
     "build_timestamp",
     "expected_engine_ids",
 }
-_EXPECTED_ENGINE_IDS = ["whisper", "paraformer", "sensevoice", "funasr_nano"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +138,8 @@ class ExternalMetadata:
                 errors.append(f"{field_name} invalid")
         if not self.build_timestamp:
             errors.append("build_timestamp empty")
-        if self.expected_engine_ids != _EXPECTED_ENGINE_IDS:
+        from .manifest import get_all_engine_ids
+
+        if self.expected_engine_ids != get_all_engine_ids():
             errors.append("expected_engine_ids does not match current engine set")
         return errors

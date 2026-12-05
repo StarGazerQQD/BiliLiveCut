@@ -4,9 +4,8 @@
 支持断点续传，引擎间互不影响。完成后由 build_engine_pack.py 读取缓存构建 ZIP。
 
 用法:
-    python download_engines.py              # 下载全部四引擎
-    python download_engines.py whisper       # 只下载 Whisper
-    python download_engines.py paraformer    # 只下载 Paraformer
+    python download_engines.py              # 下载模型目录中的全部权重
+    python download_engines.py qwen3_asr     # 只下载 Qwen3-ASR-0.6B
     python download_engines.py sensevoice    # 只下载 SenseVoice
     python download_engines.py funasr_nano   # 只下载 FunASR-Nano
     python download_engines.py --status      # 查看进度
@@ -228,7 +227,7 @@ def download_engine(engine: dict[str, Any]) -> bool:
         else:
             raise ValueError(f"不支持的模型仓库类型: {hub}")
 
-        # 子模型下载 (Paraformer)
+        # 按目录中的来源和版本准备声明的子模型。
         for sub in engine.get("sub_models", []):
             sub_id = str(sub["model_id"])
             sub_name = str(sub.get("name", sub_id.rsplit("/", 1)[-1]))

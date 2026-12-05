@@ -71,6 +71,7 @@ const Tasks = ops("TasksPage"),
 const Sessions = lazy(() =>
   import("./pages/sessions").then((m) => ({ default: m.SessionsPage })),
 );
+const Knowledge = lazy(() => import("./pages/knowledge"));
 const ReviewQueue = lazy(() =>
   import("./pages/review").then((m) => ({ default: m.ReviewQueuePage })),
 );
@@ -129,6 +130,7 @@ const pages: [string, ReactNode][] = [
   ["/schedules", <Schedules key="/schedules" />],
   ["/transcripts", <Transcripts key="/transcripts" />],
   ["/danmaku", <Danmaku key="/danmaku" />],
+  ["/knowledge", <Knowledge key="/knowledge" />],
   ["/sessions", <Sessions key="/sessions" />],
   ["/topics", <Topics key="/topics" />],
   ["/collection/:id", <Collection key="/collection/:id" />],

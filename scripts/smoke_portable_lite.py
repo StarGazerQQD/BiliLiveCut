@@ -166,6 +166,7 @@ def _run_phase(
 
 def _run_expected_failure(
     executable: Path,
+    arguments: list[str],
     work_dir: Path,
     phase: str,
     timeout_seconds: int,
@@ -178,7 +179,7 @@ def _run_expected_failure(
     process: subprocess.Popen[bytes] | None = None
     try:
         with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
-            process = _start_launcher(executable, [], work_dir, stdout, stderr, environment)
+            process = _start_launcher(executable, arguments, work_dir, stdout, stderr, environment)
             try:
                 return_code = process.wait(timeout=timeout_seconds)
             except subprocess.TimeoutExpired as exc:
@@ -265,37 +266,39 @@ def run_smoke(
         }
         failing_environment = {
             **provider_environment,
-            "BLC_RELEASE_SMOKE_FAIL_ENGINE": "paraformer",
+            "BLC_RELEASE_SMOKE_FAIL_ENGINE": "qwen3_asr",
         }
 
+        optional_models = ["--with-model", "qwen3_asr", "--with-model", "sensevoice"]
         _run_expected_failure(
             local_executable,
+            optional_models,
             root,
             "interrupted-provisioning",
             first_timeout_seconds,
-            "Injected release-smoke hub unavailable for engine paraformer",
+            "Injected release-smoke hub unavailable for engine qwen3_asr",
             failing_environment,
         )
         for relative in (
             "runtime/current.json",
             ".venv/Scripts/python.exe",
-            "models/whisper",
+            "models/funasr_nano",
             "models/engine-pack-installed.json",
         ):
             required = root / relative
             if not required.exists():
                 raise RuntimeError(f"Lite interrupted bootstrap did not preserve {required}")
-        if _installed_engine_ids(root) != {"whisper"}:
-            raise RuntimeError("Interrupted provisioning did not preserve exactly the completed Whisper engine")
+        if _installed_engine_ids(root) != {"funasr_nano"}:
+            raise RuntimeError("Interrupted provisioning did not preserve exactly the completed Nano engine")
         interrupted_manifest = _installed_manifest(root)
         interrupted_engines = interrupted_manifest["engines"]
         assert isinstance(interrupted_engines, dict)
-        whisper_record = interrupted_engines["whisper"]
+        nano_record = interrupted_engines["funasr_nano"]
 
         _wait_port_closed(web_port)
         resume_output = _run_phase(
             local_executable,
-            [],
+            optional_models,
             root,
             "resume-provisioning",
             first_timeout_seconds,
@@ -312,14 +315,14 @@ def run_smoke(
             required = root / relative
             if not required.is_file():
                 raise RuntimeError(f"Lite resumed installation is missing {required}")
-        expected_engines = {"whisper", "paraformer", "sensevoice", "funasr_nano"}
+        expected_engines = {"funasr_nano", "qwen3_asr", "sensevoice"}
         if _installed_engine_ids(root) != expected_engines:
-            raise RuntimeError("Lite resumed installation did not commit all four engines")
+            raise RuntimeError("Lite resumed installation did not commit all selected engines")
         resumed_manifest = _installed_manifest(root)
         resumed_engines = resumed_manifest["engines"]
         assert isinstance(resumed_engines, dict)
-        if resumed_engines["whisper"] != whisper_record:
-            raise RuntimeError("Resumed provisioning replaced the previously committed Whisper engine")
+        if resumed_engines["funasr_nano"] != nano_record:
+            raise RuntimeError("Resumed provisioning replaced the previously committed Nano engine")
 
         venv_python = root / ".venv" / "Scripts" / "python.exe"
         subprocess.run([str(venv_python), "-m", "pip", "check"], cwd=root, check=True, timeout=120)

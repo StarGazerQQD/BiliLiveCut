@@ -39,7 +39,25 @@ def test_registry_covers_every_core_runtime_field_without_secrets(temp_db: None)
         )
     )
     fields = {item["key"]: item for item in response["fields"]}
-    assert set(fields) == set(Settings.model_fields) | set(RuntimeOptions.model_fields)
+    retired = {
+        "whisper_model",
+        "whisper_device",
+        "whisper_compute_type",
+        "asr_resource_policy",
+        "asr_funasr_review",
+        "asr_fallback_whisper",
+        "asr_review_risk_threshold",
+        "asr_review_device",
+        "asr_fallback_device",
+        "asr_review_max_concurrency",
+        "asr_fallback_max_concurrency",
+        "asr_review_keep_loaded",
+        "asr_fallback_keep_loaded",
+    }
+    assert set(fields) == (set(Settings.model_fields) | set(RuntimeOptions.model_fields)) - retired
+    for key in retired:
+        with pytest.raises(ValueError):
+            save_configuration(ConfigurationChange(values={key: getattr(Settings(_env_file=None), key)}))
     assert len(fields) == len(response["fields"])
     assert all(item["label"] != item["key"] for item in fields.values())
     assert all(not fields[key]["editable"] and fields[key]["reason"] for key in BOOTSTRAP)

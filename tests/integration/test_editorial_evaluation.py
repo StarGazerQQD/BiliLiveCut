@@ -45,9 +45,12 @@ def test_real_judgment_exports_readonly_with_frozen_policy_and_costs(
     hotspot_id, segment_id = _seed(pcm_wav)
     requests = _service(monkeypatch, "recommend")
     score_hotspot_event(hotspot_id)
+    from app.analysis.editorial_samples import assign
+
     with get_session() as db:
         segment = db.get(RawSegment, segment_id)
         session_id = segment.session_id
+        assign(db, session_id, "holdout")
         recording = db.get(RecordingSession, session_id)
         recording.status = "stopped"
         recording.ended_at = START + timedelta(seconds=8.336)
@@ -63,6 +66,7 @@ def test_real_judgment_exports_readonly_with_frozen_policy_and_costs(
     assert len(requests) == 3
     assert hashlib.sha256(database.read_bytes()).hexdigest() == before
     assert len(snapshot.records) == 1 and snapshot.sessions[0].analysis_complete
+    assert snapshot.sessions[0].sample_split == "holdout"
     record = snapshot.records[0]
     assert record.provenance is not None
     assert len(record.provenance.prior_attempts) == 2

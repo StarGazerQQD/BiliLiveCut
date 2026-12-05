@@ -23,11 +23,11 @@ from engine_pack_helpers import (  # noqa: E402
 )
 
 _INFO_PATH = _portable_dir / "resources" / "engine_pack_info.json"
-_ENGINES = ["whisper", "paraformer", "sensevoice", "funasr_nano"]
+_ENGINES = ["qwen3_asr", "sensevoice", "funasr_nano"]
 
 
 def _make_models(root: Path) -> None:
-    """生成四引擎最小目录树。"""
+    """生成当前模型的最小目录树。"""
     for engine_id in _ENGINES:
         target = root / "models" / engine_id
         target.mkdir(parents=True)
@@ -110,7 +110,7 @@ class TestEnginePackInfoFields:
         resources_dir = tmp_path / "resources"
         monkeypatch.setattr(builder, "DIST_DIR", dist_dir)
         monkeypatch.setattr(builder, "RESOURCES_DIR", resources_dir)
-        raw = current_manifest({"models/whisper/model.bin": {"size": 4, "sha256": "0" * 64}})
+        raw = current_manifest({"models/funasr_nano/model.bin": {"size": 4, "sha256": "0" * 64}})
         source = tmp_path / "engine-pack-manifest.json"
         source.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
         archive = tmp_path / f"BiliLiveCut-EnginePack-{builder.ENGINE_PACK_VERSION}.zip"
@@ -168,7 +168,7 @@ class TestZipCorruptionDetection:
         _make_models(tmp_path)
         manifest = current_tree_manifest(tmp_path)
         assert verify_extracted_tree(tmp_path, manifest) == []
-        (tmp_path / "models" / "whisper" / "model.bin").write_bytes(b"tampered")
+        (tmp_path / "models" / "funasr_nano" / "model.bin").write_bytes(b"tampered")
         assert any("SHA-256" in error for error in verify_extracted_tree(tmp_path, manifest))
 
     def test_missing_and_extra_file_detected(self, tmp_path: Path) -> None:
@@ -176,9 +176,9 @@ class TestZipCorruptionDetection:
 
         _make_models(tmp_path)
         manifest = current_tree_manifest(tmp_path)
-        (tmp_path / "models" / "whisper" / "model.bin").unlink()
+        (tmp_path / "models" / "funasr_nano" / "model.bin").unlink()
         assert any("缺失文件" in error for error in verify_extracted_tree(tmp_path, manifest))
-        (tmp_path / "models" / "whisper" / "rogue.dll").write_bytes(b"evil")
+        (tmp_path / "models" / "funasr_nano" / "rogue.dll").write_bytes(b"evil")
         assert any("多余文件" in error for error in verify_extracted_tree(tmp_path, manifest))
 
 
@@ -196,7 +196,7 @@ class TestFullRehash:
         from blc_portable.engine_pack.installer import check_installed_models
 
         models_dir, _ = self._prepare(tmp_path)
-        (models_dir / "whisper" / "model.bin").unlink()
+        (models_dir / "funasr_nano" / "model.bin").unlink()
         ok, errors = check_installed_models(models_dir, full_rehash=True)
         assert not ok, errors
         assert any("missing" in error.lower() or "empty" in error.lower() for error in errors), errors
@@ -205,7 +205,7 @@ class TestFullRehash:
         from blc_portable.engine_pack.installer import check_installed_models
 
         models_dir, _ = self._prepare(tmp_path)
-        (models_dir / "whisper" / "model.bin").write_bytes(b"tampered")
+        (models_dir / "funasr_nano" / "model.bin").write_bytes(b"tampered")
         ok, errors = check_installed_models(models_dir, full_rehash=True)
         assert not ok and any("SHA-256" in error for error in errors)
 
@@ -214,7 +214,7 @@ class TestFullRehash:
 
         models_dir, manifest = self._prepare(tmp_path)
         assert check_installed_models(models_dir, full_rehash=True)[0]
-        manifest["engines"]["whisper"]["files"]["model.bin"]["sha256"] = "0" * 64  # type: ignore[index]
+        manifest["engines"]["funasr_nano"]["files"]["model.bin"]["sha256"] = "0" * 64  # type: ignore[index]
         (models_dir / "engine-pack-installed.json").write_text(json.dumps(manifest), encoding="utf-8")
         assert check_installed_models(models_dir, full_rehash=False)[0]
 

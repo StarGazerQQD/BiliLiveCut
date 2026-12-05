@@ -33,8 +33,8 @@
 
 ## 第三方来源
 
-`vendor/libsais` 固定为上游 [v2.10.4](https://github.com/IlyaGrebnov/libsais/tree/ce90878d784b5ff7d019300535675e4a2e22aae0)，
-采用该提交实际附带的 Apache-2.0 License，版权头与许可证均保留。OpenMP 不参与编译。
+`vendor/libsais` 固定为上游 [v2.12.3](https://github.com/IlyaGrebnov/libsais/tree/9dfb327003f4fd62a649ff31e5538e7f7b734cba)，
+采用该提交实际附带的 Apache-2.0 WITH LLVM-exception 许可证，版权头与许可证均保留。OpenMP 不参与编译。
 `UPSTREAM.json` 记录上游提交、Git blob、原始 SHA-256 与纳入仓库后的 SHA-256。
 唯一局部修改是删除行尾 ASCII 空格/制表符；许可证、代码语义和版本未变。
 Windows/Linux 的检出统一使用 LF，单元测试核对纳入仓库的全部文件哈希。
