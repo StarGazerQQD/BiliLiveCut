@@ -198,34 +198,41 @@ def test_real_reviewer_stream_only_receives_own_job_hints(live_events: str, bus:
 
 
 @pytest.mark.parametrize("session_cookie", [True, False])
-def test_real_docker_stream_ends_when_session_or_password_is_revoked(
+async def test_real_docker_stream_ends_when_session_or_password_is_revoked(
     live_events: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session_cookie: bool
 ) -> None:
     from app.core.docker_auth import COOKIE_NAME, AuthStore
     from app.web import main
 
     store = AuthStore(tmp_path / "auth", idle_seconds=60, session_seconds=300)
-    code = store.boot("")
+    code = await asyncio.to_thread(store.boot, "")
     assert code
-    store.initialize(code, "event-password-long", "setup")
-    identity = store.authenticate("admin", "event-password-long", {}, "login", create_session=True)
-    assert identity
+    await asyncio.to_thread(store.initialize, code, "event-password-long", "setup")
     monkeypatch.setattr(main, "_DOCKER_AUTH", store)
-    with httpx.Client(base_url=live_events, timeout=3) as client:
+    # 首次 Basic 认证包含密码哈希校验，撤销时限从认证完成且撤销已提交后计起。
+    async with httpx.AsyncClient(base_url=live_events, trust_env=False, timeout=httpx.Timeout(3, read=10)) as client:
         if session_cookie:
+            identity = await asyncio.to_thread(
+                store.authenticate, "admin", "event-password-long", {}, "login", create_session=True
+            )
+            assert identity
             client.cookies.set(COOKIE_NAME, identity["token"])
         else:
             client.headers.update(_headers(password="event-password-long"))
-        with client.stream("GET", "/api/events") as response:
+        async with client.stream("GET", "/api/events") as response:
             assert response.status_code == 200
-            lines = response.iter_lines()
-            for _ in range(4):
-                next(lines)
+            lines = response.aiter_lines()
+            async with asyncio.timeout(3):
+                assert (await anext(lines)).startswith("id: ")
+                assert await anext(lines) == "event: resync"
+                assert (await anext(lines)).startswith("data: ")
+                assert await anext(lines) == ""
             if session_cookie:
-                store.logout(identity["token"])
+                await asyncio.to_thread(store.logout, client.cookies[COOKIE_NAME])
             else:
-                store.reset()
-            assert "event: auth-expired" in list(lines)
+                await asyncio.to_thread(store.reset)
+            async with asyncio.timeout(3):
+                assert "event: auth-expired" in [line async for line in lines]
 
 
 def _update_room(path: str) -> None:
