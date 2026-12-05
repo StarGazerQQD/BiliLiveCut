@@ -210,6 +210,7 @@ if os.environ['STDERR_MODE'] == 'thread_unavailable':
     original_start = threading.Thread.start
     def start(thread):
         if thread.name == 'blc-exit-diagnostic':
+            Path(os.environ['BLC_APP_ROOT'], 'diagnostic-thread-refused').touch()
             raise RuntimeError('fixture cannot start diagnostic thread')
         return original_start(thread)
     threading.Thread.start = start
@@ -221,6 +222,9 @@ async def disrupt_stderr() -> None:
     mode = os.environ['STDERR_MODE']
     if mode == 'closed':
         os.close(2)
+    elif mode == 'thread_unavailable':
+        # 日志突发不能把“线程不可用”场景提前变成“管道阻塞”。
+        os.write(2, b'diagnostic setup log ' * 8192)
     elif mode == 'blocked':
         assert stderr_pipe is not None
         assert os.write(stderr_pipe, b'x' * 64) == 64
@@ -279,7 +283,7 @@ main()
             env=env,
             stdin=subprocess.PIPE,
             stdout=log,
-            stderr=log if stderr_mode == "file" else subprocess.PIPE,
+            stderr=subprocess.PIPE if stderr_mode == "blocked" else log,
         )
         try:
             deadline = time.monotonic() + 30
@@ -307,6 +311,8 @@ main()
             log.seek(0)
             if stderr_mode == "file":
                 assert "总期限到达仍未退出时将终止" in log.read()
+            elif stderr_mode == "thread_unavailable":
+                assert (tmp_path / "diagnostic-thread-refused").is_file()
             elif stderr_mode == "blocked":
                 assert process.stderr is not None
                 assert b"x" * 64 in process.stderr.read()
