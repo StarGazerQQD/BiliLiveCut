@@ -11,7 +11,7 @@ from sqlmodel import Session
 
 from app.analysis.interaction_evidence import EventKind
 from app.analysis.interaction_graph import Relation
-from app.analysis.interaction_index import EDGE, EVENT, INDEX, MEMBERS, EventHit, EventRecord
+from app.analysis.interaction_index import CURRENT_AUDIO, EDGE, EVENT, INDEX, MEMBERS, EventHit, EventRecord
 from app.analysis.knowledge import MissingKnowledgeScope, scope_for
 from app.analysis.source_history import REVISION_PREFIX
 from app.analysis.transcription.vocabulary import search_terms
@@ -143,6 +143,7 @@ def search_archive(
         "event": EVENT,
         "edges": EDGE + "*",
         "revisions": REVISION_PREFIX,
+        "revision_glob": REVISION_PREFIX + "*",
         "kind": kind,
         "source": source,
         "relation": relation,
@@ -160,13 +161,7 @@ def search_archive(
         fulltext = f" OR (length(w.value)>=3 AND s.key IN (SELECT source_key FROM {table}(:match)))"
     # 先选已发布的成员，再核对现用字幕修订；转写撤回在重新生成互动索引前也立即生效。
     sql = f"""
-        WITH heads AS (
-            SELECT max(key) k FROM app_settings WHERE key GLOB (:revisions||'*')
-             GROUP BY substr(key,1,length(key)-16)
-        ), current_audio AS (
-            SELECT CAST(substr(v.key,length(:revisions)+1) AS INTEGER) sid,json_extract(v.value,'$.id') rev
-              FROM heads h JOIN app_settings v ON v.key=h.k WHERE json_extract(v.value,'$.kind')!='withdrawn'
-        ), current_events AS (
+        WITH {CURRENT_AUDIO}, current_events AS (
             SELECT CAST(substr(m.key,length(:members)+1) AS INTEGER) sid,j.key eid,s.key,s.value,
                    coalesce(json_extract(s.value,'$.event.media_offset_at'),json_extract(s.value,'$.event.occurred'),
                             json_extract(s.value,'$.event.received')) stamp

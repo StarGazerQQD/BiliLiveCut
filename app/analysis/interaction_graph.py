@@ -200,6 +200,10 @@ def suggest(sid: int, eid: str, target_sid: int) -> list[Edge]:
             db.connection().exec_driver_sql("BEGIN IMMEDIATE")
             if before != (index_state(db, sid), index_state(db, target_sid)):
                 raise KnowledgeConflict("互动索引已更新，请重新查找回应")
+            if not lookup(db, sid, eid).record.active:
+                raise KnowledgeConflict("来源已撤回，请重新查找回应")
             for target, match in chunk:
+                if not lookup(db, target_sid, target.record.event.id).record.active:
+                    raise KnowledgeConflict("目标已撤回，请重新查找回应")
                 result.append(link(db, selected, target, *match, actor=None))
     return result

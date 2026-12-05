@@ -8,6 +8,7 @@ import { EditorialReanalysis } from "@/components/editorial-reanalysis";
 import { SessionSummary } from "@/components/session-summary";
 import { SessionDirectoryButton } from "@/components/session-directories";
 import { SessionInteractions } from "@/components/session-interactions";
+import { EditorialBack } from "@/components/editorial-navigation";
 import { SessionHistory } from "@/components/session-history";
 import { SessionChapters } from "@/components/session-chapters";
 import { NarrativeEditor } from "@/components/narrative-editor";
@@ -54,6 +55,14 @@ export function SessionsPage() {
   const action = useAction();
   const data = obj(detail.data);
   const info = obj(data.session);
+  function selectSession(value: string) {
+    const next = new URLSearchParams(params);
+    next.delete("interaction");
+    next.delete("candidate");
+    if (value) next.set("session", value);
+    else next.delete("session");
+    setParams(next);
+  }
   return (
     <Page
       eyebrow="ANALYZE / MOMENTS"
@@ -61,10 +70,7 @@ export function SessionsPage() {
       description="从整场内容回看热点、语义证据与候选。热度高的时刻，也需要结合上下文判断。"
       actions={
         <>
-          <SessionPicker
-            value={session}
-            onChange={(value) => setParams(value ? { session: value } : {})}
-          />
+          <SessionPicker value={session} onChange={selectSession} />
           <Refresh
             refresh={() => {
               void query.refetch();
@@ -74,6 +80,7 @@ export function SessionsPage() {
         </>
       }
     >
+      <EditorialBack />
       {!session && <SessionHistory />}
       {!session ? (
         <QueryState query={query}>
@@ -117,7 +124,7 @@ export function SessionsPage() {
                       <Button
                         variant="outline"
                         className="w-full"
-                        onClick={() => setParams({ session: String(id) })}
+                        onClick={() => selectSession(String(id))}
                       >
                         查看场次时间线
                       </Button>
@@ -136,15 +143,7 @@ export function SessionsPage() {
         </QueryState>
       ) : (
         <>
-          <Button
-            variant="ghost"
-            onClick={() => {
-              const next = new URLSearchParams(params);
-              next.delete("session");
-              next.delete("interaction");
-              setParams(next);
-            }}
-          >
+          <Button variant="ghost" onClick={() => selectSession("")}>
             ← 返回全部场次
           </Button>
           <QueryState query={detail}>
@@ -229,7 +228,20 @@ export function SessionsPage() {
                     主题聚类
                   </ConfirmButton>
                   <Button variant="ghost" asChild>
-                    <Link to={`/transcripts?session=${session}`}>查看转写</Link>
+                    <Link
+                      state={{ editorialOrigin: "场次时间线" }}
+                      to={`/transcripts?session=${session}`}
+                    >
+                      查看转写
+                    </Link>
+                  </Button>
+                  <Button variant="ghost" asChild>
+                    <Link
+                      state={{ editorialOrigin: "场次时间线" }}
+                      to={`/knowledge?scope=session&session_id=${session}`}
+                    >
+                      本场知识
+                    </Link>
                   </Button>
                 </div>
               </CardContent>
@@ -338,7 +350,10 @@ export function SessionsPage() {
                     )}
                     {point.candidate_id ? (
                       <Button asChild size="sm" className="mt-4">
-                        <Link to={`/review/${point.candidate_id}`}>
+                        <Link
+                          state={{ editorialOrigin: "场次时间线" }}
+                          to={`/review/${point.candidate_id}`}
+                        >
                           <Sparkles className="size-3" />
                           打开审片
                         </Link>

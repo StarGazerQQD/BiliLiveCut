@@ -9,8 +9,7 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlmodel import Session, select
 
-from app.analysis.interaction_index import active_records, index_state
-from app.analysis.knowledge import MissingKnowledgeScope, scope_for
+from app.analysis.interaction_index import active_records, current_index
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.timing import stored_sentences
@@ -207,13 +206,8 @@ def compile_timeline(
     captions: dict[int, Transcript | None] = {}
     markers: dict[int, list[tuple[int, str]]] = {}
     for source_sid, media in maps.items():
-        state = index_state(db, source_sid)
         points = []
-        try:
-            indexed_origin = scope_for(db, "session", source_sid, "").key if state else None
-        except MissingKnowledgeScope:
-            indexed_origin = None
-        if not state or state.origin != indexed_origin:
+        if current_index(db, source_sid) is None:
             view.unindexed_sessions.append(source_sid)
         else:
             for record in active_records(db, source_sid):

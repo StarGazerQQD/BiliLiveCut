@@ -531,6 +531,14 @@ def import_library(
                         {k: v for k, v in item.items() if k not in {"task_states", "clip_statuses"}}
                         for item in workflow.get("history", [])
                     )
+                    if workflow.get("draft") is not None:
+                        features["_review_workflow"] = {
+                            **workflow,
+                            "claimed_by": None,
+                            "claimed_at": None,
+                            "claim_expires_at": None,
+                            "history": [],
+                        }
                     row["features_json"] = json.dumps(features, ensure_ascii=False)
                 if previous is not None or workflow is not None:
                     put_setting(target, f"library_rebuild:review:{row['id']}", json.dumps(history, ensure_ascii=False))

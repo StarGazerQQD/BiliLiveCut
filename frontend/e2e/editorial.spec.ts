@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import type { components } from "../src/api/schema.js";
 
 const view = {
   schema_version: "editorial-view-v1",
@@ -50,6 +51,7 @@ async function basicRoutes(page: Page, editorial: object = view) {
         json: {
           candidate: {
             id: 22,
+            session_id: 7,
             start_ts: "2026-10-26T10:00:00",
             end_ts: "2026-10-26T10:00:06",
           },
@@ -289,10 +291,113 @@ test("keeps a reviewer's source coordinates separate from the candidate preview"
   await expect(preview).toHaveJSProperty("currentTime", 0);
 });
 
-test("previews exact targets before submitting and restores the persisted job", async ({
+test("从本场知识纠正进入重评、候选草稿和导出，再返回原记录", async ({
   page,
 }) => {
   await basicRoutes(page);
+  const entry = "a".repeat(32);
+  const version = {
+    entry,
+    sequence: 1,
+    origin: "manual",
+    decision: "confirmed",
+    action: "confirm",
+    scope: { kind: "session", label: "场次 7" },
+    statement: {
+      category: "knowledge",
+      form: "definition",
+      topic: "赛制依据",
+      body: "初步解释",
+    },
+  };
+  await page.route("**/api/knowledge?**", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get("session_id")).toBe("7");
+    expect(params.get("current_only")).toBe("true");
+    return route.fulfill({ json: { total: 1, items: [version] } });
+  });
+  await page.route("**/api/knowledge/accumulation", (route) =>
+    route.fulfill({ json: { enabled: false } }),
+  );
+  await page.route("**/api/knowledge/" + entry, async (route) => {
+    if (route.request().method() === "PATCH") {
+      const patch = route.request().postDataJSON();
+      expect(patch.expected).toBe(1);
+      version.statement.body = patch.correction.body;
+      version.sequence++;
+      version.action = "correct";
+      return route.fulfill({ json: version });
+    }
+    return route.fulfill({
+      json: {
+        history: [version],
+        conflicts: [],
+        sources: [
+          {
+            state: "located",
+            evidence: { kind: "chat", root: "demo/chat/71" },
+            local: { kind: "chat", session_id: 7, row_id: 71 },
+          },
+        ],
+      },
+    });
+  });
+  type Cut = components["schemas"]["CutRange"];
+  let draft: { revision: number; ranges: Cut[] } = { revision: 0, ranges: [] };
+  let downloaded = false;
+  await page.route("**/api/sessions/7/chapters", (r) =>
+    r.fulfill({
+      json: {
+        basis: "demo",
+        edition: { revision: 0, chapters: [] },
+        locations: [],
+      },
+    }),
+  );
+  await page.route("**/api/history/sessions", (r) =>
+    r.fulfill({ json: [{ session_id: 7, name: "本场" }] }),
+  );
+  await page.route("**/api/sessions/7/narrative**", async (r) => {
+    const url = new URL(r.request().url());
+    expect(url.searchParams.get("candidate")).toBe("22");
+    if (url.pathname.endsWith("/project")) {
+      expect(url.searchParams.get("revision")).toBe("1");
+      downloaded = true;
+      return r.fulfill({ contentType: "application/zip", body: "PK" });
+    }
+    if (r.request().method() === "PUT") {
+      const submitted = r.request().postDataJSON();
+      expect(submitted.revision).toBe(0);
+      expect(submitted.ranges).toHaveLength(1);
+      expect(submitted.ranges[0]).toMatchObject({
+        session_id: 7,
+        label: "赛制说明",
+        start_us: 1000000,
+        end_us: 2000000,
+      });
+      draft = { revision: 1, ranges: submitted.ranges };
+    }
+    return r.fulfill({
+      json: {
+        draft,
+        fps: 30,
+        frames: draft.ranges.length * 30,
+        cues: [],
+        unindexed_sessions: [],
+        pieces: draft.ranges.map(() => ({
+          item: 0,
+          session_id: 7,
+          segment_id: 71,
+          sequence_in: 0,
+          sequence_out: 30,
+          source_in: 30,
+          source_out: 60,
+          status: "located",
+          media_url: "/api/sessions/7/segments/71/source",
+        })),
+      },
+    });
+  });
   const submissions: unknown[] = [];
   const selections: { keys: string[] }[] = [];
   await page.route(
@@ -345,6 +450,18 @@ test("previews exact targets before submitting and restores the persisted job", 
     }),
   );
   await page.goto("/sessions?session=7");
+  await page.getByRole("link", { name: "本场知识" }).click();
+  await page.getByLabel("搜索知识").fill("赛制");
+  await page.getByRole("button", { name: "查询", exact: true }).click();
+  await page.getByRole("button", { name: /赛制依据.*初步解释/ }).click();
+  await page.getByRole("button", { name: "纠正内容" }).click();
+  await page.getByLabel("修订内容").fill("已核对比赛规则");
+  await page.getByRole("button", { name: "保存纠正" }).click();
+  await expect(
+    page.getByText("已核对比赛规则", { exact: true }).first(),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "查看来源场次并重评" }).click();
+  await expect(page).toHaveURL(/session=7#editorial-reanalysis$/);
   await expect(page.getByText(/热点跨度 00:20/)).toBeVisible();
   await expect(page.getByText(/实际成片 00:06/)).toBeVisible();
   expect(submissions).toHaveLength(0);
@@ -377,6 +494,25 @@ test("previews exact targets before submitting and restores the persisted job", 
     },
   ]);
   expect(selections).toHaveLength(2);
+  await page.getByRole("link", { name: "打开审片" }).click();
+  await page.getByRole("link", { name: "打开候选多段剪辑草稿" }).click();
+  await expect(page).toHaveURL(/session=7&candidate=22$/);
+  await page.getByLabel("片段名称", { exact: true }).fill("赛制说明");
+  await page.getByLabel("入点（场次秒）").fill("1");
+  await page.getByLabel("出点（场次秒）").fill("2");
+  await page.getByRole("button", { name: "加入草稿" }).click();
+  await page.getByRole("button", { name: "保存多段草稿" }).click();
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "下载 Shotcut 工程" }).click();
+  expect((await download).suggestedFilename()).toBe("session-7-edit.zip");
+  expect(downloaded).toBe(true);
+  for (const name of ["返回候选审片", "返回场次时间线", "返回知识记录"])
+    await page.getByRole("button", { name, exact: true }).click();
+  await expect(page.getByLabel("搜索知识")).toHaveValue("赛制");
+  await expect(page.getByRole("heading", { name: "赛制依据" })).toBeVisible();
+  await expect(
+    page.getByLabel("自动积累后续分段摘要（待确认）"),
+  ).not.toBeChecked();
 });
 
 test("refresh restores editorial HTTP state without overwriting unsaved review notes", async ({

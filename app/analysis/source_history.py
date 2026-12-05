@@ -181,11 +181,13 @@ def observed_revisions(transcript: Transcript, address: SourceAddress) -> list[S
     seed = f"{address.library}:{address.session_key}:{address.segment}:{transcript.created_at}"
     initial = edits[0].get("original_text") if edits else transcript.final_text
     unknown_manual = transcript.final_text_source == "manual" and not edits
+    # 旧版每次纠错只保存最后一笔，无法确定该笔前文何时产生。
+    last_edit_only = bool(aux.get("manual_correction") and not aux.get("corrections"))
     first = SourceRevision(
         id=hashlib.sha256(f"{seed}:0".encode()).hexdigest(),
         sequence=1,
         previous=None,
-        available_at=None if unknown_manual else _utc(transcript.created_at),
+        available_at=None if unknown_manual or last_edit_only else _utc(transcript.created_at),
         kind="manual" if unknown_manual else "legacy",
         address=address,
         text=initial,

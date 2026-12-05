@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router";
 import KnowledgePage from "./knowledge";
 
 vi.mock("@/api/auth", () => ({
@@ -62,7 +63,9 @@ it("keeps the user's correction on conflict and submits the reviewed revision", 
   });
   const view = render(
     <QueryClientProvider client={client}>
-      <KnowledgePage />
+      <MemoryRouter>
+        <KnowledgePage />
+      </MemoryRouter>
     </QueryClientProvider>,
   );
   const user = userEvent.setup();

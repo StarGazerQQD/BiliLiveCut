@@ -1,4 +1,5 @@
 import { copyText } from "@/lib/clipboard";
+import { EditorialBack } from "@/components/editorial-navigation";
 import { SourceReplayPanel } from "@/components/source-replay";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
@@ -223,6 +224,7 @@ function LibraryBrowser({
   if (library.scoped)
     return (
       <>
+        <EditorialBack />
         <div className="flex flex-wrap items-center gap-3">
           <Button
             variant="ghost"
@@ -242,7 +244,10 @@ function LibraryBrowser({
           )}
           {!library.unknown && (
             <Button variant="outline" size="sm" asChild>
-              <Link to={`/sessions?session=${library.session}`}>
+              <Link
+                state={{ editorialOrigin: "媒资列表" }}
+                to={`/sessions?session=${library.session}`}
+              >
                 场次时间线
               </Link>
             </Button>
@@ -371,7 +376,10 @@ export function RecordingPage() {
                     </div>
                     <Status value={session.status} />
                     <Button size="sm" variant="outline" asChild>
-                      <Link to={`/sessions?session=${session.id}`}>
+                      <Link
+                        state={{ editorialOrigin: "媒资列表" }}
+                        to={`/sessions?session=${session.id}`}
+                      >
                         场次时间线
                       </Link>
                     </Button>

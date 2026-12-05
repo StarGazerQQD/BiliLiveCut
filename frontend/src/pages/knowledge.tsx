@@ -1,5 +1,7 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
+import { Link, useLocation, useNavigate } from "react-router";
+import { EditorialBack } from "@/components/editorial-navigation";
 import { useAction, useApi } from "@/api/client";
 import type { components } from "@/api/schema";
 import { Page, QueryState } from "@/components/workbench";
@@ -543,6 +545,15 @@ function Detail({ id, open }: { id: string; open: (id: string) => void }) {
               {s.evidence.observed_at && <p>{time(s.evidence.observed_at)}</p>}
               {s.excerpt && <p className="whitespace-pre-wrap">{s.excerpt}</p>}
               {s.location && <SourceLocationButton value={s.location} />}
+              {s.state === "located" && s.local && (
+                <Link
+                  className="block underline"
+                  state={{ editorialOrigin: "知识记录" }}
+                  to={`/sessions?session=${s.local.session_id}#editorial-reanalysis`}
+                >
+                  查看来源场次并重评
+                </Link>
+              )}
               {s.local?.kind === "audio" && s.state !== "ambiguous" && (
                 <SourceReplayPanel
                   session={s.local.session_id}
@@ -592,12 +603,44 @@ function Detail({ id, open }: { id: string; open: (id: string) => void }) {
 }
 
 export default function KnowledgePage() {
-  const [filters, setFilters] = useState("");
-  const [scope, setScope] = useState("");
-  const [page, setPage] = useState(0);
-  const [selected, setSelected] = useState("");
+  const location = useLocation();
+  const navigate = useNavigate();
+  const initial = new URLSearchParams(location.search);
+  const defaults = new URLSearchParams();
+  if (
+    initial.get("scope") === "session" &&
+    /^[1-9]\d*$/.test(initial.get("session_id") ?? "")
+  ) {
+    defaults.set("scope", "session");
+    defaults.set("session_id", initial.get("session_id")!);
+  }
+  const saved = location.state?.knowledgeSearch;
+  const applied = new URLSearchParams(saved?.filters ?? defaults);
+  const filters = applied.toString();
+  const page = Number(saved?.page ?? 0);
+  const selected = String(saved?.selected ?? "");
+  const [scope, setScope] = useState(applied.get("scope") ?? "");
+  function remember(
+    changes: Partial<{
+      filters: string;
+      page: number;
+      selected: string;
+      localTime: string;
+    }>,
+  ) {
+    void navigate(location.pathname + location.search, {
+      replace: true,
+      preventScrollReset: true,
+      state: {
+        ...location.state,
+        knowledgeSearch: { ...saved, filters, page, selected, ...changes },
+      },
+    });
+  }
+  const setSelected = (id: string) => remember({ selected: id });
+  const setPage = (value: number) => remember({ page: value });
   const search = useApi<Schema["SearchPage"]>(
-    `/api/knowledge?limit=25&offset=${page * 25}&${filters}`,
+    `/api/knowledge?limit=25&offset=${page * 25}&current_only=${!applied.has("decision")}&${filters}`,
     false,
   );
   const settings = useApi<Schema["Accumulation"]>(
@@ -621,14 +664,19 @@ export default function KnowledgePage() {
       if (v)
         params.set(key, key === "effective_at" ? new Date(v).toISOString() : v);
     }
-    setPage(0);
-    setFilters(params.toString());
+    remember({
+      page: 0,
+      selected: "",
+      filters: params.toString(),
+      localTime: String(f.get("effective_at") || ""),
+    });
   }
   return (
     <Page
       title="知识库"
       description="查找直播中的证据、说法和编辑意见，核对来源并保存修订。"
     >
+      <EditorialBack />
       <QueryState query={settings}>
         {settings.data && (
           <label className="flex items-center gap-2">
@@ -652,7 +700,11 @@ export default function KnowledgePage() {
       <form onSubmit={submit} className={card}>
         <label>
           搜索知识
-          <Input name="q" maxLength={200} />
+          <Input
+            name="q"
+            maxLength={200}
+            defaultValue={applied.get("q") ?? ""}
+          />
         </label>
         <div className="flex flex-wrap items-end gap-3">
           <label>
@@ -670,26 +722,44 @@ export default function KnowledgePage() {
           {scoped(scope) && (
             <label>
               参考场次编号
-              <Input type="number" min="1" name="session_id" required />
+              <Input
+                type="number"
+                min="1"
+                name="session_id"
+                defaultValue={applied.get("session_id") ?? ""}
+                required
+              />
             </label>
           )}
           <label>
             筛选类型{" "}
-            <select className="native-select" name="category">
+            <select
+              className="native-select"
+              name="category"
+              defaultValue={applied.get("category") ?? ""}
+            >
               <option value="">全部类型</option>
               {options(categories)}
             </select>
           </label>
           <label>
             确认状态{" "}
-            <select className="native-select" name="decision">
-              <option value="">全部状态</option>
+            <select
+              className="native-select"
+              name="decision"
+              defaultValue={applied.get("decision") ?? ""}
+            >
+              <option value="">当前记录</option>
               {options(decisions)}
             </select>
           </label>
           <label>
             有效时点
-            <Input name="effective_at" type="datetime-local" />
+            <Input
+              name="effective_at"
+              type="datetime-local"
+              defaultValue={saved?.localTime ?? ""}
+            />
           </label>
           <Button type="submit">查询</Button>
         </div>

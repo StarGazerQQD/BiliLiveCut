@@ -109,6 +109,7 @@ def test_web_scope_search_conflicts_revision_and_meme_sources(temp_db: None) -> 
         ]
         assert client.get(path, params={"q": "词中段", "decision": "withdrawn"}).json()["total"] == 0
         assert client.post(path + "/rebuild-index").json()["revisions"] == 7
+        assert client.get(path, params={"q": "新的说明", "current_only": True}).json()["total"] == 0
         assert client.get(path, params={"q": "新的说明", "decision": "withdrawn"}).json()["total"] == 1
         assert client.get(path + "/accumulation").json() == {"enabled": False}
         assert client.put(path + "/accumulation", json={"enabled": True}).json() == {"enabled": True}

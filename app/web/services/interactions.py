@@ -7,8 +7,7 @@ from pydantic import BaseModel
 from sqlmodel import Session, select
 
 from app.analysis.interaction_graph import Edge, connected
-from app.analysis.interaction_index import EventHit, copies, index_state
-from app.analysis.knowledge import scope_for
+from app.analysis.interaction_index import EventHit, copies, current_index
 from app.analysis.source_history import journal
 from app.db.entities import RawSegment
 from app.recording.source_location import SourceLocation, session_maps
@@ -40,10 +39,10 @@ class EventDetails(BaseModel):
 def endpoint(db: Session, hit: EventHit) -> Endpoint:
     """按原始场次、分段、修订确定坐标，归属变化后不沿用旧播放地址。"""
     sid, event = hit.session_id, hit.record.event
-    state = index_state(db, sid)
+    state = current_index(db, sid)
     media = session_maps(db, [sid]).get(sid)
     found = Endpoint(hit=hit, location=None)
-    if not state or media is None or scope_for(db, "session", sid, "").key != state.origin:
+    if not state or media is None:
         return found
     if event.kind == "speech":
         if media.identity.origin == "archive":
@@ -99,7 +98,15 @@ def endpoint(db: Session, hit: EventHit) -> Endpoint:
 def detail(db: Session, hit: EventHit) -> EventDetails:
     """从任一端展开关系，遇到同源副本优先选择实际可以播放的版本。"""
     selected = endpoint(db, hit)
-    resolved = {hit.record.event.id: selected} if selected.location and selected.location.status == "located" else {}
+
+    def rank(option: Endpoint) -> tuple[bool, bool, bool]:
+        return (
+            option.hit.record.active,
+            bool(option.location and option.location.status == "located"),
+            option.location is not None,
+        )
+
+    resolved: dict[str, Endpoint] = {}
 
     def other(eid: str) -> Endpoint | None:
         if eid in resolved:
@@ -107,10 +114,9 @@ def detail(db: Session, hit: EventHit) -> EventDetails:
         best = selected if eid == hit.record.event.id else None
         for candidate in copies(db, eid):
             option = endpoint(db, candidate)
-            if best is None or (best.location is None and option.location is not None):
+            if best is None or rank(option) > rank(best):
                 best = option
-            if option.location and option.location.status == "located":
-                best = option
+            if best.hit.record.active and best.location and best.location.status == "located":
                 break
         if best:
             resolved[eid] = best

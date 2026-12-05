@@ -159,6 +159,7 @@ def test_rebuild_preserves_approved_subtitles_for_overlapping_candidate_ids(tmp_
     from app.clipping.approved_sources import for_render, subtitle_rows
     from app.db.entities import HighlightEvent
     from app.pipeline.approval import approve_event_and_task
+    from app.web.services.review_workflow import claim_event, public_workflow, save_draft
 
     start = datetime(2026, 11, 18, 9, tzinfo=UTC)
     end = start + timedelta(seconds=30)
@@ -178,6 +179,11 @@ def test_rebuild_preserves_approved_subtitles_for_overlapping_candidate_ids(tmp_
                 db.add(HighlightEvent(id=1, candidate_id=1, session_id=17, segment_id=1))
                 db.flush()
                 assert approve_event_and_task(task_id=None, event_id=1, approved_by="admin", source="human", db=db)
+                event = db.get_one(HighlightEvent, 1)
+                actor = source.storage.name
+                claim_event(event, actor, "reviewer")
+                save_draft(event, actor, {"decision": "keep", "reason": actor})
+                db.add(event)
                 transcript = db.get_one(Transcript, 1)
                 transcript.final_text = "后来修正的字幕"
                 append_revision(db, transcript, "manual", actor="admin")
@@ -195,6 +201,11 @@ def test_rebuild_preserves_approved_subtitles_for_overlapping_candidate_ids(tmp_
                     assert snapshot and event.segment_id is not None
                     segment = db.get_one(RawSegment, event.segment_id)
                     texts.append(subtitle_rows(db, [segment], snapshot)[event.segment_id].final_text)
+                    actor = texts[-1]
+                    state = public_workflow(event, actor, "reviewer")
+                    assert state["draft"]["reason"] == state["draft"]["updated_by"] == actor
+                    assert not state["claim"]["active"] and not state["can_undo"]
+                    assert public_workflow(event, "其他审核员", "reviewer")["draft"] is None
                 assert texts == ["甲", "乙"]
         finally:
             engine.dispose()

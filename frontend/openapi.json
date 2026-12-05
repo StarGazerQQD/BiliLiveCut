@@ -8710,6 +8710,16 @@
           },
           {
             "in": "query",
+            "name": "current_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Current Only",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
             "name": "effective_at",
             "required": false,
             "schema": {

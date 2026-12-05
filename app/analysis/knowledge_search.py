@@ -128,6 +128,7 @@ def search(
     scope: Scope | None = None,
     category: Category | None = None,
     decision: Decision | None = None,
+    current_only: bool = False,
     effective_at: datetime | None = None,
     known_at: datetime | None = None,
     mentioned_in: str | None = None,
@@ -161,6 +162,8 @@ def search(
     if decision is not None:
         conditions.append("json_extract(s.value,'$.decision') = :decision")
         args["decision"] = decision
+    if current_only:
+        conditions.append("json_extract(s.value,'$.decision') != 'withdrawn'")
     if effective_at is not None:
         conditions.extend(
             [

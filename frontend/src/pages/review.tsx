@@ -1,4 +1,5 @@
 import { statusLabels } from "@/lib/status";
+import { EditorialBack } from "@/components/editorial-navigation";
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
@@ -524,6 +525,7 @@ function ReviewEditor() {
               返回队列
             </Link>
           </Button>
+          <EditorialBack />
           <Refresh refresh={query.refetch} />
         </>
       }
@@ -568,6 +570,7 @@ function ReviewEditor() {
             {auth.role === "admin" && candidate.session_id != null && (
               <Button asChild variant="outline">
                 <Link
+                  state={{ editorialOrigin: "候选审片" }}
                   to={`/sessions?session=${Number(candidate.session_id)}&candidate=${id}`}
                 >
                   打开候选多段剪辑草稿

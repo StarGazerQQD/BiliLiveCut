@@ -96,6 +96,93 @@ def _archive(sid: int) -> DanmakuArchive:
     )
 
 
+@pytest.mark.parametrize("new_first", [False, True])
+@pytest.mark.parametrize("different_text", [False, True])
+def test_restoring_overlapping_backups_preserves_transcript_withdrawal(
+    temp_db: None, tmp_path: Path, new_first: bool, different_text: bool
+) -> None:
+    from app.analysis.interaction_index import active_records, lookup
+    from app.analysis.source_history import REVISION_PREFIX, withdraw_transcript
+
+    sid = _session(tmp_path, _room(), START, ["撤回前的原文。"], playable=True)
+    refresh(sid)
+    sources = []
+    for index in range(2):
+        with get_session() as db:
+            if index == 0:
+                eid = list_events(db, sid, "", "speech", 0, 10).items[0].record.event.id
+            else:
+                # 另一份备份在主播改名后才首次读取旧版转写，正文和原始身份一致。
+                room = db.exec(select(LiveRoom)).one()
+                room.uploader_name = "新显示名"
+                db.add(room)
+                for row in db.exec(select(AppSetting).where(AppSetting.key.startswith(REVISION_PREFIX))):
+                    db.delete(row)
+                db.flush()
+                transcript = db.exec(select(Transcript)).one()
+                if different_text:
+                    transcript.final_text = "另一份旧库的内容。"
+                withdraw_transcript(db, transcript)
+                db.flush()
+                assert not lookup(db, sid, eid).record.active
+        backup = tmp_path / f"copy-{index}.db"
+        with closing(sqlite3.connect(tmp_path / "test.db")) as source, closing(sqlite3.connect(backup)) as target:
+            source.backup(target)
+        sources.append(LibrarySource(database=backup, storage=tmp_path / "storage"))
+    request = LibraryRebuild(sources=list(reversed(sources)) if new_first else sources)
+    output = tmp_path / "recovered"
+    calls = 0
+
+    def interrupt() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise InterruptedError("模拟离线恢复中断")
+
+    with pytest.raises(InterruptedError):
+        rebuild_library(request, output, check_cancelled=interrupt)
+    assert not output.exists()
+    result = rebuild_library(request, output)
+    engine = create_engine(URL.create("sqlite", database=result.database))
+    try:
+        with Session(engine) as db:
+            assert search_archive(db, "撤回前").total == int(different_text)
+            archived = list(copies(db, eid))
+            assert len(archived) == 2
+            assert sum(hit.record.active for hit in archived) == int(different_text)
+            for hit in archived:
+                assert hit.record.event.text == "撤回前的原文。"
+                assert bool(list(active_records(db, hit.session_id, "speech"))) == hit.record.active
+                assert list_events(db, hit.session_id, "", "speech", 0, 10).total == int(hit.record.active)
+    finally:
+        engine.dispose()
+
+
+def test_session_lookup_rechecks_source_before_offering_media(temp_db: None, tmp_path: Path) -> None:
+    from uuid import uuid4
+
+    from app.analysis.interaction_index import active_records, lookup
+    from app.db.library_identity import LIBRARY_ID_KEY
+
+    sid = _session(tmp_path, _room(), START, ["原场次。"], playable=True)
+    refresh(sid)
+    with get_session() as db:
+        hit = list_events(db, sid, "", "speech", 0, 10).items[0]
+        library = db.get_one(AppSetting, LIBRARY_ID_KEY)
+        library.value = uuid4().hex
+        db.add(library)
+        db.flush()
+        page = list_events(db, sid, "", None, 0, 10)
+        assert page.index is None and page.total == 0 and not list(active_records(db, sid))
+        historic = lookup(db, sid, hit.record.event.id)
+        assert not historic.record.active and detail(db, historic).selected.location is None
+    refresh(sid)
+    with get_session() as db:
+        assert list_events(db, sid, "", "speech", 0, 10).total == 0
+        with pytest.raises(KeyError):
+            lookup(db, sid, hit.record.event.id)
+
+
 def test_archive_fixed_queries_scope_withdrawal_and_reopening(temp_db: None, tmp_path: Path) -> None:
     from app.analysis.knowledge import Statement, VocabularyTerm, create_entry, decide, scope_for
     from app.analysis.source_history import withdraw_transcript

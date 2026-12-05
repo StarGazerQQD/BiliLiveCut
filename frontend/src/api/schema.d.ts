@@ -6668,6 +6668,7 @@ export interface operations {
                 session_id?: number | null;
                 category?: ("evidence" | "relation" | "knowledge" | "feedback") | null;
                 decision?: ("pending" | "confirmed" | "withdrawn") | null;
+                current_only?: boolean;
                 effective_at?: string | null;
                 limit?: number;
                 offset?: number;

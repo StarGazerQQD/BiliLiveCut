@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { useAction, useApi } from "@/api/client";
 import type { components } from "@/api/schema";
 import { SourceLocationButton } from "@/components/source-location";
@@ -169,13 +169,19 @@ function Picker({ sid, onPick }: { sid: number; onPick: (hit: Hit) => void }) {
 }
 
 function Source({ endpoint }: { endpoint?: S["Endpoint"] | null }) {
+  const [params] = useSearchParams();
   if (!endpoint) return <p>来源记录不可用</p>;
   const { hit, location } = endpoint;
+  const next = new URLSearchParams(params);
+  next.delete("candidate");
+  next.set("session", String(hit.session_id));
+  next.set("interaction", hit.record.event.id);
   return (
     <div className="space-y-1">
       <Link
         className="underline"
-        to={`/sessions?session=${hit.session_id}&interaction=${hit.record.event.id}`}
+        state={{ editorialOrigin: "事件关系" }}
+        to={"/sessions?" + next}
       >
         场次 #{hit.session_id}
       </Link>

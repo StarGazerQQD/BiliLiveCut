@@ -12,9 +12,9 @@ from sqlalchemy import text
 from sqlmodel import Session, select
 
 from app.analysis.interaction_evidence import EventKind, Interaction, archive_events, speech_events
-from app.analysis.knowledge import KnowledgeConflict, scope_for, stable_id
+from app.analysis.knowledge import KnowledgeConflict, MissingKnowledgeScope, scope_for, stable_id
 from app.analysis.session_coverage import session_asr_coverage
-from app.analysis.source_history import REVISION_PREFIX, ensure_history
+from app.analysis.source_history import REVISION_PREFIX, ensure_history, source_address
 from app.db.entities import AppSetting, Danmaku, DanmakuType, LiveRoom, RawSegment, RecordingSession, Transcript
 from app.db.session import get_session
 from app.plugins.live_source import SourceError
@@ -69,6 +69,62 @@ def index_state(db: Session, sid: int) -> IndexState | None:
     """读取该场次上一次成功建立的索引。"""
     row = db.get(AppSetting, f"{INDEX}{sid}")
     return IndexState.model_validate_json(row.value) if row else None
+
+
+def current_index(db: Session, sid: int) -> IndexState | None:
+    """只向当前查询提供同一原始场次发布的快照。"""
+    state = index_state(db, sid)
+    if state is not None:
+        try:
+            if state.origin == scope_for(db, "session", sid, "").key:
+                return state
+        except MissingKnowledgeScope:
+            return None
+    return None
+
+
+_REVISION_FIELDS = (
+    "id",
+    "previous",
+    "address.library",
+    "address.session_key",
+    "address.segment",
+    "kind",
+    "text",
+    "base_text",
+    "words_json",
+    "actor",
+    "engine",
+    "model_id",
+    "model_revision",
+)
+_REVISION_PATHS = ",".join(f"'$.{field}'" for field in _REVISION_FIELDS)
+CURRENT_AUDIO = f"""heads AS (
+    SELECT max(key) k FROM app_settings WHERE key GLOB :revision_glob
+     GROUP BY substr(key,1,length(key)-16)
+), successors AS MATERIALIZED (
+    SELECT json_extract(value,'$.previous') previous,
+           substr(key,1,length(key)-16)||printf('%016d',CAST(substr(key,-16) AS INTEGER)-1) parent_key
+      FROM app_settings WHERE key GLOB (:revisions||'*') AND json_extract(value,'$.previous') IS NOT NULL
+), current_audio AS (
+    SELECT CAST(substr(v.key,length(:revisions)+1) AS INTEGER) sid,json_extract(v.value,'$.id') rev
+      FROM heads h JOIN app_settings v ON v.key=h.k WHERE json_extract(v.value,'$.kind')!='withdrawn'
+       AND NOT EXISTS (SELECT 1 FROM successors n JOIN app_settings p ON p.key=n.parent_key
+                        WHERE n.previous=json_extract(v.value,'$.id')
+                        AND json_extract(p.value,{_REVISION_PATHS})=json_extract(v.value,{_REVISION_PATHS})
+                        AND json_extract(v.value,'$.address.library') IS NOT NULL
+                        AND json_extract(v.value,'$.address.session_key') IS NOT NULL)
+)"""
+
+
+def _scope_params(sid: int) -> dict[str, str | int]:
+    return {
+        "sid": sid,
+        "members": f"{MEMBERS}{sid}",
+        "prefix": f"{EVENT}{sid}:",
+        "revisions": REVISION_PREFIX,
+        "revision_glob": f"{REVISION_PREFIX}{sid}:*",
+    }
 
 
 def _scope(db: Session, sid: int) -> tuple[str, str]:
@@ -143,7 +199,8 @@ def refresh(sid: int) -> IndexState:
         origin, community = _scope(db, sid)
         before = index_state(db, sid)
         room = _archive_room(db, session)
-        prior = _membership(db, sid)
+        same_origin = before is not None and before.origin == origin
+        prior = _membership(db, sid) if same_origin else {}
     try:
         fresh = archive_events(sid, origin, room)
         archive: Literal["available", "missing"] = "available"
@@ -153,7 +210,7 @@ def refresh(sid: int) -> IndexState:
     database_observations = 0
     with get_session() as db:
         if archive == "missing":
-            if before and (before.archive == "available" or before.observations):
+            if same_origin and before and (before.archive == "available" or before.observations):
                 for record in active_records(db, sid):
                     if record.event.source == "archive":
                         fresh[record.event.id] = record.event
@@ -176,6 +233,15 @@ def refresh(sid: int) -> IndexState:
                 continue
             segment = db.get(RawSegment, transcript.segment_id)
             revisions = ensure_history(db, transcript) if segment is not None and segment.session_id == sid else []
+            if segment is not None and revisions:
+                current_address = source_address(db, segment)
+                saved = revisions[-1].address
+                if (saved.library, saved.session_key, saved.segment) != (
+                    current_address.library,
+                    current_address.session_key,
+                    current_address.segment,
+                ):
+                    continue
         if segment is not None and revisions:
             prefix = f"{REVISION_PREFIX}{sid}:{segment.id}:"
             expected[prefix] = f"{prefix}{revisions[-1].sequence:016d}"
@@ -242,7 +308,18 @@ def lookup(db: Session, sid: int, eid: str) -> EventHit:
     if row is None:
         raise KeyError(eid)
     record = EventRecord.model_validate_json(row.value)
-    record.active = not digest.startswith("~")
+    record.active = not digest.startswith("~") and current_index(db, sid) is not None
+    if record.active and record.event.kind == "speech":
+        record.active = bool(
+            db.connection()
+            .execute(
+                text(
+                    "WITH " + CURRENT_AUDIO + " SELECT EXISTS(SELECT 1 FROM current_audio WHERE sid=:sid AND rev=:rev)"
+                ),
+                {**_scope_params(sid), "rev": record.event.revision},
+            )
+            .scalar_one()
+        )
     return EventHit(session_id=sid, record=record)
 
 
@@ -256,15 +333,23 @@ def copies(db: Session, eid: str) -> Iterator[EventHit]:
 
 
 _ACTIVE = """ FROM app_settings m CROSS JOIN json_each(m.value) j CROSS JOIN app_settings s
-              ON s.key=:prefix||j.key||':'||j.value WHERE m.key=:members """
+              ON s.key=:prefix||j.key||':'||j.value WHERE m.key=:members
+              AND (json_extract(s.value,'$.event.kind')!='speech' OR EXISTS (
+              SELECT 1 FROM current_audio a WHERE a.sid=:sid AND a.rev=json_extract(s.value,'$.event.revision'))) """
 
 
 def active_records(db: Session, sid: int, kind: EventKind | None = None) -> Iterator[EventRecord]:
     """只读取最近一次完整发布的快照。"""
-    query = "SELECT s.value" + _ACTIVE + "AND (:kind IS NULL OR json_extract(s.value,'$.event.kind')=:kind)"
-    for (value,) in db.connection().execute(
-        text(query), {"members": f"{MEMBERS}{sid}", "prefix": f"{EVENT}{sid}:", "kind": kind}
-    ):
+    if current_index(db, sid) is None:
+        return
+    query = (
+        "WITH "
+        + CURRENT_AUDIO
+        + " SELECT s.value"
+        + _ACTIVE
+        + "AND (:kind IS NULL OR json_extract(s.value,'$.event.kind')=:kind)"
+    )
+    for (value,) in db.connection().execute(text(query), {**_scope_params(sid), "kind": kind}):
         yield EventRecord.model_validate_json(value)
 
 
@@ -274,6 +359,9 @@ def list_events(db: Session, sid: int, q: str, kind: EventKind | None, offset: i
 
     if db.get(RecordingSession, sid) is None:
         raise KeyError(sid)
+    state = current_index(db, sid)
+    if state is None:
+        return EventPage(index=None, total=0, items=[])
     where = (
         _ACTIVE
         + """AND (:kind IS NULL OR json_extract(s.value,'$.event.kind')=:kind)
@@ -283,8 +371,7 @@ def list_events(db: Session, sid: int, q: str, kind: EventKind | None, offset: i
              OR json_extract(s.value,'$.event.uid')=:q)"""
     )
     params = {
-        "prefix": f"{EVENT}{sid}:",
-        "members": f"{MEMBERS}{sid}",
+        **_scope_params(sid),
         "kind": kind,
         "q": q.strip(),
         "terms": json.dumps(search_terms(db, sid, q.strip()), ensure_ascii=False),
@@ -292,10 +379,12 @@ def list_events(db: Session, sid: int, q: str, kind: EventKind | None, offset: i
         "limit": limit,
     }
     conn = db.connection()
-    total = conn.execute(text("SELECT count(*)" + where), params).scalar_one()
+    total = conn.execute(text("WITH " + CURRENT_AUDIO + " SELECT count(*)" + where), params).scalar_one()
     rows = conn.execute(
         text(
-            "SELECT s.value"
+            "WITH "
+            + CURRENT_AUDIO
+            + " SELECT s.value"
             + where
             + """ ORDER BY
         julianday(coalesce(json_extract(s.value,'$.event.media_offset_at'),
@@ -306,7 +395,7 @@ def list_events(db: Session, sid: int, q: str, kind: EventKind | None, offset: i
         params,
     )
     return EventPage(
-        index=index_state(db, sid),
+        index=state,
         total=total,
         items=[EventHit(session_id=sid, record=EventRecord.model_validate_json(row[0])) for row in rows],
     )
