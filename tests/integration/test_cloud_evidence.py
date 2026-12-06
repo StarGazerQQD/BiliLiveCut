@@ -123,6 +123,25 @@ def test_real_frame_timing_and_opt_in_scoped_knowledge_in_wire_request(
     assert cloud_evidence.prepare(first, active_providers()[0]).receipt.frame_status == "missing"
 
 
+def test_prepared_frame_is_invalidated_when_segment_start_changes(temp_db: None, tmp_path: Path) -> None:
+    from app.analysis.llm_providers import active_providers
+    from app.models.configuration import save_model_configuration
+
+    candidate = _candidate(tmp_path, "123", 1001)
+    route = catalog(base_url="https://api.deepseek.com")
+    route.routes[0].model = "deepseek-flash"
+    save_model_configuration(route)
+    save_configuration(ConfigurationChange(values={"editorial_cloud_frames_enabled": True}))
+    attachment = cloud_evidence.prepare(candidate, active_providers()[0])
+    assert attachment and attachment.receipt.frame and attachment.receipt.frame.file_seconds == 1.5
+    assert cloud_evidence.permitted(attachment, candidate)
+    with get_session() as db:
+        segment = db.get(RawSegment, candidate.segment)
+        assert segment and segment.start_ts
+        segment.start_ts += timedelta(milliseconds=750)
+    assert not cloud_evidence.permitted(attachment, candidate)
+
+
 def test_knowledge_size_limit_and_withdrawal_before_repair(temp_db: None, tmp_path: Path, transport: Transport) -> None:
     from app.models.configuration import save_model_configuration
 

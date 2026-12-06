@@ -51,6 +51,13 @@ def sdk_process(connection: Connection) -> None:
         def send(kind: str, request_id: str = request["request_id"], **kwargs: object) -> None:
             connection.send_bytes(json.dumps({"kind": kind, "request_id": request_id, **kwargs}).encode())
 
+        if mode == "model_status":
+            models = [{"model_id": "example-model", "active_users": 1}]
+            send("progress", stage="inference_call", models=models)
+            while not Path(context["release_file"]).exists():
+                time.sleep(0.02)
+            send("result", result={"text": "ok"}, pid=os.getpid(), models=models)
+            continue
         if mode == "descendant":
             child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"])
             Path(context["child_pid_file"]).write_text(str(child.pid))
@@ -247,10 +254,49 @@ def test_child_diagnostic_reaches_parent_with_context_and_redaction() -> None:
         pool.shutdown(0)
         logger.remove(sink)
     report = "\n".join(message for _, message in messages)
-    assert "asr_diagnostic" in report and "159" in report and "lease-a" in report
+    assert "asr_diagnostic" in report and "159" in report
+    assert "lease_token" not in report and "lease-a" not in report
     assert any(level == "WARNING" and "asr_diagnostic" in message for level, message in messages)
     assert any(level == "INFO" and "fallback_completed" in message for level, message in messages)
     assert "fake_sdk:infer:42" in report and "private-token" not in report
+
+
+def test_model_status_keeps_lease_private_while_cancellation_can_identify_the_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.analysis.transcription import process_pool
+    from app.web.routers.monitor_router import monitor_router
+
+    app = FastAPI()
+    app.include_router(monitor_router)
+    release = tmp_path / "release"
+    pool = ASRProcessPool(sdk_process)
+    monkeypatch.setattr(process_pool, "_pool", pool)
+    payload = request(mode="model_status", task_id=159, session_id=27, lease_token="lease-a", release_file=str(release))
+    try:
+        with TestClient(app) as client, ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(pool.execute, payload, timeout_s=30, check_cancelled=no_cancel)
+            try:
+                deadline = time.monotonic() + 15
+                while not pool.infos() and not future.done() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                response = client.get("/api/monitor/asr-models")
+                assert response.status_code == 200
+                (model,) = response.json()["models"]
+                assert model["task"] == {"task_id": 159, "session_id": 27}
+                assert model["model_id"] == "example-model" and model["active_users"] == 1
+                assert pool.has_active_task(159, "lease-a")
+            finally:
+                release.touch()
+            future.result(timeout=15)
+            (idle,) = client.get("/api/monitor/asr-models").json()["models"]
+            assert idle["active_users"] == 0 and idle["task"] == {}
+            assert not pool.has_active_task(159, "lease-a")
+    finally:
+        pool.shutdown(0)
 
 
 def wait_for_file(path: Path) -> int:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import shutil
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -86,6 +87,50 @@ def test_rebuild_maps_overlapping_ids_and_keeps_original_media_and_databases(tmp
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
         assert db.execute("SELECT schema_version FROM schema_meta").fetchone() == (6,)
     assert all(hashlib.sha256(p.read_bytes()).digest() == digest for p, digest in original.items())
+
+
+def test_legacy_library_identity_includes_committed_wal_and_survives_checkpoint(tmp_path: Path) -> None:
+    from app.db.library_identity import LIBRARY_ID_KEY
+    from app.recording.source_clocks import IDENTITY_PREFIX
+
+    source = _source(tmp_path / "storage", 6, "same-room", session_id=17)
+    database = source.database
+    assert database is not None
+    snapshots = []
+    with closing(sqlite3.connect(database)) as writer:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("DELETE FROM app_settings WHERE key=?", (LIBRARY_ID_KEY,))
+        writer.commit()
+        assert writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
+        for label in ("first", "second"):
+            writer.execute("UPDATE transcripts SET final_text=? WHERE id=1", (label,))
+            writer.commit()
+            copy = tmp_path / f"{label}.db"
+            shutil.copyfile(database, copy)
+            shutil.copyfile(database.with_suffix(".db-wal"), copy.with_suffix(".db-wal"))
+            snapshots.append(copy)
+        assert snapshots[0].read_bytes() == snapshots[1].read_bytes()
+        assert writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
+        checkpointed = tmp_path / "checkpointed.db"
+        shutil.copyfile(database, checkpointed)
+        snapshots.append(checkpointed)
+
+    originals = {p: hashlib.sha256(p.read_bytes()).digest() for p in tmp_path.glob("*.db*")}
+    sources = [LibrarySource(storage=source.storage, database=path) for path in snapshots]
+    result = rebuild_library(LibraryRebuild(sources=sources), tmp_path / "merged")
+    with closing(sqlite3.connect(result.database)) as db:
+        rows = db.execute(
+            "SELECT t.final_text,json_extract(i.value,'$.library_id'),json_extract(i.value,'$.namespace') "
+            "FROM raw_segments r JOIN transcripts t ON t.segment_id=r.id "
+            "JOIN app_settings i ON i.key=? || r.session_id ORDER BY r.id",
+            (IDENTITY_PREFIX,),
+        ).fetchall()
+    assert [row[0] for row in rows] == ["first", "second", "second"]
+    assert len({row[2] for row in rows}) == 1
+    assert rows[0][1] != rows[1][1]
+    assert rows[1][1] == rows[2][1] == "snapshot-" + originals[checkpointed].hex()
+    assert {p: hashlib.sha256(p.read_bytes()).digest() for p in tmp_path.glob("*.db*")} == originals
 
 
 def test_session_17_from_two_libraries_keeps_revision_media_and_sc_through_two_rebuilds(tmp_path: Path) -> None:

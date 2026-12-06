@@ -253,6 +253,12 @@ class _Slot:
     reserved_roles: tuple[str, ...] = ()
     quarantined: bool = False
 
+    @property
+    def public_context(self) -> dict[str, object]:
+        """筛出监控和日志所需的定位信息，租约及调用参数仅供进程监管使用。"""
+        fields = ("task_id", "session_id", "segment_id", "attempt", "expected_stage", "entry", "operation")
+        return {key: self.context[key] for key in fields if key in self.context}
+
 
 def _slot_io(slot: _Slot) -> None:
     """唯一 IPC 线程允许监管者在半帧读取或管道背压时终止真实进程。"""
@@ -491,7 +497,9 @@ class ASRProcessPool:
             request["device_failures"] = [item.model_dump() for item in self._device_failures.get(scope, {}).values()]
         finished = False
         try:
-            logger.info("asr_process_start context={} pid={} budget_s={}", slot.context, slot.process.pid, timeout_s)
+            logger.info(
+                "asr_process_start context={} pid={} budget_s={}", slot.public_context, slot.process.pid, timeout_s
+            )
             while not slot.ready:
                 self._check(deadline, check_cancelled, "starting")
                 if (message := _next_message(slot)) is not None:
@@ -558,7 +566,7 @@ class ASRProcessPool:
                     logger.log(
                         level,
                         "asr_diagnostic context={} pid={} stage={} origin={} {}",
-                        slot.context,
+                        slot.public_context,
                         slot.process.pid,
                         slot.stage,
                         message["origin"],
@@ -570,7 +578,7 @@ class ASRProcessPool:
                     slot.stage = str(message["stage"])
                     logger.info(
                         "asr_progress context={} pid={} elapsed_s={:.1f} previous_stage_s={:.2f} stage={} details={}",
-                        slot.context,
+                        slot.public_context,
                         slot.process.pid,
                         time.monotonic() - slot.started,
                         stage_elapsed,
@@ -599,7 +607,7 @@ class ASRProcessPool:
                     release()
                     logger.warning(
                         "asr_process_terminated context={} pid={} stage={} elapsed_s={:.1f}",
-                        slot.context,
+                        slot.public_context,
                         slot.process.pid,
                         slot.stage,
                         time.monotonic() - slot.started,
@@ -631,7 +639,7 @@ class ASRProcessPool:
                 if slot.busy:
                     logger.info(
                         "asr_shutdown_wait context={} pid={} age_s={:.1f} stage={} grace_s={}",
-                        slot.context,
+                        slot.public_context,
                         slot.process.pid,
                         time.monotonic() - slot.started,
                         slot.stage,
@@ -702,7 +710,12 @@ class ASRProcessPool:
         """返回子进程实测模型状态及监管阶段，不在父进程加载模型。"""
         with self._condition:
             return [
-                {**model, "pid": slot.process.pid, "stage": slot.stage, "task": slot.context}
+                {
+                    **model,
+                    "pid": slot.process.pid,
+                    "stage": slot.stage,
+                    "task": slot.public_context if slot.busy else {},
+                }
                 for slot in self._slots
                 for model in slot.models
             ]

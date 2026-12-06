@@ -1,6 +1,6 @@
 # Portable 安装与构建
 
-**版本：V0.1.20.6 Alpha** (`0.1.20.6-alpha`)
+**版本：V0.2.0 Alpha** (`0.2.0-alpha`)
 
 本文介绍 Windows Portable 的发行结构、模型准备、运行依赖和构建方法。第一次使用请按下方用户指南完成安装；升级前停止服务并备份运行目录，数据库完整格式校验通过时可复用，不兼容格式会保留并拒绝启动。常见问题见[故障排查](../../docs/features/troubleshooting.md)。
 
@@ -57,7 +57,7 @@ Engine Pack 内容清单仅支持 schema 5，已安装模型清单仅支持 sche
 
 ## Portable Engine Pack 模型包
 
-Lite 和 Full 通过独立的 Engine Pack 准备本地转写模型。默认只安装 Fun-ASR-Nano，Silero VAD 随 Python 运行依赖提供。需要选装时，以 `--with-model qwen3_asr` 或 `--with-model sensevoice` 运行启动器，然后在设置中心选用。两个参数可以同时指定，安装器会复用已有模型。
+Lite 和 Full 均可在线准备本地转写模型，也可从独立 Engine Pack 安装。GitHub Release 的九个附件不含独立模型包。离线使用时请按下方步骤构建完整包，或采用来源可信的兼容包。首次默认安装 Fun-ASR-Nano，Silero VAD 随 Python 运行依赖提供。需要选装时，以 `--with-model qwen3_asr` 或 `--with-model sensevoice` 运行启动器，然后在设置中心选用。两个参数可以同时指定，安装器会复用已验证的模型。
 
 | 用途 | 模型 | 来源 | 锁定版本 |
 |------|------|------|------|
@@ -128,7 +128,7 @@ resources/engine_pack_info.json (本地 Engine Pack 构建后可供 Lite/Full EX
 
 ### 注意事项
 
-- Engine Pack 预计体积 ≥ 4 GB，请使用 **NTFS** 或 **exFAT** 文件系统 (FAT32 不支持单文件 >4GB)
+- 完整模型包大小以该次构建的清单为准。文件达到 4 GiB 时，请使用 **NTFS** 或 **exFAT** 存储。
 - CRC32 为 8 位大写十六进制，流式计算，不将整个文件读入内存
 - SHA-256 用于发布文件校验和逐文件完整性验证
 - 已安装模型有效时不会重复解压或下载
@@ -160,9 +160,9 @@ Web 端口可在控制台“配置 → 功能开关 → Web 管理端口”保�
 
 > **Web 认证**：如需保护管理后台，在 `.env` 中设置 `ADMIN_PASSWORD=你的密码`。所有 API 操作将要求输入 Basic Auth（用户名固定为 `admin`）。
 
-### 方式二：下载 Full 版（完整包，安装无需额外下载）
+### 方式二：下载 Full 版（自带 Python、依赖和 FFmpeg）
 
-拿到 `BiliLiveCut-Portable-Full-*.zip`，解压到任意目录，双击 `BiliLiveCut-Portable.exe`。启动器自动检测同目录下的 `portable-python/`、`vendor/wheels/`、`bin/ffmpeg.exe`，安装过程无需从互联网拉取任何额外组件；包内 `LICENSE.txt` 是项目代码的 MIT License。
+校验 `BiliLiveCut-Portable-Full-0.2.0-alpha-x64.zip`，解压到可写目录后双击 `BiliLiveCut-Portable.exe`。启动器从 `portable-python/`、`vendor/wheels/` 和 `bin/` 使用随包 Python、依赖和 FFmpeg。完全离线启动还需要有效的本地模型或独立 Engine Pack。包内 `LICENSE.txt` 是项目代码的 MIT License。
 
 ### 运行依赖锁维护
 
@@ -225,14 +225,14 @@ packaging/portable/                     # ★ 即插即用分发版根目录 (�
 ├── runtime/                  # ★ Runtime 版本管理
 │   ├── current.json          #   当前激活的 Release 信息
 │   └── releases/
-│       └── 0.1.20.6-alpha+<source-sha>+<payload-hash>/  # 内容寻址的固定版本源码
+│       └── 0.2.0-alpha+<source-sha>+<payload-hash>/  # 内容寻址的固定版本源码
 │
 ├── .venv/                    # Python 虚拟环境（launcher.exe 自动创建）
 ├── models/                   # 仅安装选定的 ASR 模型
 │   ├── funasr_nano/           #   默认主引擎
 │   ├── qwen3_asr/             #   可选主引擎
 │   └── sensevoice/            #   可选辅助特征
-├── bin/                      # ffmpeg.exe / ffprobe.exe（首次运行下载，约 80 MB）
+├── bin/                      # Full 随附 ffmpeg.exe / ffprobe.exe，Lite 需自行准备或使用 PATH
 │
 ├── vendor/wheels/            # Full 构建使用的严格哈希离线依赖
 ├── data/                     # 数据库
@@ -365,15 +365,15 @@ TRANSCRIPT_LLM_REFINE_MAX_TOKENS=1048576 # 转写整理业务输出预算，按�
 HIGHLIGHT_LLM_MAX_TOKENS=1048576      # 高光复核业务输出预算（含推理 token）
 ```
 
-**多模型配置**：服务商、base_url、模型、联网参数、价格和 API Key 只在 Web 控制台「模型」Tab 管理。可同时添加 DeepSeek / 通义千问 / Kimi / 智谱 GLM 等服务商并设置优先级，某个不可用时自动切换到下一个。“测试连通”直接测试当前表单且不会保存 API Key；页面会显示每个服务商的响应或错误详情，确认无误后再点击“保存全部”。旧的 `.env` 服务商字段（如 `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`）已废弃；`LLM_REQUEST_TIMEOUT_S` 等运行参数仍有效。转写梳理可在「配置 → 功能开关」独立关闭，关闭后仍保留原始 ASR。两类请求默认业务预算均为 `1048576` 个输出 token，实际请求取业务预算、路由限制、型号上限与剩余上下文的较小值；未知输出能力的路由默认沿用 `65536`，已有设置不自动覆盖，实际消耗以服务商返回为准。
+在设置中心添加服务连接，填写 API 地址和密钥，再为每项业务添加路由、选择模型。文字路由支持按优先级回退。“测试此路由”使用当前草稿并产生实际调用，点击“保存连接与路由”后整个配置才会保存。远程 ASR 需要另行选择已保存的转写路由。转写整理可单独关闭，原始 ASR 仍保留。转写整理和高光复核的请求预算同时受路由、模型和可用上下文限制。操作步骤及旧配置的转换方式见[模型连接与业务路由](../../docs/guide/configuration.md#模型连接与业务路由)。
 
 ### 网感资料库（可选，用于热点采集）
 
 ```ini
 TREND_ENABLED=false              # 是否启用网感资料库
-TREND_API_KEY=                   # 趋势采集专用 API Key；留空使用首个启用的大模型
-TREND_BASE_URL=                  # 趋势采集专用 base_url
-TREND_MODEL=                     # 趋势采集专用模型
+TREND_API_KEY=                   # 旧配置的热点专用密钥；保存独立路由后使用热点路由的连接
+TREND_BASE_URL=                  # 旧配置的热点服务地址
+TREND_MODEL=                     # 旧配置的热点模型，保存后由业务路由指定
 TREND_WEB_SEARCH=true            # 是否开启联网搜索（时效性强）
 TREND_WEB_SEARCH_PARAM=enable_search  # 专用模型的联网搜索开关键名
 TREND_MAX_ITEMS=12               # 单次采集入库条目上限（避免模型输出被截断）
@@ -386,9 +386,9 @@ TREND_MATCH_DAYS=7               # 高光评分参考"近期"窗口（天）
 ### 高光判断阈值
 
 ```ini
-HIGHLIGHT_INIT_THRESHOLD=0.35    # 进入 LLM 复核的初筛阈值（0-1）
-HIGHLIGHT_THRESHOLD=0.45         # 进入候选池的综合评分阈值（0-1）
-HIGHLIGHT_REVIEW_THRESHOLD=0.40  # 进入人工审核的综合评分阈值（0-1）
+HIGHLIGHT_INIT_THRESHOLD=0.28    # 进入 LLM 复核的初筛阈值（0-1）
+HIGHLIGHT_THRESHOLD=0.38         # 进入候选池的综合评分阈值（0-1）
+HIGHLIGHT_REVIEW_THRESHOLD=0.32  # 进入人工审核的综合评分阈值（0-1）
 HIGHLIGHT_AUTO_APPROVE_THRESHOLD=0.72  # 自动批准候选的综合评分阈值（0-1）
 AUTO_PUBLISH_THRESHOLD=0.80      # 全自动模式下直接发布的阈值（0-1）
 ```
@@ -461,12 +461,12 @@ BILIUP_UPLOAD_CMD=                          # 自定义上传命令模板
 | 时间线摘要与预览内容不一致 | 确认本场全部 ASR 已完成，再执行“按新阈值重分析”或“按新词典/模型重新转写”；整场总结按输入容量选择一次综合或分层处理，保留成功节点恢复 |
 | 拒绝候选仍出现在成品列表 | 当前版拒绝操作会同步未发布关联成片；若仍出现请携带候选/成片 ID 和日志反馈 |
 | 弹幕采集提示 `code=-352` | 匿名 token 请求被平台风控拒绝；稍后重试，不要反复登录。录制与实时转写不受影响 |
-| LLM 调用报错 / 空结果 | 在 Web「配置 → 大模型」检查服务商、base_url、模型和 API Key，并使用“测试连通”核验 |
+| LLM 调用报错 / 空结果 | 在设置中心检查服务连接的 API 地址和密钥，核对对应业务路由的模型，并用“测试此路由”核验文字路由 |
 | FFmpeg 未找到 | Full 应检查 `bin/ffmpeg.exe` 与 `bin/ffprobe.exe` 是否完整；Lite 需自行准备 FFmpeg |
 | API 请求返回 401 | `.env` 中设置了 `ADMIN_PASSWORD`，浏览器需要输入用户名 `admin` + 密码 |
 | 修改 `.env` 后不生效 | 重启 `launcher.exe` |
 | `launcher.exe` 被杀软拦截 | 添加信任白名单 |
-| Runtime 损坏 | 先备份 `.env` 与 `storage/`，再执行 `BiliLiveCut-Portable.exe --repair`；不要直接删除用户数据 |
+| Runtime 损坏 | 按[使用说明](USER_GUIDE_ZH.md)第 13 节核对配置、数据库和外置素材后，在程序目录执行 `.\BiliLiveCut-Portable.exe --repair` |
 
 ---
 
@@ -482,6 +482,6 @@ BILIUP_UPLOAD_CMD=                          # 自定义上传命令模板
 
 Portable 构建机需要 Node.js 24 与 npm。Payload 从已冻结的源码提交提取 `frontend/`，执行 `npm ci` 和 `npm run build`，仅把 `frontend/dist/` 加入 Payload；不打包 node_modules 或前端开发源码。运行 Portable 无需 Node.js，Launcher 调用 `start` 启动独立前端和本机 API 进程。
 
-发布时在要交付的提交上创建并推送标签（例如 `v0.1.20.7-Alpha`）。工作流将标签解析为完整提交 SHA，从同一提交构建 Payload、启动器、wheel 和 sdist；无需改写仓库中的版本或源码指纹。启动器、`blc version` 和 Web 工作台显示标签与短 SHA，完整 SHA 随包保存。手动运行 Release 时选择同一提交并填写已有标签。本地从无发布标签的 HEAD 构建时使用开发版本。
+发布时在要交付的提交上创建并推送标签（例如 `v0.2.0-Alpha`）。工作流将标签解析为完整提交 SHA，从同一提交构建 Payload、启动器、wheel 和 sdist。启动器、`blc version` 和 Web 工作台显示标签与短 SHA，完整 SHA 随包保存。手动运行 Release 时选择同一提交并填写已有标签。本地从无发布标签的 HEAD 构建时使用开发版本。
 
 若同一标签已有 Release，工作流核对已上传附件的 SHA-256，只补传缺失附件。已存在的同名附件若内容不同、缺少摘要或上传未完成，工作流会在补传前停止，并报告文件名。已有草稿在附件齐备后发布，已发布条目保留原有说明和发布设置。开启 immutable releases 后，GitHub 会锁定已发布的标签和附件。

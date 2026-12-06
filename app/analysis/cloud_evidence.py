@@ -344,10 +344,13 @@ def permitted(attachment: AttachedEvidence, candidate: CloudCandidate) -> bool:
             at = datetime.fromtimestamp(candidate.origin + frame.session_seconds, UTC)
             with get_session() as db:
                 verified = _locate(db, candidate, at)
+            if verified is None:
+                return False
+            segment, path, _, segment_origin = verified
             if (
-                verified is None
-                or verified[0] != frame.segment_id
-                or _media_identity(verified[1]) != attachment.media_identity
+                segment != frame.segment_id
+                or segment_origin - candidate.origin + frame.file_seconds != frame.session_seconds
+                or _media_identity(path) != attachment.media_identity
             ):
                 return False
         except (OSError, TranscriptMediaError):

@@ -6,7 +6,9 @@ from pathlib import Path
 
 from sqlmodel import Session
 
-from app.db.entities import RawSegment
+from app.core.paths import resolve_storage_path
+from app.db.entities import AppSetting, RawSegment
+from app.recording.session_storage import LOCATION_PREFIX, OWNER_PREFIX
 
 
 class TranscriptMediaError(RuntimeError):
@@ -17,11 +19,20 @@ class TranscriptMediaIdentityError(TranscriptMediaError):
     """现有文件不能证实属于登记场次。"""
 
 
+def transcription_media(db: Session, segment: RawSegment) -> Path:
+    """核对有存储登记的原片，旧库中未登记目录的素材沿用其原始引用。"""
+    sid = segment.session_id
+    if (
+        db.get(AppSetting, f"{OWNER_PREFIX}{sid}") is not None
+        or db.get(AppSetting, f"{LOCATION_PREFIX}{sid}") is not None
+    ):
+        return registered_media(db, segment)
+    return resolve_storage_path(segment.file_path)
+
+
 def registered_media(db: Session, segment: RawSegment) -> Path:
     """按场次存储与历史登记核对归属后返回真实原片。"""
     from app.core.config import settings
-    from app.core.paths import resolve_storage_path
-    from app.db.entities import AppSetting
     from app.recording.session_storage import (
         LEGACY_FILE_PREFIX,
         StorageIdentityError,

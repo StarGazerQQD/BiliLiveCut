@@ -30,7 +30,6 @@ from app.analysis.transcription.timing import asr_timing, full_segment_timing, s
 from app.analysis.transcription.vocabulary import Vocabulary, for_segment, remember_window
 from app.core.cancellation import check_cancellation, check_shutdown
 from app.core.config import settings
-from app.core.paths import resolve_storage_path
 from app.db.entities import (
     HotspotEvent,
     RawSegment,
@@ -46,6 +45,7 @@ from app.db.session import get_session
 from app.pipeline.lease import LeaseLostError, TaskLease, still_owns_lease
 from app.pipeline.stage_result import enqueue_next, mark_completed
 from app.pipeline.task_context import event_first_context, update_event_first_context
+from app.recording.registered_media import TranscriptMediaError, transcription_media
 
 if TYPE_CHECKING:
     from app.analysis.transcription.isolated import ASRExecutor
@@ -63,12 +63,12 @@ def _load_segment_ctx(segment_id: int) -> dict[str, Any]:
         segment = db.get(RawSegment, segment_id)
         if segment is None:
             raise ValueError(f"片段不存在: id={segment_id}")
-        file_path = segment.file_path
+        file_path = transcription_media(db, segment)
         vocabulary = for_segment(db, segment)
         session_id = segment.session_id
         duration_s = segment_clock_duration(segment)
     return {
-        "file_path": str(resolve_storage_path(file_path)),
+        "file_path": str(file_path),
         "vocabulary": vocabulary,
         "session_id": session_id,
         "duration_s": duration_s,
@@ -117,7 +117,7 @@ def transcribe_compute(task_id: int, pipeline: ASRExecutor | None = None) -> dic
     # 2) 读取片段元数据
     try:
         ctx = _load_segment_ctx(segment_id)
-    except ValueError as exc:
+    except (ValueError, TranscriptMediaError) as exc:
         return {"error": str(exc)}
 
     file_path = ctx["file_path"]

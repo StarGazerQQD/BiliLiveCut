@@ -30,10 +30,10 @@ from app.analysis.transcription.speech_evidence import require_final_result
 from app.analysis.transcription.timing import full_segment_timing, segment_clock_duration
 from app.core.asr_failures import ASRDeviceError, ASRUnavailableError, permanent_device_error
 from app.core.config import settings
-from app.core.paths import resolve_storage_path
 from app.core.runtime_settings import configured_task
 from app.db.entities import RawSegment, SegmentStatus, Transcript
 from app.db.session import get_session
+from app.recording.registered_media import transcription_media
 
 if TYPE_CHECKING:
     from sqlmodel import Session
@@ -179,13 +179,12 @@ def transcribe_segment(
         segment = db.get(RawSegment, segment_id)
         if segment is None:
             raise ValueError(f"片段不存在: id={segment_id}")
-        file_path = segment.file_path
+        file_path = str(transcription_media(db, segment))
         from app.analysis.transcription.vocabulary import for_segment
 
         vocabulary = for_segment(db, segment)
         initial_prompt = vocabulary.prompt
 
-    file_path = str(resolve_storage_path(file_path))
     logger.info("开始转写 segment={} -> {}", segment_id, file_path)
 
     if backend is not None:

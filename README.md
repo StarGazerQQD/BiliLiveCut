@@ -5,7 +5,7 @@
 [![License](https://img.shields.io/github/license/StarGazerQQD/BiliLiveCut)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-online-00AEEC?logo=readthedocs&logoColor=white)](https://stargazerqqd.github.io/BiliLiveCut/)
 
-**当前版本：V0.1.20.6 Alpha** (`0.1.20.6-alpha`) · [更新记录](https://stargazerqqd.github.io/BiliLiveCut/releases/current.html)
+**当前版本：V0.2.0 Alpha** (`0.2.0-alpha`) · [更新记录](CHANGELOG.md)
 
 面向 Bilibili 直播的自动切片工具：**录制 → 转写 → 识别高光 → 人工审核 → 生成切片与文案 → 可选上传**。通过 Web 控制台管理直播间、录制场次、转写、候选和成品。
 
@@ -31,7 +31,7 @@
 2. 按 [Portable 小白使用说明](https://stargazerqqd.github.io/BiliLiveCut/guide/portable.html) 完成启动和模型准备。两种发行包均不含 ASR 模型，可在线下载，或使用单独的 Engine Pack。
 3. 在 Web 控制台添加已获授权的直播间，开始录制；需要无人值守时开启“开播后自动录制并分析”。
 
-0.2.0 候选版本首次安装准备 Fun-ASR-Nano-2512 和 Silero VAD。Qwen3-ASR-0.6B 与 SenseVoice-Small 按需补装。离线部署可自行构建完整 Engine Pack，文件大小和校验值以该次构建的清单为准。[Portable 构建与导入说明](packaging/portable/README.md)
+0.2.0 Alpha 首次安装准备 Fun-ASR-Nano-2512 和 Silero VAD。Qwen3-ASR-0.6B 与 SenseVoice-Small 按需补装。离线部署可自行构建完整 Engine Pack，文件大小和校验值以该次构建的清单为准。[Portable 构建与导入说明](packaging/portable/README.md)
 
 ### 源码运行
 

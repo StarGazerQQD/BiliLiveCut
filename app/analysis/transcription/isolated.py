@@ -76,9 +76,7 @@ class IsolatedPipeline:
 
         with get_session() as db:
             if not still_owns_lease(db, self._lease):
-                raise LeaseLostError(
-                    f"ASR cancelled or lease changed task={self._lease.task_id} lease={self._lease.lease_token}"
-                )
+                raise LeaseLostError(f"ASR cancelled or lease changed task={self._lease.task_id}")
         self._last_check = time.monotonic()
 
     def transcribe(self, audio_path: str, initial_prompt: str | None = None) -> ASRTranscriptResult:
