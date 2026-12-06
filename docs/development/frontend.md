@@ -33,10 +33,10 @@ Docker 使用独立 Nginx 配置，此变量仅作用于 Python 前端。需要�
 
 准备 Python 3.12 和 Node.js 24。下面的命令都从当前工作树根目录执行；使用 Git worktree 时，每个工作树需要自己的 Python 环境。
 
-首次运行先安装依赖（包含 Web、Whisper CPU 转写和 LLM 客户端，不下载转写模型）：
+首次运行可用以下命令安装 Web、默认本地转写引擎和 LLM 客户端的依赖。模型权重单独准备。
 
 ```bash
-uv sync --locked --no-dev --extra web --extra asr-whisper --extra llm
+uv sync --locked --no-dev --extra web --extra asr-funasr --extra llm
 ```
 
 如果终端激活了另一个工作树的虚拟环境，先执行 `deactivate`。不要使用 `--active` 指向旧环境。缺少 `Python.h` 或编译工具时，可以在安装命令前添加 `BLC_SKIP_C_EXTENSIONS=1`，使用 Python 实现运行；完整开发依赖及其他转写引擎见[开发环境](./environment.md)。

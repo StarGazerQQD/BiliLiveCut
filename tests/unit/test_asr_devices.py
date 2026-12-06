@@ -11,14 +11,6 @@ import pytest
 
 from app.core import asr_devices
 from app.core.asr_failures import DeviceFailure, device_failure_context, device_failure_scope, permanent_device_error
-from tests.unit.test_cuda_libraries import CudaBoundary, install_boundary
-
-
-@pytest.fixture
-def cublas_boundary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> CudaBoundary:
-    boundary = install_boundary(tmp_path, monkeypatch)
-    boundary.package("nvidia-cublas-cu12")
-    return boundary
 
 
 class Tensor:
@@ -129,52 +121,11 @@ def test_opaque_model_cannot_claim_cuda_success() -> None:
         asr_devices.confirm_torch_model_device(object(), "cuda", role="primary")
 
 
-def test_whisper_cuda_does_not_depend_on_torch(monkeypatch: pytest.MonkeyPatch, cublas_boundary: CudaBoundary) -> None:
-    monkeypatch.setitem(sys.modules, "torch", None)
-    calls: list[tuple[str, int]] = []
-
-    def supported(device: str, index: int) -> set[str]:
-        calls.append((device, index))
-        return {"float16"}
-
-    monkeypatch.setitem(
-        sys.modules,
-        "ctranslate2",
-        SimpleNamespace(get_cuda_device_count=lambda: 2, get_supported_compute_types=supported),
-    )
-    assert asr_devices.require_whisper_device("cuda:1") == 1
-    assert calls == [("cuda", 1)]
-
-
-def test_whisper_unavailable_gpu_has_no_cpu_fallback(
-    monkeypatch: pytest.MonkeyPatch, cublas_boundary: CudaBoundary
-) -> None:
-    monkeypatch.setitem(sys.modules, "ctranslate2", SimpleNamespace(get_cuda_device_count=lambda: 0))
-    with pytest.raises(asr_devices.ASRDeviceError, match="CTranslate2"):
-        asr_devices.require_whisper_device("cuda")
-
-
-@pytest.mark.parametrize("gpu_count", [0, 1])
-def test_whisper_auto_prepares_libraries_only_when_cuda_is_selected(
-    monkeypatch: pytest.MonkeyPatch, cublas_boundary: CudaBoundary, gpu_count: int
-) -> None:
-    monkeypatch.setitem(
-        sys.modules,
-        "ctranslate2",
-        SimpleNamespace(
-            get_cuda_device_count=lambda: gpu_count, get_supported_compute_types=lambda device, index: {"float32"}
-        ),
-    )
-    assert asr_devices.require_whisper_device("auto") == (0 if gpu_count else None)
-    assert bool(cublas_boundary.loaded) == bool(gpu_count)
-
-
 @pytest.mark.parametrize(
     "loader,field",
     [
-        ("_load_primary", "asr_primary_device"),
         ("_load_sensevoice", "asr_auxiliary_device"),
-        ("_load_funasr", "asr_review_device"),
+        ("_load_funasr", "asr_primary_device"),
     ],
 )
 def test_funasr_loaders_reject_cpu_wheel_before_sdk(
@@ -206,7 +157,7 @@ def test_nano_primary_uses_primary_device_before_loading(
     monkeypatch.setattr(settings, "asr_review_device", "cpu")
     monkeypatch.setitem(sys.modules, "funasr", None)
     with pytest.raises(asr_devices.ASRDeviceError, match="primary.*CPU 版"):
-        FunASRBackend()._load_funasr(for_primary=True)
+        FunASRBackend()._load_funasr()
 
 
 def test_confirmed_kernel_failure_is_reused_across_roles_and_requests(torch_boundary: SimpleNamespace) -> None:
@@ -252,23 +203,6 @@ def test_transient_kernel_failure_is_not_cached(torch_boundary: SimpleNamespace,
         torch_boundary.zeros = original
         asr_devices.require_torch_device("cuda", role="primary")
     assert recorded == [] and torch_boundary.calls == ["cuda:0", "sync:0"]
-
-
-def test_torch_failure_does_not_disable_whisper(
-    torch_boundary: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, cublas_boundary: CudaBoundary
-) -> None:
-    recorded: list[DeviceFailure] = []
-    torch_boundary.version.cuda = None
-    monkeypatch.setitem(
-        sys.modules,
-        "ctranslate2",
-        SimpleNamespace(get_cuda_device_count=lambda: 1, get_supported_compute_types=lambda *args: {"float16"}),
-    )
-    with device_failure_context([], recorded.append):
-        with pytest.raises(asr_devices.ASRDeviceError):
-            asr_devices.require_torch_device("cuda", role="primary")
-        assert asr_devices.require_whisper_device("cuda") == 0
-    assert len(recorded) == 1 and recorded[0].code == "cpu_build"
 
 
 def test_failure_scope_changes_with_configuration_and_runtime(monkeypatch: pytest.MonkeyPatch) -> None:

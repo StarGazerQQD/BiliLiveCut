@@ -25,6 +25,8 @@ def load_entrypoint() -> ModuleType:
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # 入口仍调用真实文件系统接口，替换环境或 exec 时只影响这个测试加载的模块。
+    module.os = SimpleNamespace(**vars(os))
     return module
 
 
@@ -150,7 +152,7 @@ def test_existing_data_is_preserved_and_command_is_execed(tmp_path: Path) -> Non
     marker = tmp_path / "blc.db"
     marker.write_bytes(b"existing-data")
     with (
-        patch.dict(entrypoint.os.environ, env, clear=True),
+        patch.object(entrypoint.os, "environ", env),
         patch.object(entrypoint.sys, "argv", ["entrypoint.py", "blc", "serve"]),
         patch.object(entrypoint.os, "execvpe") as execute,
     ):
@@ -166,7 +168,7 @@ def test_initialization_does_not_pass_a_plaintext_default_password(tmp_path: Pat
     env = environment(tmp_path)
     env["ADMIN_PASSWORD"] = ""
     with (
-        patch.dict(entrypoint.os.environ, env, clear=True),
+        patch.object(entrypoint.os, "environ", env),
         patch.object(entrypoint.sys, "argv", ["entrypoint.py", "blc", "serve"]),
         patch.object(entrypoint.os, "execvpe") as execute,
     ):

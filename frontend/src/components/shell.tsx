@@ -9,6 +9,7 @@ import {
 import {
   Activity,
   Bell,
+  BookOpen,
   ChartNoAxesCombined,
   ChevronDown,
   CircleHelp,
@@ -69,6 +70,7 @@ export const navigation = [
       { to: "/imports", label: "录播分析", icon: Upload },
       { to: "/transcripts", label: "语音转写", icon: TextSearch },
       { to: "/danmaku", label: "弹幕热度", icon: Activity },
+      { to: "/knowledge", label: "知识库", icon: BookOpen },
     ],
   },
   {

@@ -6,7 +6,7 @@ from datetime import datetime
 
 from sqlmodel import Field, SQLModel
 
-from app.db.entities.base import utcnow
+from app.db.entities.base import UTC_DATETIME, utcnow
 
 
 class Transcript(SQLModel, table=True):
@@ -45,7 +45,7 @@ class Transcript(SQLModel, table=True):
     )  # noqa: E501
     inference_duration: float | None = Field(default=None, description="总推理耗时 (秒)")
 
-    created_at: datetime = Field(default_factory=utcnow)
+    created_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
 
     # 每个片段只能有一个正式转写结果。
     __table_args__ = {"sqlite_autoincrement": True}

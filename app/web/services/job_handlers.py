@@ -59,6 +59,7 @@ def _render_candidate(context: JobContext, payload: dict[str, Any]) -> dict[str,
     clip_id = approve_candidate_sync(
         candidate_id,
         reviewed_by=str(payload["reviewed_by"]),
+        **{k: payload[k] for k in ("reason", "goal") if k in payload},
         progress_callback=context.report,
         cancel_check=context.cancelled,
         job_context=context,

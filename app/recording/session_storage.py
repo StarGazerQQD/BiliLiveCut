@@ -83,18 +83,22 @@ def check_archive_header(
     return header
 
 
+class StorageIdentityError(ValueError):
+    """登记的场次目录与现场身份不符。"""
+
+
 def session_identity(directory: Path) -> str | None:
     """读取随场次目录迁移的身份，不跟随重定向或创建文件。"""
     marker = directory / OWNER_FILE
     if marker.resolve() != marker:
-        raise ValueError("场次存储身份路径不能重定向")
+        raise StorageIdentityError("场次存储身份路径不能重定向")
     try:
         with marker.open("rb") as stream:
             value = stream.read(34)
     except FileNotFoundError:
         return None
     if not re.fullmatch(rb"[0-9a-f]{32}\n", value):
-        raise ValueError("场次存储身份文件损坏")
+        raise StorageIdentityError("场次存储身份文件损坏")
     return value[:32].decode("ascii")
 
 
@@ -113,7 +117,9 @@ def managed_media_root(db: Session, session_id: int) -> Path:
         return RecordingStorage.base("raw", root)
     directory = locations.session_dir(session_id, root)
     if session_identity(directory) != (owner.value if owner else None):
-        raise ValueError("原片存储目录身份与数据库不一致")
+        if not directory.exists():
+            raise ValueError("原片存储目录不存在")
+        raise StorageIdentityError("原片存储目录身份与数据库不一致")
     allowed = locations.media_root(session_id, root)
     if allowed.resolve() != allowed:
         raise ValueError("原片目录不能重定向")

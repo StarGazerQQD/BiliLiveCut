@@ -29,6 +29,7 @@ from app.db.entities import (
     SegmentStatus,
 )
 from app.db.session import get_session
+from app.recording.source_location import SegmentCoverage
 
 
 # --------------------------------------------------------------------------- #
@@ -86,35 +87,8 @@ def contiguous_recording_start(
     *,
     gap_tolerance_s: float = 1.0,
 ) -> datetime:
-    """返回当前片段向前连续可用的最早录像时间。
-
-    前文只能跨越相邻或轻微重叠的片段；遇到断流缺口即停止，避免生成无法
-    通过剪辑边界校验的候选。
-    """
-    if current_segment.start_ts is None:
-        raise ValueError("当前片段缺少 start_ts，无法计算连续录像范围。")
-
-    ordered = sorted(segments, key=lambda item: item.seq)
-    current_index = next(
-        (
-            index
-            for index, item in enumerate(ordered)
-            if item is current_segment or (current_segment.id is not None and item.id == current_segment.id)
-        ),
-        None,
-    )
-    if current_index is None:
-        return current_segment.start_ts
-
-    contiguous_start = current_segment.start_ts
-    for previous in reversed(ordered[:current_index]):
-        if previous.start_ts is None or previous.end_ts is None:
-            break
-        previous_end = _coerce_datetime_like(previous.end_ts, contiguous_start)
-        if (contiguous_start - previous_end).total_seconds() > gap_tolerance_s:
-            break
-        contiguous_start = _coerce_datetime_like(previous.start_ts, current_segment.start_ts)
-    return contiguous_start
+    """返回峰值分段能实际渲染的前文起点。"""
+    return contiguous_recording_range(segments, current_segment, gap_tolerance_s=gap_tolerance_s)[0]
 
 
 def contiguous_recording_range(
@@ -123,40 +97,14 @@ def contiguous_recording_range(
     *,
     gap_tolerance_s: float = 1.0,
 ) -> tuple[datetime, datetime]:
-    """返回当前片段所在连续录像块的起止时间。
-
-    与只向前查询的 :func:`contiguous_recording_start` 不同，本函数也会纳入
-    已经落盘的后续分段，使分析滞后或会话收尾重分析时可以生成跨分段候选。
-
-    :param segments: 同一录制会话的分段。
-    :param current_segment: 当前评分分段。
-    :param gap_tolerance_s: 允许的相邻分段时间缺口。
-    :returns: 连续录像块的 ``(start_ts, end_ts)``。
-    """
-    if current_segment.start_ts is None or current_segment.end_ts is None:
-        raise ValueError("当前片段缺少起止时间，无法计算连续录像范围。")
-    ordered = sorted(segments, key=lambda item: item.seq)
-    current_index = next(
-        (
-            index
-            for index, item in enumerate(ordered)
-            if item is current_segment or (current_segment.id is not None and item.id == current_segment.id)
-        ),
-        None,
-    )
-    if current_index is None:
-        return current_segment.start_ts, current_segment.end_ts
-
-    start = contiguous_recording_start(ordered, current_segment, gap_tolerance_s=gap_tolerance_s)
-    end = current_segment.end_ts
-    for following in ordered[current_index + 1 :]:
-        if following.start_ts is None or following.end_ts is None:
-            break
-        following_start = _coerce_datetime_like(following.start_ts, end)
-        if (following_start - end).total_seconds() > gap_tolerance_s:
-            break
-        end = _coerce_datetime_like(following.end_ts, current_segment.end_ts)
-    return start, end
+    """返回可渲染的连续范围。保留旧参数，正的时间容差无法补齐实际缺失的媒体。"""
+    if gap_tolerance_s < 0:
+        raise ValueError("录制连续性容差不能为负数。")
+    if current_segment.start_ts is None:
+        raise ValueError("当前片段缺少起点，无法计算可渲染范围。")
+    media = SegmentCoverage(current_segment.session_id, segments, current_segment.start_ts)
+    start, end = media.renderable_range(current_segment)
+    return _coerce_datetime_like(start, current_segment.start_ts), _coerce_datetime_like(end, current_segment.start_ts)
 
 
 def _coerce_datetime_like(value: datetime, reference: datetime) -> datetime:

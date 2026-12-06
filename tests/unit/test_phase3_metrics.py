@@ -35,6 +35,7 @@ def _reset_asr_metrics() -> None:
     import app.analysis.asr_metrics as am
 
     am._backend_stats.clear()
+    am._timings.clear()
     am._review_stats = am.ReviewStats()
     am._oom_count = 0
     am._fallback_count = 0

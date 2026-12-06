@@ -92,7 +92,7 @@ class TestAtomicInstall:
         with tempfile.TemporaryDirectory() as tmpdir:
             app_root = Path(tmpdir)
             models_dir = app_root / "models"
-            for engine_id in ("whisper", "paraformer"):
+            for engine_id in ("funasr_nano", "sensevoice"):
                 engine_dir = app_root / "staging" / engine_id
                 engine_dir.mkdir(parents=True)
                 (engine_dir / "model.bin").write_bytes(engine_id.encode())
@@ -105,8 +105,8 @@ class TestAtomicInstall:
             manifest = _read_installed_manifest(models_dir)
             assert manifest is not None
             assert manifest["schema_version"] == 7
-            assert manifest["engines"]["whisper"]["installation_source"] == "engine_pack"
-            assert manifest["engines"]["whisper"]["zip_sha256"] is None
+            assert manifest["engines"]["funasr_nano"]["installation_source"] == "engine_pack"
+            assert manifest["engines"]["funasr_nano"]["zip_sha256"] is None
             assert "engine_pack_version" not in manifest
             assert len(manifest["source_commit"]) == 40
 
@@ -119,7 +119,7 @@ class TestAtomicInstall:
         with tempfile.TemporaryDirectory() as tmpdir:
             app_root = Path(tmpdir)
             models_dir = app_root / "models"
-            for eng in ("whisper", "paraformer", "sensevoice", "funasr_nano"):
+            for eng in ("funasr_nano", "qwen3_asr", "sensevoice"):
                 staged = app_root / "staging" / eng
                 staged.mkdir(parents=True, exist_ok=True)
                 (staged / "model.txt").write_text("test")
@@ -139,10 +139,10 @@ class TestAtomicInstall:
 
         with tempfile.TemporaryDirectory() as tmpdir:
             app_root = Path(tmpdir)
-            source = app_root / "staging" / "whisper"
+            source = app_root / "staging" / "funasr_nano"
             source.mkdir(parents=True)
             (source / "model.bin").write_text("new")
-            target = app_root / "models" / "whisper"
+            target = app_root / "models" / "funasr_nano"
             target.mkdir(parents=True)
             (target / "model.bin").write_text("old")
 
@@ -152,7 +152,7 @@ class TestAtomicInstall:
             monkeypatch.setattr(installer, "_new_engine_record", fail_record)
 
             with pytest.raises(RuntimeError, match="injected manifest failure"):
-                installer.install_engine_from_staging(app_root, "whisper", source)
+                installer.install_engine_from_staging(app_root, "funasr_nano", source)
 
             assert (target / "model.bin").read_text() == "old"
             assert (source / "model.bin").read_text() == "new"

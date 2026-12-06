@@ -70,7 +70,10 @@ def build_highlight_feedback(
     reviewed_at: datetime | None = None,
 ) -> HighlightFeedback | None:
     """从候选快照构建无 ORM 反馈；非插件候选或缺少审计特征时返回 None。"""
+    from app.analysis.editorial_samples import assign, split_for
+
     with get_session() as db:
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
         candidate = db.get(HighlightCandidate, candidate_id)
         if candidate is None:
             raise ValueError(f"候选不存在: id={candidate_id}")
@@ -81,6 +84,8 @@ def build_highlight_feedback(
             return None
         recording = db.get(RecordingSession, candidate.session_id)
         if recording is None:
+            return None
+        if split_for(db, candidate.session_id) == "holdout":
             return None
         segment = db.get(RawSegment, event.segment_id)
 
@@ -109,6 +114,7 @@ def build_highlight_feedback(
         segment_start_ts = (
             segment.start_ts if segment is not None and segment.start_ts is not None else candidate.start_ts
         )
+        assign(db, candidate.session_id, "tuning")
         return HighlightFeedback(
             plugin_id=plugin_id,
             sample_id=f"candidate:{candidate_id}",

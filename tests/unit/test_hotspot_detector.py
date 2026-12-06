@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -17,6 +18,7 @@ from app.analysis.hotspot_detector import (
     HotspotDraft,
     SignalBucket,
     build_segment_signal_buckets,
+    detect_segment_hotspots,
     dynamic_weighted_score,
     persist_provisional_hotspots,
     robust_relative_uplift,
@@ -311,6 +313,8 @@ def test_builder_compensates_danmaku_receive_lag(
     assert actual_session_id == session_id
     assert buckets[2].danmaku_count == 1
     assert buckets[1].danmaku_count == 0
+    drafts = detect_segment_hotspots(segment_id, config=replace(_CONFIG, detection_threshold=0))
+    assert drafts and all(draft.features.get("peak_segment_seq") == 0 for draft in drafts)
 
 
 def test_builder_excludes_degraded_asr_but_keeps_sensevoice(temp_db: None) -> None:

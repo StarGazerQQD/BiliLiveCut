@@ -13,12 +13,15 @@ from app.web.routers.dashboard import router as dashboard_router
 from app.web.routers.editorial import router as editorial_router
 from app.web.routers.email_notifications import router as email_notifications_router
 from app.web.routers.events import router as events_router
+from app.web.routers.interactions import router as interactions_router
 from app.web.routers.jobs import router as jobs_router
+from app.web.routers.knowledge import router as knowledge_router
 from app.web.routers.lark_notifications import router as lark_notifications_router
 from app.web.routers.llm import router as llm_router
 from app.web.routers.logs import router as logs_router
 from app.web.routers.media import router as media_router
 from app.web.routers.metrics import router as metrics_router
+from app.web.routers.narrative import router as narrative_router
 from app.web.routers.plugins import api_router as plugins_router
 from app.web.routers.progress import router as progress_router
 from app.web.routers.recording_imports import router as recording_imports_router
@@ -34,9 +37,12 @@ router = APIRouter(prefix="/api")
 
 router.include_router(dashboard_router)
 router.include_router(events_router)
+router.include_router(interactions_router)
+router.include_router(narrative_router)
 router.include_router(email_notifications_router)
 router.include_router(lark_notifications_router)
 router.include_router(jobs_router)
+router.include_router(knowledge_router)
 router.include_router(recording_imports_router)
 router.include_router(rooms_router)
 router.include_router(segments_router)

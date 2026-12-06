@@ -60,6 +60,11 @@ class IsolatedPipeline:
         self._pool = pool if pool is not None else get_process_pool()
         self._external_check = check_cancelled
         self._last_check = 0.0
+        self._vocabulary: str | None = None
+
+    def bind_vocabulary(self, fingerprint: str | None) -> None:
+        """固定当次任务词典的来源与版本，用于识别可复用的断点。"""
+        self._vocabulary = fingerprint
 
     def check_cancelled(self) -> None:
         """周期读取真实租约；提交时仍需在写事务内再次校验。"""
@@ -71,9 +76,7 @@ class IsolatedPipeline:
 
         with get_session() as db:
             if not still_owns_lease(db, self._lease):
-                raise LeaseLostError(
-                    f"ASR cancelled or lease changed task={self._lease.task_id} lease={self._lease.lease_token}"
-                )
+                raise LeaseLostError(f"ASR cancelled or lease changed task={self._lease.task_id}")
         self._last_check = time.monotonic()
 
     def transcribe(self, audio_path: str, initial_prompt: str | None = None) -> ASRTranscriptResult:
@@ -109,7 +112,15 @@ class IsolatedPipeline:
         )
         payload = _settings_payload()
         checkpoint = (
-            ASRCheckpoint(self._lease, audio_path, payload, initial_prompt, window, self.check_cancelled)
+            ASRCheckpoint(
+                self._lease,
+                audio_path,
+                payload,
+                initial_prompt,
+                window,
+                self.check_cancelled,
+                vocabulary=self._vocabulary,
+            )
             if self._lease is not None
             else None
         )

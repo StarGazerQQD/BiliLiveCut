@@ -102,7 +102,13 @@ class BilibiliSource:
                 code = f"{code}:{error.status_code}"
                 retry_after = error.retry_after_seconds
             failure = MetadataFailure(code=code, message=safe_exception_summary(error)[:2000], retry_after=retry_after)
-        return RoomSnapshot(status=status, title=info.title, uploader_name=info.uploader_name, metadata_failure=failure)
+        return RoomSnapshot(
+            status=status,
+            title=info.title,
+            uploader_name=info.uploader_name,
+            uploader_id=str(info.uid) if info.uid > 0 else None,
+            metadata_failure=failure,
+        )
 
     async def get_streams(self, room: SourceRoom, preference: StreamPreference) -> list[StreamSpec]:
         """按宿主画质上限逐级取流；只在 Bilibili 内按 qn、同档协议偏好排序。"""

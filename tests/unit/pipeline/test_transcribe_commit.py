@@ -10,6 +10,8 @@ from sqlmodel import select
 from app.core.paths import resolve_storage_path
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from _pytest.monkeypatch import MonkeyPatch
 
 
@@ -47,8 +49,52 @@ def _lease(task_id: int):  # noqa: ANN202
     )
 
 
+@pytest.mark.parametrize("entry", ["direct", "worker"])
+def test_transcription_rejects_another_sessions_external_recording(
+    temp_db: None, monkeypatch: MonkeyPatch, tmp_path: Path, entry: str
+) -> None:
+    from app.analysis.transcription.isolated import IsolatedPipeline
+    from app.analysis.transcription.pipeline import transcribe_segment
+    from app.core.recording_storage import RecordingStorage
+    from app.db.entities import AppSetting, RawSegment, Transcript
+    from app.db.session import get_session
+    from app.pipeline.workers.transcribe import _load_segment_ctx, transcribe_compute
+    from app.recording.registered_media import TranscriptMediaIdentityError
+    from app.recording.session_storage import LOCATION_PREFIX, OWNER_FILE, OWNER_PREFIX
+
+    task_id, segment_id = _seed_claimed_task()
+    layout = RecordingStorage(raw=str(tmp_path / "external"))
+    directory = layout.session_dir(1, tmp_path)
+    directory.mkdir(parents=True)
+    media = directory / "part.wav"
+    media.write_bytes(b"same filename in the wrong session")
+    marker = directory / OWNER_FILE
+    marker.write_bytes(("b" * 32 + "\n").encode())
+    with get_session() as db:
+        db.get_one(RawSegment, segment_id).file_path = str(media)
+        db.add(AppSetting(key=f"{OWNER_PREFIX}1", value="a" * 32))
+        db.add(AppSetting(key=f"{LOCATION_PREFIX}1", value=layout.model_dump_json()))
+
+    def unexpected_inference(*args: object, **kwargs: object) -> None:
+        pytest.fail("场次归属冲突时不应调用识别引擎")
+
+    monkeypatch.setattr(IsolatedPipeline, "transcribe", unexpected_inference)
+    if entry == "direct":
+        with pytest.raises(TranscriptMediaIdentityError, match="身份不符"):
+            transcribe_segment(segment_id)
+    else:
+        result = transcribe_compute(task_id, pipeline=IsolatedPipeline())
+        assert "身份不符" in result["error"]
+    with get_session() as db:
+        assert not db.exec(select(Transcript).where(Transcript.segment_id == segment_id)).all()
+    marker.write_bytes(("a" * 32 + "\n").encode())
+    assert _load_segment_ctx(segment_id)["file_path"] == str(media)
+
+
 def test_transcribe_compute_does_not_read_undefined_settings(temp_db: None, monkeypatch: MonkeyPatch) -> None:
     """ASR 成功后应返回可提交结果，不读取不存在的转写版本配置。"""
+    import json
+
     from app.analysis.transcription import pipeline as pipeline_module
     from app.analysis.transcription.models import ASRSegmentResult, ASRTranscriptResult, Word
     from app.pipeline.workers.transcribe import transcribe_compute
@@ -84,6 +130,9 @@ def test_transcribe_compute_does_not_read_undefined_settings(temp_db: None, monk
     assert result["segment_id"] == segment_id
     assert result["text"] == "测试转写"
     assert result["primary_backend"] == "paraformer"
+    timing = json.loads(result["auxiliary_json"])["asr_timing"]
+    assert timing["scope"] == "full_segment"
+    assert timing["precision"] == "unknown"
     assert "text_version" not in result
 
 

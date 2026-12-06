@@ -6,7 +6,7 @@ from datetime import datetime
 
 from sqlmodel import Field, SQLModel
 
-from app.db.entities.base import TopicStatus, utcnow
+from app.db.entities.base import UTC_DATETIME, TopicStatus, utcnow
 
 
 class Topic(SQLModel, table=True):
@@ -26,5 +26,5 @@ class Topic(SQLModel, table=True):
     confidence: float = Field(default=0.0, description="主题置信度")
     status: str = Field(default=TopicStatus.AUTO, description="auto/confirmed/split/blocked")
     is_collection: bool = Field(default=False, description="是否适合生成合集")
-    created_at: datetime = Field(default_factory=utcnow)
-    updated_at: datetime = Field(default_factory=utcnow)
+    created_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
+    updated_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)

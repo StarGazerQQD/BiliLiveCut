@@ -28,10 +28,10 @@ def store_download(command: list[str]) -> None:
 
 def test_fixed_sources_preserve_version_and_original_digest() -> None:
     assert download.SOURCE_URLS == (
-        "https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz",
-        "https://distfiles.macports.org/ffmpeg/ffmpeg-9.0.2.tar.xz",
+        "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
+        "https://distfiles.macports.org/ffmpeg/ffmpeg-9.1.tar.xz",
     )
-    assert download.SOURCE_SHA256 == "8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e"
+    assert download.SOURCE_SHA256 == "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
     assert download.DOWNLOAD_TIMEOUT_SECONDS * len(download.SOURCE_URLS) <= 600
 
 

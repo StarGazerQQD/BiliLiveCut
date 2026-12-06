@@ -46,7 +46,7 @@ def permanent_device_error(error: BaseException) -> bool:
 def device_failure_scope(config: Mapping[str, object]) -> str:
     """配置或已安装包变化时废弃旧记录，父进程不导入 GPU 库。"""
     packages: list[tuple[str, str, int]] = []
-    for name in ("torch", "ctranslate2"):
+    for name in ("torch", "torchaudio"):
         try:
             package = distribution(name)
         except PackageNotFoundError:
@@ -55,7 +55,7 @@ def device_failure_scope(config: Mapping[str, object]) -> str:
             metadata = package.locate_file(f"{name}/__init__.py")
             packages.append((name, package.version, metadata.stat().st_mtime_ns if metadata.is_file() else 0))
     values = {
-        "settings": {key: value for key, value in config.items() if key.startswith(("asr_", "whisper_"))},
+        "settings": {key: config.get(key) for key in ("asr_primary", "asr_primary_device", "asr_auxiliary_device")},
         "python": sys.executable,
         "packages": packages,
         "visible": os.environ.get("CUDA_VISIBLE_DEVICES"),

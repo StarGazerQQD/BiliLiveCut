@@ -1,30 +1,30 @@
 {
   "repository": "https://github.com/IlyaGrebnov/libsais",
-  "version": "2.10.4",
-  "commit": "ce90878d784b5ff7d019300535675e4a2e22aae0",
-  "license": "Apache-2.0",
+  "version": "2.12.3",
+  "commit": "9dfb327003f4fd62a649ff31e5538e7f7b734cba",
+  "license": "Apache-2.0 WITH LLVM-exception",
   "openmp": false,
   "files": {
     "src/libsais.c": {
-      "bytes": 388397,
-      "sha256": "1eeec709186bb28c02c1d7113809d19db9e83045ebd3ce6b4654ddad4659df61",
-      "git_blob": "179cb3ae6e3454b56d32e6cd53ce345854a3809a",
-      "vendored_sha256": "c8c45dd1c2ea750e71a051224920b57ae7a4965e682e11792a1da9d62e66688e",
-      "vendored_bytes": 388216
+      "bytes": 752816,
+      "sha256": "cdde9f0c3af4e17d34ca1ed4f0e45d40a6f00f2a9c35bd4d73b637465adc6c63",
+      "git_blob": "f094de81592cc342ef9476e19368b84a9ee0fab4",
+      "vendored_sha256": "ca9e9f5aced01228daa48e495ecbae81c85290048476d35b10afec5985f931c3",
+      "vendored_bytes": 752644
     },
     "include/libsais.h": {
-      "bytes": 23796,
-      "sha256": "5a855c8f159abf78dafcab96dc20240b81a308f0099f6fa1f7def47450b0f3df",
-      "git_blob": "c34342ee29018c2cfcf40eab4c8bbe704cda9c3e",
-      "vendored_sha256": "797d4d0ffe40e81d4f42af86ded1383eba573d3f6c0cc7c086e65e82b0cb09eb",
-      "vendored_bytes": 23792
+      "bytes": 29149,
+      "sha256": "93bca1ef1315724e967653021d6246bf3b2bfded20bea19303dfe4ee6f182e6a",
+      "git_blob": "9ae5c61a03e1facda9b8a613ba408a64a143d1d3",
+      "vendored_sha256": "3eaa868dde8629d46857e436873bd8d9d13a7d14b6e91e48954ef7ba871cebb5",
+      "vendored_bytes": 29145
     },
     "LICENSE": {
-      "bytes": 11358,
-      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-      "git_blob": "d645695673349e3947e8e5ae42332d0ac3164cd7",
-      "vendored_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-      "vendored_bytes": 11358
+      "bytes": 12243,
+      "sha256": "e4abf9cd071e2e784ff04751fdf566ec4f1fe339bbef8bdcf6f56133f609a516",
+      "git_blob": "04ec610d9bfbaf64f75e52dae766654648480e0b",
+      "vendored_sha256": "e4abf9cd071e2e784ff04751fdf566ec4f1fe339bbef8bdcf6f56133f609a516",
+      "vendored_bytes": 12243
     }
   },
   "local_change": "Remove trailing ASCII whitespace only; preserve code, copyright and license text."

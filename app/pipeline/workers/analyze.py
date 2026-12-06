@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from functools import partial
 from typing import Any, Literal
+from uuid import NAMESPACE_URL, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 from sqlalchemy.exc import IntegrityError as _IntegrityError
@@ -37,6 +38,7 @@ from app.analysis.room_config import room_highlight_keywords
 from app.analysis.source_policy import session_danmaku_lag_s
 from app.analysis.transcript_windows import TranscriptWindowCache
 from app.analysis.transcription.content import refined_transcript_text
+from app.analysis.transcription.timing import stored_sentences
 from app.core.cancellation import check_cancellation, check_shutdown
 from app.core.config import settings
 from app.core.media_usage import media_reference_scope
@@ -68,6 +70,7 @@ from app.pipeline.stage_result import enqueue_next, mark_completed, mark_failed
 from app.pipeline.task_context import event_first_context, update_event_first_context
 from app.plugins.highlight import HighlightDispatch
 from app.plugins.manager import plugin_manager
+from app.recording.source_location import recorded_segment_end
 
 _logger = logging.getLogger(__name__)
 
@@ -283,12 +286,13 @@ def _record_plugin_dispatch(db: Session, compute_result: dict[str, Any]) -> None
 
 
 @configured_task
-def analyze_compute(task_id: int) -> dict[str, Any]:
+def analyze_compute(task_id: int, *, lease: TaskLease | None = None) -> dict[str, Any]:
     """仅执行分析计算, 不写 DB, 不创建 Candidate/Event。
 
     返回结构化决策: HighlightDecision + 必要上下文数据。
 
     :param task_id: SegmentTask ID。
+    :param lease: 调度器授予此次执行的身份。
     :returns: 纯计算产物 dict, decision 字段明确表示决策类型。
     """
     with get_session() as db:
@@ -296,11 +300,11 @@ def analyze_compute(task_id: int) -> dict[str, Any]:
         if task is None:
             return {"error": "task not found", "decision": HighlightDecision.SKIPPED}
         segment_id = task.segment_id
-        lease = (
-            TaskLease(task.id, task.claimed_by, task.lease_token, task.stage)
-            if task.id is not None and task.claimed_by and task.lease_token
-            else None
-        )
+        if lease is not None:
+            if lease.task_id != task_id or not still_owns_lease(db, lease):
+                raise LeaseLostError(f"任务领取身份已更新: task={task_id}")
+        elif task.id is not None and task.claimed_by and task.lease_token:
+            lease = TaskLease(task.id, task.claimed_by, task.lease_token, task.stage)
         analysis_pass = event_first_context(task.context_json).get("analysis_pass")
         segment = db.get(RawSegment, segment_id)
         if segment is not None and segment.session_id != task.session_id:
@@ -326,17 +330,43 @@ def analyze_compute(task_id: int) -> dict[str, Any]:
         with get_session() as db:
             targets = list_reanalysis_targets(db, session_id, own_task_id=task_id, segment_id=segment_id)
         if targets:
+            # 升级前已排队的任务没有操作编号，同一旧任务在重启后仍使用首次分配的额度。
+            operation_id = reanalysis.get("operation_id")
+            if operation_id is None:
+                operation_id = uuid5(
+                    NAMESPACE_URL, f"bililivecut:legacy-reanalysis:{session_id}:{segment_id}:{task_id}"
+                ).hex
+
+            def is_current(db: Session) -> bool:
+                if lease is not None:
+                    return still_owns_lease(db, lease)
+                current = db.get(SegmentTask, task_id)
+                return (
+                    current is not None
+                    and current.claimed_by is None
+                    and current.lease_token is None
+                    and current.stage == task.stage
+                    and _json_object(current.context_json).get("reanalysis") == reanalysis
+                )
+
+            def require_current(db: Session) -> None:
+                if not is_current(db):
+                    raise LeaseLostError(f"重评任务领取身份已更新: task={task_id}")
 
             def reanalysis_cancelled() -> bool:
-                if lease is None:
-                    return False
                 with get_session() as db:
-                    return not still_owns_lease(db, lease)
+                    return not is_current(db)
 
             return {
                 "segment_id": segment_id,
                 "session_id": session_id,
-                "reanalysis_results": compute_reanalysis(targets, cancelled=reanalysis_cancelled, own_task_id=task_id),
+                "reanalysis_results": compute_reanalysis(
+                    targets,
+                    cancelled=reanalysis_cancelled,
+                    own_task_id=task_id,
+                    operation_id=operation_id,
+                    guard=require_current,
+                ),
             }
 
     if checkpoint is not None:
@@ -1394,11 +1424,11 @@ def _build_hotspot_attention_windows(
     else:
         duration_s = float(segment.duration_s or settings.segment_duration_s)
     windows: list[dict[str, object]] = []
-    seen: set[str] = set()
+    seen: set[tuple[str, float, float]] = set()
     for hotspot in hotspots:
         event_key = hotspot.get("event_key")
         peak_ts = hotspot.get("peak_ts")
-        if not isinstance(event_key, str) or not event_key or event_key in seen:
+        if not isinstance(event_key, str) or not event_key:
             continue
         if not isinstance(peak_ts, datetime):
             continue
@@ -1407,12 +1437,17 @@ def _build_hotspot_attention_windows(
         end_offset_s = min(duration_s, peak_offset_s + settings.hotspot_asr_post_roll_s)
         if end_offset_s - start_offset_s < 1.0:
             continue
-        seen.add(event_key)
+        start_offset_s = round(start_offset_s, 3)
+        end_offset_s = min(duration_s, round(end_offset_s, 3))
+        identity = (event_key, start_offset_s, end_offset_s)
+        if identity in seen:
+            continue
+        seen.add(identity)
         windows.append(
             {
                 "event_key": event_key,
-                "start_offset_s": round(start_offset_s, 3),
-                "end_offset_s": min(duration_s, round(end_offset_s, 3)),
+                "start_offset_s": start_offset_s,
+                "end_offset_s": end_offset_s,
                 "status": "pending",
             }
         )
@@ -1705,7 +1740,7 @@ def run_analyze(lease: TaskLease) -> None:
     :param lease: 任务租约。
     """
     t0 = time.monotonic()
-    compute_result = analyze_compute(lease.task_id)
+    compute_result = analyze_compute(lease.task_id, lease=lease)
     ms_val = int((time.monotonic() - t0) * 1000)
     commit_highlight(lease, compute_result, ms_val)
 
@@ -1856,7 +1891,9 @@ def _score_segment_draft(
         seg_end_ts = segment.end_ts
         if seg_start_ts is None or seg_end_ts is None:
             return None
-        duration = segment.duration_s or float(settings.segment_duration_s)
+        source_end = recorded_segment_end(segment)
+        if source_end is None or source_end <= seg_start_ts:
+            return None
         segment_seq = segment.seq
         session_id = segment.session_id
         room_id = room.id if room else None
@@ -1891,8 +1928,10 @@ def _score_segment_draft(
 
     # 1) 规则特征
     feats = audio_features or audio_mod.analyze_audio(file_path)
-    peak_off = feats.peak_offset() if peak_offset_s is None else max(0.0, min(float(peak_offset_s), duration))
+    peak_off = feats.peak_offset() if peak_offset_s is None else float(peak_offset_s)
     peak_ts = seg_start_ts + timedelta(seconds=peak_off)
+    if not seg_start_ts <= peak_ts < source_end:
+        return None
     analysis_start_ts = max(available_start, peak_ts - timedelta(seconds=cfg.pre_roll_s))
     analysis_end_ts = min(available_end, peak_ts + timedelta(seconds=cfg.post_roll_s))
     analysis_start_s = (analysis_start_ts - seg_start_ts).total_seconds()
@@ -1909,6 +1948,7 @@ def _score_segment_draft(
             text=session_transcripts[item.id].final_text,
             words_json=session_transcripts[item.id].words_json,
             semantic_text=refined_transcript_text(session_transcripts[item.id]),
+            sentences=stored_sentences(session_transcripts[item.id].auxiliary_json),
         )
         for item in session_segments
         if item.id in session_transcripts and item.start_ts is not None and item.end_ts is not None
@@ -2056,7 +2096,7 @@ def _score_segment_draft(
             proposed_start = seg_start_ts + timedelta(seconds=origin_offset + suggestion.start_s)
             proposed_end = seg_start_ts + timedelta(seconds=origin_offset + suggestion.end_s)
             if (
-                proposed_start <= peak_ts <= proposed_end
+                available_start <= proposed_start <= peak_ts < proposed_end <= available_end
                 and 5.0 < (proposed_end - proposed_start).total_seconds() <= settings.clip_max_duration_s
                 and media_bounds_accessible(db, source, proposed_start, proposed_end)
             ):

@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Link } from "react-router";
+import { Link, useLocation } from "react-router";
 import { send, useApi, useAction, type Schemas } from "@/api/client";
 import { obj, text, rows } from "@/lib/data";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ type Selection = Schemas["ReanalysisSelection"];
 type Preview = Schemas["EditorialPreview"];
 const protections: Record<string, string> = {
   human_decision: "已有人工决定",
+  approved_draft: "当前或历史版本已有审批记录",
   active_claim: "已被人工领取",
   human_workflow: "存在人工草稿或历史",
   manual_bounds: "人工调整过边界",
@@ -40,6 +41,11 @@ export function EditorialReanalysis({ sessionId }: { sessionId: number }) {
   const path = `/api/sessions/${sessionId}/editorial-reanalysis`;
   const action = useAction();
   const job = useApi(accepted?.status_url || "/api/jobs", 3000, !!accepted);
+  const panel = useRef<HTMLElement>(null);
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (hash === "#editorial-reanalysis") panel.current?.scrollIntoView();
+  }, [hash, sessionId]);
   const selection = (offset = 0, keys: string[] = []): Selection => ({
     session_id: sessionId,
     keys,
@@ -86,6 +92,8 @@ export function EditorialReanalysis({ sessionId }: { sessionId: number }) {
   }
   return (
     <section
+      ref={panel}
+      id="editorial-reanalysis"
       className="space-y-4 rounded-2xl border bg-card p-5"
       aria-label="重新分析编辑判断"
     >

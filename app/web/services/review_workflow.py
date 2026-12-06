@@ -216,6 +216,8 @@ def push_history(
     :param action: 审核动作名称。
     :param actor: 操作者标识。
     """
+    from app.clipping.approved_sources import active_version
+
     data = workflow(event)
     history = data["history"]
     tasks = db.exec(
@@ -231,6 +233,7 @@ def push_history(
         "review_status": event.review_status,
         "review_reason": event.review_reason,
         "review_by": event.review_by,
+        "subtitle_version": active_version(db, candidate),
         "candidate_status": candidate.status,
         "task_states": [_task_state(task) for task in tasks],
         "clip_statuses": [{"id": clip.id, "status": clip.status} for clip in clips if clip.id is not None],
@@ -285,6 +288,17 @@ def add_audit(
     details: dict[str, Any] | None = None,
 ) -> None:
     """把审核动作写入结构化系统日志。"""
+    if action in {"submit_review", "adjust_boundary", "save_draft", "add", "merge", "split"}:
+        from app.analysis.editorial_samples import assign, split_for
+
+        candidate = db.get(HighlightCandidate, candidate_id)
+        if candidate and split_for(db, candidate.session_id) is None:
+            from app.analysis.knowledge import MissingKnowledgeScope
+
+            try:
+                assign(db, candidate.session_id, "tuning")
+            except MissingKnowledgeScope:
+                pass  # 旧库孤立候选无法登记原始场次，保留审核日志。
     context = {"actor": actor, "candidate_id": candidate_id, **(details or {})}
     db.add(
         SystemLog(
@@ -343,8 +357,10 @@ def _validate_workflow(value: object) -> None:
             raise ValueError(f"审核工作流字段 {field_name} 必须是 ISO 时间")
     draft = value["draft"]
     if draft is not None:
-        if not isinstance(draft, dict) or set(draft) != {"decision", "reason", "updated_at", "updated_by"}:
+        if not isinstance(draft, dict) or set(draft) - {"goal"} != {"decision", "reason", "updated_at", "updated_by"}:
             raise ValueError("审核草稿字段不符合当前格式")
+        if draft.get("goal") is not None and not isinstance(draft["goal"], str):
+            raise ValueError("编辑目标必须是字符串或 null")
         if draft["decision"] is not None and not isinstance(draft["decision"], str):
             raise ValueError("审核草稿 decision 必须是字符串或 null")
         if draft["reason"] is not None and not isinstance(draft["reason"], str):
@@ -362,8 +378,11 @@ def _validate_workflow(value: object) -> None:
 
 def _validate_history_snapshot(snapshot: object) -> None:
     """校验当前审核撤销快照的完整字段与类型。"""
-    if not isinstance(snapshot, dict) or set(snapshot) != _HISTORY_FIELDS:
+    if not isinstance(snapshot, dict) or set(snapshot) - {"subtitle_version"} != _HISTORY_FIELDS:
         raise ValueError("审核历史快照字段不符合当前格式")
+    version = snapshot.get("subtitle_version")
+    if version is not None and (isinstance(version, bool) or not isinstance(version, int) or version < 0):
+        raise ValueError("审批字幕版本必须是非负整数或 null")
     for field_name in ("action", "actor", "at", "review_status", "review_by", "candidate_status"):
         if not isinstance(snapshot[field_name], str) or not snapshot[field_name]:
             raise ValueError(f"审核历史字段 {field_name} 必须是非空字符串")

@@ -66,6 +66,7 @@ def _payload(
     text: str,
     signal: str = "audio",
     heat_score: float = 0.8,
+    peak_segment_seq: int | None = None,
 ) -> dict[str, object]:
     peak_ts = start_ts + (end_ts - start_ts) / 2
     evidence = {
@@ -90,7 +91,9 @@ def _payload(
         "clip_score": heat_score - 0.1,
         "semantic_confidence": 0.5,
         "evidence_coverage": 0.7,
-        "features_json": json.dumps({"detector_version": "test", "ticks": [{"peak": peak_ts.isoformat()}]}),
+        "features_json": json.dumps(
+            {"detector_version": "test", "ticks": [{"peak": peak_ts.isoformat()}], "peak_segment_seq": peak_segment_seq}
+        ),
         "evidence_json": json.dumps(evidence, ensure_ascii=False),
         "transcript_text": text,
     }
@@ -107,6 +110,7 @@ def test_same_event_crossing_contiguous_segments_merges_to_one_active_event(temp
         boundary - timedelta(seconds=20),
         boundary,
         text="主播宣布周末挑战新规则",
+        peak_segment_seq=0,
     )
     second = _payload(
         session_id,
@@ -115,6 +119,7 @@ def test_same_event_crossing_contiguous_segments_merges_to_one_active_event(temp
         boundary + timedelta(seconds=25),
         text="周末挑战新规则正式开始",
         heat_score=0.9,
+        peak_segment_seq=1,
     )
 
     with get_session() as db:
@@ -155,6 +160,7 @@ def test_same_event_crossing_contiguous_segments_merges_to_one_active_event(temp
     assert "主播宣布周末挑战新规则" in (active[0].transcript_text or "")
     assert "周末挑战新规则正式开始" in (active[0].transcript_text or "")
     assert len(json.loads(active[0].evidence_json or "{}")["items"]) == 2
+    assert json.loads(active[0].features_json or "{}")["peak_segment_seq"] == 1
 
 
 def test_two_semantically_unrelated_hotspots_in_one_segment_stay_separate(temp_db: None) -> None:

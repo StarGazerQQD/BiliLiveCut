@@ -1,7 +1,7 @@
-"""Engine Pack 构建脚本 — 下载四引擎模型并打包为独立 ZIP。
+"""Engine Pack 构建脚本 — 下载锁定的模型并打包为独立 ZIP。
 
 用法:
-    python build_engine_pack.py              # 真实下载四引擎模型
+    python build_engine_pack.py              # 下载模型目录中的正式权重
     python build_engine_pack.py --fixture    # 生成测试用 Fixture (小体积)
 
 构建流程:
@@ -60,7 +60,7 @@ CHUNK_SIZE = 8 * 1024 * 1024
 MIN_PRODUCTION_ARCHIVE_BYTES = 500 * 1024 * 1024
 
 
-# ── 四引擎定义 — 来自统一模型目录 ──────────────────────────
+# ── 引擎定义来自统一模型目录 ──────────────────────────────
 # 所有模型定义现在唯一权威来源: packaging/portable/config/model_sources.lock.json
 # 通过 blc_portable.config.model_catalog 统一加载。
 # 禁止在此文件或任何其他模块再次定义 ENGINES 常量。
@@ -105,6 +105,7 @@ def _get_engines_for_build() -> list[dict[str, Any]]:
             "revision": e.resolved_revision if e.resolved_revision else None,
             "target_path": e.target_path,
             "required_files": e.required_files,
+            "files": e.files,
             "license": _license_to_dict(e.license),
             "model_repo": e.repository if e.hub == "huggingface" else None,
             "sub_models": [
@@ -185,6 +186,16 @@ def compute_sha256(path: Path) -> str:
     return hasher.hexdigest()
 
 
+def _distribution_files(staging: Path) -> list[Path]:
+    """仅收集交付文件，排除下载缓存、版本管理文件和系统目录元数据。"""
+    exclude = {".cache", ".git", ".gitattributes", ".DS_Store", "__pycache__"}
+    return [
+        path
+        for path in sorted(staging.rglob("*"))
+        if path.is_file() and exclude.isdisjoint(path.relative_to(staging).parts)
+    ]
+
+
 def build_file_list(staging: Path) -> dict[str, dict[str, object]]:
     """构建逐文件清单 (size, sha256)。
 
@@ -192,13 +203,11 @@ def build_file_list(staging: Path) -> dict[str, dict[str, object]]:
     :returns: 文件清单字典。
     """
     file_list: dict[str, dict[str, object]] = {}
-    for p in sorted(staging.rglob("*")):
-        if p.is_file():
-            rel = p.relative_to(staging).as_posix()
-            file_list[rel] = {
-                "size": p.stat().st_size,
-                "sha256": compute_sha256(p),
-            }
+    for p in _distribution_files(staging):
+        file_list[p.relative_to(staging).as_posix()] = {
+            "size": p.stat().st_size,
+            "sha256": compute_sha256(p),
+        }
     return file_list
 
 
@@ -250,7 +259,14 @@ def copy_license_materials(staging: Path) -> None:
 def validate_prepared_models(staging: Path) -> list[str]:
     """校验已下载模型是否符合当前锁文件的文件和目录契约。"""
     errors: list[str] = []
-    for engine in _get_engines_for_build():
+    engines = _get_engines_for_build()
+    supported = {str(engine["target_path"]) for engine in engines}
+    models = staging / "models"
+    if models.is_dir():
+        for directory in models.iterdir():
+            if directory.is_dir() and directory.relative_to(staging).as_posix() not in supported:
+                errors.append(f"unexpected engine directory: {directory.name}")
+    for engine in engines:
         engine_id = str(engine["engine_id"])
         target = staging / str(engine["target_path"])
         if not target.is_dir():
@@ -261,6 +277,15 @@ def validate_prepared_models(staging: Path) -> list[str]:
             required_path = target / str(required_file)
             if not required_path.is_file() or required_path.stat().st_size == 0:
                 errors.append(f"engine {engine_id}: required file missing or empty: {required_file}")
+
+        for relative, expected in engine["files"].items():
+            path = target / relative
+            if (
+                not path.is_file()
+                or path.stat().st_size != expected["size"]
+                or compute_sha256(path) != expected["sha256"]
+            ):
+                errors.append(f"engine {engine_id}: locked file size or SHA-256 mismatch: {relative}")
 
         for sub_model in engine.get("sub_models", []):
             target_subdir = str(sub_model.get("target_subdir", ""))
@@ -274,11 +299,6 @@ def validate_prepared_models(staging: Path) -> list[str]:
             if not component_dir.is_dir() or not any(path.is_file() for path in component_dir.rglob("*")):
                 errors.append(f"engine {engine_id}: component directory missing or empty: {target_subdir}")
 
-        if engine_id == "paraformer":
-            for removed_subdir in ("cam++", "campplus"):
-                if (target / removed_subdir).exists():
-                    errors.append(f"engine paraformer: removed sub-model directory present: {removed_subdir}")
-
     return errors
 
 
@@ -286,7 +306,7 @@ def validate_prepared_models(staging: Path) -> list[str]:
 
 
 def download_real_models(staging: Path) -> None:
-    """下载四个引擎的真实模型到 staging 目录。
+    """按照锁定版本下载目录中的正式模型。
 
     每个引擎的 revision 可能为 None（使用默认分支），
     已在模型目录中定义。
@@ -294,7 +314,7 @@ def download_real_models(staging: Path) -> None:
     :param staging: staging 根目录。
     """
     print("=" * 60)
-    print("  下载四引擎模型 (完整下载)")
+    print("  下载当前模型目录中的全部组件")
     print("=" * 60)
 
     engines_list = _get_engines_for_build()
@@ -304,7 +324,7 @@ def download_real_models(staging: Path) -> None:
         target.mkdir(parents=True, exist_ok=True)
         desc = str(engine.get("engine_name", engine_id))
 
-        print(f"\n  [{idx + 1}/4] {desc}")
+        print(f"\n  [{idx + 1}/{len(engines_list)}] {desc}")
 
         hub = str(engine["hub"])
         revision = engine.get("revision")  # str or None
@@ -329,7 +349,7 @@ def download_real_models(staging: Path) -> None:
 
             model_id = str(engine["model_id"])
             download_ms_model(engine_id, model_id, target, str(revision) if revision else None)
-            # 子模型 (Paraformer) — 使用显式 target_subdir，同样核对完整文件清单。
+            # 子模型使用目录中显式指定的路径，同样核对完整文件清单。
             for sub in engine.get("sub_models", []):
                 sub_id = str(sub["model_id"])
                 sub_rev = sub.get("revision")
@@ -376,7 +396,7 @@ def build_fixture(staging: Path) -> None:
                 required.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
             else:
                 required.write_bytes(f"Fixture only: {engine['engine_id']}/{relative}\n".encode())
-        # Paraformer 子模型占位
+        # 按目录生成测试用子模型文件。
         for sub in engine.get("sub_models", []):
             sub_id = str(sub["model_id"])
             sub_name = str(sub.get("target_subdir") or sub_id.rsplit("/", 1)[-1])
@@ -413,10 +433,7 @@ def create_zip(staging: Path, output_path: Path) -> None:
     :param staging: staging 目录。
     :param output_path: 输出 ZIP 路径。
     """
-    all_files: list[Path] = []
-    for p in sorted(staging.rglob("*")):
-        if p.is_file():
-            all_files.append(p)
+    all_files = _distribution_files(staging)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -592,7 +609,7 @@ def write_output_files(
         "source_commit": source_commit,
         "builder_commit": builder_head,
         "build_timestamp": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
-        "expected_engine_ids": ["whisper", "paraformer", "sensevoice", "funasr_nano"],
+        "expected_engine_ids": [engine.engine_id for engine in load_engines()],
     }
     metadata = ExternalMetadata.from_dict(engine_pack_info)
     metadata_errors = metadata.validate()
@@ -645,19 +662,12 @@ def copy_from_cache(staging: Path) -> None:
         raise ValueError("模型缓存缺少当前发行版本的完整下载记录，请运行 download_engines.py 重新同步")
 
     print("  从缓存复制模型 ...")
-    engine_targets = {
-        "whisper": ("whisper", "models/whisper"),
-        "paraformer": ("paraformer", "models/paraformer"),
-        "sensevoice": ("sensevoice", "models/sensevoice"),
-        "funasr_nano": ("funasr_nano", "models/funasr_nano"),
-    }
-
-    for cache_name, (cache_subdir, target_rel) in engine_targets.items():
-        src = cache_dir / cache_subdir
-        dst = staging / target_rel
+    for engine in load_engines():
+        cache_name = engine.engine_id
+        src = cache_dir / cache_name
+        dst = staging / engine.target_path
         if not src.exists() or not any(src.iterdir()):
-            print(f"    警告: {cache_name} 缓存为空，跳过")
-            continue
+            raise FileNotFoundError(f"模型缓存为空：{cache_name}")
 
         dst.mkdir(parents=True, exist_ok=True)
 

@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import threading
+import time
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -83,6 +85,7 @@ class ReviewStats:
 
 
 _backend_stats: dict[str, BackendStats] = defaultdict(BackendStats)
+_timings: dict[str, BackendStats] = defaultdict(BackendStats)
 _review_stats = ReviewStats()
 _oom_count: int = 0
 _fallback_count: int = 0
@@ -101,6 +104,7 @@ def apply_event(event: str, values: dict[str, Any]) -> None:
     """只接受固定的指标事件类型。JSON 字典仅用于 IPC 边界。"""
     handlers = {
         "backend_call": record_backend_call,
+        "timing": record_timing,
         "review": record_review,
         "review_success": record_review_success,
         "review_failure": record_review_failure,
@@ -116,6 +120,25 @@ def apply_event(event: str, values: dict[str, Any]) -> None:
 def _emit(event: str, **values: Any) -> None:
     if _event_sink is not None:
         _event_sink(event, values)
+
+
+def record_timing(stage: str, duration: float, success: bool) -> None:
+    """按操作记录真实耗时；等待、模型生成和远程请求分别累计。"""
+    _emit("timing", stage=stage, duration=duration, success=success)
+    with _lock:
+        _timings[stage].record(duration, success)
+
+
+@contextmanager
+def measure_time(stage: str, *, started: float | None = None) -> Iterator[None]:
+    """记录已开始的操作，包括抛出异常、取消或超时的操作。"""
+    start = time.monotonic() if started is None else started
+    success = False
+    try:
+        yield
+        success = True
+    finally:
+        record_timing(stage, time.monotonic() - start, success)
 
 
 def record_backend_call(backend: str, duration: float, success: bool = True) -> None:
@@ -203,6 +226,16 @@ def get_snapshot() -> dict:
 
         return {
             "backends": backends,
+            "timings": {
+                stage: {
+                    "samples": stats.calls,
+                    "completed": stats.successes,
+                    "interrupted": stats.failures,
+                    "total_seconds": round(stats.total_duration, 6),
+                    "last_seconds": round(stats._durations[-1], 6),
+                }
+                for stage, stats in _timings.items()
+            },
             "review": {
                 "triggered": _review_stats.triggered,
                 "succeeded": _review_stats.succeeded,

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import tarfile
 import venv
 import zipfile
 from pathlib import Path
@@ -36,6 +37,7 @@ def test_sdist_builds_wheel_with_fresh_frontend_and_runs_without_node(tmp_path: 
         )
     for name in ("setup.py", "pyproject.toml", "MANIFEST.in", "README.md", "LICENSE"):
         shutil.copy2(root / name, source / name)
+    shutil.copytree(root / "packaging/docker", source / "packaging/docker")
     stale = source / "frontend" / "dist"
     stale.mkdir()
     (stale / "index.html").write_text("STALE FRONTEND MUST NOT SHIP")
@@ -46,6 +48,13 @@ def test_sdist_builds_wheel_with_fresh_frontend_and_runs_without_node(tmp_path: 
         )
         log.seek(0)
         assert result.returncode == 0, log.read()[-12000:]
+    with tarfile.open(next((source / "dist").glob("*.tar.gz"))) as sdist:
+        for fixture in (Path("frontend/e2e/source-location.mp4"), Path("packaging/docker/uv.toml")):
+            [member] = [entry for entry in sdist.getmembers() if Path(entry.name).parts[1:] == fixture.parts]
+            stream = sdist.extractfile(member)
+            assert stream is not None
+            with stream:
+                assert stream.read() == (root / fixture).read_bytes()
     wheel = next((source / "dist").glob("*.whl"))
     with zipfile.ZipFile(wheel) as archive:
         names = archive.namelist()

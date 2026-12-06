@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -22,7 +21,7 @@ from app.analysis import llm as llm_mod
 from app.analysis.keywords import match_keywords
 from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.content import refined_transcript_text
-from app.clipping.core import select_covering_segments
+from app.analysis.transcription.timing import stored_sentences
 from app.core.cancellation import check_shutdown
 from app.core.config import settings
 from app.core.paths import session_upload_dir
@@ -33,10 +32,12 @@ from app.db.entities import (
     HighlightCandidate,
     HighlightEvent,
     LiveRoom,
+    RawSegment,
     RecordingSession,
     Transcript,
 )
 from app.db.session import get_session
+from app.recording.source_location import SegmentCoverage
 
 if TYPE_CHECKING:
     from app.pipeline.lease import TaskLease
@@ -121,43 +122,35 @@ def gather_clip_text(candidate_id: int) -> tuple[str, str]:
         start_ts = event.adjusted_start_ts or cand.start_ts
         end_ts = event.adjusted_end_ts or cand.end_ts
 
-    segments = select_covering_segments(session_id, start_ts, end_ts)
-    seg_ids = [s.id for s in segments if s.id is not None]
-    with get_session() as db:
+        segments = db.exec(select(RawSegment).where(RawSegment.session_id == session_id)).all()
+        media = SegmentCoverage(session_id, segments, start_ts)
+        location = media.locate(
+            "copy", start_ts, end_ts, time_basis="candidate_window", owner=event.segment_id, allow_media=False
+        )
+        sections = media.sections(location)
+        seg_ids = {section.segment.id for section in sections}
         rows = db.exec(
             select(Transcript).where(Transcript.segment_id.in_(seg_ids))  # type: ignore[attr-defined]
         ).all()
     by_seg = {t.segment_id: t for t in rows}
     texts: list[str] = []
-    for segment in segments:
-        transcript = by_seg.get(segment.id)
-        if transcript is None or segment.start_ts is None:
+    for section in sections:
+        transcript = by_seg.get(section.segment.id)
+        if transcript is None:
             continue
-        segment_start = _as_utc_naive(segment.start_ts)
-        window_start = _as_utc_naive(start_ts)
-        window_end = _as_utc_naive(end_ts)
-        duration = segment.duration_s
-        if duration is None and segment.end_ts is not None:
-            segment_end = _as_utc_naive(segment.end_ts)
-            duration = max(0.0, (segment_end - segment_start).total_seconds())
         window = extract_transcript_window(
             transcript.final_text,
             transcript.words_json,
             semantic_text=refined_transcript_text(transcript),
-            start_s=max(0.0, (window_start - segment_start).total_seconds()),
-            end_s=max(0.0, (window_end - segment_start).total_seconds()),
-            duration_s=float(duration or 0.0),
+            sentences=stored_sentences(transcript.auxiliary_json),
+            start_s=section.start_s,
+            end_s=section.end_s,
+            duration_s=section.file_duration,
+            whole_words_only=True,
         )
         if window.text:
             texts.append(window.text)
     return "\n".join(texts).strip(), reason
-
-
-def _as_utc_naive(value: datetime) -> datetime:
-    """把数据库与请求边界统一为 UTC-naive 后再计算偏移。"""
-    if value.tzinfo is None:
-        return value
-    return value.astimezone(UTC).replace(tzinfo=None)
 
 
 def _llm_copy(text: str, reason: str) -> Copy | None:

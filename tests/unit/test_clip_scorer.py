@@ -7,10 +7,13 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pytest
 from sqlmodel import select
 
 from app.analysis.audio import AudioFeatures
-from app.analysis.clip_scorer import ClipScorerConfig, compute_hotspot_clip_draft
+from app.analysis.clip_scorer import ClipScorerConfig, compute_hotspot_clip_draft, event_clip_media_bounds
+from app.analysis.event_enricher import EventTargetUnavailableError
+from app.analysis.media_validation_windows import hotspot_media_windows
 from app.analysis.timeline import datetime_epoch
 from app.db.entities import (
     HighlightCandidate,
@@ -101,6 +104,7 @@ def _add_event(
     transcript: str | None = None,
     title: str | None = None,
     summary: str | None = None,
+    peak_segment_seq: int | None = None,
 ) -> int:
     evidence: list[dict[str, object]] = []
     for name, score in modalities.items():
@@ -137,6 +141,7 @@ def _add_event(
             features_json=json.dumps(
                 {
                     "detector_version": "test-v1",
+                    **({"peak_segment_seq": peak_segment_seq} if peak_segment_seq is not None else {}),
                     "ticks": [
                         {"modality_scores": modalities},
                         {"modality_scores": modalities},
@@ -250,6 +255,55 @@ def test_dynamic_bounds_never_cross_recording_gap(temp_db: None) -> None:
     )
 
 
+@pytest.mark.parametrize("source_seq", [0, 1], ids=["earlier", "later"])
+def test_overlapping_recordings_produce_a_renderable_candidate_from_its_peak_source(
+    temp_db: None, source_seq: int
+) -> None:
+    from app.clipping.core import validate_clip_boundary
+
+    session_id, _ = _seed_session()
+    first_id = _add_segment(session_id, seq=0, start_s=0, end_s=50)
+    second_id = _add_segment(session_id, seq=1, start_s=5, end_s=55)
+    source_id = (first_id, second_id)[source_seq]
+    event_id = _add_event(
+        session_id,
+        key="overlapping-recordings",
+        peak_segment_seq=source_seq,
+        start_s=10,
+        peak_s=20,
+        end_s=30,
+        heat=0.95,
+        detector_clip=0.9,
+        modalities={"audio": 0.9, "danmaku": 0.9},
+    )
+    draft = compute_hotspot_clip_draft(
+        event_id,
+        audio_features=_audio(50),
+        audio_segment_id=source_id,
+        config=ClipScorerConfig(minimum_pre_roll_s=20, minimum_post_roll_s=30),
+    )
+    with get_session() as db:
+        candidate = HighlightCandidate(
+            session_id=session_id,
+            peak_ts=draft.peak_ts,
+            start_ts=draft.start_ts,
+            end_ts=draft.end_ts,
+            dedup_hash=draft.dedup_hash,
+            highlight_score=draft.clip_score,
+        )
+        db.add(candidate)
+        db.flush()
+        assert candidate.id is not None
+        candidate_id = candidate.id
+        db.add(HighlightEvent(candidate_id=candidate_id, session_id=session_id, segment_id=draft.segment_id))
+    segments = validate_clip_boundary(
+        session_id, draft.start_ts, draft.end_ts, candidate_id=candidate_id, max_duration_s=180
+    )
+    assert [segment.id for segment in segments] == [source_id]
+    assert datetime_epoch(draft.start_ts) == datetime_epoch(_START + timedelta(seconds=5 * source_seq))
+    assert datetime_epoch(draft.end_ts) == datetime_epoch(_START + timedelta(seconds=50))
+
+
 def test_dynamic_bounds_obey_max_duration(temp_db: None) -> None:
     session_id, _room_id = _seed_session()
     segment_id = _add_segment(session_id, seq=0, start_s=0.0, end_s=400.0)
@@ -274,6 +328,109 @@ def test_dynamic_bounds_obey_max_duration(temp_db: None) -> None:
 
     assert (draft.end_ts - draft.start_ts).total_seconds() == 90.0
     assert draft.start_ts <= draft.peak_ts <= draft.end_ts
+
+
+def test_registered_peak_source_cannot_be_replaced_by_an_overlapping_recording(temp_db: None) -> None:
+    session_id, _ = _seed_session()
+    first_id = _add_segment(session_id, seq=0, start_s=0, end_s=50)
+    _add_segment(session_id, seq=1, start_s=5, end_s=55)
+    event_id = _add_event(
+        session_id,
+        key="known-source",
+        start_s=10,
+        peak_s=20,
+        end_s=30,
+        heat=0.95,
+        detector_clip=0.9,
+        modalities={"audio": 0.9},
+    )
+    with get_session() as db:
+        event = db.get(HotspotEvent, event_id)
+        assert event is not None
+        assert hotspot_media_windows(db, [event_id]) == []
+        candidate = HighlightCandidate(
+            session_id=session_id,
+            peak_ts=event.peak_ts,
+            start_ts=event.start_ts,
+            end_ts=event.end_ts,
+            dedup_hash="known-source",
+            highlight_score=0.9,
+        )
+        db.add(candidate)
+        db.flush()
+        assert candidate.id is not None
+        event.candidate_id = candidate.id
+        candidate_id = candidate.id
+        db.add(HighlightEvent(candidate_id=candidate_id, session_id=session_id, segment_id=first_id))
+        db.flush()
+        assert event_clip_media_bounds(db, event)[0] == first_id
+        first = db.get(RawSegment, first_id)
+        assert first is not None
+        first.duration_s = 20
+        db.flush()
+        assert hotspot_media_windows(db, [event_id]) == []
+    with pytest.raises(EventTargetUnavailableError, match="已登记原片未覆盖热点峰值"):
+        compute_hotspot_clip_draft(event_id, expected_candidate_id=candidate_id)
+
+
+@pytest.mark.parametrize("peak", [12, 30], ids=["gap", "final-end"])
+def test_uncovered_peak_is_skipped_by_preflight_and_worker(temp_db: None, peak: int) -> None:
+    from app.pipeline.workers.analyze import score_hotspot_event
+
+    session_id, _ = _seed_session()
+    _add_segment(session_id, seq=0, start_s=0, end_s=10)
+    _add_segment(session_id, seq=1, start_s=15, end_s=30)
+    event_id = _add_event(
+        session_id,
+        key="uncovered-peak",
+        start_s=peak - 2,
+        peak_s=peak,
+        end_s=peak + 2,
+        heat=0.95,
+        detector_clip=0.9,
+        modalities={"audio": 0.9},
+    )
+    with get_session() as db:
+        assert hotspot_media_windows(db, [event_id]) == []
+    assert score_hotspot_event(event_id) is None
+    with get_session() as db:
+        assert db.exec(select(HighlightCandidate)).all() == []
+
+
+@pytest.mark.parametrize("second_seq", [2, 3], ids=["duplicate-sequence", "missing-sequence"])
+def test_detected_peak_requires_one_matching_segment_sequence(temp_db: None, second_seq: int) -> None:
+    session_id, _ = _seed_session()
+    _add_segment(session_id, seq=second_seq, start_s=0, end_s=30)
+    _add_segment(session_id, seq=second_seq, start_s=5, end_s=35)
+    event_id = _add_event(
+        session_id,
+        key="peak-identity",
+        start_s=5,
+        peak_s=15,
+        end_s=25,
+        peak_segment_seq=2,
+        heat=0.95,
+        detector_clip=0.9,
+        modalities={"audio": 0.9},
+    )
+    with get_session() as db:
+        assert hotspot_media_windows(db, [event_id]) == []
+    with pytest.raises(EventTargetUnavailableError, match="无法定位到唯一原片"):
+        compute_hotspot_clip_draft(event_id)
+
+
+@pytest.mark.parametrize("offset", [None, 20.0], ids=["detected", "requested"])
+def test_segment_scoring_skips_a_peak_outside_its_own_file(temp_db: None, offset: float | None) -> None:
+    from app.pipeline.workers.analyze import _score_segment_draft
+
+    session_id, _ = _seed_session()
+    source_id = _add_segment(session_id, seq=0, start_s=0, end_s=30)
+    _add_segment(session_id, seq=1, start_s=20, end_s=50)
+    with get_session() as db:
+        source = db.get(RawSegment, source_id)
+        assert source is not None
+        source.duration_s = 20
+    assert _score_segment_draft(source_id, peak_offset_s=offset, audio_features=_audio(30)) is None
 
 
 def test_score_hotspot_event_is_idempotent_and_links_existing_review_chain(

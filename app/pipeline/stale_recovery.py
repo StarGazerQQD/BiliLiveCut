@@ -22,7 +22,7 @@ from app.db.entities import SegmentStatus as OldStatus
 from app.db.session import get_session
 from app.pipeline.lifecycle import now_utc
 from app.pipeline.recovery_budget import consume_recovery, has_saved_asr
-from app.pipeline.stage_result import enqueue_next, make_stage_key, release_lease
+from app.pipeline.stage_result import enqueue_next, make_stage_key, record_queue_entry, release_lease
 
 
 def resume_stage(failed_stage: str | None) -> str:
@@ -166,6 +166,7 @@ def recover_stale() -> None:
                 continue
             res = resume_stage(task.stage)
             task.stage = res
+            record_queue_entry(task)
             task.stage_key = make_stage_key(task.segment_id, res)
             task.claimed_by = None
             task.claimed_at = None
@@ -258,6 +259,7 @@ def release_stopped_computations(worker_id: str) -> int:
                 task.started_at,
             )
             task.stage = resume_stage(task.stage)
+            record_queue_entry(task)
             task.stage_key = make_stage_key(task.segment_id, task.stage)
             release_lease(task)
             db.add(task)

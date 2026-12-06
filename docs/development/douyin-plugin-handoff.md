@@ -11,11 +11,25 @@
 ```python
 from app.plugins import BasePlugin, PluginContext, PluginSetting
 from app.plugins.live_source import (
-    LIVE_SOURCE_API_VERSION, LiveSource, SourceDescriptor, SourceRoom,
-    RoomSnapshot, LiveStatus, StreamPreference, StreamSpec,
-    SourceError, SourceTemporaryError, SourceRateLimited,
-    SourceAuthenticationError, SourceInvalidInput, SourceUnavailable,
-    DanmakuSource, DanmakuEvent, DanmakuStatus, DanmakuSink, DanmakuStateSink,
+    LIVE_SOURCE_API_VERSION,
+    LiveSource,
+    SourceDescriptor,
+    SourceRoom,
+    RoomSnapshot,
+    LiveStatus,
+    StreamPreference,
+    StreamSpec,
+    SourceError,
+    SourceTemporaryError,
+    SourceRateLimited,
+    SourceAuthenticationError,
+    SourceInvalidInput,
+    SourceUnavailable,
+    DanmakuSource,
+    DanmakuEvent,
+    DanmakuStatus,
+    DanmakuSink,
+    DanmakuStateSink,
 )
 ```
 

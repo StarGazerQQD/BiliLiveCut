@@ -30,7 +30,7 @@ config:
         link: /features/imports.html
       - title: 多引擎语音转写
         icon: 🎙️
-        details: 使用 FunASR、Whisper 等本地引擎处理语音，支持 CPU 运行与远程转写。
+        details: 默认使用 Fun-ASR-Nano 转写，可选择 Qwen3-ASR 或远程转写服务。
         link: /features/asr.html
       - title: 高光识别与人工审核
         icon: ✨

@@ -13,7 +13,6 @@ from typing import Protocol, cast
 from loguru import logger
 
 from app.core.asr_failures import ASRDeviceError, DeviceFailure, cached_device_failure, remember_device_failure
-from app.core.cuda_libraries import prepare_cublas
 from app.core.sanitize import safe_exception_summary
 
 
@@ -101,35 +100,6 @@ def confirm_torch_model_device(model: object, device: str, *, role: str) -> None
     logger.info("ASR 模型实际设备 role={} device=cuda:{}", role, index)
 
 
-def require_whisper_device(device: str) -> int | None:
-    """Whisper uses CTranslate2; a CPU Torch build is not evidence about this backend."""
-    index = cuda_device_index(device)
-    if index is None and device != "auto":
-        return None
-    try:
-        import ctranslate2
-    except ImportError as exc:
-        raise ASRDeviceError("未安装 CTranslate2，无法使用 Whisper CUDA") from exc
-    count = ctranslate2.get_cuda_device_count()
-    if device == "auto":
-        if count == 0:
-            return None
-        index = 0
-    if index is None or index >= count:
-        raise ASRDeviceError(f"Whisper 请求 {device}，但 CTranslate2 未检测到对应 CUDA 设备；请检查 NVIDIA 驱动")
-    try:
-        runtime = prepare_cublas(managed_only=os.environ.get("BLC_PORTABLE") == "1")
-    except (OSError, RuntimeError) as exc:
-        raise ASRDeviceError("Whisper CUDA 运行库不可用，请检查 cuBLAS 12 安装与实际 DLL 来源") from exc
-    if runtime is not None:
-        logger.info("ASR CTranslate2 CUDA library {}", runtime.payload())
-    try:
-        ctranslate2.get_supported_compute_types("cuda", index)
-    except RuntimeError as exc:
-        raise ASRDeviceError("CTranslate2 CUDA 初始化失败，请检查 CUDA/cuDNN 运行库和 NVIDIA 驱动") from exc
-    return index
-
-
 def device_report(backend: str, device: str) -> dict[str, str | bool | None]:
     """Report package build and effective capability without downloading a model."""
     report: dict[str, str | bool | None] = {
@@ -148,11 +118,6 @@ def device_report(backend: str, device: str) -> dict[str, str | bool | None]:
                 version=str(torch.__version__), cuda_build=torch.version.cuda, cuda_available=torch.cuda.is_available()
             )
             require_torch_device(device, role="diagnostic")
-        elif backend == "ctranslate2":
-            import ctranslate2
-
-            report.update(version=ctranslate2.__version__, cuda_available=ctranslate2.get_cuda_device_count() > 0)
-            require_whisper_device(device)
         else:
             raise ValueError("不支持的 ASR 后端")
         report["ok"] = True
@@ -189,5 +154,5 @@ def probe_device(backend: str, device: str) -> dict[str, str | bool | None]:
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:
-        raise SystemExit("usage: python -m app.core.asr_devices torch|ctranslate2 cpu|cuda[:index]")
+        raise SystemExit("usage: python -m app.core.asr_devices torch cpu|cuda[:index]")
     print(json.dumps(device_report(sys.argv[1], sys.argv[2]), ensure_ascii=True))

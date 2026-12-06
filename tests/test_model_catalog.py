@@ -28,7 +28,7 @@ class TestModelCatalogIsSingleSource:
         cat = _load_catalog()
         assert cat["schema_version"] == 5
         assert "engines" in cat
-        assert len(cat["engines"]) >= 4
+        assert len(cat["engines"]) == 3
 
     def test_funasr_nano_uses_correct_repository(self) -> None:
         """Fun-ASR-Nano 不得使用错误的 iic/Fun-ASR-Nano。"""
@@ -48,22 +48,20 @@ class TestModelCatalogIsSingleSource:
         assert engine is not None
         assert "SenseVoiceSmall" in engine.repository
 
-    def test_paraformer_uses_full_repository_id(self) -> None:
-        """Paraformer-zh 必须使用完整仓库 ID，而非缩写。"""
+    def test_qwen_uses_pinned_official_transformers_repository(self) -> None:
         from model_catalog import get_engine_by_id
 
-        engine = get_engine_by_id("paraformer")
+        engine = get_engine_by_id("qwen3_asr")
         assert engine is not None
-        assert engine.repository.startswith("iic/"), f"paraformer repository 格式无效: {engine.repository}"
-        assert "/" in engine.repository
+        assert engine.repository == "Qwen/Qwen3-ASR-0.6B-hf"
+        assert engine.requested_revision == engine.resolved_revision
+        assert len(engine.resolved_revision) == 40
 
-    def test_whisper_uses_correct_repository(self) -> None:
-        """Whisper 必须使用迁移后的规范仓库。"""
+    def test_retired_models_are_absent_from_catalog(self) -> None:
         from model_catalog import get_engine_by_id
 
-        engine = get_engine_by_id("whisper")
-        assert engine is not None
-        assert engine.repository == "dropbox-dash/faster-whisper-large-v3-turbo"
+        assert get_engine_by_id("whisper") is None
+        assert get_engine_by_id("paraformer") is None
 
     def test_all_engines_have_resolved_revision(self) -> None:
         """所有引擎必须有 resolved_revision。"""
@@ -126,7 +124,7 @@ class TestModelCatalogIntegration:
 
         engines = load_engines()
         engine_ids = {e.engine_id for e in engines}
-        expected = {"whisper", "paraformer", "sensevoice", "funasr_nano"}
+        expected = {"qwen3_asr", "sensevoice", "funasr_nano"}
         assert engine_ids == expected, f"引擎 ID 不一致: {engine_ids} != {expected}"
 
     def test_builder_uses_catalog_not_hardcoded(self) -> None:

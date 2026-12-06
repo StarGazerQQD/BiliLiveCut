@@ -135,6 +135,10 @@ def approve_event_and_task(
             return False
 
         label = _source_label(source, approved_by)
+        if event.review_status not in ReviewStatus.POSITIVE:
+            from app.clipping.approved_sources import freeze
+
+            freeze(db, candidate, event)
         if (
             event.review_status not in ReviewStatus.POSITIVE
             or source == "human"

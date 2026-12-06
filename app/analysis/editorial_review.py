@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 
 from app.analysis import llm, llm_providers
+from app.analysis.cloud_evidence import CloudCandidate
 from app.analysis.editorial_contracts import (
     EVIDENCE_MAX_BYTES,
     EVIDENCE_MAX_CHARS,
@@ -66,6 +67,7 @@ def review_policy_identity(*, providers: list[llm_providers.LLMProvider] | None 
     return {
         "policy": REVIEW_POLICY_VERSION,
         "prompt": hashlib.sha256(REVIEW_PROMPT.encode()).hexdigest(),
+        **({"editorial_goal": settings.editorial_goal} if settings.editorial_goal != "general" else {}),
         "routes": [
             {
                 "id": route.id,
@@ -76,6 +78,11 @@ def review_policy_identity(*, providers: list[llm_providers.LLMProvider] | None 
                 "capacity": capacity_identity(route),
                 "priority": route.priority,
                 **({"deepseek_search_enabled": True} if route.deepseek_search_enabled else {}),
+                **(
+                    {"supports_image_input": True}
+                    if settings.editorial_cloud_frames_enabled and route.supports_image_input
+                    else {}
+                ),
             }
             for route in (llm_providers.active_providers("analysis") if providers is None else providers)
         ],
@@ -84,6 +91,8 @@ def review_policy_identity(*, providers: list[llm_providers.LLMProvider] | None 
         "request_timeout": settings.llm_request_timeout_s,
         "max_tokens": settings.hotspot_enrichment_llm_max_tokens,
         "clip_max_duration_s": float(settings.clip_max_duration_s),
+        **({"cloud_frames": True} if settings.editorial_cloud_frames_enabled else {}),
+        **({"cloud_knowledge": True} if settings.editorial_cloud_knowledge_enabled else {}),
     }
 
 
@@ -179,6 +188,13 @@ def _validate_references(payload: dict[str, object], references: EvidenceReferen
 
 def _review_payload(references: EvidenceReferences, *, fixed: bool = False) -> dict[str, object]:
     payload = references.payload()
+    goals = {
+        "explanation": "优先选择讲清一个问题、方法或观点的片段。",
+        "story": "优先选择具备起因、经过与结局的故事。",
+        "interaction": "优先选择能定位双方发言或反应的互动。",
+    }
+    if settings.editorial_goal in goals:
+        payload["editorial_goal"] = goals[settings.editorial_goal]
     payload["clip_constraints"] = {
         "minimum_duration_exclusive_s": 5.0,
         "maximum_duration_s": float(settings.clip_max_duration_s),
@@ -226,6 +242,7 @@ def judge_editorial(
                 purpose="review" if index == 0 else "context",
                 max_tokens=settings.hotspot_enrichment_llm_max_tokens,
                 repair_scope=canonical_hash([REVIEW_POLICY_VERSION, REVIEW_PROMPT, payload]),
+                cloud_candidate=CloudCandidate.from_source(source),
                 search_query=" ".join(text for item in source.evidence for text in item.excerpts),
             )
             result, error = called.value, called.error
@@ -262,6 +279,27 @@ def editorial_candidate(execution: EditorialExecutionV1 | None, *, technical_sco
     return technical_score >= threshold
 
 
+def _clip_speech_boundaries_known(result: EditorialReviewResultV1, source: EditorialReviewInputV1) -> bool:
+    """成片引用转写时，用已定位的词核对切点；句段范围只支持语义判断。"""
+    return all(
+        item.timing_precision == "word"
+        for item in source.evidence
+        if item.evidence_id in result.evidence_ids and item.type in {"asr", "context_asr"} and item.excerpts
+    )
+
+
+def _clip_owns_cloud_evidence(execution: EditorialExecutionV1, bounds: TimeRange) -> bool:
+    for attempt in execution.attempts:
+        evidence = attempt.cloud_evidence
+        if evidence is None:
+            continue
+        if evidence.knowledge:
+            return False
+        if evidence.frame and not bounds.start_s <= evidence.frame.session_seconds < bounds.end_s:
+            return False
+    return True
+
+
 def final_bounds_metadata(
     review: EditorialReviewDraft,
     bounds: TimeRange | None,
@@ -283,10 +321,12 @@ def final_bounds_metadata(
     )
     confirmed = bool(
         complete
+        and _clip_owns_cloud_evidence(review.execution, bounds)
         and media_accessible
         and not source.truncated
         and result.standalone is True
         and result.boundary_status == "complete"
+        and _clip_speech_boundaries_known(result, source)
     )
     error = None
     if not confirmed:
@@ -300,6 +340,8 @@ def final_bounds_metadata(
             error = "实际成片未完整覆盖判断范围，或超出已提供的连续素材。"
         elif source.truncated:
             error = "输入素材已截断，实际成片的独立理解尚未确认。"
+        elif result is not None and not _clip_speech_boundaries_known(result, source):
+            error = "所引转写缺少词级时间，成片语音边界待确认。"
         else:
             error = "模型尚未确认该范围可独立理解。"
     return {
@@ -401,7 +443,7 @@ def review_final_bounds(
         or result is None
         or result.verdict == "reject"
         or metadata["clip_standalone"] is True
-        or same_bounds
+        or (same_bounds and _clip_owns_cloud_evidence(review.execution, bounds))
     ):
         return metadata
     started, offset = time.monotonic(), len(budget.attempts)
@@ -441,6 +483,7 @@ def review_final_bounds(
             max_tokens=settings.hotspot_enrichment_llm_max_tokens,
             repair_scope=canonical_hash([REVIEW_POLICY_VERSION, "fixed", payload]),
             allow_search=False,
+            cloud_candidate=CloudCandidate.from_source(fixed, fixed=True),
         )
         checked, error = called.value, called.error
     attempts = list(budget.attempts[offset:])
@@ -462,7 +505,14 @@ def review_final_bounds(
     metadata["provenance"] = review.provenance.model_copy(
         update={"subsequent_attempts": [*review.provenance.subsequent_attempts, *attempts]}
     ).model_dump(mode="json")
-    confirmed = checked is not None and checked.standalone is True and checked.boundary_status == "complete"
+    confirmed = bool(
+        checked is not None
+        and fixed is not None
+        and checked.standalone is True
+        and checked.boundary_status == "complete"
+        and _clip_owns_cloud_evidence(execution, bounds)
+        and _clip_speech_boundaries_known(checked, fixed)
+    )
     metadata.update(
         evaluated_bounds=bounds.model_dump(mode="json"),
         bounds_complete=fixed is not None,
@@ -507,15 +557,20 @@ def confirmed_clip_result(metadata: object) -> EditorialReviewResultV1 | None:
                 or final.execution.policy_version != execution.policy_version
                 or final.execution.input_fingerprint != _fixed_fingerprint(execution.input_fingerprint, fixed)
                 or final.execution.status != "succeeded"
+                or not _clip_owns_cloud_evidence(final.execution, actual)
                 or final.execution.result is None
                 or any(attempt not in provenance.subsequent_attempts for attempt in final.execution.attempts)
             ):
                 return None
             result = validate_review_evidence(final.execution.result, fixed)
+            if not _clip_speech_boundaries_known(result, fixed):
+                return None
             if result.suggested_bounds is not None or result.missing_context is not None:
                 return None
         elif (
-            not source.window.contains(actual)
+            not _clip_speech_boundaries_known(result, source)
+            or not _clip_owns_cloud_evidence(execution, actual)
+            or not source.window.contains(actual)
             or not actual.contains(result.suggested_bounds or source.target.bounds)
             or (result.suggested_bounds is not None and metadata.get("suggested_bounds_applied") is not True)
         ):

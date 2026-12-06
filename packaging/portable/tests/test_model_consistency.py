@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -53,13 +54,15 @@ class TestModelCatalogSingleSource:
         funasr = next(e for e in catalog["engines"] if e["engine_id"] == "funasr_nano")
         assert "FunAudioLLM/Fun-ASR-Nano-2512" in funasr["repository"], f"Wrong funasr repo: {funasr['repository']}"
 
-    def test_paraformer_uses_full_ids(self) -> None:
-        catalog = _load_lock()
-        para = next(e for e in catalog["engines"] if e["engine_id"] == "paraformer")
-        assert "/" in para["repository"], f"Not full repo: {para['repository']}"
-        for sub in para.get("sub_models", []):
-            assert "/" in sub["repository"], f"Sub-model not full repo: {sub['repository']}"
-            assert sub.get("target_subdir"), "Sub-model missing target_subdir"
+    def test_locked_sources_include_qwen_and_nano_component(self) -> None:
+        engines = {e["engine_id"]: e for e in _load_lock()["engines"]}
+        assert set(engines) == {"funasr_nano", "sensevoice", "qwen3_asr"}
+        qwen = engines["qwen3_asr"]
+        assert qwen["repository"] == "Qwen/Qwen3-ASR-0.6B-hf"
+        assert set(qwen["files"]) == set(qwen["required_files"])
+        assert len(qwen["files"]["model.safetensors"]["sha256"]) == 64
+        components = engines["funasr_nano"]["third_party_components"]
+        assert [component["target_subdir"] for component in components] == ["Qwen3-0.6B"]
 
     def test_all_submodels_have_explicit_target_subdir(self) -> None:
         catalog = _load_lock()
@@ -108,10 +111,15 @@ class TestModelCatalogSingleSource:
         assert (tmp_path / "licenses" / "MIT.txt").is_file()
         assert (tmp_path / "licenses" / "Apache-2.0.txt").is_file()
 
-    def test_prepared_models_accept_current_locked_layout(self, tmp_path: Path) -> None:
-        from blc_portable.engine_pack.builder import _get_engines_for_build, validate_prepared_models
+    def test_prepared_models_accept_current_locked_layout(self, tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+        from blc_portable.engine_pack import builder
 
-        for engine in _get_engines_for_build():
+        engines = builder._get_engines_for_build()
+        locked = {"size": 7, "sha256": hashlib.sha256(b"fixture").hexdigest()}
+        for engine in engines:
+            engine["files"] = {name: dict(locked) for name in engine["files"]}
+        monkeypatch.setattr(builder, "_get_engines_for_build", lambda: engines)
+        for engine in engines:
             target = tmp_path / str(engine["target_path"])
             target.mkdir(parents=True)
             for required_file in engine.get("required_files", []):
@@ -127,47 +135,59 @@ class TestModelCatalogSingleSource:
                 component_dir.mkdir(parents=True)
                 (component_dir / "config.json").write_text("{}", encoding="utf-8")
 
-        assert validate_prepared_models(tmp_path) == []
+        assert builder.validate_prepared_models(tmp_path) == []
+        (tmp_path / "models/qwen3_asr/model.safetensors").write_bytes(b"damaged")
+        assert any(
+            "SHA-256 mismatch: model.safetensors" in error for error in builder.validate_prepared_models(tmp_path)
+        )
 
-    def test_prepared_models_reject_legacy_cam_plus_plus_path(self, tmp_path: Path) -> None:
-        from blc_portable.engine_pack.builder import _get_engines_for_build, validate_prepared_models
+    def test_prepared_models_reject_unlisted_engine(self, tmp_path: Path) -> None:
+        from blc_portable.engine_pack.builder import validate_prepared_models
 
-        paraformer = next(engine for engine in _get_engines_for_build() if engine["engine_id"] == "paraformer")
-        target = tmp_path / str(paraformer["target_path"])
-        target.mkdir(parents=True)
-        for required_file in paraformer["required_files"]:
-            (target / str(required_file)).write_bytes(b"fixture")
-        for subdir_name in ("fsmn-vad", "ct-punc", "cam++"):
-            subdir = target / subdir_name
-            subdir.mkdir()
-            (subdir / "model.bin").write_bytes(b"fixture")
-
+        (tmp_path / "models/paraformer").mkdir(parents=True)
         errors = validate_prepared_models(tmp_path)
-        assert any("removed sub-model directory present: cam++" in error for error in errors)
+        assert "unexpected engine directory: paraformer" in errors
 
     def test_fixture_uses_current_submodel_and_component_layout(self, tmp_path: Path) -> None:
         from blc_portable.engine_pack.builder import build_fixture
 
         build_fixture(tmp_path)
-        assert (tmp_path / "models" / "paraformer" / "fsmn-vad" / "model_metadata.json").is_file()
-        assert (tmp_path / "models" / "paraformer" / "ct-punc" / "model_metadata.json").is_file()
-        assert not (tmp_path / "models" / "paraformer" / "campplus").exists()
-        assert not (tmp_path / "models" / "paraformer" / "cam++").exists()
+        assert not (tmp_path / "models/paraformer").exists()
+        assert not (tmp_path / "models/whisper").exists()
+        assert (tmp_path / "models/qwen3_asr/model.safetensors").is_file()
         assert (tmp_path / "models" / "funasr_nano" / "Qwen3-0.6B" / "component_metadata.json").is_file()
 
-    def test_cache_copy_rejects_obsolete_layout_without_silently_filtering(
+    def test_zip_and_manifest_omit_download_cache_and_system_files(self, tmp_path: Path) -> None:
+        from zipfile import ZipFile
+
+        from blc_portable.engine_pack.builder import build_file_list, create_zip
+
+        staging = tmp_path / "staging"
+        for relative in ("models/test/model.pt", "models/test/.cache/download.state", "models/test/example/.DS_Store"):
+            file = staging / relative
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(b"fixture")
+        content = build_file_list(staging)
+        archive = tmp_path / "engine.zip"
+        create_zip(staging, archive)
+        with ZipFile(archive) as package:
+            assert set(package.namelist()) == set(content) == {"models/test/model.pt"}
+
+    def test_cache_copy_preserves_sources_and_checks_missing_component(
         self,
         tmp_path: Path,
         monkeypatch: MonkeyPatch,
     ) -> None:
         from blc_portable.engine_pack import builder
 
-        cache = tmp_path / ".model_cache" / "paraformer"
-        for subdir_name in ("fsmn-vad", "ct-punc", "cam++", "campplus"):
-            subdir = cache / subdir_name
-            subdir.mkdir(parents=True)
-            (subdir / "model.bin").write_bytes(b"fixture")
-        (cache / "config.json").write_text("{}", encoding="utf-8")
+        cache = tmp_path / ".model_cache"
+        for engine in builder.load_engines():
+            directory = cache / engine.engine_id
+            directory.mkdir(parents=True)
+            (directory / "model.pt").write_bytes(b"fixture")
+        retired = cache / "paraformer"
+        retired.mkdir()
+        (retired / "model.pt").write_bytes(b"historic")
 
         monkeypatch.setattr(builder, "PORTABLE_DIR", tmp_path)
         staging = tmp_path / "staging"
@@ -182,10 +202,8 @@ class TestModelCatalogSingleSource:
         )
         builder.copy_from_cache(staging)
 
-        target = staging / "models" / "paraformer"
-        assert (target / "fsmn-vad" / "model.bin").is_file()
-        assert (target / "ct-punc" / "model.bin").is_file()
-        assert (target / "cam++").exists()
-        assert (target / "campplus").exists()
+        assert (retired / "model.pt").read_bytes() == b"historic"
+        assert not (staging / "models/paraformer").exists()
+        assert (staging / "models/funasr_nano/model.pt").read_bytes() == b"fixture"
         errors = builder.validate_prepared_models(staging)
-        assert any("removed sub-model directory" in error for error in errors)
+        assert any("component directory missing or empty: Qwen3-0.6B" in error for error in errors)

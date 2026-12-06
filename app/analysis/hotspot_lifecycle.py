@@ -242,7 +242,8 @@ def _merge_payload_into_event(
     incoming_heat = _required_score(payload, "heat_score")
     incoming_clip = _required_score(payload, "clip_score")
     detector_clip = max(_detector_clip_value(event), incoming_clip)
-    if max(incoming_heat, incoming_clip) > max(event.heat_score, _detector_clip_value(event)):
+    replace_peak = max(incoming_heat, incoming_clip) > max(event.heat_score, _detector_clip_value(event))
+    if replace_peak:
         event.peak_ts = incoming_peak
     event.start_ts = _earlier(event.start_ts, incoming_start)
     event.end_ts = _later(event.end_ts, incoming_end)
@@ -260,6 +261,7 @@ def _merge_payload_into_event(
         event.features_json,
         _optional_str(payload.get("features_json")),
         observed_through=observed_through,
+        replace_peak=replace_peak,
     )
     merged_features = _json_dict(event.features_json)
     clip_metadata = merged_features.get("event_clip_score")
@@ -530,10 +532,17 @@ def _merge_features_json(
     incoming: str | None,
     *,
     observed_through: datetime | None,
+    replace_peak: bool,
 ) -> str:
     merged = _json_dict(existing)
     update = _json_dict(incoming)
+    if replace_peak:
+        merged.pop("peak_segment_seq", None)
+        if "peak_segment_seq" in update:
+            merged["peak_segment_seq"] = update["peak_segment_seq"]
     for key, value in update.items():
+        if key == "peak_segment_seq":
+            continue
         if key == "ticks" and isinstance(value, list):
             previous = merged.get("ticks")
             ticks = [*previous, *value] if isinstance(previous, list) else list(value)

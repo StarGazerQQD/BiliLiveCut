@@ -1,6 +1,21 @@
 {
   "components": {
     "schemas": {
+      "Accumulation": {
+        "additionalProperties": false,
+        "description": "是否将后续成功的分段摘要作为待审知识记录。",
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "Accumulation",
+        "type": "object"
+      },
       "AddRoomRequest": {
         "additionalProperties": false,
         "description": "添加直播间请求体。",
@@ -35,6 +50,54 @@
         "title": "AddRoomRequest",
         "type": "object"
       },
+      "ArchiveSession": {
+        "description": "本机场次及来源平台确认过的主播身份。",
+        "properties": {
+          "creator": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Creator"
+          },
+          "indexed": {
+            "title": "Indexed",
+            "type": "boolean"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "platform": {
+            "title": "Platform",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_id",
+          "platform",
+          "creator",
+          "name",
+          "indexed"
+        ],
+        "title": "ArchiveSession",
+        "type": "object"
+      },
       "BatchRequest": {
         "additionalProperties": false,
         "description": "批量审批/发布/删除请求体。",
@@ -55,6 +118,30 @@
             },
             "title": "Candidate Ids",
             "type": "array"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           }
         },
         "required": [
@@ -68,6 +155,7 @@
         "properties": {
           "file": {
             "contentMediaType": "application/octet-stream",
+            "format": "binary",
             "title": "File",
             "type": "string"
           }
@@ -88,6 +176,30 @@
             "title": "Adjust S",
             "type": "number"
           },
+          "goal": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
           "side": {
             "enum": [
               "start",
@@ -105,6 +217,135 @@
         "title": "BoundaryAdjustRequest",
         "type": "object"
       },
+      "Chapter": {
+        "additionalProperties": false,
+        "description": "章节使用原片时钟，标题及起止时间可以由编辑调整。",
+        "properties": {
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "start",
+          "end"
+        ],
+        "title": "Chapter",
+        "type": "object"
+      },
+      "ChapterEdit": {
+        "additionalProperties": false,
+        "description": "每次更新须提交打开编辑器时看到的版本及素材依据。",
+        "properties": {
+          "chapters": {
+            "items": {
+              "$ref": "#/components/schemas/Chapter"
+            },
+            "title": "Chapters",
+            "type": "array"
+          },
+          "expected": {
+            "title": "Expected",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected",
+          "chapters"
+        ],
+        "title": "ChapterEdit",
+        "type": "object"
+      },
+      "ChapterEdition": {
+        "description": "一个场次的一版章节，相邻章节可以在同一时刻交接。",
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor"
+          },
+          "chapters": {
+            "items": {
+              "$ref": "#/components/schemas/Chapter"
+            },
+            "title": "Chapters",
+            "type": "array"
+          },
+          "revision": {
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "chapters",
+          "revision"
+        ],
+        "title": "ChapterEdition",
+        "type": "object"
+      },
+      "ChapterView": {
+        "description": "当前章节及其实际可播放区间。",
+        "properties": {
+          "basis": {
+            "title": "Basis",
+            "type": "string"
+          },
+          "edition": {
+            "$ref": "#/components/schemas/ChapterEdition"
+          },
+          "locations": {
+            "items": {
+              "$ref": "#/components/schemas/SourceLocation"
+            },
+            "title": "Locations",
+            "type": "array"
+          },
+          "origin": {
+            "title": "Origin",
+            "type": "number"
+          }
+        },
+        "required": [
+          "edition",
+          "locations",
+          "basis",
+          "origin"
+        ],
+        "title": "ChapterView",
+        "type": "object"
+      },
       "ClaimRequest": {
         "additionalProperties": false,
         "description": "领取审核项请求。",
@@ -116,6 +357,200 @@
           }
         },
         "title": "ClaimRequest",
+        "type": "object"
+      },
+      "CloudEvidenceReceipt": {
+        "additionalProperties": false,
+        "description": "逐请求记录发出的附加材料，估算上界与供应商实报 token 分开。",
+        "properties": {
+          "delivery": {
+            "default": "unconfirmed",
+            "enum": [
+              "unconfirmed",
+              "response_received"
+            ],
+            "title": "Delivery",
+            "type": "string"
+          },
+          "frame": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CloudFrame"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "frame_status": {
+            "enum": [
+              "disabled",
+              "unsupported",
+              "missing",
+              "out_of_range",
+              "timeout",
+              "decode_failed",
+              "attached"
+            ],
+            "title": "Frame Status",
+            "type": "string"
+          },
+          "knowledge": {
+            "items": {
+              "$ref": "#/components/schemas/CloudKnowledgeVersion"
+            },
+            "maxItems": 4,
+            "title": "Knowledge",
+            "type": "array"
+          },
+          "knowledge_token_upper_bound": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Knowledge Token Upper Bound",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "frame_status"
+        ],
+        "title": "CloudEvidenceReceipt",
+        "type": "object"
+      },
+      "CloudFrame": {
+        "additionalProperties": false,
+        "description": "实际送给模型的画面身份和原片时刻，不包含文件路径或图片正文。",
+        "properties": {
+          "file_seconds": {
+            "minimum": 0.0,
+            "title": "File Seconds",
+            "type": "number"
+          },
+          "segment_id": {
+            "minimum": 1.0,
+            "title": "Segment Id",
+            "type": "integer"
+          },
+          "session_id": {
+            "minimum": 1.0,
+            "title": "Session Id",
+            "type": "integer"
+          },
+          "session_seconds": {
+            "minimum": 0.0,
+            "title": "Session Seconds",
+            "type": "number"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "segment_id",
+          "session_id",
+          "file_seconds",
+          "session_seconds",
+          "sha256"
+        ],
+        "title": "CloudFrame",
+        "type": "object"
+      },
+      "CloudKnowledgeVersion": {
+        "additionalProperties": false,
+        "description": "历史背景的条目与修订，逐项可追到本地知识库。",
+        "properties": {
+          "entry": {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$",
+            "title": "Entry",
+            "type": "string"
+          },
+          "sequence": {
+            "minimum": 1.0,
+            "title": "Sequence",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entry",
+          "sequence"
+        ],
+        "title": "CloudKnowledgeVersion",
+        "type": "object"
+      },
+      "ComparedResult": {
+        "description": "供界面比较的评分、决定、边界与说明。",
+        "properties": {
+          "end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verdict"
+          }
+        },
+        "title": "ComparedResult",
         "type": "object"
       },
       "ConfigurationChange": {
@@ -157,6 +592,41 @@
           }
         },
         "title": "ConfigurationChange",
+        "type": "object"
+      },
+      "Connection": {
+        "description": "带有两个独立来源的有向关系。",
+        "properties": {
+          "edge": {
+            "$ref": "#/components/schemas/Edge"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Endpoint"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Endpoint"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "edge",
+          "source",
+          "target"
+        ],
+        "title": "Connection",
         "type": "object"
       },
       "ConnectionChange": {
@@ -243,6 +713,387 @@
         "title": "ConnectionView",
         "type": "object"
       },
+      "ConsumedSource": {
+        "description": "冻结操作消费的来源角色、修订及证据根。",
+        "properties": {
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "role": {
+            "enum": [
+              "target",
+              "history",
+              "following",
+              "memory"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "roots": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Roots",
+            "type": "array"
+          },
+          "segment_id": {
+            "title": "Segment Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "role",
+          "segment_id",
+          "revision"
+        ],
+        "title": "ConsumedSource",
+        "type": "object"
+      },
+      "CorrectionRequest": {
+        "additionalProperties": false,
+        "description": "核对旧关系版本后原子更正目标或关系类型。",
+        "properties": {
+          "expected": {
+            "minimum": 1.0,
+            "title": "Expected",
+            "type": "integer"
+          },
+          "reason": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "relation": {
+            "enum": [
+              "reply",
+              "thanks",
+              "fulfillment"
+            ],
+            "title": "Relation",
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Target",
+            "type": "string"
+          },
+          "target_session": {
+            "exclusiveMinimum": 0.0,
+            "title": "Target Session",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "target_session",
+          "target",
+          "relation",
+          "reason",
+          "expected"
+        ],
+        "title": "CorrectionRequest",
+        "type": "object"
+      },
+      "CutRange": {
+        "additionalProperties": false,
+        "description": "一个左闭右开的场次时钟区间；同一场次可在序列中出现多次。",
+        "properties": {
+          "end_us": {
+            "maximum": 1000000000000000.0,
+            "minimum": -1000000000000000.0,
+            "title": "End Us",
+            "type": "integer"
+          },
+          "label": {
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "origin_us": {
+            "anyOf": [
+              {
+                "maximum": 2.53402300799e+17,
+                "minimum": -6.21355968e+16,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Us"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner"
+          },
+          "session_id": {
+            "exclusiveMinimum": 0.0,
+            "title": "Session Id",
+            "type": "integer"
+          },
+          "source_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Key"
+          },
+          "start_us": {
+            "maximum": 1000000000000000.0,
+            "minimum": -1000000000000000.0,
+            "title": "Start Us",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_id",
+          "start_us",
+          "end_us",
+          "label"
+        ],
+        "title": "CutRange",
+        "type": "object"
+      },
+      "DecisionNote": {
+        "additionalProperties": false,
+        "description": "编辑可在快速或批量审核时说明同一目标与原因。",
+        "properties": {
+          "goal": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "title": "DecisionNote",
+        "type": "object"
+      },
+      "DecisionRequest": {
+        "additionalProperties": false,
+        "description": "用户决定及其审阅时的关系版本。",
+        "properties": {
+          "expected": {
+            "minimum": 1.0,
+            "title": "Expected",
+            "type": "integer"
+          },
+          "reason": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "confirmed",
+              "rejected",
+              "withdrawn"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected",
+          "state",
+          "reason"
+        ],
+        "title": "DecisionRequest",
+        "type": "object"
+      },
+      "Edge": {
+        "description": "关系的两端均使用原始身份，按修订保留人工驳回和更正。",
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor"
+          },
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "relation": {
+            "enum": [
+              "reply",
+              "thanks",
+              "fulfillment"
+            ],
+            "title": "Relation",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "confirmed",
+              "rejected",
+              "withdrawn"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "strength": {
+            "enum": [
+              "explicit",
+              "possible",
+              "topic",
+              "manual"
+            ],
+            "title": "Strength",
+            "type": "string"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "target",
+          "relation",
+          "strength",
+          "reason",
+          "state",
+          "version",
+          "at"
+        ],
+        "title": "Edge",
+        "type": "object"
+      },
+      "EditionView": {
+        "description": "同一原片位置的历史版本及其恢复所需的当前序号。",
+        "properties": {
+          "actor": {
+            "title": "Actor",
+            "type": "string"
+          },
+          "after": {
+            "$ref": "#/components/schemas/ComparedResult"
+          },
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "before": {
+            "$ref": "#/components/schemas/ComparedResult"
+          },
+          "before_verifiable": {
+            "title": "Before Verifiable",
+            "type": "boolean"
+          },
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "latest": {
+            "title": "Latest",
+            "type": "integer"
+          },
+          "peak": {
+            "format": "date-time",
+            "title": "Peak",
+            "type": "string"
+          },
+          "restored": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restored"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "segment": {
+            "title": "Segment",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "group",
+          "revision",
+          "latest",
+          "before_verifiable",
+          "actor",
+          "at",
+          "segment",
+          "peak",
+          "before",
+          "after",
+          "restored"
+        ],
+        "title": "EditionView",
+        "type": "object"
+      },
       "EditorialEvidence": {
         "additionalProperties": false,
         "description": "明确记录来源和时间精度的一条不可信素材证据。",
@@ -318,6 +1169,7 @@
           "timing_precision": {
             "enum": [
               "word",
+              "sentence",
               "segment",
               "event",
               "unknown"
@@ -534,6 +1386,16 @@
             ],
             "title": "Clip Standalone"
           },
+          "cutability": {
+            "default": "unknown",
+            "enum": [
+              "verified",
+              "unavailable",
+              "unknown"
+            ],
+            "title": "Cutability",
+            "type": "string"
+          },
           "editorial_state": {
             "default": "not_run",
             "enum": [
@@ -627,6 +1489,17 @@
             ],
             "title": "Explanation State",
             "type": "string"
+          },
+          "heat_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Heat Score"
           },
           "hotspot_event_id": {
             "anyOf": [
@@ -979,6 +1852,16 @@
             "title": "Rejected",
             "type": "boolean"
           },
+          "source_location": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "summary": {
             "title": "Summary",
             "type": "string"
@@ -1047,6 +1930,273 @@
           "counts"
         ],
         "title": "EditorialTimelineResponse",
+        "type": "object"
+      },
+      "Endpoint": {
+        "description": "可回看的互动及其原片位置，原件不可用时保留历史文字。",
+        "properties": {
+          "hit": {
+            "$ref": "#/components/schemas/EventHit"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "hit",
+          "location"
+        ],
+        "title": "Endpoint",
+        "type": "object"
+      },
+      "EntryDetail": {
+        "additionalProperties": false,
+        "description": "版本、独立来源及同主题的其他解释。",
+        "properties": {
+          "conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/Version"
+            },
+            "title": "Conflicts",
+            "type": "array"
+          },
+          "first_occurrence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Version"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/Version"
+            },
+            "title": "History",
+            "type": "array"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceView"
+            },
+            "title": "Sources",
+            "type": "array"
+          }
+        },
+        "required": [
+          "history",
+          "sources",
+          "conflicts",
+          "first_occurrence"
+        ],
+        "title": "EntryDetail",
+        "type": "object"
+      },
+      "EntryRequest": {
+        "additionalProperties": false,
+        "description": "创建人工知识或单独的出现、别名、关系记录。",
+        "properties": {
+          "scope": {
+            "enum": [
+              "global",
+              "creator",
+              "room",
+              "session",
+              "user"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/LocalSource"
+            },
+            "maxItems": 32,
+            "title": "Sources",
+            "type": "array"
+          },
+          "statement": {
+            "$ref": "#/components/schemas/Statement"
+          }
+        },
+        "required": [
+          "scope",
+          "statement"
+        ],
+        "title": "EntryRequest",
+        "type": "object"
+      },
+      "EventDetails": {
+        "description": "当前所选观察、入边和出边。",
+        "properties": {
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/Connection"
+            },
+            "title": "Links",
+            "type": "array"
+          },
+          "selected": {
+            "$ref": "#/components/schemas/Endpoint"
+          }
+        },
+        "required": [
+          "selected",
+          "links"
+        ],
+        "title": "EventDetails",
+        "type": "object"
+      },
+      "EventHit": {
+        "description": "当前媒体库中的可寻址事件。",
+        "properties": {
+          "record": {
+            "$ref": "#/components/schemas/EventRecord"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_id",
+          "record"
+        ],
+        "title": "EventHit",
+        "type": "object"
+      },
+      "EventPage": {
+        "description": "按用户选定的场次、类型与关键词分页。",
+        "properties": {
+          "index": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IndexState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EventHit"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "index",
+          "items",
+          "total"
+        ],
+        "title": "EventPage",
+        "type": "object"
+      },
+      "EventRecord": {
+        "description": "保留已被新快照替代的内容，允许从原有关系回看。",
+        "properties": {
+          "active": {
+            "default": true,
+            "title": "Active",
+            "type": "boolean"
+          },
+          "community": {
+            "title": "Community",
+            "type": "string"
+          },
+          "event": {
+            "$ref": "#/components/schemas/Interaction"
+          }
+        },
+        "required": [
+          "event",
+          "community"
+        ],
+        "title": "EventRecord",
+        "type": "object"
+      },
+      "Evidence": {
+        "description": "不可变引用只使用原库身份，本机行号另存并在重建时映射。",
+        "properties": {
+          "chat_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chat Text"
+          },
+          "kind": {
+            "enum": [
+              "audio",
+              "chat"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed At"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "root": {
+            "title": "Root",
+            "type": "string"
+          }
+        },
+        "required": [
+          "root",
+          "kind"
+        ],
+        "title": "Evidence",
         "type": "object"
       },
       "EvidenceDetail": {
@@ -1141,6 +2291,149 @@
           }
         },
         "title": "EvidenceDetail",
+        "type": "object"
+      },
+      "EvidenceView": {
+        "description": "保存的历史版本及当前可定位的位置。",
+        "properties": {
+          "evidence": {
+            "$ref": "#/components/schemas/Evidence"
+          },
+          "excerpt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Excerpt"
+          },
+          "local": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LocalSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "location": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "default": "missing",
+            "enum": [
+              "located",
+              "missing",
+              "ambiguous",
+              "revision_missing"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "evidence"
+        ],
+        "title": "EvidenceView",
+        "type": "object"
+      },
+      "FrozenSummary": {
+        "description": "不可变的模型输入依据与成功产出，不保存运行租约。",
+        "properties": {
+          "available_at": {
+            "format": "date-time",
+            "title": "Available At",
+            "type": "string"
+          },
+          "compact_operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compact Operation"
+          },
+          "input_memory": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Input Memory",
+            "type": "array"
+          },
+          "operation": {
+            "title": "Operation",
+            "type": "string"
+          },
+          "output_memory": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Output Memory",
+            "type": "array"
+          },
+          "parent_operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Operation"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/ConsumedSource"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "stage": {
+            "enum": [
+              "compact",
+              "summary"
+            ],
+            "title": "Stage",
+            "type": "string"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          }
+        },
+        "required": [
+          "operation",
+          "stage",
+          "available_at",
+          "sources",
+          "input_memory",
+          "output_memory"
+        ],
+        "title": "FrozenSummary",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -1365,6 +2658,288 @@
           "video_name"
         ],
         "title": "ImportRequest",
+        "type": "object"
+      },
+      "IndexState": {
+        "description": "一次完整读取的来源范围，空场次、转写未覆盖和档案缺失分别记录。",
+        "properties": {
+          "archive": {
+            "enum": [
+              "available",
+              "missing"
+            ],
+            "title": "Archive",
+            "type": "string"
+          },
+          "community": {
+            "title": "Community",
+            "type": "string"
+          },
+          "covered": {
+            "title": "Covered",
+            "type": "integer"
+          },
+          "database_observations": {
+            "default": 0,
+            "title": "Database Observations",
+            "type": "integer"
+          },
+          "events": {
+            "title": "Events",
+            "type": "integer"
+          },
+          "indexed_at": {
+            "format": "date-time",
+            "title": "Indexed At",
+            "type": "string"
+          },
+          "missing_sequences": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Missing Sequences",
+            "type": "array"
+          },
+          "observations": {
+            "title": "Observations",
+            "type": "integer"
+          },
+          "origin": {
+            "title": "Origin",
+            "type": "string"
+          },
+          "total_segments": {
+            "title": "Total Segments",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "origin",
+          "community",
+          "indexed_at",
+          "archive",
+          "covered",
+          "total_segments",
+          "missing_sequences",
+          "observations",
+          "events"
+        ],
+        "title": "IndexState",
+        "type": "object"
+      },
+      "Interaction": {
+        "description": "原始观察或完整转写中的一句话。仅保存公开业务字段和原始定位坐标。",
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "identity": {
+            "default": "observation",
+            "enum": [
+              "platform",
+              "observation",
+              "conflict",
+              "transcript"
+            ],
+            "title": "Identity",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "chat",
+              "sc",
+              "guard",
+              "gift",
+              "speech"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "media_offset_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Media Offset At"
+          },
+          "occurred": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occurred"
+          },
+          "offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offset"
+          },
+          "precision": {
+            "default": "point",
+            "enum": [
+              "point",
+              "word",
+              "sentence",
+              "segment"
+            ],
+            "title": "Precision",
+            "type": "string"
+          },
+          "receipts": {
+            "default": 1,
+            "title": "Receipts",
+            "type": "integer"
+          },
+          "received": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Received"
+          },
+          "record": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Record"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "segment": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Segment"
+          },
+          "source": {
+            "default": "archive",
+            "enum": [
+              "archive",
+              "database",
+              "transcript"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "uid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uid"
+          },
+          "until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Until"
+          },
+          "upstream": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upstream"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "text"
+        ],
+        "title": "Interaction",
         "type": "object"
       },
       "IntroTemplateUpdate": {
@@ -1623,6 +3198,142 @@
         "title": "LibrarySource",
         "type": "object"
       },
+      "LinkRequest": {
+        "additionalProperties": false,
+        "description": "编辑明确选择两个场次中的来源。",
+        "properties": {
+          "reason": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "relation": {
+            "enum": [
+              "reply",
+              "thanks",
+              "fulfillment"
+            ],
+            "title": "Relation",
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Target",
+            "type": "string"
+          },
+          "target_session": {
+            "exclusiveMinimum": 0.0,
+            "title": "Target Session",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "target_session",
+          "target",
+          "relation",
+          "reason"
+        ],
+        "title": "LinkRequest",
+        "type": "object"
+      },
+      "LocalSource": {
+        "additionalProperties": false,
+        "description": "本库内的素材编号，重建时只改写这组定位信息。",
+        "properties": {
+          "kind": {
+            "enum": [
+              "audio",
+              "chat"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "row_id": {
+            "exclusiveMinimum": 0.0,
+            "title": "Row Id",
+            "type": "integer"
+          },
+          "session_id": {
+            "exclusiveMinimum": 0.0,
+            "title": "Session Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "session_id",
+          "row_id"
+        ],
+        "title": "LocalSource",
+        "type": "object"
+      },
+      "LocatedArchiveHit": {
+        "additionalProperties": false,
+        "description": "命中筛选条件的本机副本及实际可回看的位置。",
+        "properties": {
+          "hit": {
+            "$ref": "#/components/schemas/EventHit"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sessions": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Sessions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "hit",
+          "sessions",
+          "location"
+        ],
+        "title": "LocatedArchiveHit",
+        "type": "object"
+      },
+      "LocatedArchivePage": {
+        "additionalProperties": false,
+        "description": "按原始事件身份计数，从符合筛选的副本中选择可播放的原片。",
+        "properties": {
+          "indexed_sessions": {
+            "title": "Indexed Sessions",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/LocatedArchiveHit"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "pending_sessions": {
+            "title": "Pending Sessions",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "indexed_sessions",
+          "pending_sessions"
+        ],
+        "title": "LocatedArchivePage",
+        "type": "object"
+      },
       "MarkerRequest": {
         "additionalProperties": false,
         "description": "直播中人工高光打点请求体。",
@@ -1681,6 +3392,16 @@
         "additionalProperties": false,
         "description": "单次实际请求的诊断，不保存地址、凭据、原始正文或异常。",
         "properties": {
+          "cloud_evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CloudEvidenceReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "diagnostic": {
             "anyOf": [
               {
@@ -2435,6 +4156,18 @@
             "title": "Name",
             "type": "string"
           },
+          "price_cached_input_per_m": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Cached Input Per M"
+          },
           "price_input_per_m": {
             "default": 0.0,
             "minimum": 0.0,
@@ -2454,6 +4187,11 @@
             "title": "Priority",
             "type": "integer"
           },
+          "supports_image_input": {
+            "default": false,
+            "title": "Supports Image Input",
+            "type": "boolean"
+          },
           "web_search_param": {
             "default": "",
             "maxLength": 64,
@@ -2470,6 +4208,74 @@
           "model"
         ],
         "title": "ModelRoute",
+        "type": "object"
+      },
+      "NarrativeDraft": {
+        "additionalProperties": false,
+        "description": "保存的多段草稿使用原始场次身份，并保留用户选择的次序。",
+        "properties": {
+          "ranges": {
+            "items": {
+              "$ref": "#/components/schemas/CutRange"
+            },
+            "title": "Ranges",
+            "type": "array"
+          },
+          "revision": {
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "ranges"
+        ],
+        "title": "NarrativeDraft",
+        "type": "object"
+      },
+      "NarrativeView": {
+        "description": "当前多段草稿和解析后的可播放区间。",
+        "properties": {
+          "cues": {
+            "items": {
+              "$ref": "#/components/schemas/TimelineCue"
+            },
+            "title": "Cues",
+            "type": "array"
+          },
+          "draft": {
+            "$ref": "#/components/schemas/NarrativeDraft"
+          },
+          "fps": {
+            "default": 30,
+            "title": "Fps",
+            "type": "integer"
+          },
+          "frames": {
+            "default": 0,
+            "title": "Frames",
+            "type": "integer"
+          },
+          "pieces": {
+            "items": {
+              "$ref": "#/components/schemas/TimelinePiece"
+            },
+            "title": "Pieces",
+            "type": "array"
+          },
+          "unindexed_sessions": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Unindexed Sessions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "draft"
+        ],
+        "title": "NarrativeView",
         "type": "object"
       },
       "PluginSettingsBody": {
@@ -2847,6 +4653,111 @@
         "title": "ReorderTopicRequest",
         "type": "object"
       },
+      "ReplaySource": {
+        "description": "同一项来源在冻结摘要和选定视图中的版本。",
+        "properties": {
+          "consumed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceRevision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "location": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "media_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Media Url"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "segment_id": {
+            "title": "Segment Id",
+            "type": "integer"
+          },
+          "selected": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceRevision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "available",
+              "transcript_only",
+              "unavailable",
+              "ambiguous"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "segment_id",
+          "role",
+          "consumed",
+          "selected",
+          "state",
+          "media_url"
+        ],
+        "title": "ReplaySource",
+        "type": "object"
+      },
+      "RestoreEdition": {
+        "additionalProperties": false,
+        "description": "恢复明确选择的版本，并核对用户看到的当前版本。",
+        "properties": {
+          "expected": {
+            "minimum": 1.0,
+            "title": "Expected",
+            "type": "integer"
+          },
+          "revision": {
+            "minimum": 1.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "side": {
+            "enum": [
+              "before",
+              "after"
+            ],
+            "title": "Side",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "expected",
+          "side"
+        ],
+        "title": "RestoreEdition",
+        "type": "object"
+      },
       "ReviewDraftRequest": {
         "additionalProperties": false,
         "description": "审核草稿请求。",
@@ -2862,6 +4773,18 @@
               }
             ],
             "title": "Decision"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal"
           },
           "reason": {
             "anyOf": [
@@ -2879,6 +4802,42 @@
         "title": "ReviewDraftRequest",
         "type": "object"
       },
+      "ReviewRequest": {
+        "additionalProperties": false,
+        "description": "用打开编辑器时的版本校验并发修改。",
+        "properties": {
+          "action": {
+            "enum": [
+              "confirm",
+              "correct",
+              "withdraw"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "correction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Statement"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expected": {
+            "minimum": 1.0,
+            "title": "Expected",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected",
+          "action"
+        ],
+        "title": "ReviewRequest",
+        "type": "object"
+      },
       "ReviewSubmitRequest": {
         "additionalProperties": false,
         "description": "人工审核决策请求。",
@@ -2888,6 +4847,18 @@
             "minLength": 1,
             "title": "Decision",
             "type": "string"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal"
           },
           "reason": {
             "anyOf": [
@@ -2931,6 +4902,154 @@
           "scheduled_at"
         ],
         "title": "ScheduleRequest",
+        "type": "object"
+      },
+      "Scope": {
+        "description": "名称可变，检索仅使用归属标识。",
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "global",
+              "creator",
+              "room",
+              "session",
+              "user"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          }
+        },
+        "required": [
+          "kind",
+          "key"
+        ],
+        "title": "Scope",
+        "type": "object"
+      },
+      "SearchPage": {
+        "description": "返回匹配总数，分页不会改变筛选和排序。",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Version"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "SearchPage",
+        "type": "object"
+      },
+      "SelectionRequest": {
+        "additionalProperties": false,
+        "description": "时间均相对场次时间线原点；合并和拆分保留原候选。",
+        "properties": {
+          "action": {
+            "enum": [
+              "add",
+              "split",
+              "merge"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "cut_s": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cut S"
+          },
+          "end_s": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End S"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal"
+          },
+          "operation_id": {
+            "format": "uuid",
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "parents": {
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 16,
+            "title": "Parents",
+            "type": "array"
+          },
+          "reason": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "start_s": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start S"
+          }
+        },
+        "required": [
+          "operation_id",
+          "action",
+          "reason"
+        ],
+        "title": "SelectionRequest",
         "type": "object"
       },
       "SessionDirectories": {
@@ -3133,6 +5252,597 @@
         "title": "SessionSummaryPresentation",
         "type": "object"
       },
+      "SourceAddress": {
+        "description": "原始库与媒体编号在重建后仍保留，播放时另行解析当前库的位置。",
+        "properties": {
+          "duration_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration S"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "library": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Library"
+          },
+          "segment": {
+            "title": "Segment",
+            "type": "integer"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session"
+          },
+          "session_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Key"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "uploader": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploader"
+          }
+        },
+        "required": [
+          "library",
+          "session_key",
+          "session",
+          "segment",
+          "uploader",
+          "start",
+          "end",
+          "duration_s"
+        ],
+        "title": "SourceAddress",
+        "type": "object"
+      },
+      "SourceLocation": {
+        "description": "证据的稳定身份、原始时钟和对应的场次与文件时间。",
+        "properties": {
+          "collected_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collected At"
+          },
+          "evidence_id": {
+            "title": "Evidence Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occurred At"
+          },
+          "session_end_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session End S"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "integer"
+          },
+          "session_start_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Start S"
+          },
+          "spans": {
+            "items": {
+              "$ref": "#/components/schemas/SourceSpan"
+            },
+            "title": "Spans",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "located",
+              "partial",
+              "gap",
+              "ambiguous",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "time_basis": {
+            "title": "Time Basis",
+            "type": "string"
+          }
+        },
+        "required": [
+          "evidence_id",
+          "session_id",
+          "status",
+          "time_basis"
+        ],
+        "title": "SourceLocation",
+        "type": "object"
+      },
+      "SourceReplay": {
+        "description": "分段修订、实际消费记录和去重后的来源。",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "compression": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FrozenSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "consumed_roots": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Consumed Roots",
+            "type": "array"
+          },
+          "evidence_roots": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Evidence Roots",
+            "type": "array"
+          },
+          "frozen": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FrozenSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mode": {
+            "enum": [
+              "current",
+              "as_of",
+              "corrected"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "revisions": {
+            "items": {
+              "$ref": "#/components/schemas/SourceRevision"
+            },
+            "title": "Revisions",
+            "type": "array"
+          },
+          "selected": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceRevision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/ReplaySource"
+            },
+            "title": "Sources",
+            "type": "array"
+          }
+        },
+        "required": [
+          "mode",
+          "at",
+          "revisions",
+          "selected",
+          "frozen",
+          "compression",
+          "sources",
+          "evidence_roots",
+          "consumed_roots"
+        ],
+        "title": "SourceReplay",
+        "type": "object"
+      },
+      "SourceRevision": {
+        "description": "一次可回放的原文状态；重写回相同正文仍是新的修订。",
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor"
+          },
+          "address": {
+            "$ref": "#/components/schemas/SourceAddress"
+          },
+          "aliases": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Aliases"
+          },
+          "available_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available At"
+          },
+          "base_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Text"
+          },
+          "correction_sources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Correction Sources",
+            "type": "array"
+          },
+          "engine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Engine"
+          },
+          "hint_sources": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Hint Sources",
+            "type": "object"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "asr",
+              "manual",
+              "withdrawn",
+              "legacy"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "model_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Id"
+          },
+          "model_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Revision"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous"
+          },
+          "prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt"
+          },
+          "sentence_timing": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sentence Timing"
+          },
+          "sequence": {
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          },
+          "vocabulary": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vocabulary"
+          },
+          "words_json": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Words Json"
+          }
+        },
+        "required": [
+          "id",
+          "sequence",
+          "previous",
+          "available_at",
+          "kind",
+          "address",
+          "text"
+        ],
+        "title": "SourceRevision",
+        "type": "object"
+      },
+      "SourceSpan": {
+        "description": "一个有明确归属的文件范围，或该范围内的缺口和歧义。",
+        "properties": {
+          "file_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Name"
+          },
+          "media_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Media Url"
+          },
+          "reconnect": {
+            "default": false,
+            "title": "Reconnect",
+            "type": "boolean"
+          },
+          "segment_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Segment Id"
+          },
+          "session_end_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session End S"
+          },
+          "session_start_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Start S"
+          },
+          "source_end_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source End S"
+          },
+          "source_start_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Start S"
+          },
+          "status": {
+            "enum": [
+              "located",
+              "gap",
+              "ambiguous",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "SourceSpan",
+        "type": "object"
+      },
       "SplitTopicRequest": {
         "additionalProperties": false,
         "description": "拆分主题请求体（提取指定事件组成新主题）。",
@@ -3173,6 +5883,86 @@
           }
         },
         "title": "StartRequest",
+        "type": "object"
+      },
+      "Statement": {
+        "additionalProperties": false,
+        "description": "同一主题的解释、别名和出现记录分别保存。",
+        "properties": {
+          "body": {
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Body",
+            "type": "string"
+          },
+          "category": {
+            "default": "knowledge",
+            "enum": [
+              "evidence",
+              "relation",
+              "knowledge",
+              "feedback"
+            ],
+            "title": "Category",
+            "type": "string"
+          },
+          "effective_from": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective From"
+          },
+          "effective_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective Until"
+          },
+          "form": {
+            "default": "statement",
+            "enum": [
+              "statement",
+              "definition",
+              "alias",
+              "occurrence"
+            ],
+            "title": "Form",
+            "type": "string"
+          },
+          "topic": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Topic",
+            "type": "string"
+          },
+          "vocabulary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VocabularyTerm"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "topic",
+          "body"
+        ],
+        "title": "Statement",
         "type": "object"
       },
       "StopRequest": {
@@ -3453,6 +6243,103 @@
         "title": "TimeRange",
         "type": "object"
       },
+      "TimelineCue": {
+        "description": "字幕或互动在成片中的位置。",
+        "properties": {
+          "end": {
+            "title": "End",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "subtitle",
+              "interaction",
+              "cut"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "start": {
+            "title": "Start",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "start",
+          "end",
+          "text"
+        ],
+        "title": "TimelineCue",
+        "type": "object"
+      },
+      "TimelinePiece": {
+        "description": "预览、字幕和编辑工程共享的帧区间，out 表示下一帧。",
+        "properties": {
+          "item": {
+            "title": "Item",
+            "type": "integer"
+          },
+          "media_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Media Url"
+          },
+          "segment_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Segment Id"
+          },
+          "sequence_in": {
+            "title": "Sequence In",
+            "type": "integer"
+          },
+          "sequence_out": {
+            "title": "Sequence Out",
+            "type": "integer"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "integer"
+          },
+          "source_in": {
+            "title": "Source In",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item",
+          "session_id",
+          "segment_id",
+          "source_in",
+          "sequence_in",
+          "sequence_out",
+          "media_url",
+          "status"
+        ],
+        "title": "TimelinePiece",
+        "type": "object"
+      },
       "TokenUsage": {
         "additionalProperties": false,
         "description": "服务实际报告的用量；缺失值保留为空，价格为配置估算。",
@@ -3494,6 +6381,32 @@
               }
             ],
             "title": "Output Tokens"
+          },
+          "prompt_cache_hit_tokens": {
+            "anyOf": [
+              {
+                "maximum": 9.223372036854776e+18,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt Cache Hit Tokens"
+          },
+          "prompt_cache_miss_tokens": {
+            "anyOf": [
+              {
+                "maximum": 9.223372036854776e+18,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt Cache Miss Tokens"
           },
           "reasoning_tokens": {
             "anyOf": [
@@ -3592,10 +6505,59 @@
             "title": "Corrected Text",
             "type": "string"
           },
+          "expected_revision": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Revision"
+          },
           "learn_dictionary": {
             "default": true,
             "title": "Learn Dictionary",
             "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "enum": [
+                  "segment",
+                  "session",
+                  "creator"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "source_message_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 32,
+            "title": "Source Message Ids",
+            "type": "array"
           }
         },
         "required": [
@@ -3869,6 +6831,156 @@
         "title": "VerifyEmailRequest",
         "type": "object"
       },
+      "Version": {
+        "description": "每次人工决定追加一个有序版本，保留生成来源与操作人。",
+        "properties": {
+          "action": {
+            "enum": [
+              "create",
+              "propose",
+              "confirm",
+              "correct",
+              "withdraw"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "actor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor"
+          },
+          "decision": {
+            "enum": [
+              "pending",
+              "confirmed",
+              "withdrawn"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "entry": {
+            "title": "Entry",
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation"
+          },
+          "origin": {
+            "enum": [
+              "manual",
+              "model"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "title": "Recorded At",
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "sequence": {
+            "minimum": 1.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "statement": {
+            "$ref": "#/components/schemas/Statement"
+          }
+        },
+        "required": [
+          "entry",
+          "sequence",
+          "scope",
+          "statement",
+          "evidence",
+          "origin",
+          "decision",
+          "action",
+          "actor",
+          "recorded_at"
+        ],
+        "title": "Version",
+        "type": "object"
+      },
+      "VocabularyTerm": {
+        "additionalProperties": false,
+        "description": "标准词用于识别提示；可选的误写仅用于识别后的文本替换。",
+        "properties": {
+          "term": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Term",
+            "type": "string"
+          },
+          "variant": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Variant"
+          }
+        },
+        "required": [
+          "term"
+        ],
+        "title": "VocabularyTerm",
+        "type": "object"
+      },
+      "VocabularyUse": {
+        "description": "已经保存的派生记录及其实际提示或文本替换状态。",
+        "properties": {
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "reference": {
+            "title": "Reference",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "reference",
+          "status"
+        ],
+        "title": "VocabularyUse",
+        "type": "object"
+      },
       "WebPortRequest": {
         "additionalProperties": false,
         "description": "下次启动时生效的 Web 端口。",
@@ -4099,6 +7211,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DecisionNote"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Note"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -4141,6 +7270,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DecisionNote"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Note"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -4756,6 +7902,340 @@
         "summary": "List Variants"
       }
     },
+    "/api/history/search": {
+      "get": {
+        "description": "按时间、主播、来源和已确认的互动关系检索原片。",
+        "operationId": "find_history_api_history_search_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 200,
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "platform",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 100,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Platform"
+            }
+          },
+          {
+            "in": "query",
+            "name": "creator",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Creator"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "chat",
+                    "sc",
+                    "guard",
+                    "gift",
+                    "speech"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "archive",
+                    "database",
+                    "transcript"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source"
+            }
+          },
+          {
+            "in": "query",
+            "name": "relation",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "reply",
+                    "thanks",
+                    "fulfillment"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Relation"
+            }
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
+            }
+          },
+          {
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Until"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocatedArchivePage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Find History"
+      }
+    },
+    "/api/history/sessions": {
+      "get": {
+        "description": "列出可选的主播和待建立历史索引的场次。",
+        "operationId": "archive_sessions_api_history_sessions_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ArchiveSession"
+                  },
+                  "title": "Response Archive Sessions Api History Sessions Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Archive Sessions"
+      }
+    },
+    "/api/interaction-links/{eid}": {
+      "patch": {
+        "description": "确认、驳回或撤销关联。",
+        "operationId": "decide_link_api_interaction_links__eid__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "eid",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Eid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Edge"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Decide Link"
+      }
+    },
+    "/api/interaction-links/{eid}/history": {
+      "get": {
+        "description": "复查曾经确认或驳回的理由。",
+        "operationId": "revisions_api_interaction_links__eid__history_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "eid",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Eid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Edge"
+                  },
+                  "title": "Response Revisions Api Interaction Links  Eid  History Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revisions"
+      }
+    },
     "/api/intro-templates": {
       "get": {
         "description": "列出所有片头/片尾模板。",
@@ -5127,6 +8607,482 @@
           }
         },
         "summary": "Retry Job"
+      }
+    },
+    "/api/knowledge": {
+      "get": {
+        "description": "按证据类型、确认状态、有效时点及用户可见的范围查找。",
+        "operationId": "find_entries_api_knowledge_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 200,
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "global",
+                    "creator",
+                    "room",
+                    "session",
+                    "user"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Scope"
+            }
+          },
+          {
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "evidence",
+                    "relation",
+                    "knowledge",
+                    "feedback"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category"
+            }
+          },
+          {
+            "in": "query",
+            "name": "decision",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "pending",
+                    "confirmed",
+                    "withdrawn"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Decision"
+            }
+          },
+          {
+            "in": "query",
+            "name": "current_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Current Only",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "effective_at",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Effective At"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Find Entries"
+      },
+      "post": {
+        "description": "从本库登记的素材或人工意见创建待核对条目。",
+        "operationId": "add_entry_api_knowledge_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EntryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Version"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add Entry"
+      }
+    },
+    "/api/knowledge/accumulation": {
+      "get": {
+        "description": "读取本媒体库的自动积累开关。",
+        "operationId": "accumulation_api_knowledge_accumulation_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accumulation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Accumulation"
+      },
+      "put": {
+        "description": "控制此后产生的模型判断能否进入知识库。",
+        "operationId": "change_accumulation_api_knowledge_accumulation_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Accumulation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accumulation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Change Accumulation"
+      }
+    },
+    "/api/knowledge/rebuild-index": {
+      "post": {
+        "description": "从仍保留的权威记录重建当前数据库连接的全文索引。",
+        "operationId": "regenerate_index_api_knowledge_rebuild_index_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "integer"
+                  },
+                  "title": "Response Regenerate Index Api Knowledge Rebuild Index Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Regenerate Index"
+      }
+    },
+    "/api/knowledge/{entry}": {
+      "get": {
+        "description": "归属不符或原件丢失时保留人工记录，避免指向其他文件。",
+        "operationId": "entry_details_api_knowledge__entry__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entry",
+            "required": true,
+            "schema": {
+              "pattern": "^(?:[0-9a-f]{32}|[0-9a-f]{64})$",
+              "title": "Entry",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sequence",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sequence"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntryDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Entry Details"
+      },
+      "patch": {
+        "description": "追加人工确认、纠正或撤销；原始证据及历史意见继续保留。",
+        "operationId": "review_entry_api_knowledge__entry__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entry",
+            "required": true,
+            "schema": {
+              "pattern": "^(?:[0-9a-f]{32}|[0-9a-f]{64})$",
+              "title": "Entry",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Version"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Review Entry"
+      }
+    },
+    "/api/knowledge/{entry}/uses": {
+      "get": {
+        "description": "查看指定场次或主播词条版本的使用记录，包括撤销前已经产生的结果。",
+        "operationId": "entry_uses_api_knowledge__entry__uses_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entry",
+            "required": true,
+            "schema": {
+              "pattern": "^(?:[0-9a-f]{32}|[0-9a-f]{64})$",
+              "title": "Entry",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sequence",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Sequence",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/VocabularyUse"
+                  },
+                  "title": "Response Entry Uses Api Knowledge  Entry  Uses Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Entry Uses"
       }
     },
     "/api/live-sources": {
@@ -7202,6 +11158,94 @@
         "summary": "Get Session Timelines"
       }
     },
+    "/api/sessions/{session_id}/chapters": {
+      "get": {
+        "description": "读取章节、版本及原片定位。",
+        "operationId": "session_chapters_api_sessions__session_id__chapters_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChapterView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Session Chapters"
+      },
+      "put": {
+        "description": "保存用户实际核对过的章节和边界。",
+        "operationId": "edit_chapters_api_sessions__session_id__chapters_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChapterEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChapterView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Edit Chapters"
+      }
+    },
     "/api/sessions/{session_id}/cluster": {
       "post": {
         "description": "对一场直播的候选进行主题聚类。",
@@ -7382,6 +11426,548 @@
         "summary": "Preview Editorial Reanalysis"
       }
     },
+    "/api/sessions/{session_id}/editorial-reanalysis/versions": {
+      "get": {
+        "description": "查看本场机器判断的前后差异。",
+        "operationId": "editorial_versions_api_sessions__session_id__editorial_reanalysis_versions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/EditionView"
+                  },
+                  "title": "Response Editorial Versions Api Sessions  Session Id  Editorial Reanalysis Versions Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Editorial Versions"
+      }
+    },
+    "/api/sessions/{session_id}/editorial-reanalysis/versions/{group}/restore": {
+      "post": {
+        "description": "采用已保存的结果，并登记一次新的版本变更。",
+        "operationId": "restore_editorial_version_api_sessions__session_id__editorial_reanalysis_versions__group__restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "group",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Group",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreEdition"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "integer"
+                  },
+                  "title": "Response Restore Editorial Version Api Sessions  Session Id  Editorial Reanalysis Versions  Group  Restore Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Restore Editorial Version"
+      }
+    },
+    "/api/sessions/{session_id}/editorial-sample": {
+      "get": {
+        "description": "读取本场编辑反馈的用途。",
+        "operationId": "editorial_sample_api_sessions__session_id__editorial_sample_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "tuning",
+                        "holdout"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Editorial Sample Api Sessions  Session Id  Editorial Sample Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Editorial Sample"
+      },
+      "put": {
+        "description": "在首次审核前固定本场样本用途。",
+        "operationId": "assign_editorial_sample_api_sessions__session_id__editorial_sample_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "split",
+            "required": true,
+            "schema": {
+              "enum": [
+                "tuning",
+                "holdout"
+              ],
+              "title": "Split",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "enum": [
+                    "tuning",
+                    "holdout"
+                  ],
+                  "title": "Response Assign Editorial Sample Api Sessions  Session Id  Editorial Sample Put",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Assign Editorial Sample"
+      }
+    },
+    "/api/sessions/{session_id}/editorial-selections": {
+      "post": {
+        "description": "从场次时间线补选、合并或拆分候选，产生独立的待审核记录。",
+        "operationId": "edit_session_selection_api_sessions__session_id__editorial_selections_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SelectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "title": "Response Edit Session Selection Api Sessions  Session Id  Editorial Selections Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Edit Session Selection"
+      }
+    },
+    "/api/sessions/{session_id}/narrative": {
+      "get": {
+        "description": "打开本场草稿或从候选的历史审核边界取得单区间草稿。",
+        "operationId": "narrative_api_sessions__session_id__narrative_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "candidate",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Candidate"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NarrativeView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Narrative"
+      },
+      "put": {
+        "description": "在写事务中核对修订并保存顺序，随后只读解析预览。",
+        "operationId": "update_narrative_api_sessions__session_id__narrative_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "candidate",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Candidate"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NarrativeDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NarrativeView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Narrative"
+      }
+    },
+    "/api/sessions/{session_id}/narrative/preview": {
+      "post": {
+        "description": "用相同的工程时钟预览未保存的剪辑区间。",
+        "operationId": "preview_narrative_api_sessions__session_id__narrative_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "candidate",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Candidate"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NarrativeDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NarrativeView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Narrative"
+      }
+    },
+    "/api/sessions/{session_id}/narrative/project": {
+      "get": {
+        "description": "下载所选修订的原片引用、可编辑字幕及弹幕标记。",
+        "operationId": "download_project_api_sessions__session_id__narrative_project_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "minimum": 0,
+              "title": "Revision",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "candidate",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Candidate"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download Project"
+      }
+    },
     "/api/sessions/{session_id}/open-storage-directory": {
       "post": {
         "description": "打开唯一可用位置，或返回本场次的目录供选择。",
@@ -7502,6 +12088,134 @@
           }
         },
         "summary": "Reanalyze Session"
+      }
+    },
+    "/api/sessions/{session_id}/segments/{segment_id}/evidence": {
+      "get": {
+        "description": "选择当前、当时或采用后续校正的分段来源记录。",
+        "operationId": "get_source_replay_api_sessions__session_id__segments__segment_id__evidence_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "segment_id",
+            "required": true,
+            "schema": {
+              "title": "Segment Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "mode",
+            "required": false,
+            "schema": {
+              "default": "current",
+              "enum": [
+                "current",
+                "as_of",
+                "corrected"
+              ],
+              "title": "Mode",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "at",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "At"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceReplay"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Source Replay"
+      }
+    },
+    "/api/sessions/{session_id}/segments/{segment_id}/source": {
+      "get": {
+        "description": "按场次和分段定位已登记的原片，用于受鉴权的可跳转播放。",
+        "operationId": "get_segment_source_api_sessions__session_id__segments__segment_id__source_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "segment_id",
+            "required": true,
+            "schema": {
+              "title": "Segment Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Segment Source"
       }
     },
     "/api/sessions/{session_id}/timeline": {
@@ -7645,6 +12359,393 @@
           }
         },
         "summary": "Get Session Titles"
+      }
+    },
+    "/api/sessions/{sid}/interactions": {
+      "get": {
+        "description": "在选定场次中检索互动、回应或观众身份。",
+        "operationId": "events_api_sessions__sid__interactions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "title": "Sid",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 200,
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "chat",
+                    "sc",
+                    "guard",
+                    "gift",
+                    "speech"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Events"
+      }
+    },
+    "/api/sessions/{sid}/interactions/refresh": {
+      "post": {
+        "description": "显式更新采样前的互动与完整转写索引。",
+        "operationId": "build_index_api_sessions__sid__interactions_refresh_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "title": "Sid",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IndexState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Build Index"
+      }
+    },
+    "/api/sessions/{sid}/interactions/{eid}": {
+      "get": {
+        "description": "查看原片及双向关联。",
+        "operationId": "get_event_api_sessions__sid__interactions__eid__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "title": "Sid",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "eid",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Eid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventDetails"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Event"
+      }
+    },
+    "/api/sessions/{sid}/interactions/{eid}/links": {
+      "post": {
+        "description": "手工补充跨场次关联，保留两端原件。",
+        "operationId": "create_link_api_sessions__sid__interactions__eid__links_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "title": "Sid",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "eid",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Eid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Edge"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Link"
+      }
+    },
+    "/api/sessions/{sid}/interactions/{eid}/links/{old_id}/correct": {
+      "post": {
+        "description": "一次提交撤销旧边并登记更正后的边，保留旧边的审阅历史。",
+        "operationId": "correct_link_api_sessions__sid__interactions__eid__links__old_id__correct_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "title": "Sid",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "eid",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Eid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "old_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Old Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CorrectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Edge"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Correct Link"
+      }
+    },
+    "/api/sessions/{sid}/interactions/{eid}/suggest": {
+      "post": {
+        "description": "为单个已选事件在指定目标场次中查找疑似回应。",
+        "operationId": "propose_api_sessions__sid__interactions__eid__suggest_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "title": "Sid",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "eid",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Eid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "target_session",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "title": "Target Session",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Edge"
+                  },
+                  "title": "Response Propose Api Sessions  Sid  Interactions  Eid  Suggest Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Propose"
       }
     },
     "/api/settings": {

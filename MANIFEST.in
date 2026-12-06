@@ -11,6 +11,7 @@ include setup.py
 include setup_c.py
 include tools/native/rust/THIRD_PARTY_NOTICES.md
 include packaging/docker/Dockerfile
+include packaging/docker/uv.toml
 
 recursive-include app *.py
 recursive-include config *.yaml *.txt
@@ -44,6 +45,7 @@ prune docs/.vuepress/dist
 
 # Ship frontend sources in sdist; wheel builds compile them into app/web/ui.
 recursive-include frontend *.json *.ts *.tsx *.css *.html *.js *.mjs *.svg *.md
+include frontend/e2e/source-location.mp4
 include frontend/Dockerfile
 include frontend/nginx.conf
 include frontend/.oxlintrc.json

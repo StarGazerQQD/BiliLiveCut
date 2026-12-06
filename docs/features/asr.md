@@ -6,18 +6,11 @@
 
 ## ASR 流水线
 
-安装 AI 依赖：
+在完整转写卡片展开「来源与版本」，可以核对原片、主播、转写修订和分段摘要引用的原文。选择「按当时信息回放」并指定时间，只显示当时已有的记录。「用后来纠正的原文复盘」保留当时保存的摘要，可与后来修订的字幕逐段比较。旧转写缺少可靠的修改时间时，历史视图保留未知状态。
 
-```powershell
-pip install -e ".[asr-all]" `
-  --index-url https://mirrors.aliyun.com/pypi/simple/ `
-  --extra-index-url https://pypi.tuna.tsinghua.edu.cn/simple/
-pip install -e ".[llm]" `
-  --index-url https://mirrors.aliyun.com/pypi/simple/ `
-  --extra-index-url https://pypi.tuna.tsinghua.edu.cn/simple/
-# 多引擎 ASR 需要 funasr + modelscope
-pip install funasr modelscope
-```
+人工校正时可填写同场醒目留言的编号。启用房间词典学习后，后续转写使用该热词时也会记录原始留言来源。同一条留言被字幕、历史原文和摘要记忆多次引用时，在同一视图只计一次。已知原件缺失时仍可查看保存的字幕，原片归属冲突时可在卡片上看到提示。
+
+默认本地转写使用 Fun-ASR-Nano-2512 和独立的 Silero VAD。源码安装执行 `uv sync --extra asr-funasr`；选择 Qwen3-ASR-0.6B 时使用 `--extra asr-qwen`，同时需要两种主引擎时使用 `--extra asr-all`。SenseVoiceSmall 与 Nano 共用 FunASR，权重单独选装。
 
 ```powershell
 # 对已录制的片段
@@ -30,19 +23,36 @@ blc record <db_id> --pipeline
 
 `RECORDING_PIPELINE_ENABLED=true` 时，Web 手动开始/恢复、预约、崩溃恢复以及未显式传参的 CLI 录制都会启用实时转写与高光分析。可在控制台“设置中心 → 全部参数 → 录制与自动化”覆盖该默认值；CLI 可用 `--pipeline` 或 `--no-pipeline` 对单次录制覆盖。`TRANSCRIPT_LLM_REFINE_ENABLED=true` 时，每个切片完成 ASR 后还会调用已配置的大模型补全标点、整理正文并生成片段概括；调用失败时保留原始 ASR，不阻断流水线。录制流水线开关从下一次开始或恢复录制生效，转写整理开关从下一次转写任务生效。
 
-默认启用以 Fun-ASR-Nano 为首选的四层 ASR 流水线（`ASR_PRIMARY=funasr_nano`），也可切换到 Paraformer 或纯 Whisper：
+在设置中心选择主引擎。Nano 可提供与识别正文对应的词级时间戳；Qwen 返回语言和片段区间。选择 `openai_compatible` 会把音频发往配置的服务。识别失败保留实际错误，热点窗口与完整分段分别记录结果。
 
 ```env
-ASR_PRIMARY=funasr_nano       # 默认；也可设为 paraformer 或 whisper
-ASR_VAD_MAX_SEGMENT_S=30      # Nano 的 FSMN-VAD 单句上限（秒）
-ASR_TASK_MAX_CONCURRENCY=1    # 同时转写的录制分段数；CUDA 可按显存提高到 2～8
-ASR_FALLBACK_WHISPER=true     # 主引擎失败时自动兜底
-TRANSCRIPT_LLM_REFINE_ENABLED=true  # 用已配置 LLM 整理正文并生成片段概括
-TRANSCRIPT_LLM_REFINE_MAX_TOKENS=1048576  # 业务预算，实际按型号与剩余上下文收缩
-HIGHLIGHT_LLM_MAX_TOKENS=1048576      # 思考计数遵循各服务协议
+ASR_PRIMARY=funasr_nano
+ASR_VAD_ENABLED=true
+ASR_VAD_MAX_SEGMENT_S=30
+ASR_SENSEVOICE=false
+ASR_TASK_MAX_CONCURRENCY=1
 ```
 
-单个引擎失败、继续尝试回退时记录 WARNING，并保留脱敏原因；回退结果通过最终校验后记录 INFO（`fallback_completed`），注明主引擎、回退引擎和原因。可选的后台预加载失败也记录 WARNING，任务仍可按配置尝试加载或回退。热点局部窗口失败仍记录 WARNING，其他窗口及后台完整转写继续；完整转写任务最终失败仍记录 ERROR。引擎失败不代表整个片段转写失败，以最终转写结果和任务状态为准。
+### 录制期间的后台资源
+
+Web 设置中心的全部参数和环境变量均可调整以下配额。调度器在领取分段任务之前检查配额，正在录制的场次优先于历史场次。同一组同一阶段内，优先级相同时先处理创建时间较早的任务。录制期间为录制预留一个 CPU 槽位。只配置一个 CPU 槽位时，后台转写、分析和渲染等待录制结束。正在录制的场次所用原片或弹幕磁盘空间偏低、目录无法访问时，这三类任务也会等到磁盘恢复后继续。
+
+| 设置 | 默认值 | 用途 |
+| --- | ---: | --- |
+| `WORKER_CPU_SLOTS` | 2 | 分段转写、分析与渲染共享的 CPU 任务槽位 |
+| `WORKER_GPU_SLOTS` | 1 | CUDA 转写和硬件视频编码共享的 GPU 任务槽位 |
+| `WORKER_MEMORY_BUDGET_MB` | 12288 | 同时运行的后台分段任务的估算内存总额，单位 MiB |
+| `WORKER_VRAM_BUDGET_MB` | 4096 | 同时运行的后台分段任务的估算显存总额，单位 MiB |
+
+一次本地转写预留 1 个 CPU 槽位和 5632 MiB 内存。主模型或已启用的辅助模型使用 CUDA 时，还要预留 1 个 GPU 槽位和 4096 MiB 显存。远程转写只为本地处理预留 1 个 CPU 槽位和 200 MiB 内存。任一项配额不足，分段都会留在队列，等到额度充足后再启动。
+
+配额按服务进程核算。降低上限后，正在运行的任务按原配置收尾，模型池在后续空闲检查中卸载超出新上限的空闲实例。配额余量表示还可接纳多少估算负载，进程内存和整卡显存峰值需要分别采样。场次的存储位置记录损坏时，监控数据给出对应的场次编号，分段处理等待位置恢复。云端语义调用沿用独立的 `LLM_DAILY_BUDGET`。
+
+分段领取日志中的 `queue_wait_s` 记录本次进入队列至领取的秒数，旧任务缺少起点时显示未知。监控页的 ASR 指标按秒分别统计进程池等待、本地模型生成和远程音频请求。读取已保存的转写断点不会增加模型生成次数。
+
+### 转写结果与热点分析
+
+Silero 随基础依赖提供。它在 CPU 上检测人声区间；关闭检测会识别完整音频，模型空输出将记为识别失败。SenseVoice 启用后会单独记录辅助事件或辅助模型缺失的原因。升级前已选择 Whisper 或 Paraformer 的用户，请在设置页重新选择主引擎。历史转写保留原引擎、回退原因及时间信息。
 
 `ASR_TASK_MAX_CONCURRENCY` 控制任务级并行，`ASR_PRIMARY_MAX_CONCURRENCY` 等变量控制对应模型角色的同时推理数。模型池按实际模型身份复用空闲实例，同一实例的推理互斥；提高并发可能加载更多模型并增加显存占用。设备和模型选择在下一任务生效，活动任务保留原快照；并发与常驻策略在后续检查生效，空闲卸载不会中断推理。
 
@@ -70,7 +80,7 @@ Portable 用户先停止服务，在程序目录执行以下命令之一。安�
 # 恢复默认 CPU 依赖使用 --torch-runtime cpu。
 ```
 
-Lite EXE 使用其实际文件名替换示例。CUDA wheel 体积较大，此操作默认允许从官方地址获取 Torch 和 TorchAudio；cu130 另外安装 NVIDIA cuBLAS 12 与 NVRTC，cu126 使用 Torch 自带的配套库。Full 的其余依赖仍使用随附离线包。完全离线时，把当前 Python ABI 对应锁文件中的 Torch、TorchAudio，以及 cu130 所需的 `requirements-cublas-win-x64.lock` 两个 NVIDIA wheel 放入 `vendor/wheels/`，再加 `--offline`；缺少文件或哈希不匹配会失败，不会转为联网安装。Torch 锁为 `packaging/portable/locks/requirements-torch-{cu126|cu130}-{py311|py312}-win-x64.lock`。升级或修复虚拟环境仍读取持久化选择；已匹配的 Torch 配套包会保留并补齐缺失依赖，不配套或未知版本明确拒绝自动覆盖。默认 CPU 安装不增加 NVIDIA 依赖；显式切回 CPU 使用精确版本约束替换 CUDA Torch。
+Lite EXE 使用其实际文件名替换示例。完全离线安装 CUDA 时，把当前 Python ABI 对应的 Torch 和 TorchAudio 两个 wheel 放入 `vendor/wheels/`，再加 `--offline`。文件名、来源及 SHA-256 取自 `packaging/portable/locks/requirements-torch-{cu126|cu130}-{py311|py312}-win-x64.lock`。升级或修复时安装器会保留已核实的运行时选择。
 
 源码用户先按项目说明安装基础依赖，然后在已停止服务的目标虚拟环境中应用对应 ABI 的 CUDA 锁。Python 3.12 选择 cu126 时执行：
 
@@ -84,28 +94,19 @@ RTX 50 系列等需要 cu130 的环境改为执行这组完整命令：
 
 ```powershell
 uv pip install --python .venv/Scripts/python.exe --no-deps --require-hashes -r packaging/portable/locks/requirements-torch-cu130-py312-win-x64.lock
-uv pip install --python .venv/Scripts/python.exe --require-hashes -r packaging/portable/locks/requirements-cublas-win-x64.lock
 .venv/Scripts/python.exe -m pip check
 .\.venv\Scripts\blc.exe doctor --yes
 ```
 
 源码默认 `uv.lock` 仍是基础依赖环境；重新执行 `uv sync` 后应重新应用 CUDA 锁。使用目标环境的 `blc` 启动服务；使用 uv 时执行 `uv run --no-sync blc start`，避免启动时再次自动同步回基础环境。程序不下载模型来检测 GPU，也不在安装依赖时自动改写业务设备配置。
 
-随后在「设置中心 → ASR」选择设备；已保存的 Web 配置优先于 `.env`，正在运行的任务仍使用开始时的快照。Fun-ASR-Nano/Paraformer 使用主设备，SenseVoice 使用辅助设备，Paraformer 的局部复核使用复核设备。Whisper 包括直接选择为主引擎时，均使用 `ASR_FALLBACK_DEVICE`。CPU 任务、媒体解码、调度及部分音频预处理仍会使用 CPU；增加并发前应确认显存余量。
+在「设置中心 → ASR」选择主引擎设备和 SenseVoice 辅助设备。活动任务保留启动时的配置。安装器在每块可见显卡上执行并同步一次 Torch 运算，随后保存通过验证的运行时。实际识别可再使用本地媒体验证。
 
-Whisper 加载前的资源预检支持 `cuda` 和 `cuda:N`，通过 CUDA 逻辑设备的 UUID 查询对应显卡，遵循可见设备及排序规则。无法确认所选显卡时保留未知状态。现有预算只覆盖 `tiny`、`small`、`medium`、`large-v3`；本地模型目录及其他模型标识没有对应预算时明确报告资源需求未知，不套用 `small`。默认 `ASR_RESOURCE_POLICY=warn` 记录原因后继续实际加载；`strict` 在资源不足或无法确认需求时阻止加载。预算只是加载前估算，不能保证推理期间不会耗尽显存；正式包模型的来源和完整性由安装器独立校验。
+```powershell
+python scripts/check_local_asr.py --audio <本地媒体> --models-dir <模型目录> --engine funasr_nano --device cuda --output .local/asr-check/report.json
+```
 
-FunASR 在加载前检查 Torch 构建、可见 GPU 和实际 CUDA 运算，加载后核对主模型、VAD 与标点模型参数设备；CUDA 不可用时明确失败，保留原有可选后端回退记录。Whisper 使用 CTranslate2，单独检查其 CUDA 能力。当前 Windows CTranslate2 需要 cuBLAS 12；cu130 Torch 自带 cuBLAS 13，安装器因此另外安装 NVIDIA 官方 cuBLAS 12。预检和 Whisper 共用加载器，核验进程中真实 DLL 路径及版本；cu126 优先复用同环境 Torch 的 cuBLAS 12，拒绝重复来源或混用不同目录的 cuBLASLt。Portable 不接受受管环境外的库，源码启动仍支持已配置的系统 CUDA。远程转写主引擎的 device 配置不决定服务端设备。
-
-`BiliLiveCut-Portable.exe --doctor` 显示实际解释器、Torch 构建、CUDA 可用性和 CTranslate2 可见 GPU 数；源码 `doctor` 另按当前有效角色设备检查，并在显式 CUDA 不可用时返回失败。成功安装 CUDA wheel 与本机可以执行 CUDA 推理是分别核验的两个结果。
-
-安装 CUDA 运行时及后续启动会对每个可见 GPU 执行实际张量运算并同步，输出 GPU 名称、计算能力及 Torch 编译架构；只有验证成功才保存运行时选择。`is_available=True` 无法证明内核可执行。RTX 5090 等计算能力 12.0 的显卡使用 `cu126` 时可能出现 `no kernel image is available`，应停止服务、安装锁定的 `cu130` 后重启。安装不会自动修改主转写、复核或 Whisper 的业务设备配置。
-
-运行期间确认的 CPU 构建不支持 CUDA、无可执行 CUDA 内核错误，会在同一配置和安装运行时下缓存并跨 ASR 子进程复用，避免每个片段重复加载失败。该记录仅影响对应的 Torch 构建和设备，Whisper 的 CTranslate2 回退仍独立执行；显存不足、临时驱动故障和一般模型错误继续保留原重试行为。更改 ASR 配置、安装包或 `CUDA_VISIBLE_DEVICES` 后废弃旧记录并替换空闲子进程，下一请求重新检查；安装运行时仍应停止服务后操作。若所有已启用的识别路径都被确定性设备错误阻断，任务直接记录 ASR `unavailable` 证据并继续非语义热点分析；修复设备后可重新转写。
-
-回退引擎返回空文本时，只有实际 PCM 检查和 VAD 确认没有语音的结果才能作为 `no_speech` 完成。上游设备失败不会覆盖这一有效结果，缺少证据的空输出仍会失败。
-
-已有 Engine Pack 和录音时，可用 `python scripts/check_local_asr.py --audio <本地媒体> --models-dir <模型目录> --engine funasr_nano --device cuda --output .local/asr-check/report.json` 检查真实转写；另两种引擎为 `paraformer`、`whisper`。脚本完整重算模型哈希，使用生产子进程，临时音频、SDK 缓存和存储隔离在 `.local/asr-check/`。语音验收要求选定主引擎实际返回有效文本，其他引擎回退成功仍判定本次目标验收失败。报告包含实际 backend、主引擎状态、回退、复核和加载模型状态，不包含转写正文。`--expect no_speech` 验证真实无语音证据，其 `target_engine_verified=false`，不能作为目标模型 CUDA 推理成功的证明；没有人工标注时也不能据此推断识别准确率。
+选装 Qwen 后使用 `--engine qwen3_asr`，需要测量辅助模型时加 `--sensevoice`。脚本重新计算所选模型的哈希，在隔离目录运行生产子进程并记录实际引擎、设备及时间信息。用 `--expect no_speech` 测得的检测结果会标为 `target_engine_verified=false`。确认 CPU 构建或 CUDA 内核不支持所选显卡时，对应设备故障会在相同运行时下复用；变更可见设备或安装运行时后重新检查。
 
 ## OpenAI 兼容远程转写
 
@@ -113,9 +114,9 @@ FunASR 在加载前检查 Torch 构建、可见 GPU 和实际 CUDA 运算，加�
 
 远程转写独立于 LLM 服务商：选择它会将标准化音频上传到所配服务。默认 `json` 接收正文，字幕使用明确的估算时间；仅在服务支持时选择 `verbose_json`，同时请求词与句的时间戳。程序校验时间戳范围、顺序、句段不重叠、响应格式、单块 2 MiB 及整次任务累计 8 MiB 响应上限，不把服务未提供的置信度当作零或满分。接口格式参考 [OpenAI 官方转写接口](https://developers.openai.com/api/reference/resources/audio/subresources/transcriptions/methods/create)。
 
-`ASR_REMOTE_CHUNK_S` 默认 300 秒、范围 1~600 秒，音频统一为 16kHz 单声道 PCM16，每块低于 20 MB，串行上传并恢复原窗口时间轴；长录音的分块边界可能截断词句，可按服务要求调整。每块上传前由父进程核对当前连接授权，撤销或变更凭据后不再许可后续上传；子进程不读取数据库。任一块失败则本次转写失败，不提交不完整的最终转写；具有正式任务租约的执行会持久保存已确认分块，相同输入与配置重试时复用成功断点。无租约调用不提供跨进程断点恢复。空文本仍需本地 VAD 确认无语音，所以运行环境需保留现有 `asr-whisper` 音频/VAD 依赖；无需下载 Whisper 模型即可做这项核验。
+`ASR_REMOTE_CHUNK_S` 默认 300 秒、范围 1~600 秒，音频统一为 16kHz 单声道 PCM16，每块低于 20 MB，串行上传并恢复原窗口时间轴；长录音的分块边界可能截断词句，可按服务要求调整。每块上传前由父进程核对当前连接授权，撤销或变更凭据后不再许可后续上传；子进程不读取数据库。任一块失败则本次转写失败，不提交不完整的最终转写；具有正式任务租约的执行会持久保存已确认分块，相同输入与配置重试时复用成功断点。无租约调用不提供跨进程断点恢复。空文本需要独立 Silero VAD 提供无语音证据。源码远程部署可安装 `.[asr-vad]`；关闭 VAD 后空文本会保留为错误。
 
-远程主引擎不加载 FunASR、SenseVoice 或局部复核模型；`ASR_PRIMARY_MAX_CONCURRENCY` 控制远程任务并发，主引擎 device/keep_loaded 对 HTTP 调用不生效。`ASR_FALLBACK_WHISPER` 开启时，远程失败或文本退化会按现有机制回退本地 Whisper，需准备本地模型；关闭后保留远程失败，由任务已有的有限重试处理。HTTP 客户端本身不自动重试；`ASR_REMOTE_TIMEOUT_S` 控制读写超时，ASR 总推理预算、取消和租约丢失继续由生产子进程监管。接口响应成功并不代表费用为零，远程 ASR 费用不计入 LLM 文本预算。
+远程模式的并发上限由 `ASR_PRIMARY_MAX_CONCURRENCY` 控制。HTTP 错误和文本质量问题都保留在远程任务的诊断记录中。HTTP 客户端本身不自动重试；`ASR_REMOTE_TIMEOUT_S` 控制读写超时，ASR 总推理预算、取消和租约丢失继续由生产子进程监管。接口响应成功并不代表费用为零，远程 ASR 费用不计入 LLM 文本预算。
 
 ## ASR 取消、无语音与整场覆盖
 
@@ -125,8 +126,6 @@ FunASR 在加载前检查 Torch 构建、可见 GPU 和实际 CUDA 运算，加�
 
 所有生产 Worker 与默认 CLI 转写使用受监管 ASR 子进程。模型调用、结果迭代、管道背压和标准化都受取消及有限期限控制；取消旧租约后等待原进程退出再给新尝试分配资源，提交前在写事务内复验租约。`asr_progress` / `asr_diagnostic` 记录任务、场次、租约、PID、模型阶段、音频样本数与耗时，故障保留脱敏异常链。实际现场的 GPU 卡死仍需日志与设备证据，不能由“VAD removed all audio”一行推断。
 
-空文件、损坏 PCM 和 SDK 错误不会伪装成功；合法音频经 VAD 确认没有语音后保存 `no_speech`，继续使用已取得的音乐/笑声事件。单独安装 `.[asr-funasr]` 也会安装公共 CPU VAD 所需的 faster-whisper。
-
-Nano 与 Paraformer 的 FSMN-VAD 固定使用 FP32 浮点参数，Nano 的语言模型仍采用自身配置的精度，避免 VAD 的 `Float / BFloat16` 冲突。在线加载通过 SDK 的 `model_revision` 使用各引擎固定版本。模型按角色、来源和配置在每个 ASR 子进程内独占复用；初始化失败释放名额，下次任务可以重试。主模型推理失败时依次回退 Paraformer、启用的 Whisper，保留主模型错误和次级错误，不将失败异常帧长期留在流水线缓存中。不同 PID、配置变化或空闲回收后的重新加载有各自独立的缓存，须结合进程及模型诊断判断。
+有效音频经 Silero 确认没有人声后可保存为 `no_speech`。空文件、损坏 PCM、无依据的模型空输出和 SDK 异常均保留失败记录。模型池在各个 ASR 子进程内按角色和来源复用实例；加载失败归还名额，后续任务按既有重试预算运行。
 
 整场总结等待活动任务收尾，终态缺口允许生成“部分完成”报告并列出缺失片段、时间和原因；后台扫描已结束场次，手动重试、补齐转写后重新生成并标明补齐完成，无需打开时间线触发。超时预算与角色并发详见[配置参考](../guide/configuration.md#asr-与-llm-有限等待)。

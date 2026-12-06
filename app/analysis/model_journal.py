@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
-from app.analysis.editorial_contracts import ModelAttempt, ModelProtocol, ModelPurpose, TokenUsage
+from app.analysis.editorial_contracts import CloudEvidenceReceipt, ModelAttempt, ModelProtocol, ModelPurpose, TokenUsage
 from app.analysis.search_contracts import SearchEvidence
 from app.db.entities import AppSetting, SystemLog
 from app.db.session import get_session
@@ -69,6 +69,7 @@ class ModelRequestRecord(BaseModel):
     usage: TokenUsage = Field(default_factory=TokenUsage)
     attempt: ModelAttempt | None = None
     search: SearchEvidence | None = None
+    cloud_evidence: CloudEvidenceReceipt | None = None
 
     @model_validator(mode="after")
     def validate_output_limit(self) -> ModelRequestRecord:
@@ -227,13 +228,22 @@ class ModelRequestJournal:
             self._log(db, record, "model_request_started", "模型请求已登记；收到用量前费用未知，中断后需核对服务端记录")
         self._state = state
 
-    def receipt(self, operation_id: str, number: int, usage: TokenUsage, request_id: str | None) -> None:
+    def receipt(
+        self,
+        operation_id: str,
+        number: int,
+        usage: TokenUsage,
+        request_id: str | None,
+        *,
+        cloud_evidence: CloudEvidenceReceipt | None = None,
+    ) -> None:
         """费用结算和业务验证之前保存实际回执，不包含响应正文。"""
         with self._write() as db:
             row, record = self._read(db, operation_id, number)
             updated = record.model_copy(
                 update={
                     "state": "response_received",
+                    "cloud_evidence": cloud_evidence,
                     "received_at": datetime.now(UTC),
                     "usage": usage,
                     "request_id": request_id,
@@ -259,6 +269,7 @@ class ModelRequestJournal:
                 update={
                     "state": "finished",
                     "finished_at": datetime.now(UTC),
+                    "cloud_evidence": attempt.cloud_evidence,
                     "usage": attempt.usage,
                     "request_id": attempt.request_id,
                     "attempt": attempt,
@@ -302,6 +313,8 @@ class ModelRequestJournal:
                         "model": record.model,
                         "state": record.state,
                         "estimated_cost_usd": record.usage.estimated_cost_usd,
+                        "prompt_cache_hit_tokens": record.usage.prompt_cache_hit_tokens,
+                        "prompt_cache_miss_tokens": record.usage.prompt_cache_miss_tokens,
                     },
                     ensure_ascii=False,
                     allow_nan=False,

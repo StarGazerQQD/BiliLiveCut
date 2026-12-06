@@ -227,6 +227,39 @@ def test_contiguous_recording_range_includes_recorded_following_segments() -> No
     )
 
 
+@pytest.mark.parametrize(
+    ("duration", "next_start", "extra_start", "expected_end"),
+    [
+        (9.5, 10, None, 9.5),
+        (10, 10.5, None, 10),
+        (11, 10, None, 10),
+        (10, 10, 16, 16),
+    ],
+)
+def test_candidate_context_stops_at_the_first_unrenderable_boundary(
+    duration: float, next_start: float, extra_start: float | None, expected_end: float
+) -> None:
+    from app.db.entities import RawSegment
+
+    base = datetime(2026, 8, 2, tzinfo=UTC)
+    intervals = [(0.0, 10.0, duration), (next_start, 20.0, 20.0 - next_start)]
+    if extra_start is not None:
+        intervals.append((extra_start, 30.0, 30.0 - extra_start))
+    segments = [
+        RawSegment(
+            id=index + 1,
+            session_id=1,
+            seq=index,
+            file_path=f"{index}.ts",
+            start_ts=base + timedelta(seconds=start),
+            end_ts=base + timedelta(seconds=end),
+            duration_s=length,
+        )
+        for index, (start, end, length) in enumerate(intervals)
+    ]
+    assert contiguous_recording_range(segments, segments[0]) == (base, base + timedelta(seconds=expected_end))
+
+
 def test_default_thresholds_are_candidate_friendly_without_schema_drift() -> None:
     """推荐阈值来自应用配置，表模型默认值保持兼容已有 Schema 指纹。"""
     settings = Settings(_env_file=None)

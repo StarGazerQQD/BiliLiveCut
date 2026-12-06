@@ -5,14 +5,14 @@
 [![License](https://img.shields.io/github/license/StarGazerQQD/BiliLiveCut)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-online-00AEEC?logo=readthedocs&logoColor=white)](https://stargazerqqd.github.io/BiliLiveCut/)
 
-**当前版本：V0.1.20.6 Alpha** (`0.1.20.6-alpha`) · [更新记录](https://stargazerqqd.github.io/BiliLiveCut/releases/current.html)
+**当前版本：V0.2.0 Alpha** (`0.2.0-alpha`) · [更新记录](CHANGELOG.md)
 
 面向 Bilibili 直播的自动切片工具：**录制 → 转写 → 识别高光 → 人工审核 → 生成切片与文案 → 可选上传**。通过 Web 控制台管理直播间、录制场次、转写、候选和成品。
 
 ## 核心功能
 
 - **开播自动录制与分析**：按直播间开启自动化或预约录制，运行期间同步直播间标题。
-- **本地多引擎语音处理**：Fun-ASR-Nano、Paraformer、Whisper 负责转写与回退，SenseVoice 提供辅助特征；也可显式选择 OpenAI 兼容远程转写；可选大模型整理正文和生成文案。
+- **语音处理**：默认使用 Fun-ASR-Nano 与独立 Silero VAD。可选 Qwen3-ASR-0.6B 作为主引擎，或添加 SenseVoice 辅助事件。另可显式选择 OpenAI 兼容远程转写。
 - **已有录播分析**：独立页面批量选择视频与可选 XML、JSON、SRT、ASS 弹幕，按文件名配对并顺序上传，预处理后由所选 ASR 引擎转写，再按配置提交 LLM 分析，支持继续上传和失败重试。
 - **弹幕烧录**：独立于 ASR 字幕，支持滚动、顶部与下方样式及字号、颜色、不透明度和密度设置，按场次时间轴用于主片和派生版本。
 - **场次高光时间线**：融合弹幕、音频、语音与趋势信号识别事件，支持跨连续分段的动态剪辑边界。
@@ -31,7 +31,7 @@
 2. 按 [Portable 小白使用说明](https://stargazerqqd.github.io/BiliLiveCut/guide/portable.html) 完成启动和模型准备。两种发行包均不含 ASR 模型，可在线下载，或使用单独的 Engine Pack。
 3. 在 Web 控制台添加已获授权的直播间，开始录制；需要无人值守时开启“开播后自动录制并分析”。
 
-Engine Pack 的本地构建与导入方式见 [Portable 构建说明](https://stargazerqqd.github.io/BiliLiveCut/development/portable.html)。模型包约 5.5 GiB，GitHub Release 不提供该文件。
+0.2.0 Alpha 首次安装准备 Fun-ASR-Nano-2512 和 Silero VAD。Qwen3-ASR-0.6B 与 SenseVoice-Small 按需补装。离线部署可自行构建完整 Engine Pack，文件大小和校验值以该次构建的清单为准。[Portable 构建与导入说明](packaging/portable/README.md)
 
 ### 源码运行
 

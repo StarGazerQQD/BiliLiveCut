@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta, tzinfo
+from pathlib import Path
 
 import httpx
 import pytest
@@ -83,6 +84,114 @@ def run_one() -> summaries.SegmentSummaryClaim:
     assert claim is not None
     assert summaries.execute_segment_summary_claim(claim)
     return claim
+
+
+def test_knowledge_switch_and_withdrawal_survive_summary_reanalysis(service: list[dict[str, object]]) -> None:
+    from app.analysis.knowledge import decide, set_automatic, versions
+    from app.analysis.knowledge_search import search
+    from app.web.services.transcripts import correct_transcript
+
+    _, (segment,) = seed(["甲"])
+    run_one()
+    with get_session() as db:
+        assert search(db, "admin").total == 0
+        set_automatic(db, True)
+        tid = db.exec(select(Transcript.id).where(Transcript.segment_id == segment)).one()
+    correct_transcript(tid, "乙")
+    run_one()
+    with get_session() as db:
+        (entry,) = search(db, "admin").items
+        assert entry.origin == "model" and entry.evidence[0].revision and entry.operation
+        decide(db, entry.entry, 1, "withdraw", "admin")
+    correct_transcript(tid, "甲")
+    run_one()
+    with get_session() as db:
+        assert [v.decision for v in versions(db, entry.entry)] == ["pending", "withdrawn"]
+        assert search(db, "admin").total == 1
+        set_automatic(db, False)
+    correct_transcript(tid, "丙")
+    run_one()
+    with get_session() as db:
+        assert search(db, "admin").items[0].decision == "withdrawn"
+
+
+def test_frozen_summary_tracks_three_revisions_sc_and_earlier_time(service: list[dict[str, object]]) -> None:
+    from app.db.entities import Danmaku, DanmakuType
+    from app.web.services.source_replay import replay
+    from app.web.services.transcripts import correct_transcript
+
+    sid, (seg,) = seed(["甲"])
+    with get_session() as db:
+        row = db.get_one(RawSegment, seg)
+        row.file_path = f"raw/session_{sid}/part.ts"
+        db.add(row)
+        tid = db.exec(select(Transcript.id).where(Transcript.segment_id == seg)).one()
+        msg = Danmaku(session_id=sid, room_id=1, msg_type=DanmakuType.SUPERCHAT, content="乙")
+        db.add(msg)
+        db.flush()
+        mid = msg.id
+    run_one()
+    first = replay(sid, seg, "current", None)
+    assert first.frozen and first.selected
+    cutoff = first.frozen.available_at
+    correct_transcript(tid, "乙", aliases={"甲": "乙"}, source_message_ids=[mid, mid])
+    run_one()
+    second = replay(sid, seg, "current", None)
+    assert second.selected and second.frozen
+    assert len(second.selected.correction_sources) == 1
+    assert second.evidence_roots == second.consumed_roots
+    assert second.evidence_roots.count(second.selected.correction_sources[0]) == 1
+    correct_transcript(tid, "甲", learn_dictionary=False)
+    now = replay(sid, seg, "current", None)
+    assert [rev.text for rev in now.revisions] == ["甲", "乙", "甲"]
+    a, b, c = now.revisions
+    assert len({a.id, b.id, c.id}) == 3
+    assert (a.previous, b.previous, c.previous) == (None, a.id, b.id)
+    past = replay(sid, seg, "as_of", cutoff)
+    assert past.selected == a and past.frozen == first.frozen and past.revisions == [a]
+    corrected = replay(sid, seg, "corrected", second.frozen.available_at)
+    assert corrected.selected == c and corrected.sources[0].consumed == b
+    assert corrected.consumed_roots == second.consumed_roots
+    assert b.correction_sources[0] not in corrected.evidence_roots
+    assert replay(sid, seg, "current", None) == now
+    for mode in ("as_of", "corrected"):
+        earlier = replay(sid, seg, mode, datetime(2000, 1, 1, tzinfo=UTC))
+        assert not earlier.revisions and not earlier.selected and not earlier.sources[0].media_url
+    assert len(service) == 2
+
+
+def test_replay_distinguishes_missing_and_replaced_source_files(
+    service: list[dict[str, object]], tmp_path: Path
+) -> None:
+    from app.recording.session_storage import OWNER_FILE, OWNER_PREFIX
+    from app.web.services.source_replay import replay
+    from app.web.services.transcripts import TranscriptNotFoundError
+
+    sid, (seg,) = seed(["原文"])
+    folder = tmp_path / "storage" / "raw" / f"session_{sid}"
+    folder.mkdir(parents=True, exist_ok=True)
+    marker = folder / OWNER_FILE
+    marker.write_text("a" * 32 + "\n", encoding="ascii", newline="")
+    media = folder / "part.ts"
+    media.write_bytes(b"fixture")
+    with get_session() as db:
+        row = db.get_one(RawSegment, seg)
+        row.file_path = str(media)
+        db.add_all([row, AppSetting(key=f"{OWNER_PREFIX}{sid}", value="a" * 32)])
+    run_one()
+    assert replay(sid, seg, "current", None).sources[0].state == "available"
+    marker.write_text("b" * 32 + "\n", encoding="ascii", newline="")
+    ambiguous = replay(sid, seg, "current", None).sources[0]
+    assert ambiguous.state == "ambiguous" and ambiguous.media_url is None
+    marker.write_text("a" * 32 + "\n", encoding="ascii", newline="")
+    media.unlink()
+    missing = replay(sid, seg, "current", None).sources[0]
+    assert missing.state == "transcript_only" and missing.selected.text == "原文"
+    with get_session() as db:
+        db.delete(db.get_one(RawSegment, seg))
+    assert replay(sid, seg, "current", None).sources[0].selected.id == missing.selected.id
+    with pytest.raises(TranscriptNotFoundError):
+        replay(sid + 1, seg, "current", None)
 
 
 def test_summary_uses_committed_originals_in_recording_order_and_keeps_asr(service: list[dict[str, object]]) -> None:
@@ -179,6 +288,7 @@ def test_late_release_cannot_revoke_a_committed_success(service: list[dict[str, 
 
 def test_terminal_predecessor_gap_wakes_waiting_queue_without_a_transcript(service: list[dict[str, object]]) -> None:
     from app.db.entities import SegmentTask, TaskStatus
+    from app.web.services.source_replay import replay
 
     session, ids = seed([None, "缺失片段之后的原文。"])
     assert summaries.claim_pending_segment_summary() is None
@@ -188,6 +298,16 @@ def test_terminal_predecessor_gap_wakes_waiting_queue_without_a_transcript(servi
     assert run_one().step.segment_id == ids[1]
     payload = json.loads(service[0]["messages"][1]["content"])
     assert payload["history"][0]["gap"] and payload["history"][0]["segment_id"] == ids[0]
+    with get_session() as db:
+        db.add(Transcript(segment_id=ids[0], final_text="稍后补录的前段。"))
+    cutoff = datetime.now(UTC)
+    original = replay(session, ids[1], "as_of", cutoff)
+    assert original.frozen
+    gap = next(source for source in original.sources if source.role == "history")
+    assert gap.selected is None and gap.consumed is None
+    corrected = replay(session, ids[1], "corrected", cutoff)
+    updated = next(source for source in corrected.sources if source.role == "history")
+    assert updated.selected and updated.selected.text == "稍后补录的前段。" and updated.consumed is None
 
 
 @pytest.mark.parametrize("resume", ["direct", "release", "restart"])
@@ -197,7 +317,7 @@ def test_forced_failure_preserves_same_source_success_and_separate_error(
     resume: str,
 ) -> None:
     session, ids = seed(["有效原文。"])
-    run_one()
+    published = run_one()
 
     async def invalid(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
         service.append(json.loads(request.content))
@@ -222,6 +342,14 @@ def test_forced_failure_preserves_same_source_success_and_separate_error(
         assert view["summary_status"] == "ready" and view["context_summary"] == "本段继续讨论赛制。"
         assert view["summary_error"] == "invalid_output"
     assert summaries.claim_pending_segment_summary() is None
+    with get_session() as db:
+        tail = RawSegment(session_id=session, seq=1, file_path="raw/next.ts", start_ts=datetime(2026, 11, 6, 0, 5))
+        db.add(tail)
+        db.flush()
+        db.add(Transcript(segment_id=tail.id, final_text="沿用可核查的前文。"))
+        summaries.request_segment_summary(db, session)
+    downstream = summaries.claim_pending_segment_summary()
+    assert downstream and downstream.parent_operation == published.step.operation_id
 
 
 def test_memory_cannot_cite_future_or_unknown_sources(service: list[dict[str, object]]) -> None:
@@ -458,6 +586,11 @@ def test_following_asr_revises_waiting_summary_without_consuming_future_memory(
     assert following.step.segment_id != ids[0]
     assert summaries.claim_pending_segment_summary() is None
     assert len(service) == 3
+    from app.web.services.source_replay import replay
+
+    history = replay(session, ids[0], "current", None)
+    later = next(item for item in history.sources if item.role == "following")
+    assert later.consumed and later.consumed.chains().isdisjoint(history.consumed_roots)
 
 
 def test_capacity_rollover_compresses_then_keeps_overlap_originals(service: list[dict[str, object]]) -> None:
@@ -491,6 +624,18 @@ def test_capacity_rollover_compresses_then_keeps_overlap_originals(service: list
     assert last["memory"]
     with get_session() as db:
         assert summaries.segment_summary_view(db, session, ids[-1])["summary_status"] == "ready"
+        from app.analysis.summary_history import frozen_summaries
+
+        recorded = [f for seg in ids for f in frozen_summaries(db, session, seg)]
+        compact = [f for f in recorded if f.stage == "compact"]
+        assert len(compact) == len(compressions)
+        for event, request in zip(compact, compressions, strict=True):
+            assert event.input_memory == request["memory"]
+            assert [s.segment_id for s in event.sources if s.role == "history"] == [
+                c["segment_id"] for c in request["history"]
+            ]
+            summary = next(f for f in recorded if f.stage == "summary" and f.compact_operation == event.operation)
+            assert summary.input_memory == event.output_memory
 
 
 def test_restart_after_compression_reuses_paid_checkpoint(

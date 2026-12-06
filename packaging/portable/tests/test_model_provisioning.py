@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -25,37 +26,63 @@ def _write_files(root: Path, relative_paths: list[str], payload: bytes = b"fixtu
         target.write_bytes(payload)
 
 
-def _create_minimal_engine(engine: Any, models_dir: Path) -> None:
-    target = models_dir / engine.engine_id
-    target.mkdir(parents=True, exist_ok=True)
-    _write_files(target, list(engine.required_files))
+@pytest.mark.parametrize("corruption", ["truncated", "same-size", "missing-component"])
+def test_resume_validates_pinned_bytes_and_nested_components(tmp_path: Path, corruption: str) -> None:
+    from blc_portable.launcher.model_downloader import _staging_complete
+    from blc_portable.payload.manifest import RELEASE_VERSION, SOURCE_COMMIT_FULL
+
+    marker = tmp_path / ".provision-complete.json"
+    marker.write_text(
+        json.dumps(
+            {"release_version": RELEASE_VERSION, "source_commit": SOURCE_COMMIT_FULL, "content_fingerprint": "abc"}
+        ),
+        encoding="utf-8",
+    )
+    _write_files(tmp_path, ["model.bin", "tokenizer/config.json"])
+    definition = {
+        "required_files": ["model.bin"],
+        "files": {"model.bin": {"size": 7, "sha256": hashlib.sha256(b"fixture").hexdigest()}},
+        "component_dirs": ["tokenizer"],
+    }
+    assert _staging_complete(tmp_path, marker, "abc", definition)
+    if corruption == "missing-component":
+        (tmp_path / "tokenizer/config.json").unlink()
+    else:
+        (tmp_path / "model.bin").write_bytes(b"damaged" if corruption == "same-size" else b"bad")
+    assert not _staging_complete(tmp_path, marker, "abc", definition)
+
+
+def test_retry_keeps_valid_downloads_and_replaces_only_damaged_staging(tmp_path: Path) -> None:
+    from blc_portable.launcher.model_downloader import _discard_damaged_downloads
+
+    staging = tmp_path / ".model-staging/qwen"
+    _write_files(staging, ["config.json", "weights.bin"])
+    _write_files(tmp_path / "models/qwen", ["weights.bin"])
+    expected = {"size": 7, "sha256": hashlib.sha256(b"fixture").hexdigest()}
+    (staging / "weights.bin").write_bytes(b"damaged")
+    definition = {"files": {"config.json": expected, "weights.bin": expected}}
+    _discard_damaged_downloads(tmp_path / ".model-staging", staging, definition)
+    assert (staging / "config.json").read_bytes() == b"fixture"
+    assert not (staging / "weights.bin").exists()
+    assert (tmp_path / "models/qwen/weights.bin").read_bytes() == b"fixture"
 
 
 def test_completed_engine_staging_resumes_without_network(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
     """A completed fingerprint staging directory survives restart and commits offline."""
     from blc_portable.engine_pack.identity import desired_engine_records
-    from blc_portable.engine_pack.installer import install_engine_from_staging
     from blc_portable.launcher import model_downloader
     from model_catalog import load_engines
 
     engines = load_engines()
-    for engine in engines[1:]:
-        staged = tmp_path / ".seed" / engine.engine_id
-        _write_files(staged, list(engine.required_files))
-        install_engine_from_staging(tmp_path, engine.engine_id, staged)
-
     desired = desired_engine_records(engines)
-    whisper = engines[0]
-    fingerprint = str(desired[whisper.engine_id]["content_fingerprint"])
+    nano = next(engine for engine in engines if engine.engine_id == "funasr_nano")
+    fingerprint = str(desired[nano.engine_id]["content_fingerprint"])
     from blc_portable.payload.manifest import RELEASE_VERSION, SOURCE_COMMIT_FULL
 
     staging = (
-        tmp_path
-        / ".model-staging"
-        / f"{RELEASE_VERSION}-{SOURCE_COMMIT_FULL}"
-        / f"{whisper.engine_id}-{fingerprint[:16]}"
+        tmp_path / ".model-staging" / f"{RELEASE_VERSION}-{SOURCE_COMMIT_FULL}" / f"{nano.engine_id}-{fingerprint[:16]}"
     )
-    _write_files(staging, list(whisper.required_files))
+    _write_files(staging, [*nano.required_files, "Qwen3-0.6B/config.json"])
     (staging / ".provision-complete.json").write_text(
         json.dumps(
             {
@@ -80,8 +107,8 @@ def test_completed_engine_staging_resumes_without_network(tmp_path: Path, monkey
     result = model_downloader.download_all_engines(tmp_path, config_dir=_portable_dir / "config")
 
     assert result["network_requests"] == 0
-    assert result["resumed_staging"] == ["whisper"]
-    assert (tmp_path / "models" / "whisper" / whisper.required_files[0]).is_file()
+    assert result["resumed_staging"] == ["funasr_nano"]
+    assert (tmp_path / "models" / "funasr_nano" / nano.required_files[0]).is_file()
 
 
 def test_later_download_failure_preserves_earlier_engine_success(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
@@ -90,24 +117,26 @@ def test_later_download_failure_preserves_earlier_engine_success(tmp_path: Path,
     from blc_portable.launcher import model_downloader
     from model_catalog import get_engine_by_id
 
-    whisper = get_engine_by_id("whisper")
-    assert whisper is not None
+    nano = get_engine_by_id("funasr_nano")
+    assert nano is not None
 
-    def fake_hf(_repo: str, target: Path, _revision: str | None, _mirror: str | None) -> None:
-        _write_files(target, list(whisper.required_files))
+    def download_nano(_repo: str, target: Path, _revision: str) -> None:
+        _write_files(target, [*nano.required_files, "Qwen3-0.6B/config.json"])
 
-    def fail_modelscope(*_args: object, **_kwargs: object) -> None:
+    def fail_qwen(*_args: object, **_kwargs: object) -> None:
         raise RuntimeError("injected second-engine failure")
 
-    monkeypatch.setattr(model_downloader, "_download_hf_model", fake_hf)
-    monkeypatch.setattr(model_downloader, "_download_ms_model", fail_modelscope)
+    monkeypatch.setattr(model_downloader, "_download_ms_model", download_nano)
+    monkeypatch.setattr(model_downloader, "_download_hf_model", fail_qwen)
 
     with pytest.raises(RuntimeError, match="injected second-engine failure"):
-        model_downloader.download_all_engines(tmp_path, config_dir=_portable_dir / "config")
+        model_downloader.download_all_engines(
+            tmp_path, config_dir=_portable_dir / "config", optional_models=("qwen3_asr",)
+        )
 
     reusable, _ = reusable_engine_ids(tmp_path / "models", full_rehash=True)
-    assert "whisper" in reusable
-    assert (tmp_path / "models" / "whisper").is_dir()
+    assert reusable == {"funasr_nano"}
+    assert (tmp_path / "models" / "funasr_nano").is_dir()
 
 
 def test_fingerprint_ignores_display_and_release_metadata() -> None:
@@ -129,23 +158,26 @@ def test_repair_rehashes_and_downloads_only_damaged_engine(tmp_path: Path, monke
     from blc_portable.launcher import model_downloader
     from model_catalog import load_engines
 
-    engines = load_engines()
+    engines = [e for e in load_engines() if e.engine_id in {"funasr_nano", "sensevoice"}]
     for engine in engines:
         staging = tmp_path / "seed" / engine.engine_id
-        _write_files(staging, list(engine.required_files))
+        _write_files(
+            staging,
+            [*engine.required_files, *(f"{c.target_subdir}/config.json" for c in engine.third_party_components)],
+        )
         install_engine_from_staging(tmp_path, engine.engine_id, staging)
-    whisper = next(engine for engine in engines if engine.engine_id == "whisper")
-    damaged = tmp_path / "models/whisper" / whisper.required_files[0]
+    auxiliary = next(engine for engine in engines if engine.engine_id == "sensevoice")
+    damaged = tmp_path / "models/sensevoice" / auxiliary.required_files[0]
     damaged.write_bytes(b"damaged")  # 与 fixture 等长，快速大小检查无法辨识。
     calls: list[str] = []
 
-    def download(repo: str, target: Path, revision: str | None, mirror: str | None) -> None:
+    def download(repo: str, target: Path, revision: str) -> None:
         calls.append(repo)
-        _write_files(target, list(whisper.required_files))
+        _write_files(target, list(auxiliary.required_files))
 
-    monkeypatch.setattr(model_downloader, "_download_hf_model", download)
+    monkeypatch.setattr(model_downloader, "_download_ms_model", download)
     monkeypatch.setattr(
-        model_downloader, "_download_ms_model", lambda *args: pytest.fail("intact engine must be reused")
+        model_downloader, "_download_hf_model", lambda *args: pytest.fail("unselected Qwen must be omitted")
     )
     result = model_downloader.provision_models(
         tmp_path,
@@ -158,5 +190,5 @@ def test_repair_rehashes_and_downloads_only_damaged_engine(tmp_path: Path, monke
         fallback_online=False,
         repair=True,
     )
-    assert result["installed_engines"] == ["whisper"] and len(calls) == 1
+    assert result["installed_engines"] == ["sensevoice"] and calls == [auxiliary.repository]
     assert damaged.read_bytes() == b"fixture"

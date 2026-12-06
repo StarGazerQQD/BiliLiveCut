@@ -11,6 +11,7 @@ import pytest
 from sqlmodel import select
 
 from app.analysis.editorial_reanalysis import commit_reanalysis, compute_reanalysis
+from app.analysis.knowledge import KnowledgeConflict
 from app.analysis.reanalysis import queue_session_reanalysis
 from app.analysis.reanalysis_targets import (
     ReanalysisSelection,
@@ -18,6 +19,7 @@ from app.analysis.reanalysis_targets import (
     list_reanalysis_targets,
     preview_reanalysis,
 )
+from app.analysis.reanalysis_versions import editions, restore
 from app.db.entities import (
     AppSetting,
     HighlightCandidate,
@@ -309,6 +311,8 @@ async def test_persistent_job_atomically_updates_result_and_deduplicates_active_
         assert len(calls) == 3
         with get_session() as db:
             assert db.get(HighlightCandidate, candidate.id).status == "rejected"
+            operation = json.loads(db.get(AppSetting, f"model_operation:v1:{first['id']}").value)
+            assert operation["request_count"] == 3 and operation["target"] == "editorial_reanalysis"
     finally:
         await manager.stop()
 
@@ -334,6 +338,49 @@ def test_rejected_legacy_window_can_become_candidate_without_losing_window_recor
         candidate = db.exec(select(HighlightCandidate)).one()
         record = json.loads(db.get(AppSetting, f"editorial_segment:{segment_id}").value)
         assert len(record["windows"]) == 1 and record["windows"][0]["candidate_id"] == candidate.id
+        (change,) = editions(db, candidate.session_id, 0, 10)
+        assert change.before.status is None and change.after.status == candidate.status
+        restored = restore(db, candidate.session_id, change.group, 1, "before", 1, "编辑")
+        assert restored.revision == 2 and restored.after.window["linked"] is False
+        assert candidate.status == "rejected"
+        reapplied = restore(db, candidate.session_id, change.group, 1, "after", 2, "编辑")
+        assert reapplied.after == restored.before
+
+
+def test_restore_compares_exact_version_and_protects_approval(
+    temp_db: None, pcm_wav: Path, monkeypatch: MonkeyPatch
+) -> None:
+    from app.clipping.approved_sources import freeze
+    from app.db.entities import ReviewStatus
+
+    hid, _ = _seed(pcm_wav)
+    _service(monkeypatch, "recommend")
+    candidate = score_hotspot_event(hid)
+    assert candidate and candidate.id
+    sid = candidate.session_id
+    _service(monkeypatch, "reject")
+    drafts = compute_reanalysis(_targets(), cancelled=lambda: False)
+    with get_session() as db:
+        assert commit_reanalysis(db, drafts, actor="甲")["updated"] == 1
+    with get_session() as db:
+        (first,) = editions(db, sid, 0, 10)
+        assert first.actor == "甲" and first.before.status != first.after.status
+        reverted = restore(db, sid, first.group, 1, "before", 1, "乙")
+        assert reverted.after.candidate and reverted.after.candidate["status"] == first.before.status
+        with pytest.raises(KnowledgeConflict, match="版本已更新"):
+            restore(db, sid, first.group, 1, "after", 1, "丙")
+    with get_session() as db:
+        redone = restore(db, sid, first.group, 1, "after", 2, "乙")
+        assert redone.after == reverted.before
+        event = db.exec(select(HighlightEvent)).one()
+        row = db.get_one(HighlightCandidate, candidate.id)
+        event.review_status = ReviewStatus.APPROVED_SOLO
+        freeze(db, row, event)
+    with get_session() as db:
+        assert list_reanalysis_targets(db, sid)[0].protection == "approved_draft"
+        assert len(editions(db, sid, 0, 10)) == 3
+        with pytest.raises(KnowledgeConflict):
+            restore(db, sid, first.group, 1, "before", 3, "丙")
 
 
 def test_reanalysis_batch_shares_attempt_budget(
@@ -353,6 +400,101 @@ def test_reanalysis_batch_shares_attempt_budget(
     drafts = compute_reanalysis(_targets(), cancelled=lambda: False)
     assert len(calls) == 3
     assert drafts[0].payload is not None and drafts[1].skip_reason == "attempt_budget"
+
+
+def test_rebuilt_versions_restore_only_in_selected_session_copy(
+    temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from sqlalchemy import URL
+    from sqlmodel import Session, create_engine
+
+    from app.recording.library_rebuild import LibraryRebuild, LibrarySource, rebuild_library
+
+    root = tmp_path / "storage"
+    media = root / "raw" / "session_1" / "original.wav"
+    media.parent.mkdir(parents=True, exist_ok=True)
+    media.write_bytes(pcm_wav.read_bytes())
+    hid, _ = _seed(media)
+    _service(monkeypatch, "recommend")
+    candidate = score_hotspot_event(hid)
+    assert candidate
+    _service(monkeypatch, "reject")
+    drafts = compute_reanalysis(_targets(), cancelled=lambda: False)
+    with get_session() as db:
+        assert commit_reanalysis(db, drafts)["updated"] == 1
+    sources = []
+    with closing(sqlite3.connect(tmp_path / "test.db")) as src:
+        for filename in ("left.db", "right.db"):
+            with closing(sqlite3.connect(tmp_path / filename)) as dst:
+                src.backup(dst)
+            sources.append(LibrarySource(database=tmp_path / filename, storage=root))
+    rebuilt = rebuild_library(LibraryRebuild(sources=sources), tmp_path / "result")
+    engine = create_engine(URL.create("sqlite", database=str(rebuilt.database)))
+    try:
+        with Session(engine) as db:
+            left, right = db.exec(select(HighlightCandidate).order_by(HighlightCandidate.id)).all()
+            (one,) = editions(db, left.session_id, 0, 10)
+            (other,) = editions(db, right.session_id, 0, 10)
+            assert one.group == other.group and one.revision == other.revision == 1
+            restored = restore(db, right.session_id, other.group, 1, "before", 1, "编辑")
+            assert restored.group == other.group and restored.revision == 2
+            assert left.status == "rejected" and right.status == other.before.status
+            assert len(editions(db, left.session_id, 0, 10)) == 1
+    finally:
+        engine.dispose()
+
+
+def test_hotspot_restored_to_unselected_can_be_recommended_again(
+    temp_db: None, pcm_wav: Path, monkeypatch: MonkeyPatch
+) -> None:
+    hid, _ = _seed(pcm_wav)
+    _service(monkeypatch, "reject")
+    assert score_hotspot_event(hid) is None
+    _service(monkeypatch, "recommend")
+    drafts = compute_reanalysis(_targets(), cancelled=lambda: False)
+    with get_session() as db:
+        result = commit_reanalysis(db, drafts)
+        candidate = db.exec(select(HighlightCandidate)).one()
+        sid, cid = candidate.session_id, candidate.id
+        assert result["updated"] == 1
+        (first,) = editions(db, sid, 0, 10)
+        restore(db, sid, first.group, 1, "before", 1, "编辑")
+        assert db.get_one(HotspotEvent, hid).candidate_id is None
+    (target,) = _targets()
+    assert target.kind == "hotspot" and target.candidate_id is None
+    drafts = compute_reanalysis([target], cancelled=lambda: False)
+    with get_session() as db:
+        assert commit_reanalysis(db, drafts)["updated"] == 1
+        assert db.get_one(HotspotEvent, hid).candidate_id == cid
+        assert db.exec(select(HighlightCandidate)).one().status != "rejected"
+
+
+def test_changed_media_and_previous_transcript_cannot_be_restored(
+    temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    media = tmp_path / "restore-input.wav"
+    media.write_bytes(pcm_wav.read_bytes())
+    hid, _ = _seed(media)
+    _service(monkeypatch, "recommend")
+    candidate = score_hotspot_event(hid)
+    assert candidate
+    with get_session() as db:
+        subtitle = db.exec(select(Transcript)).one()
+        subtitle.final_text = "修改后核实的文字"
+        subtitle.words_json = None
+    _service(monkeypatch, "reject")
+    drafts = compute_reanalysis(_targets(), cancelled=lambda: False)
+    with get_session() as db:
+        assert commit_reanalysis(db, drafts)["updated"] == 1
+        (first,) = editions(db, candidate.session_id, 0, 10)
+        with pytest.raises(KnowledgeConflict, match="依据"):
+            restore(db, candidate.session_id, first.group, 1, "before", 1, "编辑")
+    media.rename(media.with_suffix(".unavailable"))
+    with get_session() as db, pytest.raises(KnowledgeConflict, match="依据"):
+        restore(db, candidate.session_id, first.group, 1, "after", 1, "编辑")
 
 
 @pytest.mark.asyncio
@@ -399,6 +541,53 @@ async def test_cancel_during_remote_response_prevents_business_commit(
     finally:
         release.set()
         await manager.stop()
+
+
+@pytest.mark.parametrize("legacy_queue", [False, True])
+def test_pipeline_reclaim_preserves_reanalysis_deadline_and_budget(
+    temp_db: None, pcm_wav: Path, monkeypatch: MonkeyPatch, legacy_queue: bool
+) -> None:
+    from app.core.config import settings
+    from app.pipeline.lease import LeaseLostError, TaskLease
+    from app.pipeline.workers.analyze import run_analyze
+
+    hotspot_id, _ = _seed(pcm_wav)
+    _service(monkeypatch, "recommend")
+    candidate = score_hotspot_event(hotspot_id)
+    assert queue_session_reanalysis(candidate.session_id, reason="更新条件").queued == 1
+    with get_session() as db:
+        task = db.exec(select(SegmentTask)).one()
+        task_id = task.id
+        queued = json.loads(task.context_json)
+        original_id = queued["reanalysis"]["operation_id"]
+        if legacy_queue:
+            del queued["reanalysis"]["operation_id"]
+            task.context_json = json.dumps(queued)
+        task.stage, task.claimed_by, task.lease_token = TaskStatus.ANALYZING, "worker", "old"
+        db.add(task)
+    monkeypatch.setattr(settings, "editorial_model_max_attempts", 3)
+    calls = _service(monkeypatch, "reject")
+    previous = TaskLease(task_id, "worker", "old", TaskStatus.ANALYZING)
+    assert analyze_compute(task_id, lease=previous)["reanalysis_results"][0].payload
+    assert len(calls) == 3
+    with get_session() as db:
+        records = db.exec(select(AppSetting).where(AppSetting.key.startswith("model_operation:v1:"))).all()
+        state = next(
+            json.loads(r.value) for r in records if json.loads(r.value)["target"] == f"task:{task_id}:reanalysis"
+        )
+        assert state["request_count"] == 3
+        if not legacy_queue:
+            assert state["operation_id"] == original_id
+        task = db.get(SegmentTask, task_id)
+        task.lease_token = "new"
+        db.add(task)
+    with pytest.raises(LeaseLostError):
+        run_analyze(previous)
+    resumed = analyze_compute(task_id, lease=TaskLease(task_id, "worker", "new", TaskStatus.ANALYZING))
+    assert resumed["reanalysis_results"][0].skip_reason == "attempt_budget"
+    assert len(calls) == 3
+    with get_session() as db:
+        assert json.loads(db.get(AppSetting, f"model_operation:v1:{state['operation_id']}").value) == state
 
 
 def test_lost_pipeline_lease_cannot_commit_reanalysis(

@@ -128,16 +128,16 @@ class Settings(BaseSettings):
     require_authorization: bool = True
     bilibili_cookie: str = Field(default="", repr=False)
 
-    # ---------- AI:语音转写(本地 Whisper,境内可用) ----------
+    # 读取历史 Whisper 配置，供升级时辨认原有设置。
     whisper_model: str = "small"
     whisper_device: str = "cpu"
     whisper_compute_type: str = "int8"
-    # V0.1.13: ASR 资源检查策略 — "strict"=资源不足抛异常, "warn"=仅警告
+    # 保留旧 .env 的配置读取兼容。
     asr_resource_policy: Literal["strict", "warn"] = "warn"
 
     # ---------- AI:多引擎 ASR 流水线 (V0.1.12) ----------
     # 只有显式选择 openai_compatible 才上传音频到远程转写服务。
-    asr_primary: Literal["funasr_nano", "paraformer", "whisper", "openai_compatible"] = "funasr_nano"
+    asr_primary: Literal["funasr_nano", "qwen3_asr", "openai_compatible", "paraformer", "whisper"] = "funasr_nano"
     asr_remote_route_id: str = Field(
         default="",
         max_length=128,
@@ -175,16 +175,14 @@ class Settings(BaseSettings):
         default=300, ge=1, le=600, description="远程音频分块秒数，单块最多 600 秒且低于 20 MB。"
     )
     # 辅助特征提取: SenseVoice-Small (情感/笑声/音乐/事件)
-    asr_sensevoice: bool = True
-    # 低置信度复核: Fun-ASR-Nano
+    asr_sensevoice: bool = False
+    # 读取历史复核和回退设置，当前主引擎显式选择。
     asr_funasr_review: bool = True
-    # 最终兜底: Whisper (large-v3 / turbo), 保留切换
     asr_fallback_whisper: bool = True
-    # V0.1.12.2: 统一复核风险阈值 (0-1, review_risk_score >= 此值触发复核)
     asr_review_risk_threshold: float = 0.65
     # V0.1.12.2: SenseVoice 使用开关 (独立于模型加载开关 asr_sensevoice)
     asr_sensevoice_enabled: bool = True  # False=关闭辅助特征,不参与评分
-    # FunASR 长音频先由 FSMN-VAD 切为短句，避免生成式解码器处理五分钟单句。
+    asr_vad_enabled: bool = Field(default=True, description="使用独立 Silero VAD 检测人声并验证无语音结果。")
     asr_vad_max_segment_s: int = Field(default=30, ge=5, le=120)
     # 同时执行的分段 ASR 任务数；实际模型实例由共享池按角色并发上限分配。
     asr_task_max_concurrency: int = Field(default=1, ge=1, le=8)
@@ -213,6 +211,9 @@ class Settings(BaseSettings):
     llm_daily_budget: float = Field(default=0.0, ge=0.0)
     llm_request_timeout_s: float = Field(default=600.0, ge=1.0, le=3600.0)
     editorial_model_max_attempts: int = Field(default=8, ge=1, le=32)
+    editorial_goal: Literal["general", "explanation", "story", "interaction"] = "general"
+    editorial_cloud_frames_enabled: bool = False
+    editorial_cloud_knowledge_enabled: bool = False
     summary_model_max_attempts: int = Field(default=32, ge=1, le=32)
     editorial_model_deadline_s: float = Field(default=1800.0, ge=1.0, le=14400.0)
     # 每个录制切片完成 ASR 后，是否调用 LLM 整理正文并生成摘要。
@@ -323,6 +324,10 @@ class Settings(BaseSettings):
     max_analyzing: int = Field(default=2, ge=1, le=16)
     max_rendering: int = Field(default=2, ge=1, le=16)
     max_publishing: int = Field(default=1, ge=1, le=8)
+    worker_cpu_slots: int = Field(default=2, ge=1, le=64)
+    worker_gpu_slots: int = Field(default=1, ge=0, le=16)
+    worker_memory_budget_mb: int = Field(default=12288, ge=1)
+    worker_vram_budget_mb: int = Field(default=4096, ge=0)
     worker_shutdown_timeout_seconds: int = Field(default=30, ge=1, le=3600)
     stale_timeout_s: int = Field(default=120, ge=60, le=86400)
     upload_attempt_stale_s: int = Field(default=600, ge=60, le=86400)

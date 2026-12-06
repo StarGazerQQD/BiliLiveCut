@@ -6,7 +6,7 @@ from functools import partial
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.execution import run_sync
 from app.db.entities import CandidateStatus
@@ -21,7 +21,15 @@ def _clamp(v, lo, hi):
     return max(lo, min(v, hi))
 
 
-class BatchRequest(BaseModel):
+class DecisionNote(BaseModel):
+    """编辑可在快速或批量审核时说明同一目标与原因。"""
+
+    model_config = ConfigDict(extra="forbid")
+    reason: str | None = Field(default=None, max_length=2000)
+    goal: str | None = Field(default=None, max_length=200)
+
+
+class BatchRequest(DecisionNote):
     """批量审批/发布/删除请求体。"""
 
     model_config = ConfigDict(extra="forbid")
@@ -50,7 +58,7 @@ def get_candidates(limit: int = 50, status: str | None = None) -> list[dict[str,
 
 
 @router.post("/candidates/{candidate_id}/approve")
-async def approve_candidate(candidate_id: int, request: Request) -> dict[str, Any]:
+async def approve_candidate(candidate_id: int, request: Request, note: DecisionNote | None = None) -> dict[str, Any]:
     """把候选批准出片提交到后台作业。"""
     from app.db.entities import HighlightCandidate
     from app.db.session import get_session
@@ -68,7 +76,7 @@ async def approve_candidate(candidate_id: int, request: Request) -> dict[str, An
     actor, _ = review_actor(request)
     job = await web_job_manager.enqueue(
         "candidate_render",
-        {"candidate_id": candidate_id, "reviewed_by": actor},
+        {"candidate_id": candidate_id, "reviewed_by": actor, **(note.model_dump(exclude_none=True) if note else {})},
         label=f"{source_label} · 候选 #{candidate_id} 批准出片",
         owner=actor,
         dedup_key=f"candidate-render:{candidate_id}",
@@ -77,13 +85,18 @@ async def approve_candidate(candidate_id: int, request: Request) -> dict[str, An
 
 
 @router.post("/candidates/{candidate_id}/reject")
-def reject_candidate(candidate_id: int, request: Request) -> dict[str, str]:
+def reject_candidate(candidate_id: int, request: Request, note: DecisionNote | None = None) -> dict[str, str]:
     """拒绝候选。"""
     from app.web.services.review_workflow import review_actor
 
     actor, _ = review_actor(request)
     try:
-        candidates_service.set_candidate_status(candidate_id, CandidateStatus.REJECTED, reviewed_by=actor)
+        candidates_service.set_candidate_status(
+            candidate_id,
+            CandidateStatus.REJECTED,
+            reviewed_by=actor,
+            **(note.model_dump(exclude_none=True) if note else {}),
+        )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"status": "rejected"}
@@ -124,7 +137,11 @@ async def batch_candidates(request: BatchRequest, http_request: Request) -> dict
                 actor, _ = review_actor(http_request)
                 job = await web_job_manager.enqueue(
                     "candidate_render",
-                    {"candidate_id": cid, "reviewed_by": actor},
+                    {
+                        "candidate_id": cid,
+                        "reviewed_by": actor,
+                        **request.model_dump(include={"reason", "goal"}, exclude_none=True),
+                    },
                     label=f"{source_label} · 候选 #{cid} 批准出片",
                     owner=actor,
                     dedup_key=f"candidate-render:{cid}",
@@ -135,7 +152,13 @@ async def batch_candidates(request: BatchRequest, http_request: Request) -> dict
 
                 actor, _ = review_actor(http_request)
                 await run_sync(
-                    partial(candidates_service.set_candidate_status, cid, CandidateStatus.REJECTED, reviewed_by=actor)
+                    partial(
+                        candidates_service.set_candidate_status,
+                        cid,
+                        CandidateStatus.REJECTED,
+                        reviewed_by=actor,
+                        **request.model_dump(include={"reason", "goal"}, exclude_none=True),
+                    )
                 )
                 results.append({"candidate_id": cid, "status": "rejected"})
             elif request.action == "publish":

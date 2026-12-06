@@ -1,6 +1,6 @@
 # BiliLiveCut Portable 小白使用说明
 
-适用版本：`v0.1.20.6-Alpha` · 适用系统：Windows 10/11 x64
+适用版本：`v0.2.0-Alpha` · 适用系统：Windows 10/11 x64
 
 本版重构任务提交、执行资源、配置生效、模型路由和页面状态恢复。设置中心显示配置何时生效，同一模型连接可供不同业务独立选择模型；取消任务后不会被迟到结果改成成功。下载、录制和运行失败继续保留根因，Web 错误提供日志定位编号。启动失败记录保存在 `logs/launcher-error.log`，详细排错见[使用指南](../../docs/features/README.md#排错)。升级前应停止服务并备份；数据库完整格式校验通过时可以复用，操作边界见第 13 节。
 
@@ -14,13 +14,13 @@
 
 - 新手请选择 **Full 完整版 ZIP**，不要先用 Lite 单 EXE。
 - Full 已包含 Python、程序依赖、FFmpeg 和 FFprobe，不需要自己安装开发工具。
-- Full **不包含语音模型**。如果没有当前发行版本的 Engine Pack 或已通过同版清单校验的 `models/`，首次启动仍需联网下载约 5.5 GB 模型。
+- Full 已带 Silero VAD。首次启动会检查 Fun-ASR-Nano-2512，优先复用已验证的模型或从独立 Engine Pack 安装，缺少时需要联网下载。Qwen3-ASR 和 SenseVoice 可按需添加。
 - 程序运行时会出现一个黑色 Launcher 窗口。使用期间不要关闭它；关闭后 Web 控制台和录制都会停止。
 - 服务启动后按黑色窗口打印的地址访问；首次默认是 <http://127.0.0.1:8000>。当前版本不保证自动打开浏览器。
 - “账号管理”会优先调用电脑已安装的 Google Chrome；没有 Chrome 时会自动下载一次 Playwright Chromium。
 - 第一次测试先完成一小段授权直播录制，并在 `storage/raw/` 找到文件。Cookie、大模型 API 和自动上传都不是首次使用的必需项。
 
-## V0.1.20.6 Alpha 先知道的新流程
+## 录制、分析与审核流程
 
 开启“转写 LLM 整理”并配置转写路由后，分段原文提交成功会在后台生成连续上下文摘要。这会在已有 ASR 整理之外增加模型请求；每段独立记录次数和费用，压缩、修复、搜索和重试共同消耗该段预算。页面显示等待、生成中、待更新、成功或失败，缺少后文时保留不确定性，后文到达后补充。人工校正或重新转写会使相关摘要失效并按顺序重建。
 
@@ -36,8 +36,8 @@
 - 热点由弹幕、音频、SenseVoice、ASR 和趋势共同召回；ASR 不可用或质量不足时不会停掉整条高光流水线。事件可跨连续 TS 分段合并，一个分段也可有多个无关事件；真实断流缺口不可跨越，成片边界按完整事件和前后文动态计算。
 - 整场结束并完成最终分析后，系统按时间顺序综合同场全部最终 ASR。输入能放入模型容量时一次分析，超出容量时按原分段与字符范围生成摘要节点，再逐层综合为全场高光总结；成功节点可以恢复复用，各层共享请求次数和总时限。
 - Portable 首次在线准备模型时会使用已经装好依赖的 `.venv` Python。程序托管的 `.venv` 损坏会自动重建，依赖或单个模型下载中断可在下次启动续跑；真实 Python 3.10/3.13/3.14 等不支持版本会明确拒绝且不会被误删。
-- Engine Pack ZIP 只接受 schema 5 内容清单，安装后的 `models/` 只接受 schema 7 清单。四个引擎按各自不可变来源与内容指纹独立校验；全部未变时不会下载，只有一个变化时只更新一个。其他 schema 不会被迁移或补写。
-- 当前 Payload 内置 C、Cython、Rust 三个 `app.accelerators` 原生模块：候选聚类和弹幕文本特征使用 Rust/rayon，音频峰值、静音区间和热点滚动基线使用 Cython；不提供旧模块路径。源码环境没有编译扩展时会按函数使用等价 Python 实现。
+- Engine Pack ZIP 使用 schema 5 内容清单，安装后的 `models/` 使用 schema 7 清单。安装器按各模型的固定来源和内容指纹校验，复用已安装的相同模型，只补装本次所需的权重。
+- 当前 Payload 内置 C、Cython、C++、Rust 四个 `app.accelerators` 原生模块：候选聚类和弹幕文本特征使用 Rust/rayon，音频峰值、静音区间和热点滚动基线使用 Cython，文本重复检测使用 C++ 与 libsais。源码环境没有编译扩展时会按函数使用等价 Python 实现。
 - 设置页的“Web 服务端口”保存的是下次启动值；当前服务不会重新绑定。重启后 Launcher 读取程序根目录 `config\launcher.json`，默认仍为 `8000`，监听地址固定为 `127.0.0.1`。
 - Bilibili 弹幕默认向前校正 `7.5` 秒来对齐画面，同场过近且内容相似的节点会去重，减少一个爆点重复出片。
 - “实时转写”按场次卡片浏览并分页，“弹幕热度”可用“录制场次”下拉查看完整历史；新增直播不会把旧转写挤掉。“实时转写”支持校正正文和保存房间词典别名；每条记录会显示并可复制对应的源 TS 文件名，也可下载无损导出的 MP4 直接进入剪辑软件。导出保留原始编码并校准首个视频帧到 `0s`，不会因 AAC 预滚在开头留下黑帧。
@@ -55,7 +55,7 @@
 | 内存 | 8 GB | 16 GB 或更多 |
 | 可用磁盘 | 15 GB，仅够安装和短时测试 | 30 GB 以上；长期录制建议准备独立大容量磁盘 |
 | 显卡 | 不要求独立显卡，默认使用 CPU | NVIDIA 显卡可用于后续加速调试，但首次测试保持 CPU 默认值 |
-| 网络 | 下载发行包、下载模型和访问 Bilibili 时需要 | 稳定宽带；首次模型下载流量约 5.5 GB |
+| 网络 | 下载发行包、在线补齐模型和访问 Bilibili 时需要 | 模型下载流量取决于选择的模型以及本地已验证的文件 |
 | 浏览器 | Edge、Chrome 等现代浏览器可访问控制台 | 推荐安装最新版 Google Chrome，账号登录可直接复用 |
 
 Full 版不要求系统安装 Python、FFmpeg、Visual Studio、Git 或其他编程工具。
@@ -71,9 +71,9 @@ Full 版不要求系统安装 Python、FFmpeg、Visual Studio、Git 或其他编
 
 ## 2. 下载正确的文件
 
-打开项目的 [GitHub Releases 页面](https://github.com/StarGazerQQD/BiliLiveCut/releases)，进入 `v0.1.20.6-Alpha`，下载：
+在项目的 [GitHub Releases 页面](https://github.com/StarGazerQQD/BiliLiveCut/releases) 选择 `v0.2.0-Alpha`，下载以下文件。
 
-1. `BiliLiveCut-Portable-Full-0.1.20.6-alpha-x64.zip`
+1. `BiliLiveCut-Portable-Full-0.2.0-alpha-x64.zip`
 2. `SHA256SUMS.txt`
 
 不要把下面这些文件当成 Windows 小白版：
@@ -91,7 +91,7 @@ Full 版不要求系统安装 Python、FFmpeg、Visual Studio、Git 或其他编
 3. 复制并执行：
 
 ```powershell
-Get-FileHash ".\BiliLiveCut-Portable-Full-0.1.20.6-alpha-x64.zip" -Algorithm SHA256
+Get-FileHash ".\BiliLiveCut-Portable-Full-0.2.0-alpha-x64.zip" -Algorithm SHA256
 ```
 
 4. 将输出的 `Hash` 与 `SHA256SUMS.txt` 中同名文件前面的值比较。英文字母大小写不同不影响结果。
@@ -101,7 +101,7 @@ Get-FileHash ".\BiliLiveCut-Portable-Full-0.1.20.6-alpha-x64.zip" -Algorithm SHA
 
 1. 新建目录，例如 `D:\BiliLiveCut`。
 2. 右键 ZIP，选择“全部解压”。
-3. 打开解压出来的 `BiliLiveCut-Portable-Full-0.1.20.6-alpha-x64` 文件夹。
+3. 打开解压出来的 `BiliLiveCut-Portable-Full-0.2.0-alpha-x64` 文件夹。
 4. 确认同一层能看到：
 
 ```text
@@ -118,23 +118,23 @@ LICENSE.txt
 
 ## 5. 准备模型
 
-Full 版包含运行环境，但不包含四个语音识别模型。
+Full 提供 CPU 运行环境和 Silero 语音活动检测组件。本地转写首次默认准备 Fun-ASR-Nano-2512。
 
 ### 情况 A：没有 Engine Pack
 
-这是普通测试者最常见的情况。保持网络连接，首次启动时 Launcher 会从 ModelScope 和 Hugging Face 下载全部模型。模型总量约 5.5 GB，可能需要较长时间。
+保持网络连接，双击启动器即可准备默认模型。需要 Qwen3-ASR-0.6B 作为另一个主引擎时，在程序目录的 PowerShell 执行 `.\BiliLiveCut-Portable.exe --with-model qwen3_asr`。需要 SenseVoice-Small 辅助特征时使用 `--with-model sensevoice`。安装完成后在设置中心选用。
 
-### 情况 B：分发者提供了 Engine Pack
+### 情况 B：使用独立 Engine Pack
 
-当前版本新生成的 Engine Pack 文件名是：
+GitHub Release 的九个附件不含独立模型包。离线使用时，可按[构建说明](README.md#构建-engine-pack)自行生成完整包，或采用可信分发者提供的兼容包。当前版本的独立包名为
 
 ```text
-BiliLiveCut-EnginePack-0.1.20.6-alpha.zip
+BiliLiveCut-EnginePack-0.2.0-alpha.zip
 ```
 
 将 ZIP 原样放到 `BiliLiveCut-Portable.exe` 同级目录，不要手动解压。Launcher 会先校验逐引擎内容身份，再把需要的模型原子安装到 `models/`。Engine Pack 内容清单仅支持 schema 5，已安装模型清单仅支持 schema 7，不迁移旧 schema。模型仓库、不可变 revision、格式、子模型/随附组件及逐文件完整性必须符合当前定义；发行版本或源码提交差异仅记录来源警告，内容相同的旧包及完整安装目录可以复用。Runtime、Payload 和数据库继续遵循各自严格身份与格式规则。
 
-不要从不明网盘或陌生人处下载模型包。Engine Pack 校验失败时，程序会拒绝使用该包、保留已经验证的既有模型，并只在线准备缺失或身份变化的引擎。
+如需完全离线安装，在程序目录的 PowerShell 执行 `.\BiliLiveCut-Portable.exe --offline --engine-pack ".\BiliLiveCut-EnginePack-0.2.0-alpha.zip"`，使用其他文件名时请替换引号内的路径。启动器会保留已验证的模型。显式指定的模型包校验失败时会报告错误；联网安装时可用 `--fallback-online` 允许补齐缺失的模型。
 
 ## 6. 第一次启动
 
@@ -147,7 +147,7 @@ BiliLiveCut-EnginePack-0.1.20.6-alpha.zip
 [2/6] 创建 .env 配置
 [3/6] 创建 Python 虚拟环境
 [4/6] 从 vendor/wheels 离线安装依赖
-[5/6] 校验或下载四引擎模型
+[5/6] 校验或下载所选模型
 [6/6] 启动 Web 控制台
 ```
 
@@ -233,7 +233,7 @@ TREND_ENABLED=false
 说明：
 
 - `ADMIN_PASSWORD` 留空：只允许本机通过 `127.0.0.1` 使用，首次测试最简单。
-- `STORAGE_ROOT` 保持 `./storage`：数据库、原始录像和成品都在程序目录内，便于备份。
+- 默认数据库和素材位于程序目录的 `storage`。若调整过数据库、原片或弹幕目录，备份时还要包含这些实际目录，详见第 13 节。
 - `STREAM_QUALITY=10000`：请求原画；若匿名访问无法取得，可改为 `400` 或 `250`。
 - `SEGMENT_DURATION_S=300`：每个原始片段以 5 分钟为目标；FFmpeg 按关键帧落盘，实际时长允许小幅浮动。
 - `LIVE_OFFLINE_CONFIRM_COUNT=3` 与 `LIVE_SESSION_END_DELAY_S=60`：查询型来源连续确认三次下播后等待 60 秒；内置 Bilibili 来源收到明确下播事件后直接延迟复核。等待期间恢复直播会撤销停止。
@@ -244,8 +244,8 @@ TREND_ENABLED=false
 - `DANMAKU_LOGIN_RETRY_INTERVAL_S=60`：匿名连接存活期间，每 60 秒后台探测一次登录链路。
 - 若日志出现 `code=-352`，表示请求触发平台风控，不能只据此判定 Cookie 过期。登录请求失败会匿名兜底；匿名请求也失败时会按配置间隔重试，录像与实时转写仍会继续。
 - `RECORDING_PIPELINE_ENABLED=true`：新开始或恢复的录制默认实时转写；也可在“配置 → 功能开关”中修改，下一次录制生效。
-- `ASR_PRIMARY=funasr_nano`：优先使用本地 Fun-ASR-Nano；无有效输出时自动回退 Paraformer，再回退 Whisper。
-- `ASR_VAD_MAX_SEGMENT_S=30`：先把 TS 标准化为 16 kHz 单声道 WAV，再由 FSMN-VAD 把 Nano 的单句限制在 30 秒；建议保持默认值。
+- 默认主引擎为 `funasr_nano`。使用 `--with-model qwen3_asr` 安装备选主引擎，或用 `--with-model sensevoice` 安装辅助模型，然后在设置中心启用对应组件。两个选项可以同时使用。
+- `ASR_VAD_MAX_SEGMENT_S=30` 控制单次本地识别的最长音频。独立 Silero VAD 随基础依赖安装。
 - `ASR_TASK_MAX_CONCURRENCY=1`：同时转写的录制分段数。CUDA 可在“配置 → 功能开关”中逐步提高到 2～8，但每个独立 ASR worker 进程会加载模型，显存占用通常近似线性增加；CPU 或显存不足时保持 1。
 - `TRANSCRIPT_LLM_REFINE_ENABLED=true`：每个切片完成 ASR 后，用已配置的大模型整理正文并生成概括；失败时保留原始 ASR，不中断分析。
 - `TRANSCRIPT_LLM_REFINE_MAX_TOKENS=1048576` 与 `HIGHLIGHT_LLM_MAX_TOKENS=1048576`：分别控制转写整理和高光复核的业务输出预算。实际请求取业务预算、路由限制、型号上限与剩余上下文的较小值；未知输出能力的路由默认沿用 `65536`，已保存设置不自动覆盖。实际消耗以服务商返回为准。
@@ -265,17 +265,12 @@ TREND_ENABLED=false
 ```ini
 ASR_PRIMARY_DEVICE=cpu
 ASR_AUXILIARY_DEVICE=cpu
-ASR_REVIEW_DEVICE=cpu
-ASR_FALLBACK_DEVICE=cpu
-WHISPER_DEVICE=cpu
-WHISPER_COMPUTE_TYPE=int8
 ASR_TASK_MAX_CONCURRENCY=1
 ```
 
-首次启动后，可在“设置中心”的 ASR 分类直接修改设备、计算类型及并发；上面的环境配置作为部署默认。先证明录制链路正常，再单独测试 GPU。启用 CUDA 后可逐步提高“ASR 分段并行数”；实际模型由共享池按角色并发上限分配，过高的模型并发仍可能导致显存不足。页面标明下一任务或下一检查生效，已有任务保留启动快照。
-如果显式设置的 `WHISPER_COMPUTE_TYPE` 不受当前 CPU/CUDA 支持，Whisper 兜底会自动改用 CTranslate2 `auto` 并记录告警；CUDA 驱动、模型文件或显存本身的错误不会被该回退隐藏。
+首次启动后，可在“设置中心”的 ASR 分类直接修改设备及并发；上面的环境配置作为部署默认。先证明录制链路正常，再单独测试 GPU。启用 CUDA 后可逐步提高“ASR 分段并行数”；实际模型由共享池按角色并发上限分配，过高的模型并发仍可能导致显存不足。页面标明下一任务或下一检查生效，已有任务保留启动快照。
 
-需要 GPU 时，停止服务后使用 `--torch-runtime cu126`；RTX 50 系列等 Blackwell 显卡使用 `--torch-runtime cu130`。安装器核验真实 CUDA 运算，并为 Whisper 配齐官方锁定的 cuBLAS 12 与 NVRTC；cu130 Torch 自带的 CUDA 13 库无法替代这组库。cu126 复用 Torch 自带的配套库。安装器和转写共用 DLL 来源检查，防止从旧安装或系统目录误用动态库。完全离线时需要准备当前 Python ABI 对应的 Torch、TorchAudio，cu130 还需要 `requirements-cublas-win-x64.lock` 指定的两个 NVIDIA wheel，放入 `vendor/wheels/` 后加 `--offline`。默认 CPU 安装保持原依赖范围；`--torch-runtime cpu` 可显式切回 CPU。完整命令及故障恢复见 [ASR 说明](../../docs/features/asr.md#cuda-安装与实际设备确认)。
+需要 GPU 时，停止服务后使用 `--torch-runtime cu126` 或 `--torch-runtime cu130`。完全离线安装时，将所选 ABI 和运行时对应的 Torch、TorchAudio 两个 wheel 放入 `vendor/wheels/`，再加 `--offline`。安装器将执行实际的 CUDA 运算。[CUDA 安装与设备验证](../../docs/features/asr.md#cuda-安装与实际设备确认)
 
 ## 8. 添加直播间并完成第一次录制
 
@@ -329,14 +324,14 @@ Cookie 不是公开直播录制或弹幕采集的必需项。程序会按网页 
 
 需要测试时：
 
-1. 打开 Web 控制台的“设置中心”→“大模型服务商”。
-2. 点击“新增模型”。
-3. 填写服务商名称、`base_url`、模型名和 API Key。
-4. 保持“启用”，设置优先级。
-5. 可先直接点击“测试连通”；它使用当前表单且不会保存配置。测试最多发送两次请求，每次输出上限为 4096 token，并受路由较小限制和共享预算控制。先验证文本，有剩余额度再验证结构化样本；失败或未运行的检查会如实显示。样本通过不证明最大上下文、输出容量或服务严格执行参数，详见[模型请求与能力探测](../../docs/features/troubleshooting.md#模型请求与能力探测)。
-6. 确认连通后点击“保存全部”。
+1. 打开设置中心的模型连接与业务路由页面。
+2. 选择服务商预设，点击“添加服务”，填写 API 地址与密钥。
+3. 选择业务能力和已添加的连接，点击“添加路由”，填写账号已开通的模型名。
+4. 高光分析、转写整理、热点采集、整场总结和投稿文案分别选择文字路由，可按优先级回退；远程转写在 ASR 设置中单独选择。
+5. 可点击“测试此路由”验证当前文字路由草稿。每次测试最多发送两次请求，每次输出最多 4096 token，并受路由限制和共享预算约束。测试会产生实际服务商调用，详见[模型请求与能力探测](../../docs/features/troubleshooting.md#模型请求与能力探测)。
+6. 点击“保存连接与路由”。远程转写可在保存并选择路由后，用一段获授权的短录播验证。
 
-只有显示测试成功后再启用相关功能。不要把真实 API Key 写进公开文档或问题报告。
+更多设置见[模型连接与业务路由](../../docs/guide/configuration.md#模型连接与业务路由)。请妥善保管 API Key。
 
 ## 11. 场次时间线、审核和成品文件
 
@@ -395,14 +390,14 @@ models\                    本地语音模型
 
 ## 13. 数据备份和 Alpha 版本切换
 
-最重要的用户数据是：
+使用默认目录时，需备份以下内容。
 
 ```text
 .env
 storage\
 ```
 
-备份前必须先停止录制并关闭 Launcher。把 `.env` 和整个 `storage` 文件夹复制到安全位置即可。
+备份前先停止录制并关闭 Launcher。保存 `.env`、实际 `STORAGE_ROOT` 对应的完整目录，以及 `DATABASE_URL` 指向的外置数据库。若配置了 `STORAGE_RAW_DIR` 或 `STORAGE_DANMAKU_DIR`，请一并备份对应目录。已有场次可能引用更早使用的外置目录，可在场次页面打开原片和弹幕目录，核对后将它们纳入备份。
 
 数据库的应用版本只记录创建来源，格式版本、模型指纹、实际表列、约束和完整性全部符合时可复用，创建来源不会被改写。当前格式为 Schema 6，仅编号相同不足以通过校验。不兼容格式会保留并拒绝启动，不自动备份、迁移、删除或替换；先在副本上核查受支持的转换方案，或显式配置独立新库。历史版本的功能和修复记录只用于查阅，见 [0.1.17 系列 Changelog](../../docs/changelog/CHANGELOG_PRE_0.1.17.md)，不能当作当前数据迁移说明。
 
@@ -445,22 +440,22 @@ storage\
 
 ### 大模型测试提示“未安装 openai”
 
-`v0.1.20.6-Alpha` 的 Portable 运行时包含 OpenAI 兼容 SDK。该提示说明当前 Full 的 `vendor\wheels\` 不完整或目录不是本版本的干净发行包；请重新下载并解压到全新目录。不要在 Portable 目录手工执行 `pip install -e`。
+本版 Portable 运行时包含 OpenAI 兼容 SDK。请核对 Full ZIP 校验值，并将完整 ZIP 解压到全新目录以恢复 `vendor\wheels\`。
 
 ### 控制台提示 pip 有新版本
 
-最新构建已将 `pip 26.2` 连同 SHA-256 一起纳入 Portable 依赖锁。关闭服务并重新运行 Launcher 即会按锁自动升级；不要在 `.venv` 中手工执行 `pip install --upgrade pip`，否则本地版本会偏离发布时验证过的依赖集合。
+最新构建已将 `pip 26.3` 连同 SHA-256 一起纳入 Portable 依赖锁。关闭服务并重新运行 Launcher 即会按锁自动升级；不要在 `.venv` 中手工执行 `pip install --upgrade pip`，否则本地版本会偏离发布时验证过的依赖集合。
 
 ### 出现 `THESE PACKAGES DO NOT MATCH THE HASHES`
 
-新版 Full 应强制使用本地 wheelhouse，不应访问 PyPI 镜像。确认使用的是 `v0.1.20.6-Alpha` 最新 Full ZIP，并且没有只复制 EXE。不要修改锁文件或添加报错中的 sdist 哈希，直接重新下载并校验 Full ZIP。
+Full 从本地 `vendor\wheels\` 安装 Python 依赖。请使用第 2 节列出的 Full ZIP，核对摘要后解压整个目录，保留随包锁文件。
 
 ### 模型下载很慢或中断
 
 - 保持磁盘空间和网络稳定。
 - 关闭 Launcher 后重新双击，已有有效文件会尽量复用。
 - 如果分发者提供内容兼容且来源可信的 Engine Pack，可放到 EXE 同级目录后重试。
-- 首次启动第 5 步实时显示当前引擎、文件、下载/校验/安装阶段和耗时。有可靠字节总量与速率时显示进度条和预计剩余时间；Hugging Face 网络总量估算、ModelScope 断点重试等不能提供准确计数的阶段明确显示“总量未知 / 预计剩余未知”。引擎 1/4 是处理顺序，不代表已下载 25%。下载结束后仍须通过完整性校验；复用本地模型时明确显示无下载。
+- 首次启动第 5 步显示当前引擎、文件、安装阶段和耗时。引擎序号表示本次所选引擎的处理顺序。下载进度按可核实的字节数显示；总量或速率未知时，界面会标明。下载完成后校验文件，再安装或复用模型。
 - Hugging Face 明确使用 `hf-mirror.com`，可恢复故障后尝试 `huggingface.co`；每个源最多调用下载 SDK 两次（SDK 内部仍可能执行自己的有限请求重试）。ModelScope 使用既有官方端点，每次调用的模型和 revision 不变。
 - 失败摘要中的 `engine`、`model`、`revision`、`endpoint`、`failed_host`、`phase`、`kind` 和 `root` 用于定位。磁盘不足、权限拒绝、认证或资源不存在不会靠不断换源解决；按 `action` 提示处理，或提供有效本地 Engine Pack。`--offline` 始终阻止联网；完整当前模型仍优先复用。
 - ModelScope 每个主模型和子模型下载后均核对官方文件清单、大小及可用 SHA-256；`phase=verify` 表示缺失、损坏或无法验证的文件，不能将 SDK 返回目录视为下载完成。已成功安装的其他引擎和续传文件保留。
@@ -490,11 +485,11 @@ storage\
 
 ### 候选理由、预览和视频内容不一致
 
-先确认使用 V0.1.20.6 Alpha。新分析先把多源证据聚合成完整热点事件，再用同一事件生成语义、成片分和动态边界；预览与最终成片使用同一候选边界。需要重新计算当前场次时，在“场次时间线”执行重分析；改过词典或 ASR 时选择重新转写。受保护数据不会被静默改写。
+核对启动器显示的版本与本指南一致。新分析先把多源证据聚合成完整热点事件，再用同一事件生成语义、成片分和动态边界。预览与最终成片使用同一候选边界。需要重新计算当前场次时，在“场次时间线”执行重分析；改过词典或 ASR 时选择重新转写。受保护数据不会被静默改写。
 
 ### 拒绝候选后仍在成品列表显示 `reviewing`
 
-V0.1.20.6 Alpha 的拒绝操作会同步拒绝当前候选、关联事件、任务和未发布成片，并默认从时间线过滤。已经发布的成片按设计保留，避免篡改真实外部发布结果。任何非当前精确 Schema 的数据库都会明确拒绝，不会迁移或静默改写。
+拒绝操作会同步拒绝当前候选、关联事件、任务和未发布成片，并默认从时间线过滤。已经发布的成片按设计保留。旧数据库的格式检查与升级步骤见第 13 节。
 
 ### 修改 `.env` 后没有生效
 
@@ -502,7 +497,7 @@ V0.1.20.6 Alpha 的拒绝操作会同步拒绝当前候选、关联事件、任�
 
 ### 想修复 Runtime
 
-先备份 `.env` 和 `storage\`。在程序目录打开终端后执行：
+先按第 13 节备份配置、数据库和素材。在程序目录打开终端后执行：
 
 ```powershell
 .\BiliLiveCut-Portable.exe --repair
@@ -520,7 +515,7 @@ Portable 的受管 Python 子进程忽略外部 `PYTHONPATH`、`PYTHONHOME`、`P
 
 - Windows 版本，例如 Windows 11 23H2；
 - 使用 Full 还是 Lite；
-- 程序版本 `v0.1.20.6-Alpha`；
+- 启动器显示的版本与提交号，例如 `v0.2.0-Alpha` 和对应短 SHA；
 - 解压目录；
 - 问题发生在 `[1/6]`～`[6/6]` 的哪一步；
 - 黑色窗口最后 30 行文字或截图；
@@ -532,7 +527,7 @@ Portable 的受管 Python 子进程忽略外部 `PYTHONPATH`、`PYTHONHOME`、`P
 
 ## 16. 当前 Alpha 的测试边界
 
-`v0.1.20.6-Alpha` 适合小规模、受控测试，不等同于稳定正式版。当前应重点验证：
+`v0.2.0-Alpha` 是预发布版本。受控试用时请重点验证以下项目。
 
 - Full ZIP 下载、校验和解压；
 - 首次离线依赖安装；

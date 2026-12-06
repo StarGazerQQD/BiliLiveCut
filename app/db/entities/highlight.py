@@ -7,7 +7,7 @@ from datetime import datetime
 from sqlalchemy import UniqueConstraint
 from sqlmodel import Field, SQLModel
 
-from app.db.entities.base import CandidateStatus, ReviewStatus, utcnow
+from app.db.entities.base import UTC_DATETIME, CandidateStatus, ReviewStatus, utcnow
 
 
 class HighlightCandidate(SQLModel, table=True):
@@ -17,9 +17,9 @@ class HighlightCandidate(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     session_id: int = Field(index=True, description="所属 recording_sessions.id")
-    peak_ts: datetime = Field(description="爆点时刻")
-    start_ts: datetime = Field(description="建议切片起点(含前置留白)")
-    end_ts: datetime = Field(description="建议切片终点(含后置留白)")
+    peak_ts: datetime = Field(sa_type=UTC_DATETIME, description="爆点时刻")
+    start_ts: datetime = Field(sa_type=UTC_DATETIME, description="建议切片起点(含前置留白)")
+    end_ts: datetime = Field(sa_type=UTC_DATETIME, description="建议切片终点(含后置留白)")
     rule_score: float = Field(default=0.0, description="规则打分")
     llm_score: float = Field(default=0.0, description="LLM 复核打分")
     highlight_score: float = Field(default=0.0, description="综合高光评分")
@@ -27,7 +27,7 @@ class HighlightCandidate(SQLModel, table=True):
     reason: str | None = Field(default=None, description="LLM 给出的高光理由")
     status: str = Field(default=CandidateStatus.PENDING, description="候选状态")
     dedup_hash: str = Field(description="内容指纹, 用于并发幂等去重 (稳定业务键)")
-    created_at: datetime = Field(default_factory=utcnow)
+    created_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
 
     # V0.1.14.3: dedup_hash 业务唯一约束 (并发幂等)
     __table_args__ = (UniqueConstraint("dedup_hash", name="uq_candidate_dedup"),)
@@ -53,10 +53,10 @@ class HighlightEvent(SQLModel, table=True):
     segment_id: int | None = Field(default=None, description="来源 raw_segments.id")
 
     # 时间边界(原始 + 人工调整)。
-    raw_start_ts: datetime | None = Field(default=None, description="原始评分起点")
-    raw_end_ts: datetime | None = Field(default=None, description="原始评分终点")
-    adjusted_start_ts: datetime | None = Field(default=None, description="人工调整后起点")
-    adjusted_end_ts: datetime | None = Field(default=None, description="人工调整后终点")
+    raw_start_ts: datetime | None = Field(default=None, sa_type=UTC_DATETIME, description="原始评分起点")
+    raw_end_ts: datetime | None = Field(default=None, sa_type=UTC_DATETIME, description="原始评分终点")
+    adjusted_start_ts: datetime | None = Field(default=None, sa_type=UTC_DATETIME, description="人工调整后起点")
+    adjusted_end_ts: datetime | None = Field(default=None, sa_type=UTC_DATETIME, description="人工调整后终点")
 
     # 评分。
     rule_score: float = Field(default=0.0)
@@ -75,8 +75,8 @@ class HighlightEvent(SQLModel, table=True):
     # 主题。
     topic_id: int | None = Field(default=None, index=True, description="所属 highlight_topics.id")
 
-    created_at: datetime = Field(default_factory=utcnow)
-    updated_at: datetime = Field(default_factory=utcnow)
+    created_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
+    updated_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
 
     # V0.1.12.7: 真实唯一约束
     __table_args__ = (UniqueConstraint("candidate_id", name="uq_highlight_event_candidate"),)
@@ -98,7 +98,7 @@ class HighlightTopic(SQLModel, table=True):
     sort_order: int = Field(default=0, description="在合集中的顺序")
     chapter_title: str | None = Field(default=None, description="合集内章节标题")
     confirmed_by_user: bool = Field(default=False, description="V0.1.11-alpha:已人工确认,后续自动聚类不覆盖")
-    created_at: datetime = Field(default_factory=utcnow)
+    created_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
 
     # V0.1.12.7: 真实复合唯一约束
     __table_args__ = (UniqueConstraint("event_id", "topic_id", name="uq_topic_event_membership"),)

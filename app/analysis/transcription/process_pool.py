@@ -253,6 +253,12 @@ class _Slot:
     reserved_roles: tuple[str, ...] = ()
     quarantined: bool = False
 
+    @property
+    def public_context(self) -> dict[str, object]:
+        """筛出监控和日志所需的定位信息，租约及调用参数仅供进程监管使用。"""
+        fields = ("task_id", "session_id", "segment_id", "attempt", "expected_stage", "entry", "operation")
+        return {key: self.context[key] for key in fields if key in self.context}
+
 
 def _slot_io(slot: _Slot) -> None:
     """唯一 IPC 线程允许监管者在半帧读取或管道背压时终止真实进程。"""
@@ -285,14 +291,9 @@ def _next_message(slot: _Slot, timeout: float = 0.2) -> dict[str, Any] | None:
 
 
 def _roles(config: Settings) -> tuple[str, ...]:
-    roles = {"fallback"} if config.asr_primary == "whisper" else {"primary"}
-    if config.asr_primary != "whisper":
-        if config.asr_primary != "openai_compatible" and config.asr_sensevoice and config.asr_sensevoice_enabled:
-            roles.add("auxiliary")
-        if config.asr_funasr_review and config.asr_primary == "paraformer":
-            roles.add("review")
-        if config.asr_fallback_whisper:
-            roles.add("fallback")
+    roles = {"primary"}
+    if config.asr_primary in ("funasr_nano", "qwen3_asr") and config.asr_sensevoice and config.asr_sensevoice_enabled:
+        roles.add("auxiliary")
     return tuple(sorted(roles))
 
 
@@ -406,33 +407,41 @@ class ASRProcessPool:
         on_checkpoint: Callable[[dict[str, object]], None] | None = None,
     ) -> dict[str, Any]:
         """等待资源、运行并监管一次请求，退出确认完成后才归还槽与角色名额。"""
+        from app.analysis.asr_metrics import measure_time
         from app.core.config import Settings
+        from app.core.resource_budget import asr_has_reservation, asr_slot_limit
         from app.core.runtime_settings import process_settings
 
         config = Settings.model_validate(request["settings"])
         scope = device_failure_scope(config.model_dump())
         roles = _roles(config)
-        deadline = time.monotonic() + timeout_s
+        queued_at = time.monotonic()
+        deadline = queued_at + timeout_s
         slot: _Slot | None = None
         request = {**request, "request_id": uuid4().hex, "device_scope": scope}
         with self._condition:
-            while True:
-                self._check(deadline, check_cancelled, "resource_wait")
-                if self._closed:
-                    raise ASRShutdownError("ASR pool is stopping")
-                latest = process_settings()
-                active = sum(item.busy for item in self._slots) + len(self._starting)
-                task_id = request["context"].get("task_id")
-                same_task_active = task_id is not None and any(
-                    item.busy and item.context.get("task_id") == task_id for item in self._slots
-                )
-                if (
-                    not same_task_active
-                    and active < latest.asr_task_max_concurrency
-                    and all(self._roles.get(role, 0) < getattr(latest, f"asr_{role}_max_concurrency") for role in roles)
-                ):
-                    break
-                self._condition.wait(0.2)
+            wait_stage = "preload_pool_wait" if request.get("operation") == "preload" else "pool_wait"
+            with measure_time(wait_stage, started=queued_at):
+                while True:
+                    self._check(deadline, check_cancelled, "resource_wait")
+                    if self._closed:
+                        raise ASRShutdownError("ASR pool is stopping")
+                    latest = process_settings()
+                    limit = latest.asr_task_max_concurrency if asr_has_reservation() else asr_slot_limit(config, latest)
+                    active = sum(item.busy for item in self._slots) + len(self._starting)
+                    task_id = request["context"].get("task_id")
+                    same_task_active = task_id is not None and any(
+                        item.busy and item.context.get("task_id") == task_id for item in self._slots
+                    )
+                    if (
+                        not same_task_active
+                        and active < limit
+                        and all(
+                            self._roles.get(role, 0) < getattr(latest, f"asr_{role}_max_concurrency") for role in roles
+                        )
+                    ):
+                        break
+                    self._condition.wait(0.2)
             for item in list(self._slots):
                 if not item.busy and (not item.process.is_alive() or item.device_scope != scope):
                     self._retire(item)
@@ -488,7 +497,9 @@ class ASRProcessPool:
             request["device_failures"] = [item.model_dump() for item in self._device_failures.get(scope, {}).values()]
         finished = False
         try:
-            logger.info("asr_process_start context={} pid={} budget_s={}", slot.context, slot.process.pid, timeout_s)
+            logger.info(
+                "asr_process_start context={} pid={} budget_s={}", slot.public_context, slot.process.pid, timeout_s
+            )
             while not slot.ready:
                 self._check(deadline, check_cancelled, "starting")
                 if (message := _next_message(slot)) is not None:
@@ -555,7 +566,7 @@ class ASRProcessPool:
                     logger.log(
                         level,
                         "asr_diagnostic context={} pid={} stage={} origin={} {}",
-                        slot.context,
+                        slot.public_context,
                         slot.process.pid,
                         slot.stage,
                         message["origin"],
@@ -567,7 +578,7 @@ class ASRProcessPool:
                     slot.stage = str(message["stage"])
                     logger.info(
                         "asr_progress context={} pid={} elapsed_s={:.1f} previous_stage_s={:.2f} stage={} details={}",
-                        slot.context,
+                        slot.public_context,
                         slot.process.pid,
                         time.monotonic() - slot.started,
                         stage_elapsed,
@@ -596,7 +607,7 @@ class ASRProcessPool:
                     release()
                     logger.warning(
                         "asr_process_terminated context={} pid={} stage={} elapsed_s={:.1f}",
-                        slot.context,
+                        slot.public_context,
                         slot.process.pid,
                         slot.stage,
                         time.monotonic() - slot.started,
@@ -628,7 +639,7 @@ class ASRProcessPool:
                 if slot.busy:
                     logger.info(
                         "asr_shutdown_wait context={} pid={} age_s={:.1f} stage={} grace_s={}",
-                        slot.context,
+                        slot.public_context,
                         slot.process.pid,
                         time.monotonic() - slot.started,
                         slot.stage,
@@ -646,6 +657,7 @@ class ASRProcessPool:
 
     def cleanup_idle(self) -> None:
         """回收闲置过期槽，正在推理的进程不受影响。"""
+        from app.core.resource_budget import asr_slot_limit
         from app.core.runtime_settings import process_settings
 
         config = process_settings()
@@ -680,7 +692,7 @@ class ASRProcessPool:
                 )
                 if (
                     slot.settings != latest_settings
-                    or len(self._slots) > config.asr_task_max_concurrency
+                    or len(self._slots) > asr_slot_limit(config, config)
                     or (expired and not any(getattr(config, f"asr_{role}_keep_loaded") for role in _roles(config)))
                 ):
                     self._retire(slot)
@@ -698,7 +710,12 @@ class ASRProcessPool:
         """返回子进程实测模型状态及监管阶段，不在父进程加载模型。"""
         with self._condition:
             return [
-                {**model, "pid": slot.process.pid, "stage": slot.stage, "task": slot.context}
+                {
+                    **model,
+                    "pid": slot.process.pid,
+                    "stage": slot.stage,
+                    "task": slot.public_context if slot.busy else {},
+                }
                 for slot in self._slots
                 for model in slot.models
             ]

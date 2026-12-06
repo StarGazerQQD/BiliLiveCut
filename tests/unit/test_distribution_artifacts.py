@@ -48,12 +48,14 @@ def test_sdist_manifest_contains_runtime_and_audit_inputs() -> None:
         "recursive-include app *.py",
         "recursive-include config *.yaml *.txt",
         "include LICENSE",
+        "include frontend/e2e/source-location.mp4",
         "recursive-include packaging *.py *.json *.yaml *.ini *.lock *.in *.spec *.md *.example",
         "recursive-include packaging/portable/licenses *.txt *.md",
         "recursive-include scripts *.py *.json *.mjs *.sh *.bat",
         "recursive-include tests",
         "recursive-include tools",
         "include packaging/docker/Dockerfile",
+        "include packaging/docker/uv.toml",
         "exclude tools/native/cython/_cython_speedups.c",
     ):
         assert rule in manifest
@@ -91,7 +93,7 @@ def test_project_and_third_party_license_boundaries() -> None:
     assert project["license-files"] == ["LICENSE", "tools/native/repeat/vendor/libsais/LICENSE"]
     vendor_license = REPO_ROOT / "tools/native/repeat/vendor/libsais/LICENSE"
     assert "Apache License" in vendor_license.read_text(encoding="utf-8")
-    assert "setuptools>=84.1.0" in _pyproject()["build-system"]["requires"]
+    assert "setuptools>=84.2.1" in _pyproject()["build-system"]["requires"]
     for content in (readme, portable_readme):
         assert "Copyright (c) 2026 StarGazerQQD" in content
         assert "项目代码采用" in content

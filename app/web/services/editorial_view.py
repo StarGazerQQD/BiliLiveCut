@@ -47,6 +47,9 @@ def editorial_presentation(
     if enrichment.get("source") == "fallback":
         state = "failed"
     view = EditorialPresentation(
+        heat_score=hotspot.heat_score
+        if hotspot is not None
+        else (features["heat_score"] if type(features.get("heat_score")) in {float, int} else None),
         hotspot_event_id=hotspot.id if hotspot is not None else None,
         candidate_id=candidate.id if candidate is not None else None,
         event_id=event.id if event is not None else None,
@@ -121,6 +124,7 @@ def editorial_presentation(
         # 旧记录可读，但损坏的机器判断不能继续作为可信结论展示。
         return view.model_copy(update={"editorial_state": "invalid"})
     confirmed = False
+    cutability = "unknown"
     actual = None
     if candidate is not None and source is not None and source.time_origin_epoch_s is not None:
         raw_bounds = metadata.get("final_bounds")
@@ -135,12 +139,20 @@ def editorial_presentation(
         preview_end = (
             event.adjusted_end_ts if event is not None and event.adjusted_end_ts is not None else candidate.end_ts
         )
-        confirmed = bool(
+        same_bounds = bool(
             actual is not None
             and abs(datetime_epoch(preview_start) - source.time_origin_epoch_s - actual.start_s) < 1e-6
             and abs(datetime_epoch(preview_end) - source.time_origin_epoch_s - actual.end_s) < 1e-6
-            and confirmed_clip_result(metadata) is not None
         )
+        confirmed = same_bounds and confirmed_clip_result(metadata) is not None
+        if same_bounds and metadata.get("media_accessible") is False:
+            cutability = "unavailable"
+        elif (
+            same_bounds
+            and metadata.get("media_accessible") is True
+            and any(block.contains(actual) for block in source.recording_ranges)
+        ):
+            cutability = "verified"
     return view.model_copy(
         update={
             "editorial_state": execution.status,
@@ -151,6 +163,7 @@ def editorial_presentation(
             "time_origin_epoch_s": source.time_origin_epoch_s if source is not None else None,
             "expanded_context": direction,
             "clip_standalone": True if confirmed else None,
+            "cutability": cutability,
             "clip_boundary_status": "complete" if confirmed else "uncertain",
             "clip_bounds": actual,
             "clip_bounds_error": None
