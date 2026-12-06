@@ -14,9 +14,18 @@
 ```python
 from app.plugins import BasePlugin, PluginContext, PluginSetting
 from app.plugins.live_source import (
-    LiveSource, SourceDescriptor, SourceRoom, RoomSnapshot, LiveStatus,
-    StreamPreference, StreamSpec, SourceTemporaryError, SourceRateLimited,
-    SourceAuthenticationError, SourceInvalidInput, SourceUnavailable,
+    LiveSource,
+    SourceDescriptor,
+    SourceRoom,
+    RoomSnapshot,
+    LiveStatus,
+    StreamPreference,
+    StreamSpec,
+    SourceTemporaryError,
+    SourceRateLimited,
+    SourceAuthenticationError,
+    SourceInvalidInput,
+    SourceUnavailable,
 )
 ```
 
@@ -96,9 +105,8 @@ async def aclose(self) -> None: ...
 ```python
 from app.plugins.live_source import SourceRoom, LiveStateSink, DanmakuStateSink
 
-async def collect_live_events(
-    self, room: SourceRoom, emit: LiveStateSink, state: DanmakuStateSink
-) -> None: ...
+
+async def collect_live_events(self, room: SourceRoom, emit: LiveStateSink, state: DanmakuStateSink) -> None: ...
 ```
 
 `emit` 接收经过校验的 `RoomSnapshot`，只报告平台明确的 LIVE、OFFLINE 或 UNKNOWN 状态。连接建立后向 `state` 报告 `DanmakuStatus.AVAILABLE`，断线或重连时报告 CONNECTING、FAILED；连接状态复用同一状态枚举，但不是录制期间的弹幕采集证据。
@@ -118,13 +126,13 @@ from app.plugins.live_source import SourceRoom, DanmakuEvent, DanmakuStatus
 DanmakuSink = Callable[[DanmakuEvent], Awaitable[None]]
 DanmakuStateSink = Callable[[DanmakuStatus], Awaitable[None]]
 
-async def collect_danmaku(
-    self, room: SourceRoom, emit: DanmakuSink, state: DanmakuStateSink
-) -> None: ...
+
+async def collect_danmaku(self, room: SourceRoom, emit: DanmakuSink, state: DanmakuStateSink) -> None: ...
 ```
 
 `DanmakuSource.collect_danmaku(room, emit, state)` 为独立可选异步长任务协议。
 `emit` 接收 `DanmakuEvent(occurred_at, content, user_name=None)`，时间必须带时区，统一转 UTC。
+如果平台提供单条消息编号或观众账号标识，可传入可选字符串 `event_id` 和 `user_id`。同一次消息重投应复用原消息编号；两个真实互动应各用自己的编号。未提供编号的记录保留各自在原档中的位置，昵称仅用于展示与检索。
 跨平台公共事件只表示普通文本计数，不直接接收礼物金额或平台人气。
 宿主在数据库写入前将校验通过的事件追加到该场次弹幕目录的 `session_<id>/danmaku.jsonl`（默认位于 `storage/raw`），`kind=normalized`，`payload` 为公共事件 JSON；插件无需改接口或自行操作文件。内置 Bilibili 使用 `kind=raw` 保存采样前的解码消息。文件错误单独显示，数据库采集继续；协议版本仍为 `1`。
 宿主区分 `DanmakuStatus` 的 unsupported、disabled、connecting、available、failed。

@@ -37,6 +37,7 @@ from app.recording.danmaku_evidence import (
     read_evidence as read_evidence,
 )
 from app.recording.danmaku_journal import DanmakuJournal, drain_journal
+from app.recording.source_clocks import MessageClock
 
 _DB_BATCH_SIZE = 100
 _BATCH_POLL_S = 1.0
@@ -146,25 +147,24 @@ class DanmakuCapture:
         if type(event) is not DanmakuEvent:
             raise ValueError("弹幕必须为公共 DanmakuEvent")
         event = DanmakuEvent.model_validate(event.model_dump())
+        collected_at = datetime.now(UTC)
         async with self._state_lock:
             if self._stopping or self.evidence.ended_at is not None:
                 return
 
             def accept() -> None:
                 self.archive.append([event.model_dump(mode="json")], event_format="normalized")
-                self.journal.append_messages(
-                    [
-                        Danmaku(
-                            session_id=self.session_id,
-                            room_id=self.db_room_id,
-                            ts=event.occurred_at,
-                            msg_type=DanmakuType.DANMAKU,
-                            content=event.content,
-                            user=event.user_name,
-                            value=1.0,
-                        )
-                    ]
+                row = Danmaku(
+                    session_id=self.session_id,
+                    room_id=self.db_room_id,
+                    ts=event.occurred_at,
+                    msg_type=DanmakuType.DANMAKU,
+                    content=event.content,
+                    user=event.user_name,
+                    value=1.0,
                 )
+                row._source_clock = MessageClock(collected_at=collected_at)
+                self.journal.append_messages([row])
 
             try:
                 await self._write(accept)

@@ -1,35 +1,18 @@
-"""多引擎 ASR 流水线重构)。
-
-架构:
-    音频
-    ├─ Fun-ASR-Nano : 中文语音识别 (默认主引擎)
-    ├─ Paraformer-zh : 中文文本、时间戳、标点 (次级回退或可选主引擎)
-    ├─ SenseVoice-Small : 情感、笑声、音乐、事件 (辅助特征, 与主引擎并行)
-    └─ Whisper large-v3 / turbo : 保留切换开关, 最终兜底
-
-使用方式:
-    backend = FunASRBackend()          # Paraformer + SenseVoice + FunASR-Nano
-    pipeline = ASRPipeline(backend)    # 含 Whisper 兜底
-    result = pipeline.transcribe(audio_path)  # 返回 ASRTranscriptResult
-
-V0.1.12.2 变更:
-    - 新增 ASRSegmentResult / ASRTranscriptResult 统一结果结构, 消除各后端置信度歧义。
-    - 不再给无置信度字段伪造 0.0, 改为 None。
-"""
+# ruff: noqa: D100
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import time
-import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol, Self, cast
+from typing import TYPE_CHECKING
 
 from loguru import logger
 
 from app.accelerators.dispatcher import levenshtein_distance, review_text_statistics
-from app.analysis import asr_metrics
+from app.analysis.asr_metrics import measure_time
 from app.analysis.model_pool import model_pool
 from app.analysis.transcription.models import (  # single source of truth — no duplicates
     ASRSegmentResult,
@@ -37,13 +20,12 @@ from app.analysis.transcription.models import (  # single source of truth — no
     EmotionEvent,
     Word,
 )
-from app.core.asr_devices import confirm_torch_model_device, require_torch_device, require_whisper_device
+from app.core.asr_devices import confirm_torch_model_device, require_torch_device
 from app.core.config import settings
-from app.core.cuda_libraries import prepare_cublas
-from app.core.sanitize import safe_exception_summary
 
 if TYPE_CHECKING:
-    from faster_whisper import WhisperModel
+    import numpy as np
+    from numpy.typing import NDArray
 
 # ═══════════════════════════════════════════════════════════
 # 工具函数
@@ -57,113 +39,56 @@ def _compute_real_time_factor(inference_s: float, audio_s: float) -> float | Non
     return round(inference_s / audio_s, 4)
 
 
-def _normalize_confidence_sentence(sent: dict) -> float | None:
-    """从 Paraformer sentence_info 提取并归一化置信度 (0-1)。"""
-    conf = sent.get("confidence")
-    if conf is None:
-        return None
-    try:
-        c = float(conf)
-    except (TypeError, ValueError):
-        return None
-    return max(0.0, min(1.0, c))
+def _nano_words(timestamps: object, text: str, start: float, end: float) -> list[Word]:
+    """只采用与最终正文对应、坐标可映射回原片的 Nano 对齐结果。"""
+    if not isinstance(timestamps, list):
+        return []
+    words: list[Word] = []
+    for item in timestamps:
+        if not isinstance(item, dict):
+            return []
+        token, left, right = item.get("token"), item.get("start_time"), item.get("end_time")
+        if (
+            not isinstance(token, str)
+            or not token.strip()
+            or type(left) not in (float, int)
+            or type(right) not in (float, int)
+            or not 0 <= left <= right <= end - start
+            or (words and start + left < words[-1].start)
+        ):
+            return []
+        words.append(Word(token, start + left, start + right))
+    aligned = "".join(word.word for word in words)
+    return words if "".join(aligned.split()) == "".join(text.split()) else []
 
 
-def _normalize_whisper_logprob(avg_logprob: float) -> float:
-    """将 Whisper avg_logprob (通常 -2 到 0) 映射到 0-1。"""
-    # avg_logprob 典型范围: -2.0(很不可信) ~ 0.0(可信)
-    # 映射: clamp((-logprob + 2)/2, 0, 1) — 不可行因为 logprob 是负数
-    # 使用: clamp(logprob + 2, 0, 2) / 2
-    return max(0.0, min(1.0, (avg_logprob + 2.0) / 2.0))
+def _reported_confidence(value: object) -> float | None:
+    """保留模型提供的有限置信度数值。"""
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+        return float(value)
+    return None
 
 
-def _probe_audio_duration(audio_path: str) -> float:
-    """用 ffprobe 探测音频时长。"""
-    import subprocess as _sp
-
-    try:
-        result = _sp.run(
-            [
-                settings.ffprobe_path,
-                "-v",
-                "error",
-                "-show_entries",
-                "format=duration",
-                "-of",
-                "default=noprint_wrappers=1:nokey=1",
-                audio_path,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=True,
-        )
-        return float(result.stdout.strip())
-    except (OSError, _sp.SubprocessError, ValueError) as exc:
-        logger.warning("音频时长探测失败 file={}: {}", audio_path, safe_exception_summary(exc))
-        return 0.0
-
-
-# ═══════════════════════════════════════════════════════════
-# FunASR 多引擎后端 (Paraformer + SenseVoice + FunASR-Nano)
-# ═══════════════════════════════════════════════════════════
-
-
-class _FloatingModule(Protocol):
-    """FunASR 的 Torch 子模型精度边界，不依赖开发环境安装 Torch。"""
-
-    def float(self) -> Self:
-        """将浮点参数及缓冲区转换为 FP32，保持设备不变。"""
-        ...
+def _normalize_confidence_sentence(sentence: dict[str, object]) -> float | None:
+    """将实际提供的有限数值映射到统一置信度范围。"""
+    confidence = _reported_confidence(sentence.get("confidence"))
+    return max(0.0, min(1.0, confidence)) if confidence is not None else None
 
 
 class FunASRBackend:
-    """Fun-ASR-Nano / Paraformer 识别 + SenseVoice 辅助的本地后端。
+    """使用 Nano 识别语音，并根据配置收集 SenseVoice 辅助特征。"""
 
-    首次调用时懒加载模型, 进程内单例缓存。
-
-    每个引擎使用 model catalog 锁定的独立 revision。
-
-    :param primary: Paraformer 模型名, 默认 paraformer-zh。
-    :param sensevoice: 是否加载 SenseVoice-Small。
-    :param funasr_nano: 是否加载 Fun-ASR-Nano。
-    """
-
-    MODEL_ID_PRIMARY = "iic/speech_paraformer-large-vad-punc_asr_nat-zh-cn-16k-common-vocab8404-pytorch"
     MODEL_ID_SENSEVOICE = "iic/SenseVoiceSmall"
     MODEL_ID_NANO = "FunAudioLLM/Fun-ASR-Nano-2512"
-
-    # Per-engine revisions are locked by the model catalog.
-    _REVISION_PRIMARY = "v2.0.4"
     _REVISION_SENSEVOICE = "7bf452403abd7353a300cd760f7adae7701c92c1"
     _REVISION_NANO = "05201c46f1c38592b1567f857c0d56eab3d0d8ef"
 
-    def __init__(
-        self,
-        primary: str | None = None,
-        sensevoice: bool | None = None,
-        funasr_nano: bool | None = None,
-    ) -> None:
-        import os as _os
-
-        models_dir = _os.environ.get("BLC_MODELS_DIR", "")
-        self._models_dir = models_dir
-        self._use_local_models = bool(models_dir) and __import__("pathlib").Path(models_dir).is_dir()
-
-        # When Portable provides local models, use absolute paths
-        if self._use_local_models:
-            self._primary_model_name = str(__import__("pathlib").Path(models_dir) / "paraformer")
-        else:
-            self._primary_model_name = primary or self.MODEL_ID_PRIMARY
+    def __init__(self, *, sensevoice: bool | None = None) -> None:
+        self._models_dir = os.environ.get("BLC_MODELS_DIR", "")
+        self._use_local_models = bool(self._models_dir)
         self._use_sensevoice = (
             sensevoice if sensevoice is not None else settings.asr_sensevoice
         ) and settings.asr_sensevoice_enabled
-        self._use_funasr = funasr_nano if funasr_nano is not None else settings.asr_funasr_review
-
-    @property
-    def primary_identity(self) -> str:
-        """实际 Paraformer 路径与固定版本组成模型身份。"""
-        return f"{self._primary_model_name}@{self.primary_revision}"
 
     @property
     def nano_identity(self) -> str:
@@ -176,16 +101,6 @@ class FunASRBackend:
         return f"{self._models_dir or self.MODEL_ID_SENSEVOICE}@{self.sensevoice_revision}"
 
     @property
-    def model_revision(self) -> str:
-        """返回当前主模型的 revision/hash。"""
-        return self._REVISION_PRIMARY or "master"
-
-    @property
-    def primary_revision(self) -> str:
-        """Paraformer 独立 revision。"""
-        return self._REVISION_PRIMARY or "master"
-
-    @property
     def sensevoice_revision(self) -> str:
         """SenseVoice 独立 revision。"""
         return self._REVISION_SENSEVOICE or "master"
@@ -195,69 +110,9 @@ class FunASRBackend:
         """Fun-ASR-Nano 独立 revision。"""
         return self._REVISION_NANO or "master"
 
-    # ---- 懒加载 ----
-
-    @staticmethod
-    def _prepare_vad_precision(model: object) -> None:
-        """FSMN-VAD 接收 FP32 特征，仅转换 VAD，保留 Nano 的 LLM 精度。"""
-        vad = getattr(model, "vad_model", None)
-        if vad is None:
-            raise RuntimeError("FunASR 未加载所配置的 FSMN-VAD，不能执行转写")
-        cast(_FloatingModule, vad).float()
-
-    def _load_primary(self) -> object:
-        """Load Paraformer-zh main engine (Chinese ASR + punctuation + timestamps).
-
-        Uses the per-engine self._REVISION_PRIMARY.
-        """
-        device = settings.asr_primary_device or settings.whisper_device
-        require_torch_device(device, role="primary")
-        try:
-            from funasr import AutoModel
-        except ImportError as exc:
-            raise RuntimeError("Need funasr installed. Run: pip install funasr modelscope") from exc
-        revision = self._REVISION_PRIMARY or None
-
-        if self._use_local_models:
-            # Portable mode: use Engine Pack local directories
-            vad_path = str(Path(self._models_dir) / "paraformer" / "fsmn-vad")
-            punc_path = str(Path(self._models_dir) / "paraformer" / "ct-punc")
-            logger.info("Loading Paraformer from local paths: model={} vad={}", self._primary_model_name, vad_path)
-            model = AutoModel(
-                model=self._primary_model_name,
-                vad_model=vad_path,
-                vad_kwargs={"fp16": False, "bf16": False},
-                punc_model=punc_path,
-                device=device,
-                hub="ms",
-                disable_update=True,
-            )
-        else:
-            logger.info(
-                "Loading Paraformer-zh online: model={} device={} revision={}",
-                self._primary_model_name,
-                device,
-                revision,
-            )
-            model = AutoModel(
-                model=self._primary_model_name,
-                vad_model="fsmn-vad",
-                vad_kwargs={"fp16": False, "bf16": False},
-                punc_model="ct-punc",
-                device=device,
-                hub="ms",
-                model_revision=revision,
-                disable_update=True,
-            )
-        self._prepare_vad_precision(model)
-        confirm_torch_model_device(model, device, role="primary")
-        asr_metrics.record_backend_call("paraformer", 0, success=True)
-        logger.info("Paraformer loaded: device={} local={}", device, self._use_local_models)
-        return model
-
     def _load_sensevoice(self) -> object:
         """加载 SenseVoice-Small (情感/笑声/音乐/事件检测)。 Uses per-engine revision."""
-        device = settings.asr_auxiliary_device or settings.whisper_device
+        device = settings.asr_auxiliary_device
         require_torch_device(device, role="auxiliary")
         try:
             from funasr import AutoModel
@@ -265,6 +120,8 @@ class FunASRBackend:
             raise RuntimeError("需要安装 funasr。请执行: pip install funasr modelscope") from exc
         if self._use_local_models:
             sensevoice_path = str(Path(self._models_dir) / "sensevoice")
+            if not Path(sensevoice_path).is_dir():
+                raise FileNotFoundError(f"请先安装可选的 SenseVoice-Small 模型：{sensevoice_path}")
             logger.info("Loading SenseVoice-Small from local path: {}", sensevoice_path)
             model = AutoModel(
                 model=sensevoice_path,
@@ -283,38 +140,18 @@ class FunASRBackend:
         confirm_torch_model_device(model, device, role="auxiliary")
         return model
 
-    def _load_funasr(self, *, for_primary: bool = False) -> object:
-        """加载 Fun-ASR-Nano，并按用途选择首选或复核设备。
+    def _load_funasr(self) -> object:
+        """在选定的主设备加载 Nano。"""
+        device = settings.asr_primary_device
+        require_torch_device(device, role="primary")
+        from funasr import AutoModel
 
-        :param for_primary: 作为整段主引擎加载时使用 ``ASR_PRIMARY_DEVICE``；
-            局部复核时使用 ``ASR_REVIEW_DEVICE``。
-        :returns: 缓存的 FunASR ``AutoModel`` 实例。
-        """
-        device = (settings.asr_primary_device if for_primary else settings.asr_review_device) or settings.whisper_device
-        role = "primary" if for_primary else "review"
-        require_torch_device(device, role=role)
-        try:
-            from funasr import AutoModel
-        except ImportError as exc:
-            raise RuntimeError("Need funasr. Run: pip install funasr modelscope") from exc
-        vad_kwargs = {
-            "max_single_segment_time": settings.asr_vad_max_segment_s * 1000,
-            "fp16": False,
-            "bf16": False,
-        }
         if self._use_local_models:
             nano_path = str(Path(self._models_dir) / "funasr_nano")
-            vad_path = str(Path(self._models_dir) / "paraformer" / "fsmn-vad")
-            logger.info(
-                "Loading Fun-ASR-Nano from local paths: model={} vad={} max_segment={}s",
-                nano_path,
-                vad_path,
-                settings.asr_vad_max_segment_s,
-            )
+            if not Path(nano_path).is_dir():
+                raise FileNotFoundError(f"缺少 Fun-ASR-Nano-2512 模型：{nano_path}")
             model = AutoModel(
                 model=nano_path,
-                vad_model=vad_path,
-                vad_kwargs=vad_kwargs,
                 device=device,
                 hub="ms",
                 disable_update=True,
@@ -327,272 +164,76 @@ class FunASRBackend:
             )
             model = AutoModel(
                 model=self.MODEL_ID_NANO,
-                vad_model="fsmn-vad",
-                vad_kwargs=vad_kwargs,
                 device=device,
                 hub="ms",
                 model_revision=self._REVISION_NANO or None,
                 disable_update=True,
             )
-        self._prepare_vad_precision(model)
-        confirm_torch_model_device(model, device, role=role)
+        confirm_torch_model_device(model, device, role="primary")
         return model
 
-    # ---- 转写 (V0.1.12.2: 返回 ASRTranscriptResult) ----
+    def transcribe(self, audio_path: str, initial_prompt: str | None = None) -> ASRTranscriptResult:
+        """识别任意支持的媒体文件。内部管线可直接传入已标准化的 PCM。"""
+        from app.analysis.transcription.audio_normalization import normalized_asr_audio
 
-    def transcribe(
-        self,
-        audio_path: str,
-        initial_prompt: str | None = None,
-    ) -> ASRTranscriptResult:
-        """Paraformer 主引擎转写 (V0.1.12.2: 返回统一结果)。
+        with normalized_asr_audio(audio_path) as normalized:
+            return self.transcribe_funasr(normalized, initial_prompt)
 
-        :param audio_path: 音频文件路径。
-        :param initial_prompt: 热词引导 (用于 Paraformer hotword 参数, V0.1.12.2 起生效)。
-        :returns: :class:`ASRTranscriptResult`。
-        """
-        audio_duration = _probe_audio_duration(audio_path)
-        t0 = time.time()
-
-        # V0.1.12.2: 将热词传入 Paraformer (如果后端支持)
-        generate_kwargs: dict = {"input": audio_path}
-        if initial_prompt:
-            generate_kwargs["hotword"] = initial_prompt
-
-        with model_pool.use("primary", self.primary_identity, self._load_primary) as model:
-            try:
-                result = model.generate(**generate_kwargs)
-            except TypeError:
-                # hotword 参数不被此版本支持 → 降级
-                logger.info("Paraformer 不支持 hotword 参数, 降级为无热词调用")
-                generate_kwargs.pop("hotword", None)
-                result = model.generate(**generate_kwargs)
-
-        elapsed = time.time() - t0
-        logger.info("Paraformer 主引擎转写完成, 耗时 {:.1f}s", elapsed)
-
-        if not result or len(result) == 0:
-            asr_metrics.record_backend_call("paraformer", elapsed, success=False)
-            return ASRTranscriptResult(
-                text="",
-                language="zh",
-                backend="paraformer",
-                model_id=self._primary_model_name,
-                model_revision=self.model_revision,
-                inference_duration=elapsed,
-                audio_duration=audio_duration,
-                real_time_factor=_compute_real_time_factor(elapsed, audio_duration),
-            )
-
-        asr_metrics.record_backend_call("paraformer", elapsed, success=True)
-        if audio_duration > 0:
-            asr_metrics.record_rtf(elapsed / audio_duration)
-
-        res = result[0]
-        text = res.get("text", "")
-
-        # 构建 Segments
-        segments: list[ASRSegmentResult] = []
-        sentences = res.get("sentence_info", []) or []
-        timestamps = res.get("timestamp", []) or []
-
-        for sent in sentences:
-            if not isinstance(sent, dict):
-                continue
-            sent_text = sent.get("text", "")
-            sent_start = sent.get("start", 0.0)  # ms
-            sent_end = sent.get("end", 0.0)  # ms
-            raw_conf = sent.get("confidence")
-            norm_conf = _normalize_confidence_sentence(sent) if raw_conf is not None else None
-
-            segments.append(
-                ASRSegmentResult(
-                    start=float(sent_start) / 1000.0 if sent_start else 0.0,
-                    end=float(sent_end) / 1000.0 if sent_end else 0.0,
-                    text=sent_text,
-                    raw_confidence=raw_conf,
-                    confidence_type="paraformer-sentence-confidence" if raw_conf is not None else None,
-                    normalized_confidence=norm_conf,
-                    confidence_available=norm_conf is not None,
-                    language="zh",
-                )
-            )
-
-        # 如果 sentence_info 为空, 从 timestamp 和 text 构建单段
-        if not segments and text:
-            raw_conf = None
-            norm_conf = None
-            # 尝试从 timestamp 构建 words
-            words_out: list[Word] = []
-            for ts_item in timestamps:
-                if len(ts_item) >= 3:
-                    words_out.append(
-                        Word(
-                            word=str(ts_item[0]),
-                            start=float(ts_item[1]) / 1000.0,
-                            end=float(ts_item[2]) / 1000.0,
-                        )
-                    )
-            segments.append(
-                ASRSegmentResult(
-                    start=0.0,
-                    end=audio_duration,
-                    text=text,
-                    raw_confidence=raw_conf,
-                    confidence_type=None,
-                    normalized_confidence=norm_conf,
-                    confidence_available=False,
-                    language="zh",
-                    words=words_out,
-                )
-            )
-
-        # 构建词级时间戳 (从原始 timestamp)
-        all_words: list[Word] = []
-        for ts_item in timestamps:
-            if len(ts_item) >= 3:
-                all_words.append(
-                    Word(
-                        word=str(ts_item[0]),
-                        start=float(ts_item[1]) / 1000.0,
-                        end=float(ts_item[2]) / 1000.0,
-                    )
-                )
-        if all_words and segments:
-            segments[0].words = all_words
-
-        # 检测辅助特征
-        emotions: list[EmotionEvent] = []
-        if self._use_sensevoice:
-            try:
-                emotions = self._detect_auxiliary(audio_path)
-            except Exception as exc:
-                logger.warning("SenseVoice 辅助特征检测失败: {}", exc)
-
-        return ASRTranscriptResult(
-            text=text.strip(),
-            segments=segments,
-            backend="paraformer",
-            model_id=self._primary_model_name,
-            model_revision=self.model_revision,
-            inference_duration=elapsed,
-            audio_duration=audio_duration,
-            real_time_factor=_compute_real_time_factor(elapsed, audio_duration),
-            language="zh",
-            emotions=emotions,
-        )
+    def add_auxiliary(self, result: ASRTranscriptResult, audio_path: str) -> None:
+        """为主转写附加选装信号，并分别记录关闭、失败及可用状态。"""
+        if not self._use_sensevoice:
+            result.metadata["sensevoice_status"] = "disabled"
+            return
+        try:
+            result.emotions = self._detect_auxiliary(audio_path)
+        except (OSError, RuntimeError, ValueError, ImportError) as exc:
+            result.metadata["sensevoice_status"] = "unavailable"
+            result.metadata["sensevoice_error_type"] = type(exc).__name__
+            logger.warning("SenseVoice 辅助检测不可用: {}", type(exc).__name__)
+        else:
+            result.metadata["sensevoice_status"] = "available"
 
     def _detect_auxiliary(self, audio_path: str) -> list[EmotionEvent]:
-        """SenseVoice-Small: 检测情感、笑声、音乐、事件 (V0.1.12.2: 解析时间戳)。"""
-        t0 = time.time()
-        with model_pool.use("auxiliary", self.sensevoice_identity, self._load_sensevoice) as sv:
-            result = sv.generate(input=audio_path)
-        elapsed = time.time() - t0
-        logger.info("SenseVoice 辅助特征检测完成, 耗时 {:.1f}s", elapsed)
+        """从识别窗口的原生标签提取事件，保留实际窗口并允许置信度未知。"""
+        from app.analysis.transcription.vad import read_pcm
 
+        samples = read_pcm(audio_path)
+        window = settings.asr_vad_max_segment_s * 16000
         events: list[EmotionEvent] = []
-        if not result or len(result) == 0:
-            return events
-
-        res = result[0]
-        audio_dur = _probe_audio_duration(audio_path)
-
-        # V0.1.12.2: SenseVoice 时间戳解析 — 若返回 timestamps 则使用,
-        # 否则按文本分段估算时间 (比 start=0.0/end=0.0 更合理)。
-        _sv_timestamps = res.get("timestamp", []) or []
-        sv_text = res.get("text", "")
-
-        # 尝试按文本分段估算事件时间
-        parts = re.split(r"[,;，。！？\n]+", sv_text) if sv_text else []
-        part_count = max(len(parts), 1)
-        part_dur = audio_dur / part_count if audio_dur > 0 else 60.0
-
-        # 提取情感标签
-        emo_label = res.get("emo_label", "")
-        if emo_label:
-            for part_idx, _part_text in enumerate(parts):
-                event_start = part_idx * part_dur
-                event_end = min(event_start + part_dur, audio_dur) if audio_dur > 0 else 60.0
-                for token in emo_label.split("|"):
-                    token = token.strip()
-                    if not token:
-                        continue
-                    tag_val = token.split(">", 1)
-                    if len(tag_val) == 2:
-                        emo_name = tag_val[0].lstrip("<")
-                        try:
-                            conf = float(tag_val[1])
-                        except ValueError:
-                            conf = 1.0
-                        events.append(
-                            EmotionEvent(
-                                event_type=f"emotion:{emo_name}",
-                                start=event_start,
-                                end=event_end,
-                                confidence=conf,
-                            )
-                        )
-
-        # 提取事件标签 (笑声/音乐/鼓掌等)
-        event_label = res.get("event_label", "")
-        if event_label:
-            for part_idx, part_text in enumerate(parts):
-                if event_label.lower() in part_text.lower() or any(
-                    t.lower() in part_text.lower() for t in event_label.split("|") if t.strip()
+        tags = {
+            "BGM": "music",
+            "Laughter": "laughter",
+            "Applause": "applause",
+            "HAPPY": "emotion:HAPPY",
+            "SAD": "emotion:SAD",
+            "ANGRY": "emotion:ANGRY",
+            "FEARFUL": "emotion:FEARFUL",
+            "DISGUSTED": "emotion:DISGUSTED",
+            "SURPRISED": "emotion:SURPRISED",
+        }
+        with model_pool.use("auxiliary", self.sensevoice_identity, self._load_sensevoice) as sv:
+            for start in range(0, len(samples), window):
+                stop = min(start + window, len(samples))
+                with measure_time("sensevoice_generate"):
+                    response = sv.generate(input=samples[start:stop], language="auto")
+                if (
+                    not isinstance(response, list)
+                    or len(response) != 1
+                    or not isinstance(response[0], dict)
+                    or not isinstance(response[0].get("text"), str)
                 ):
-                    event_start = part_idx * part_dur
-                    event_end = min(event_start + part_dur, audio_dur) if audio_dur > 0 else 60.0
-                    for token in event_label.split("|"):
-                        token = token.strip()
-                        if not token:
-                            continue
-                        tag_val = token.split(">", 1)
-                        if len(tag_val) == 2:
-                            evt_name = tag_val[0].lstrip("<")
-                            try:
-                                conf = float(tag_val[1])
-                            except ValueError:
-                                conf = 1.0
-                            events.append(
-                                EmotionEvent(
-                                    event_type=evt_name.lower(),
-                                    start=event_start,
-                                    end=event_end,
-                                    confidence=conf,
-                                )
-                            )
-
-        # 回退: 如果按分段后仍为空, 给事件分配合理时间范围
-        if not events and (emo_label or event_label):
-            for token in (emo_label + "|" + event_label).split("|"):
-                token = token.strip()
-                if not token:
-                    continue
-                tag_val = token.split(">", 1)
-                if len(tag_val) == 2:
-                    evt_name = tag_val[0].lstrip("<").lower()
-                    try:
-                        conf = float(tag_val[1])
-                    except ValueError:
-                        conf = 1.0
-                    events.append(
-                        EmotionEvent(
-                            event_type=evt_name if not evt_name.startswith("emotion:") else evt_name,
-                            start=0.0,
-                            end=audio_dur if audio_dur > 0 else 60.0,
-                            confidence=conf,
-                        )
-                    )
-
+                    raise ValueError("SenseVoice 未返回可解析的标签结果")
+                for label in dict.fromkeys(re.findall(r"<\|([^|<>]+)\|>", response[0]["text"])):
+                    if label in tags:
+                        events.append(EmotionEvent(tags[label], start / 16000, stop / 16000))
         return events
 
     def _transcribe_funasr_audio(
         self,
-        audio_path: str,
+        audio_path: str | NDArray[np.float32],
         start: float,
         end: float,
         *,
-        for_primary: bool = False,
         audio_duration: float | None = None,
         hotword: str | None = None,
     ) -> ASRTranscriptResult:
@@ -601,33 +242,33 @@ class FunASRBackend:
         :param audio_path: 待识别的音频文件路径。
         :param start: 原音频中的起始秒（仅用于结果元数据）。
         :param end: 原音频中的结束秒（仅用于结果元数据）。
-        :param for_primary: 是否按主引擎设备配置加载模型。
         :param audio_duration: 已探测的音频时长；省略时在此探测。
         :param hotword: 传给 FunASR 解码器的房间专属热词串。
         :returns: :class:`ASRTranscriptResult`。
         """
-        measured_duration = audio_duration if audio_duration is not None else _probe_audio_duration(audio_path)
+        import torch
+
+        measured_duration = audio_duration if audio_duration is not None else end - start
         t0 = time.time()
         generate_kwargs: dict[str, object] = {
-            "input": [audio_path],
+            "input": [audio_path if isinstance(audio_path, str) else torch.from_numpy(audio_path)],
             "cache": {},
             "batch_size_s": 0,
-            "language": "中文",
             "sentence_timestamp": True,
         }
         if hotword:
-            generate_kwargs["hotword"] = hotword
-        role = "primary" if for_primary else "review"
-        with model_pool.use(role, self.nano_identity, lambda: self._load_funasr(for_primary=for_primary)) as model:
-            result = model.generate(**generate_kwargs)
+            generate_kwargs["hotwords"] = [term.strip() for term in hotword.split(",") if term.strip()]
+        with model_pool.use("primary", self.nano_identity, self._load_funasr) as model:
+            with measure_time("funasr_nano_generate"):
+                result = model.generate(**generate_kwargs)
         elapsed = time.time() - t0
         logger.info("Fun-ASR-Nano 转写完成, 耗时 {:.1f}s", elapsed)
-        asr_metrics.record_backend_call("funasr-nano", elapsed, success=bool(result))
 
-        if not result or len(result) == 0:
+        if not isinstance(result, list) or len(result) > 1:
+            raise ValueError("Nano 每个识别区间应返回一条结果")
+        if not result:
             return ASRTranscriptResult(
                 text="",
-                language="zh",
                 backend="funasr-nano",
                 model_id=self.MODEL_ID_NANO,
                 model_revision=self.nano_revision,
@@ -637,29 +278,41 @@ class FunASRBackend:
             )
 
         res = result[0]
-        text = str(res.get("text", "")).strip()
-        char_conf = res.get("confidence", None)
+        if not isinstance(res, dict) or not isinstance(res.get("text", ""), str):
+            raise ValueError("Nano 返回了无效的转写文本")
+        text = res.get("text", "").strip()
+        language = res.get("language")
+        if language is not None and not isinstance(language, str):
+            raise ValueError("Nano 返回了无效的语言字段")
+        if language is not None:
+            language = language.strip() or None
+        char_conf = _reported_confidence(res.get("confidence"))
 
         # 构建 segments
-        norm_conf: float | None = None
-        if char_conf is not None:
-            try:
-                norm_conf = max(0.0, min(1.0, float(char_conf)))
-            except (TypeError, ValueError):
-                norm_conf = None
+        norm_conf = _normalize_confidence_sentence(res)
 
         segments: list[ASRSegmentResult] = []
         sentences = res.get("sentence_info", []) or []
         for sentence in sentences:
             if not isinstance(sentence, dict):
                 continue
-            sentence_text = str(sentence.get("text", "")).strip()
+            if not isinstance(sentence.get("text", ""), str):
+                raise ValueError("Nano 返回了无效的句级文本")
+            sentence_text = sentence.get("text", "").strip()
             if not sentence_text:
                 continue
-            sentence_start = float(sentence.get("start", 0.0) or 0.0) / 1000.0
-            sentence_end = float(sentence.get("end", 0.0) or 0.0) / 1000.0
-            sentence_conf = sentence.get("confidence")
-            sentence_norm = _normalize_confidence_sentence(sentence) if sentence_conf is not None else None
+            left, right = sentence.get("start"), sentence.get("end")
+            has_timing = left is not None and right is not None
+            if has_timing and (
+                type(left) not in (float, int)
+                or type(right) not in (float, int)
+                or not 0 <= left <= right <= measured_duration * 1000 + 1
+            ):
+                raise ValueError("Nano 返回了无效的句级时间范围")
+            sentence_start = left / 1000 if has_timing else 0.0
+            sentence_end = min(measured_duration, right / 1000) if has_timing else measured_duration
+            sentence_conf = _reported_confidence(sentence.get("confidence"))
+            sentence_norm = _normalize_confidence_sentence(sentence)
             segments.append(
                 ASRSegmentResult(
                     start=start + sentence_start,
@@ -669,12 +322,16 @@ class FunASRBackend:
                     confidence_type="nano-sentence-confidence" if sentence_conf is not None else None,
                     normalized_confidence=sentence_norm,
                     confidence_available=sentence_norm is not None,
-                    language="zh",
+                    language=language,
+                    metadata={"timestamp_source": "provider" if has_timing else "estimated_chunk"},
                 )
             )
 
         if not text and segments:
             text = "".join(segment.text for segment in segments)
+        words = _nano_words(res.get("timestamps"), text, start, end)
+        for segment in segments:
+            segment.words = [word for word in words if segment.start <= word.start and word.end <= segment.end]
         if text and not segments:
             segments.append(
                 ASRSegmentResult(
@@ -685,7 +342,8 @@ class FunASRBackend:
                     confidence_type="nano-char-confidence" if char_conf is not None else None,
                     normalized_confidence=norm_conf,
                     confidence_available=norm_conf is not None,
-                    language="zh",
+                    language=language,
+                    words=words,
                 )
             )
 
@@ -698,7 +356,7 @@ class FunASRBackend:
             inference_duration=elapsed,
             audio_duration=measured_duration,
             real_time_factor=_compute_real_time_factor(elapsed, measured_duration),
-            language="zh",
+            language=language,
         )
 
     def transcribe_funasr(
@@ -709,313 +367,33 @@ class FunASRBackend:
         """使用 Fun-ASR-Nano 作为整段音频的主识别引擎。
 
         :param audio_path: 音频文件路径。
-        :param initial_prompt: 房间级热词，传给 FunASR ``hotword`` 参数。
+        :param initial_prompt: 逗号分隔的房间级热词，传给 Nano 的 ``hotwords`` 参数。
         :returns: 带主引擎 provenance 与可选 SenseVoice 特征的统一结果。
         """
-        audio_duration = _probe_audio_duration(audio_path)
-        result = self._transcribe_funasr_audio(
-            audio_path,
-            0.0,
-            audio_duration,
-            for_primary=True,
-            audio_duration=audio_duration,
-            hotword=initial_prompt,
-        )
-        result.base_text = result.text
-        result.final_text = result.text
-        result.primary_backend = "funasr-nano"
-        result.primary_status = "success" if result.text else "failed"
+        from app.analysis.transcription.local_audio import transcribe_local_audio
 
-        if self._use_sensevoice:
-            try:
-                result.emotions = self._detect_auxiliary(audio_path)
-            except Exception as exc:
-                logger.warning("SenseVoice 辅助特征检测失败: {}", exc)
+        result = transcribe_local_audio(
+            audio_path,
+            backend="funasr-nano",
+            model_id=self.MODEL_ID_NANO,
+            revision=self.nano_revision,
+            decode=lambda samples, start, end: self._transcribe_funasr_audio(
+                samples, start, end, audio_duration=end - start, hotword=initial_prompt
+            ),
+        )
+        if result.metadata["primary_invoked"]:
+            result.model_catalog_id = "funasr_nano"
+            result.model_source = "local" if self._use_local_models else "online"
+            result.loaded_from = (
+                str(Path(self._models_dir) / "funasr_nano") if self._use_local_models else self.MODEL_ID_NANO
+            )
+
+        self.add_auxiliary(result, audio_path)
         return result
 
-    def transcribe_segment(
-        self,
-        audio_path: str,
-        start: float,
-        end: float,
-    ) -> ASRTranscriptResult:
-        """用 Fun-ASR-Nano 复核已经截取的局部音频。
-
-        :param audio_path: 已截取的局部音频 WAV 路径。
-        :param start: 原音频中的起始秒。
-        :param end: 原音频中的结束秒。
-        :returns: :class:`ASRTranscriptResult`。
-        """
-        if not self._use_funasr:
-            return ASRTranscriptResult(
-                text="",
-                language="zh",
-                backend="funasr-nano",
-                model_id=self.MODEL_ID_NANO,
-                model_revision=self.nano_revision,
-            )
+    def transcribe_segment(self, audio_path: str, start: float, end: float) -> ASRTranscriptResult:
+        """识别已截取的音频，保留原始时间轴上的起止时间。"""
         return self._transcribe_funasr_audio(audio_path, start, end)
-
-
-# ═══════════════════════════════════════════════════════════
-# FasterWhisper 兜底后端 (保留, V0.1.12 作为 fallback)
-# ═══════════════════════════════════════════════════════════
-
-
-class FasterWhisperBackend:
-    """基于 faster-whisper 的本地转写后端 (兜底引擎)。"""
-
-    def __init__(
-        self,
-        model_size: str | None = None,
-        device: str | None = None,
-        compute_type: str | None = None,
-    ) -> None:
-        import os as _os
-
-        models_dir = _os.environ.get("BLC_MODELS_DIR", "")
-        if models_dir:
-            whisper_local = Path(models_dir) / "whisper"
-            if whisper_local.is_dir():
-                self.model_size = str(whisper_local)
-                logger.info("Whisper: using local Engine Pack model at {}", self.model_size)
-            else:
-                self.model_size = model_size or settings.whisper_model
-        else:
-            self.model_size = model_size or settings.whisper_model
-        self.device = device or settings.asr_fallback_device or settings.whisper_device
-        self.compute_type = compute_type or settings.whisper_compute_type
-
-    @property
-    def model_identity(self) -> str:
-        """包含显式设备与精度，防止不同构造参数复用同一实例。"""
-        return f"{self.model_size}@{self.device}:{self.compute_type}"
-
-    def _load_model(self):  # noqa: ANN202
-        return _load_whisper_model(self.model_size, self.device, self.compute_type)
-
-    def transcribe(
-        self,
-        audio_path: str,
-        initial_prompt: str | None = None,
-    ) -> ASRTranscriptResult:
-        """Whisper 转写 (兜底) — V0.1.12.2: 返回统一结果。
-
-        :param audio_path: 文件路径。
-        :param initial_prompt: hotwords 引导。
-        :returns: :class:`ASRTranscriptResult`。
-        """
-        from app.analysis.transcription.progress import report_progress
-        from app.analysis.transcription.speech_evidence import no_speech_result
-
-        empty = no_speech_result(audio_path, backend="whisper")
-        if empty is not None:
-            report_progress("result_ready", backend="whisper", result_type="no_speech", segment_count=0)
-            return empty
-        audio_duration = _probe_audio_duration(audio_path)
-        kwargs: dict = {"vad_filter": True, "word_timestamps": True}
-        if initial_prompt:
-            kwargs["initial_prompt"] = initial_prompt
-        t0 = time.time()
-        with model_pool.use("fallback", self.model_identity, self._load_model) as model:
-            actual_device = str(model.model.device)
-            fw_segments, info = model.transcribe(audio_path, **kwargs)
-            report_progress("result_iteration", backend="whisper")
-
-            segments: list[ASRSegmentResult] = []
-            all_text: list[str] = []
-            for seg in fw_segments:
-                seg_words: list[Word] = []
-                for w in seg.words or []:
-                    seg_words.append(Word(word=w.word, start=float(w.start), end=float(w.end)))
-
-                segments.append(
-                    ASRSegmentResult(
-                        start=float(seg.start),
-                        end=float(seg.end),
-                        text=seg.text.strip(),
-                        raw_confidence=seg.avg_logprob,
-                        confidence_type="avg_logprob",
-                        normalized_confidence=_normalize_whisper_logprob(seg.avg_logprob),
-                        confidence_available=True,
-                        language=info.language,
-                        words=seg_words,
-                    )
-                )
-                all_text.append(seg.text)
-
-        elapsed = time.time() - t0
-        full_text = "".join(all_text).strip()
-        library = (
-            prepare_cublas(managed_only=os.environ.get("BLC_PORTABLE") == "1") if actual_device == "cuda" else None
-        )
-        report_progress("result_ready", backend="whisper", result_type="speech", segment_count=len(segments))
-        logger.info("Whisper 兜底转写完成, 耗时 {:.1f}s, 语言={}", elapsed, info.language)
-        asr_metrics.record_backend_call("whisper", elapsed, success=True)
-        asr_metrics.record_fallback()
-        if audio_duration > 0:
-            asr_metrics.record_rtf(elapsed / audio_duration)
-
-        return ASRTranscriptResult(
-            text=full_text,
-            segments=segments,
-            backend="whisper",
-            model_id=self.model_size,
-            model_revision=None,
-            inference_duration=elapsed,
-            audio_duration=audio_duration,
-            real_time_factor=_compute_real_time_factor(elapsed, audio_duration),
-            language=info.language,
-            metadata={"cuda_libraries": library.payload()} if library is not None else {},
-        )
-
-    def transcribe_segment(
-        self,
-        audio_path: str,
-        start: float,
-        end: float,
-    ) -> ASRTranscriptResult:
-        """Whisper 不支持片段转写, 直接全文转写。"""
-        return self.transcribe(audio_path)
-
-
-def _load_whisper_model(model_size: str, device: str, compute_type: str) -> WhisperModel:
-    """创建 WhisperModel；实例由推理模型池独占管理。
-
-    V0.1.13: 加载前检查系统资源, 不足时根据 asr_resource_policy 决定抛异常或仅警告。
-    """
-    cuda_index = require_whisper_device(device)
-    if device == "auto":
-        device = "cuda" if cuda_index is not None else "cpu"
-    # V0.1.13: ASR resource detection before model loading
-    from app.core.asr_detection import check_resources_sufficient
-
-    ok, msg = check_resources_sufficient(model_size, device)
-    policy = getattr(settings, "asr_resource_policy", "warn")
-    if not ok:
-        if policy == "strict":
-            raise RuntimeError(f"ASR 模型加载被阻止: {msg} (asr_resource_policy={policy})")
-        logger.warning("ASR 资源告警: {} (policy={})", msg, policy)
-
-    try:
-        from faster_whisper import WhisperModel
-    except ImportError as exc:
-        raise RuntimeError(
-            '未安装 faster-whisper。请执行: pip install -e ".[asr]"。'
-            "若当前 Python 版本无 ctranslate2 预编译包, 请改用 3.11/3.12 虚拟环境。"
-        ) from exc
-    logger.info(
-        "加载 Whisper 兜底模型 model={} device={} compute={}",
-        model_size,
-        device,
-        compute_type,
-    )
-    try:
-        if cuda_index is not None:
-            return WhisperModel(model_size, device="cuda", device_index=cuda_index, compute_type=compute_type)
-        return WhisperModel(model_size, device=device, compute_type=compute_type)
-    except ValueError as exc:
-        if not _is_unsupported_compute_type_error(exc, compute_type):
-            raise
-
-        logger.warning(
-            "Whisper compute_type={} 不受 device={} 支持，改用 CTranslate2 auto 重试: {}",
-            compute_type,
-            device,
-            exc,
-        )
-        if cuda_index is not None:
-            return WhisperModel(model_size, device="cuda", device_index=cuda_index, compute_type="auto")
-        return WhisperModel(model_size, device=device, compute_type="auto")
-
-
-def _is_unsupported_compute_type_error(exc: ValueError, compute_type: str) -> bool:
-    """Return whether CTranslate2 rejected the requested computation type."""
-    requested = compute_type.strip().lower()
-    if not requested or requested in {"auto", "default"}:
-        return False
-    message = str(exc).strip().lower()
-    return message.startswith(f"requested {requested} compute type")
-
-
-# ═══════════════════════════════════════════════════════════
-# 辅助函数: 局部音频截取 + 风险评分 (V0.1.12.2 新增)
-# ═══════════════════════════════════════════════════════════
-
-
-def _extract_audio_segment(
-    audio_path: str,
-    start: float,
-    end: float,
-    context_s: float = 1.5,
-) -> str | None:
-    """用 FFmpeg 从原始音频中截取局部 WAV 用于复核。
-
-    :param audio_path: 原始音频文件路径。
-    :param start: 原始音频中起始秒。
-    :param end: 原始音频中结束秒。
-    :param context_s: 前后上下文秒数。
-    :returns: 临时 WAV 路径, 失败返回 None。
-    """
-    import subprocess as _sp
-
-    audio_dur = _probe_audio_duration(audio_path)
-    if audio_dur <= 0:
-        logger.warning("无法探测音频时长, 跳过局部截取: {}", audio_path)
-        return None
-
-    clip_start = max(0.0, start - context_s)
-    clip_end = min(audio_dur, end + context_s)
-    duration = clip_end - clip_start
-    if duration <= 0.1:
-        logger.warning("截取窗口过小 ({:.2f}s), 跳过局部复核", duration)
-        return None
-
-    # 专用临时目录
-    tmp_dir = Path(settings.storage_root) / "tmp" / "asr_review"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    tmp_path = tmp_dir / f"blc_review_{uuid.uuid4().hex[:12]}.wav"
-
-    cmd = [
-        settings.ffmpeg_path,
-        "-y",
-        "-v",
-        "error",
-        "-ss",
-        f"{clip_start:.3f}",
-        "-t",
-        f"{duration:.3f}",
-        "-i",
-        str(audio_path),
-        "-ac",
-        "1",
-        "-ar",
-        "16000",
-        "-sample_fmt",
-        "s16",
-        str(tmp_path),
-    ]
-    try:
-        _sp.run(cmd, check=True, timeout=30, capture_output=True)
-    except Exception as exc:
-        logger.warning("FFmpeg 局部音频截取失败 file={}: {}", audio_path, safe_exception_summary(exc))
-        return None
-
-    if not tmp_path.exists() or tmp_path.stat().st_size < 1000:
-        logger.warning("截取音频过小或不存在: {}", tmp_path)
-        return None
-
-    return str(tmp_path)
-
-
-def _cleanup_review_temp(temp_path: str | None) -> None:
-    """清理复核临时音频文件。"""
-    if temp_path is None:
-        return
-    try:
-        Path(temp_path).unlink(missing_ok=True)
-    except OSError:
-        pass
 
 
 def _compute_review_risk_score(
@@ -1106,7 +484,7 @@ def _merge_review_text(
     4. 语义变化 > 50% (编辑距离比) → 标记人工确认
     5. 其他 → use review
 
-    :param base_text: Paraformer 原始文本。
+    :param base_text: 原始识别文本。
     :param review_text: Fun-ASR-Nano 复核文本。
     :param risk_score: 复核风险评分。
     :param hotwords: 房间热词列表。
@@ -1151,8 +529,3 @@ def _merge_review_text(
 def _levenshtein_distance(a: str, b: str) -> int:
     """计算编辑距离。"""
     return levenshtein_distance(a, b)
-
-
-# ═══════════════════════════════════════════════════════════
-# ASR 流水线工具 (FunASR → Paraformer → Whisper，SenseVoice 辅助)
-# ═══════════════════════════════════════════════════════════

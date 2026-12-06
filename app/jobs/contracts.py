@@ -72,6 +72,12 @@ def now_iso() -> str:
 def validate_payload(job_type: str, payload: dict[str, JsonValue]) -> None:
     """严格验证内置操作请求的字段集合和 JSON 可编码性。"""
     fields = BUILTIN_PAYLOAD_FIELDS.get(job_type)
+    if job_type == "candidate_render" and fields is not None:
+        for name, length in (("reason", 2000), ("goal", 200)):
+            if name in payload:
+                if not isinstance(payload[name], str) or len(payload[name]) > length:
+                    raise ValueError(f"Web 作业 {job_type} 的 {name} 无效")
+                fields = fields | {name}
     if fields is not None and set(payload) != fields:
         raise ValueError(f"Web 作业 {job_type} payload 字段不符合当前格式")
     json.dumps(payload, allow_nan=False)

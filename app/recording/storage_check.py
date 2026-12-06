@@ -39,8 +39,11 @@ def _open_offline_database(database: Path) -> Iterator[sqlite3.Connection]:
         else:
             uri = database.as_uri() + "?mode=ro&immutable=1"
             db = stack.enter_context(closing(sqlite3.connect(uri, uri=True)))
-        db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")
+        # 旧库的来源摘要读取主文件，需要先在独占的临时副本中合入已提交页。
+        if pending and db.execute("PRAGMA main.wal_checkpoint(TRUNCATE)").fetchone()[0]:
+            raise sqlite3.OperationalError("无法将已提交的日志页合入离线数据库副本")
+        db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
         yield db
 

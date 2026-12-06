@@ -12,7 +12,14 @@ from threading import Lock
 from typing import TYPE_CHECKING, Generic, TypeVar
 from uuid import uuid4
 
-from app.analysis.editorial_contracts import FailureCode, ModelAttempt, ModelProtocol, ModelPurpose, TokenUsage
+from app.analysis.editorial_contracts import (
+    CloudEvidenceReceipt,
+    FailureCode,
+    ModelAttempt,
+    ModelProtocol,
+    ModelPurpose,
+    TokenUsage,
+)
 from app.analysis.search_contracts import SearchEvidence
 from app.core.cancellation import CancellationProbe, cancellation_requested
 
@@ -206,10 +213,12 @@ class ModelCallBudget:
                 request=request,
             )
 
-    def request_receipt(self, usage: TokenUsage, request_id: str | None) -> None:
+    def request_receipt(
+        self, usage: TokenUsage, request_id: str | None, *, cloud_evidence: CloudEvidenceReceipt | None = None
+    ) -> None:
         """保留已经收到的实际用量；后续业务失败不会抹除该回执。"""
         if self._journal is not None:
-            self._journal.receipt(self.operation_id, self.next_number, usage, request_id)
+            self._journal.receipt(self.operation_id, self.next_number, usage, request_id, cloud_evidence=cloud_evidence)
 
     def save_search(self, evidence: SearchEvidence) -> None:
         """搜索与后续生成共用请求账本；来源写入失败时不能继续发送。"""

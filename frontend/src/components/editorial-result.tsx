@@ -21,7 +21,7 @@ export const editorialLabels: Record<string, string> = {
   before: "前文",
   after: "后文",
   both: "前后文",
-  asr: "语音转写",
+  asr: "事件窗口语音转写",
   context_asr: "上下文转写",
   danmaku: "观众弹幕",
   audio: "音频信号",
@@ -33,6 +33,7 @@ export const editorialLabels: Record<string, string> = {
   pending: "等待处理",
   error: "证据读取失败",
   word: "字词定位",
+  sentence: "句级定位",
   segment: "分段定位",
   event: "事件范围",
   mixed: "跨越事件范围",
@@ -114,15 +115,22 @@ export function EditorialResult({
         </p>
       )}
       <p className="text-xs text-muted-foreground">
-        技术分数{" "}
-        {view.technical_score == null
-          ? "未知"
-          : view.technical_score.toFixed(3)}{" "}
-        · 兴趣等级{" "}
+        观众热度 {view.heat_score == null ? "未知" : view.heat_score.toFixed(3)}
+        {" · "}技术可剪性{" "}
+        {view.cutability === "verified"
+          ? "原片可读，范围连续"
+          : view.cutability === "unavailable"
+            ? "原片不可用"
+            : "待核验"}
+        {" · "}内容价值（兴趣等级）{" "}
         {result?.interest_rating == null
           ? "未知"
           : `${result.interest_rating} / 4`}
         （序数等级）
+        {" · "}候选排序分{" "}
+        {view.technical_score == null
+          ? "未知"
+          : view.technical_score.toFixed(3)}
       </p>
       {result && (
         <>
@@ -296,6 +304,57 @@ export function EditorialResult({
                 估算费用（USD）：
                 {text(attempt.usage?.estimated_cost_usd, "未知")}
               </p>
+              {(attempt.usage?.prompt_cache_hit_tokens != null ||
+                attempt.usage?.prompt_cache_miss_tokens != null) && (
+                <p>
+                  缓存命中 {text(attempt.usage.prompt_cache_hit_tokens, "未知")}{" "}
+                  token · 未命中{" "}
+                  {text(attempt.usage.prompt_cache_miss_tokens, "未知")} token
+                </p>
+              )}
+              {attempt.cloud_evidence?.frame && (
+                <p>
+                  候选画面 · 分段 #{attempt.cloud_evidence.frame.segment_id} ·
+                  原片第 {attempt.cloud_evidence.frame.file_seconds} 秒 · 场次第{" "}
+                  {attempt.cloud_evidence.frame.session_seconds} 秒
+                </p>
+              )}
+              {attempt.cloud_evidence &&
+                !attempt.cloud_evidence.frame &&
+                attempt.cloud_evidence.frame_status !== "disabled" && (
+                  <p>
+                    画面未附加 ·{" "}
+                    {
+                      (
+                        {
+                          unsupported: "路由仅支持文字",
+                          missing: "缺少原片",
+                          out_of_range: "实际帧超出登记范围",
+                          timeout: "抽帧超时",
+                          decode_failed: "无法解码原片",
+                        } as Record<string, string>
+                      )[attempt.cloud_evidence.frame_status]
+                    }
+                  </p>
+                )}
+              {(attempt.cloud_evidence?.frame ||
+                !!attempt.cloud_evidence?.knowledge?.length) && (
+                <p>
+                  {attempt.cloud_evidence.delivery === "response_received"
+                    ? "服务已返回 HTTP 响应"
+                    : "材料是否送达尚未确认"}
+                </p>
+              )}
+              {!!attempt.cloud_evidence?.knowledge?.length && (
+                <p>
+                  历史背景 ·{" "}
+                  {attempt.cloud_evidence.knowledge
+                    .map((item) => `${item.entry} 第 ${item.sequence} 版`)
+                    .join("、")}{" "}
+                  · 估算上限{" "}
+                  {attempt.cloud_evidence.knowledge_token_upper_bound} token
+                </p>
+              )}
             </div>
           ))}
         </details>

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from pydantic import PrivateAttr
 from sqlmodel import Field, SQLModel
 
-from app.db.entities.base import DanmakuType, SegmentStatus, utcnow
+from app.db.entities.base import UTC_DATETIME, DanmakuType, SegmentStatus, utcnow
+from app.recording.source_clocks import MessageClock
 
 
 class RawSegment(SQLModel, table=True):
@@ -18,8 +20,8 @@ class RawSegment(SQLModel, table=True):
     session_id: int = Field(index=True, description="所属 recording_sessions.id")
     seq: int = Field(description="片段序号(从 0 递增)")
     file_path: str = Field(description="本地文件路径")
-    start_ts: datetime | None = Field(default=None, description="片段对应直播起始时间")
-    end_ts: datetime | None = Field(default=None, description="片段对应直播结束时间")
+    start_ts: datetime | None = Field(default=None, sa_type=UTC_DATETIME, description="片段对应直播起始时间")
+    end_ts: datetime | None = Field(default=None, sa_type=UTC_DATETIME, description="片段对应直播结束时间")
     duration_s: float | None = Field(default=None, description="片段时长(秒)")
     size_bytes: int | None = Field(default=None, description="文件大小(字节)")
     status: str = Field(default=SegmentStatus.RECORDED, description="处理状态")
@@ -36,10 +38,12 @@ class Danmaku(SQLModel, table=True):
 
     __tablename__ = "danmaku"
 
+    _source_clock: MessageClock | None = PrivateAttr(default=None)
+
     id: int | None = Field(default=None, primary_key=True)
     session_id: int = Field(index=True, description="所属 recording_sessions.id")
     room_id: int = Field(index=True, description="真实房间号")
-    ts: datetime = Field(default_factory=utcnow, index=True, description="接收时间(UTC)")
+    ts: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME, index=True, description="接收时间(UTC)")
     msg_type: str = Field(default=DanmakuType.DANMAKU, description="消息类型")
     user: str | None = Field(default=None, description="发送者昵称")
     content: str | None = Field(default=None, description="弹幕文本/礼物名等")
@@ -53,8 +57,8 @@ class RecordingSchedule(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     room_id: int = Field(index=True, description="所属 live_rooms.id")
-    scheduled_at: datetime = Field(description="计划启动时间(UTC)")
+    scheduled_at: datetime = Field(sa_type=UTC_DATETIME, description="计划启动时间(UTC)")
     enabled: bool = Field(default=True, description="是否启用")
     recurrent: str = Field(default="", description="重复规则:空=一次性,daily=每日,weekly=每周")
     triggered: bool = Field(default=False, description="是否已触发")
-    created_at: datetime = Field(default_factory=utcnow)
+    created_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)

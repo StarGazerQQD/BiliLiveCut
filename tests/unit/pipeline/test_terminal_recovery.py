@@ -144,7 +144,7 @@ def test_confirmed_device_failure_continues_without_asr_evidence(
         db.add(segment)
     monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
     monkeypatch.setattr(settings, "asr_primary_device", "cuda")
-    monkeypatch.setattr(settings, "asr_fallback_whisper", False)
+    monkeypatch.setattr(settings, "asr_vad_enabled", False)
     monkeypatch.setattr(scheduler, "_WORKER_ID", "worker")
     pool = ASRProcessPool(cpu_torch_child)
     monkeypatch.setattr("app.analysis.transcription.isolated.get_process_pool", lambda: pool)

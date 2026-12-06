@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import type { components } from "../src/api/schema.js";
 
 const view = {
   schema_version: "editorial-view-v1",
@@ -50,6 +51,7 @@ async function basicRoutes(page: Page, editorial: object = view) {
         json: {
           candidate: {
             id: 22,
+            session_id: 7,
             start_ts: "2026-10-26T10:00:00",
             end_ts: "2026-10-26T10:00:06",
           },
@@ -64,6 +66,151 @@ async function basicRoutes(page: Page, editorial: object = view) {
     return route.fulfill({ json: [] });
   });
 }
+
+test("历史检索返回场次后保留筛选条件", async ({ page }) => {
+  await basicRoutes(page);
+  const eid = "c".repeat(64);
+  const hit = {
+    session_id: 7,
+    record: {
+      event: {
+        id: eid,
+        kind: "speech",
+        text: "春日演唱",
+        source: "transcript",
+      },
+    },
+  };
+  await page.route("**/api/history/sessions", (r) =>
+    r.fulfill({
+      json: [
+        {
+          session_id: 7,
+          platform: "local",
+          creator: null,
+          name: "测试主播",
+          indexed: true,
+        },
+      ],
+    }),
+  );
+  await page.route("**/api/history/search?**", (r) =>
+    r.fulfill({
+      json: {
+        items: [{ hit, sessions: [7], location: null }],
+        total: 1,
+        indexed_sessions: 1,
+        pending_sessions: 0,
+      },
+    }),
+  );
+  await page.route("**/api/sessions/7/interactions/" + eid, (r) =>
+    r.fulfill({ json: { selected: { hit, location: null }, links: [] } }),
+  );
+  await page.route("**/api/sessions/7/interactions?**", (r) =>
+    r.fulfill({ json: { items: [], total: 0 } }),
+  );
+  await page.goto("/sessions");
+  await page.getByText("跨场次历史检索", { exact: true }).click();
+  await page.getByLabel("关键词、观众昵称或编号").fill("春日");
+  await page.getByRole("button", { name: "搜索历史" }).click();
+  await page.getByRole("link", { name: "查看场次 #7 的互动" }).click();
+  await expect(page).toHaveURL(new RegExp("interaction=" + eid));
+  await page.getByRole("button", { name: "返回全部场次" }).click();
+  await expect(page.getByLabel("关键词、观众昵称或编号")).toHaveValue("春日");
+});
+
+test("章节冲突保留草稿和原片微秒边界", async ({ page }) => {
+  await basicRoutes(page);
+  const chapter = {
+    title: "开场",
+    start: "2026-01-01T00:00:00.000123Z",
+    end: "2026-01-01T00:00:04Z",
+    evidence: null,
+  };
+  let revision = 1;
+  let title = chapter.title;
+  const saves: unknown[] = [];
+  await page.route("**/api/sessions/7/chapters", async (r) => {
+    if (r.request().method() === "PUT") {
+      const body = r.request().postDataJSON();
+      saves.push(body);
+      if (revision === 1) {
+        revision = 2;
+        title = "另一位编辑修改";
+        return r.fulfill({ status: 409, json: { detail: "章节已变化" } });
+      }
+      revision++;
+      title = body.chapters[0].title;
+    }
+    return r.fulfill({
+      json: {
+        edition: { revision, actor: "编辑", chapters: [{ ...chapter, title }] },
+        locations: [{}],
+        basis: String(revision),
+        origin: 0,
+      },
+    });
+  });
+  await page.goto("/sessions?session=7");
+  await page.getByText("场次章节", { exact: true }).click();
+  await page.getByRole("button", { name: "编辑章节" }).click();
+  await page.getByLabel("标题", { exact: true }).fill("我的标题");
+  await page.getByRole("button", { name: "保存章节" }).click();
+  await expect(page.getByText("另一位编辑修改", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("标题", { exact: true })).toHaveValue(
+    "我的标题",
+  );
+  await page.getByRole("button", { name: "已核对，保留我的草稿" }).click();
+  await page.getByRole("button", { name: "保存章节" }).click();
+  await expect(page.getByText("我的标题", { exact: true })).toBeVisible();
+  expect(saves).toEqual(
+    ["1", "2"].map((expected) => ({
+      expected,
+      chapters: [{ ...chapter, title: "我的标题" }],
+    })),
+  );
+});
+
+test("从明确的历史版本恢复并保留新版本编号", async ({ page }) => {
+  await basicRoutes(page);
+  const group = "a".repeat(64);
+  const restored: unknown[] = [];
+  const v = {
+    group,
+    revision: 1,
+    latest: 1,
+    before_verifiable: true,
+    actor: "编辑",
+    at: "2026-01-01T00:00:00Z",
+    segment: 3,
+    peak: "2026-01-01T00:00:03Z",
+    before: { status: "pending", reason: "原始判断" },
+    after: { status: "rejected", reason: "重评结果" },
+    restored: null,
+  };
+  await page.route("**/editorial-reanalysis/versions?**", (r) =>
+    r.fulfill({
+      json: restored.length
+        ? [
+            { ...v, revision: 2, latest: 2, restored: 1 },
+            { ...v, latest: 2 },
+          ]
+        : [v],
+    }),
+  );
+  await page.route("**/versions/" + group + "/restore", (r) => {
+    restored.push(r.request().postDataJSON());
+    return r.fulfill({ json: { revision: 2 } });
+  });
+  await page.goto("/sessions?session=7");
+  await page.getByText("比较与恢复重评版本", { exact: true }).click();
+  await expect(page.getByText("原始判断", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "采用变更前结果" }).click();
+  await page.getByRole("button", { name: "确认操作", exact: true }).click();
+  await expect(page.getByRole("heading", { name: /版本 2/ })).toBeVisible();
+  expect(restored).toEqual([{ revision: 1, side: "before", expected: 1 }]);
+});
 
 for (const url of ["/sessions?session=7", "/review/22"]) {
   test(`collapses independent understanding by default on ${url}`, async ({
@@ -105,10 +252,152 @@ for (const url of ["/sessions?session=7", "/review/22"]) {
   });
 }
 
-test("previews exact targets before submitting and restores the persisted job", async ({
+test("keeps a reviewer's source coordinates separate from the candidate preview", async ({
   page,
 }) => {
   await basicRoutes(page);
+  await page.route("**/review/api/22", (route) =>
+    route.fulfill({
+      json: {
+        candidate: { id: 22, session_id: 7 },
+        viewer: { actor: "审核员", role: "reviewer", blinded: true },
+        media_url: "/review/api/22/preview",
+        source_location: {
+          session_id: 7,
+          status: "located",
+          time_basis: "candidate_window",
+          spans: [
+            {
+              status: "located",
+              file_name: "part.ts",
+              segment_id: 71,
+              source_start_s: 25.5,
+              source_end_s: 30,
+              media_url: null,
+            },
+          ],
+        },
+      },
+    }),
+  );
+  await page.goto("/review/22");
+  const preview = page.locator('video[src="/review/api/22/preview"]');
+  await expect(preview).toHaveCount(1);
+  await page.getByRole("button", { name: "原片定位" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText(/文件内 25.5–30 秒/)).toBeVisible();
+  await expect(dialog.getByText(/当前审核权限/)).toBeVisible();
+  await expect(dialog.locator("video")).toHaveCount(0);
+  await expect(preview).toHaveJSProperty("currentTime", 0);
+});
+
+test("从本场知识纠正进入重评、候选草稿和导出，再返回原记录", async ({
+  page,
+}) => {
+  await basicRoutes(page);
+  const entry = "a".repeat(32);
+  const version = {
+    entry,
+    sequence: 1,
+    origin: "manual",
+    decision: "confirmed",
+    action: "confirm",
+    scope: { kind: "session", label: "场次 7" },
+    statement: {
+      category: "knowledge",
+      form: "definition",
+      topic: "赛制依据",
+      body: "初步解释",
+    },
+  };
+  await page.route("**/api/knowledge?**", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get("session_id")).toBe("7");
+    expect(params.get("current_only")).toBe("true");
+    return route.fulfill({ json: { total: 1, items: [version] } });
+  });
+  await page.route("**/api/knowledge/accumulation", (route) =>
+    route.fulfill({ json: { enabled: false } }),
+  );
+  await page.route("**/api/knowledge/" + entry, async (route) => {
+    if (route.request().method() === "PATCH") {
+      const patch = route.request().postDataJSON();
+      expect(patch.expected).toBe(1);
+      version.statement.body = patch.correction.body;
+      version.sequence++;
+      version.action = "correct";
+      return route.fulfill({ json: version });
+    }
+    return route.fulfill({
+      json: {
+        history: [version],
+        conflicts: [],
+        sources: [
+          {
+            state: "located",
+            evidence: { kind: "chat", root: "demo/chat/71" },
+            local: { kind: "chat", session_id: 7, row_id: 71 },
+          },
+        ],
+      },
+    });
+  });
+  type Cut = components["schemas"]["CutRange"];
+  let draft: { revision: number; ranges: Cut[] } = { revision: 0, ranges: [] };
+  let downloaded = false;
+  await page.route("**/api/sessions/7/chapters", (r) =>
+    r.fulfill({
+      json: {
+        basis: "demo",
+        edition: { revision: 0, chapters: [] },
+        locations: [],
+      },
+    }),
+  );
+  await page.route("**/api/history/sessions", (r) =>
+    r.fulfill({ json: [{ session_id: 7, name: "本场" }] }),
+  );
+  await page.route("**/api/sessions/7/narrative**", async (r) => {
+    const url = new URL(r.request().url());
+    expect(url.searchParams.get("candidate")).toBe("22");
+    if (url.pathname.endsWith("/project")) {
+      expect(url.searchParams.get("revision")).toBe("1");
+      downloaded = true;
+      return r.fulfill({ contentType: "application/zip", body: "PK" });
+    }
+    if (r.request().method() === "PUT") {
+      const submitted = r.request().postDataJSON();
+      expect(submitted.revision).toBe(0);
+      expect(submitted.ranges).toHaveLength(1);
+      expect(submitted.ranges[0]).toMatchObject({
+        session_id: 7,
+        label: "赛制说明",
+        start_us: 1000000,
+        end_us: 2000000,
+      });
+      draft = { revision: 1, ranges: submitted.ranges };
+    }
+    return r.fulfill({
+      json: {
+        draft,
+        fps: 30,
+        frames: draft.ranges.length * 30,
+        cues: [],
+        unindexed_sessions: [],
+        pieces: draft.ranges.map(() => ({
+          item: 0,
+          session_id: 7,
+          segment_id: 71,
+          sequence_in: 0,
+          sequence_out: 30,
+          source_in: 30,
+          source_out: 60,
+          status: "located",
+          media_url: "/api/sessions/7/segments/71/source",
+        })),
+      },
+    });
+  });
   const submissions: unknown[] = [];
   const selections: { keys: string[] }[] = [];
   await page.route(
@@ -161,6 +450,18 @@ test("previews exact targets before submitting and restores the persisted job", 
     }),
   );
   await page.goto("/sessions?session=7");
+  await page.getByRole("link", { name: "本场知识" }).click();
+  await page.getByLabel("搜索知识").fill("赛制");
+  await page.getByRole("button", { name: "查询", exact: true }).click();
+  await page.getByRole("button", { name: /赛制依据.*初步解释/ }).click();
+  await page.getByRole("button", { name: "纠正内容" }).click();
+  await page.getByLabel("修订内容").fill("已核对比赛规则");
+  await page.getByRole("button", { name: "保存纠正" }).click();
+  await expect(
+    page.getByText("已核对比赛规则", { exact: true }).first(),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "查看来源场次并重评" }).click();
+  await expect(page).toHaveURL(/session=7#editorial-reanalysis$/);
   await expect(page.getByText(/热点跨度 00:20/)).toBeVisible();
   await expect(page.getByText(/实际成片 00:06/)).toBeVisible();
   expect(submissions).toHaveLength(0);
@@ -193,6 +494,25 @@ test("previews exact targets before submitting and restores the persisted job", 
     },
   ]);
   expect(selections).toHaveLength(2);
+  await page.getByRole("link", { name: "打开审片" }).click();
+  await page.getByRole("link", { name: "打开候选多段剪辑草稿" }).click();
+  await expect(page).toHaveURL(/session=7&candidate=22$/);
+  await page.getByLabel("片段名称", { exact: true }).fill("赛制说明");
+  await page.getByLabel("入点（场次秒）").fill("1");
+  await page.getByLabel("出点（场次秒）").fill("2");
+  await page.getByRole("button", { name: "加入草稿" }).click();
+  await page.getByRole("button", { name: "保存多段草稿" }).click();
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "下载 Shotcut 工程" }).click();
+  expect((await download).suggestedFilename()).toBe("session-7-edit.zip");
+  expect(downloaded).toBe(true);
+  for (const name of ["返回候选审片", "返回场次时间线", "返回知识记录"])
+    await page.getByRole("button", { name, exact: true }).click();
+  await expect(page.getByLabel("搜索知识")).toHaveValue("赛制");
+  await expect(page.getByRole("heading", { name: "赛制依据" })).toBeVisible();
+  await expect(
+    page.getByLabel("自动积累后续分段摘要（待确认）"),
+  ).not.toBeChecked();
 });
 
 test("refresh restores editorial HTTP state without overwriting unsaved review notes", async ({

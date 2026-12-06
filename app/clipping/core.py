@@ -30,7 +30,10 @@ from loguru import logger
 from sqlmodel import select
 
 from app.accelerators.dispatcher import group_srt_blocks
+from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import extract_transcript_window
+from app.analysis.transcription.timing import stored_sentences
+from app.clipping.approved_sources import ApprovedSources, for_render, subtitle_rows
 from app.clipping.danmaku import write_danmaku_ass
 from app.clipping.drafts import ClipDraft, input_fingerprint, publication, publish_draft
 from app.clipping.models import ClipOptions
@@ -45,12 +48,14 @@ from app.db.entities import (
     ClipVariantType,
     FinalClip,
     HighlightCandidate,
+    HighlightEvent,
     IntroTemplate,
     RawSegment,
     RenderStatus,
     Transcript,
 )
 from app.db.session import get_session
+from app.recording.source_location import SegmentCoverage, can_concat_sections
 
 if TYPE_CHECKING:
     from app.pipeline.lease import TaskLease
@@ -102,7 +107,7 @@ def validate_clip_boundary(
     *,
     max_duration_s: float,
     min_duration_s: float = 2.0,
-    gap_tolerance_s: float = 1.0,
+    candidate_id: int | None = None,
 ) -> list[RawSegment]:
     """校验剪辑边界并返回完整覆盖该区间的原始片段。
 
@@ -118,30 +123,34 @@ def validate_clip_boundary(
     if duration_s > max_duration_s:
         raise ValueError(f"剪辑时长不能超过 {max_duration_s:g} 秒。")
 
-    segments = select_covering_segments(session_id, start_ts, end_ts)
-    if not segments:
+    with get_session() as db:
+        segments = db.exec(select(RawSegment).where(RawSegment.session_id == session_id)).all()
+        media = SegmentCoverage(session_id, segments, start_ts)
+        owner = (
+            db.exec(
+                select(HighlightEvent.segment_id).where(
+                    HighlightEvent.candidate_id == candidate_id, HighlightEvent.session_id == session_id
+                )
+            ).first()
+            if candidate_id is not None
+            else None
+        )
+    if not media.intervals:
         raise ValueError("所选时间范围没有可用的原始录像。")
-
-    ordered = sorted(segments, key=lambda segment: (segment.start_ts, segment.seq))
-    first_start = ordered[0].start_ts
-    if first_start is None or _as_utc_naive(first_start) > start_ts:
+    if datetime_epoch(start_ts) < media.starts[0]:
         raise ValueError("剪辑起点早于现有录像范围。")
-
-    covered_until = start_ts
-    for segment in ordered:
-        if segment.start_ts is None or segment.end_ts is None:
-            continue
-        segment_start = _as_utc_naive(segment.start_ts)
-        segment_end = _as_utc_naive(segment.end_ts)
-        if (segment_start - covered_until).total_seconds() > gap_tolerance_s:
-            raise ValueError("所选时间范围跨越了录像缺口。")
-        if segment_end > covered_until:
-            covered_until = segment_end
-        if covered_until >= end_ts:
-            break
-    if end_ts > covered_until:
+    if datetime_epoch(end_ts) > media.max_ends[-1]:
         raise ValueError("剪辑终点晚于现有录像范围。")
-    return ordered
+    location = media.locate("clip", start_ts, end_ts, time_basis="candidate_window", owner=owner)
+    for span in location.spans:
+        if span.status == "ambiguous":
+            raise ValueError("所选时间范围有重叠录像，无法确认剪辑来源。")
+        if span.status != "located" or span.segment_id is None:
+            raise ValueError("所选时间范围存在录像缺口或来源时间未知。")
+    sections = media.sections(location)
+    if not can_concat_sections(sections):
+        raise ValueError("该边界需要裁去原片交叠部分，无法按完整原片拼接。")
+    return [section.segment for section in sections]
 
 
 def _normalize_output_suffix(output_suffix: str | None) -> str:
@@ -566,7 +575,9 @@ def _prepend_intro_cards(
         return sum(durations)
 
 
-def _build_srt(segments: list[RawSegment], cut_offset: float, duration: float) -> str:
+def _build_srt(
+    segments: list[RawSegment], cut_offset: float, duration: float, snapshot: ApprovedSources | None = None
+) -> str:
     """从转写构造剪辑相对字幕，无词级时间戳时按正文长度与片段时长估时。
 
     片段内时间戳相对各自起点(录制时 reset),需按片段在拼接流中的累计偏移换算,
@@ -579,8 +590,11 @@ def _build_srt(segments: list[RawSegment], cut_offset: float, duration: float) -
     """
     seg_ids = [s.id for s in segments if s.id is not None]
     with get_session() as db:
-        rows = db.exec(select(Transcript).where(Transcript.segment_id.in_(seg_ids))).all()  # type: ignore[attr-defined]
-    by_seg = {t.segment_id: t for t in rows}
+        if snapshot is None:
+            rows = db.exec(select(Transcript).where(Transcript.segment_id.in_(seg_ids))).all()  # type: ignore[attr-defined]
+            by_seg = {t.segment_id: t for t in rows}
+        else:
+            by_seg = subtitle_rows(db, segments, snapshot)
 
     # V0.1.8 P1.3:加载字幕模板断句配置。
     max_chars = 14
@@ -618,13 +632,22 @@ def _build_srt(segments: list[RawSegment], cut_offset: float, duration: float) -
                 start_s=start_s,
                 end_s=end_s,
                 duration_s=segment_duration,
+                sentences=stored_sentences(transcript.auxiliary_json),
             )
-            if window.precise:
+            if window.words or window.sentences:
                 for word in window.words:
                     start = cumulative + float(word["start"]) - cut_offset
                     end = cumulative + float(word["end"]) - cut_offset
                     if end > start and str(word["w"]).strip():
                         entries.append((max(0.0, start), min(duration, end), str(word["w"]).strip()))
+                for sentence in window.sentences:
+                    entries.append(
+                        (
+                            cumulative + sentence["start"] - cut_offset,
+                            cumulative + sentence["end"] - cut_offset,
+                            sentence["text"],
+                        )
+                    )
             elif window.text:
                 estimated = True
                 start = cumulative + start_s - cut_offset
@@ -648,7 +671,7 @@ def _build_srt(segments: list[RawSegment], cut_offset: float, duration: float) -
 
     # 把词聚合成短句字幕(每约 N 个字或遇到停顿断行)。 V0.1.10: 使用加速版 SRT 组装。
     return group_srt_blocks(
-        entries,
+        sorted(entries, key=lambda entry: entry[0]),
         max_chars=max_chars,
         min_display_ms=min_ms,
         max_display_ms=max_ms,
@@ -743,15 +766,18 @@ def render_clip_to_file(
         session_id = cand.session_id
         if (start_ts is None) != (end_ts is None):
             raise ValueError("显式剪辑起点和终点必须同时提供。")
-        resolved_start_ts = _as_utc_naive(start_ts or cand.start_ts)
-        resolved_end_ts = _as_utc_naive(end_ts or cand.end_ts)
+        event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate_id)).first()
+        resolved_start_ts = _as_utc_naive(start_ts or (event.adjusted_start_ts if event else None) or cand.start_ts)
+        resolved_end_ts = _as_utc_naive(end_ts or (event.adjusted_end_ts if event else None) or cand.end_ts)
         peak_ts = _as_utc_naive(cand.peak_ts)
+        subtitle_snapshot = for_render(db, event, resolved_start_ts, resolved_end_ts)
 
     segments = validate_clip_boundary(
         session_id,
         resolved_start_ts,
         resolved_end_ts,
         max_duration_s=float(options.max_duration_s),
+        candidate_id=candidate_id,
     )
     if not segments:
         raise ValueError(f"候选 {candidate_id} 找不到覆盖的原始片段。")
@@ -770,7 +796,7 @@ def render_clip_to_file(
 
         srt_path: _P | None = None
         if options.subtitle:
-            srt_text = _build_srt(segments, cut_offset, duration)
+            srt_text = _build_srt(segments, cut_offset, duration, subtitle_snapshot)
             if srt_text:
                 srt_path = work_dir / "sub.srt"
                 srt_path.write_text(srt_text, encoding="utf-8")
@@ -904,15 +930,18 @@ def _prepare_clip(
             raise ValueError("候选所属场次已变化，拒绝写入其他场次目录")
         if (start_ts is None) != (end_ts is None):
             raise ValueError("显式剪辑起点和终点必须同时提供。")
-        resolved_start_ts = _as_utc_naive(start_ts or cand.start_ts)
-        resolved_end_ts = _as_utc_naive(end_ts or cand.end_ts)
+        event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate_id)).first()
+        resolved_start_ts = _as_utc_naive(start_ts or (event.adjusted_start_ts if event else None) or cand.start_ts)
+        resolved_end_ts = _as_utc_naive(end_ts or (event.adjusted_end_ts if event else None) or cand.end_ts)
         peak_ts = _as_utc_naive(cand.peak_ts)
+        subtitle_snapshot = for_render(db, event, resolved_start_ts, resolved_end_ts)
 
     segments = validate_clip_boundary(
         session_id,
         resolved_start_ts,
         resolved_end_ts,
         max_duration_s=float(options.max_duration_s),
+        candidate_id=candidate_id,
     )
     _report_progress(progress_callback, 15, "正在准备剪辑素材")
     _raise_if_cancelled(cancel_check)
@@ -936,7 +965,7 @@ def _prepare_clip(
 
         srt_path: Path | None = None
         if options.subtitle or render_variants:
-            srt_text = _build_srt(segments, cut_offset, duration)
+            srt_text = _build_srt(segments, cut_offset, duration, subtitle_snapshot)
             if srt_text:
                 srt_path = work_dir / "sub.srt"
                 srt_path.write_text(srt_text, encoding="utf-8")

@@ -32,7 +32,7 @@ class EvidenceReferences:
 
     def payload(self) -> dict[str, object]:
         """分离可引用材料与不可用状态；完整来源仍由 source 保留。"""
-        payload = self.source.model_dump(mode="json", exclude={"evidence"})
+        payload = self.source.model_dump(mode="json", exclude={"evidence", "cloud_source_sha256"})
         payload["evidence"] = [
             item.model_dump(mode="json") for item in self.source.evidence if item.state in {"available", "degraded"}
         ]

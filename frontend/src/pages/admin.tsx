@@ -266,6 +266,13 @@ const routeFields: FieldSpec[] = [
   },
   { name: "web_search_param", label: "联网搜索参数" },
   {
+    name: "supports_image_input",
+    label: "兼容路由支持图片输入",
+    type: "boolean",
+    description:
+      "请按服务商文档确认。官方 DeepSeek 连接按型号识别；画面外发还需开启候选原片画面设置。",
+  },
+  {
     name: "deepseek_search_enabled",
     label: "DeepSeek 真实搜索",
     type: "boolean",
@@ -305,6 +312,14 @@ const routeFields: FieldSpec[] = [
     min: 0,
   },
   {
+    name: "price_cached_input_per_m",
+    label: "每百万缓存命中 Token 价格（美元）",
+    type: "number",
+    min: 0,
+    description:
+      "留空按统一输入价估算。填写后按回包的命中和未命中数量分别估算。",
+  },
+  {
     name: "price_output_per_m",
     label: "每百万输出 Token 价格",
     type: "number",
@@ -324,6 +339,7 @@ function normalizedModels(view: Row) {
       context_window_tokens: null,
       max_input_tokens: null,
       max_output_tokens: null,
+      price_cached_input_per_m: null,
       ...serializeFields(value, routeFields),
     })),
   };
@@ -732,6 +748,8 @@ export function LlmPage({
                         priority: 100,
                         web_search_param: "",
                         deepseek_search_enabled: false,
+                        supports_image_input: false,
+                        price_cached_input_per_m: null,
                         context_window_tokens: null,
                         max_input_tokens: null,
                         max_output_tokens: null,
@@ -812,10 +830,12 @@ export function LlmPage({
                         ![
                           "web_search_param",
                           "deepseek_search_enabled",
+                          "supports_image_input",
                           "context_window_tokens",
                           "max_input_tokens",
                           "max_output_tokens",
                           "price_input_per_m",
+                          "price_cached_input_per_m",
                           "price_output_per_m",
                         ].includes(field.name),
                     )
@@ -830,10 +850,12 @@ export function LlmPage({
                               ? {
                                   web_search_param: "",
                                   deepseek_search_enabled: false,
+                                  supports_image_input: false,
                                   context_window_tokens: null,
                                   max_input_tokens: null,
                                   max_output_tokens: null,
                                   price_input_per_m: 0,
+                                  price_cached_input_per_m: null,
                                   price_output_per_m: 0,
                                 }
                               : {};

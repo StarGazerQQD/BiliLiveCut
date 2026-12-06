@@ -161,10 +161,11 @@ def start_heartbeat_thread(
         raise ValueError("心跳更新必须提供租约 token")
     stop = _HeartbeatStop(task_id, lease_token, expected_stage)
     with _CONDITION:
-        _REGISTRATIONS.add(stop)
         if _worker is None:
-            _worker = threading.Thread(target=_coordinate, daemon=True, name="lease-heartbeats")
-            _worker.start()
+            worker = threading.Thread(target=_coordinate, daemon=True, name="lease-heartbeats")
+            worker.start()
+            _worker = worker
+        _REGISTRATIONS.add(stop)
         _CONDITION.notify_all()
     return stop
 

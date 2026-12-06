@@ -77,6 +77,20 @@ def test_timed_transcript_generates_subtitles_for_the_selected_window(temp_db: N
     assert "00:00:00,000 -->" in srt
 
 
+def test_partial_clip_uses_only_contained_provider_sentences(temp_db: None) -> None:
+    segment = RawSegment(id=7, session_id=1, seq=2, file_path="segment.ts", duration_s=12)
+    timing = {
+        "scope": "full_segment",
+        "coordinate": "source_segment_seconds",
+        "sentences": [{"text": "上句", "start": 4, "end": 7}, {"text": "保留", "start": 8, "end": 9}],
+    }
+    with get_session() as db:
+        db.add(Transcript(segment_id=7, final_text="上句保留", auxiliary_json=json.dumps({"asr_timing": timing})))
+    srt = _build_srt([segment], 6, 5)
+    assert "上句" not in srt and "保留" in srt
+    assert "00:00:02,000 --> 00:00:03,000" in srt
+
+
 def test_precise_silent_window_does_not_fall_back_to_full_text(temp_db: None) -> None:
     segment = RawSegment(id=7, session_id=1, seq=0, file_path="segment.ts", duration_s=12)
     with get_session() as db:

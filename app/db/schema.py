@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from loguru import logger
+from sqlalchemy import DateTime
 from sqlmodel import Field, Session, SQLModel
 
 
@@ -51,7 +52,7 @@ class SchemaMeta(SQLModel, table=True):
     schema_version: int = Field(default=CURRENT_SCHEMA_VERSION)
     schema_fingerprint: str = Field(default="")
     app_version: str = Field(default="")
-    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC), sa_type=DateTime(timezone=False))
 
 
 # ── Schema 指纹 ───────────────────────────────────────────
@@ -248,6 +249,9 @@ def create_schema(db: Session) -> None:
 
     # 创建全部表
     SQLModel.metadata.create_all(db.connection())
+    from app.db.library_identity import media_library_id
+
+    media_library_id(db, create=True)
 
     # 计算指纹
     fingerprint = compute_schema_fingerprint()
@@ -403,6 +407,11 @@ def assure_schema() -> None:
         return
 
     if validate_schema():
+        from app.db.library_identity import media_library_id
+
+        with Session(_get_engine()) as db:
+            media_library_id(db, create=True)
+            db.commit()
         return
 
     raise RuntimeError(

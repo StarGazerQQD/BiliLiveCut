@@ -131,7 +131,11 @@ class EventEvidenceBundle:
 
     def to_prompt_payload(self) -> dict[str, object]:
         """只输出经过完整范围和字节限制验证的模型输入。"""
-        return self.source.model_dump(mode="json") if self.source is not None else {"error": "context_unavailable"}
+        return (
+            self.source.model_dump(mode="json", exclude={"cloud_source_sha256"})
+            if self.source is not None
+            else {"error": "context_unavailable"}
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -280,6 +284,11 @@ def build_event_evidence_bundle(
             "endpoint_sha256": hashlib.sha256(item.base_url.encode()).hexdigest(),
             "priority": item.priority,
             **({"deepseek_search_enabled": True} if item.deepseek_search_enabled else {}),
+            **(
+                {"supports_image_input": True}
+                if settings.editorial_cloud_frames_enabled and item.supports_image_input
+                else {}
+            ),
         }
         for item in (llm_providers.active_providers("analysis") if providers is None else providers)
     ]
@@ -294,6 +303,16 @@ def build_event_evidence_bundle(
         "policy": [EVIDENCE_POLICY_VERSION, EXPLANATION_POLICY_VERSION],
         "prompts": hashlib.sha256((EXPLANATION_PROMPT + GROUNDING_PROMPT).encode()).hexdigest(),
         "config": asdict(cfg),
+        **(
+            {
+                "cloud_evidence": {
+                    "frames": settings.editorial_cloud_frames_enabled,
+                    "knowledge": settings.editorial_cloud_knowledge_enabled,
+                }
+            }
+            if settings.editorial_cloud_frames_enabled or settings.editorial_cloud_knowledge_enabled
+            else {}
+        ),
         "routes": routes,
         "evidence_coverage": event.evidence_coverage,
         "detector_semantic_confidence": _detector_confidence(event),

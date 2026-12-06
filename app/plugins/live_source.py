@@ -121,6 +121,7 @@ class RoomSnapshot(_Contract):
     status: LiveStatus
     title: str | None = Field(default=None, min_length=1, max_length=1000)
     uploader_name: str | None = Field(default=None, min_length=1, max_length=200)
+    uploader_id: str | None = Field(default=None, min_length=1, max_length=200)
     observed_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     metadata_failure: MetadataFailure | None = None
 
@@ -251,6 +252,8 @@ class DanmakuEvent(_Contract):
     occurred_at: datetime
     content: str = Field(min_length=1, max_length=10000)
     user_name: str | None = Field(default=None, max_length=200)
+    event_id: str | None = Field(default=None, min_length=1, max_length=200)
+    user_id: str | None = Field(default=None, min_length=1, max_length=200)
 
     _validate_time = field_validator("occurred_at")(utc_datetime)
 

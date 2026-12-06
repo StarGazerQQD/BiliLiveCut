@@ -1,6 +1,6 @@
 # Portable 安装与构建
 
-**版本：V0.1.20.6 Alpha** (`0.1.20.6-alpha`)
+**版本：V0.2.0 Alpha** (`0.2.0-alpha`)
 
 本文介绍 Windows Portable 的发行结构、模型准备、运行依赖和构建方法。第一次使用请按下方用户指南完成安装；升级前停止服务并备份运行目录，数据库完整格式校验通过时可复用，不兼容格式会保留并拒绝启动。常见问题见[故障排查](../../docs/features/troubleshooting.md)。
 
@@ -18,7 +18,7 @@ Payload 从 **EXE 内置资源**释放，版本固定并校验 SHA-256，安装�
 
 ## 系统要求
 
-Full 默认随附 CPU 版依赖。使用 NVIDIA GPU 转写前，可运行 `BiliLiveCut-Portable.exe --torch-runtime cu126`（或 `cu130`）安装官方哈希锁定的 CUDA 配套包，完成后退出；选择持久化并在后续启动、虚拟环境修复时保留。完全离线需把对应 ABI 的 CUDA wheel 放入 `vendor/wheels/` 并加 `--offline`，恢复 CPU 使用 `--torch-runtime cpu`。实际显卡、驱动、Torch 与 CTranslate2 能力分别诊断，详见[CUDA 使用说明](../../docs/features/asr.md#cuda-安装与实际设备确认)。
+Full 默认随附 CPU 版依赖。使用 NVIDIA GPU 转写前，可运行 `BiliLiveCut-Portable.exe --torch-runtime cu126`（或 `cu130`）安装官方哈希锁定的 CUDA 配套包，完成后退出；选择持久化并在后续启动、虚拟环境修复时保留。完全离线需把对应 ABI 的 CUDA wheel 放入 `vendor/wheels/` 并加 `--offline`，恢复 CPU 使用 `--torch-runtime cpu`。启动器可诊断显卡、驱动与 Torch 设备，详见[CUDA 使用说明](../../docs/features/asr.md#cuda-安装与实际设备确认)。
 
 | 项目 | 最低 | 推荐 |
 |------|------|------|
@@ -55,20 +55,16 @@ Engine Pack 内容清单仅支持 schema 5，已安装模型清单仅支持 sche
 
 ---
 
-## Portable Engine Pack — 独立四引擎模型包
+## Portable Engine Pack 模型包
 
-Lite 和 Full 均不携带 ASR 模型。四个引擎模型统一由独立的 **Engine Pack** 提供。
+Lite 和 Full 均可在线准备本地转写模型，也可从独立 Engine Pack 安装。GitHub Release 的九个附件不含独立模型包。离线使用时请按下方步骤构建完整包，或采用来源可信的兼容包。首次默认安装 Fun-ASR-Nano，Silero VAD 随 Python 运行依赖提供。需要选装时，以 `--with-model qwen3_asr` 或 `--with-model sensevoice` 运行启动器，然后在设置中心选用。两个参数可以同时指定，安装器会复用已验证的模型。
 
-### 四种引擎
-
-| 引擎 | 模型 ID | 来源 | 版本 |
-|------|---------|------|------|
-| Whisper (兜底) | faster-whisper-large-v3-turbo | Hugging Face (dropbox-dash/) | 0a363e9161cb |
-| Paraformer-zh (次级回退) | paraformer-zh | ModelScope | v2.0.4 |
-| SenseVoice-Small (辅助特征) | iic/SenseVoiceSmall | ModelScope | 7bf452403abd |
-| Fun-ASR-Nano (主引擎) | FunAudioLLM/Fun-ASR-Nano-2512 | ModelScope | 05201c46f1c3 |
-
-> Paraformer 额外需要 `fsmn-vad` / `ct-punc` 两个子模型（自动下载）。
+| 用途 | 模型 | 来源 | 锁定版本 |
+|------|------|------|------|
+| 默认主引擎 | FunAudioLLM/Fun-ASR-Nano-2512 | ModelScope | `05201c46f1c3` |
+| 可选主引擎 | Qwen/Qwen3-ASR-0.6B-hf | Hugging Face | `7f1569a48a89` |
+| 可选辅助特征 | iic/SenseVoiceSmall | ModelScope | `7bf452403abd` |
+| 语音活动检测 | Silero VAD | Python 运行依赖 | 以运行依赖锁为准 |
 
 ### 使用方式
 
@@ -96,10 +92,9 @@ Engine Pack 内容清单仅支持 schema 5，已安装模型清单仅支持 sche
 <程序根目录>/
 ├── BiliLiveCut-Portable.exe
 ├── models/
-│   ├── whisper/                    # Whisper large-v3-turbo
-│   ├── paraformer/                 # Paraformer-zh + vad/punc
-│   ├── sensevoice/                 # SenseVoice-Small
-│   ├── funasr_nano/                # Fun-ASR-Nano
+│   ├── funasr_nano/                # 默认主引擎
+│   ├── qwen3_asr/                  # 可选主引擎
+│   ├── sensevoice/                 # 可选辅助特征
 │   └── engine-pack-installed.json  # 安装清单 (自动生成)
 ```
 
@@ -109,7 +104,7 @@ Engine Pack 内容清单仅支持 schema 5，已安装模型清单仅支持 sche
 
 ```powershell
 cd packaging\portable
-python build_engine_pack.py           # 真实下载四引擎模型并打包
+python build_engine_pack.py           # 下载并校验锁定的模型，生成完整引擎包
 python build_engine_pack.py --fixture # 生成测试用小型 Fixture
 python download_engines.py            # 可选：按锁定 revision 建立本地缓存
 python build_engine_pack.py --from-cache  # 从已验证缓存构建
@@ -119,7 +114,7 @@ python build_engine_pack.py --from-cache  # 从已验证缓存构建
 
 输出:
 
-- dist/engine-pack/BiliLiveCut-EnginePack-0.1.20.6-alpha.zip
+- `dist/engine-pack/BiliLiveCut-EnginePack-<版本>.zip`
 - dist/engine-pack/engine-pack-manifest.json
 - dist/engine-pack/CRC32SUMS.txt
 - dist/engine-pack/SHA256SUMS.txt
@@ -127,13 +122,13 @@ python build_engine_pack.py --from-cache  # 从已验证缓存构建
 
 resources/engine_pack_info.json (本地 Engine Pack 构建后可供 Lite/Full EXE 嵌入；GitHub Release 不嵌入 fixture)
 
-正式构建会执行再分发门禁：主模型、Paraformer 子模型及 Fun-ASR-Nano 随附的 Qwen3 组件必须具有固定来源、许可证证据、验证日期和随包许可证文件；任一项缺失都会终止构建。完整归属见 [`licenses/THIRD_PARTY_NOTICES.md`](licenses/THIRD_PARTY_NOTICES.md)。
+正式构建会执行再分发门禁：模型及 Fun-ASR-Nano 随附的 Qwen3 组件必须具有固定来源、许可证证据、验证日期和随包许可证文件；任一项缺失都会终止构建。完整归属见 [`licenses/THIRD_PARTY_NOTICES.md`](licenses/THIRD_PARTY_NOTICES.md)。
 
 > BiliLiveCut 项目代码采用仓库根目录的 [MIT License](../../LICENSE)，Copyright (c) 2026 StarGazerQQD。上述第三方 MIT / Apache-2.0 文件仅适用于所列模型及组件；项目许可证不改变任何第三方条款。
 
 ### 注意事项
 
-- Engine Pack 预计体积 ≥ 4 GB，请使用 **NTFS** 或 **exFAT** 文件系统 (FAT32 不支持单文件 >4GB)
+- 完整模型包大小以该次构建的清单为准。文件达到 4 GiB 时，请使用 **NTFS** 或 **exFAT** 存储。
 - CRC32 为 8 位大写十六进制，流式计算，不将整个文件读入内存
 - SHA-256 用于发布文件校验和逐文件完整性验证
 - 已安装模型有效时不会重复解压或下载
@@ -151,7 +146,7 @@ resources/engine_pack_info.json (本地 Engine Pack 构建后可供 Lite/Full EX
 |------|------|------|------|
 | ① | 释放源码 Payload | ~426 KB | 从 EXE 内置 Payload 释放 `app/` `config/` `pyproject.toml` `setup.py` 等，**无需 GitHub** |
 | ② | 创建虚拟环境 | — | `.venv` 隔离 Python 依赖 |
-| ③ | 安装依赖 | ~500 MB | 内嵌 5 个经哈希校验的 bootstrap wheel，其余依赖从用户配置的 Python 包索引下载且只接受二进制 wheel |
+| ③ | 安装依赖 | ~500 MB | 内嵌 4 个经哈希校验的 bootstrap wheel，其余依赖从用户配置的 Python 包索引下载且只接受二进制 wheel |
 | ④ | 模型准备 | — | 校验当前内容清单 → 校验本地 Engine Pack → 逐引擎复用或在线补齐 |
 | ⑤ | 检查 FFmpeg | — | Lite 当前不内置 FFmpeg；需要系统 PATH 可用，或在 `bin/` 提供 `ffmpeg.exe`/`ffprobe.exe` |
 | ⑥ | 生成 `.env` 配置 | — | 含合理默认值 |
@@ -165,16 +160,16 @@ Web 端口可在控制台“配置 → 功能开关 → Web 管理端口”保�
 
 > **Web 认证**：如需保护管理后台，在 `.env` 中设置 `ADMIN_PASSWORD=你的密码`。所有 API 操作将要求输入 Basic Auth（用户名固定为 `admin`）。
 
-### 方式二：下载 Full 版（完整包，安装无需额外下载）
+### 方式二：下载 Full 版（自带 Python、依赖和 FFmpeg）
 
-拿到 `BiliLiveCut-Portable-Full-*.zip`，解压到任意目录，双击 `BiliLiveCut-Portable.exe`。启动器自动检测同目录下的 `portable-python/`、`vendor/wheels/`、`bin/ffmpeg.exe`，安装过程无需从互联网拉取任何额外组件；包内 `LICENSE.txt` 是项目代码的 MIT License。
+校验 `BiliLiveCut-Portable-Full-0.2.0-alpha-x64.zip`，解压到可写目录后双击 `BiliLiveCut-Portable.exe`。启动器从 `portable-python/`、`vendor/wheels/` 和 `bin/` 使用随包 Python、依赖和 FFmpeg。完全离线启动还需要有效的本地模型或独立 Engine Pack。包内 `LICENSE.txt` 是项目代码的 MIT License。
 
 ### 运行依赖锁维护
 
-Portable 使用 Python 3.11 / 3.12 两套 Windows x64 完整依赖锁。锁文件覆盖直接依赖和全部传递依赖（包括大模型连通测试所需的 OpenAI 兼容 SDK），每个条目都固定为 `==` 版本并校验所选 wheel 的 SHA-256。`pip` 固定为 `26.2`，Launcher 使用 `pip freeze --all` 检查当前环境；不符合当前锁的环境会重建。PyPI 没有提供 wheel 的五个纯 Python 包由受控脚本从固定 SHA-256 的源码构建，构建工具版本和时间戳同样固定；这 5 个 wheel 会作为最小 bootstrap 集内嵌进 Lite EXE。Lite 联网安装其余依赖时使用 `--only-binary=:all: --require-hashes`，不会静默回退到 sdist。
+Portable 使用 Python 3.11 / 3.12 两套 Windows x64 完整依赖锁。锁文件覆盖直接依赖和全部传递依赖（包括大模型连通测试所需的 OpenAI 兼容 SDK），每个条目都固定为 `==` 版本并校验所选 wheel 的 SHA-256。`pip` 固定为 `26.3`，Launcher 使用 `pip list --format=json` 检查当前环境；不符合当前锁的环境会重建。PyPI 没有提供 wheel 的四个纯 Python 包由受控脚本从固定 SHA-256 的源码构建，构建工具版本和时间戳同样固定；这 4 个 wheel 会作为最小 bootstrap 集内嵌进 Lite EXE。Lite 联网安装其余依赖时使用 `--only-binary=:all: --require-hashes`，不会静默回退到 sdist。
 
 ```powershell
-python -m pip install setuptools==84.1.0 wheel==0.47.0
+python -m pip install setuptools==84.2.1 wheel==0.48.0
 python scripts/build_portable_runtime_wheels.py --output-dir packaging/portable/dist/bootstrap-wheels
 python scripts/generate_portable_runtime_locks.py
 ```
@@ -230,15 +225,14 @@ packaging/portable/                     # ★ 即插即用分发版根目录 (�
 ├── runtime/                  # ★ Runtime 版本管理
 │   ├── current.json          #   当前激活的 Release 信息
 │   └── releases/
-│       └── 0.1.20.6-alpha+<source-sha>+<payload-hash>/  # 内容寻址的固定版本源码
+│       └── 0.2.0-alpha+<source-sha>+<payload-hash>/  # 内容寻址的固定版本源码
 │
 ├── .venv/                    # Python 虚拟环境（launcher.exe 自动创建）
-├── models/                   # 四引擎 ASR 模型 (由 Engine Pack 或在线下载安装)
-│   ├── whisper/               #   Whisper large-v3-turbo (兜底引擎)
-│   ├── paraformer/            #   Paraformer-zh (次级回退)
-│   ├── sensevoice/            #   SenseVoice-Small (辅助特征)
-│   └── funasr_nano/           #   Fun-ASR-Nano (主引擎)
-├── bin/                      # ffmpeg.exe / ffprobe.exe（首次运行下载，约 80 MB）
+├── models/                   # 仅安装选定的 ASR 模型
+│   ├── funasr_nano/           #   默认主引擎
+│   ├── qwen3_asr/             #   可选主引擎
+│   └── sensevoice/            #   可选辅助特征
+├── bin/                      # Full 随附 ffmpeg.exe / ffprobe.exe，Lite 需自行准备或使用 PATH
 │
 ├── vendor/wheels/            # Full 构建使用的严格哈希离线依赖
 ├── data/                     # 数据库
@@ -279,7 +273,7 @@ packaging/portable/                     # ★ 即插即用分发版根目录 (�
 
 模型下载进度按 SDK 实际计数显示，突发传输后的慢速小增量也会继续刷新；停滞时仍显示用时，未知总量或速率不伪造百分比和 ETA。下载完成后的文件校验独立执行。
 
-启动器、Engine Pack 构建器及缓存下载器使用锁定的 `huggingface-hub==1.30.0`。SDK 支持镜像向官方 Hub 的绝对 308，以及带查询参数的相对跳转；文件元数据校验、固定 revision 和断点续传保持生效。
+启动器、Engine Pack 构建器及缓存下载器使用 `huggingface-hub==2.5.0`。SDK 支持镜像向官方 Hub 的绝对 308，以及带查询参数的相对跳转。下载前核对文件清单的提交号和大小，下载后按同一提交核对文件摘要。已有的断点续传文件可以继续使用。
 
 默认按 `hf-mirror.com`、`huggingface.co` 有限回退。镜像若委派回官方，最终仍需要能访问官方站点；主页能打开并不能证明模型文件可下载。若有独立且可信的 Hub 镜像，可在启动前设置进程环境变量：
 
@@ -351,27 +345,16 @@ BILIBILI_COOKIE=            # 可选登录态 Cookie，用于平台允许的部�
 ### ASR 语音转写（本地多引擎，无需联网）
 
 ```ini
-# 主引擎（V0.1.12）
-ASR_PRIMARY=funasr_nano                 # 默认 FunASR；也可设为 paraformer / whisper
-ASR_VAD_MAX_SEGMENT_S=30                # Nano 的 FSMN-VAD 单句上限（秒）
-ASR_PRIMARY_DEVICE=cpu                  # 主引擎设备，首次测试保持 cpu
-ASR_AUXILIARY_DEVICE=cpu                # 辅助引擎设备
-ASR_REVIEW_DEVICE=cpu                   # 复核引擎设备
-ASR_FALLBACK_DEVICE=cpu                 # 兜底引擎设备
-# 辅助层
-ASR_SENSEVOICE=true                     # 情感/笑声/音乐/事件检测（需 funasr + modelscope）
-ASR_FUNASR_REVIEW=true                  # Paraformer 主路径下启用低置信片段 FunASR 复核
-ASR_FALLBACK_WHISPER=true               # 主引擎失败时自动回退 Whisper
-WHISPER_MODEL=small                      # Whisper 兜底模型
-WHISPER_DEVICE=cpu                       # Whisper 设备
-WHISPER_COMPUTE_TYPE=int8                # CPU 推荐 int8
+# 本地主引擎可选 funasr_nano 或 qwen3_asr
+ASR_PRIMARY=funasr_nano
+ASR_VAD_ENABLED=true                    # 使用 Silero VAD 检测语音
+ASR_VAD_MAX_SEGMENT_S=30                # 本地转写窗口上限（秒）
+ASR_PRIMARY_DEVICE=cpu
+ASR_AUXILIARY_DEVICE=cpu
+ASR_SENSEVOICE=false                    # 需要情感、笑声等特征时启用
 ```
 
-若显式配置的 `WHISPER_COMPUTE_TYPE` 不受当前 CPU/CUDA 后端支持，Whisper
-兜底会记录一次明确告警并改用 CTranslate2 的 `auto` 类型重试；模型损坏、CUDA
-驱动不匹配和显存不足等其他错误仍会原样报告。
-
-录制 TS 会先转换为 16 kHz 单声道 PCM WAV，Nano 再复用 Engine Pack 中的 FSMN-VAD 拆句。空输出、整段重复退化或长正文中的局部解码循环会依次切换 Paraformer、Whisper；最终仍不合格时不会落库，也不会调用 LLM 或高光分析。LLM 整理会保守清除残余的 ASR/VAD 边界复读，并保留有语义的强调、复述和口头禅。实时转写页可对历史污染结果执行“重新识别”，人工审核、确认主题与成片资产不会被自动覆盖。
+录制音频先转换为 16 kHz 单声道 PCM。Silero 检测出语音后，由选定的主引擎按段转写。没有检测到语音时返回 `no_speech`。主引擎失败时记录失败原因。启用 SenseVoice 后，辅助特征缺失时仍保留主引擎的有效转写。实时转写页可对历史结果执行“重新识别”。
 
 ### 大模型（可选，用于转写梳理 / 高光复核 / 文案 / 网感采集）
 
@@ -382,15 +365,15 @@ TRANSCRIPT_LLM_REFINE_MAX_TOKENS=1048576 # 转写整理业务输出预算，按�
 HIGHLIGHT_LLM_MAX_TOKENS=1048576      # 高光复核业务输出预算（含推理 token）
 ```
 
-**多模型配置**：服务商、base_url、模型、联网参数、价格和 API Key 只在 Web 控制台「模型」Tab 管理。可同时添加 DeepSeek / 通义千问 / Kimi / 智谱 GLM 等服务商并设置优先级，某个不可用时自动切换到下一个。“测试连通”直接测试当前表单且不会保存 API Key；页面会显示每个服务商的响应或错误详情，确认无误后再点击“保存全部”。旧的 `.env` 服务商字段（如 `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`）已废弃；`LLM_REQUEST_TIMEOUT_S` 等运行参数仍有效。转写梳理可在「配置 → 功能开关」独立关闭，关闭后仍保留原始 ASR。两类请求默认业务预算均为 `1048576` 个输出 token，实际请求取业务预算、路由限制、型号上限与剩余上下文的较小值；未知输出能力的路由默认沿用 `65536`，已有设置不自动覆盖，实际消耗以服务商返回为准。
+在设置中心添加服务连接，填写 API 地址和密钥，再为每项业务添加路由、选择模型。文字路由支持按优先级回退。“测试此路由”使用当前草稿并产生实际调用，点击“保存连接与路由”后整个配置才会保存。远程 ASR 需要另行选择已保存的转写路由。转写整理可单独关闭，原始 ASR 仍保留。转写整理和高光复核的请求预算同时受路由、模型和可用上下文限制。操作步骤及旧配置的转换方式见[模型连接与业务路由](../../docs/guide/configuration.md#模型连接与业务路由)。
 
 ### 网感资料库（可选，用于热点采集）
 
 ```ini
 TREND_ENABLED=false              # 是否启用网感资料库
-TREND_API_KEY=                   # 趋势采集专用 API Key；留空使用首个启用的大模型
-TREND_BASE_URL=                  # 趋势采集专用 base_url
-TREND_MODEL=                     # 趋势采集专用模型
+TREND_API_KEY=                   # 旧配置的热点专用密钥；保存独立路由后使用热点路由的连接
+TREND_BASE_URL=                  # 旧配置的热点服务地址
+TREND_MODEL=                     # 旧配置的热点模型，保存后由业务路由指定
 TREND_WEB_SEARCH=true            # 是否开启联网搜索（时效性强）
 TREND_WEB_SEARCH_PARAM=enable_search  # 专用模型的联网搜索开关键名
 TREND_MAX_ITEMS=12               # 单次采集入库条目上限（避免模型输出被截断）
@@ -403,9 +386,9 @@ TREND_MATCH_DAYS=7               # 高光评分参考"近期"窗口（天）
 ### 高光判断阈值
 
 ```ini
-HIGHLIGHT_INIT_THRESHOLD=0.35    # 进入 LLM 复核的初筛阈值（0-1）
-HIGHLIGHT_THRESHOLD=0.45         # 进入候选池的综合评分阈值（0-1）
-HIGHLIGHT_REVIEW_THRESHOLD=0.40  # 进入人工审核的综合评分阈值（0-1）
+HIGHLIGHT_INIT_THRESHOLD=0.28    # 进入 LLM 复核的初筛阈值（0-1）
+HIGHLIGHT_THRESHOLD=0.38         # 进入候选池的综合评分阈值（0-1）
+HIGHLIGHT_REVIEW_THRESHOLD=0.32  # 进入人工审核的综合评分阈值（0-1）
 HIGHLIGHT_AUTO_APPROVE_THRESHOLD=0.72  # 自动批准候选的综合评分阈值（0-1）
 AUTO_PUBLISH_THRESHOLD=0.80      # 全自动模式下直接发布的阈值（0-1）
 ```
@@ -449,7 +432,7 @@ BILIUP_UPLOAD_CMD=                          # 自定义上传命令模板
 
 ## 首次使用完整流程
 
-1. **双击发行包中的 Portable EXE** → 等待自动部署完成（Lite 版需联网安装依赖；Full 版依赖离线安装，但两者在没有 Engine Pack 时都需联网下载约 5.5 GB 模型）
+1. **双击发行包中的 Portable EXE**，等待部署完成。Lite 首次安装需准备运行依赖，Full 自带离线依赖。首次准备本地转写只安装 Nano 与 Silero VAD，可从本地 Engine Pack 导入或联网获取。选用 Qwen 或 SenseVoice 时再补装对应模型。
 2. 打开 Web 控制台；Cookie 为可选项，首次公开直播录制可跳过「账号管理」
 3. **「直播间」Tab** → 粘贴直播间链接（如 `https://live.bilibili.com/123456`）→ 勾选授权确认 → 添加
 4. **「功能开关」Tab** → 为该房间逐项开启所需的自动录制、分析、渲染、审核和上传；首次测试建议只开启到“自动分析”，确认各阶段后再逐步扩大
@@ -478,12 +461,12 @@ BILIUP_UPLOAD_CMD=                          # 自定义上传命令模板
 | 时间线摘要与预览内容不一致 | 确认本场全部 ASR 已完成，再执行“按新阈值重分析”或“按新词典/模型重新转写”；整场总结按输入容量选择一次综合或分层处理，保留成功节点恢复 |
 | 拒绝候选仍出现在成品列表 | 当前版拒绝操作会同步未发布关联成片；若仍出现请携带候选/成片 ID 和日志反馈 |
 | 弹幕采集提示 `code=-352` | 匿名 token 请求被平台风控拒绝；稍后重试，不要反复登录。录制与实时转写不受影响 |
-| LLM 调用报错 / 空结果 | 在 Web「配置 → 大模型」检查服务商、base_url、模型和 API Key，并使用“测试连通”核验 |
+| LLM 调用报错 / 空结果 | 在设置中心检查服务连接的 API 地址和密钥，核对对应业务路由的模型，并用“测试此路由”核验文字路由 |
 | FFmpeg 未找到 | Full 应检查 `bin/ffmpeg.exe` 与 `bin/ffprobe.exe` 是否完整；Lite 需自行准备 FFmpeg |
 | API 请求返回 401 | `.env` 中设置了 `ADMIN_PASSWORD`，浏览器需要输入用户名 `admin` + 密码 |
 | 修改 `.env` 后不生效 | 重启 `launcher.exe` |
 | `launcher.exe` 被杀软拦截 | 添加信任白名单 |
-| Runtime 损坏 | 先备份 `.env` 与 `storage/`，再执行 `BiliLiveCut-Portable.exe --repair`；不要直接删除用户数据 |
+| Runtime 损坏 | 按[使用说明](USER_GUIDE_ZH.md)第 13 节核对配置、数据库和外置素材后，在程序目录执行 `.\BiliLiveCut-Portable.exe --repair` |
 
 ---
 
@@ -499,6 +482,6 @@ BILIUP_UPLOAD_CMD=                          # 自定义上传命令模板
 
 Portable 构建机需要 Node.js 24 与 npm。Payload 从已冻结的源码提交提取 `frontend/`，执行 `npm ci` 和 `npm run build`，仅把 `frontend/dist/` 加入 Payload；不打包 node_modules 或前端开发源码。运行 Portable 无需 Node.js，Launcher 调用 `start` 启动独立前端和本机 API 进程。
 
-发布时在要交付的提交上创建并推送标签（例如 `v0.1.20.7-Alpha`）。工作流将标签解析为完整提交 SHA，从同一提交构建 Payload、启动器、wheel 和 sdist；无需改写仓库中的版本或源码指纹。启动器、`blc version` 和 Web 工作台显示标签与短 SHA，完整 SHA 随包保存。手动运行 Release 时选择同一提交并填写已有标签。本地从无发布标签的 HEAD 构建时使用开发版本。
+发布时在要交付的提交上创建并推送标签（例如 `v0.2.0-Alpha`）。工作流将标签解析为完整提交 SHA，从同一提交构建 Payload、启动器、wheel 和 sdist。启动器、`blc version` 和 Web 工作台显示标签与短 SHA，完整 SHA 随包保存。手动运行 Release 时选择同一提交并填写已有标签。本地从无发布标签的 HEAD 构建时使用开发版本。
 
 若同一标签已有 Release，工作流核对已上传附件的 SHA-256，只补传缺失附件。已存在的同名附件若内容不同、缺少摘要或上传未完成，工作流会在补传前停止，并报告文件名。已有草稿在附件齐备后发布，已发布条目保留原有说明和发布设置。开启 immutable releases 后，GitHub 会锁定已发布的标签和附件。

@@ -212,8 +212,8 @@ def main() -> int:
                     "import torch, torchaudio; from funasr import AutoModel",
                     "from funasr.utils.load_utils import load_audio_text_image_video",
                     "import wave, av",
-                    "from faster_whisper.audio import decode_audio",
-                    "assert av.ffmpeg_version_info == '9.0.2'",
+                    "from app.analysis.transcription.vad import read_pcm, speech_spans",
+                    "assert av.ffmpeg_version_info == '9.1'",
                     "status = dict(line.split(':', 1) for line in Path('/proc/self/status').read_text().splitlines())",
                     "assert int(status['NoNewPrivs']) == 1",
                     "assert int(status['CapEff'], 16) == int(status['CapBnd'], 16) == 0",
@@ -237,7 +237,8 @@ def main() -> int:
                     "    audio.writeframes(bytes(32000))",
                     "samples = load_audio_text_image_video('/data/smoke.wav', fs=16000)",
                     "assert isinstance(samples, torch.Tensor) and samples.numel() == 16000",
-                    "assert decode_audio('/data/smoke.wav', sampling_rate=16000).size == 16000",
+                    "pcm = read_pcm('/data/smoke.wav')",
+                    "assert pcm.size == 16000 and not pcm.any() and speech_spans(pcm) == []",
                     "db = sqlite3.connect('/data/blc.db')",
                     "assert db.execute(\"select count(*) from sqlite_master where type='table'\").fetchone()[0] > 0",
                     "for key in ('PLUGIN_DIR', 'HF_HOME', 'MODELSCOPE_CACHE'):",
@@ -347,8 +348,10 @@ def main() -> int:
             first,
             "python",
             "-c",
-            "from faster_whisper.audio import decode_audio; "
-            "assert decode_audio('/data/smoke.mp4', sampling_rate=16000).size >= 16000",
+            "from app.analysis.transcription.audio_normalization import normalized_asr_audio\n"
+            "from app.analysis.transcription.vad import read_pcm\n"
+            "with normalized_asr_audio('/data/smoke.mp4') as path:\n"
+            "    assert read_pcm(path).size >= 16000",
         )
         docker("stop", "--time", "60", first)
         state = json.loads(docker("inspect", "--format", "{{json .State}}", first).stdout)

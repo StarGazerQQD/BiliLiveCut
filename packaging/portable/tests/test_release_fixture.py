@@ -102,7 +102,7 @@ def test_release_smoke_checkout_includes_source_baseline_history() -> None:
     release_yml = _PROJ_ROOT / ".github" / "workflows" / "release.yml"
     workflow = yaml.safe_load(release_yml.read_text(encoding="utf-8"))
     checkout = next(
-        step for step in workflow["jobs"]["smoke-test"]["steps"] if step.get("uses") == "actions/checkout@v4"
+        step for step in workflow["jobs"]["smoke-test"]["steps"] if step.get("uses", "").startswith("actions/checkout@")
     )
 
     assert checkout.get("with", {}).get("fetch-depth") == 0

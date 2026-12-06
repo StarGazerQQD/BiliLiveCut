@@ -25,7 +25,7 @@ def cmd_transcribe(
 
     t = transcribe_segment(segment_id)
     console.print(f"[green]转写完成[/green] transcript_id={t.id} 语言={t.language}")
-    console.print(t.text[:500] or "(空)")
+    console.print(t.final_text[:500] or "(空)", markup=False)
 
 
 @click.argument("segment_id", type=int)

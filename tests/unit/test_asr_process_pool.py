@@ -51,6 +51,13 @@ def sdk_process(connection: Connection) -> None:
         def send(kind: str, request_id: str = request["request_id"], **kwargs: object) -> None:
             connection.send_bytes(json.dumps({"kind": kind, "request_id": request_id, **kwargs}).encode())
 
+        if mode == "model_status":
+            models = [{"model_id": "example-model", "active_users": 1}]
+            send("progress", stage="inference_call", models=models)
+            while not Path(context["release_file"]).exists():
+                time.sleep(0.02)
+            send("result", result={"text": "ok"}, pid=os.getpid(), models=models)
+            continue
         if mode == "descendant":
             child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"])
             Path(context["child_pid_file"]).write_text(str(child.pid))
@@ -100,12 +107,15 @@ def sdk_process(connection: Connection) -> None:
 
 
 def cpu_torch_child(connection: Connection) -> None:
-    """仅替换外部 Torch 构建信息，运行真实子进程入口及 ASR 回退逻辑。"""
-    from types import SimpleNamespace
+    """模拟 CPU 构建的外部设备边界，保留子进程处理音频的完整路径。"""
+    import torch
 
     from app.analysis.transcription.process_pool import _asr_child
 
-    sys.modules["torch"] = SimpleNamespace(__version__="2.13.0+cpu", version=SimpleNamespace(cuda=None))
+    torch.version.cuda = None
+    if pid_log := os.environ.get("BLC_TEST_CHILD_PIDS"):
+        with Path(pid_log).open("a", encoding="ascii") as stream:
+            stream.write(f"{os.getpid()}\n")
     _asr_child(connection)
 
 
@@ -244,10 +254,49 @@ def test_child_diagnostic_reaches_parent_with_context_and_redaction() -> None:
         pool.shutdown(0)
         logger.remove(sink)
     report = "\n".join(message for _, message in messages)
-    assert "asr_diagnostic" in report and "159" in report and "lease-a" in report
+    assert "asr_diagnostic" in report and "159" in report
+    assert "lease_token" not in report and "lease-a" not in report
     assert any(level == "WARNING" and "asr_diagnostic" in message for level, message in messages)
     assert any(level == "INFO" and "fallback_completed" in message for level, message in messages)
     assert "fake_sdk:infer:42" in report and "private-token" not in report
+
+
+def test_model_status_keeps_lease_private_while_cancellation_can_identify_the_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.analysis.transcription import process_pool
+    from app.web.routers.monitor_router import monitor_router
+
+    app = FastAPI()
+    app.include_router(monitor_router)
+    release = tmp_path / "release"
+    pool = ASRProcessPool(sdk_process)
+    monkeypatch.setattr(process_pool, "_pool", pool)
+    payload = request(mode="model_status", task_id=159, session_id=27, lease_token="lease-a", release_file=str(release))
+    try:
+        with TestClient(app) as client, ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(pool.execute, payload, timeout_s=30, check_cancelled=no_cancel)
+            try:
+                deadline = time.monotonic() + 15
+                while not pool.infos() and not future.done() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                response = client.get("/api/monitor/asr-models")
+                assert response.status_code == 200
+                (model,) = response.json()["models"]
+                assert model["task"] == {"task_id": 159, "session_id": 27}
+                assert model["model_id"] == "example-model" and model["active_users"] == 1
+                assert pool.has_active_task(159, "lease-a")
+            finally:
+                release.touch()
+            future.result(timeout=15)
+            (idle,) = client.get("/api/monitor/asr-models").json()["models"]
+            assert idle["active_users"] == 0 and idle["task"] == {}
+            assert not pool.has_active_task(159, "lease-a")
+    finally:
+        pool.shutdown(0)
 
 
 def wait_for_file(path: Path) -> int:
@@ -483,6 +532,9 @@ def test_cancel_confirms_old_process_exit_before_retry(tmp_path: Path) -> None:
 
 
 def test_cancel_while_waiting_does_not_start_another_process(tmp_path: Path) -> None:
+    from app.analysis.asr_metrics import get_snapshot
+
+    before = get_snapshot()["timings"].get("pool_wait", {})
     pool = ASRProcessPool(sdk_process)
     cancelled = threading.Event()
 
@@ -505,6 +557,9 @@ def test_cancel_while_waiting_does_not_start_another_process(tmp_path: Path) -> 
         with pytest.raises(LeaseLostError):
             waiting.result(timeout=10)
         assert not (tmp_path / "waiting").exists()
+        measured = get_snapshot()["timings"]["pool_wait"]
+        assert measured["completed"] == before.get("completed", 0) + 1
+        assert measured["interrupted"] == before.get("interrupted", 0) + 1
         pool.shutdown(0)
         with pytest.raises(ASRShutdownError):
             active.result(timeout=15)
@@ -678,16 +733,34 @@ def test_idle_configuration_change_discards_old_process(monkeypatch: pytest.Monk
         pool.shutdown(0)
 
 
+def test_lower_budget_allows_reserved_work_then_retires_idle_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core.resource_budget import reserved_asr_scope
+
+    pool = ASRProcessPool(sdk_process)
+    try:
+        monkeypatch.setattr(settings, "worker_memory_budget_mb", 1)
+        with pytest.raises(ASRTimeoutError, match="resource_wait"):
+            pool.execute(request(), timeout_s=0.1, check_cancelled=no_cancel)
+        assert not pool.infos()
+        with reserved_asr_scope():
+            result = pool.execute(request(), timeout_s=15, check_cancelled=no_cancel)
+        pool.cleanup_idle()
+        assert not psutil.pid_exists(result["pid"])
+    finally:
+        pool.shutdown(0)
+
+
 def test_real_child_returns_silence_with_cpu_vad_without_model_download(
     pcm_wav: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from app.analysis.transcription.isolated import IsolatedPipeline
 
-    monkeypatch.setattr(settings, "asr_primary", "whisper")
+    monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
     pool = ASRProcessPool()
     try:
         result = IsolatedPipeline(pool=pool, context={"task_id": 159, "session_id": 1}).transcribe(str(pcm_wav))
-        assert result.result_type == "no_speech"
+        assert result.result_type == "no_speech" and result.primary_status == "not_run"
+        assert result.metadata["primary_invoked"] is False and not result.fallback_backend
         assert result.metadata["audio_evidence"]["duration_s"] == 8.336
         assert result.metadata["audio_evidence"]["sample_count"] == 133376
         process = pool._slots[0].process
@@ -696,27 +769,35 @@ def test_real_child_returns_silence_with_cpu_vad_without_model_download(
     assert process.exitcode == 0
 
 
-def test_real_child_reports_device_failure_even_when_whisper_vad_recovers(
-    pcm_wav: Path, monkeypatch: pytest.MonkeyPatch
+def test_real_child_preserves_permanent_device_failure_across_requests(
+    pcm_wav: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from app.analysis.transcription.isolated import IsolatedPipeline
 
+    pids = tmp_path / "started-processes"
+    monkeypatch.setenv("BLC_TEST_CHILD_PIDS", str(pids))
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
     monkeypatch.setattr(settings, "asr_primary_device", "cuda")
-    monkeypatch.setattr(settings, "asr_fallback_whisper", True)
+    monkeypatch.setattr(settings, "asr_vad_enabled", False)
     pool = ASRProcessPool(cpu_torch_child)
     try:
         for task_id in (159, 160):
-            result = IsolatedPipeline(pool=pool, context={"task_id": task_id}).transcribe(str(pcm_wav))
-            assert result.result_type == "no_speech" and result.fallback_backend == "whisper"
+            with pytest.raises(RemoteASRError, match="CPU 版") as caught:
+                IsolatedPipeline(pool=pool, context={"task_id": task_id}).transcribe(str(pcm_wav))
+            assert not caught.value.retryable
             assert len(pool._device_failures) == 1
             assert len(next(iter(pool._device_failures.values()))) == 1
-        original_pid = pool._slots[0].process.pid
+        assert not pool._slots
+        original_scope = next(iter(pool._device_failures))
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
-        result = IsolatedPipeline(pool=pool, context={"task_id": 161}).transcribe(str(pcm_wav))
-        assert result.result_type == "no_speech" and result.fallback_backend == "whisper"
-        assert pool._slots[0].process.pid != original_pid
+        with pytest.raises(RemoteASRError, match="CPU 版") as caught:
+            IsolatedPipeline(pool=pool, context={"task_id": 161}).transcribe(str(pcm_wav))
+        assert not caught.value.retryable
+        assert not pool._slots
+        started = pids.read_text(encoding="ascii").splitlines()
+        assert len(started) == len(set(started)) == 3
+        assert original_scope in pool._device_failures
         assert len(pool._device_failures) == 2
     finally:
         pool.shutdown(0)

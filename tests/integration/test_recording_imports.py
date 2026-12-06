@@ -125,7 +125,8 @@ def test_real_media_import_is_atomic_idempotent_and_aligned(temp_db: None, monke
     from app.analysis.source_policy import session_danmaku_lag_s, session_has_danmaku
     from app.analysis.timeline import representative_danmaku
     from app.pipeline.scheduler import advance_recorded
-    from app.web.services.dashboard import dashboard_state
+    from app.web.services.dashboard import danmaku_overview, dashboard_state
+    from app.web.services.transcripts import play_segment_source
 
     import_id = _ready_import(monkeypatch)
     context = JobContext(import_id, threading.Event())
@@ -159,6 +160,12 @@ def test_real_media_import_is_atomic_idempotent_and_aligned(temp_db: None, monke
     assert session_danmaku_lag_s(session_id) == 0
     assert session_has_danmaku(session_id)
     assert representative_danmaku(session_id, start, start + timedelta(seconds=2))[0]["text"] == "第一条"
+    second = danmaku_overview(session_id=session_id)["recent"][0]["source_location"]
+    assert second["time_basis"] == "import_media_offset" and second["session_start_s"] == 8
+    span = second["spans"][0]
+    assert span["file_name"].endswith(".mkv") and span["source_start_s"] == pytest.approx(2, abs=0.01)
+    exported = play_segment_source(session_id, span["segment_id"])
+    assert exported.suffix == ".mp4" and exported.stat().st_size > 0
     buckets, _ = build_segment_signal_buckets(first_id)
     assert sum(bucket.danmaku_count or 0 for bucket in buckets) == 1
     assert dashboard_state()["rooms"] == []
@@ -178,6 +185,61 @@ def test_no_comments_is_unavailable_evidence(temp_db: None, monkeypatch: MonkeyP
         assert segment is not None and segment.id is not None
         buckets, _ = build_segment_signal_buckets(segment.id)
     assert all(bucket.danmaku_count is None for bucket in buckets)
+
+
+def test_segment_without_a_highlight_is_transcribed_searchable_and_locatable(
+    temp_db: None, monkeypatch: MonkeyPatch
+) -> None:
+    from app.analysis.transcription.pipeline import ASRPipeline
+    from app.core.config import settings
+    from app.db.entities import HighlightCandidate, HotspotEvent, TaskStatus
+    from app.pipeline.claiming import pop_and_claim
+    from app.pipeline.lease import TaskLease
+    from app.pipeline.scheduler import advance_recorded
+    from app.pipeline.workers.analyze import run_analyze
+    from app.pipeline.workers.transcribe import commit_transcript, transcribe_compute
+    from app.web.main import app
+
+    import_id = _ready_import(monkeypatch, comments=False)
+    prepared = prepare_import(JobContext(import_id, threading.Event()), import_id)
+    advance_recorded()
+    detection = pop_and_claim(TaskStatus.QUEUED_FOR_ANALYSIS)
+    assert detection and detection.id and detection.claimed_by and detection.lease_token
+    run_analyze(TaskLease(detection.id, detection.claimed_by, detection.lease_token, detection.stage))
+    claim = pop_and_claim(TaskStatus.QUEUED_FOR_TRANS)
+    assert claim and claim.id == detection.id and claim.claimed_by and claim.lease_token
+    assert json.loads(claim.context_json)["event_first"]["asr_mode"] == "background"
+
+    # 仅替换外部识别服务；保留真实媒体解码、任务提交和 Web 查询。
+    spoken = "谢谢大家一直陪伴我们，接下来一起看看窗外。"
+    monkeypatch.setattr(settings, "asr_primary", "openai_compatible")
+    monkeypatch.setattr(settings, "asr_remote_base_url", "https://recognition.invalid/v1")
+    monkeypatch.setattr(settings, "asr_remote_model", "fixture-asr")
+
+    def recognize(_transport: httpx.HTTPTransport, request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "https://recognition.invalid/v1/audio/transcriptions"
+        assert b"audio.wav" in request.read() and b"RIFF" in request.content
+        return httpx.Response(200, stream=httpx.ByteStream(json.dumps({"text": spoken}).encode()))
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", recognize)
+    result = transcribe_compute(claim.id, pipeline=ASRPipeline())
+    commit_transcript(TaskLease(claim.id, claim.claimed_by, claim.lease_token, claim.stage), result, 1)
+    with get_session() as db:
+        assert not db.exec(select(HotspotEvent.id)).all()
+        assert not db.exec(select(HighlightCandidate.id)).all()
+        segment = db.get(RawSegment, claim.segment_id)
+        assert segment and segment.duration_s
+    client = TestClient(app)
+    response = client.get("/api/transcripts", params={"session_id": prepared["session_id"], "q": "一直陪伴"})
+    assert response.status_code == 200
+    (row,) = response.json()
+    assert row["text"] == spoken and row["scope"] == "full_segment"
+    assert row["segment_id"] == segment.id
+    location = row["source_location"]
+    assert location["status"] == "located" and location["evidence_id"] == row["evidence_id"]
+    (span,) = location["spans"]
+    assert span["source_start_s"] == 0 and span["source_end_s"] == pytest.approx(segment.duration_s)
+    assert span["media_url"] == f"/api/sessions/{segment.session_id}/segments/{segment.id}/source"
 
 
 def test_invalid_comments_and_audio_publish_no_tasks(temp_db: None, monkeypatch: MonkeyPatch) -> None:
@@ -297,27 +359,33 @@ def test_import_page_progress_and_exact_session_results(temp_db: None, monkeypat
     assert rows[0]["source_mp4_available"] is False
 
 
-def test_whisper_primary_does_not_require_fallback_switch(temp_db: None, monkeypatch: MonkeyPatch) -> None:
-    from app.analysis.transcription.backends import FasterWhisperBackend
-    from app.analysis.transcription.models import ASRTranscriptResult
+def test_nano_processes_recording_import_with_retired_fallback_disabled(
+    temp_db: None, monkeypatch: MonkeyPatch
+) -> None:
+    import sys
+    from types import SimpleNamespace
+
+    import torch
+
     from app.analysis.transcription.pipeline import ASRPipeline
     from app.core.config import settings
 
     import_id = _ready_import(monkeypatch, comments=False)
-    monkeypatch.setattr(settings, "asr_primary", "whisper")
+    monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
+    monkeypatch.setattr(settings, "asr_vad_enabled", False)
     monkeypatch.setattr(settings, "asr_fallback_whisper", False)
-    calls: list[str] = []
+    calls: list[int] = []
 
-    def recognize(
-        self: FasterWhisperBackend, audio_path: str, initial_prompt: str | None = None
-    ) -> ASRTranscriptResult:
-        assert Path(audio_path).is_file()
-        calls.append(audio_path)
-        return ASRTranscriptResult(text="本地主引擎结果", backend="whisper")
+    def generate(*, input: list[torch.Tensor], **kwargs: object) -> list[dict[str, str]]:
+        calls.append(input[0].numel())
+        return [{"text": "本地主引擎结果"}]
 
-    monkeypatch.setattr(FasterWhisperBackend, "transcribe", recognize)
+    monkeypatch.setitem(
+        sys.modules, "funasr", SimpleNamespace(AutoModel=lambda **kwargs: SimpleNamespace(generate=generate))
+    )
     result = ASRPipeline().transcribe(str(upload_path(get_import(import_id), "video")))
     assert result.text == "本地主引擎结果" and len(calls) == 1
+    assert calls[0] > 0 and result.primary_backend == "funasr-nano"
 
 
 def test_disguised_playlist_is_rejected_before_registration(temp_db: None, monkeypatch: MonkeyPatch) -> None:

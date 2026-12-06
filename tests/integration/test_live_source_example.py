@@ -416,12 +416,14 @@ async def test_disable_loaded_plugin_drains_active_real_ffmpeg(
 
 
 def _advance_real_pipeline(room_id: int, session_id: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
     from dataclasses import asdict
+    from types import SimpleNamespace
     from typing import Any
 
+    import torch
+
     from app.analysis import llm
-    from app.analysis.transcription.backends import FasterWhisperBackend
-    from app.analysis.transcription.models import ASRSegmentResult, ASRTranscriptResult, Word
     from app.analysis.transcription.pipeline import ASRPipeline
     from app.analysis.transcription.process_pool import ASRProcessPool
     from app.clipping.core import probe_media
@@ -433,11 +435,11 @@ def _advance_real_pipeline(room_id: int, session_id: int, monkeypatch: pytest.Mo
     from tests.editorial_fixtures import install_editorial_service
 
     for key, value in {
-        "asr_primary": "whisper",
+        "asr_primary": "funasr_nano",
         "asr_sensevoice": False,
         "asr_sensevoice_enabled": False,
-        "asr_funasr_review": False,
-        "asr_fallback_whisper": False,
+        "asr_vad_enabled": False,
+        "asr_vad_max_segment_s": 120,
         "hotspot_asr_enabled": False,
         "clip_vertical": False,
         "clip_subtitle": False,
@@ -450,28 +452,25 @@ def _advance_real_pipeline(room_id: int, session_id: int, monkeypatch: pytest.Mo
         "hotspot_detection_threshold": 0.15,
     }.items():
         monkeypatch.setattr(settings, key, value)
-    asr_inputs: list[str] = []
+    asr_inputs: list[int] = []
     llm_prompts: list[str] = []
     text = "主播观察对手位置之后果断出击，这波配合完成了漂亮的五杀。随后解释关键操作与技能释放顺序。"
 
-    def recognize(
-        self: FasterWhisperBackend, audio_path: str, initial_prompt: str | None = None
-    ) -> ASRTranscriptResult:
-        assert Path(audio_path).is_file()
-        asr_inputs.append(audio_path)
-        return ASRTranscriptResult(
-            text=text,
-            backend="whisper",
-            model_id="offline-contract-fixture",
-            audio_duration=50,
-            segments=[ASRSegmentResult(start=30, end=42, text=text, words=[Word(word=text, start=30, end=42)])],
-        )
+    def recognize(*, input: list[torch.Tensor], **kwargs: object) -> list[dict[str, object]]:
+        samples = input[0].numel()
+        assert samples > 0
+        asr_inputs.append(samples)
+        end = min(42, samples / 16000)
+        start = min(30, max(0, end - 1))
+        return [{"text": text, "timestamps": [{"token": text, "start_time": start, "end_time": end}]}]
 
     def language_model(prompt: str, **kwargs: object) -> None:
         llm_prompts.append(prompt)
         return None  # 外部模型服务边界：真实分析执行其规则回退。
 
-    monkeypatch.setattr(FasterWhisperBackend, "transcribe", recognize)
+    monkeypatch.setitem(
+        sys.modules, "funasr", SimpleNamespace(AutoModel=lambda **kwargs: SimpleNamespace(generate=recognize))
+    )
 
     def offline_model_request(self: ASRProcessPool, payload: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
         # 模型进程是外部 SDK 边界；保留真实标准化、ASR 合并、任务租约与持久流水线。

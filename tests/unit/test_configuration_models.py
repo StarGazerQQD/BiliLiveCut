@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
@@ -86,11 +85,11 @@ def test_new_model_settings_keep_old_multiwindow_task_then_retire(temp_db: None)
 @pytest.mark.parametrize(
     ("key", "value"),
     [
-        ("asr_primary", "whisper"),
+        ("asr_primary", "qwen3_asr"),
         ("asr_sensevoice", False),
         ("asr_sensevoice_enabled", False),
-        ("asr_funasr_review", False),
-        ("asr_fallback_whisper", False),
+        ("asr_primary_device", "cuda:1"),
+        ("asr_auxiliary_device", "cuda:0"),
     ],
 )
 def test_chain_change_retires_resident_model_after_old_task_exits(temp_db: None, key: str, value: str | bool) -> None:
@@ -100,8 +99,6 @@ def test_chain_change_retires_resident_model_after_old_task_exits(temp_db: None,
                 "asr_primary": "funasr_nano",
                 "asr_sensevoice": True,
                 "asr_sensevoice_enabled": True,
-                "asr_funasr_review": True,
-                "asr_fallback_whisper": True,
                 "asr_primary_keep_loaded": True,
             }
         )
@@ -158,22 +155,21 @@ def test_loading_failure_does_not_consume_model_slot() -> None:
         assert pool.infos()[0]["is_loaded"] is True
 
 
-def test_whisper_lazy_output_is_consumed_under_model_lease(monkeypatch: MonkeyPatch, pcm_wav: Path) -> None:
+def test_nano_inference_holds_model_lease_until_sdk_returns(monkeypatch: MonkeyPatch, pcm_wav: Path) -> None:
+    import sys
+
     from app.analysis.model_pool import model_pool
-    from app.analysis.transcription import backends
+    from app.analysis.transcription.backends import FunASRBackend
+    from app.core.config import settings
 
-    def segments() -> Iterator[SimpleNamespace]:
+    def generate(**kwargs: object) -> list[dict[str, str]]:
         assert model_pool.infos()[0]["active_users"] == 1
-        yield SimpleNamespace(start=0, end=1, text="可用语音", words=[], avg_logprob=-0.1)
+        return [{"text": "可用语音"}]
 
-    model = SimpleNamespace(
-        model=SimpleNamespace(device="cpu"),
-        transcribe=lambda *_args, **_kwargs: (segments(), SimpleNamespace(language="zh")),
-    )
-    monkeypatch.setattr(backends, "_probe_audio_duration", lambda _path: 1)
-    monkeypatch.setattr(backends.FasterWhisperBackend, "_load_model", lambda _self: model)
-    monkeypatch.setattr("faster_whisper.vad.get_speech_timestamps", lambda audio: [{"start": 0, "end": len(audio)}])
-    result = backends.FasterWhisperBackend().transcribe(str(pcm_wav))
+    sdk = SimpleNamespace(AutoModel=lambda **kwargs: SimpleNamespace(generate=generate))
+    monkeypatch.setitem(sys.modules, "funasr", sdk)
+    monkeypatch.setattr(settings, "asr_vad_enabled", False)
+    result = FunASRBackend(sensevoice=False).transcribe(str(pcm_wav))
     assert result.text == "可用语音"
     assert model_pool.infos()[0]["active_users"] == 0
 
@@ -185,12 +181,12 @@ def test_pipeline_refreshes_global_and_thread_cache_next_task(temp_db: None, con
     save_configuration(ConfigurationChange(values={"asr_task_max_concurrency": concurrency}))
     with settings_scope():
         first = get_task_pipeline()
-        save_configuration(ConfigurationChange(values={"asr_review_risk_threshold": 0.9}))
+        save_configuration(ConfigurationChange(values={"asr_sensevoice": True}))
         assert get_task_pipeline() is first
     with settings_scope():
         next_task = get_task_pipeline()
         assert next_task is not first
-        assert next_task._review_risk_threshold == 0.9
+        assert next_task._primary._use_sensevoice is True
 
 
 def test_llm_same_prefix_rotation_does_not_close_active_client(temp_db: None, monkeypatch: MonkeyPatch) -> None:

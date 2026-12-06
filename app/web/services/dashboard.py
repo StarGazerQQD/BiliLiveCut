@@ -130,6 +130,10 @@ def danmaku_overview(
         from app.recording.danmaku_archive import archive_views
 
         archives = archive_views(db, page.session_ids)
+        from app.recording.source_location import message_clocks, session_maps
+
+        maps = session_maps(db, (row.session_id for row in recent_rows))
+        clocks = message_clocks(db, (row.id for row in recent_rows if row.id is not None))
 
     sessions = [
         {
@@ -149,6 +153,10 @@ def danmaku_overview(
     recent = [
         {
             "session_id": d.session_id,
+            "id": d.id,
+            "source_location": maps[d.session_id].comment(d, clocks.get(d.id)).model_dump(mode="json")
+            if d.session_id in maps
+            else None,
             "ts": d.ts.isoformat() if d.ts else None,
             "type": d.msg_type,
             "user": d.user,

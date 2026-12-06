@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import time
 from datetime import UTC, datetime, timedelta
@@ -78,6 +79,311 @@ def _seed_candidate(tmp_path: Path) -> tuple[int, datetime]:
             )
         )
     return candidate_id, base
+
+
+def test_clip_at_recorded_file_end_preserves_microsecond_boundary(temp_db: None, tmp_path: Path) -> None:
+    from app.clipping.core import validate_clip_boundary
+    from app.db.session import get_session
+    from app.recording.segments import register_segment
+
+    end = datetime(2026, 12, 4, 2, 6, 51, 3, tzinfo=UTC)
+    duration = 50.1
+    with get_session() as db:
+        segment, _ = register_segment(db, 7, tmp_path / "part.flv", duration=duration, ended_at=end, size=1024)
+        segment_id = segment.id
+    start = end - timedelta(seconds=duration)
+    assert [s.id for s in validate_clip_boundary(7, start, end, max_duration_s=60)] == [segment_id]
+    with pytest.raises(ValueError, match="剪辑终点晚于"):
+        validate_clip_boundary(7, start, end + timedelta(microseconds=1), max_duration_s=60)
+
+
+def test_approved_subtitles_keep_the_adjusted_source_after_later_edit(temp_db: None, tmp_path: Path) -> None:
+    from app.analysis.source_history import append_revision
+    from app.clipping.approved_sources import for_render
+    from app.clipping.core import _build_srt
+    from app.db.entities import HighlightEvent, RawSegment, Transcript
+    from app.db.session import get_session
+    from app.pipeline.approval import approve_event_and_task
+
+    candidate, base = _seed_candidate(tmp_path)
+    start, end = base + timedelta(seconds=12), base + timedelta(seconds=35)
+    with get_session() as db:
+        segment = db.exec(select(RawSegment)).one()
+        segment.end_ts = None
+        db.add(segment)
+        transcript = Transcript(
+            segment_id=segment.id, final_text="原字幕", words_json=json.dumps([{"w": "原字幕", "start": 15, "end": 20}])
+        )
+        db.add(transcript)
+        event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate)).one()
+        event.adjusted_start_ts, event.adjusted_end_ts = start, end
+        db.add(event)
+        assert approve_event_and_task(task_id=None, event_id=event.id, approved_by="admin", source="human", db=db)
+        snapshot = for_render(db, event, start, end)
+        assert snapshot and len(snapshot.revisions) == 1
+    with get_session() as db:
+        transcript = db.exec(select(Transcript)).one()
+        transcript.final_text = "新版"
+        transcript.words_json = json.dumps([{"w": "新版", "start": 15, "end": 20}])
+        append_revision(db, transcript, "manual", actor="admin")
+        db.add(transcript)
+    assert "原字幕" in _build_srt([segment], 12, 23, snapshot)
+    assert "新版" in _build_srt([segment], 12, 23)
+
+    from app.web.main import app
+
+    path = f"/review/api/{candidate}"
+    with TestClient(app) as client:
+        for decision in ("rejected", "approved_collection"):
+            response = client.post(path + "/review", json={"decision": decision, "reason": "复审"})
+            assert response.status_code == 200, response.text
+        with get_session() as db:
+            event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate)).one()
+            recent = for_render(db, event, start, end)
+            assert recent and recent.revisions != snapshot.revisions
+        for status in ("rejected", "approved_solo"):
+            undone = client.post(path + "/undo")
+            assert undone.status_code == 200, undone.text
+            assert undone.json()["review_status"] == status
+        with get_session() as db:
+            event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate)).one()
+            assert for_render(db, event, start, end) == snapshot
+
+
+def test_manual_selection_retries_split_merge_and_protects_sample_groups(temp_db: None, tmp_path: Path) -> None:
+    from uuid import uuid4
+
+    from fastapi import FastAPI
+
+    from app.db.entities import HighlightCandidate, HighlightEvent
+    from app.db.session import get_session
+    from app.web.routers.segments import router
+
+    candidate, _ = _seed_candidate(tmp_path)
+    with get_session() as db:
+        sid = db.get_one(HighlightCandidate, candidate).session_id
+    api = FastAPI()
+    api.include_router(router)
+    path = f"/sessions/{sid}"
+    with TestClient(api) as client:
+        request = {
+            "action": "add",
+            "operation_id": str(uuid4()),
+            "start_s": 10,
+            "end_s": 40,
+            "reason": "安静的规则讲解",
+            "goal": "explanation",
+        }
+
+        def edit(body: dict[str, object]) -> list[int]:
+            response = client.post(path + "/editorial-selections", json=body)
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        added = edit(request)
+        assert edit(request) == added
+        conflict = client.post(path + "/editorial-selections", json={**request, "reason": "另一操作"})
+        assert conflict.status_code == 409
+        parts = edit(
+            {"action": "split", "operation_id": str(uuid4()), "parents": added, "cut_s": 22, "reason": "拆分两个解释"}
+        )
+        assert len(parts) == 2
+        merged = edit({"action": "merge", "operation_id": str(uuid4()), "parents": parts, "reason": "完整说明"})
+        assert len(merged) == 1
+        assert client.get(path + "/editorial-sample").json() == "tuning"
+        assert client.put(path + "/editorial-sample?split=holdout").status_code == 409
+    with get_session() as db:
+        assert len(db.exec(select(HighlightEvent)).all()) == 5
+
+
+def test_cli_transcribe_preserves_provider_sentence_timing(
+    temp_db: None, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from app.analysis.transcription.isolated import IsolatedPipeline
+    from app.analysis.transcription.models import ASRSegmentResult, ASRTranscriptResult
+    from app.cli import app
+    from app.db.entities import RawSegment, Transcript
+    from app.db.session import get_session
+
+    _seed_candidate(tmp_path)
+    with get_session() as db:
+        segment = db.exec(select(RawSegment)).one()
+        segment_id = segment.id
+        segment.end_ts = None
+        db.add(segment)
+    text = "现在开始测试语句定位"
+
+    def recognize(self: IsolatedPipeline, path: str, *, initial_prompt: str | None = None) -> ASRTranscriptResult:
+        return ASRTranscriptResult(
+            text=text,
+            segments=[ASRSegmentResult(2, 4, text, metadata={"timestamp_source": "provider"})],
+        )
+
+    monkeypatch.setattr(IsolatedPipeline, "transcribe", recognize)
+    result = CliRunner().invoke(app, ["transcribe", str(segment_id)])
+    with get_session() as db:
+        transcript = db.exec(select(Transcript).where(Transcript.segment_id == segment_id)).one()
+        assert json.loads(transcript.auxiliary_json)["asr_timing"] == {
+            "scope": "full_segment",
+            "coordinate": "source_segment_seconds",
+            "precision": "sentence",
+            "start": 0,
+            "end": 100,
+            "sentences": [{"text": text, "start": 2, "end": 4}],
+        }
+        assert json.loads(transcript.words_json) == []
+    assert result.exit_code == 0 and text in result.output
+
+
+@pytest.mark.parametrize("entry", ["review", "copy", "fixed_hotspot", "fixed_segment"])
+@pytest.mark.parametrize("owned", [True, False])
+def test_overlapping_sources_only_supply_selected_clip_text(
+    temp_db: None, tmp_path: Path, entry: str, owned: bool
+) -> None:
+    from app.analysis.editorial_evidence import build_segment_input
+    from app.analysis.editorial_review_sources import (
+        event_review_source,
+        load_fixed_clip_input,
+        media_bounds_accessible,
+    )
+    from app.db.entities import HighlightEvent, HotspotEvent, RawSegment, Transcript
+    from app.db.session import get_session
+    from app.publishing.copywriter import gather_clip_text
+    from app.web.main import app
+
+    candidate_id, base = _seed_candidate(tmp_path)
+    (tmp_path / "recording.ts").write_bytes(b"selected source")
+    (tmp_path / "other.ts").write_bytes(b"other source")
+    start, peak, end = (base + timedelta(seconds=s) for s in (10, 25, 40))
+    with get_session() as db:
+        selected = db.exec(select(RawSegment)).one()
+        segment_id, session_id = selected.id, selected.session_id
+        other = RawSegment(
+            session_id=session_id,
+            seq=1,
+            file_path=str(tmp_path / "other.ts"),
+            start_ts=base,
+            end_ts=selected.end_ts,
+            duration_s=100,
+        )
+        db.add(other)
+        db.flush()
+        event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate_id)).one()
+        event.segment_id = segment_id if owned else None
+        db.add(event)
+        hotspot = HotspotEvent(
+            session_id=session_id,
+            event_key="overlap",
+            candidate_id=candidate_id,
+            start_ts=start,
+            peak_ts=peak,
+            end_ts=end,
+            transcript_text="其他来源的窗口摘录",
+            evidence_json=json.dumps(
+                {
+                    "items": [
+                        {
+                            "id": "wrong-file",
+                            "type": "asr",
+                            "start_ts": start.isoformat(),
+                            "end_ts": end.isoformat(),
+                            "detail": {"segment_id": other.id},
+                            "excerpts": ["其他来源的窗口摘录"],
+                        }
+                    ]
+                }
+            ),
+        )
+        db.add(hotspot)
+        db.flush()
+        hotspot_id = hotspot.id
+        for row, word in [(selected, "保留这句原片发言"), (other, "其他来源发言")]:
+            db.add(
+                Transcript(
+                    segment_id=row.id, final_text=word, words_json=json.dumps([{"w": word, "start": 20, "end": 22}])
+                )
+            )
+    if entry == "review":
+        with TestClient(app) as client:
+            result = client.get(f"/review/api/{candidate_id}").json()
+            assert result["source_location"]["status"] == ("located" if owned else "ambiguous")
+            text = result["transcript"]["text"] if result["transcript"] else ""
+    elif entry == "copy":
+        text, _ = gather_clip_text(candidate_id)
+    else:
+        with get_session() as db:
+            source = (
+                build_segment_input(db, segment_id, start_ts=start, end_ts=end, peak_ts=peak, metrics={}, danmaku=[])
+                if entry == "fixed_segment"
+                else event_review_source(db, hotspot_id, None)
+            )
+            assert source is not None
+            assert media_bounds_accessible(db, source, start, end) == (owned or entry == "fixed_segment")
+        assert all("其他来源" not in part for item in source.evidence for part in item.excerpts)
+        fixed = load_fixed_clip_input(source, source.target.bounds)
+        assert fixed.truncated == (not owned and entry == "fixed_hotspot")
+        text = "\n".join(part for evidence in fixed.evidence for part in evidence.excerpts)
+    assert text == ("保留这句原片发言" if owned or entry == "fixed_segment" else "")
+
+
+def test_final_review_requires_the_selected_file_and_its_physical_duration(temp_db: None, tmp_path: Path) -> None:
+    from app.analysis.editorial_review_sources import media_bounds_accessible
+    from app.db.entities import RawSegment
+    from app.db.session import get_session
+    from tests.unit.test_editorial_contracts import _source
+
+    _, base = _seed_candidate(tmp_path)
+    other = tmp_path / "overlap.ts"
+    other.write_bytes(b"other file")
+    start, end = base + timedelta(seconds=10), base + timedelta(seconds=40)
+    with get_session() as db:
+        row = db.exec(select(RawSegment)).one()
+        db.add(RawSegment(session_id=row.session_id, seq=1, file_path=str(other), start_ts=base, end_ts=row.end_ts))
+        source = _source(
+            target={
+                "kind": "segment",
+                "session_id": row.session_id,
+                "target_id": row.id,
+                "target_key": "test",
+                "bounds": {"start_s": 10, "end_s": 40},
+                "peak_s": 25,
+            },
+            window={"start_s": 0, "end_s": 100},
+            evidence=[],
+        )
+        db.flush()
+        assert not media_bounds_accessible(db, source, start, end)
+        Path(row.file_path).write_bytes(b"selected file")
+        assert media_bounds_accessible(db, source, start, end)
+        row.duration_s = 30
+        db.add(row)
+        db.flush()
+        assert not media_bounds_accessible(db, source, start, end)
+
+
+def test_review_keeps_registered_transcript_when_session_header_is_missing(temp_db: None, tmp_path: Path) -> None:
+    from app.db.entities import RawSegment, RecordingSession, Transcript
+    from app.db.session import get_session
+    from app.web.main import app
+
+    candidate_id, _ = _seed_candidate(tmp_path)
+    with get_session() as db:
+        segment = db.exec(select(RawSegment)).one()
+        db.add(
+            Transcript(
+                segment_id=segment.id,
+                final_text="来听这句",
+                words_json=json.dumps([{"w": "来听这句", "start": 11, "end": 12}]),
+            )
+        )
+        db.delete(db.get(RecordingSession, segment.session_id))
+    response = TestClient(app).get(f"/review/api/{candidate_id}")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["source_location"] is None
+    assert data["transcript"]["text"] == "来听这句"
 
 
 def test_adjust_boundary_accepts_json_and_persists(temp_db: None, tmp_path: Path) -> None:
@@ -256,3 +562,59 @@ def test_validate_clip_boundary_rejects_recording_gap(temp_db: None, tmp_path: P
             base + timedelta(seconds=20),
             max_duration_s=180,
         )
+
+
+@pytest.mark.parametrize(
+    "first_duration,second_start,owner,begin,end,expected,error",
+    [
+        (10, 10, None, 5, 15, [0, 1], None),
+        (10, 10, None, 10, 15, [1], None),
+        (9.5, 10, None, 5, 15, [], "缺口"),
+        (10, 10.5, None, 5, 15, [], "缺口"),
+        (10, 5, None, 6, 9, [], "重叠"),
+        (10, 5, 1, 6, 9, [1], None),
+        (10, 5, 0, 4, 9, [0], None),
+        (10, 5, 0, 4, 14, [], "拼接"),
+        (11, 10, None, 5, 15, [], "拼接"),
+    ],
+)
+def test_render_boundaries_use_the_registered_media_spans(
+    temp_db: None,
+    tmp_path: Path,
+    first_duration: float,
+    second_start: float,
+    owner: int | None,
+    begin: int,
+    end: int,
+    expected: list[int],
+    error: str | None,
+) -> None:
+    from app.clipping.core import validate_clip_boundary
+    from app.db.entities import HighlightCandidate, HighlightEvent, RawSegment
+    from app.db.session import get_session
+
+    candidate_id, base = _seed_candidate(tmp_path)
+    with get_session() as db:
+        session_id = db.get(HighlightCandidate, candidate_id).session_id
+        first = db.exec(select(RawSegment).where(RawSegment.session_id == session_id)).one()
+        first.duration_s = first_duration
+        first.end_ts = base + timedelta(seconds=10)
+        second = RawSegment(
+            session_id=session_id,
+            seq=1,
+            file_path="other.ts",
+            start_ts=base + timedelta(seconds=second_start),
+            end_ts=base + timedelta(seconds=20),
+            duration_s=20 - second_start,
+        )
+        db.add(second)
+        db.flush()
+        event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate_id)).one()
+        event.segment_id = (first.id, second.id)[owner] if owner is not None else None
+    start_ts, end_ts = base + timedelta(seconds=begin), base + timedelta(seconds=end)
+    if error:
+        with pytest.raises(ValueError, match=error):
+            validate_clip_boundary(session_id, start_ts, end_ts, max_duration_s=180, candidate_id=candidate_id)
+    else:
+        segments = validate_clip_boundary(session_id, start_ts, end_ts, max_duration_s=180, candidate_id=candidate_id)
+        assert [seg.seq for seg in segments] == expected

@@ -30,10 +30,19 @@ def semantic_policy_identity(policy: dict[str, object]) -> dict[str, object]:
         "policy": policy["policy"],
         "prompt": policy["prompt"],
         **({"clip_max_duration_s": policy["clip_max_duration_s"]} if "clip_max_duration_s" in policy else {}),
+        **{key: policy[key] for key in ("cloud_frames", "cloud_knowledge", "editorial_goal") if key in policy},
         "routes": [
             {
                 name: route[name]
-                for name in ("id", "connection", "model", "priority", "endpoint_sha256", "deepseek_search_enabled")
+                for name in (
+                    "id",
+                    "connection",
+                    "model",
+                    "priority",
+                    "endpoint_sha256",
+                    "deepseek_search_enabled",
+                    "supports_image_input",
+                )
                 if name in route
             }
             for route in routes
@@ -111,6 +120,7 @@ class _PolicyRoute(BaseModel):
     capacity: _CapacityPolicy | None = None
     endpoint_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     deepseek_search_enabled: bool = False
+    supports_image_input: bool = False
 
 
 class _Policy(BaseModel):
@@ -123,6 +133,9 @@ class _Policy(BaseModel):
     request_timeout: float = Field(gt=0)
     max_tokens: int = Field(gt=0)
     clip_max_duration_s: float | None = Field(default=None, ge=5)
+    cloud_frames: bool = False
+    cloud_knowledge: bool = False
+    editorial_goal: Literal["general", "explanation", "story", "interaction"] = "general"
 
 
 class ReviewProvenance(BaseModel):

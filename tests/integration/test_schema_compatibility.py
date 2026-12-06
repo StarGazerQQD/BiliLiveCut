@@ -32,6 +32,13 @@ def _dump(path: Path) -> tuple[str, ...]:
         return tuple(connection.iterdump())
 
 
+def test_schema_six_retains_the_released_model_fingerprint() -> None:
+    from app.db.schema import CURRENT_SCHEMA_VERSION, compute_schema_fingerprint
+
+    assert CURRENT_SCHEMA_VERSION == 6
+    assert compute_schema_fingerprint() == "6e4a6f1ccec875bba432b620f38d87444ee98d0d44d61a39cb113486def71525"
+
+
 @pytest.mark.parametrize(
     "version", ["0.1.20.0-alpha", "0.1.20.1-alpha", "0.1.20.2-alpha", "0.1.20.3-alpha", "9.0.0-alpha"]
 )

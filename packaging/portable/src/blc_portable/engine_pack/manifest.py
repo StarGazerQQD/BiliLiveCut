@@ -411,7 +411,8 @@ def validate_manifest(manifest: EnginePackManifest, *, require_current_release: 
         errors.append(f"文件数不一致: declared={manifest.total_files} actual={len(manifest.files)}")
     expected_ids = set(get_all_engine_ids())
     actual_ids = set(manifest.get_engine_ids())
-    if actual_ids != expected_ids:
+    legacy_ids = {"whisper", "paraformer", "sensevoice", "funasr_nano"}
+    if actual_ids != expected_ids and (require_current_release or actual_ids != legacy_ids):
         errors.append(f"引擎集合不匹配: actual={sorted(actual_ids)} expected={sorted(expected_ids)}")
     for engine in manifest.engines:
         if not engine.engine_id or not engine.model_id or not engine.target_path:

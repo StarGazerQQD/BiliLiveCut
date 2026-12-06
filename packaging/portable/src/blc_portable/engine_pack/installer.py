@@ -157,7 +157,25 @@ def _catalog_engines() -> list[Any]:
 
 def _desired_records(engines: Sequence[Any] | None = None) -> dict[str, dict[str, object]]:
     """Return current desired identities keyed by engine ID."""
-    return desired_engine_records(engines or _catalog_engines())
+    return desired_engine_records(_catalog_engines() if engines is None else engines)
+
+
+def selected_engines(
+    models_dir: Path, optional: Sequence[str] = (), *, catalog: Sequence[Any] | None = None
+) -> list[Any]:
+    """新安装使用 Nano；升级和修复保留已安装的受支持组件。"""
+    definitions = list(_catalog_engines() if catalog is None else catalog)
+    supported = {engine.engine_id for engine in definitions}
+    desired = {"funasr_nano", *optional}
+    unknown = desired - supported
+    if unknown:
+        raise ValueError(f"模型清单不支持所选组件：{sorted(unknown)}")
+    records = _existing_records(models_dir)
+    desired.update(supported.intersection(records))
+    return sorted(
+        (engine for engine in definitions if engine.engine_id in desired),
+        key=lambda engine: engine.engine_id != "funasr_nano",
+    )
 
 
 def _read_installed_manifest(models_dir: Path) -> dict[str, Any] | None:
@@ -370,11 +388,12 @@ def check_installed_models(
     desired_engines: Sequence[Any] | None = None,
 ) -> tuple[bool, list[str]]:
     """Check the complete desired model set by content identity."""
-    desired = _desired_records(desired_engines)
+    selected = list(desired_engines) if desired_engines is not None else selected_engines(models_dir)
+    desired = _desired_records(selected)
     reusable, errors = reusable_engine_ids(
         models_dir,
         full_rehash=full_rehash,
-        desired_engines=desired_engines,
+        desired_engines=selected,
     )
     missing = set(desired) - reusable
     if missing:
@@ -445,11 +464,12 @@ def install_engine_from_staging(
     staging_engine_dir: Path,
     *,
     installation_source: str = "online_download",
+    desired_engines: Sequence[Any] | None = None,
 ) -> None:
     """Commit one downloaded engine under the shared installation lock."""
     from blc_portable.archive.locks import FileLock, get_engine_pack_lock_path
 
-    desired = _desired_records()
+    desired = _desired_records(desired_engines)
     if engine_id not in desired:
         raise RuntimeError(f"Unknown engine ID: {engine_id}")
     with FileLock(get_engine_pack_lock_path(app_root)).acquire(timeout=120):
@@ -469,6 +489,8 @@ def install_from_engine_pack(
     pack_path: Path,
     expected_crc32: str,
     expected_sha256: str,
+    *,
+    desired_engines: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Install only stale engines from a fully verified local pack."""
     from blc_portable.launcher.progress import emit_progress
@@ -492,11 +514,12 @@ def install_from_engine_pack(
     from .manifest import load_manifest
     from .verifier import verify_extracted_tree
 
-    desired = _desired_records()
+    selected = list(desired_engines) if desired_engines is not None else selected_engines(app_root / "models")
+    desired = _desired_records(selected)
     staging_dir = app_root / f"models-staging-pack-{uuid.uuid4().hex[:12]}"
     installed_now: list[str] = []
     with FileLock(get_engine_pack_lock_path(app_root)).acquire(timeout=120):
-        reused, _ = reusable_engine_ids(app_root / "models", full_rehash=True)
+        reused, _ = reusable_engine_ids(app_root / "models", full_rehash=True, desired_engines=selected)
         try:
             staging_dir.mkdir(parents=True, exist_ok=True)
             try:
@@ -506,6 +529,11 @@ def install_from_engine_pack(
                 if not manifest_path.is_file():
                     raise RuntimeError("Engine Pack 缺少 engine-pack-manifest.json")
                 manifest = load_manifest(manifest_path, require_current_release=False)
+                if manifest.fixture and not (
+                    os.environ.get("CI", "").strip().lower() in {"1", "true"}
+                    and os.environ.get("BLC_RELEASE_SMOKE_FIXTURE_PACK") == "1"
+                ):
+                    raise RuntimeError("Fixture Engine Pack 仅供发布流程验证，请选择正式模型包")
                 print(
                     f"  phase=manifest_schema schema={manifest.format_version} "
                     f"来源版本={manifest.engine_pack_version} source_commit={manifest.source_commit}"
@@ -517,10 +545,13 @@ def install_from_engine_pack(
                 if verification_errors:
                     raise RuntimeError("Engine Pack 校验失败:\n  " + "\n  ".join(verification_errors))
                 pack_engines = {engine.engine_id: engine for engine in manifest.engines}
-                if set(pack_engines) != set(desired):
-                    raise RuntimeError("Engine Pack engine set does not match the current catalog")
-                catalog = {engine.engine_id: engine for engine in _catalog_engines()}
+                missing = set(desired) - set(pack_engines) - reused
+                if missing:
+                    raise RuntimeError(f"Engine Pack 缺少所选组件：{sorted(missing)}")
+                catalog = {engine.engine_id: engine for engine in selected}
                 for engine_id, desired_record in desired.items():
+                    if engine_id not in pack_engines and engine_id in reused:
+                        continue
                     pack_engine = pack_engines[engine_id]
                     expected_model = (
                         catalog[engine_id].repo_id
@@ -529,6 +560,10 @@ def install_from_engine_pack(
                     )
                     if pack_engine.model_id != expected_model:
                         raise RuntimeError(f"Engine Pack model_id mismatch: {engine_id}")
+                    if not manifest.fixture:
+                        for name, expected in catalog[engine_id].files.items():
+                            if manifest.files.get(f"{pack_engine.target_path}/{name}") != expected:
+                                raise RuntimeError(f"Engine Pack locked file mismatch: {engine_id}/{name}")
                     for required in catalog[engine_id].required_files:
                         relative = f"{pack_engine.target_path}/{required}"
                         if relative not in manifest.files or manifest.files[relative]["size"] <= 0:
@@ -567,7 +602,7 @@ def install_from_engine_pack(
                 installed_now.append(engine_id)
         finally:
             shutil.rmtree(staging_dir, ignore_errors=True)
-    complete, errors = check_installed_models(app_root / "models", full_rehash=True)
+    complete, errors = check_installed_models(app_root / "models", full_rehash=True, desired_engines=selected)
     if not complete:
         raise RuntimeError("Post-install model verification failed: " + "; ".join(errors[:5]))
     emit_progress("complete", "本地 Engine Pack 安装验证通过")

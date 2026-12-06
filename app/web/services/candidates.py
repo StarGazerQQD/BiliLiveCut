@@ -24,7 +24,14 @@ if TYPE_CHECKING:
 
 
 @media_reference_scope()
-def set_candidate_status(candidate_id: int, status: str, *, reviewed_by: str = "web_admin") -> None:
+def set_candidate_status(
+    candidate_id: int,
+    status: str,
+    *,
+    reviewed_by: str = "web_admin",
+    reason: str | None = None,
+    goal: str | None = None,
+) -> None:
     """设置候选状态(审核:批准/拒绝),并记录阈值自学习反馈。
 
     :param candidate_id: 候选 id。
@@ -39,11 +46,20 @@ def set_candidate_status(candidate_id: int, status: str, *, reviewed_by: str = "
         session_id = cand.session_id
         if status == CandidateStatus.REJECTED:
             from app.pipeline.rejection import reject_candidate_and_outputs
+            from app.web.services.review_workflow import add_audit
 
             reject_candidate_and_outputs(
                 db,
                 candidate_id,
                 rejected_by=reviewed_by,
+                reason=reason,
+            )
+            add_audit(
+                db,
+                actor=reviewed_by,
+                action="submit_review",
+                candidate_id=candidate_id,
+                details={"decision": ReviewStatus.REJECTED, "reason": reason, "goal": goal},
             )
         else:
             cand.status = status
@@ -58,9 +74,8 @@ def set_candidate_status(candidate_id: int, status: str, *, reviewed_by: str = "
             with get_session() as db:
                 session = db.get(RecordingSession, session_id)
                 if session is not None:
-                    tl.record_feedback(session.room_id, candidate_id, action)
-                    # 尝试自动调整阈值。
-                    tl.apply_threshold_if_changed(session.room_id)
+                    if tl.record_feedback(session.room_id, candidate_id, action) is not None:
+                        tl.apply_threshold_if_changed(session.room_id)
         except Exception as exc:  # noqa: BLE001
             logger.warning("阈值自学习反馈记录失败: {}", exc)
         from app.pipeline.highlight_feedback import record_candidate_review_feedback
@@ -78,6 +93,8 @@ def approve_candidate_sync(
     candidate_id: int,
     *,
     reviewed_by: str = "web_admin",
+    reason: str | None = None,
+    goal: str | None = None,
     progress_callback: Callable[[int, str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
     job_context: JobContext | None = None,
@@ -139,17 +156,28 @@ def approve_candidate_sync(
             _Ts.CANCELLING,
         }:
             raise RuntimeError("任务正在执行或取消中，不能重复人工出片")
+        already_approved = event.review_status in ReviewStatus.POSITIVE
         approved = approve_event_and_task(
             task_id=task.id if task is not None else None,
             event_id=event.id,
-            approved_by=reviewed_by,
-            reason=None,
+            approved_by=event.review_by if already_approved else reviewed_by,
+            reason=event.review_reason if already_approved and reason is None else reason,
             source="human",
-            review_decision="approved_solo",
+            review_decision=event.review_status if already_approved else ReviewStatus.APPROVED_SOLO,
             db=db,
         )
         if not approved:
             raise RuntimeError(f"候选审批状态提交失败: candidate_id={candidate_id}")
+        if not already_approved or reason or goal:
+            from app.web.services.review_workflow import add_audit
+
+            add_audit(
+                db,
+                actor=reviewed_by,
+                action="submit_review",
+                candidate_id=candidate_id,
+                details={"decision": ReviewStatus.APPROVED_SOLO, "reason": reason, "goal": goal},
+            )
 
         if task is not None and task.stage in (_Ts.APPROVED, _Ts.APPROVED_WAITING_RENDER):
             import uuid
@@ -167,11 +195,12 @@ def approve_candidate_sync(
             db.add(task)
             claimed_task_id = task.id
 
-    record_candidate_review_feedback(
-        candidate_id,
-        decision=ReviewStatus.APPROVED_SOLO,
-        reviewed_by=reviewed_by,
-    )
+    if not already_approved:
+        record_candidate_review_feedback(
+            candidate_id,
+            decision=ReviewStatus.APPROVED_SOLO,
+            reviewed_by=reviewed_by,
+        )
 
     from app.pipeline.orchestrator import produce_clip
 

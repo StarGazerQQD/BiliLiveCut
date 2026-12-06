@@ -1,4 +1,4 @@
-minimum_pre_commit_version: "4.6.2"
+minimum_pre_commit_version: "4.7.0"
 default_stages: [pre-commit]
 
 repos:
@@ -14,15 +14,15 @@ repos:
         args: [--maxkb=1024]
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: f12be1ebaa5351c1fc76472de98db2c3446c8253 # v0.16.10
+    rev: 9026c9127e153371d7a78dfcb0c45ae2046a3d10 # v0.17.6
     hooks:
       - id: ruff-check
         args: [--no-respect-gitignore]
-        additional_dependencies: [ruff==0.16.10]
+        additional_dependencies: [ruff==0.17.6]
       - id: ruff-format
         types_or: [python, pyi]
         args: [--check, --no-respect-gitignore]
-        additional_dependencies: [ruff==0.16.10]
+        additional_dependencies: [ruff==0.17.6]
 
   - repo: local
     hooks:

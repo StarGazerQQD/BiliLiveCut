@@ -187,7 +187,7 @@ def _alias_map(value: object, *, name: str) -> dict[str, str]:
     return result
 
 
-def apply_aliases(text: str, aliases: dict[str, str]) -> str:
+def apply_aliases(text: str, aliases: dict[str, str], *, applied: set[str] | None = None) -> str:
     """对文本应用别名替换。
 
     :param text: 原始文本。
@@ -198,7 +198,10 @@ def apply_aliases(text: str, aliases: dict[str, str]) -> str:
         return text
     # 按键长度降序替换,优先匹配长词。
     for wrong, correct in sorted(aliases.items(), key=lambda x: -len(x[0])):
-        text = re.sub(re.escape(wrong), correct, text, flags=re.IGNORECASE)
+        updated = re.sub(re.escape(wrong), lambda _, replacement=correct: replacement, text, flags=re.IGNORECASE)
+        if applied is not None and updated != text:
+            applied.add(wrong)
+        text = updated
     return text
 
 

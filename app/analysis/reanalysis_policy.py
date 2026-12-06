@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from sqlmodel import Session, or_, select
 
+from app.clipping.approved_sources import ApprovalHistory, approval_key
 from app.db.entities import (
     AppSetting,
     CandidateStatus,
@@ -11,6 +12,7 @@ from app.db.entities import (
     HighlightCandidate,
     HighlightEvent,
     HighlightTopic,
+    ReviewStatus,
     SegmentTask,
     TaskStatus,
     ThresholdFeedback,
@@ -57,6 +59,8 @@ def event_protection_reason(db: Session, event: HighlightEvent, own_task_id: int
     """统一保护人工认领、历史、边界和下游资产，不要求认领已有草稿。"""
     if event.review_by != "auto":
         return "human_decision"
+    if event.review_status in ReviewStatus.POSITIVE:
+        return "approved_draft"
     if claim_state(event)["active"]:
         return "active_claim"
     if has_review_draft(event.features_json) or workflow(event)["history"]:
@@ -99,6 +103,12 @@ def event_protection_reason(db: Session, event: HighlightEvent, own_task_id: int
     candidate = db.get(HighlightCandidate, event.candidate_id)
     if candidate is None:
         return "missing_candidate"
+    approval = db.get(AppSetting, approval_key(event.candidate_id, candidate.dedup_hash))
+    if approval is not None and ApprovalHistory.model_validate_json(approval.value).snapshots:
+        return "approved_draft"
+    imported = db.get(AppSetting, f"library_rebuild:review:{event.id}")
+    if imported is not None and imported.value.strip() != "[]":
+        return "human_workflow"
     if candidate.status in {CandidateStatus.CLIPPED, CandidateStatus.MERGED, CandidateStatus.CLEANED}:
         return "retained_candidate"
     return None

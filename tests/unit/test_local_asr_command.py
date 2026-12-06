@@ -13,7 +13,7 @@ from app.analysis.transcription.speech_evidence import no_speech_result
 from scripts.check_local_asr import validate_result
 
 
-@pytest.mark.parametrize("engine", ["whisper", "paraformer", "funasr_nano"])
+@pytest.mark.parametrize("engine", ["qwen3_asr", "funasr_nano"])
 def test_local_check_requires_the_selected_engine_to_produce_speech(engine: str) -> None:
     backend = "funasr-nano" if engine == "funasr_nano" else engine
     result = ASRTranscriptResult(
@@ -31,21 +31,21 @@ def test_local_check_requires_the_selected_engine_to_produce_speech(engine: str)
 
 
 def test_local_check_rejects_wrong_engine_and_invalid_timestamps() -> None:
-    result = ASRTranscriptResult(text="本地语音", backend="whisper", audio_duration=2)
+    result = ASRTranscriptResult(text="本地语音", backend="qwen3_asr", audio_duration=2)
     with pytest.raises(AssertionError, match="did not complete primary inference"):
-        validate_result(result, engine="paraformer", expect="speech")
+        validate_result(result, engine="funasr_nano", expect="speech")
     result.segments = [ASRSegmentResult(start=0, end=3, text="本地语音")]
     with pytest.raises(AssertionError, match="timestamps"):
-        validate_result(result, engine="whisper", expect="speech")
+        validate_result(result, engine="qwen3_asr", expect="speech")
 
 
 def test_local_check_does_not_claim_vad_silence_verified_model_inference(pcm_wav: Path) -> None:
-    result = no_speech_result(str(pcm_wav), backend="whisper")
+    result = no_speech_result(str(pcm_wav), backend="silero-vad")
     assert result is not None
-    assert validate_result(result, engine="whisper", expect="no_speech") is False
+    assert validate_result(result, engine="qwen3_asr", expect="no_speech") is False
     result.metadata.clear()
     with pytest.raises(RuntimeError, match="ASRNoSpeechEvidence"):
-        validate_result(result, engine="whisper", expect="no_speech")
+        validate_result(result, engine="qwen3_asr", expect="no_speech")
 
 
 def test_local_asr_command_requires_existing_audio_and_installed_models(tmp_path: Path) -> None:
@@ -64,3 +64,22 @@ def test_local_asr_command_requires_existing_audio_and_installed_models(tmp_path
         check=False,
     )
     assert result.returncode == 2 and "prepare the Engine Pack first" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--repeat", "0"], "--repeat must be at least 1"),
+        (["--window", "2", "1"], "--window requires finite increasing times"),
+        (["--window", "0", "nan"], "--window requires finite increasing times"),
+    ],
+)
+def test_benchmark_rejects_invalid_inputs_before_loading_models(args: list[str], message: str) -> None:
+    result = subprocess.run(
+        [sys.executable, "scripts/check_local_asr.py", "--audio", "missing.wav", "--models-dir", "models", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 2 and message in result.stderr

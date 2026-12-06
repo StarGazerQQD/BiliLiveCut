@@ -1,128 +1,63 @@
-"""CHANGELOG 归档完整性校验。
-
-验证:
-1. 归档前版本标题集合 == 归档后主文件 + 归档文件版本标题集合
-2. 每个系列只存在于一个文件
-3. 当前系列位于主 CHANGELOG
-4. 历史系列位于独立文件
-5. 归档文件命名正确
-6. 索引链接有效
-"""
+"""验证 CHANGELOG 归档与索引完整性。"""
 
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
 
-
-def extract_versions_from_file(filepath: str) -> list[str]:
-    """提取文件中的所有 0.1.X 版本标题。"""
-    if not os.path.isfile(filepath):
-        return []
-    with open(filepath, encoding="utf-8") as f:
-        content = f.read()
-    versions: list[str] = []
-    for line in content.split("\n"):
-        m = re.match(r"^## (V?0\.1\.\d+(?:\.\d+)?)", line)
-        if m:
-            versions.append(m.group(1).lstrip("Vv"))
-    return versions
+if __package__:
+    from .archive_changelog import HEADING, ROOT, SERIES, read_archives, series_key
+else:
+    from archive_changelog import HEADING, ROOT, SERIES, read_archives, series_key
 
 
-def extract_series_from_versions(versions: list[str]) -> set[int]:
-    """从版本号列表中提取三级版本系列号。"""
-    series: set[int] = set()
-    for v in versions:
-        m = re.match(r"0\.1\.(\d+)", v)
-        if m:
-            series.add(int(m.group(1)))
-    return series
-
-
-def main() -> int:
-    """执行完整性校验。"""
-    root = Path(__file__).parent.parent
-    changelog_path = root / "CHANGELOG.md"
-    docs_dir = root / "docs" / "changelog"
-    index_path = docs_dir / "CHANGELOG_INDEX.md"
-
-    all_errors: list[str] = []
-
-    # 1. 收集所有源文件中的版本
-    main_versions = extract_versions_from_file(str(changelog_path))
-    main_series = extract_series_from_versions(main_versions)
-
-    archive_versions: dict[int, list[str]] = {}
-    for fn in sorted(os.listdir(docs_dir)):
-        if re.match(r"CHANGELOG_PRE_0\.1\.\d+\.md", fn):
-            fp = os.path.join(docs_dir, fn)
-            versions = extract_versions_from_file(fp)
-            m = re.match(r"CHANGELOG_PRE_0\.1\.(\d+)\.md", fn)
-            if m:
-                sn = int(m.group(1))
-                if versions:
-                    archive_versions[sn] = versions
-                    print(f"  归档文件: {fn} -> 0.1.{sn} ({len(versions)} 个版本: {versions})")
-                else:
-                    all_errors.append(f"归档文件 {fn} 未包含版本标题")
-
-    all_series = sorted(set(list(main_series) + list(archive_versions.keys())), reverse=True)
-    print(f"\n全部三级版本系列: {all_series}")
-
-    # 2. 验证只有当前系列保留在主文件
-    if all_series:
-        current_series = all_series[0]
-        if current_series not in main_series:
-            all_errors.append(f"当前系列 0.1.{current_series} 不在主 CHANGELOG.md 中")
-        for sn in all_series[1:]:
-            if sn in main_series:
-                all_errors.append(f"历史系列 0.1.{sn} 仍在主 CHANGELOG.md 中, 应归档")
-
-    # 3. 验证每个系列只存在于一个文件
-    for sn in set(main_series) & set(archive_versions.keys()):
-        all_errors.append(f"系列 0.1.{sn} 同时存在于主 CHANGELOG.md 和归档文件中 (重复)")
-
-    # 4. 验证归档文件命名
-    for sn in archive_versions:
-        expected_fn = f"CHANGELOG_PRE_0.1.{sn}.md"
-        actual_fn = os.path.join(docs_dir, expected_fn)
-        if not os.path.isfile(actual_fn):
-            all_errors.append(f"归档文件 {expected_fn} 缺失")
-
-    # 5. 验证索引文件存在和链接有效
-    if not index_path.exists():
-        all_errors.append("CHANGELOG_INDEX.md 缺失")
-    else:
-        with open(index_path, encoding="utf-8") as f:
-            index_content = f.read()
-        for sn in main_series:
-            if f"0.1.{sn}" not in index_content:
-                all_errors.append(f"索引中缺少 0.1.{sn} (在主 CHANGELOG) 的条目")
-        for sn in archive_versions:
-            if f"0.1.{sn}" not in index_content:
-                all_errors.append(f"索引中缺少 0.1.{sn} (归档) 的条目")
-
-        # 验证索引链接
-        main_ref = "`../../CHANGELOG.md`"
-        if main_ref not in index_content:
-            all_errors.append("索引中缺少主 CHANGELOG.md 的链接")
-
-    # 6. 输出结果
-    print(f"\n主 CHANGELOG: {len(main_versions)} 个版本 -> 系列 {sorted(main_series)}")
-    print(f"归档文件: {len(archive_versions)} 个")
-
-    if all_errors:
-        print(f"\n{'=' * 60}")
-        print(f"发现 {len(all_errors)} 个问题:")
-        for err in all_errors:
-            print(f"  - {err}")
-        print(f"{'=' * 60}")
+def main(root: Path = ROOT) -> int:
+    """核对当前系列、历史归档、索引路径和实际版本标题。"""
+    changelog = root / "CHANGELOG.md"
+    directory = root / "docs" / "changelog"
+    index = directory / "CHANGELOG_INDEX.md"
+    try:
+        main_headings = list(HEADING.finditer(changelog.read_text(encoding="utf-8")))
+        archives = read_archives(directory)
+        rows = index.read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError) as error:
+        print(error)
         return 1
-    else:
-        print("\n所有校验通过!")
-        return 0
+    current_series = {match["series"] for match in main_headings}
+    if len(current_series) != 1:
+        print("主 CHANGELOG.md 必须包含且仅包含当前三级版本系列")
+        return 1
+    current = current_series.pop()
+    if any(series_key(series) >= series_key(current) for series in archives):
+        print(f"主 CHANGELOG.md 的 {current} 与历史系列重复或早于历史系列")
+        return 1
+
+    expected = {series: directory / f"CHANGELOG_PRE_{series}.md" for series in archives}
+    expected[current] = changelog
+    indexed: set[str] = set()
+    for line in rows:
+        if not re.match(r"^\| [0-9]", line):
+            continue
+        row = re.fullmatch(rf"\| ({SERIES}) \| `([^`]+)` \| (.+) \|", line)
+        if not row:
+            print(f"无法读取索引行：{line}")
+            return 1
+        series, target, versions = row.groups()
+        path = directory / target
+        if series in indexed or series not in expected or path.resolve() != expected[series].resolve():
+            print(f"{series} 索引重复或目标不正确：{target}")
+            return 1
+        if not path.is_file() or versions != ("当前版本" if series == current else ", ".join(archives[series])):
+            print(f"{series} 的索引与实际文件或版本标题不符")
+            return 1
+        indexed.add(series)
+    missing = expected.keys() - indexed
+    if missing:
+        print(f"索引缺少系列：{', '.join(sorted(missing, key=series_key))}")
+        return 1
+    print(f"当前系列 {current}，已核对 {len(archives)} 个归档文件及索引")
+    return 0
 
 
 if __name__ == "__main__":
-    exit(main())
+    raise SystemExit(main())

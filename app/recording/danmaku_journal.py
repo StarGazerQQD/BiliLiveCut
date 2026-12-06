@@ -27,6 +27,7 @@ from app.recording.session_storage import (
     session_identity,
     verify_storage,
 )
+from app.recording.source_clocks import CLOCK_PREFIX, MessageClock
 from app.sources.rooms import room_source
 
 _MAX_LINE_BYTES = 64 * 1024 * 1024
@@ -46,6 +47,15 @@ class _Message(BaseModel):
     user: str | None
     content: str | None
     value: float = Field(allow_inf_nan=False)
+    clock: MessageClock | None = None
+
+    def to_row(self, session_id: int, room_id: int | None = None) -> Danmaku:
+        """还原入库的弹幕行及独立存储的时间来源。"""
+        row = Danmaku(session_id=session_id, **self.model_dump(exclude={"kind", "clock"}))
+        if room_id is not None:
+            row.room_id = room_id
+        row._source_clock = self.clock
+        return row
 
 
 class _Observation(BaseModel):
@@ -130,7 +140,12 @@ class DanmakuJournal:
                         raise ValueError("已打开的弹幕补做记录被替换")
                     stream.seek(0, 2)
                     for record in records:
-                        data = (record.model_dump_json() + "\n").encode()
+                        if isinstance(record, _Message) and (record.clock or record.msg_type == "superchat"):
+                            clock = record.clock or MessageClock()
+                            clock.archive_record = f"journal:{self._header.identity}:{stream.tell()}"
+                            record.clock = clock
+                        omit = {"clock"} if isinstance(record, _Message) and record.clock is None else set()
+                        data = (record.model_dump_json(exclude=omit) + "\n").encode()
                         if len(data) > _MAX_LINE_BYTES:
                             raise ValueError("弹幕补做记录超过单条安全大小")
                         stream.write(data)
@@ -145,6 +160,7 @@ class DanmakuJournal:
                 _Message(
                     room_id=row.room_id,
                     ts=row.ts,
+                    clock=row._source_clock,
                     msg_type=row.msg_type,
                     user=row.user,
                     content=row.content,
@@ -264,15 +280,21 @@ def drain_journal(session_id: int, *, limit: int = 100, close: bool = False) -> 
         if current != previous:
             return False
         closed = previous.closed if previous is not None else False
+        timed_rows: list[Danmaku] = []
         for record in records:
             if closed:
                 raise ValueError("弹幕补做终态后出现新的记录")
             if isinstance(record, _Message):
-                db.add(Danmaku(session_id=session_id, **record.model_dump(exclude={"kind"})))
+                message = record.to_row(session_id)
+                db.add(message)
+                if message._source_clock is not None:
+                    timed_rows.append(message)
             else:
                 save_evidence(db, session_id, record.evidence)
                 closed = record.evidence.ended_at is not None
         db.flush()
+        for message in timed_rows:
+            db.add(AppSetting(key=f"{CLOCK_PREFIX}{message.id}", value=message._source_clock.model_dump_json()))
         if close and finished and not closed:
             freeze_evidence(db, session_id)
             closed = True

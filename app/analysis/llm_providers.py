@@ -74,6 +74,8 @@ class LLMProvider:
     max_input_tokens: int | None = None
     authorize: Callable[[], None] | None = field(default=None, repr=False, compare=False)
     authorization_revision: int = field(default=0, repr=False, compare=False)
+    price_cached_input_per_m: float | None = None
+    supports_image_input: bool = False
 
     def to_dict(self) -> dict:
         """序列化为可持久化字典(含明文 key)。
@@ -209,7 +211,9 @@ def from_route(route: ModelRoute, connection: ModelConnection) -> LLMProvider:
         model=route.model,
         web_search_param=route.web_search_param,
         deepseek_search_enabled=route.deepseek_search_enabled,
+        supports_image_input=route.supports_image_input,
         price_input_per_m=route.price_input_per_m,
+        price_cached_input_per_m=route.price_cached_input_per_m,
         price_output_per_m=route.price_output_per_m,
         enabled=route.enabled and connection.enabled,
         priority=route.priority,

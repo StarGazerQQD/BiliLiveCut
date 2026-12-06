@@ -6,7 +6,7 @@ from datetime import datetime
 
 from sqlmodel import Field, SQLModel
 
-from app.db.entities.base import SessionStatus, utcnow
+from app.db.entities.base import UTC_DATETIME, SessionStatus, utcnow
 
 
 class LiveRoom(SQLModel, table=True):
@@ -45,8 +45,8 @@ class LiveRoom(SQLModel, table=True):
     room_config_json: str | None = Field(
         default=None, description="房间配置 JSON(hotwords/aliases/highlight_keywords/blocked_topics)"
     )  # noqa: E501
-    created_at: datetime = Field(default_factory=utcnow)
-    updated_at: datetime = Field(default_factory=utcnow)
+    created_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
+    updated_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
 
 
 class RecordingSession(SQLModel, table=True):
@@ -58,8 +58,10 @@ class RecordingSession(SQLModel, table=True):
     room_id: int = Field(index=True, description="所属 live_rooms.id")
     stream_format: str | None = Field(default=None, description="hls / flv")
     status: str = Field(default=SessionStatus.STARTING, description="会话状态")
-    started_at: datetime = Field(default_factory=utcnow)
-    ended_at: datetime | None = Field(default=None)
+    started_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
+    ended_at: datetime | None = Field(default=None, sa_type=UTC_DATETIME)
     reconnect_count: int = Field(default=0, description="断流重连次数")
-    last_reconnected_at: datetime | None = Field(default=None, description="最近一次重连成功时刻(UTC)")
+    last_reconnected_at: datetime | None = Field(
+        default=None, sa_type=UTC_DATETIME, description="最近一次重连成功时刻(UTC)"
+    )
     error_message: str | None = Field(default=None, description="最后一次错误信息")

@@ -14,8 +14,7 @@ const fields: FieldSpec[] = [
     options: [
       { label: "远程 API（OpenAI 兼容）", value: "openai_compatible" },
       { label: "本地 FunASR Nano", value: "funasr_nano" },
-      { label: "本地 Paraformer", value: "paraformer" },
-      { label: "本地 Whisper", value: "whisper" },
+      { label: "本地 Qwen3-ASR-0.6B（选装）", value: "qwen3_asr" },
     ],
   },
   {

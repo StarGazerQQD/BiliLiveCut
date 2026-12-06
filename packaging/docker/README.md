@@ -28,7 +28,7 @@ Compose 同时构建后端 `app` 和前端 `frontend`。浏览器访问宿主机
 前端镜像同样安装 Alpine 官方更新：`brotli-libs >= 1.2.1-r0`、`musl`/`musl-utils >= 1.2.6-r3`、
 `zlib >= 1.3.2-r1`、`curl`/`libcurl >= 8.23.0-r0`。安装仅在构建阶段使用 root，运行时保持 UID 101；容器验收检查实际用户及包版本。
 
-当前 Compose 会在本机构建完整的 CPU 后端和独立前端。后端需要编译 FFmpeg、PyAV 和原生扩展，并安装 PyTorch、FunASR、faster-whisper 等本地转写依赖；前端需要安装 npm 依赖并构建页面。首次部署需要持续联网，系统包、Python 包、Rust crates 和 npm 包的下载速度都会影响耗时。
+当前 Compose 会在本机构建完整的 CPU 后端和独立前端。后端需要编译 FFmpeg、PyAV 和原生扩展，并安装 PyTorch、FunASR、Silero VAD 和 Transformers 等本地转写依赖；前端需要安装 npm 依赖并构建页面。首次部署需要持续联网，系统包、Python 包、Rust crates 和 npm 包的下载速度都会影响耗时。
 
 以下为本地验收得到的量级参考。实际耗时与占用取决于服务器配置、网络速度、缓存命中情况和工作负载，不作为最低配置或性能保证。
 
@@ -209,11 +209,13 @@ Web、录制及 Bilibili 扫码登录不需要桌面。在“账号登录”页�
 
 基础系统使用 Debian 13（Trixie）的 Python 3.12 镜像。构建阶段的系统 pip 通过 `requirements-system.lock` 固定版本和哈希；运行阶段移除 pip 及 ensurepip 自带的旧引导 wheel，应用虚拟环境不受影响。容器依赖通过修改锁文件并重建镜像更新，不支持在运行容器内临时执行 pip 或 apt 安装。账号创建完成后，精确移除 apt、libapt-pkg7.0、sqv、mount、passwd、adduser、libsemanage2、libsemanage-common、libsepol2；不自动移除依赖，不强制删除 Debian 必需或受保护包。保留 dpkg 清单供漏洞扫描，也保留证书、时区、现有 UID/GID 1000 账号及媒体和 Python 运行库。容器挂载由宿主 Docker 管理，无需镜像内 mount 命令；后台密码由应用认证库管理，不依赖系统 passwd。派生镜像如需另建系统账号或安装系统包，应在运行镜像裁剪前的构建阶段完成。验收分别检查应用与系统 Python，要求安装工具已移除；系统环境若出现额外第三方包，仍必须逐个审计。
 
-命令行 FFmpeg 与 PyAV 使用同一套从官方 9.0.2 源码编译的共享库，避免 PyAV wheel 另行携带旧版 FFmpeg。源码已核验官方发行签名并固定 SHA-256；完整源码与 GPLv3 许可证随镜像置于 `/opt/ffmpeg/share/source/`。构建保留 CPU 编解码、网络录制、字幕及中文文本滤镜；此无头 CPU 镜像不提供 ffplay 桌面播放器。
+命令行 FFmpeg 与 PyAV 使用同一套从官方 9.1 源码编译的共享库，避免 PyAV wheel 另行携带旧版 FFmpeg。源码已核验官方发行签名并固定 SHA-256；完整源码与 GPLv3 许可证随镜像置于 `/opt/ffmpeg/share/source/`。构建保留 CPU 编解码、网络录制、字幕及中文文本滤镜；此无头 CPU 镜像不提供 ffplay 桌面播放器。
+
+编译 PyAV 18.1.1 时，Python 构建阶段使用 Debian 的 `libffmpeg-nvenc-dev` 提供 FFmpeg 公共头文件引用的 CUDA 类型声明。CPU 镜像的运行环境无需安装 CUDA 驱动。
 
 字幕渲染恢复使用 Debian 官方 `libass-dev`（构建）和 `libass9`（运行），不再下载 libass 源包或应用外加补丁。FFmpeg 和 PyAV 加载同一套 Debian 共享库，实际包版本由最终镜像的 `dpkg-query -W libass9` 查询。运行镜像保留 libass 官方包的完整文件（包括两份变更日志），验收核对包文件完整性、共享库实际加载路径，并执行中文 SRT 烧录；官方包中的未修复漏洞仍须如实保留在系统包扫描结果中，不能视为已修复。
 
-CPU 运行锁采用官方 Torch 2.13.0 与 TorchAudio 2.11.0 的 CPU wheel；具体兼容范围由官方 wheel 元数据、依赖一致性检查和真实 PCM 解码共同验证。旧 Torch 2.10.0 命中已知漏洞记录，不能继续作为构建基线。
+CPU 运行锁采用官方 Torch 2.15.0 与 TorchAudio 2.11.1 的 CPU wheel；具体兼容范围由官方 wheel 元数据、依赖一致性检查和真实 PCM 解码共同验证。旧 Torch 2.10.0 命中已知漏洞记录，不能继续作为构建基线。
 
 项目 extras 暂未声明 PyTorch，CPU 镜像另外使用 `requirements-cpu.lock` 的官方 CPU wheel、完整配套依赖和 SHA-256 哈希。共享依赖版本来自 uv.lock；最终安装使用 `--inexact` 保留 CPU 运行时，再执行依赖一致性和真实导入校验。
 
@@ -237,8 +239,8 @@ python packaging/portable/config/version_loader.py --docker-context "$context"
 docker build -t bili-live-cut:docker-test -f "$context/packaging/docker/Dockerfile" "$context"
 docker build -t bili-live-cut-frontend:docker-test -f frontend/Dockerfile .
 uv run --no-project --python 3.12 --with pip-audit==2.10.1 python scripts/audit_docker_runtime.py
-uv run --no-project --python 3.12 --with playwright==1.61.0 playwright install --with-deps chromium
-uv run --no-project --python 3.12 --with playwright==1.61.0 python scripts/smoke_docker.py --browser
+uv run --no-project --python 3.12 --with playwright==1.65.3 playwright install --with-deps chromium
+uv run --no-project --python 3.12 --with playwright==1.65.3 python scripts/smoke_docker.py --browser
 ```
 
 当前验收目标为 Linux x86_64 / Python 3.12，其他架构应重新生成对应锁并完成实际构建验收。Docker 工作流执行实际镜像构建与隔离容器检查，包括目录权限失败、显式密码、一次性初始化、网页登录和重登、CPU ASR 导入、原生扩展、FFmpeg 滤镜、中文字体、数据及密码持久化以及停止后重建。验收使用临时卷，不读取仓库 .env，也不连接真实直播或下载模型。
@@ -249,6 +251,6 @@ Docker CI 分别从最终镜像的 `/app/.venv/bin/python` 和 `/usr/local/bin/p
 
 ### 构建时的源码下载
 
-FFmpeg 9.0.2 优先从官方 HTTPS 地址下载；传输失败后使用 [MacPorts 官方源码缓存](https://distfiles.macports.org/ffmpeg/)。两者必须匹配原有固定 SHA-256 `8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e`，对应同一份发行源码；不使用镜像提供的补丁或二进制。
+FFmpeg 9.1 优先从官方 HTTPS 地址下载；传输失败后使用 [MacPorts 官方源码缓存](https://distfiles.macports.org/ffmpeg/)。两者必须匹配发行源码 SHA-256 `1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433`，对应同一份发行源码；不使用镜像提供的补丁或二进制。
 
 每个来源最多重试 2 次，连接超时 20 秒，单次传输超时 120 秒；两个下载子进程各有 270 秒硬上限，合计不超过 540 秒。仅网络及 HTTP 下载失败可以切换来源。摘要不符、证书验证失败、配置或本地文件错误直接中止；两个来源均不可达也会阻断构建。临时文件通过真实摘要校验后才原子替换目标归档，后续才会解压和编译。curl 和下载脚本只用于构建阶段，不进入运行镜像。

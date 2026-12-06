@@ -87,7 +87,11 @@ it("separates identities, unknown scores and actual model failure", () => {
   expect(screen.getByText("热点 #81")).toBeInTheDocument();
   expect(screen.getByText("候选 #22")).toBeInTheDocument();
   expect(screen.getByText("复核事件 #17")).toBeInTheDocument();
-  expect(screen.getByText(/技术分数 未知 · 兴趣等级 未知/)).toBeInTheDocument();
+  expect(
+    screen.getByText(
+      /观众热度 未知 · 技术可剪性 待核验 · 内容价值（兴趣等级） 未知/,
+    ),
+  ).toHaveTextContent("候选排序分 未知");
   expect(screen.getByRole("status")).toHaveTextContent("响应为空");
   expect(screen.queryByText("不建议剪辑")).not.toBeInTheDocument();
   expect(screen.getByText(/输入 token：未知/)).toBeInTheDocument();
@@ -99,6 +103,8 @@ it("keeps a real zero ordinal distinct from unknown and escapes evidence text", 
       value={{
         ...base,
         technical_score: 0,
+        heat_score: 0.1,
+        cutability: "verified",
         evidence: [
           {
             evidence_id: "asr:1",
@@ -129,8 +135,10 @@ it("keeps a real zero ordinal distinct from unknown and escapes evidence text", 
     />,
   );
   expect(
-    screen.getByText(/技术分数 0.000 · 兴趣等级 0 \/ 4/),
-  ).toBeInTheDocument();
+    screen.getByText(
+      /观众热度 0.100 · 技术可剪性 原片可读，范围连续 · 内容价值（兴趣等级） 0 \/ 4/,
+    ),
+  ).toHaveTextContent("候选排序分 0.000");
   expect(screen.getByText(/语音转写 · 可用 · 时间未知/)).toBeInTheDocument();
   expect(screen.getByText(/无精确起止时间/)).toBeInTheDocument();
   expect(screen.getByText("<script>alert('x')</script>")).toBeInTheDocument();
@@ -206,6 +214,51 @@ it("shows unknown usage when the optional usage object is absent", () => {
   );
   expect(screen.getByText(/输入 token：未知/)).toBeInTheDocument();
   expect(screen.getByText(/估算费用（USD）：未知/)).toBeInTheDocument();
+});
+
+it("shows measured cache hits and frame provenance when delivery is unconfirmed", () => {
+  render(
+    <EditorialResult
+      value={{
+        ...base,
+        execution: {
+          status: "failed",
+          elapsed_s: 0.5,
+          attempts: [
+            {
+              number: 1,
+              provider_id: "analysis",
+              model: "test",
+              status: "failed",
+              usage: {
+                prompt_cache_hit_tokens: 0,
+                prompt_cache_miss_tokens: 83,
+              },
+              cloud_evidence: {
+                delivery: "unconfirmed",
+                frame_status: "attached",
+                frame: {
+                  segment_id: 7,
+                  file_seconds: 1.5,
+                  session_seconds: 21.5,
+                },
+                knowledge: [{ entry: "item-1", sequence: 2 }],
+                knowledge_token_upper_bound: 38,
+              },
+            },
+          ],
+        },
+      }}
+    />,
+  );
+  expect(
+    screen.getByText(/缓存命中 0 token · 未命中 83 token/),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText(/分段 #7 · 原片第 1.5 秒 · 场次第 21.5 秒/),
+  ).toBeInTheDocument();
+  expect(screen.getByText(/item-1 第 2 版/)).toBeInTheDocument();
+  expect(screen.getByText("材料是否送达尚未确认")).toBeInTheDocument();
 });
 
 it("shows bounded service diagnostics and keeps failed judgments unresolved", () => {

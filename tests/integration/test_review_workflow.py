@@ -87,6 +87,69 @@ def test_queue_filters_before_pagination_and_counts_all_history(review_client: T
         assert mine["total"] == 1 and mine["items"][0]["id"] == ids[-1]
 
 
+def test_review_transcript_and_sc_resolve_the_same_registered_media_with_role_permissions(
+    review_client: TestClient, monkeypatch: MonkeyPatch, tmp_path: Path
+) -> None:
+    from app.core.config import settings
+    from app.db.entities import AppSetting, Danmaku, HighlightCandidate, RawSegment, Transcript
+    from app.db.session import get_session
+    from app.recording.source_clocks import CLOCK_PREFIX, MessageClock
+
+    monkeypatch.setattr(settings, "storage_root", str(tmp_path))
+    cid = _seed_candidate()
+    with get_session() as db:
+        candidate = db.get(HighlightCandidate, cid)
+        assert candidate is not None
+        sid = candidate.session_id
+        raw = tmp_path / "raw" / f"session_{sid}"
+        raw.mkdir(parents=True, exist_ok=True)
+        for index, (start, end) in enumerate(
+            ((candidate.start_ts, candidate.peak_ts), (candidate.peak_ts, candidate.end_ts))
+        ):
+            path = raw / f"part{index}.mp4"
+            path.write_bytes(bytes([index]) * 512)
+            segment = RawSegment(
+                session_id=sid, seq=index, file_path=str(path), start_ts=start, end_ts=end, duration_s=20
+            )
+            db.add(segment)
+            db.flush()
+            if index == 1:
+                db.add(Transcript(segment_id=segment.id, final_text="独立的完整分段转写"))
+        dm = Danmaku(
+            session_id=sid,
+            room_id=200,
+            ts=candidate.peak_ts + timedelta(seconds=5),
+            msg_type="superchat",
+            content="测试",
+        )
+        db.add(dm)
+        db.flush()
+        occurred = candidate.peak_ts.replace(tzinfo=UTC) + timedelta(seconds=2)
+        db.add(AppSetting(key=f"{CLOCK_PREFIX}{dm.id}", value=MessageClock(occurred_at=occurred).model_dump_json()))
+
+    admin = ("admin", "admin-pass")
+    reviewer = ("alice", "alice-pass")
+    with review_client as client:
+        location = client.get(f"/review/api/{cid}", auth=admin).json()["source_location"]
+        assert location["status"] == "located" and len(location["spans"]) == 2
+        timeline = client.get(f"/api/sessions/{sid}/timeline", auth=admin).json()
+        candidate_point = next(point for point in timeline["points"] if point["candidate_id"] == cid)
+        assert candidate_point["source_location"]["evidence_id"] == location["evidence_id"]
+        source = location["spans"][1]["media_url"]
+        restricted = client.get(f"/review/api/{cid}", auth=reviewer).json()
+        assert all(s["media_url"] is None for s in restricted["source_location"]["spans"])
+        assert restricted["media_url"] == f"/review/api/{cid}/preview"
+        assert client.get(source, auth=reviewer).status_code == 403
+        played = client.get(source, headers={"Range": "bytes=1-7"}, auth=admin)
+        assert played.status_code == 206 and played.content == b"\x01" * 7
+        comment = client.get(f"/api/danmaku?session_id={sid}", auth=admin).json()["recent"][0]["source_location"]
+        assert (comment["spans"][0]["media_url"], comment["spans"][0]["source_start_s"]) == (source, 2)
+        results = client.get(f"/api/transcripts?session_id={sid}", auth=admin).json()
+        transcript = results[0]["source_location"]
+        assert results[0]["evidence_id"] == transcript["evidence_id"]
+        assert transcript["spans"][0]["media_url"] == source and transcript["spans"][0]["source_end_s"] == 20
+
+
 @pytest.fixture()
 def review_client(temp_db: None, monkeypatch: MonkeyPatch) -> Iterator[TestClient]:
     """启用管理员和两个审核员账号。"""
@@ -110,6 +173,42 @@ def test_reviewer_role_is_limited_to_review_routes(review_client: TestClient) ->
     assert queue.status_code == 200
     assert queue.json()["role"] == "reviewer"
     assert forbidden.status_code == 403
+
+
+@pytest.mark.parametrize("holdout", [False, True])
+def test_review_feedback_respects_frozen_split_and_undo(review_client: TestClient, holdout: bool) -> None:
+    from app.db.entities import HighlightCandidate, LiveRoom, RecordingSession, ThresholdFeedback
+    from app.db.session import get_session
+
+    cid = _seed_candidate()
+    with get_session() as db:
+        sid = db.get_one(HighlightCandidate, cid).session_id
+        room = db.get_one(LiveRoom, db.get_one(RecordingSession, sid).room_id)
+        room.auto_threshold_enabled = True
+        db.add(room)
+    reviewer = ("alice", "alice-pass")
+    with review_client as client:
+        sample = f"/api/sessions/{sid}/editorial-sample"
+        if holdout:
+            assert client.put(sample + "?split=holdout", auth=("admin", "admin-pass")).status_code == 200
+        path = f"/review/api/{cid}"
+        assert client.post(path + "/claim", json={"force": False}, auth=reviewer).status_code == 200
+        assert (
+            client.post(
+                path + "/review", json={"decision": "rejected", "reason": "边界较早", "goal": "故事"}, auth=reviewer
+            ).status_code
+            == 200
+        )
+        with get_session() as db:
+            feedback = db.exec(select(ThresholdFeedback).where(ThresholdFeedback.candidate_id == cid)).all()
+            assert [r.action for r in feedback] == ([] if holdout else ["rejected"])
+        if holdout:
+            assert client.get(path, auth=reviewer).json()["viewer"]["blinded"]
+        assert client.post(path + "/claim", json={"force": False}, auth=reviewer).status_code == 200
+        assert client.post(path + "/undo", auth=reviewer).status_code == 200
+        assert client.get(sample, auth=("admin", "admin-pass")).json() == ("holdout" if holdout else "tuning")
+    with get_session() as db:
+        assert not db.exec(select(ThresholdFeedback).where(ThresholdFeedback.candidate_id == cid)).all()
 
 
 def test_claim_collision_blind_queue_and_draft_privacy(review_client: TestClient) -> None:

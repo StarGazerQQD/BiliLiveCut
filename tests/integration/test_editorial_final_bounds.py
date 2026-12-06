@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
@@ -9,7 +10,7 @@ import httpx
 import pytest
 from sqlmodel import select
 
-from app.analysis.editorial_contracts import TimeRange
+from app.analysis.editorial_contracts import CloudEvidenceReceipt, CloudFrame, TimeRange
 from app.analysis.editorial_review import (
     confirmed_clip_result,
     editorial_auto_approvable,
@@ -39,6 +40,22 @@ def _reply(prompt: str, **_kwargs: object) -> str:
             suggested_bounds=None if fixed else {"start_s": 85.0, "end_s": 140.0, "evidence_ids": ["E1"]},
         )
     )
+
+
+@pytest.mark.parametrize("precision", ["segment", "sentence"])
+def test_coarse_asr_keeps_actual_clip_boundaries_pending(
+    temp_db: None, monkeypatch: pytest.MonkeyPatch, precision: str
+) -> None:
+    source = _source(evidence=[_evidence(start_s=105.0, end_s=115.0, timing_precision=precision)])
+    install_editorial_service(monkeypatch, _reply)
+    budget = ModelCallBudget(max_attempts=3, max_elapsed_s=30)
+    draft = judge_editorial(lambda _: source, revision="coarse", budget=budget)
+    metadata = review_final_bounds(
+        draft, TimeRange(start_s=100.0, end_s=120.0), media_accessible=True, suggestion_applied=False, budget=budget
+    )
+    assert draft.execution.result.standalone is True
+    assert metadata["clip_standalone"] is None and metadata["clip_boundary_status"] == "uncertain"
+    assert not editorial_auto_approvable(metadata)
 
 
 def test_fixed_review_uses_only_clip_evidence_and_preserves_original_judgement(
@@ -121,6 +138,24 @@ def test_unconfirmed_fixed_review_never_reuses_original_success(
     assert confirmed_clip_result(metadata) is None
 
 
+def test_frame_at_exclusive_clip_end_requires_fixed_review(temp_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = install_editorial_service(monkeypatch, _reply)
+    budget = ModelCallBudget(max_attempts=3, max_elapsed_s=30)
+    draft = judge_editorial(lambda _: _source(), revision="outside-frame", budget=budget)
+    receipt = CloudEvidenceReceipt(
+        frame_status="attached",
+        frame=CloudFrame(segment_id=1, session_id=1, file_seconds=20.0, session_seconds=140.0, sha256="a" * 64),
+    )
+    first = draft.execution.attempts[0].model_copy(update={"cloud_evidence": receipt})
+    draft = replace(draft, execution=draft.execution.model_copy(update={"attempts": [first]}))
+    bounds = TimeRange(start_s=85.0, end_s=140.0)
+    metadata = review_final_bounds(draft, bounds, media_accessible=True, suggestion_applied=True, budget=budget)
+    assert len(calls) == 2 and metadata["final_review"]["bounds"] == bounds.model_dump()
+    del metadata["final_review"]
+    metadata["clip_standalone"] = True
+    assert confirmed_clip_result(metadata) is None
+
+
 def test_unchanged_suggested_coordinates_do_not_trigger_another_review(
     temp_db: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -190,7 +225,9 @@ def test_fixed_review_does_not_search_even_when_the_route_enables_search(
         assert request.url.host == "api.deepseek.com" and request.url.path == "/v1/chat/completions"
         payload = json.loads(request.content)
         calls.append(payload)
-        assert json.loads(payload["messages"][1]["content"])["clip_constraints"]["fixed_bounds"] is True
+        material = json.loads(payload["messages"][1]["content"])
+        task = json.loads(payload["messages"][2]["content"])["task"]
+        assert material["evidence"] and task["clip_constraints"]["fixed_bounds"] is True
         return httpx.Response(
             200,
             request=request,
@@ -200,7 +237,7 @@ def test_fixed_review_does_not_search_even_when_the_route_enables_search(
                 "choices": [
                     {
                         "index": 0,
-                        "message": {"role": "assistant", "content": _reply("\n" + payload["messages"][1]["content"])},
+                        "message": {"role": "assistant", "content": _reply("\n" + json.dumps(task))},
                         "finish_reason": "stop",
                     }
                 ],

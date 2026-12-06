@@ -65,16 +65,18 @@ class TestEnginePackFaultInjection:
 
         with tempfile.TemporaryDirectory() as tmpdir:
             models_dir = Path(tmpdir)
-            # Installed manifest claims 4 engines, but only whisper exists
-            (models_dir / "whisper").mkdir()
-            (models_dir / "whisper" / "model.bin").write_text("data")
-            installed = {
-                "engine_pack_version": "0.1.14.9-alpha",
-                "engine_ids": ["whisper", "paraformer", "sensevoice", "funasr_nano"],
-            }
+            from engine_pack_helpers import installed_manifest
+
+            nano = models_dir / "funasr_nano"
+            nano.mkdir()
+            weight = nano / "model.pt"
+            weight.write_bytes(b"data")
+            installed = installed_manifest(models_dir)
             (models_dir / "engine-pack-installed.json").write_text(json.dumps(installed))
-            ok2, _ = check_installed_models(models_dir)
-            assert not ok2
+            weight.unlink()
+            nano.rmdir()
+            ok, errors = check_installed_models(models_dir)
+            assert not ok and any("funasr_nano" in error and "missing" in error.lower() for error in errors)
 
 
 class TestVerifierFaultInjection:

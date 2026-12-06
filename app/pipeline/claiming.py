@@ -5,14 +5,14 @@ from __future__ import annotations
 import uuid
 
 from loguru import logger
-from sqlalchemy import DateTime, bindparam
+from sqlalchemy import DateTime, bindparam, case
 from sqlalchemy import text as sa_text
 from sqlmodel import select
 
 from app.db.entities import SegmentTask
 from app.db.session import get_session
 from app.pipeline.lifecycle import _WORKER_ID, now_utc
-from app.pipeline.stage_result import active_stage, make_stage_key
+from app.pipeline.stage_result import active_stage, make_stage_key, queue_wait_seconds
 
 
 def release_unstarted_claim(claim: SegmentTask | None, queued_stage: str) -> None:
@@ -34,7 +34,9 @@ def release_unstarted_claim(claim: SegmentTask | None, queued_stage: str) -> Non
     logger.info("领取期间关闭，任务重新排队 task_id={} stage={}", claim.id, queued_stage)
 
 
-def pop_and_claim(queued_stage: str) -> SegmentTask | None:
+def pop_and_claim(
+    queued_stage: str, *, recording_sessions: tuple[int, ...] = (), recording_only: bool = False
+) -> SegmentTask | None:
     """原子领取: 条件 UPDATE + 行数校验 + lease_token。
 
     对 queued_stage 队列中的第一个可领取任务执行原子 UPDATE,
@@ -48,14 +50,16 @@ def pop_and_claim(queued_stage: str) -> SegmentTask | None:
     act_stage = active_stage(queued_stage)
     lease_token = uuid.uuid4().hex
     with get_session() as db:
+        query = select(SegmentTask.id, SegmentTask.segment_id).where(
+            SegmentTask.stage == queued_stage,
+            (SegmentTask.next_retry_at.is_(None)) | (SegmentTask.next_retry_at <= now),
+        )
+        if recording_only:
+            query = query.where(SegmentTask.session_id.in_(recording_sessions))
+        elif recording_sessions:
+            query = query.order_by(case((SegmentTask.session_id.in_(recording_sessions), 0), else_=1))
         candidate = db.exec(
-            select(SegmentTask.id, SegmentTask.segment_id)
-            .where(
-                SegmentTask.stage == queued_stage,
-                (SegmentTask.next_retry_at.is_(None)) | (SegmentTask.next_retry_at <= now),
-            )
-            .order_by(SegmentTask.priority.asc(), SegmentTask.created_at.asc())
-            .limit(1)
+            query.order_by(SegmentTask.priority, SegmentTask.created_at, SegmentTask.id).limit(1)
         ).first()
 
         if candidate is None:
@@ -96,11 +100,12 @@ def pop_and_claim(queued_stage: str) -> SegmentTask | None:
             return None
 
         logger.info(
-            "原子领取成功 task_id={} stage={} segment={} worker={} lease={}",
+            "原子领取成功 task_id={} stage={} segment={} worker={} lease={} queue_wait_s={}",
             task_id,
             act_stage,
             segment_id,
             _WORKER_ID,
             lease_token[:12],
+            queue_wait_seconds(task, queued_stage, now),
         )
         return task

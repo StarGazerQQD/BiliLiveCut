@@ -26,9 +26,10 @@ from app.analysis.transcription.refinement import (
     store_refinement,
     transcript_refinement_revision,
 )
+from app.analysis.transcription.timing import asr_timing, full_segment_timing, segment_clock_duration
+from app.analysis.transcription.vocabulary import Vocabulary, for_segment, remember_window
 from app.core.cancellation import check_cancellation, check_shutdown
 from app.core.config import settings
-from app.core.paths import resolve_storage_path
 from app.db.entities import (
     HotspotEvent,
     RawSegment,
@@ -44,6 +45,7 @@ from app.db.session import get_session
 from app.pipeline.lease import LeaseLostError, TaskLease, still_owns_lease
 from app.pipeline.stage_result import enqueue_next, mark_completed
 from app.pipeline.task_context import event_first_context, update_event_first_context
+from app.recording.registered_media import TranscriptMediaError, transcription_media
 
 if TYPE_CHECKING:
     from app.analysis.transcription.isolated import ASRExecutor
@@ -56,25 +58,21 @@ def _load_segment_ctx(segment_id: int) -> dict[str, Any]:
 
     :returns: 文件、提示词、所属场次与已知时间范围内的片段时长。
     """
-    from app.analysis.transcription.pipeline import _build_whisper_prompt  # noqa: PLC0415
-
     with get_session() as db:
+        db.connection().exec_driver_sql("BEGIN")
         segment = db.get(RawSegment, segment_id)
         if segment is None:
             raise ValueError(f"片段不存在: id={segment_id}")
-        file_path = segment.file_path
-        initial_prompt = _build_whisper_prompt(db, segment)
+        file_path = transcription_media(db, segment)
+        vocabulary = for_segment(db, segment)
         session_id = segment.session_id
-        duration_s = None
-        if segment.start_ts is not None and segment.end_ts is not None:
-            origin = datetime.fromtimestamp(datetime_epoch(segment.start_ts), UTC)
-            limit = datetime.fromtimestamp(datetime_epoch(segment.end_ts), UTC)
-            duration_s = (limit - origin).total_seconds()
+        duration_s = segment_clock_duration(segment)
     return {
-        "file_path": str(resolve_storage_path(file_path)),
-        "initial_prompt": initial_prompt,
+        "file_path": str(file_path),
+        "vocabulary": vocabulary,
         "session_id": session_id,
         "duration_s": duration_s,
+        "full_duration_s": segment.duration_s or duration_s,
     }
 
 
@@ -91,8 +89,9 @@ def transcribe_compute(task_id: int, pipeline: ASRExecutor | None = None) -> dic
     :param task_id: SegmentTask ID。
     :returns: 纯计算产物, 包含 transcribed=True 或 error 标记。
     """
+    from app.analysis.transcription.isolated import IsolatedPipeline
+    from app.analysis.transcription.models import recognition_evidence
     from app.analysis.transcription.pipeline import (  # noqa: PLC0415
-        _apply_room_aliases,
         _refine_transcript_for_storage,
         get_task_pipeline,
     )
@@ -118,11 +117,12 @@ def transcribe_compute(task_id: int, pipeline: ASRExecutor | None = None) -> dic
     # 2) 读取片段元数据
     try:
         ctx = _load_segment_ctx(segment_id)
-    except ValueError as exc:
+    except (ValueError, TranscriptMediaError) as exc:
         return {"error": str(exc)}
 
     file_path = ctx["file_path"]
-    initial_prompt = ctx["initial_prompt"]
+    vocabulary: Vocabulary = ctx["vocabulary"]
+    initial_prompt = vocabulary.prompt
     if ctx["session_id"] != task_session_id:
         return {
             "error": (
@@ -137,12 +137,14 @@ def transcribe_compute(task_id: int, pipeline: ASRExecutor | None = None) -> dic
     # 3) 热点局部 ASR 与完整后台 ASR 使用同一 production pipeline，
     #    但作为两次独立可调度工作负载执行。
     pipeline = pipeline if pipeline is not None else get_task_pipeline()
+    if isinstance(pipeline, IsolatedPipeline):
+        pipeline.bind_vocabulary(vocabulary.fingerprint())
     if task_event_first.get("asr_mode") == "hotspot":
         windows = task_event_first.get("attention_windows")
         return _transcribe_hotspot_attention(
             pipeline=pipeline,
             file_path=file_path,
-            initial_prompt=initial_prompt,
+            vocabulary=vocabulary,
             segment_id=segment_id,
             session_id=task_session_id,
             segment_duration_s=ctx["duration_s"],
@@ -155,8 +157,11 @@ def transcribe_compute(task_id: int, pipeline: ASRExecutor | None = None) -> dic
     require_final_result(result)
 
     # 4) 阿里别名纠错
-    text = _apply_room_aliases(result.text, segment_id)
-    final_text = _apply_room_aliases(result.final_text or result.text, segment_id)
+    from app.analysis.room_config import apply_aliases
+
+    applied: set[str] = set()
+    text = apply_aliases(result.text, vocabulary.aliases)
+    final_text = apply_aliases(result.final_text or result.text, vocabulary.aliases, applied=applied)
     raw_text = final_text or text
     quality = assess_transcript_quality(raw_text)
     if not quality.usable:
@@ -172,30 +177,13 @@ def transcribe_compute(task_id: int, pipeline: ASRExecutor | None = None) -> dic
     display_text = refinement.clean_text if refinement is not None else raw_text
 
     # 5) words JSON
-    words_json = json.dumps(
-        [{"w": w.word, "start": w.start, "end": w.end} for seg in result.segments for w in seg.words],
-        ensure_ascii=False,
-    )
+    timing, words = full_segment_timing(result, ctx["full_duration_s"], raw_text)
+    words_json = json.dumps(words, ensure_ascii=False)
 
     # 6) 辅助特征 JSON
-    auxiliary_payload: dict[str, object] = {
-        "asr_quality": transcript_quality_payload(quality),
-        "result_type": result.result_type,
-        "audio_evidence": result.metadata.get("audio_evidence"),
-    }
-    if result.emotions or result.reviewed_segments:
-        auxiliary_payload.update(
-            {
-                "emotions": [
-                    {"type": e.event_type, "start": e.start, "end": e.end, "confidence": e.confidence}
-                    for e in result.emotions
-                ],
-                "reviewed_segments": result.reviewed_segments,
-                "engine": result.backend,
-            }
-        )
-    if result.metadata.get("repetition_repair"):
-        auxiliary_payload["repetition_repair"] = result.metadata["repetition_repair"]
+    auxiliary_payload = recognition_evidence(result)
+    auxiliary_payload.update(vocabulary.evidence(result, applied))
+    auxiliary_payload.update(asr_timing=timing, asr_quality=transcript_quality_payload(quality))
     auxiliary_json = json.dumps(auxiliary_payload, ensure_ascii=False) if auxiliary_payload else None
 
     # 7) review reasons
@@ -276,18 +264,35 @@ def _compute_refinement_only(task_id: int) -> dict[str, Any]:
     }
 
 
+def _attention_offsets(
+    window: Mapping[str, object], duration: float | None, *, stored: bool = False
+) -> tuple[float, float]:
+    start, end = window.get("start_offset_s"), window.get("end_offset_s")
+    if type(start) not in {int, float} or type(end) not in {int, float}:
+        raise ValueError("局部 ASR 时间窗口无效")
+    start_s, end_s = float(start), float(end)
+    if duration is not None and end_s > duration:
+        # 旧调度持久化了舍入至毫秒的片尾；只还原恰好对应实际片尾的旧值。
+        if not stored or end_s != round(duration, 3):
+            raise ValueError("局部 ASR 时间窗口超出执行片段")
+        end_s = duration
+    if not math.isfinite(start_s) or not math.isfinite(end_s) or start_s < 0 or end_s <= start_s:
+        raise ValueError("局部 ASR 时间窗口无效")
+    return start_s, end_s
+
+
 def _transcribe_hotspot_attention(
     *,
     pipeline: ASRExecutor,
     file_path: str,
-    initial_prompt: str | None,
+    vocabulary: Vocabulary,
     segment_id: int,
     session_id: int,
     segment_duration_s: float | None,
     windows: list[object],
 ) -> dict[str, Any]:
     """先识别持久化 attention windows，不在本次任务中执行完整转写。"""
-    from app.analysis.transcription.pipeline import _apply_room_aliases  # noqa: PLC0415
+    from app.analysis.room_config import apply_aliases
     from app.analysis.transcription.quality import (  # noqa: PLC0415
         assess_transcript_quality,
         transcript_quality_payload,
@@ -298,30 +303,20 @@ def _transcribe_hotspot_attention(
         if not isinstance(raw_window, Mapping):
             continue
         event_key = raw_window.get("event_key")
-        start_value = raw_window.get("start_offset_s")
-        end_value = raw_window.get("end_offset_s")
         if not isinstance(event_key, str) or not event_key:
             continue
-        if type(start_value) not in {int, float} or type(end_value) not in {int, float}:
-            raise ValueError("局部 ASR 时间窗口无效")
-        start_s = float(start_value)
-        end_s = float(end_value)
-        if segment_duration_s is not None and end_s > segment_duration_s:
-            # 旧任务曾把片尾舍入到三位小数；在识别前还原，提交仍严格校验实际边界。
-            if end_s != round(segment_duration_s, 3):
-                raise ValueError("局部 ASR 时间窗口超出执行片段")
-            end_s = segment_duration_s
-        if not math.isfinite(start_s) or not math.isfinite(end_s) or start_s < 0 or end_s <= start_s:
-            raise ValueError("局部 ASR 时间窗口无效")
+        start_s, end_s = _attention_offsets(raw_window, segment_duration_s, stored=True)
         try:
             result = pipeline.transcribe_window(
                 file_path,
                 start_s,
                 end_s,
-                initial_prompt=initial_prompt,
+                initial_prompt=vocabulary.prompt,
             )
-            text = _apply_room_aliases(result.final_text or result.text, segment_id).strip()
+            applied: set[str] = set()
+            text = apply_aliases(result.final_text or result.text, vocabulary.aliases, applied=applied).strip()
             quality = assess_transcript_quality(text)
+            timing, words = asr_timing(result, "hotspot_window", start_s, end_s, text=text)
             results.append(
                 {
                     "event_key": event_key,
@@ -329,6 +324,8 @@ def _transcribe_hotspot_attention(
                     "end_offset_s": end_s,
                     "text": text,
                     "quality": transcript_quality_payload(quality),
+                    "asr_timing": {**timing, "words": words},
+                    "prompt_evidence": vocabulary.evidence(result, applied),
                     "backend": result.backend,
                     "model_id": result.model_id,
                     "model_revision": result.model_revision,
@@ -500,6 +497,9 @@ def commit_transcript(lease: TaskLease, compute_result: dict[str, Any], ms: int)
             db.add(transcript)
             db.flush()
             db.refresh(transcript)
+            from app.analysis.source_history import append_revision
+
+            append_revision(db, transcript, "asr")
             draft = compute_result.get("refinement_draft")
             if isinstance(draft, RefinementDraft):
                 store_refinement(db, transcript, draft)
@@ -548,14 +548,15 @@ def _commit_hotspot_attention(
     """提交局部 ASR 证据并把同一任务重新排队为后台完整转写。"""
     raw_results = compute_result.get("attention_results")
     results = [dict(item) for item in raw_results if isinstance(item, Mapping)] if isinstance(raw_results, list) else []
-    result_by_key = {
-        str(item["event_key"]): item
+    duration = segment_clock_duration(segment)
+    result_by_window = {
+        (str(item["event_key"]), *_attention_offsets(item, duration)): item
         for item in results
         if isinstance(item.get("event_key"), str) and item.get("event_key")
     }
 
     states: list[str] = []
-    for event_key, item in result_by_key.items():
+    for (event_key, start, end), item in result_by_window.items():
         event = db.exec(
             select(HotspotEvent).where(
                 HotspotEvent.event_key == event_key,
@@ -568,10 +569,12 @@ def _commit_hotspot_attention(
         event = resolve_merged_hotspot_event(db, event)
         state = _attention_result_state(item)
         states.append(state)
-        text = item.get("text")
-        if isinstance(text, str) and text.strip():
-            event.transcript_text = text.strip()
-        event.evidence_json = _merge_attention_evidence(event.evidence_json, event_key, item, state, segment=segment)
+        evidence = item.get("prompt_evidence")
+        if isinstance(evidence, dict):
+            item["vocabulary_ref"] = remember_window(db, segment, event_key, start, end, evidence)
+        event.evidence_json, event.transcript_text = _merge_attention_evidence(
+            event.evidence_json, event_key, item, state, segment=segment, previous_text=event.transcript_text
+        )
         event.updated_at = utcnow()
         db.add(event)
 
@@ -584,7 +587,11 @@ def _commit_hotspot_attention(
                 continue
             window = dict(raw_window)
             event_key = window.get("event_key")
-            item = result_by_key.get(event_key) if isinstance(event_key, str) else None
+            item = (
+                result_by_window.get((event_key, *_attention_offsets(window, duration, stored=True)))
+                if isinstance(event_key, str) and event_key
+                else None
+            )
             if item is not None:
                 state = _attention_result_state(item)
                 window["start_offset_s"] = item.get("start_offset_s")
@@ -594,6 +601,8 @@ def _commit_hotspot_attention(
                 error = item.get("error")
                 if isinstance(error, str) and error:
                     window["error"] = error[:500]
+                else:
+                    window.pop("error", None)
             windows.append(window)
 
     task.context_json = update_event_first_context(
@@ -624,8 +633,9 @@ def _merge_attention_evidence(
     state: str,
     *,
     segment: RawSegment,
-) -> str:
-    """幂等写入一条热点局部 ASR 证据，不破坏其他模态。"""
+    previous_text: str | None = None,
+) -> tuple[str, str | None]:
+    """按实际原片和窗口更新证据，并保留一份有来源的事件文本。"""
     try:
         payload = json.loads(raw_evidence) if raw_evidence else {}
     except (json.JSONDecodeError, TypeError):
@@ -634,10 +644,41 @@ def _merge_attention_evidence(
         payload = {}
     raw_items = payload.get("items")
     items = [dict(item) for item in raw_items if isinstance(item, Mapping)] if isinstance(raw_items, list) else []
-    evidence_id = f"hotspot-asr:{event_key}"
-    items = [item for item in items if item.get("id") != evidence_id]
+    duration = segment_clock_duration(segment)
+    start, end = _attention_offsets(result, duration)
+    legacy_id = f"hotspot-asr:{event_key}"
+    scoped_id = f"{legacy_id}:segment:{segment.id}:{start}:{end}"
+    evidence_id = scoped_id
+    remaining: list[dict[str, object]] = []
+    replaced_texts: list[str] = []
+    for item in items:
+        old = item.get("detail")
+        # 只在旧证据带有可验证的完整来源时复用旧引用。
+        legacy_match = (
+            item.get("id") == legacy_id
+            and isinstance(old, Mapping)
+            and type(old.get("segment_id")) is int
+            and old["segment_id"] == segment.id
+            and type(old.get("start_offset_s")) in {int, float}
+            and old["start_offset_s"] == start
+            and type(old.get("end_offset_s")) in {int, float}
+            and (
+                old["end_offset_s"] == end
+                or (end == duration and old["end_offset_s"] > end and old["end_offset_s"] == round(end, 3))
+            )
+        )
+        if legacy_match or item.get("id") == scoped_id:
+            if legacy_match:
+                evidence_id = legacy_id
+            replaced_texts.extend(_asr_excerpts(item))
+        else:
+            remaining.append(item)
     text = result.get("text")
-    excerpts = [text.strip()] if isinstance(text, str) and text.strip() else []
+    excerpts = [text.strip()] if state != "unavailable" and isinstance(text, str) and text.strip() else []
+    if excerpts:
+        previous_text = excerpts[0]
+    elif any(old_text in (previous_text or "") for old_text in replaced_texts):
+        previous_text = next((part for item in reversed(remaining) for part in _asr_excerpts(item)), None)
     detail: dict[str, object] = {
         "state": state,
         "segment_id": segment.id,
@@ -648,43 +689,42 @@ def _merge_attention_evidence(
         "model_revision": result.get("model_revision"),
         "quality": result.get("quality"),
     }
+    if result.get("asr_timing") is not None:
+        detail["asr_timing"] = result["asr_timing"]
+    if result.get("prompt_evidence") is not None:
+        detail["prompt_evidence"] = result["prompt_evidence"]
+    if result.get("vocabulary_ref") is not None:
+        detail["vocabulary_ref"] = result["vocabulary_ref"]
     if result.get("error_type") is not None:
         detail["error_type"] = result.get("error_type")
     if result.get("error") is not None:
         detail["error"] = result.get("error")
-    items.append(
+    remaining.append(
         {
             "id": evidence_id,
             "type": "asr",
             "score": 1.0 if state == "available" else (0.35 if state == "degraded" else 0.0),
             "detail": detail,
             "excerpts": excerpts,
-            **_attention_timing(segment, result),
+            **_attention_timing(segment, start, end),
         }
     )
     payload["version"] = 1
-    payload["items"] = items
-    return json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    payload["items"] = remaining
+    return json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")), previous_text
 
 
-def _attention_timing(segment: RawSegment, result: Mapping[str, object]) -> dict[str, str | None]:
-    start, end = result.get("start_offset_s"), result.get("end_offset_s")
-    if (
-        type(start) not in {int, float}
-        or type(end) not in {int, float}
-        or not math.isfinite(start)
-        or not math.isfinite(end)
-        or start < 0
-        or end <= start
-    ):
-        raise ValueError("局部 ASR 时间窗口无效")
+def _asr_excerpts(item: Mapping[str, object]) -> list[str]:
+    parts = item.get("excerpts")
+    if item.get("type") not in {"asr", "context_asr"} or not isinstance(parts, list):
+        return []
+    return [part.strip() for part in parts if isinstance(part, str) and part.strip()]
+
+
+def _attention_timing(segment: RawSegment, start: float, end: float) -> dict[str, str | None]:
     if segment.start_ts is None:
         return {"start_ts": None, "end_ts": None}
     origin = datetime.fromtimestamp(datetime_epoch(segment.start_ts), UTC)
-    if segment.end_ts is not None:
-        limit = datetime.fromtimestamp(datetime_epoch(segment.end_ts), UTC)
-        if end > (limit - origin).total_seconds():
-            raise ValueError("局部 ASR 时间窗口超出执行片段")
     return {
         "start_ts": (origin + timedelta(seconds=start)).isoformat(),
         "end_ts": (origin + timedelta(seconds=end)).isoformat(),

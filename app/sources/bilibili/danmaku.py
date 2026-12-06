@@ -38,6 +38,7 @@ from app.db.entities import Danmaku, DanmakuType
 from app.db.errors import temporary_database_error
 from app.plugins.live_source import DanmakuStateSink, DanmakuStatus
 from app.recording.danmaku_journal import DanmakuJournal, JournalWriteError
+from app.recording.source_clocks import bilibili_clock
 from app.sources.bilibili.client import (
     BilibiliAuthenticationError,
     BilibiliError,
@@ -940,15 +941,15 @@ class DanmakuClient(DanmakuConnection):
                 if not self._sampler.should_keep(msg_type):
                     continue
 
-                rows.append(
-                    Danmaku(
-                        session_id=self.session_id,
-                        room_id=self.room_id,
-                        msg_type=msg_type,
-                        user=user,
-                        content=content,
-                        value=value,
-                    )
+                row = Danmaku(
+                    session_id=self.session_id,
+                    room_id=self.room_id,
+                    msg_type=msg_type,
+                    user=user,
+                    content=content,
+                    value=value,
                 )
+                row._source_clock = bilibili_clock(parsed)
+                rows.append(row)
         if rows:
             self._journal.append_messages(rows)

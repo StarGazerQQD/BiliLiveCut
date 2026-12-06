@@ -1,6 +1,6 @@
 # CPU 运行镜像；构建工具和 uv 只保留在构建阶段。
-FROM ghcr.io/astral-sh/uv:0.12.18@sha256:3adc3706091ce7c2fe595e669628caedd6d951551b92b258b7e7dbe06d9440bc AS uv
-FROM python:3.12-slim-trixie@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1 AS python-base
+FROM ghcr.io/astral-sh/uv:0.13.12@sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb AS uv
+FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS python-base
 # 同时修复基础 Python 自带的安装工具；uv 与锁文件只在本条构建指令挂载。
 RUN --mount=from=uv,source=/uv,target=/bin/uv \
     --mount=type=bind,source=packaging/docker/requirements-system.lock,target=/tmp/requirements-system.lock \
@@ -28,7 +28,7 @@ RUN tar -xf /tmp/ffmpeg.tar.xz --strip-components=1 \
     && make -j 4 \
     && make install \
     && mkdir -p /opt/ffmpeg/share/source \
-    && cp /tmp/ffmpeg.tar.xz /opt/ffmpeg/share/source/ffmpeg-9.0.2.tar.xz \
+    && cp /tmp/ffmpeg.tar.xz /opt/ffmpeg/share/source/ffmpeg-9.1.tar.xz \
     && cp COPYING.GPLv3 LICENSE.md /opt/ffmpeg/share/source/
 
 FROM node:24-bookworm-slim AS node-tools
@@ -39,7 +39,7 @@ COPY --from=node-tools /usr/local/bin/node /usr/local/bin/node
 COPY --from=node-tools /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential pkg-config cargo rustc \
+    && apt-get install -y --no-install-recommends build-essential pkg-config cargo rustc libffmpeg-nvenc-dev \
        libass9 libfontconfig1 libfreetype6 libharfbuzz0b libfribidi0 \
        libx264-164 libx265-215 libvpx9 libopus0 libmp3lame0 libvorbis0a libvorbisenc2 libssl3t64 \
     && rm -rf /var/lib/apt/lists/*
@@ -49,9 +49,10 @@ ENV PKG_CONFIG_PATH=/opt/ffmpeg/lib/pkgconfig LD_LIBRARY_PATH=/opt/ffmpeg/lib
 ENV UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy UV_NO_BINARY_PACKAGE=av
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
-RUN uv sync --locked --no-dev --extra asr-all --extra llm --extra web --no-install-project
+COPY packaging/docker/uv.toml /etc/uv/uv.toml
+RUN uv sync --locked --no-dev --extra asr-all --extra docker-media --extra llm --extra web --no-install-project
 
-# PyTorch 不在项目 extras 中，单独安装配套的官方 CPU wheel 和锁定依赖。
+# 镜像校验 Linux CPU 构建使用的官方 wheel。
 COPY packaging/docker/requirements-cpu.lock ./requirements-cpu.lock
 RUN uv pip install --python /app/.venv/bin/python --require-hashes --no-deps \
     --index-url https://pypi.org/simple --extra-index-url https://download.pytorch.org/whl/cpu \
@@ -70,11 +71,11 @@ COPY tools/native/repeat ./tools/native/repeat
 COPY tools/native/rust ./tools/native/rust
 COPY tools/native/build_rust.py ./tools/native/build_rust.py
 RUN /app/.venv/bin/python tools/native/build_rust.py
-RUN uv sync --locked --no-dev --extra asr-all --extra llm --extra web --no-editable \
+RUN uv sync --locked --no-dev --extra asr-all --extra docker-media --extra llm --extra web --no-editable \
     --inexact \
     && uv pip check --python /app/.venv/bin/python \
     && /app/.venv/bin/python -I -c "import app.accelerators, pathlib, shutil; shutil.copy2('/app/app/accelerators/_rust_speedups.so', pathlib.Path(app.accelerators.__file__).parent / '_rust_speedups.so')" \
-    && PATH="/opt/ffmpeg/bin:$PATH" /app/.venv/bin/python -I -c "from app.accelerators import _c_speedups, _cython_speedups, _repeat_speedups, _rust_speedups; import torch, torchaudio; from funasr import AutoModel; import av; assert torch.version.cuda is None; assert av.ffmpeg_version_info == '9.0.2'"
+    && PATH="/opt/ffmpeg/bin:$PATH" /app/.venv/bin/python -I -c "from app.accelerators import _c_speedups, _cython_speedups, _repeat_speedups, _rust_speedups; import torch, torchaudio; from funasr import AutoModel; import av; assert torch.version.cuda is None; assert av.ffmpeg_version_info == '9.1'"
 
 FROM python-base AS runtime
 # 运行容器通过重建镜像更新依赖，不保留系统安装工具及其可重新安装的旧引导 wheel。
