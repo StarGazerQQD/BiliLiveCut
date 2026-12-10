@@ -20,6 +20,7 @@ from app.analysis.editorial_contracts import (
     ModelPurpose,
     TokenUsage,
 )
+from app.analysis.model_outputs import ModelOutput, OutputIssue, OutputTarget
 from app.analysis.search_contracts import SearchEvidence
 from app.core.cancellation import CancellationProbe, cancellation_requested
 
@@ -126,6 +127,34 @@ class ModelCallBudget:
     def note_failure(self, error: FailureCode | None) -> None:
         """供正式调用边界传递失败，不构造请求或费用。"""
         self._last_failure = error
+
+    def save_output(
+        self,
+        target: OutputTarget,
+        stage: str,
+        body: str | None,
+        issues: list[OutputIssue],
+        *,
+        validated: bool,
+        number: int | None = None,
+        prior_attempt: bool = False,
+    ) -> ModelOutput:
+        """单独保存可查看的结果，保持正式结果和计费回执的语义。"""
+        session_id, kind, identity = target
+        output = ModelOutput(
+            kind=kind,
+            target_id=identity,
+            operation_id=self.operation_id,
+            stage=stage,
+            number=self.request_count if number is None else number,
+            body=body,
+            issues=issues,
+            phase="prior_attempt" if prior_attempt else "final",
+            status="no_body" if body is None else "validated" if validated else "needs_review",
+        )
+        if self._journal is not None:
+            self._journal.save_user_output(output.storage_key(session_id), output)
+        return output
 
     def _save_allowances(self) -> None:
         if self._journal is not None:

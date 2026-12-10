@@ -38,6 +38,7 @@ from app.analysis.editorial_review import (
     editorial_auto_approvable,
     fixed_clip_input,
     judge_editorial,
+    retains_verified_review,
     review_fingerprint,
     review_policy_identity,
 )
@@ -499,25 +500,88 @@ class SegmentReviewSnapshot:
         )
 
 
-def store_segment_reviews(db: Session, segment_id: int, snapshots: list[SegmentReviewSnapshot]) -> bool:
+def previous_review_for_retry(previous: object, proposed: EditorialReviewDraft) -> EditorialReviewDraft | None:
+    """取出新一轮失败前采用的判断，供提交前核实旧判断实际读取的素材。"""
+    primary_failed = proposed.execution.status == "failed"
+    fixed_failed = proposed.final_review is not None and proposed.final_review.execution.status == "failed"
+    if not (primary_failed or fixed_failed) or not isinstance(previous, Mapping):
+        return None
+    try:
+        execution = EditorialExecutionV1.model_validate(previous.get("execution"))
+        source = EditorialReviewInputV1.model_validate(previous.get("input"))
+        provenance = ReviewProvenance.model_validate(previous.get("provenance"))
+        final = FinalBoundsReviewV1.model_validate(previous["final_review"]) if "final_review" in previous else None
+    except ValueError:
+        return None
+    revision, direction = previous.get("revision"), previous.get("expanded_context")
+    if (
+        execution.status != "succeeded"
+        or execution.result is None
+        or not isinstance(revision, str)
+        or direction not in (None, "before", "after", "both")
+        or proposed.provenance.initial_input is None
+        or provenance.initial_input != proposed.provenance.initial_input
+        or (not primary_failed and final is not None and final.execution.status != "succeeded")
+        or (not primary_failed and final is None and previous.get("clip_standalone") is not True)
+    ):
+        return None
+    return EditorialReviewDraft(
+        execution, source, cast("ContextDirection | None", direction), revision, provenance, final
+    )
+
+
+def retains_current_review(
+    db: Session, previous: object, proposed: EditorialReviewDraft, *, snapshot: SegmentReviewSnapshot | None = None
+) -> bool:
+    """重读原扩展方向、版本与成片证据；相同峰值上的新失败保留仍有效的旧判断。"""
+    if isinstance(previous, Mapping) and previous.get("provenance") is None and previous.get("final_review") is None:
+        return (
+            proposed.source is not None
+            and previous.get("input") == proposed.source.model_dump(mode="json")
+            and retains_verified_review(previous, proposed.metadata())
+        )
+    old = previous_review_for_retry(previous, proposed)
+    if old is None or old.source is None:
+        return False
+    if snapshot is not None:
+        return replace(snapshot, review=old).is_current(db)
+    return old.source.target.kind == "hotspot" and event_review_is_current(db, old.source.target.target_id, old)
+
+
+def stored_segment_windows(db: Session, segment_id: int) -> dict[float, dict[str, object]]:
+    """以规范峰值时间区分分段内可独立重算的各个窗口。"""
+    row = db.get(AppSetting, f"editorial_segment:{segment_id}")
+    windows = json.loads(row.value).get("windows", []) if row else []
+    return {datetime_epoch(datetime.fromisoformat(window["peak_ts"])): window for window in windows}
+
+
+def store_segment_reviews(
+    db: Session, segment_id: int, snapshots: list[SegmentReviewSnapshot], *, retained_peaks: set[float] | None = None
+) -> bool:
     """原子保留旧链各窗口的实际判断，包括未生成候选的拒绝与失败。"""
     if not snapshots:
         return True
     if any(item.segment_id != segment_id or not item.is_current(db) for item in snapshots):
         return False
-    payload = {
-        "schema_version": "segment-editorial-v1",
-        "segment_id": segment_id,
-        "windows": [
-            {
-                "start_ts": item.start_ts.isoformat(),
-                "end_ts": item.end_ts.isoformat(),
-                "peak_ts": item.peak_ts.isoformat(),
-                "editorial_review": item.review.metadata(),
-            }
-            for item in snapshots
-        ],
-    }
+    prior = stored_segment_windows(db, segment_id)
+    windows = []
+    for item in snapshots:
+        peak = datetime_epoch(item.peak_ts)
+        previous = prior.get(peak)
+        if previous and retains_current_review(db, previous.get("editorial_review"), item.review, snapshot=item):
+            windows.append(previous)
+            if retained_peaks is not None:
+                retained_peaks.add(peak)
+        else:
+            windows.append(
+                {
+                    "start_ts": item.start_ts.isoformat(),
+                    "end_ts": item.end_ts.isoformat(),
+                    "peak_ts": item.peak_ts.isoformat(),
+                    "editorial_review": item.review.metadata(),
+                }
+            )
+    payload = {"schema_version": "segment-editorial-v1", "segment_id": segment_id, "windows": windows}
     key = f"editorial_segment:{segment_id}"
     record = db.get(AppSetting, key) or AppSetting(key=key, value="{}")
     record.value = json.dumps(payload, ensure_ascii=False, allow_nan=False)

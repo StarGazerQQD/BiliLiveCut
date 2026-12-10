@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import pytest
 from sqlmodel import select
@@ -12,6 +12,7 @@ from app.analysis.editorial_contracts import EditorialReviewInputV1
 from app.analysis.editorial_review import editorial_auto_approvable, judge_editorial
 from app.analysis.editorial_review_sources import compute_event_review, event_review_is_current
 from app.analysis.model_execution import ModelCallBudget
+from app.analysis.model_outputs import read_outputs
 from app.db.entities import (
     AppSetting,
     HighlightCandidate,
@@ -171,6 +172,57 @@ def test_event_review_detects_changed_input_before_commit(
         db.add(event)
     with get_session() as db:
         assert not event_review_is_current(db, event_id, draft)
+
+
+@pytest.mark.parametrize("kind", ["segment", "hotspot"])
+def test_failed_repeat_preserves_adopted_rejection_in_normal_score_commit(
+    temp_db: None, pcm_wav: Path, monkeypatch: MonkeyPatch, kind: Literal["segment", "hotspot"]
+) -> None:
+    from app.db.entities import SegmentTask, TaskStatus
+    from app.pipeline.workers.analyze import (
+        _commit_event_clip_results,
+        _compute_event_clip_result,
+        score_hotspot_event,
+        score_segment_direct,
+    )
+
+    event_id, segment_id = _seed(pcm_wav, heat=0.95)
+    with get_session() as db:
+        room = db.exec(select(LiveRoom)).one()
+        room.highlight_threshold = 0.01
+        session_id = db.get_one(HotspotEvent, event_id).session_id
+    _service(monkeypatch, "reject")
+    if kind == "segment":
+        assert score_segment_direct(segment_id) is None
+    else:
+        assert score_hotspot_event(event_id) is None
+    with get_session() as db:
+        accepted = (
+            json.loads(db.get_one(AppSetting, f"editorial_segment:{segment_id}").value)["windows"]
+            if kind == "segment"
+            else json.loads(db.get_one(HotspotEvent, event_id).features_json)["editorial_review"]
+        )
+    partial = '{"reason":"仍可查看的编辑草稿"}'
+    install_editorial_service(monkeypatch, lambda *_args, **_kwargs: partial, grounded=True)
+    if kind == "segment":
+        assert score_segment_direct(segment_id) is None
+    else:
+        computed = _compute_event_clip_result(event_id)
+        assert computed is not None and computed["review"].execution.status == "failed"
+        with get_session() as db:
+            task = SegmentTask(session_id=session_id, segment_id=segment_id, stage=TaskStatus.ANALYZING)
+            candidates, processed = _commit_event_clip_results(db, task, [computed])
+            assert not candidates and processed == {event_id}
+    with get_session() as db:
+        current = (
+            json.loads(db.get_one(AppSetting, f"editorial_segment:{segment_id}").value)["windows"]
+            if kind == "segment"
+            else json.loads(db.get_one(HotspotEvent, event_id).features_json)["editorial_review"]
+        )
+        assert accepted == current and not db.exec(select(HighlightCandidate)).all()
+        history = read_outputs(db, session_id, kind, segment_id if kind == "segment" else event_id, 0, 100)
+    assert any(row.stage == "review" and row.status == "validated" for row in history)
+    assert any(row.stage == "review" and row.status == "needs_review" and row.body == partial for row in history)
 
 
 def test_disabled_review_preserves_unknown_and_has_no_requests(temp_db: None) -> None:

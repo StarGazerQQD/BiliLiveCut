@@ -67,6 +67,113 @@ async function basicRoutes(page: Page, editorial: object = view) {
   });
 }
 
+test("刷新后保留当前采用的解释、待复核引文、无正文原因和先前尝试", async ({
+  page,
+}) => {
+  await basicRoutes(page, { ...view, explanation_operation_id: "adopted" });
+  const receipts = [
+    {
+      kind: "hotspot",
+      target_id: 81,
+      number: 2,
+      stage: "grounding",
+      operation_id: "partial",
+      created_at: "2026-01-01T10:00:00Z",
+      phase: "final",
+      status: "needs_review",
+      body: JSON.stringify({
+        judgements: [{ quotes: ["已核实的引文", "找不到来源的引文"] }],
+      }),
+      issues: [
+        {
+          location: ["judgements", 0, "quotes", 1],
+          reason: "这条引文无法在原文定位",
+          status: "needs_review",
+        },
+      ],
+    },
+    {
+      kind: "hotspot",
+      target_id: 81,
+      number: 1,
+      stage: "explanation",
+      operation_id: "empty",
+      created_at: "2026-01-01T09:00:00Z",
+      phase: "final",
+      status: "no_body",
+      body: null,
+      issues: [
+        { location: [], reason: "服务未返回内容", status: "needs_review" },
+      ],
+    },
+    {
+      kind: "hotspot",
+      target_id: 81,
+      number: 1,
+      stage: "explanation",
+      operation_id: "partial",
+      created_at: "2026-01-01T08:00:00Z",
+      phase: "prior_attempt",
+      status: "needs_review",
+      body: "{坏 JSON 的可读片段",
+      issues: [
+        { location: [], reason: "无法解析 JSON", status: "needs_review" },
+      ],
+    },
+    {
+      kind: "hotspot",
+      target_id: 81,
+      number: 2,
+      stage: "explanation",
+      operation_id: "adopted",
+      created_at: "2026-01-01T07:00:00Z",
+      phase: "final",
+      status: "validated",
+      body: JSON.stringify({ title: "已采用版本的标题" }),
+      issues: [
+        { location: ["title"], reason: "首次缺少标题", status: "resolved" },
+      ],
+    },
+  ];
+  await page.route("**/model-outputs?**", (route) =>
+    route.fulfill({ json: receipts }),
+  );
+  await page.goto("/sessions?session=7");
+  for (const reload of [false, true]) {
+    if (reload) await page.reload();
+    const point = page
+      .getByRole("article")
+      .filter({ has: page.getByRole("heading", { name: "主播解释比赛规则" }) })
+      .first();
+    await expect(
+      point.getByText("每轮计分和胜负说明", { exact: true }),
+    ).toBeVisible();
+    await point.getByText("校验问题与本次输出", { exact: true }).click();
+    const cited = point
+      .locator("dd")
+      .filter({ has: page.getByText("找不到来源的引文", { exact: true }) })
+      .last();
+    await expect(cited.getByText(/这条引文无法在原文定位/)).toBeVisible();
+    const supported = point
+      .locator("dd")
+      .filter({ has: page.getByText("已核实的引文", { exact: true }) })
+      .last();
+    await expect(supported.getByText("待复核", { exact: true })).toHaveCount(0);
+    await expect(point.getByText(/本次未生成正文/)).toBeVisible();
+    await expect(point.getByText(/服务未返回内容/)).toBeVisible();
+    await expect(
+      point.getByText("{坏 JSON 的可读片段", { exact: true }),
+    ).toBeVisible();
+    await expect(point.getByText(/先前尝试/)).toBeVisible();
+    await expect(
+      point.getByText("重试后已通过", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      point.getByText("当前采用的解释", { exact: true }),
+    ).toBeVisible();
+  }
+});
+
 test("历史检索返回场次后保留筛选条件", async ({ page }) => {
   await basicRoutes(page);
   const eid = "c".repeat(64);

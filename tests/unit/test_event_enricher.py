@@ -18,6 +18,7 @@ from app.analysis.event_enricher import (
     compute_event_enrichment,
     enrich_hotspot_event,
 )
+from app.analysis.model_outputs import read_outputs
 from app.db.entities import (
     HotspotEvent,
     HotspotStatus,
@@ -909,6 +910,110 @@ def test_grounding_service_cannot_forge_or_omit_evidence(temp_db: None, monkeypa
     assert result is not None and result.error == "invalid_output"
     assert len(requests) == 3 and [item.purpose for item in result.attempts] == ["explanation", "grounding", "repair"]
     assert result.title != output["title"] and result.evidence_ids == ()
+    with get_session() as db:
+        event = db.get_one(HotspotEvent, event_id)
+        stored = read_outputs(db, event.session_id, "hotspot", event_id, 0, 20)
+    explanation = next(row for row in stored if row.stage == "explanation")
+    assert explanation.status == "needs_review" and json.loads(explanation.body)["summary"] == output["summary"]
+    grounding = next(row for row in stored if row.stage == "grounding")
+    assert grounding.status == "needs_review" and grounding.body
+    if fault in {"unknown_id", "invented_quote"}:
+        assert {tuple(issue.location) for issue in grounding.issues if issue.status == "needs_review"} == {
+            ("judgements", 0, "quotes", 0),
+            ("judgements", 1, "quotes", 0),
+        }
+        assert {tuple(issue.location) for issue in explanation.issues if issue.status == "needs_review"} == {
+            ("title",),
+            ("summary",),
+        }
+
+
+def test_unsupported_summary_marks_only_summary_and_preserves_checked_title(
+    temp_db: None, monkeypatch: MonkeyPatch
+) -> None:
+    event_id = _seed_event(evidence=[_evidence_item("speech", "asr", excerpt="主播介绍挑战规则")])
+    generation = {
+        "title": "挑战规则",
+        "summary": "主播介绍挑战规则并公布了获胜者。",
+        "category": "discussion",
+        "entities": [],
+        "semantic_confidence": 0.8,
+        "evidence_ids": ["E1"],
+    }
+    judgements = [
+        {
+            "field": "title",
+            "supported": True,
+            "reason": "原文说明规则",
+            "quotes": [{"evidence_id": "E1", "quote_id": "Q1"}],
+        },
+        {"field": "summary", "supported": False, "reason": "原文没有公布获胜者", "quotes": []},
+    ]
+    install_editorial_service(
+        monkeypatch,
+        lambda *_args, **_kwargs: json.dumps(generation, ensure_ascii=False),
+        grounding_reply=lambda _: json.dumps({"judgements": judgements}, ensure_ascii=False),
+    )
+    result = enrich_hotspot_event(event_id)
+    assert result is not None and result.error == "invalid_output"
+    with get_session() as db:
+        event = db.get_one(HotspotEvent, event_id)
+        stored = read_outputs(db, event.session_id, "hotspot", event_id, 0, 20)
+    checked = next(row for row in stored if row.stage == "grounding")
+    assert checked.status == "validated" and json.loads(checked.body)["judgements"] == judgements
+    narrative = next(row for row in stored if row.stage == "explanation")
+    assert narrative.status == "needs_review" and json.loads(narrative.body) == generation
+    assert [(issue.location, issue.reason) for issue in narrative.issues] == [(["summary"], "原文没有公布获胜者")]
+
+
+@pytest.mark.parametrize("next_body", ["通过后的新正文", "{损坏的草稿", "", "缺少必填字段"])
+def test_checked_event_preserves_adopted_content_and_exposes_each_new_operation(
+    temp_db: None,
+    monkeypatch: MonkeyPatch,
+    next_body: str,
+) -> None:
+    from app.web.services.editorial_view import editorial_presentation
+
+    event_id = _seed_event(evidence=[_evidence_item("speech", "asr", excerpt="主播介绍挑战规则")])
+    good = {
+        "title": "挑战规则",
+        "summary": "主播介绍挑战规则。",
+        "category": "discussion",
+        "entities": [],
+        "semantic_confidence": 0.8,
+        "evidence_ids": ["E1"],
+    }
+    first = json.dumps(good, ensure_ascii=False)
+    install_editorial_service(monkeypatch, lambda *_args, **_kwargs: first, grounded=True)
+    adopted = enrich_hotspot_event(event_id)
+    assert adopted is not None and adopted.operation_id and adopted.error is None
+    repaired = next_body == "通过后的新正文"
+    missing = next_body == "缺少必填字段"
+    partial = json.dumps({"title": "缺少必填字段"}, ensure_ascii=False)
+    attempts = iter([partial, first] if repaired else [partial if missing else next_body] * 2)
+    install_editorial_service(monkeypatch, lambda *_args, **_kwargs: next(attempts), grounded=True)
+    latest = enrich_hotspot_event(event_id, force=True)
+    with get_session() as db:
+        event = db.get_one(HotspotEvent, event_id)
+        presentation = editorial_presentation(hotspot=event)
+        stored = read_outputs(db, event.session_id, "hotspot", event_id, 0, 30)
+    combined = [row for row in stored if row.stage == "explanation"]
+    assert len(combined) == 2
+    assert combined[-1].operation_id == adopted.operation_id and combined[-1].status == "validated"
+    assert combined[-1].issues == [] and presentation.summary == good["summary"]
+    newest = combined[0]
+    if repaired:
+        assert (
+            latest is not None and presentation.explanation_operation_id == latest.operation_id == newest.operation_id
+        )
+        assert newest.status == "validated" and newest.body == first
+        assert any(issue.location == ["summary"] and issue.status == "resolved" for issue in newest.issues)
+    else:
+        assert latest is None and presentation.explanation_operation_id == adopted.operation_id
+        assert newest.operation_id != adopted.operation_id
+        assert newest.status == ("needs_review" if next_body else "no_body")
+        assert newest.body == ((partial if missing else next_body) or None)
+        assert newest.issues and all(issue.status == "needs_review" for issue in newest.issues)
 
 
 def test_cancelled_explanation_does_not_replace_existing_content(temp_db: None, monkeypatch: MonkeyPatch) -> None:

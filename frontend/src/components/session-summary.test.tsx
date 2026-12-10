@@ -1,6 +1,7 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { SessionSummary } from "./session-summary";
+import { OutputBody } from "./model-outputs";
 
 it("keeps a failed verification draft readable without presenting it as verified", () => {
   render(
@@ -50,6 +51,36 @@ it("shows the final summary only after verification and renders model text safel
   expect(screen.getByText("核验通过")).toBeInTheDocument();
 });
 
+it("shows the adopted summary and marks only the affected passage of the new draft", () => {
+  render(
+    <SessionSummary
+      value={{
+        status: "failed",
+        summary: "上一次采用的总结",
+        draft_summary: "😀前文错误句结尾",
+        verification: {
+          status: "needs_review",
+          issues: [
+            {
+              location: ["summary", "characters", 3, 6],
+              reason: "原文没有这项说法",
+              status: "needs_review",
+            },
+          ],
+        },
+      }}
+    />,
+  );
+  expect(
+    screen.getByRole("article", { name: "当前采用的总结" }),
+  ).toHaveTextContent("上一次采用的总结");
+  const draft = within(screen.getByRole("article", { name: "总结草稿" }));
+  expect(draft.getByText("错误句")).toHaveTextContent("待复核");
+  expect(draft.getByText("错误句")).toHaveTextContent("原文没有这项说法");
+  expect(draft.getByText("😀前文")).not.toHaveTextContent("待复核");
+  expect(draft.getByText("结尾")).not.toHaveTextContent("待复核");
+});
+
 it.each([
   ["recording", "录制结束后生成整场总结"],
   ["waiting", "等待转写与分析完成"],
@@ -67,6 +98,52 @@ it("shows a generation failure without inventing a draft", () => {
   );
   expect(screen.getByRole("alert")).toHaveTextContent("模型没有返回正文");
   expect(screen.queryByRole("article")).not.toBeInTheDocument();
+});
+
+it("keeps duplicate JSON fields intact when the complete response needs review", () => {
+  const body = '{"title":"第一个标题","title":"第二个标题"}';
+  render(
+    <OutputBody
+      body={body}
+      issues={[
+        { location: [], reason: "JSON 不允许重复字段", status: "needs_review" },
+      ]}
+    />,
+  );
+  expect(screen.getByText(body)).toBeVisible();
+  expect(screen.getByRole("list", { name: "校验问题" })).toHaveTextContent(
+    "全文待复核",
+  );
+  expect(screen.getByRole("list", { name: "校验问题" })).toHaveTextContent(
+    "JSON 不允许重复字段",
+  );
+});
+
+it("marks the only invalid field in a malformed summary and keeps its original reply", () => {
+  render(
+    <SessionSummary
+      value={{
+        status: "failed",
+        draft_summary: '{"summary":123}',
+        draft_parsed: false,
+        verification: {
+          status: "failed",
+          issues: [
+            {
+              location: ["summary"],
+              reason: "总结需要文本",
+              status: "needs_review",
+            },
+          ],
+        },
+      }}
+    />,
+  );
+  const draft = within(screen.getByRole("article", { name: "总结草稿" }));
+  expect(draft.getByText("全文待复核")).toBeVisible();
+  expect(draft.getByText("123").closest("dd")).toHaveTextContent(
+    "总结需要文本",
+  );
 });
 
 it("keeps a legacy ready summary readable without assuming verification", () => {

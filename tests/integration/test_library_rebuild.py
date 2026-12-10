@@ -595,12 +595,23 @@ def test_files_with_observations_choose_one_message_source(tmp_path: Path, with_
 def test_renumbered_summaries_are_readable_without_resuming_work(
     tmp_path: Path, temp_db: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from app.analysis.model_outputs import ModelOutput, OutputIssue, read_outputs
     from app.analysis.segment_summary import SummaryStep, segment_summary_views
     from app.analysis.session_summary import session_timeline_summary_view
     from app.db import session
 
     sources = [_source(tmp_path / name, 6, name) for name in ("first", "second")]
     assert sources[1].database is not None
+    output = ModelOutput(
+        kind="segment-summary",
+        target_id=1,
+        operation_id="original",
+        stage="segment_summary",
+        number=2,
+        status="needs_review",
+        body="有一处待复核",
+        issues=[OutputIssue(location=["summary"], reason="缺少原文依据")],
+    )
     with closing(sqlite3.connect(sources[1].database)) as db, db:
         whole = {
             "version": 3,
@@ -630,6 +641,7 @@ def test_renumbered_summaries_are_readable_without_resuming_work(
             [
                 ("session_timeline_summary:1", json.dumps(whole)),
                 ("segment_summary_step:v1:1:1", step.model_dump_json()),
+                (output.storage_key(1), output.model_dump_json()),
             ],
         )
     result = rebuild_library(LibraryRebuild(sources=sources), tmp_path / "result")
@@ -640,6 +652,8 @@ def test_renumbered_summaries_are_readable_without_resuming_work(
         with Session(engine) as db:
             summary = segment_summary_views(db, 2)[2]
             assert (summary["summary_status"], summary["context_summary"]) == ("archived", "saved segment")
+            assert read_outputs(db, 1, "segment-summary", 1, 0, 20) == []
+            assert read_outputs(db, 2, "segment-summary", 2, 0, 20) == [output.model_copy(update={"target_id": 2})]
         whole_view = session_timeline_summary_view(2, processing_state="completed", ended=True)
         assert whole_view["status"] == "archived" and whole_view["summary"] == "saved whole"
         assert whole_view["verification"]["status"] == "not_run"

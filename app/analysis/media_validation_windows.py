@@ -11,7 +11,13 @@ from sqlmodel import Session
 
 from app.analysis.editorial_contracts import EditorialReviewInputV1
 from app.analysis.editorial_provenance import ReviewProvenance
-from app.analysis.editorial_review_sources import MediaWindow, SegmentReviewSnapshot
+from app.analysis.editorial_review_sources import (
+    MediaWindow,
+    SegmentReviewSnapshot,
+    previous_review_for_retry,
+    stored_segment_windows,
+)
+from app.analysis.timeline import datetime_epoch
 from app.db.entities import HighlightCandidate, HighlightEvent, HotspotEvent, SegmentTask
 
 if TYPE_CHECKING:
@@ -49,12 +55,21 @@ def segment_result_windows(db: Session, result: Mapping[str, object]) -> list[Me
     if not isinstance(snapshots, list) or any(not isinstance(item, SegmentReviewSnapshot) for item in snapshots):
         raise ValueError("分段编辑判断快照格式无效")
     windows: list[MediaWindow] = []
+    prior: dict[int, dict[float, dict[str, object]]] = {}
     for snapshot in snapshots:
         segment = db.get(RawSegment, snapshot.segment_id)
         if segment is not None:
-            windows.extend(
-                _review_windows(snapshot.review, MediaWindow(segment.session_id, snapshot.start_ts, snapshot.end_ts))
-            )
+            fallback = MediaWindow(segment.session_id, snapshot.start_ts, snapshot.end_ts)
+            windows.extend(_review_windows(snapshot.review, fallback))
+            if snapshot.review.execution.status == "failed" or (
+                snapshot.review.final_review is not None and snapshot.review.final_review.execution.status == "failed"
+            ):
+                if snapshot.segment_id not in prior:
+                    prior[snapshot.segment_id] = stored_segment_windows(db, snapshot.segment_id)
+                window = prior[snapshot.segment_id].get(datetime_epoch(snapshot.peak_ts), {})
+                old = previous_review_for_retry(window.get("editorial_review"), snapshot.review)
+                if old is not None:
+                    windows.extend(_review_windows(old, fallback))
     return windows
 
 

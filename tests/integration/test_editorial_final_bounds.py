@@ -10,15 +10,18 @@ import httpx
 import pytest
 from sqlmodel import select
 
+from app.analysis import llm
 from app.analysis.editorial_contracts import CloudEvidenceReceipt, CloudFrame, TimeRange
 from app.analysis.editorial_review import (
     confirmed_clip_result,
     editorial_auto_approvable,
     judge_editorial,
+    retains_verified_review,
     review_final_bounds,
 )
 from app.analysis.editorial_review_sources import automatic_review_is_current
 from app.analysis.model_execution import ModelCallBudget
+from app.analysis.model_outputs import read_outputs
 from app.core.config import settings
 from app.db.entities import AppSetting, HighlightEvent, HotspotEvent, Transcript
 from app.db.session import get_session
@@ -136,6 +139,41 @@ def test_unconfirmed_fixed_review_never_reuses_original_success(
     assert len(calls) == (3 if failure == "invalid_output" else 1)
     metadata["clip_standalone"] = True
     assert confirmed_clip_result(metadata) is None
+
+
+def test_fixed_review_draft_can_be_reopened_alongside_adopted_review(
+    temp_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _source(evidence=[_evidence(start_s=105.0, end_s=115.0)])
+    bounds = TimeRange(start_s=100.0, end_s=120.0)
+    partial = json.dumps({"reason": "缺少必填字段的复核草稿"}, ensure_ascii=False)
+    damaged = False
+
+    def reply(prompt: str, **kwargs: object) -> str:
+        if damaged and json.loads(prompt.rsplit("\n", 1)[1])["clip_constraints"]["fixed_bounds"]:
+            return partial
+        return _reply(prompt, **kwargs)
+
+    install_editorial_service(monkeypatch, reply)
+    accepted_budget = llm.new_editorial_budget(target="hotspot:12")
+    previous = judge_editorial(lambda _: source, revision="fixed", budget=accepted_budget)
+    adopted = review_final_bounds(
+        previous, bounds, media_accessible=True, suggestion_applied=False, budget=accepted_budget
+    )
+    assert confirmed_clip_result(adopted) is not None
+    damaged = True
+    next_budget = llm.new_editorial_budget(target="hotspot:12")
+    new_review = judge_editorial(lambda _: source, revision="fixed", budget=next_budget)
+    draft = review_final_bounds(new_review, bounds, media_accessible=True, suggestion_applied=False, budget=next_budget)
+    assert confirmed_clip_result(draft) is None and retains_verified_review(adopted, draft)
+    with get_session() as db:
+        versions = read_outputs(db, 7, "hotspot", 12, 0, 20)
+    results = {(v.operation_id, v.stage): v for v in versions}
+    assert results[accepted_budget.operation_id, "fixed_review"].status == "validated"
+    assert results[next_budget.operation_id, "review"].status == "validated"
+    pending = results[next_budget.operation_id, "fixed_review"]
+    assert pending.status == "needs_review" and pending.body == partial
+    assert any(issue.location == ["verdict"] for issue in pending.issues)
 
 
 def test_frame_at_exclusive_clip_end_requires_fixed_review(temp_db: None, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -11,6 +11,7 @@ from typing import Any
 from uuid import UUID
 
 from app.analysis.chapter_contracts import CHAPTERS, ChapterEdition
+from app.analysis.model_outputs import ModelOutput, output_prefix
 from app.clipping.narrative import NarrativeDraft, narrative_key
 from app.core.recording_storage import RecordingStorage
 from app.db.library_identity import LIBRARY_ID_KEY
@@ -120,6 +121,28 @@ def _mapped_file(value: str, root: Path, mappings: dict[Path, Path]) -> Path:
     if path.resolve() != path or not any(path.is_relative_to(base) for base in (root, *mappings.values())):
         raise ValueError("媒体路径超出指定目录，请指定其实际原片或弹幕根目录")
     return path
+
+
+def _archive_model_outputs(
+    db: sqlite3.Connection, target: sqlite3.Connection, old: int, new: int, offsets: dict[str, int]
+) -> None:
+    prefix = output_prefix(old)
+    rows = db.execute("SELECT key,value,updated_at FROM app_settings WHERE key GLOB ?", (prefix + "*",))
+    for key, value, updated_at in rows:
+        output = ModelOutput.model_validate_json(value)
+        if output.storage_key(old) != key:
+            raise ValueError("模型输出与来源场次或目标不一致")
+        if output.kind == "session-summary":
+            if output.target_id != old:
+                raise ValueError("总结输出与来源场次不一致")
+            output.target_id = new
+        else:
+            table = "hotspot_events" if output.kind == "hotspot" else "raw_segments"
+            output.target_id += offsets[table]
+        target.execute(
+            "INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?)",
+            (output.storage_key(new), output.model_dump_json(), updated_at),
+        )
 
 
 def _archive_summaries(db: sqlite3.Connection, target: sqlite3.Connection, old: int, new: int, offset: int) -> None:
@@ -472,6 +495,7 @@ def import_library(
                     if value:
                         put_setting(target, f"{prefix}{sid}", value)
                 _archive_summaries(db, target, old_id, sid, offsets["raw_segments"])
+                _archive_model_outputs(db, target, old_id, sid, offsets)
                 _copy_evidence(db, target, old_id, sid, offsets["raw_segments"])
                 from app.analysis.reanalysis_versions import PREFIX, Edition
 

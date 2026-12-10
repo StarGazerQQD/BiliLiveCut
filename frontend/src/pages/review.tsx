@@ -41,6 +41,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { EditorialResult } from "@/components/editorial-result";
+import { ModelOutputs } from "@/components/model-outputs";
 import { SourceLocationButton } from "@/components/source-location";
 
 export const decisions = [
@@ -534,7 +535,22 @@ function ReviewEditor() {
         <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
           <div className="space-y-5">
             {!obj(data.viewer).blinded && (
-              <EditorialResult value={data.editorial} />
+              <>
+                <EditorialResult value={data.editorial} />
+                {number(candidate.session_id) > 0 && (
+                  <ModelOutputs
+                    key={id}
+                    session={number(candidate.session_id)}
+                    candidate={Number(id)}
+                    explanationOperation={
+                      obj(data.editorial).explanation_operation_id
+                    }
+                    editorialOperation={
+                      obj(data.editorial).editorial_operation_id
+                    }
+                  />
+                )}
+              </>
             )}
             <div className="overflow-hidden rounded-2xl border bg-slate-950">
               <video

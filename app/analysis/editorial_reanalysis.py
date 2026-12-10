@@ -18,6 +18,7 @@ from app.analysis.editorial_review_sources import (
     event_review_is_current,
     media_snapshot_is_current,
     media_validation_scope,
+    retains_current_review,
 )
 from app.analysis.event_enricher import EventEnrichmentDraft, commit_event_enrichment
 from app.analysis.media_validation_windows import reanalysis_media_windows
@@ -328,6 +329,31 @@ def commit_reanalysis(
         if target.kind == "hotspot" and target.candidate_id is None:
             retained = reanalysis_versions.dormant_targets(db, target.session_id).get(target.source_id)
         before = reanalysis_versions.capture(db, retained or target)
+        if target.kind == "hotspot":
+            features = (before.hotspot or {}).get("features_json")
+            old_review = decode_features(features if isinstance(features, str) else None).get("editorial_review")
+            review = payload["review"]
+            snapshot = None
+        else:
+            old_review = (before.window or {}).get("editorial_review")
+            snapshot = payload["editorial_snapshot"]
+            review = snapshot.review
+        if retains_current_review(db, old_review, review, snapshot=snapshot):
+            if target.kind == "hotspot" and payload["enrichment"] is not None:
+                if not commit_event_enrichment(db, payload["enrichment"]):
+                    raise ValueError("已校验的热点解释在同一事务中失效")
+            version = reanalysis_versions.record(db, retained or target, before, actor)
+            results.append(
+                {
+                    "key": target.key,
+                    "status": "updated",
+                    "retained_success": True,
+                    "revision": version.revision,
+                    "candidate_id": (retained or target).candidate_id,
+                    "execution": review.execution.model_dump(mode="json"),
+                }
+            )
+            continue
         if target.kind == "hotspot":
             clip = payload["clip_draft"]
             enrichment = payload["enrichment"]

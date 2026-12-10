@@ -1396,6 +1396,17 @@
             "title": "Cutability",
             "type": "string"
           },
+          "editorial_operation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Editorial Operation Id"
+          },
           "editorial_state": {
             "default": "not_run",
             "enum": [
@@ -1479,6 +1490,17 @@
               }
             ],
             "title": "Explanation Error"
+          },
+          "explanation_operation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Explanation Operation Id"
           },
           "explanation_state": {
             "enum": [
@@ -1851,6 +1873,17 @@
           "rejected": {
             "title": "Rejected",
             "type": "boolean"
+          },
+          "segment_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Segment Id"
           },
           "source_location": {
             "anyOf": [
@@ -3841,6 +3874,90 @@
         "title": "ModelFailureDiagnostic",
         "type": "object"
       },
+      "ModelOutput": {
+        "description": "按素材、操作和步骤保存供用户查看的输出。",
+        "properties": {
+          "body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/OutputIssue"
+            },
+            "title": "Issues",
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "hotspot",
+              "segment",
+              "segment-summary",
+              "session-summary"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "operation_id": {
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "phase": {
+            "default": "final",
+            "enum": [
+              "final",
+              "prior_attempt"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "validated",
+              "needs_review",
+              "no_body"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target_id": {
+            "title": "Target Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "target_id",
+          "operation_id",
+          "stage",
+          "number",
+          "status",
+          "body",
+          "issues"
+        ],
+        "title": "ModelOutput",
+        "type": "object"
+      },
       "ModelProbe": {
         "additionalProperties": false,
         "description": "仅测试管理员明确选择的文本路由，不保存草稿。",
@@ -4276,6 +4393,43 @@
           "draft"
         ],
         "title": "NarrativeView",
+        "type": "object"
+      },
+      "OutputIssue": {
+        "description": "问题位置使用原始 JSON 字段名和从零开始的数组下标。",
+        "properties": {
+          "location": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "status": {
+            "default": "needs_review",
+            "enum": [
+              "resolved",
+              "needs_review"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "OutputIssue",
         "type": "object"
       },
       "PluginSettingsBody": {
@@ -5157,6 +5311,11 @@
               }
             ],
             "title": "Draft Generated At"
+          },
+          "draft_parsed": {
+            "default": true,
+            "title": "Draft Parsed",
+            "type": "boolean"
           },
           "draft_summary": {
             "anyOf": [
@@ -6198,6 +6357,13 @@
             ],
             "title": "Error"
           },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/OutputIssue"
+            },
+            "title": "Issues",
+            "type": "array"
+          },
           "status": {
             "default": "not_run",
             "enum": [
@@ -7000,7 +7166,7 @@
   },
   "info": {
     "title": "BiliLiveCut 控制台",
-    "version": "0.0.0-dev.0"
+    "version": "0.2.0.1-alpha"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -11719,6 +11885,112 @@
         "summary": "Edit Session Selection"
       }
     },
+    "/api/sessions/{session_id}/model-outputs": {
+      "get": {
+        "description": "返回本场次可查看的模型输出和校验问题记录。",
+        "operationId": "session_model_outputs_api_sessions__session_id__model_outputs_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "hotspot",
+                    "segment",
+                    "segment-summary",
+                    "session-summary"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "target_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Target Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ModelOutput"
+                  },
+                  "title": "Response Session Model Outputs Api Sessions  Session Id  Model Outputs Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Session Model Outputs"
+      }
+    },
     "/api/sessions/{session_id}/narrative": {
       "get": {
         "description": "打开本场草稿或从候选的历史审核边界取得单区间草稿。",
@@ -14800,6 +15072,76 @@
           }
         },
         "summary": "Update Review Draft",
+        "tags": [
+          "review"
+        ]
+      }
+    },
+    "/review/api/{candidate_id}/model-outputs": {
+      "get": {
+        "description": "读取候选对应的模型正文，审核员仅可查看非盲审候选明确关联的热点。",
+        "operationId": "review_model_outputs_review_api__candidate_id__model_outputs_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "candidate_id",
+            "required": true,
+            "schema": {
+              "title": "Candidate Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ModelOutput"
+                  },
+                  "title": "Response Review Model Outputs Review Api  Candidate Id  Model Outputs Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Review Model Outputs",
         "tags": [
           "review"
         ]

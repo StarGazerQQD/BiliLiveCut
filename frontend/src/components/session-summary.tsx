@@ -1,4 +1,6 @@
 import { obj, text } from "@/lib/data";
+import { type Schemas } from "@/api/client";
+import { OutputBody } from "./model-outputs";
 
 const executionLabels: Record<string, string> = {
   recording: "录制结束后生成整场总结",
@@ -35,6 +37,9 @@ export function SessionSummary({ value }: { value: unknown }) {
         ? "总结正文"
         : "总结草稿";
   const error = text(verification.error || summary.error, "");
+  const issues = (
+    Array.isArray(verification.issues) ? verification.issues : []
+  ) as Schemas["OutputIssue"][];
   const total = Number(verification.total_nodes || 0);
   return (
     <div className="space-y-4">
@@ -55,6 +60,17 @@ export function SessionSummary({ value }: { value: unknown }) {
           </span>
         )}
       </div>
+      {!ready &&
+        !archived &&
+        typeof summary.summary === "string" &&
+        summary.summary.trim() && (
+          <article aria-label="当前采用的总结">
+            <p className="mb-2 text-sm font-medium">当前采用的总结</p>
+            <p className="whitespace-pre-wrap text-sm leading-7">
+              {summary.summary}
+            </p>
+          </article>
+        )}
       {typeof body === "string" && body.trim() && (
         <article aria-label={bodyLabel}>
           <p className="mb-2 text-sm font-medium">
@@ -66,7 +82,15 @@ export function SessionSummary({ value }: { value: unknown }) {
                   ? "总结正文（核验状态未知）"
                   : "总结草稿（尚未通过核验）"}
           </p>
-          <p className="whitespace-pre-wrap text-sm leading-7">{body}</p>
+          {!ready && !archived && issues.length ? (
+            <OutputBody
+              body={body}
+              issues={issues}
+              summary={summary.draft_parsed !== false}
+            />
+          ) : (
+            <p className="whitespace-pre-wrap text-sm leading-7">{body}</p>
+          )}
         </article>
       )}
       {error && (

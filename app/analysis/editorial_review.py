@@ -32,7 +32,7 @@ from app.analysis.editorial_provenance import (
     semantic_policy_identity,
 )
 from app.analysis.editorial_references import EvidenceReferences
-from app.analysis.model_execution import ModelCallBudget
+from app.analysis.model_execution import ModelCallBudget, StructuredValidationError
 from app.core.config import settings
 from app.models.capacity import capacity_identity
 
@@ -163,13 +163,15 @@ def _validate(payload: dict[str, object], source: EditorialReviewInputV1) -> Edi
         not suggestion.start_s <= source.target.peak_s <= suggestion.end_s
         or not 5.0 < suggestion.end_s - suggestion.start_s <= settings.clip_max_duration_s
     ):
-        raise ValueError("建议范围必须包含峰值，时长大于 5 秒且不超过实际剪辑上限")
+        raise StructuredValidationError(
+            "建议范围必须包含峰值，时长大于 5 秒且不超过实际剪辑上限", {"location": ["suggested_bounds"]}
+        )
     cited = [item for item in source.evidence if item.evidence_id in result.evidence_ids]
     if result.verdict in {"recommend", "reject"} and not any(
         item.state == "available" and item.excerpts and item.type in {"asr", "context_asr", "danmaku", "visual"}
         for item in cited
     ):
-        raise ValueError("单纯技术信号不能支持确定的编辑判断")
+        raise StructuredValidationError("单纯技术信号不能支持确定的编辑判断", {"location": ["verdict"]})
     return result
 
 
@@ -240,6 +242,8 @@ def judge_editorial(
                 validate=partial(_validate_references, references=references),
                 budget=budget,
                 purpose="review" if index == 0 else "context",
+                output_target=(source.target.session_id, source.target.kind, source.target.target_id),
+                output_stage="review" if index == 0 else "context_review",
                 max_tokens=settings.hotspot_enrichment_llm_max_tokens,
                 repair_scope=canonical_hash([REVIEW_POLICY_VERSION, REVIEW_PROMPT, payload]),
                 cloud_candidate=CloudCandidate.from_source(source),
@@ -269,6 +273,32 @@ def judge_editorial(
         elapsed_s=max(0.0, time.monotonic() - started),
     )
     return EditorialReviewDraft(execution, source, expanded, revision, provenance)
+
+
+def retains_verified_review(previous: object, proposed: object) -> bool:
+    """相同输入上的失败重算保留业务已采用的判断。实际模型输出由本次操作独立保存。"""
+    if not isinstance(previous, Mapping) or not isinstance(proposed, Mapping):
+        return False
+    old, new = previous.get("execution"), proposed.get("execution")
+    if not isinstance(old, Mapping) or not isinstance(new, Mapping):
+        return False
+    if (
+        old.get("status") != "succeeded"
+        or not old.get("result")
+        or not old.get("input_fingerprint")
+        or old.get("input_fingerprint") != new.get("input_fingerprint")
+    ):
+        return False
+    if new.get("status") == "failed":
+        return True
+    old_final, new_final = previous.get("final_review"), proposed.get("final_review")
+    if not isinstance(old_final, Mapping) or not isinstance(new_final, Mapping):
+        return False
+    return (
+        old_final.get("bounds") == new_final.get("bounds")
+        and old_final.get("input") == new_final.get("input")
+        and retains_verified_review(old_final, new_final)
+    )
 
 
 def editorial_candidate(execution: EditorialExecutionV1 | None, *, technical_score: float, threshold: float) -> bool:
@@ -410,7 +440,16 @@ def _fixed_fingerprint(parent: str, source: EditorialReviewInputV1) -> str:
 def _validate_fixed(payload: dict[str, object], references: EvidenceReferences) -> EditorialReviewResultV1:
     result = _validate_references(payload, references)
     if result.suggested_bounds is not None or result.missing_context is not None:
-        raise ValueError("最终范围已固定，不能再次建议边界或扩展；证据不足请保留 uncertain")
+        raise StructuredValidationError(
+            "最终范围已固定，不能再次建议边界或扩展；证据不足请保留 uncertain",
+            {
+                "issues": [
+                    {"location": [field]}
+                    for field in ("suggested_bounds", "missing_context")
+                    if getattr(result, field) is not None
+                ]
+            },
+        )
     return result
 
 
@@ -480,6 +519,8 @@ def review_final_bounds(
             validate=partial(_validate_fixed, references=references),
             budget=budget,
             purpose="review",
+            output_target=(fixed.target.session_id, fixed.target.kind, fixed.target.target_id),
+            output_stage="fixed_review",
             max_tokens=settings.hotspot_enrichment_llm_max_tokens,
             repair_scope=canonical_hash([REVIEW_POLICY_VERSION, "fixed", payload]),
             allow_search=False,

@@ -23,7 +23,7 @@ from sqlalchemy.exc import IntegrityError as _IntegrityError
 from sqlmodel import Session, select
 
 from app.analysis import audio as audio_mod
-from app.analysis.editorial_review_sources import MediaWindow, media_validation_scope
+from app.analysis.editorial_review_sources import MediaWindow, media_validation_scope, retains_current_review
 from app.analysis.keywords import match_keywords
 from app.analysis.media_validation_windows import (
     event_result_windows,
@@ -36,6 +36,7 @@ from app.analysis.model_execution import ModelCallBudget
 from app.analysis.reanalysis_targets import ReanalysisTarget, target_fingerprint, target_media_bounds, target_protection
 from app.analysis.room_config import room_highlight_keywords
 from app.analysis.source_policy import session_danmaku_lag_s
+from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import TranscriptWindowCache
 from app.analysis.transcription.content import refined_transcript_text
 from app.analysis.transcription.timing import stored_sentences
@@ -508,7 +509,8 @@ def _commit_highlight(lease: TaskLease, compute_result: dict[str, Any], ms: int)
             if "reanalysis_results" in compute_result:
                 _commit_pipeline_reanalysis(db, task, compute_result["reanalysis_results"], ms)
                 return
-            if not _store_segment_editorial(db, segment_id, compute_result):
+            retained_peaks: set[float] = set()
+            if not _store_segment_editorial(db, segment_id, compute_result, retained_peaks):
                 mark_failed(task, "编辑判断输入或配置已变化，等待重新计算", permanent=False)
                 db.add(task)
                 db.commit()
@@ -609,6 +611,7 @@ def _commit_highlight(lease: TaskLease, compute_result: dict[str, Any], ms: int)
                     draft.get("decision") != HighlightDecision.CANDIDATE
                     or draft.get("segment_id", segment_id) != segment_id
                     or draft.get("session_id", task.session_id) != task.session_id
+                    or (retained_peaks and datetime_epoch(draft["peak_ts"]) in retained_peaks)
                 ):
                     continue
                 dedup_hash = draft.get("dedup_hash") or _draft_dedup_hash(draft)
@@ -1137,6 +1140,10 @@ def _commit_event_clip_results(
         if enrichment is not None and not commit_event_enrichment(db, enrichment):
             continue
         processed_event_ids.add(clip_draft.hotspot_event_id)
+        if review is not None and retains_current_review(
+            db, _json_object(event.features_json).get("editorial_review"), review
+        ):
+            continue
         committed_draft = clip_draft
         if clip_draft.decision == HighlightDecision.CANDIDATE:
             payload = clip_draft.to_payload()
@@ -1329,7 +1336,8 @@ def score_segment_direct(segment_id: int) -> HighlightCandidate | None:
         if db.get_bind().dialect.name == "sqlite":
             db.connection().exec_driver_sql("BEGIN IMMEDIATE")
         check_shutdown()
-        if not _store_segment_editorial(db, segment_id, compute_result):
+        retained_peaks: set[float] = set()
+        if not _store_segment_editorial(db, segment_id, compute_result, retained_peaks):
             raise ValueError("编辑判断输入已变化，不能提交旧分段结果")
         segment = db.get(RawSegment, segment_id)
         if segment is None:
@@ -1340,6 +1348,7 @@ def score_segment_direct(segment_id: int) -> HighlightCandidate | None:
                 draft.get("decision") != HighlightDecision.CANDIDATE
                 or draft.get("segment_id") != segment_id
                 or draft.get("session_id") != segment.session_id
+                or (retained_peaks and datetime_epoch(draft["peak_ts"]) in retained_peaks)
             ):
                 continue
             _record_plugin_dispatch(db, draft)
@@ -1394,7 +1403,9 @@ def _mark_scored_direct(segment_id: int) -> None:
         _mark_scored_in_db(db, segment_id)
 
 
-def _store_segment_editorial(db: Session, segment_id: int, result: Mapping[str, object]) -> bool:
+def _store_segment_editorial(
+    db: Session, segment_id: int, result: Mapping[str, object], retained_peaks: set[float]
+) -> bool:
     from app.analysis.editorial_review_sources import SegmentReviewSnapshot, store_segment_reviews
 
     snapshots = result.get("editorial_outcomes")
@@ -1403,7 +1414,7 @@ def _store_segment_editorial(db: Session, segment_id: int, result: Mapping[str, 
         snapshots = [] if single is None else [single]
     if not isinstance(snapshots, list) or any(not isinstance(item, SegmentReviewSnapshot) for item in snapshots):
         raise ValueError("分段编辑判断快照格式无效")
-    return store_segment_reviews(db, segment_id, snapshots)
+    return store_segment_reviews(db, segment_id, snapshots, retained_peaks=retained_peaks)
 
 
 def _build_hotspot_attention_windows(
@@ -1412,8 +1423,6 @@ def _build_hotspot_attention_windows(
 ) -> list[dict[str, object]]:
     """把本段 provisional 热点转换为可恢复的局部 ASR 窗口。"""
     from datetime import UTC
-
-    from app.analysis.timeline import datetime_epoch
 
     if segment.start_ts is None:
         return []
@@ -2090,8 +2099,6 @@ def _score_segment_draft(
     applied = False
     with get_session() as db:
         if suggestion is not None and source is not None and source.time_origin_epoch_s is not None:
-            from app.analysis.timeline import datetime_epoch
-
             origin_offset = source.time_origin_epoch_s - datetime_epoch(seg_start_ts)
             proposed_start = seg_start_ts + timedelta(seconds=origin_offset + suggestion.start_s)
             proposed_end = seg_start_ts + timedelta(seconds=origin_offset + suggestion.end_s)
@@ -2102,8 +2109,6 @@ def _score_segment_draft(
             ):
                 start_ts, end_ts, applied = proposed_start, proposed_end, True
         accessible = media_bounds_accessible(db, source, start_ts, end_ts)
-    from app.analysis.timeline import datetime_epoch
-
     actual_bounds = (
         TimeRange(
             start_s=datetime_epoch(start_ts) - source.time_origin_epoch_s,

@@ -10,7 +10,7 @@ from sqlmodel import Session
 
 from app.analysis import editorial_review_sources as sources
 from app.core.paths import raw_dir
-from app.db.entities import LiveRoom, RawSegment, RecordingSession, Transcript
+from app.db.entities import AppSetting, LiveRoom, RawSegment, RecordingSession, Transcript
 from app.db.session import get_session
 
 _START = datetime(2026, 10, 25, tzinfo=UTC)
@@ -186,7 +186,7 @@ def test_segment_review_preflights_actual_six_hundred_second_expansion(
     from tests.unit.test_editorial_contracts import _payload
     from tests.unit.test_editorial_review import _budget
 
-    _seed(32)
+    paths = _seed(32)
     with get_session() as db:
         for index in range(32):
             db.add(
@@ -235,4 +235,29 @@ def test_segment_review_preflights_actual_six_hundred_second_expansion(
         with get_session() as db:
             db.connection().exec_driver_sql("BEGIN IMMEDIATE")
             assert snapshot.is_current(db)
+            assert sources.store_segment_reviews(db, 16, [snapshot])
     assert len(probes) == expected_files
+
+    install_editorial_service(monkeypatch, lambda *_args, **_kwargs: '{"reason":"不完整的初判"}')
+    failed = sources.compute_segment_review(
+        16, start_ts=start, end_ts=end, peak_ts=snapshot.peak_ts, metrics={}, danmaku=[], budget=_budget(2)
+    )
+    assert failed.execution.status == "failed" and failed.expanded_context is None
+    retry = sources.SegmentReviewSnapshot(failed, 16, start, end, snapshot.peak_ts, {}, [])
+    for changed in (False, True):
+        if changed:
+            # 只改旧判断使用的扩展区间，初判材料仍相同。
+            paths[23 if direction == "after" else 7].write_bytes(b"new media outside the initial window")
+        kept: set[float] = set()
+        with (
+            sources.media_validation_scope(
+                load_windows=lambda db: segment_result_windows(db, {"editorial_outcomes": [retry]})
+            ),
+            get_session() as db,
+        ):
+            assert sources.store_segment_reviews(db, 16, [retry], retained_peaks=kept)
+        with get_session() as db:
+            record = json.loads(db.get_one(AppSetting, "editorial_segment:16").value)
+        assert bool(kept) is (not changed)
+        stored = record["windows"][0]["editorial_review"]["execution"]
+        assert stored["status"] == ("failed" if changed else "succeeded")

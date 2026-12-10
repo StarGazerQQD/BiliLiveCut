@@ -159,6 +159,7 @@ class EventEnrichmentDraft:
     authorization_identity: tuple[tuple[str, int], ...] = ()
     evidence_source_fingerprint: str | None = None
     expanded_context: ContextDirection | None = None
+    operation_id: str | None = None
 
 
 def evidence_source_fingerprint(source: EditorialReviewInputV1 | None) -> str | None:
@@ -466,6 +467,7 @@ def compute_event_enrichment(
                 ),
                 evidence_ids=tuple(value.evidence_ids),
                 source="llm",
+                operation_id=budget.operation_id,
                 attempts=budget.attempts,
                 elapsed_s=budget.elapsed_s,
                 lexical_coverage=result.lexical_coverage,
@@ -506,6 +508,7 @@ def compute_event_enrichment(
         semantic_confidence=0.0,
         evidence_ids=(),
         source="fallback",
+        operation_id=budget.operation_id,
         warnings=(error,),
         error=error,
         attempts=budget.attempts,
@@ -590,6 +593,7 @@ def commit_event_enrichment(
         "expanded_context": draft.expanded_context,
         "authorization_identity": dict(draft.authorization_identity),
         "source": draft.source,
+        "operation_id": draft.operation_id,
         "status": "succeeded"
         if draft.error is None
         else draft.error

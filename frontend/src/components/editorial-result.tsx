@@ -88,6 +88,10 @@ export function EditorialResult({
               ? "尚无内容解释"
               : editorialLabels[view.explanation_state]}
         </Badge>
+        {view.explanation_state === "available" &&
+          view.explanation_operation_id && (
+            <span className="text-xs">正在使用此解释</span>
+          )}
         <Badge variant="secondary">
           {result
             ? editorialLabels[result.verdict]

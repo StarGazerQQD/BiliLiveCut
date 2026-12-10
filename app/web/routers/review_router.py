@@ -15,7 +15,8 @@ from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import select as _sql_select
 
-from app.analysis.editorial_samples import split_for
+from app.analysis.editorial_samples import SampleSplit, split_for
+from app.analysis.model_outputs import ModelOutput, read_outputs
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.timing import stored_sentences
@@ -28,7 +29,7 @@ if TYPE_CHECKING:
     from sqlmodel import Session
 
     from app.clipping.approved_sources import ApprovedSources
-    from app.db.entities import HighlightCandidate, HighlightEvent, SegmentTask
+    from app.db.entities import HighlightCandidate, HighlightEvent, HotspotEvent, SegmentTask
     from app.recording.source_location import SourceSection
 
 review_router = APIRouter(prefix="/review", tags=["review"])
@@ -88,6 +89,28 @@ def _require_event(db: Session, candidate: HighlightCandidate) -> HighlightEvent
     if event.session_id != candidate.session_id:
         raise HTTPException(status_code=409, detail="候选与审核事件不属于同一录制场次")
     return event
+
+
+def _review_hotspot(db: Session, candidate: HighlightCandidate) -> HotspotEvent | None:
+    from app.db.entities import HotspotEvent, HotspotStatus
+
+    return db.exec(
+        _sql_select(HotspotEvent).where(
+            HotspotEvent.session_id == candidate.session_id,
+            HotspotEvent.candidate_id == candidate.id,
+            HotspotEvent.status.in_([HotspotStatus.PROVISIONAL, HotspotStatus.ENRICHING, HotspotStatus.CONFIRMED]),
+        )
+    ).first()
+
+
+def _model_is_blinded(role: str, split: SampleSplit | None, event: HighlightEvent) -> bool:
+    from app.core.config import settings
+    from app.db.entities import ReviewStatus
+
+    return role == "reviewer" and (
+        split == "holdout"
+        or (settings.review_blind_mode and (event.review_status == ReviewStatus.PENDING or event.review_by == "auto"))
+    )
 
 
 def _latest_task(db: Session, candidate_id: int) -> SegmentTask | None:
@@ -311,9 +334,7 @@ def get_review_queue(
             if total <= safe_offset or len(items) >= safe_limit:
                 continue
             split = split_for(db, candidate.session_id)
-            blinded = role == "reviewer" and (
-                split == "holdout" or (settings.review_blind_mode and (not reviewed or event.review_by == "auto"))
-            )
+            blinded = _model_is_blinded(role, split, event)
             items.append(
                 {
                     "id": candidate.id,
@@ -385,8 +406,6 @@ def get_review_data(request: Request, candidate_id: int) -> dict:
         Danmaku,
         FinalClip,
         HighlightCandidate,
-        HotspotEvent,
-        HotspotStatus,
         RawSegment,
         RecordingSession,
     )
@@ -400,14 +419,7 @@ def get_review_data(request: Request, candidate_id: int) -> dict:
         source = source_identities_for_sessions(db, [c.session_id]).get(c.session_id, unknown_source_identity())
 
         event = _require_event(db, c)
-        hotspot = db.exec(
-            _sql_select(HotspotEvent)
-            .where(
-                HotspotEvent.candidate_id == candidate_id,
-                HotspotEvent.status.in_([HotspotStatus.PROVISIONAL, HotspotStatus.ENRICHING, HotspotStatus.CONFIRMED]),
-            )
-            .order_by(HotspotEvent.id)
-        ).first()
+        hotspot = _review_hotspot(db, c)
 
         # 候选可能跨越多个原始分段；转写必须按时间覆盖关系合并。
         transcript_start = event.adjusted_start_ts or c.start_ts
@@ -544,13 +556,9 @@ def get_review_data(request: Request, candidate_id: int) -> dict:
         ]
 
     from app.core.config import settings
-    from app.db.entities import ReviewStatus
     from app.web.services.editorial_view import editorial_presentation, legacy_model_score
 
-    reviewed = event.review_status != ReviewStatus.PENDING
-    blinded = role == "reviewer" and (
-        split == "holdout" or (settings.review_blind_mode and (not reviewed or event.review_by == "auto"))
-    )
+    blinded = _model_is_blinded(role, split, event)
     if (settings.review_blind_mode or split == "holdout") and role == "reviewer":
         for adjacent in (*prev_candidates, *next_candidates):
             adjacent["score"] = None
@@ -626,6 +634,31 @@ def get_review_data(request: Request, candidate_id: int) -> dict:
         "workflow": public_workflow(event, actor, role),
         "viewer": {"actor": actor, "role": role, "blinded": blinded, "sample_split": split},
     }
+
+
+@review_router.get("/api/{candidate_id}/model-outputs")
+def review_model_outputs(
+    request: Request, candidate_id: int, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100)
+) -> list[ModelOutput]:
+    """读取候选对应的模型正文，审核员仅可查看非盲审候选明确关联的热点。"""
+    from app.db.entities import HighlightCandidate
+    from app.db.session import get_session
+    from app.web.services.review_workflow import review_actor
+
+    with get_session() as db:
+        candidate = db.get(HighlightCandidate, candidate_id)
+        if candidate is None:
+            raise HTTPException(404, "候选不存在")
+        event = _require_event(db, candidate)
+        _, role = review_actor(request)
+        if _model_is_blinded(role, split_for(db, candidate.session_id), event):
+            raise HTTPException(403, "盲审期间不可查看模型输出")
+        hotspot = _review_hotspot(db, candidate)
+        if hotspot is not None and hotspot.id is not None:
+            return read_outputs(db, candidate.session_id, "hotspot", hotspot.id, offset, limit)
+        if role == "admin" and event.segment_id is not None:
+            return read_outputs(db, candidate.session_id, "segment", event.segment_id, offset, limit)
+        return []
 
 
 @review_router.post("/api/{candidate_id}/claim")

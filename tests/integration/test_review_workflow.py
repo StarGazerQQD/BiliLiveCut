@@ -165,6 +165,58 @@ def review_client(temp_db: None, monkeypatch: MonkeyPatch) -> Iterator[TestClien
     notifications._NOTIFICATIONS.clear()
 
 
+def test_model_output_history_only_exposes_candidate_hotspot_outside_blind_review(
+    review_client: TestClient, monkeypatch: MonkeyPatch
+) -> None:
+    from app.analysis.model_outputs import ModelOutput, OutputIssue, output_prefix
+    from app.core.config import settings
+    from app.db.entities import AppSetting, HighlightCandidate, HotspotEvent
+    from app.db.session import get_session
+
+    cid = _seed_candidate()
+    with get_session() as db:
+        candidate = db.get_one(HighlightCandidate, cid)
+        sid = candidate.session_id
+        hotspot = HotspotEvent(
+            event_key="output-history",
+            session_id=sid,
+            candidate_id=cid,
+            start_ts=candidate.start_ts,
+            peak_ts=candidate.peak_ts,
+            end_ts=candidate.end_ts,
+        )
+        db.add(hotspot)
+        db.flush()
+        assert hotspot.id is not None
+        for target, body in ((hotspot.id, "本候选草稿"), (hotspot.id + 10, "其他候选正文")):
+            item = ModelOutput(
+                kind="hotspot",
+                target_id=target,
+                operation_id="op",
+                stage="explanation",
+                number=1,
+                body=body,
+                status="needs_review",
+                issues=[OutputIssue(reason="事件尚待复核")],
+            )
+            db.add(
+                AppSetting(key=f"{output_prefix(sid, 'hotspot', target)}op:1:explanation", value=item.model_dump_json())
+            )
+    path = f"/review/api/{cid}/model-outputs"
+    reviewer = ("alice", "alice-pass")
+    admin = ("admin", "admin-pass")
+    with review_client as client:
+        monkeypatch.setattr(settings, "review_blind_mode", True)
+        assert client.get(path, auth=reviewer).status_code == 403
+        assert client.get(f"/api/sessions/{sid}/model-outputs", auth=reviewer).status_code == 403
+        assert [r["body"] for r in client.get(path, auth=admin).json()] == ["本候选草稿"]
+        monkeypatch.setattr(settings, "review_blind_mode", False)
+        assert [r["body"] for r in client.get(path, auth=reviewer).json()] == ["本候选草稿"]
+        assert client.get(path + "?offset=1&limit=1", auth=reviewer).json() == []
+        assert client.put(f"/api/sessions/{sid}/editorial-sample?split=holdout", auth=admin).status_code == 200
+        assert client.get(path, auth=reviewer).status_code == 403
+
+
 def test_reviewer_role_is_limited_to_review_routes(review_client: TestClient) -> None:
     """审核员可进入审核队列，但不能访问普通管理 API。"""
     with review_client as client:

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router";
 import { Clock3, Sparkles } from "lucide-react";
 import { useAction, useApi } from "@/api/client";
@@ -6,6 +7,7 @@ import { EditorialResult } from "@/components/editorial-result";
 import { EditorialSelection } from "@/components/editorial-selection";
 import { EditorialReanalysis } from "@/components/editorial-reanalysis";
 import { SessionSummary } from "@/components/session-summary";
+import { ModelOutputs } from "@/components/model-outputs";
 import { SessionDirectoryButton } from "@/components/session-directories";
 import { SessionInteractions } from "@/components/session-interactions";
 import { EditorialBack } from "@/components/editorial-navigation";
@@ -40,6 +42,7 @@ import { SessionPicker } from "./library";
 
 export function SessionsPage() {
   const [params, setParams] = useSearchParams();
+  const queryClient = useQueryClient();
   const session = params.get("session") || "";
   const [rejected, setRejected] = useState(false);
   const query = useApi(
@@ -74,7 +77,17 @@ export function SessionsPage() {
           <Refresh
             refresh={() => {
               void query.refetch();
-              if (session) void detail.refetch();
+              if (session) {
+                void detail.refetch();
+                void queryClient.invalidateQueries({
+                  predicate: ({ queryKey }) =>
+                    queryKey[0] === "api" &&
+                    typeof queryKey[1] === "string" &&
+                    queryKey[1].startsWith(
+                      `/api/sessions/${session}/model-outputs?`,
+                    ),
+                });
+              }
             }}
           />
         </>
@@ -247,6 +260,10 @@ export function SessionsPage() {
               </CardContent>
             </Card>
             <EditorialReanalysis key={session} sessionId={Number(session)} />
+            <ModelOutputs
+              key={"outputs:" + session}
+              session={Number(session)}
+            />
             <ReanalysisVersions
               key={"versions:" + session}
               sid={Number(session)}
@@ -277,6 +294,12 @@ export function SessionsPage() {
               </summary>
               <div className="mt-4">
                 <SessionSummary value={data.whole_session_summary} />
+                <ModelOutputs
+                  key={session}
+                  session={Number(session)}
+                  kind="session-summary"
+                  target={Number(session)}
+                />
               </div>
             </details>
             <label className="flex items-center gap-2 text-sm">
@@ -344,6 +367,22 @@ export function SessionsPage() {
                         value={point.editorial}
                         heading={false}
                       />
+                      {number(point.hotspot_event_id ?? point.segment_id) >
+                        0 && (
+                        <ModelOutputs
+                          session={Number(session)}
+                          kind={point.hotspot_event_id ? "hotspot" : "segment"}
+                          target={number(
+                            point.hotspot_event_id ?? point.segment_id,
+                          )}
+                          explanationOperation={
+                            obj(point.editorial).explanation_operation_id
+                          }
+                          editorialOperation={
+                            obj(point.editorial).editorial_operation_id
+                          }
+                        />
+                      )}
                     </div>
                     {point.source_location !== undefined && (
                       <SourceLocationButton value={point.source_location} />

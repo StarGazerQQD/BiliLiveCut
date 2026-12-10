@@ -11,10 +11,17 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.analysis import llm
 from app.analysis.cloud_evidence import CloudCandidate
-from app.analysis.editorial_contracts import EditorialReviewInputV1, FailureCode, Identity, citable_evidence_ids
+from app.analysis.editorial_contracts import (
+    EditorialReviewInputV1,
+    FailureCode,
+    Identity,
+    citable_evidence_ids,
+    parse_model_object,
+)
 from app.analysis.editorial_provenance import canonical_hash
 from app.analysis.editorial_references import EvidenceReferences
 from app.analysis.model_execution import ModelCallBudget, StructuredValidationError
+from app.analysis.model_outputs import ModelOutput, OutputIssue, OutputTarget
 
 EXPLANATION_POLICY_VERSION = "grounded-explanation-v9-validation-feedback"
 EXPLANATION_PROMPT = """你是直播事件编辑，只解释提供的事件，不能修改 heat_score 或 clip_score。
@@ -121,69 +128,83 @@ def validate_explanation(
 ) -> ExplanationOutput:
     """检查引用、数字、实体和来源边界，不以字词覆盖率判断改写真伪。"""
     output = ExplanationOutput.model_validate(payload)
-    if not output.title.strip() or not output.summary.strip():
-        raise ValueError("解释正文不能为空")
-    if (
-        len(output.title) > max_title_chars
-        or len(output.summary) > max_summary_chars
-        or len(output.entities) > max_entities
+    issues: list[OutputIssue] = []
+    for name, field, limit in (
+        ("title", output.title, max_title_chars),
+        ("summary", output.summary, max_summary_chars),
+        ("entities", output.entities, max_entities),
     ):
-        raise ValueError("解释字段超过配置上限")
-    if len(set(output.evidence_ids)) != len(output.evidence_ids):
-        raise ValueError("证据引用不能重复")
+        if isinstance(field, str) and not field.strip():
+            issues.append(OutputIssue(location=[name], reason="解释正文不能为空"))
+        if len(field) > limit:
+            issues.append(OutputIssue(location=[name], reason="解释字段超过配置上限"))
     by_id = {item.evidence_id: item for item in source.evidence}
-    if any(
-        identity not in by_id or by_id[identity].state not in {"available", "degraded"}
-        for identity in output.evidence_ids
-    ):
-        raise ValueError("解释引用未知或不可用证据")
-    referenced = [by_id[identity] for identity in output.evidence_ids]
+    referenced = []
+    for index, identity in enumerate(output.evidence_ids):
+        if identity in output.evidence_ids[:index]:
+            issues.append(OutputIssue(location=["evidence_ids", index], reason="证据引用不能重复"))
+        if identity not in by_id or by_id[identity].state not in {"available", "degraded"}:
+            issues.append(OutputIssue(location=["evidence_ids", index], reason="解释引用未知或不可用证据"))
+        else:
+            referenced.append(by_id[identity])
     excerpts = [text for item in referenced for text in item.excerpts]
-    if not excerpts:
-        raise ValueError("非文本信号不能支持具体事件叙述")
-    if any(not any(_contains_entity(text, entity) for text in excerpts) for entity in output.entities):
-        raise ValueError("解释实体缺少原文依据")
+    for index, entity in enumerate(output.entities):
+        if not any(_contains_entity(text, entity) for text in excerpts):
+            issues.append(OutputIssue(location=["entities", index], reason="解释实体缺少原文依据"))
     allowed_numbers = {number for text in excerpts for number in _numbers(text)}
-    if not (_numbers(output.title) | _numbers(output.summary)).issubset(allowed_numbers):
-        raise ValueError("解释数字缺少原文依据")
+    for name, value in (("title", output.title), ("summary", output.summary)):
+        if not _numbers(value).issubset(allowed_numbers):
+            issues.append(OutputIssue(location=[name], reason="解释数字缺少原文依据"))
     narrative = output.title + output.summary
     semantic = [item for item in referenced if item.type in {"asr", "context_asr", "visual", "trend"} and item.excerpts]
     if not semantic and not any(item.type == "danmaku" and item.excerpts for item in referenced):
-        raise ValueError("非文本信号不能支持具体事件叙述")
+        issues.append(OutputIssue(reason="非文本信号不能支持具体事件叙述"))
     if not semantic and any(item.type == "danmaku" for item in referenced):
         if not any(term in narrative for term in ("弹幕", "观众", "聊天", "有人猜测")):
-            raise ValueError("弹幕内容需要明确归因")
+            issues.append(OutputIssue(reason="弹幕内容需要明确归因"))
     if semantic and all(item.state != "available" for item in semantic):
         if not any(term in narrative for term in ("可能", "疑似", "尚不确定", "转写质量", "仍需确认", "证据不足")):
-            raise ValueError("降级转写需要不确定性表述")
+            issues.append(OutputIssue(reason="降级转写需要不确定性表述"))
+    _check_issues(issues)
     return output
+
+
+def _check_issues(issues: list[OutputIssue], **repair: object) -> None:
+    if issues:
+        raise StructuredValidationError(
+            issues[0].reason,
+            {
+                "location": issues[0].location,
+                "issues": [issue.model_dump(include={"location", "reason"}) for issue in issues],
+                **repair,
+            },
+        )
 
 
 def _grounding(
     payload: dict[str, object], output: ExplanationOutput, quotes: Mapping[str, tuple[str, str]]
 ) -> GroundingOutput:
     result = GroundingOutput.model_validate(payload)
+    issues: list[OutputIssue] = []
     if {item.field for item in result.judgements} != {"title", "summary"}:
-        raise ValueError("事实核验必须分别覆盖标题和摘要")
+        issues.append(OutputIssue(location=["judgements"], reason="事实核验必须分别覆盖标题和摘要"))
     for judgement_index, judgement in enumerate(result.judgements):
+        path: list[str | int] = ["judgements", judgement_index, "quotes"]
         if judgement.supported and not judgement.quotes:
-            raise ValueError("支持结论缺少原文依据")
+            issues.append(OutputIssue(location=path, reason="支持结论缺少原文依据"))
         for quote_index, quote in enumerate(judgement.quotes):
             if quote.evidence_id not in output.evidence_ids:
-                raise ValueError("事实核验不能引用候选解释未引用的证据")
-            referenced = quotes.get(quote.quote_id)
-            if referenced is None or referenced[0] != quote.evidence_id or not referenced[1].strip():
-                raise StructuredValidationError(
-                    "事实核验引用不在原文中",
-                    {
-                        "location": ["judgements", judgement_index, "quotes", quote_index],
-                        "valid_pairs": [
-                            {"evidence_id": evidence_id, "quote_id": quote_id}
-                            for quote_id, (evidence_id, text) in quotes.items()
-                            if text.strip()
-                        ],
-                    },
-                )
+                issues.append(OutputIssue(location=[*path, quote_index], reason="事实核验不能引用候选解释未引用的证据"))
+            elif (
+                not (reference := quotes.get(quote.quote_id))
+                or reference[0] != quote.evidence_id
+                or not reference[1].strip()
+            ):
+                issues.append(OutputIssue(location=[*path, quote_index], reason="事实核验引用不在原文中"))
+    _check_issues(
+        issues,
+        valid_pairs=[{"evidence_id": eid, "quote_id": qid} for qid, (eid, text) in quotes.items() if text.strip()],
+    )
     return result
 
 
@@ -199,6 +220,33 @@ def _coverage(output: ExplanationOutput, source: EditorialReviewInputV1) -> floa
     return len(narrative & corpus) / len(narrative) if narrative else 0.0
 
 
+def _narrative_issues(grounding: ModelOutput) -> list[OutputIssue]:
+    """把核验中的引文问题投影到解释的标题或摘要。原始引文位置单独保存在核验记录。"""
+    try:
+        rows = parse_model_object(grounding.body or "").get("judgements")
+    except ValueError:
+        rows = None
+    judgements = rows if isinstance(rows, list) else []
+    problems = []
+    for issue in grounding.issues:
+        path = issue.location
+        field = None
+        if len(path) >= 2 and path[0] == "judgements" and type(path[1]) is int and 0 <= path[1] < len(judgements):
+            row = judgements[path[1]]
+            if isinstance(row, dict):
+                field = row.get("field")
+        projected = issue.model_copy(update={"location": [field] if field in ("title", "summary") else []})
+        if projected not in problems:
+            problems.append(projected)
+    for row in judgements:
+        if isinstance(row, dict) and row.get("supported") is False and row.get("field") in ("title", "summary"):
+            reason = row.get("reason")
+            problems.append(
+                OutputIssue(location=[row["field"]], reason=reason if isinstance(reason, str) else "事实缺少原文依据")
+            )
+    return problems
+
+
 def explain(
     source: EditorialReviewInputV1,
     budget: ModelCallBudget,
@@ -211,6 +259,8 @@ def explain(
     """先生成解释再独立核对事实，两步共用同一预算和授权边界。"""
     references = EvidenceReferences.from_source(source)
     wire_source = references.source
+    target: OutputTarget = (source.target.session_id, source.target.kind, source.target.target_id)
+    receipts: list[ModelOutput] = []
     schema = ExplanationOutput.model_json_schema()
     for field, constraint, limit in (
         ("title", "maxLength", max_title_chars),
@@ -239,14 +289,21 @@ def explain(
         ),
         budget=budget,
         purpose="explanation",
+        output_target=target,
+        output_stage="explanation_generation",
+        on_final_output=receipts.append,
         max_tokens=max_tokens,
         repair_scope=canonical_hash([EXPLANATION_POLICY_VERSION, "explanation", references.payload(), schema]),
         cloud_candidate=CloudCandidate.from_source(source),
         search_query=" ".join(text for item in wire_source.evidence for text in item.excerpts),
     )
     if generated.value is None:
+        if receipts:
+            receipt = receipts[-1]
+            budget.save_output(target, "explanation", receipt.body, receipt.issues, validated=False)
         return ExplanationResult(None, generated.error, None)
     output = generated.value
+    generation = receipts[-1] if receipts else None
     coverage = _coverage(output, wire_source)
     quotes: dict[str, tuple[str, str]] = {}
     evidence: list[dict[str, object]] = []
@@ -284,14 +341,26 @@ def explain(
         validate=lambda value: _grounding(value, output, quotes),
         budget=budget,
         purpose="grounding",
+        output_target=target,
+        output_stage="grounding",
+        on_final_output=receipts.append,
         max_tokens=max_tokens,
         repair_scope=canonical_hash([EXPLANATION_POLICY_VERSION, "grounding", payload, grounding_schema]),
         cloud_candidate=CloudCandidate.from_source(source, fixed=True),
         search_query=" ".join(text for item in wire_source.evidence for text in item.excerpts),
     )
+    issues = list(generation.issues) if generation is not None else []
+    if receipts and receipts[-1].stage == "grounding":
+        issues.extend(_narrative_issues(receipts[-1]))
+    elif checked.value is None:
+        issues.append(OutputIssue(reason=f"事实核验未完成（{checked.error}）"))
+    supported = checked.value is not None and all(item.supported for item in checked.value.judgements)
+    budget.save_output(
+        target, "explanation", generation.body if generation else output.model_dump_json(), issues, validated=supported
+    )
     if checked.value is None:
         return ExplanationResult(None, checked.error, coverage)
-    if not all(item.supported for item in checked.value.judgements):
+    if not supported:
         return ExplanationResult(None, "invalid_output", coverage)
     resolved = output.model_copy(update={"evidence_ids": references.expand(output.evidence_ids)})
     return ExplanationResult(resolved, None, coverage)
