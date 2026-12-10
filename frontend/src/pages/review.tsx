@@ -63,7 +63,9 @@ export const decisions = [
 export function ReviewQueuePage() {
   const [params, setParams] = useSearchParams();
   const status = params.get("status") || "pending";
-  const offset = number(params.get("offset"));
+  const rawOffset = Number(params.get("offset"));
+  const offset =
+    Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
   const mine = params.get("mine") === "1";
   const [selected, setSelected] = useState<number[]>([]);
   const [batchReason, setBatchReason] = useState("");

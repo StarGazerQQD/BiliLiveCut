@@ -909,6 +909,48 @@ for (const kind of ["transcripts", "clips"] as const) {
   });
 }
 
+test("review queue pages survive reload and reset when the status changes", async ({
+  page,
+}) => {
+  const candidates = Array.from({ length: 31 }, (_, i) => ({ id: i + 1 }));
+  await page.route("**/review/api/queue?**", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const items =
+      params.get("status") === "reviewed" ? [{ id: 42 }] : candidates;
+    const offset = Number(params.get("offset"));
+    const limit = Number(params.get("limit"));
+    return route.fulfill({
+      json: {
+        items: items.slice(offset, offset + limit),
+        total: items.length,
+        has_more: offset + limit < items.length,
+      },
+    });
+  });
+  const next = page.getByRole("button", { name: "下一页" });
+  const previous = page.getByRole("button", { name: "上一页" });
+  const lastCandidate = page.getByRole("link", {
+    name: "候选 #31",
+    exact: true,
+  });
+  await page.goto("/review");
+  await expect(previous).toBeDisabled();
+  await next.click();
+  await expect(lastCandidate).toBeVisible();
+  await expect(page).toHaveURL(/offset=30/);
+  await page.reload();
+  await expect(lastCandidate).toBeVisible();
+  await expect(page.getByText("共 31 项 · 第 2 页")).toBeVisible();
+  await expect(next).toBeDisabled();
+  await previous.click();
+  await expect(page.getByText("共 31 项 · 第 1 页")).toBeVisible();
+  await expect(lastCandidate).toHaveCount(0);
+  await next.click();
+  await page.getByRole("button", { name: "已审核" }).click();
+  await expect(page.getByRole("link", { name: "候选 #42" })).toBeVisible();
+  await expect(previous).toBeDisabled();
+});
+
 test("queue selection uses candidate ids and reports partial failure", async ({
   page,
 }) => {
