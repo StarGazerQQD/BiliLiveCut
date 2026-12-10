@@ -22,6 +22,7 @@
     "vuepress-theme-plume": "1.0.0-rc.220"
   },
   "overrides": {
+    "css-what": "8.1.0",
     "katex": "$katex",
     "gray-matter": "npm:@11ty/gray-matter@3.0.0",
     "undici": "7.30.3"
