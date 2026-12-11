@@ -87,6 +87,7 @@ def test_loguru_file_and_database_keep_one_context_and_safe_trace(
         logger.patch(_safe_record).bind(task_id=765, session_id=123).opt(exception=_nested_error()).warning(
             "load failed"
         )
+        logger.warning("unrelated warning after load")
     finally:
         logger.complete()
         logger.remove(handler)
@@ -95,7 +96,8 @@ def test_loguru_file_and_database_keep_one_context_and_safe_trace(
             logger.remove(database)
     with get_session() as db:
         row = db.exec(select(SystemLog).where(SystemLog.message.contains("task_id=765"))).one()
-    for text in (messages[-1], row.message, (tmp_path / "diagnostic.log").read_text(encoding="utf-8")):
+    (load_failure,) = (message for message in messages if message.startswith("load failed\n"))
+    for text in (load_failure, row.message, (tmp_path / "diagnostic.log").read_text(encoding="utf-8")):
         assert text.count("task_id=765") == 1
         assert "TimeoutError" in text and "test_diagnostics.py:" in text
         assert "private-" not in text
