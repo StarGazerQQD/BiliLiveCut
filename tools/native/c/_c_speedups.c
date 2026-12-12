@@ -223,6 +223,37 @@ static void ac_build_failure(ACAutomaton *self) {
 /* ───────────────────────────────────────────────────────────────────────
  * fast_ahocorasick_build(patterns) -> ACAutomaton
  * ─────────────────────────────────────────────────────────────────────── */
+/* 对普通文本借用缓存，仅在独立代理码点无法编码时分配临时字节串。 */
+static const char *ac_utf8(PyObject *value, Py_ssize_t *length, PyObject **owned) {
+    *owned = NULL;
+    const char *data = PyUnicode_AsUTF8AndSize(value, length);
+    if (data || !PyErr_ExceptionMatches(PyExc_UnicodeEncodeError)) return data;
+    PyErr_Clear();
+    *owned = PyUnicode_AsEncodedString(value, "utf-8", "surrogatepass");
+    if (!*owned) return NULL;
+    *length = PyBytes_GET_SIZE(*owned);
+    return PyBytes_AS_STRING(*owned);
+}
+
+static int ac_add_value(ACAutomaton *am, PyObject *item, int allow_bytes) {
+    PyObject *owned = NULL;
+    Py_ssize_t length = 0;
+    const char *pattern;
+    if (PyUnicode_Check(item)) {
+        pattern = ac_utf8(item, &length, &owned);
+        if (!pattern) return -1;
+    } else if (allow_bytes && PyBytes_Check(item)) {
+        pattern = PyBytes_AS_STRING(item);
+        length = PyBytes_GET_SIZE(item);
+    } else {
+        return 0;
+    }
+    int result = length ? ac_insert_pattern(am, pattern, length) : 0;
+    Py_XDECREF(owned);
+    if (result < 0 && !PyErr_Occurred()) PyErr_NoMemory();
+    return result;
+}
+
 static PyObject *fast_ahocorasick_build(PyObject *self, PyObject *args) {
     PyObject *patterns;
     if (!PyArg_ParseTuple(args, "O", &patterns)) return NULL;
@@ -248,21 +279,9 @@ static PyObject *fast_ahocorasick_build(PyObject *self, PyObject *args) {
     for (Py_ssize_t i = 0; i < n; i++) {
         PyObject *item = PySequence_GetItem(patterns, i);
         if (!item) { Py_DECREF(am); return NULL; }
-        const char *pstr = NULL; Py_ssize_t plen = 0;
-        if (PyUnicode_Check(item)) {
-            pstr = PyUnicode_AsUTF8AndSize(item, &plen);
-        } else if (PyBytes_Check(item)) {
-            PyBytes_AsStringAndSize(item, (char **)&pstr, &plen);
-        }
-        if (PyErr_Occurred()) { Py_DECREF(item); Py_DECREF(am); return NULL; }
-        if (pstr && plen > 0) {
-            if (ac_insert_pattern(am, pstr, plen) < 0) {
-                Py_DECREF(item);
-                Py_DECREF(am);
-                return PyErr_NoMemory();
-            }
-        }
+        int status = ac_add_value(am, item, 1);
         Py_DECREF(item);
+        if (status < 0) { Py_DECREF(am); return NULL; }
     }
 
     ac_build_failure(am);
@@ -285,9 +304,10 @@ static PyObject *fast_ahocorasick_search(PyObject *self, PyObject *args) {
     }
     ACAutomaton *am = (ACAutomaton *)am_obj;
 
+    PyObject *owned = NULL;
     const char *text; Py_ssize_t tlen;
     if (PyUnicode_Check(text_obj)) {
-        text = PyUnicode_AsUTF8AndSize(text_obj, &tlen);
+        text = ac_utf8(text_obj, &tlen, &owned);
     } else if (PyBytes_Check(text_obj)) {
         PyBytes_AsStringAndSize(text_obj, (char **)&text, &tlen);
     } else {
@@ -295,10 +315,8 @@ static PyObject *fast_ahocorasick_search(PyObject *self, PyObject *args) {
         return NULL;
     }
     if (!text) return NULL;
-    if (tlen <= 0) return PyList_New(0);
-
     PyObject *result = PyList_New(0);
-    if (!result) return NULL;
+    if (!result) { Py_XDECREF(owned); return NULL; }
 
     int node = 0;
     for (Py_ssize_t i = 0; i < tlen; i++) {
@@ -309,12 +327,13 @@ static PyObject *fast_ahocorasick_search(PyObject *self, PyObject *args) {
         if (next != -1) node = next;
 
         for (int j = 0; j < am->nodes[node].output_len; j++) {
-            PyObject *s = PyUnicode_FromStringAndSize(
-                am->nodes[node].outputs[j].text, am->nodes[node].outputs[j].length);
-            if (!s) { Py_DECREF(result); return NULL; }
+            PyObject *s = PyUnicode_DecodeUTF8(
+                am->nodes[node].outputs[j].text, am->nodes[node].outputs[j].length, "surrogatepass");
+            if (!s) { Py_XDECREF(owned); Py_DECREF(result); return NULL; }
             {
                 if (PyList_Append(result, s) < 0) {
                     Py_DECREF(s);
+                    Py_XDECREF(owned);
                     Py_DECREF(result);
                     return NULL;
                 }
@@ -322,6 +341,7 @@ static PyObject *fast_ahocorasick_search(PyObject *self, PyObject *args) {
             }
         }
     }
+    Py_XDECREF(owned);
     return result;
 }
 
@@ -471,16 +491,16 @@ static PyObject *fast_aho_has_match(PyObject *self, PyObject *args) {
     }
     ACAutomaton *am = (ACAutomaton *)am_obj;
 
+    PyObject *owned = NULL;
     const char *text; Py_ssize_t tlen;
     if (PyUnicode_Check(text_obj)) {
-        text = PyUnicode_AsUTF8AndSize(text_obj, &tlen);
+        text = ac_utf8(text_obj, &tlen, &owned);
     } else if (PyBytes_Check(text_obj)) {
         PyBytes_AsStringAndSize(text_obj, (char **)&text, &tlen);
     } else {
         return PyBool_FromLong(0);
     }
     if (!text) return NULL;
-    if (tlen <= 0) return PyBool_FromLong(0);
 
     int node = 0;
     for (Py_ssize_t i = 0; i < tlen; i++) {
@@ -490,9 +510,11 @@ static PyObject *fast_aho_has_match(PyObject *self, PyObject *args) {
         int next = am->nodes[node].next[c];
         if (next != -1) node = next;
         if (am->nodes[node].output_len > 0) {
+            Py_XDECREF(owned);
             Py_RETURN_TRUE;
         }
     }
+    Py_XDECREF(owned);
     Py_RETURN_FALSE;
 }
 
@@ -505,15 +527,11 @@ static PyObject *fast_match_keywords(PyObject *self, PyObject *args) {
     PyObject *text_obj, *patterns_obj;
     if (!PyArg_ParseTuple(args, "OO", &text_obj, &patterns_obj)) return NULL;
 
-    const char *text; Py_ssize_t tlen;
-    if (PyUnicode_Check(text_obj)) {
-        text = PyUnicode_AsUTF8AndSize(text_obj, &tlen);
-    } else {
+    if (!PyUnicode_Check(text_obj)) {
         PyErr_SetString(PyExc_TypeError, "text must be str");
         return NULL;
     }
-    if (!text) return NULL;
-    if (tlen <= 0) return PyList_New(0);
+    if (PyUnicode_GET_LENGTH(text_obj) == 0) return PyList_New(0);
 
     if (!PyTuple_Check(patterns_obj) && !PyList_Check(patterns_obj)) {
         PyErr_SetString(PyExc_TypeError, "patterns must be tuple or list");
@@ -534,19 +552,9 @@ static PyObject *fast_match_keywords(PyObject *self, PyObject *args) {
     for (Py_ssize_t i = 0; i < np; i++) {
         PyObject *item = PySequence_GetItem(patterns_obj, i);
         if (!item) { ac_clear(&am_local); return NULL; }
-        const char *pstr = NULL; Py_ssize_t plen = 0;
-        if (PyUnicode_Check(item)) {
-            pstr = PyUnicode_AsUTF8AndSize(item, &plen);
-        }
-        if (PyErr_Occurred()) { Py_DECREF(item); ac_clear(&am_local); return NULL; }
-        if (pstr && plen > 0) {
-            if (ac_insert_pattern(&am_local, pstr, plen) < 0) {
-                Py_DECREF(item);
-                ac_clear(&am_local);
-                return PyErr_NoMemory();
-            }
-        }
+        int status = ac_add_value(&am_local, item, 0);
         Py_DECREF(item);
+        if (status < 0) { ac_clear(&am_local); return NULL; }
     }
     ac_build_failure(&am_local);
     if (PyErr_Occurred()) {
@@ -554,11 +562,12 @@ static PyObject *fast_match_keywords(PyObject *self, PyObject *args) {
         return NULL;
     }
 
+    PyObject *owned;
+    Py_ssize_t tlen;
+    const char *text = ac_utf8(text_obj, &tlen, &owned);
+    if (!text) { ac_clear(&am_local); return NULL; }
     PyObject *result = PyList_New(0);
-    if (!result) {
-        ac_clear(&am_local);
-        return NULL;
-    }
+    if (!result) goto error_cleanup;
 
     int node = 0;
     for (Py_ssize_t i = 0; i < tlen; i++) {
@@ -568,8 +577,8 @@ static PyObject *fast_match_keywords(PyObject *self, PyObject *args) {
         int next = am_local.nodes[node].next[c];
         if (next != -1) node = next;
         for (int j = 0; j < am_local.nodes[node].output_len; j++) {
-            PyObject *s = PyUnicode_FromStringAndSize(
-                am_local.nodes[node].outputs[j].text, am_local.nodes[node].outputs[j].length);
+            PyObject *s = PyUnicode_DecodeUTF8(
+                am_local.nodes[node].outputs[j].text, am_local.nodes[node].outputs[j].length, "surrogatepass");
             if (!s) { Py_DECREF(result); goto error_cleanup; }
             {
                 if (PyList_Append(result, s) < 0) {
@@ -583,10 +592,12 @@ static PyObject *fast_match_keywords(PyObject *self, PyObject *args) {
     }
 
     /* 清理本地自动机 */
+    Py_XDECREF(owned);
     ac_clear(&am_local);
     return result;
 
 error_cleanup:
+    Py_XDECREF(owned);
     ac_clear(&am_local);
     return NULL;
 }
@@ -615,14 +626,9 @@ static PyObject *fast_meme_count(PyObject *self, PyObject *args) {
 
     for (Py_ssize_t i = 0; i < nm; i++) {
         PyObject *item = PyTuple_GET_ITEM(memes_obj, i);
-        const char *pstr = NULL; Py_ssize_t plen = 0;
-        if (PyUnicode_Check(item)) {
-            pstr = PyUnicode_AsUTF8AndSize(item, &plen);
-        }
-        if (PyErr_Occurred()) { ac_clear(&am_local); return NULL; }
-        if (pstr && plen > 0 && ac_insert_pattern(&am_local, pstr, plen) < 0) {
+        if (ac_add_value(&am_local, item, 0) < 0) {
             ac_clear(&am_local);
-            return PyErr_NoMemory();
+            return NULL;
         }
     }
     ac_build_failure(&am_local);
@@ -637,9 +643,9 @@ static PyObject *fast_meme_count(PyObject *self, PyObject *args) {
         PyObject *t = PyList_GET_ITEM(texts_obj, i);
         const char *text; Py_ssize_t tlen;
         if (!PyUnicode_Check(t)) continue;
-        text = PyUnicode_AsUTF8AndSize(t, &tlen);
+        PyObject *owned;
+        text = ac_utf8(t, &tlen, &owned);
         if (!text) { ac_clear(&am_local); return NULL; }
-        if (tlen <= 0) continue;
 
         int node = 0, found = 0;
         for (Py_ssize_t j = 0; j < tlen && !found; j++) {
@@ -650,6 +656,7 @@ static PyObject *fast_meme_count(PyObject *self, PyObject *args) {
             if (next != -1) node = next;
             if (am_local.nodes[node].output_len > 0) found = 1;
         }
+        Py_XDECREF(owned);
         if (found) count++;
     }
 
@@ -696,7 +703,8 @@ static PyObject *danmaku_sentiment_statistics(PyObject *self, PyObject *args) {
         if (bang == -2) goto sentiment_error;
         if (bang >= 0) exclamations++;
         Py_ssize_t length;
-        const char *text = PyUnicode_AsUTF8AndSize(item, &length);
+        PyObject *owned;
+        const char *text = ac_utf8(item, &length, &owned);
         if (!text) goto sentiment_error;
         int node = 0;
         for (Py_ssize_t j = 0; j < length; j++) {
@@ -706,6 +714,7 @@ static PyObject *danmaku_sentiment_statistics(PyObject *self, PyObject *args) {
             if (next != -1) node = next;
             if (am->nodes[node].output_len > 0) { hits++; break; }
         }
+        Py_XDECREF(owned);
     }
     Py_DECREF(counts);
     Py_DECREF(texts);

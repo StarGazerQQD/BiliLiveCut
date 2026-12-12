@@ -573,6 +573,20 @@ def test_cpu_text_dispatch_preserves_lone_surrogate_semantics() -> None:
     assert dispatcher.cluster_similarity_matrix(items) == reference.cluster_similarity_matrix(items)
 
 
+def test_keyword_and_sentiment_keep_lone_surrogates_distinct() -> None:
+    from app.accelerators import dispatcher
+
+    text = "高\ud800能\udfff！"
+    words = ("\ud800", "能\udfff", "\ufffd")
+    automaton = dispatcher.fast_ahocorasick_build(words)
+    assert dispatcher.fast_aho_has_match(automaton, text)
+    assert not dispatcher.fast_aho_has_match(automaton, "\ud801")
+    assert dispatcher.fast_ahocorasick_search(automaton, text) == ["\ud800", "能\udfff"]
+    assert dispatcher.fast_match_keywords(text, words * 22) == ["\ud800"] * 22 + ["能\udfff"] * 22
+    assert dispatcher.fast_meme_count([text, "\ud801"], words) == 1
+    assert dispatcher.danmaku_sentiment_statistics([text, text, "\ud801"], words) == (2, 2, 2)
+
+
 def test_matrix_microsecond_range_cannot_overflow() -> None:
     from app.accelerators import dispatcher
 
