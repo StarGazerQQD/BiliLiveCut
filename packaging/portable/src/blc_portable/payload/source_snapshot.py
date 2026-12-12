@@ -55,6 +55,7 @@ def verify_workspace_source_baseline(source_commit: str) -> None:
     :param source_commit: 当前配置的业务源码完整 Commit Hash。
     :raises RuntimeError: Git 查询失败或业务源码与固定基线不一致。
     """
+    inputs = [*PAYLOAD_ITEMS, "tools/native/", "README.md"]
     changed = _git_path_list(
         [
             "git",
@@ -65,7 +66,7 @@ def verify_workspace_source_baseline(source_commit: str) -> None:
             "--diff-filter=ACDMRTUXB",
             source_commit,
             "--",
-            *PAYLOAD_ITEMS,
+            *inputs,
         ]
     )
     untracked = _git_path_list(
@@ -75,7 +76,7 @@ def verify_workspace_source_baseline(source_commit: str) -> None:
             "--others",
             "--exclude-standard",
             "--",
-            *PAYLOAD_ITEMS,
+            *inputs,
         ]
     )
     stale_paths = sorted(set(changed) | set(untracked))
