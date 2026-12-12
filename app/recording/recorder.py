@@ -205,9 +205,17 @@ class Recorder:
     def force_stop(self) -> None:
         """立即终止当前 FFmpeg,随后仍由主循环执行数据库和回调收尾。"""
         self.stop()
-        if self._active_process is not None and self._active_process.returncode is None:
+        proc = self._active_process
+        if proc is not None and proc.returncode is None:
             logger.warning("强制终止 FFmpeg room={} session={}", self.db_room_id, self._session_id)
-            self._active_process.kill()
+            try:
+                proc.kill()
+            except OSError as exc:
+                logger.warning(
+                    "强停信号未送达，等待进程监督确认退出 session={} reason={}",
+                    self._session_id,
+                    safe_exception_summary(exc),
+                )
 
     def fail(self, message: str) -> None:
         """记录无法由主循环自行收尾的录制异常。"""
@@ -1334,20 +1342,31 @@ class Recorder:
                     pass
             if proc.returncode is None:
                 logger.info("收到停止信号,正在终止 FFmpeg ...")
-                if proc.stdin is not None:
-                    try:
+                try:
+                    if proc.stdin is not None:
                         proc.stdin.write(b"q\n")
                         await proc.stdin.drain()
-                    except (BrokenPipeError, ConnectionResetError):
-                        logger.debug("FFmpeg 输入已关闭 session={}", self._session_id)
-                else:
-                    proc.terminate()
+                    else:
+                        proc.terminate()
+                except OSError as exc:
+                    logger.warning(
+                        "停止信号未送达，等待 FFmpeg 退出 session={} reason={}",
+                        self._session_id,
+                        safe_exception_summary(exc),
+                    )
                 try:
                     await asyncio.wait_for(proc.wait(), timeout=remaining_shutdown(10.0))
                 except TimeoutError:
                     if proc.returncode is None:
-                        proc.kill()
-                        await proc.wait()
+                        try:
+                            proc.kill()
+                        except OSError as exc:
+                            logger.warning(
+                                "等待 FFmpeg 强停确认 session={} reason={}",
+                                self._session_id,
+                                safe_exception_summary(exc),
+                            )
+                        await asyncio.wait_for(proc.wait(), timeout=remaining_shutdown(5.0))
         except asyncio.CancelledError:
             pass
 
