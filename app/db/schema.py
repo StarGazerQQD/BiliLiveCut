@@ -14,12 +14,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
+import sqlite3
+from contextlib import ExitStack, closing
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from loguru import logger
 from sqlalchemy import DateTime
-from sqlmodel import Field, Session, SQLModel
+from sqlalchemy.engine import URL, make_url
+from sqlalchemy.exc import SQLAlchemyError
+from sqlmodel import Field, Session, SQLModel, create_engine
 
 
 def _get_engine():
@@ -430,9 +437,9 @@ def assure_schema() -> None:
 
 def _db_path() -> Path:
     """获取数据库文件路径。"""
-    db_url = _get_settings().database_url
-    if db_url.startswith("sqlite:///"):
-        return Path(db_url.replace("sqlite:///", "", 1))
+    url = make_url(_get_settings().database_url)
+    if url.get_backend_name() == "sqlite" and url.database:
+        return Path(url.database)
     return Path("storage/blc.db")
 
 
@@ -644,6 +651,52 @@ def _verify_foreign_keys() -> bool:
 # ── db reset 命令 ─────────────────────────────────────────
 
 
+def _checkpoint_before_reset(path: Path) -> None:
+    """合并已提交的 WAL，拒绝活跃读写者。物理损坏时仅保留原件。"""
+    with closing(sqlite3.connect(path, timeout=0)) as connection:
+        try:
+            if connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+                raise RuntimeError("数据库 WAL 仍在使用")
+            if connection.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
+                raise RuntimeError("数据库仍在使用，未能关闭 WAL")
+            connection.execute("BEGIN EXCLUSIVE")
+            connection.rollback()
+        except sqlite3.DatabaseError as exc:
+            if getattr(exc, "sqlite_errorcode", None) not in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
+                raise
+            logger.warning("旧数据库无法解析，将保留原始文件: {}", exc)
+
+
+def _replace_database(path: Path, *, backup: bool) -> None:
+    """先在同卷建库，再备份旧库并隔离残留日志，最后原子替换。"""
+    sidecars = [Path(f"{path}{suffix}") for suffix in ("-wal", "-shm", "-journal")]
+    if any(item.is_symlink() or (item.exists() and not item.is_file()) for item in [path, *sidecars]):
+        raise RuntimeError("拒绝重置符号链接或非常规数据库文件")
+    with TemporaryDirectory(dir=path.parent) as directory:
+        staged = Path(directory) / "new.db"
+        fresh = create_engine(URL.create("sqlite", database=str(staged)))
+        try:
+            with Session(fresh) as db:
+                create_schema(db)
+                db.commit()
+        finally:
+            fresh.dispose()
+        if path.exists():
+            _checkpoint_before_reset(path)
+        backup_path = path.with_name(f"{path.stem}_reset_{uuid4().hex}.bak")
+        if backup and path.exists():
+            shutil.copy2(path, backup_path)
+            logger.info("数据库已备份至: {}", backup_path)
+        with ExitStack() as restore:
+            for item in sidecars:
+                if item.exists():
+                    saved = item.with_name(backup_path.name + item.name[len(path.name) :])
+                    item.replace(saved)
+                    restore.callback(saved.replace, item)
+            staged.replace(path)
+            restore.pop_all()
+
+
 def reset_database(*, yes: bool = False, backup: bool = True) -> bool:
     """删除数据库并重新创建 (仅供开发/CI 使用)。
 
@@ -657,6 +710,24 @@ def reset_database(*, yes: bool = False, backup: bool = True) -> bool:
     :param backup: 删除前备份
     :returns: True 表示成功
     """
+    from app.db.job_store import acquire_execution
+    from app.db.service_ownership import ServiceOwnership
+    from app.db.session import database_replacement
+    from config.launcher_settings import runtime_app_root
+
+    engine = _get_engine()
+    url = engine.url
+    if (
+        url.get_backend_name() != "sqlite"
+        or not url.database
+        or url.database == ":memory:"
+        or url.database.startswith("file:")
+        or "uri" in url.query
+        or url != make_url(_get_settings().database_url)
+        or _db_path().is_symlink()
+    ):
+        logger.error("仅允许重置配置与引擎一致的本地 SQLite 文件")
+        return False
     db_path = _db_path().resolve()
 
     # 安全检查: 数据库必须在配置目录内
@@ -678,34 +749,15 @@ def reset_database(*, yes: bool = False, backup: bool = True) -> bool:
             print("已取消。")
             return False
 
-    # 备份
-    if backup and db_path.exists():
-        import shutil
-
-        backup_path = db_path.with_name(f"{db_path.stem}_reset_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}.bak")
-        try:
-            shutil.copy2(db_path, backup_path)
-            logger.info("数据库已备份至: {}", backup_path)
-        except OSError as exc:
-            logger.error("备份失败: {}", exc)
-            return False
-
-    # 删除
     try:
-        if db_path.exists():
-            db_path.unlink()
-            logger.info("数据库已删除: {}", db_path)
-    except OSError as exc:
-        logger.error("删除数据库失败: {}", exc)
-        return False
-
-    # 重新创建
-    try:
-        with Session(_get_engine()) as db:
-            create_schema(db)
-            db.commit()
+        with ExitStack() as locks:
+            owner = ServiceOwnership(runtime_app_root(), engine)
+            locks.callback(owner.release)
+            locks.callback(acquire_execution())
+            with database_replacement():
+                _replace_database(db_path, backup=backup)
         logger.info("数据库已重建: {}", db_path)
-    except Exception as exc:
+    except (OSError, RuntimeError, sqlite3.Error, SQLAlchemyError) as exc:
         logger.error("重建数据库失败: {}", exc)
         return False
 

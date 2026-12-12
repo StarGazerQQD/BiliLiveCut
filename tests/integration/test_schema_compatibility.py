@@ -9,6 +9,69 @@ import pytest
 from loguru import logger
 
 
+@pytest.mark.parametrize("damage", ["schema", "broken", "wal"])
+def test_cli_reset_backs_up_and_reopens_new_database(
+    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    from click.testing import CliRunner
+
+    from app.cli import app
+    from app.core.config import settings
+    from app.db.schema import _db_path, validate_schema
+    from app.db.session import database_log_generation, engine
+
+    monkeypatch.setattr(settings, "storage_root", str(tmp_path))
+    path = _db_path()
+    previous = database_log_generation()
+    if damage == "broken":
+        engine.dispose()
+        path.write_bytes(b"invalid database")
+    else:
+        with engine.begin() as conn:
+            conn.exec_driver_sql("PRAGMA wal_autocheckpoint=0")
+            conn.exec_driver_sql("CREATE TABLE previous_data(v INTEGER)")
+            conn.exec_driver_sql("INSERT INTO previous_data VALUES (42)")
+            if damage == "schema":
+                conn.exec_driver_sql("DROP TABLE schema_meta")
+        assert Path(f"{path}-wal").stat().st_size > 0
+
+    result = CliRunner().invoke(app, ["db-reset"], input="y\n")
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert result.output.count("确认重置数据库?") == 1
+    (saved,) = tmp_path.glob("test_reset_*.bak")
+    if damage == "broken":
+        assert saved.read_bytes() == b"invalid database"
+    else:
+        with closing(sqlite3.connect(saved)) as old:
+            assert old.execute("SELECT v FROM previous_data").fetchall() == [(42,)]
+    assert validate_schema()
+    assert database_log_generation() not in (None, previous)
+    with engine.begin() as conn:
+        assert not conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE name='previous_data'").all()
+        conn.exec_driver_sql("CREATE TABLE new_data(v INTEGER)")
+    with closing(sqlite3.connect(path)) as new:
+        assert new.execute("SELECT * FROM new_data").fetchall() == []
+
+
+def test_cli_reset_decline_or_active_connection_keeps_database(
+    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from app.cli import app
+    from app.core.config import settings
+    from app.db.schema import _db_path
+    from app.db.session import engine
+
+    monkeypatch.setattr(settings, "storage_root", str(tmp_path))
+    path = _db_path()
+    before = _dump(path)
+    assert CliRunner().invoke(app, ["db-reset"], input="n\n").exit_code == 0
+    with engine.connect():
+        assert CliRunner().invoke(app, ["db-reset", "--yes"]).exit_code == 1
+    assert _dump(path) == before and not list(tmp_path.glob("*.bak"))
+
+
 @pytest.fixture
 def database_log_sink(temp_db: None) -> Iterator[None]:
     from app.core import logging as app_logging
