@@ -104,3 +104,44 @@ def test_runtime_entrypoints_reject_old_release(tmp_path: Path, field: str, valu
     assert get_current_release_dir(tmp_path) is None
     ok, errors = verify_runtime(tmp_path)
     assert not ok and errors
+
+
+@pytest.mark.parametrize("change", ["architecture", "manifest_sha256", "file"])
+def test_runtime_checks_installed_identity_and_contents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    from blc_portable import runtime
+    from blc_portable.runtime.installer import install_from_payload
+    from blc_portable.runtime.verifier import verify_runtime, verify_runtime_files
+    from payload_helpers import manifest_for_zip
+
+    payload = tmp_path / "source.zip"
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.write(_PORTABLE_DIR.parent.parent / "LICENSE", "LICENSE")
+        archive.writestr("app/cli.py", b"pass")
+        archive.writestr("pyproject.toml", b"[project]")
+    manifest = manifest_for_zip(payload)
+    embedded = tmp_path / "payload_manifest.json"
+    embedded.write_text(json.dumps(manifest), encoding="utf-8")
+    release = install_from_payload(
+        tmp_path, payload, manifest, manifest["payload_sha256"], RELEASE_VERSION, SOURCE_COMMIT_SHORT
+    )
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    assert runtime.get_current_release_dir(tmp_path) == release
+    assert verify_runtime(tmp_path) == verify_runtime_files(tmp_path) == (True, [])
+    if change == "file":
+        (release / "app/cli.py").write_bytes(b"None")
+        assert not verify_runtime_files(tmp_path)[0]
+        return
+    if change == "architecture":
+        path = runtime.get_current_json_path(tmp_path)
+        info = json.loads(path.read_bytes())
+        info["architecture"] = "invalid"
+        path.write_text(json.dumps(info), encoding="utf-8")
+    else:
+        (release / "payload_manifest.json").write_bytes(embedded.read_bytes())
+    assert runtime.get_current_release_dir(tmp_path) is None
+    for verify in (verify_runtime, verify_runtime_files):
+        ok, errors = verify(tmp_path)
+        assert not ok and change in errors[0]

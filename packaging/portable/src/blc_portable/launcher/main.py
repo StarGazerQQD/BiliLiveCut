@@ -1427,9 +1427,9 @@ def _run_launcher(args: argparse.Namespace) -> int:
 
         # --verify-runtime 模式
         if args.verify_runtime:
-            from blc_portable.runtime.verifier import verify_runtime
+            from blc_portable.runtime.verifier import verify_runtime_files
 
-            ok, errors = verify_runtime(app_root)
+            ok, errors = verify_runtime_files(app_root)
             if errors:
                 for e in errors:
                     print(f"  [FAIL] {e}")
