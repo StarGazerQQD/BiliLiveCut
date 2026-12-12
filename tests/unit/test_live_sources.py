@@ -327,6 +327,43 @@ async def test_registry_timeout_cancellation_and_drain_wait_for_use() -> None:
     assert source.closed
 
 
+async def test_repeated_cancellation_and_unload_wait_for_plugin_cleanup() -> None:
+    entered, cleaning, release, finished = (asyncio.Event() for _ in range(4))
+
+    class SlowClose(Source):
+        async def get_room_info(self, room: SourceRoom) -> RoomSnapshot:
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cleaning.set()
+                await release.wait()
+                finished.set()
+            return RoomSnapshot(status=LiveStatus.UNKNOWN)
+
+        async def aclose(self) -> None:
+            assert finished.is_set()
+            await super().aclose()
+
+    registry = SourceRegistry()
+    source = SlowClose()
+    registry.register_many("demo", [source])
+    room = await registry.resolve_room("id", "sample")
+    call = asyncio.create_task(registry.get_room_info(room))
+    await asyncio.wait_for(entered.wait(), 2)
+    call.cancel()
+    await asyncio.wait_for(cleaning.wait(), 2)
+    call.cancel()
+    unload = asyncio.create_task(registry.unregister_owner("demo"))
+    await asyncio.sleep(0)
+    assert not source.closed and not call.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    await asyncio.wait_for(unload, 2)
+    assert finished.is_set() and source.closed
+
+
 async def test_registry_revalidates_mutated_headers_and_excludes_expired_streams(monkeypatch: MonkeyPatch) -> None:
     source = Source()
     registry = SourceRegistry()
