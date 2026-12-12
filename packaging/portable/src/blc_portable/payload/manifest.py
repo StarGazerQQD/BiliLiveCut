@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from blc_portable.archive.safe_zip import _safe_relative_path, normalized_member_name
 from blc_portable.project_license import PROJECT_LICENSE_ID, project_license_sha256
 
 MANIFEST_FORMAT_VERSION = 7
@@ -82,6 +83,12 @@ def validate_manifest_schema(manifest: object) -> list[str]:
     for rel_path, file_info in manifest["files"].items():
         if not isinstance(rel_path, str) or not rel_path:
             errors.append("Manifest files 包含无效路径")
+            continue
+        try:
+            if normalized_member_name(rel_path) != rel_path:
+                errors.append(f"Manifest 非规范路径: {rel_path}")
+        except RuntimeError as exc:
+            errors.append(str(exc))
             continue
         if not isinstance(file_info, dict) or set(file_info) != {"sha256", "size"}:
             errors.append(f"Manifest files[{rel_path}] 必须且只能包含 sha256/size")
@@ -468,12 +475,10 @@ def cross_verify_installed(
 
     # 检查 Manifest 中的每个文件
     for rel_path, file_info in manifest_files.items():
-        target = installed_dir / rel_path
-
-        # 路径安全检查
-        resolved = target.resolve()
-        if not str(resolved).startswith(str(installed_dir)):
-            errors.append(f"路径越界: {rel_path} -> {resolved}")
+        try:
+            target = _safe_relative_path(installed_dir, rel_path)
+        except (RuntimeError, OSError) as exc:
+            errors.append(str(exc))
             continue
 
         if not target.is_file():

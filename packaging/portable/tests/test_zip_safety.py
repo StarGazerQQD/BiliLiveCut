@@ -115,6 +115,23 @@ class TestZipExtractCount:
                 safe_extract(zf, dest)
 
 
+@pytest.mark.parametrize("member", [r"..\out-other\file", "../out-other/file", "link"])
+def test_payload_preflights_all_members(tmp_path: Path, member: str) -> None:
+    from blc_portable.payload.builder import _safe_extract_zip
+
+    payload = tmp_path / "source.zip"
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.writestr("first.txt", b"data")
+        info = zipfile.ZipInfo(member)
+        if member == "link":
+            info.external_attr = 0o120000 << 16
+        archive.writestr(info, b"target")
+    with pytest.raises(RuntimeError):
+        _safe_extract_zip(payload, tmp_path / "out")
+    assert not (tmp_path / "out/first.txt").exists()
+    assert not (tmp_path / "out-other").exists()
+
+
 class TestZipBombCount:
     """压缩炸弹文件数检测。"""
 

@@ -108,11 +108,13 @@ def _safe_relative_path(destination_root: Path, member_name: str) -> Path:
     member_name = normalized_member_name(member_name)
 
     # 安全解析
-    target = (destination_root / member_name).resolve()
     resolved_root = destination_root.resolve()
-
-    if not target.resolve().is_relative_to(resolved_root):
-        raise RuntimeError(f"Zip Slip: 路径越界 '{member_name}' -> {target}")
+    target = resolved_root / member_name
+    resolved = target.resolve()
+    if not resolved.is_relative_to(resolved_root):
+        raise RuntimeError(f"Zip Slip: 路径越界 '{member_name}' -> {resolved}")
+    if target != resolved or target.is_symlink():
+        raise RuntimeError(f"拒绝符号链接: {member_name}")
 
     return target
 

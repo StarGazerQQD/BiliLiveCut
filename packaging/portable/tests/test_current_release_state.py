@@ -198,3 +198,16 @@ def test_failed_reinstall_restores_runtime(tmp_path: Path, monkeypatch: pytest.M
     assert not pointer.with_suffix(".json.tmp").exists()
     assert not list(release.parent.glob(".backup-*"))
     assert not list(pointer.parent.glob("staging-*"))
+
+
+@pytest.mark.parametrize("name", ["../release-old/LICENSE", r"..\release-old\LICENSE", r"app\cli.py"])
+def test_installed_manifest_requires_canonical_relative_names(tmp_path: Path, name: str) -> None:
+    from blc_portable.payload.manifest import cross_verify_installed
+    from payload_helpers import manifest_for_zip
+
+    payload = tmp_path / "payload.zip"
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.write(_PORTABLE_DIR.parent.parent / "LICENSE", "LICENSE")
+    manifest = manifest_for_zip(payload)
+    manifest["files"][name] = manifest["files"].pop("LICENSE")
+    assert any("路径" in error for error in cross_verify_installed(tmp_path / "release", manifest))

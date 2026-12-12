@@ -136,30 +136,11 @@ def _safe_extract_zip(zip_path: Path, dest: Path) -> list[str]:
     :returns: 解压的文件列表。
     :raises RuntimeError: 检测到不安全路径时。
     """
-    extracted: list[str] = []
+    from blc_portable.archive.safe_zip import safe_extract
+
     dest = dest.resolve()
-
     with zipfile.ZipFile(zip_path) as zf:
-        for member in zf.namelist():
-            if member.startswith("/"):
-                raise RuntimeError(f"ZIP 包含绝对路径: {member}")
-            if ".." in member.split("/"):
-                raise RuntimeError(f"ZIP 包含路径遍历: {member}")
-            if ":" in member:
-                raise RuntimeError(f"ZIP 包含盘符: {member}")
-
-            target = (dest / member).resolve()
-            if not str(target).startswith(str(dest)):
-                raise RuntimeError(f"ZIP 路径越界: {member} -> {target}")
-
-            if member.endswith("/"):
-                target.mkdir(parents=True, exist_ok=True)
-            else:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(zf.read(member))
-                extracted.append(member)
-
-    return extracted
+        return [Path(path).relative_to(dest).as_posix() for path in safe_extract(zf, dest)]
 
 
 # ── 原生加速模块编译与注入 ─────────────────────────────────
