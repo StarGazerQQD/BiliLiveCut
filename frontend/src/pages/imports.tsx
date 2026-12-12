@@ -470,6 +470,7 @@ export default function ImportsPage() {
             <div className="space-y-4">
               {imports.map((item) => {
                 const job = obj(item.job);
+                const jobId = typeof job.id === "string" ? job.id.trim() : "";
                 const analysis = obj(item.analysis);
                 const status =
                   job.status || (!item.sealed ? "draft" : "queued");
@@ -527,6 +528,7 @@ export default function ImportsPage() {
                           </Button>
                         ) : null}
                         {Boolean(item.sealed) &&
+                          jobId &&
                           ["failed", "cancelled"].includes(
                             String(job.status),
                           ) && (
@@ -536,7 +538,7 @@ export default function ImportsPage() {
                               disabled={action.isPending}
                               onClick={() =>
                                 action.mutate({
-                                  path: `/api/recording-imports/${item.id}/start`,
+                                  path: `/api/jobs/${encodeURIComponent(jobId)}/retry`,
                                   success: "已重新提交预处理",
                                 })
                               }
