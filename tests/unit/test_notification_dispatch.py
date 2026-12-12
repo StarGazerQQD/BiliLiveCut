@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hmac
 import threading
 from typing import TYPE_CHECKING
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
@@ -32,6 +35,23 @@ def test_invalid_webhook_does_not_reach_http(url: str, monkeypatch: MonkeyPatch)
 
     monkeypatch.setattr(httpx, "post", forbidden)
     assert webhook.send_wecom("title", "body") is False
+
+
+def test_dingtalk_signature_survives_one_query_decode(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(webhook.settings, "dingtalk_webhook", "https://oapi.dingtalk.com/robot/send?tag=a&tag=b")
+    monkeypatch.setattr(webhook.settings, "dingtalk_secret", "fixture")
+    outgoing: list[str] = []
+
+    def accept(url: str, **kwargs: object) -> httpx.Response:
+        outgoing.append(url)
+        return httpx.Response(200, request=httpx.Request("POST", url), json={"errcode": 0})
+
+    monkeypatch.setattr(httpx, "post", accept)
+    assert webhook.send_dingtalk("title", "body")
+    query = parse_qs(urlsplit(outgoing[0]).query)
+    assert query["tag"] == ["a", "b"]
+    message = f"{query['timestamp'][0]}\nfixture".encode()
+    assert base64.b64decode(query["sign"][0], validate=True) == hmac.digest(b"fixture", message, "sha256")
 
 
 def test_invalid_signed_dingtalk_url_is_rejected_before_signing(monkeypatch: MonkeyPatch) -> None:
