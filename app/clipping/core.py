@@ -452,34 +452,34 @@ def _render_text_card(
     safe_font_color = font_color if re.fullmatch(r"#?[0-9a-fA-F]{3,8}", font_color or "") else "white"
     safe_bg_color = bg_color if re.fullmatch(r"#?[0-9a-fA-F]{3,8}", bg_color or "") else "black"
 
-    tf = tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False, encoding="utf-8")
-    tf.write(text)
-    tf.close()
-
-    cmd = [
-        settings.ffmpeg_path,
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-f",
-        "lavfi",
-        "-i",
-        f"color=c={safe_bg_color}:s={width}x{height}:d={duration_s}",
-        "-vf",
-        (
-            f"drawtext=textfile={_escape_filter_value(Path(tf.name).as_posix())}:"
-            f"{font_option}:"
-            f"fontcolor={safe_font_color}:fontsize={font_size}:"
-            f"x=(w-text_w)/2:y=(h-text_h)/2:"
-            f"box=1:boxcolor=black@0.4:boxborderw=20"
-        ),
-        *(options or ClipOptions.from_settings()).video_encoding_args(),
-        "-an",
-        "-y",
-        str(out_path),
-    ]
+    encoding = (options or ClipOptions.from_settings()).video_encoding_args()
     try:
-        subprocess.run(cmd, capture_output=True, check=True, timeout=60)
+        with tempfile.TemporaryDirectory(prefix="blc_title_") as directory:
+            title = Path(directory) / "title.txt"
+            title.write_text(text, encoding="utf-8")
+            cmd = [
+                settings.ffmpeg_path,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"color=c={safe_bg_color}:s={width}x{height}:d={duration_s}",
+                "-vf",
+                (
+                    f"drawtext=expansion=none:textfile={_escape_filter_value(title.as_posix())}:"
+                    f"{font_option}:"
+                    f"fontcolor={safe_font_color}:fontsize={font_size}:"
+                    f"x=(w-text_w)/2:y=(h-text_h)/2:"
+                    f"box=1:boxcolor=black@0.4:boxborderw=20"
+                ),
+                *encoding,
+                "-an",
+                "-y",
+                str(out_path),
+            ]
+            subprocess.run(cmd, capture_output=True, check=True, timeout=60)
         logger.info("标题卡已生成: {} ({}s)", out_path.name, duration_s)
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError("标题卡渲染超时（60秒）") from exc
@@ -488,11 +488,6 @@ def _render_text_card(
         error_type = classify_ffmpeg_error(exc.returncode, stderr)
         logger.warning("标题卡渲染失败 [{}]: {}", error_type.name, stderr)
         raise RuntimeError(f"标题卡渲染失败（{error_type.name}，退出码 {exc.returncode}）") from exc
-    finally:
-        try:
-            os.unlink(tf.name)
-        except OSError:
-            pass
 
 
 def _resolve_variables(text: str, vars_dict: dict[str, str]) -> str:

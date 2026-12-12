@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -15,6 +16,7 @@ from app.clipping.core import (
     _build_audio_filter,
     _build_video_filter,
     _group_srt,
+    _render_text_card,
     _run_ffmpeg_clip,
     _write_concat_list,
 )
@@ -31,6 +33,42 @@ _HAS_FFMPEG = shutil.which(settings.ffmpeg_path) is not None
 
 
 # ----------------------------- 纯逻辑 ----------------------------- #
+def test_invalid_title_encoding_leaves_no_temporary_files(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    options = ClipOptions(video_encoder="nvidia", hardware_quality=0)
+    with pytest.raises(ValueError, match="硬件编码质量"):
+        _render_text_card(tmp_path / "title.mp4", "title", 1, "Arial", 16, "white", "black", 320, 180, options=options)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.skipif(not _HAS_FFMPEG, reason="需要 FFmpeg")
+def test_title_renders_percent_text_literally(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    output = tmp_path / "card.mp4"
+    _render_text_card(output, "100% %{foo}", 0.3, "Arial", 20, "white", "black", 320, 180, options=ClipOptions())
+    assert list(tmp_path.iterdir()) == [output]
+    frame = subprocess.run(
+        [
+            settings.ffmpeg_path,
+            "-v",
+            "error",
+            "-i",
+            str(output),
+            "-frames:v",
+            "1",
+            "-pix_fmt",
+            "gray",
+            "-f",
+            "rawvideo",
+            "-",
+        ],
+        capture_output=True,
+        check=True,
+        timeout=30,
+    )
+    assert max(frame.stdout) > 180
+
+
 def test_build_audio_filter() -> None:
     """音频后处理必须在最后归零时间轴。"""
     af = _build_audio_filter(ClipOptions(loudnorm=True, remove_silence=False))
