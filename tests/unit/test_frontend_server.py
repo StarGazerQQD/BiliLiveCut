@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from app.web.frontend_server import FrontendBindError, FrontendHandler, FrontendHTTPServer
+from app.web.frontend_server import FrontendBindError, FrontendHandler, FrontendHTTPServer, _request_headers
 
 
 @pytest.mark.parametrize(
@@ -245,6 +245,46 @@ def test_backend_proxy_access_is_suppressed_but_business_logs_remain(monkeypatch
         assert messages == ["business message"]
     finally:
         application_logging.logger.remove(sink)
+
+
+@pytest.mark.parametrize("name", ["Origin", "Sec-Fetch-Site", "X-BLC-CSRF", "Cookie", "Authorization"])
+def test_proxy_protects_identity_and_origin_headers(name: str) -> None:
+    headers = http.client.HTTPMessage()
+    headers["Connection"] = "close"
+    headers["Connection"] = name
+    with pytest.raises(ValueError, match="ambiguous"):
+        _request_headers(headers)
+
+
+def test_proxy_rejects_repeated_transfer_encoding() -> None:
+    headers = http.client.HTTPMessage()
+    headers["Transfer-Encoding"] = "chunked"
+    headers["Transfer-Encoding"] = "chunked"
+    with pytest.raises(ValueError, match="ambiguous"):
+        _request_headers(headers)
+
+
+@pytest.mark.parametrize("gateway", [("127.0.0.1/32",)], indirect=True)
+def test_proxy_forwards_end_to_end_values_and_reads_entire_chain(gateway: tuple[int, list[dict[str, object]]]) -> None:
+    port, observed = gateway
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.putrequest("GET", "/api/check")
+        for index in (1, 2):
+            conn.putheader("X-Forwarded-For", f"192.0.2.{index}")
+            conn.putheader("Cookie", f"id{index}=test")
+            conn.putheader("X-Trace", str(index))
+        conn.endheaders()
+        with conn.getresponse() as response:
+            assert response.status == 200
+            response.read()
+    finally:
+        conn.close()
+    headers = observed[-1]["headers"]
+    assert isinstance(headers, http.client.HTTPMessage)
+    assert headers.get_all("X-Forwarded-For") == ["192.0.2.2"]
+    assert headers.get_all("Cookie") == ["id1=test; id2=test"]
+    assert headers.get_all("X-Trace") == ["1", "2"]
 
 
 def test_proxy_preserves_media_range_auth_csrf_and_cookies(gateway):

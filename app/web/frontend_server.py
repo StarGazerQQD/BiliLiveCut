@@ -48,6 +48,25 @@ _UI_ROUTE = re.compile(
 )
 
 
+def _request_headers(headers: http.client.HTTPMessage) -> list[tuple[str, str]]:
+    """保留端到端多值头，拒绝歧义身份及安全字段。"""
+    fields = {field.strip().lower() for line in headers.get_all("Connection", []) for field in line.split(",")}
+    single = {"host", "content-length", "transfer-encoding", "authorization", "origin", "sec-fetch-site", "x-blc-csrf"}
+    if fields & (single | {"cookie", "x-forwarded-for", "x-forwarded-proto"}) or any(
+        len(headers.get_all(name, [])) > 1 for name in single
+    ):
+        raise ValueError("ambiguous request headers")
+    ignored = (
+        _HOP_HEADERS
+        | fields
+        | {"cookie", "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip"}
+    )
+    outgoing = [(name, value) for name, value in headers.items() if name.lower() not in ignored]
+    if cookies := headers.get_all("Cookie", []):
+        outgoing.append(("Cookie", "; ".join(cookies)))
+    return outgoing
+
+
 def _response_header(key: str, value: str) -> tuple[str, str]:
     """仅转发合法的单行响应头；规范化前后不一致时拒绝整个响应。"""
     name = key.replace("\r", "").replace("\n", "")
@@ -189,18 +208,17 @@ class FrontendHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             return
         # 禁止不明确的消息边界，避免前后端对同一请求产生不同解释。
-        lengths = self.headers.get_all("Content-Length", [])
-        transfer = self.headers.get("Transfer-Encoding", "").lower()
-        if len(lengths) > 1 or (lengths and transfer) or transfer not in {"", "chunked"}:
-            self.send_error(400, "Ambiguous request framing")
-            self.close_connection = True
-            return
         try:
-            length = int(lengths[0]) if lengths else 0
-            if length < 0:
-                raise ValueError
+            headers = _request_headers(self.headers)
+            transfer = self.headers.get("Transfer-Encoding", "").strip().lower()
+            if "Transfer-Encoding" in self.headers and ("Content-Length" in self.headers or transfer != "chunked"):
+                raise ValueError("ambiguous request framing")
+            raw_length = self.headers.get("Content-Length", "0").strip()
+            if not re.fullmatch("[0-9]+", raw_length):
+                raise ValueError("invalid content length")
+            length = int(raw_length)
         except ValueError:
-            self.send_error(400, "Invalid Content-Length")
+            self.send_error(400, "Invalid request headers")
             self.close_connection = True
             return
         limit = request_body_limit(unquote(urlsplit(target).path), self.command)
@@ -213,7 +231,7 @@ class FrontendHandler(BaseHTTPRequestHandler):
         forwarded_for = self.client_address[0]
         forwarded_proto = "http"
         if trusted:
-            forwarded = self.headers.get("X-Forwarded-For", "")
+            forwarded = ",".join(self.headers.get_all("X-Forwarded-For", []))
             proto = self.headers.get("X-Forwarded-Proto", "http")
             try:
                 if not forwarded or len(self.headers.get_all("X-Forwarded-Proto", [])) > 1:
@@ -234,22 +252,13 @@ class FrontendHandler(BaseHTTPRequestHandler):
         connection = http.client.HTTPConnection(self.backend.hostname, self.backend.port or 80, timeout=600)
         started = False
         try:
-            connection_fields = {field.strip().lower() for field in self.headers.get("Connection", "").split(",")}
-            if connection_fields & {"host", "content-length", "transfer-encoding", "authorization", "cookie"}:
-                raise ValueError("invalid connection fields")
-            ignored = (
-                _HOP_HEADERS
-                | connection_fields
-                | {"forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip"}
-            )
-            headers = {key: value for key, value in self.headers.items() if key.lower() not in ignored}
-            headers["Connection"] = "close"
-            headers["X-Forwarded-For"] = forwarded_for
-            headers["X-Forwarded-Proto"] = forwarded_proto
             connection.putrequest(self.command, target, skip_host=True, skip_accept_encoding=True)
+            connection.putheader("Connection", "close")
+            connection.putheader("X-Forwarded-For", forwarded_for)
+            connection.putheader("X-Forwarded-Proto", forwarded_proto)
             if transfer:
-                headers["Transfer-Encoding"] = "chunked"
-            for key, value in headers.items():
+                connection.putheader("Transfer-Encoding", "chunked")
+            for key, value in headers:
                 connection.putheader(key, value)
             connection.endheaders()
             if transfer:
