@@ -52,8 +52,8 @@ def test_runtime_locks_are_complete_and_strict() -> None:
     py311 = _load_lock("py311")
     py312 = _load_lock("py312")
 
-    assert len(py311) == 121
-    assert len(py312) == 120
+    assert len(py311) == 120
+    assert len(py312) == 119
     assert set(py311) == set(py312) | {"audioread"}
     assert "audioread" not in py312
     assert _direct_requirement_names() <= set(py312)
@@ -106,7 +106,6 @@ def test_runtime_locks_keep_security_upgrades_pinned() -> None:
         "modelscope": "1.40.3",
         "msgpack": "1.2.4",
         "openai": "3.63.0",
-        "orjson": "3.13.0",
         "pip": "26.3",
         "pydantic": "2.14.4",
         "python-dotenv": "1.2.4",
@@ -125,6 +124,8 @@ def test_runtime_locks_keep_security_upgrades_pinned() -> None:
 
     assert {name: py311[name][0] for name in expected} == expected
     assert {name: py312[name][0] for name in expected} == expected
+    assert "orjson" not in py311
+    assert "orjson" not in py312
 
 
 def test_runtime_locks_do_not_cross_contaminate_cpython_abis() -> None:
