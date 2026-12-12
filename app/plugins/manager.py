@@ -226,6 +226,8 @@ class PluginManager:
     def update_settings(self, plugin_id: str, values: dict[str, object]) -> dict[str, object]:
         """校验并持久化已启用插件的设置。"""
         record = self._require_loaded(plugin_id)
+        if not record.manifest.settings_page:
+            raise PluginStateError("该插件未声明设置页面")
         schema = {item.key: item for item in record.schema}
         unknown = sorted(set(values) - set(schema))
         if unknown:
@@ -234,6 +236,7 @@ class PluginManager:
         for key, raw_value in values.items():
             setting_field = schema[key]
             if setting_field.kind == "password" and raw_value is None:
+                self._validate_setting_value(setting_field, raw_value)
                 validated[self._setting_key(plugin_id, key)] = json.dumps("")
                 continue
             if setting_field.kind == "password" and raw_value == "":
