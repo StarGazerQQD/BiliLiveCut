@@ -200,7 +200,7 @@ def _download_hf_model(
 def _download_ms_model(
     model_id: str,
     target_dir: Path,
-    revision: str = "v2.0.4",
+    revision: str | None,
 ) -> None:
     """从 ModelScope 下载单个模型。
 
@@ -241,11 +241,26 @@ def _download_locked_model(engine_id: str, hub: str, model_id: str, target_dir: 
         endpoints = MODELSCOPE_MIRRORS
 
         def download(endpoint: str) -> None:
-            _download_ms_model(model_id, target_dir, revision or "v2.0.4")
+            _download_ms_model(model_id, target_dir, revision)
 
     else:
         raise RuntimeError(f"Unsupported model hub for {engine_id}: {hub}")
     download_with_retry(engine=engine_id, model=model_id, revision=revision, endpoints=endpoints, operation=download)
+
+
+def _download_ms_components(engine_id: str, target_dir: Path, definition: dict[str, Any]) -> int:
+    """主仓库与各子仓库使用各自的版本，返回实际请求的仓库数。"""
+    _download_locked_model(
+        engine_id, "modelscope", definition["model_id"], target_dir, definition.get("revision") or None
+    )
+    components = definition.get("sub_models", [])
+    for sub in components:
+        sub_id = sub["model_id"]
+        sub_dir = target_dir / sub.get("target_subdir", sub_id.rsplit("/", 1)[-1])
+        sub_dir.mkdir(parents=True, exist_ok=True)
+        print(f"    下载子模型: {sub_id}")
+        _download_locked_model(engine_id, "modelscope", sub_id, sub_dir, sub.get("revision") or None)
+    return 1 + len(components)
 
 
 # ── 在线下载主入口 ────────────────────────────────────────
@@ -330,18 +345,7 @@ def download_all_engines(
                     _download_locked_model(engine_id, hub, str(engine_def["repo_id"]), target_dir, revision)
                     network_requests += 1
                 elif hub == "modelscope":
-                    revision = str(engine_def.get("revision", "v2.0.4"))
-                    _download_locked_model(engine_id, hub, str(engine_def["model_id"]), target_dir, revision)
-                    network_requests += 1
-                    for sub in engine_def.get("sub_models", []):
-                        sub_id = str(sub["model_id"])
-                        sub_rev = str(sub.get("revision", revision))
-                        sub_name = str(sub.get("target_subdir", sub_id.rsplit("/", 1)[-1]))
-                        sub_dir = target_dir / sub_name
-                        sub_dir.mkdir(parents=True, exist_ok=True)
-                        print(f"    下载子模型: {sub_id}")
-                        _download_locked_model(engine_id, hub, sub_id, sub_dir, sub_rev)
-                        network_requests += 1
+                    network_requests += _download_ms_components(engine_id, target_dir, engine_def)
                 else:
                     raise RuntimeError(f"Unsupported model hub for {engine_id}: {hub}")
             missing = _missing_required_files(target_dir, validation)

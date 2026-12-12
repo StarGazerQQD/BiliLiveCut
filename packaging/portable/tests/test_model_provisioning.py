@@ -139,6 +139,23 @@ def test_later_download_failure_preserves_earlier_engine_success(tmp_path: Path,
     assert (tmp_path / "models" / "funasr_nano").is_dir()
 
 
+@pytest.mark.parametrize(("main", "sub"), [(None, None), ("primary", None), (None, "secondary")])
+def test_independent_model_revisions(
+    tmp_path: Path, monkeypatch: MonkeyPatch, main: str | None, sub: str | None
+) -> None:
+    from blc_portable.launcher import model_downloader
+
+    calls: list[tuple[str, str | None]] = []
+
+    def snapshot(model: str, target: Path, revision: str | None, endpoint: str) -> None:
+        calls.append((model, revision))
+
+    monkeypatch.setattr(model_downloader, "download_ms_snapshot", snapshot)
+    definition = {"model_id": "root", "revision": main, "sub_models": [{"model_id": "nested", "revision": sub}]}
+    assert model_downloader._download_ms_components("engine", tmp_path, definition) == 2
+    assert calls == [("root", main), ("nested", sub)]
+
+
 def test_fingerprint_ignores_display_and_release_metadata() -> None:
     """Only immutable model content inputs affect an engine fingerprint."""
     from dataclasses import replace
