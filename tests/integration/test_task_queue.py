@@ -299,9 +299,13 @@ class TestRetry:
 
 
 def test_recover_orphans_handles_existing_task_ids(temp_db: None) -> None:
-    """孤儿恢复应正确处理标量 segment_id 查询并只补建缺失任务。"""
+    """历史任务多于 SQLite 参数上限时仍能幂等恢复。"""
+    import sqlite3
+
+    from sqlalchemy import event
+
     from app.db.entities import RawSegment, SegmentStatus, SegmentTask
-    from app.db.session import get_session
+    from app.db.session import engine, get_session
     from app.pipeline.stale_recovery import recover_orphans
 
     with get_session() as db:
@@ -313,11 +317,30 @@ def test_recover_orphans_handles_existing_task_ids(temp_db: None) -> None:
             ]
         )
 
-    recover_orphans()
+        for index in range(80):
+            db.add(RawSegment(id=4200 + index, session_id=5101, seq=index + 2, file_path=f"{index}.ts"))
+            db.add(SegmentTask(segment_id=4200 + index, session_id=5101, stage=TaskStatus.RECORDED))
+
+    limits: dict[sqlite3.Connection, int] = {}
+
+    def restrict(conn: sqlite3.Connection, *_args: object) -> None:
+        limits[conn] = conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 64)
+
+    def release(conn: sqlite3.Connection, *_args: object) -> None:
+        conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limits.pop(conn))
+
+    event.listen(engine, "checkout", restrict)
+    event.listen(engine, "checkin", release)
+    try:
+        recover_orphans()
+        recover_orphans()
+    finally:
+        event.remove(engine, "checkout", restrict)
+        event.remove(engine, "checkin", release)
 
     with get_session() as db:
         tasks = db.exec(select(SegmentTask).order_by(SegmentTask.segment_id)).all()
-        assert [task.segment_id for task in tasks] == [4101, 4102]
+        assert [task.segment_id for task in tasks] == [4101, 4102, *range(4200, 4280)]
 
 
 # ════════════════════════════════════════════════════

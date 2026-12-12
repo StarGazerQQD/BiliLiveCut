@@ -214,11 +214,11 @@ def recover_orphans() -> None:
 
     recover_stale()
     with get_session() as db:
-        existing_ids = set(db.exec(select(SegmentTask.segment_id)).all())
+        assigned = select(SegmentTask.segment_id).where(SegmentTask.segment_id == RawSegment.id).exists()
         orphan_segs = db.exec(
             select(RawSegment).where(
                 RawSegment.status == OldStatus.RECORDED,
-                ~RawSegment.id.in_(existing_ids) if existing_ids else True,
+                ~assigned,
             )
         ).all()
         for seg in orphan_segs:
