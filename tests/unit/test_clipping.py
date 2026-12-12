@@ -354,7 +354,21 @@ def test_lossless_source_export_rebases_video_without_dropping_packets(
 
     source_video_packets = _stream_packet_count(source, "v:0")
     source_audio_packets = _stream_packet_count(source, "a:0")
-    output = transcript_service.remux_transcript_source(transcript_id)
+    from app.core.media_usage import media_cleanup_scope
+
+    run = subprocess.run
+    protected: list[bool] = []
+
+    def inspect_read(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        if "-movflags" in command:
+            with media_cleanup_scope() as exclusive:
+                protected.append(not exclusive)
+        return run(command, **kwargs)
+
+    with monkeypatch.context() as guard:
+        guard.setattr(subprocess, "run", inspect_read)
+        output = transcript_service.remux_transcript_source(transcript_id)
+    assert protected == [True]
     stream_start, first_frame_pts = _video_start_times(output)
 
     assert output.parent == (storage_root / "clips" / "session_1" / "source_exports").resolve()

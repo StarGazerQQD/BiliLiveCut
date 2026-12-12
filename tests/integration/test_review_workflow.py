@@ -1014,6 +1014,48 @@ def test_review_preview_render_uses_server_generated_temporary_path(
     assert "987654" not in rendered_paths[0].name
 
 
+def test_waveform_holds_media_reference_and_preview_lock_for_cached_video(
+    temp_db: None, pcm_wav: Path, monkeypatch: MonkeyPatch
+) -> None:
+    import shutil
+    import subprocess
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.core.media_usage import media_cleanup_scope
+    from app.db.entities import HighlightCandidate
+    from app.db.session import get_session
+    from app.web.routers import review_router
+
+    cid = _seed_candidate()
+    with get_session() as db:
+        candidate = db.get(HighlightCandidate, cid)
+        assert candidate is not None
+        preview = review_router._review_preview_path(cid, candidate.start_ts, candidate.end_ts)
+    preview.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(pcm_wav, preview)
+    run = subprocess.run
+    checks: list[tuple[bool, bool]] = []
+
+    def competing_writer() -> tuple[bool, bool]:
+        lock = review_router._preview_lock(cid)
+        acquired = lock.acquire(blocking=False)
+        if acquired:
+            lock.release()
+        with media_cleanup_scope() as exclusive:
+            return acquired, exclusive
+
+    def inspect_read(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        with ThreadPoolExecutor(1) as pool:
+            checks.append(pool.submit(competing_writer).result(timeout=5))
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", inspect_read)
+    waveform = review_router.get_waveform(cid, 64)
+    assert len(waveform["peaks"]) == 64
+    assert checks == [(False, False)]
+    assert competing_writer() == (True, True)
+
+
 def test_review_preview_errors_do_not_expose_internal_details(
     review_client: TestClient,
     monkeypatch: MonkeyPatch,
