@@ -330,6 +330,15 @@ class TestCythonRound2Parity:
         words = [(36_000.1234, 36_001.3579, "测试")]
         assert native.group_srt_blocks(words) == fallback.group_srt_blocks(words)
 
+    @pytest.mark.parametrize("invalid", [None, 123, b"abc", ["字"]])
+    def test_srt_rejects_non_text_before_aggregation(self, invalid: object) -> None:
+        from app.accelerators.python_fallback import speedups_round2 as fallback
+
+        for backend in (fallback, self._native_module()):
+            if backend is not None:
+                with pytest.raises(TypeError):
+                    backend.group_srt_blocks([(0.0, 0.1, "正常"), (0.1, 0.5, invalid)])
+
     def test_line_gap_matches_fallback(self) -> None:
         """Cython 和 Python 实现使用相同的停顿断句阈值。"""
         native = self._native_module()

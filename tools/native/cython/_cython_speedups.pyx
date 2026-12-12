@@ -586,7 +586,10 @@ def group_srt_blocks(
         item = words[i]
         start = PyFloat_AsDouble(item[0])
         end = PyFloat_AsDouble(item[1])
-        word_text = <str>item[2]
+        text = item[2]
+        if not isinstance(text, str):
+            raise TypeError("SRT 词条文本必须为字符串")
+        word_text = str.__str__(text)
 
         if cur_text_str and (
             len(cur_text_str) + len(word_text) > max_chars
