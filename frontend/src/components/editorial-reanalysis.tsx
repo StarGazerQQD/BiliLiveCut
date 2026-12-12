@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Link, useLocation } from "react-router";
-import { send, useApi, useAction, type Schemas } from "@/api/client";
+import {
+  allowsAutomaticRefresh,
+  send,
+  useApi,
+  useAction,
+  type Schemas,
+} from "@/api/client";
 import { obj, text, rows } from "@/lib/data";
 import { Button } from "@/components/ui/button";
 import { ConfirmButton, Status } from "@/components/workbench";
@@ -76,9 +82,11 @@ export function EditorialReanalysis({ sessionId }: { sessionId: number }) {
   const selectionChanged =
     eligible.length !== selected.length ||
     eligible.some((key) => !selected.includes(key));
-  const active = ["queued", "running", "cancelling"].includes(
-    text(obj(job.data).status, accepted?.status || ""),
-  );
+  const active =
+    allowsAutomaticRefresh(job.error) &&
+    ["queued", "running", "cancelling"].includes(
+      text(obj(job.data).status, accepted?.status || ""),
+    );
   const canRun =
     !!prepared &&
     selected.length > 0 &&
@@ -250,10 +258,27 @@ export function EditorialReanalysis({ sessionId }: { sessionId: number }) {
         >
           <p>
             作业 {accepted.job_id} ·{" "}
-            <Status value={obj(job.data).status || accepted.status} />
+            {job.isError ? (
+              "状态未知"
+            ) : (
+              <Status value={obj(job.data).status || accepted.status} />
+            )}
           </p>
           {job.isError ? (
-            <p role="alert">状态读取失败：{job.error.message}</p>
+            <div>
+              <p role="alert">
+                状态读取失败：{job.error.message}
+                。请先核对任务队列，避免重复提交。
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={job.isFetching}
+                onClick={() => void job.refetch()}
+              >
+                重新读取状态
+              </Button>
+            </div>
           ) : (
             <p>{text(obj(job.data).message, "正在读取作业状态")}</p>
           )}

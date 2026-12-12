@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { send, useApi } from "@/api/client";
+import { allowsAutomaticRefresh, send, useApi } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
@@ -43,6 +43,7 @@ export function StorageRebuild() {
   const result = job.data?.result;
   const running =
     !!jobId &&
+    allowsAutomaticRefresh(job.error) &&
     !["succeeded", "cancelled", "failed"].includes(job.data?.status || "");
 
   async function submit(event: FormEvent) {
@@ -134,6 +135,19 @@ export function StorageRebuild() {
             <Button type="submit">生成新库</Button>
           </div>
         </fieldset>
+        {jobId && job.isError && (
+          <div>
+            <p>作业 {jobId} 的状态未知，请先核对任务队列，避免重复提交。</p>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={job.isFetching}
+              onClick={() => void job.refetch()}
+            >
+              重新读取状态
+            </Button>
+          </div>
+        )}
         <div role="status" className="break-all text-sm">
           {error ||
             job.data?.error ||
