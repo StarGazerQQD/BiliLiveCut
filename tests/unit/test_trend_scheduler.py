@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -108,6 +109,43 @@ async def test_run_once_collects_when_not_paused(temp_db: None, monkeypatch: Mon
     sched.pause_for_recording()
     await sched._run_once(datetime.now())
     assert len(calls) == 1
+
+
+async def test_failed_collection_respects_interval_until_next_attempt(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    from app.analysis import llm
+    from app.core.configuration import ConfigurationChange, save_configuration
+    from app.trends import scheduler
+
+    save_configuration(
+        ConfigurationChange(
+            values={
+                "trend_enabled": True,
+                "trend_schedule_enabled": True,
+                "trend_schedule_start": "00:00",
+                "trend_schedule_end": "00:00",
+                "trend_schedule_interval_min": 15,
+            }
+        )
+    )
+    now = 1_800_000_000.0
+    calls: list[float] = []
+
+    def fetch(*args: object, **kwargs: object) -> str:
+        calls.append(now)
+        if len(calls) == 1:
+            raise TimeoutError("model timeout")
+        return '[{"source":"web","title":"trend","heat":80}]'
+
+    monkeypatch.setattr(scheduler, "time", SimpleNamespace(time=lambda: now))
+    monkeypatch.setattr(llm, "call_trend_search", fetch)
+    sched = TrendScheduler()
+    await sched._tick()
+    now += 30
+    await sched._tick()
+    assert len(calls) == 1 and sched.status()["last_run_at"] is None
+    now += 870
+    await sched._tick()
+    assert len(calls) == 2 and sched.status()["last_saved"] == 1
 
 
 def test_update_schedule_settings_validation(temp_db: None) -> None:

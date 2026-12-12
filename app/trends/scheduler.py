@@ -83,7 +83,7 @@ class TrendScheduler:
         self._task: asyncio.Task[None] | None = None
         self._recording_active: Callable[[], bool] = lambda: False
         self._paused_by_recording = False
-        self._last_run_ts = 0.0
+        self._last_attempt_ts = 0.0
         self._last_run_at: datetime | None = None
         self._last_saved = 0
         self._collecting = False
@@ -167,7 +167,7 @@ class TrendScheduler:
         now_min = now.hour * 60 + now.minute
         if not in_window(now_min, start_min, end_min):
             return
-        if not should_run(time.time(), self._last_run_ts, interval_s):
+        if not should_run(time.time(), self._last_attempt_ts, interval_s):
             return
         await self._run_once(now)
 
@@ -183,13 +183,14 @@ class TrendScheduler:
         self._collecting = True
         try:
             saved = await run_sync(partial(collect_and_save, ""))
-            self._last_run_ts = time.time()
             self._last_run_at = now
             self._last_saved = saved
             logger.info("网感定时采集完成,新增/更新 {} 条。", saved)
         except Exception as exc:  # noqa: BLE001
             logger.warning("网感定时采集失败: {}", exc)
         finally:
+            # 失败后也等待配置的采集间隔，保留最近一次成功记录。
+            self._last_attempt_ts = time.time()
             self._collecting = False
 
     def _read_cfg(self) -> tuple[int, int, float]:
