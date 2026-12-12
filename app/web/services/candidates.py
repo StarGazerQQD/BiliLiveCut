@@ -277,15 +277,31 @@ def approve_candidate_sync(
     return clip.id if clip else None
 
 
+class CandidateInUseError(ValueError):
+    """候选仍被事件、成品或历史记录引用。"""
+
+
 def delete_candidate(candidate_id: int) -> None:
     """删除候选。
 
     :param candidate_id: 候选 id。
     """
+    from app.db.entities import FinalClip, HighlightEvent, HotspotEvent, SegmentTask, ThresholdFeedback
+
     with get_session() as db:
         cand = db.get(HighlightCandidate, candidate_id)
-        if cand is not None:
-            db.delete(cand)
+        if cand is None:
+            return
+        for model, label in (
+            (HighlightEvent, "高光事件"),
+            (HotspotEvent, "热点事件"),
+            (FinalClip, "成品"),
+            (SegmentTask, "分段任务"),
+            (ThresholdFeedback, "阈值反馈"),
+        ):
+            if db.exec(select(model.id).where(model.candidate_id == candidate_id).limit(1)).first() is not None:
+                raise CandidateInUseError(f"候选仍关联{label}，无法删除")
+        db.delete(cand)
 
 
 def list_candidates(limit: int = 50, status: str | None = None) -> list[dict[str, Any]]:

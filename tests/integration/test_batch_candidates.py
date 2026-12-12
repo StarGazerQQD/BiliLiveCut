@@ -47,3 +47,28 @@ def test_batch_publish_resolves_only_unambiguous_candidate_clip(temp_db: None) -
     directory = session_upload_dir(None)
     assert json.loads((directory / "clip_10.json").read_bytes())["candidate_id"] == 1
     assert not (directory / "clip_1.json").exists()
+
+
+def test_delete_preserves_references_and_continues_with_unlinked_candidates(temp_db: None) -> None:
+    from app.db.entities import HighlightEvent
+    from app.web.main import app
+
+    with get_session() as db:
+        db.add_all([_candidate(cid) for cid in (1, 2, 3)])
+        db.flush()
+        db.add(HighlightEvent(id=7, candidate_id=1, session_id=1))
+        db.add(FinalClip(id=8, candidate_id=2, file_path="clip.mp4"))
+    with TestClient(app) as client:
+        response = client.delete("/api/candidates/1")
+        assert response.status_code == 409
+        assert "高光事件" in response.json()["detail"]
+        batch = client.post("/api/candidates/batch", json={"action": "delete", "candidate_ids": [1, 2, 3]})
+    assert batch.status_code == 200
+    assert [item["candidate_id"] for item in batch.json()["failed"]] == [1, 2]
+    assert batch.json()["success"] == [{"candidate_id": 3, "status": "deleted"}]
+    with get_session() as db:
+        assert db.get(HighlightEvent, 7).candidate_id == 1
+        assert db.get(FinalClip, 8).candidate_id == 2
+        assert db.get(HighlightCandidate, 1)
+        assert db.get(HighlightCandidate, 2)
+        assert db.get(HighlightCandidate, 3) is None
