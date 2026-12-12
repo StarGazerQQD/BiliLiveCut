@@ -257,6 +257,29 @@ def test_absolute_expiry_applies_despite_activity(auth_store: AuthStore) -> None
         assert auth_store.session(token) is None
 
 
+def test_read_checks_do_not_need_writer_lock(auth_store: AuthStore) -> None:
+    token = auth_store.authenticate("admin", PASSWORD, {}, "local", create_session=True)["token"]
+    with auth_store.connect():
+        assert not auth_store.state()["setup_required"]
+        assert auth_store.session(token, touch=False)
+        assert auth_store.admin_authorized(session=token)
+
+
+def test_password_computation_allows_reset_and_rejects_stale_result(auth_store: AuthStore) -> None:
+    import hashlib
+
+    original = hashlib.pbkdf2_hmac
+
+    def reset_during_hash(name: str, password: bytes, salt: bytes, iterations: int) -> bytes:
+        auth_store.reset()
+        return original(name, password, salt, iterations)
+
+    with patch.object(hashlib, "pbkdf2_hmac", reset_during_hash), pytest.raises(AuthError, match="凭据已变更"):
+        auth_store.authenticate("admin", PASSWORD, {}, "local", create_session=True)
+    with auth_store.connect(write=False) as db:
+        assert db.execute("SELECT count(*) FROM sessions").fetchone()[0] == 0
+
+
 def test_status_poll_does_not_extend_idle_timeout(auth_store: AuthStore) -> None:
     with patch("app.core.docker_auth.time.time", return_value=1000):
         token = auth_store.authenticate("admin", PASSWORD, {}, "local", create_session=True)["token"]
