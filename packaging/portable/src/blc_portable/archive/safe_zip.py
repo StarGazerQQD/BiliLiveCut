@@ -11,9 +11,10 @@
 
 from __future__ import annotations
 
-import lzma
+import copy
 import stat
 import zipfile
+import zlib
 from collections.abc import Generator
 from pathlib import Path
 
@@ -198,6 +199,12 @@ def iter_archive_members(
     members: list[tuple[zipfile.ZipInfo, Path]] = []
 
     for info in zf.infolist():
+        if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            raise RuntimeError(f"不支持的 ZIP 压缩方式: {info.filename}")
+        if (info.compress_type == zipfile.ZIP_STORED and info.file_size != info.compress_size) or (
+            info.file_size and not info.compress_size
+        ):
+            raise RuntimeError(f"ZIP 成员大小无效: {info.filename}")
         if info.orig_filename != info.filename:
             raise RuntimeError(f"ZIP 成员名包含空字符: {info.orig_filename!r}")
         # 符号链接检查
@@ -257,6 +264,31 @@ def iter_archive_members(
     yield from members
 
 
+def member_chunks(
+    zf: zipfile.ZipFile, info: zipfile.ZipInfo, budget: int, chunk_size: int = DEFAULT_CHUNK_SIZE
+) -> Generator[bytes, None, None]:
+    """限制每次读取，并确认实际输出与预检声明的长度一致。"""
+    if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) or chunk_size <= 0:
+        raise RuntimeError(f"不支持的 ZIP 压缩方式或读取块大小: {info.filename}")
+    # ZipExtFile 会在声明长度处截断，额外允许一个字节以识别超长数据。
+    probe = copy.copy(info)
+    probe.file_size += 1
+    remaining = min(info.file_size, budget)
+    count = 0
+    try:
+        with zf.open(probe) as src:
+            while chunk := src.read(min(remaining + 1, chunk_size, DEFAULT_CHUNK_SIZE)):
+                remaining -= len(chunk)
+                if remaining < 0:
+                    raise RuntimeError(f"ZIP 实际解压大小超限: {info.filename}")
+                count += len(chunk)
+                yield chunk
+    except (zlib.error, EOFError, zipfile.BadZipFile) as exc:
+        raise RuntimeError(f"损坏的 ZIP 压缩数据: {info.filename}: {exc}") from exc
+    if count != info.file_size:
+        raise RuntimeError(f"ZIP 成员实际大小不符: {info.filename}")
+
+
 def safe_extract(
     zf: zipfile.ZipFile,
     destination_root: Path,
@@ -280,6 +312,7 @@ def safe_extract(
     """
     destination_root.mkdir(parents=True, exist_ok=True)
     extracted: list[str] = []
+    remaining = max_total_size
 
     for info, target in iter_archive_members(
         zf,
@@ -292,19 +325,9 @@ def safe_extract(
         target.parent.mkdir(parents=True, exist_ok=True)
 
         # 流式解压 — 分块读写，避免大文件整读入内存
-        with zf.open(info) as src, open(target, "wb") as dst:
-            while True:
-                try:
-                    chunk = src.read(chunk_size)
-                except lzma.LZMAError as exc:
-                    raise RuntimeError(f"损坏的 ZIP 压缩数据: {info.filename}") from exc
-                except OSError as exc:
-                    if exc.errno is not None:
-                        raise
-                    # BZIP2 解码器用无 errno 的 OSError 表示坏压缩流。
-                    raise RuntimeError(f"损坏的 ZIP 压缩数据: {info.filename}") from exc
-                if not chunk:
-                    break
+        with open(target, "wb") as dst:
+            for chunk in member_chunks(zf, info, min(max_single_file, remaining), chunk_size):
+                remaining -= len(chunk)
                 dst.write(chunk)
 
         extracted.append(str(target))
