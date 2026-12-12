@@ -110,16 +110,25 @@ class PluginManager:
     async def stop(self) -> None:
         """按当前加载状态停用所有插件但保留持久化开关。"""
         async with self._lock:
+            self._started = False
+            failures: dict[str, PluginError] = {}
             for record in list(self._records.values()):
                 if record.loaded:
-                    await self._deactivate(record)
-            self._started = False
+                    try:
+                        await self._deactivate(record)
+                    except PluginError as exc:
+                        failures[record.manifest.id] = exc
+            if failures:
+                raise PluginStateError(f"以下插件尚未完成收尾，请重试停用：{', '.join(failures)}") from next(
+                    iter(failures.values())
+                )
 
     async def refresh(self) -> list[dict[str, object]]:
         """重新扫描目录，并按已保存状态装载新出现的插件。"""
         async with self._lock:
             discovery = self._discover()
             previous = self._records
+            merged: dict[str, _PluginRecord] = {}
 
             for plugin_id, record in previous.items():
                 replacement = discovery.records.get(plugin_id)
@@ -129,10 +138,15 @@ class PluginManager:
                     and replacement.directory == record.directory
                 )
                 if record.loaded and not unchanged:
-                    await self._deactivate(record)
+                    try:
+                        await self._deactivate(record)
+                    except PluginError as exc:
+                        merged[plugin_id] = record
+                        discovery.errors.append({"directory": plugin_id, "error": str(exc)})
 
-            merged: dict[str, _PluginRecord] = {}
             for plugin_id, record in discovery.records.items():
+                if plugin_id in merged:
+                    continue
                 old = previous.get(plugin_id)
                 if old is not None and old.manifest == record.manifest and old.directory == record.directory:
                     old.enabled = self._enabled_setting(plugin_id)

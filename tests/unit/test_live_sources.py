@@ -592,8 +592,14 @@ async def test_drain_cancels_inflight_before_close_and_fixes_descriptor_ownershi
     assert source.closed and registry.available("bilibili") and not registry.available("sample")
 
 
-async def test_source_close_errors_are_redacted_and_registration_retained(temp_db: None, tmp_path: Path) -> None:
+@pytest.mark.parametrize("refresh", [True, False])
+async def test_source_close_errors_are_redacted_and_registration_retained(
+    temp_db: None, tmp_path: Path, refresh: bool
+) -> None:
+    from tests.unit.test_plugins import _write_plugin
+
     directory = write_source_plugin(tmp_path)
+    other = _write_plugin(tmp_path, "z-other")
     entry = directory / "main.py"
     entry.write_text(
         entry.read_text(encoding="utf-8").replace(
@@ -604,11 +610,23 @@ async def test_source_close_errors_are_redacted_and_registration_retained(temp_d
     manager = PluginManager(tmp_path)
     await manager.start()
     await manager.set_enabled("source-demo", True)
+    await manager.set_enabled("z-other", True)
     with pytest.raises(PluginStateError) as failure:
         await manager.set_enabled("source-demo", False)
     assert "secret-token" not in str(failure.value)
     assert manager.descriptor("source-demo")["loaded"]
     assert not manager.sources.available("external")
+    if refresh:
+        (directory / "plugin.json").unlink()
+        (other / "plugin.json").unlink()
+        await manager.refresh()
+        assert manager.list_payload()["scan_errors"][0]["directory"] == "source-demo"
+    else:
+        with pytest.raises(PluginStateError, match="收尾"):
+            await manager.stop()
+        assert not manager._started
+    assert (other / "disabled.txt").exists()
+    assert manager.descriptor("source-demo")["loaded"]
     # 失败不能卸载仍在排空的模块；取消本次测试实例的关闭故障后重试。
     module = sys.modules["_bililivecut_plugin_source_demo"]
 
