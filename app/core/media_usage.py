@@ -13,7 +13,7 @@ from typing import BinaryIO
 
 from filelock import ReadWriteLock, Timeout
 from loguru import logger
-from sqlmodel import select
+from sqlmodel import col, select
 
 from app.core.paths import resolve_storage_path, storage_root, to_storage_relative
 from app.db import session as database
@@ -128,7 +128,9 @@ def media_in_use() -> bool:
     """在业务会话外探测旧媒体登记，短事务仅删除已确认过期的原登记。"""
     root = (storage_root() / ".media_usage").resolve()
     with get_session(operation="media_usage_snapshot") as db:
-        rows = db.exec(select(AppSetting.key, AppSetting.value).where(AppSetting.key.startswith(_PREFIX))).all()
+        rows = db.exec(
+            select(AppSetting.key, AppSetting.value).where(col(AppSetting.key).startswith(_PREFIX, autoescape=True))
+        ).all()
     stale: list[tuple[str, str]] = []
     for key, value in rows:
         try:
