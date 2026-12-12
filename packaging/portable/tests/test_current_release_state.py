@@ -1,6 +1,7 @@
 """拒绝旧发行的安装及续传记录，保留当前版本完整验证。"""
 
 import json
+import os
 import subprocess
 import sys
 import zipfile
@@ -160,3 +161,40 @@ def test_runtime_checks_installed_identity_and_contents(
     for verify in (verify_runtime, verify_runtime_files):
         ok, errors = verify(tmp_path)
         assert not ok and change in errors[0]
+
+
+@pytest.mark.parametrize("failure", ["directory", "pointer"])
+def test_failed_reinstall_restores_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    from blc_portable.runtime.installer import install_from_payload
+    from payload_helpers import manifest_for_zip
+
+    payload = tmp_path / "payload.zip"
+    with zipfile.ZipFile(payload, "w") as archive:
+        for name in ("app/cli.py", "pyproject.toml", "LICENSE"):
+            archive.write(_PORTABLE_DIR.parent.parent / name, name)
+    manifest = manifest_for_zip(payload)
+    args = (tmp_path, payload, manifest, manifest["payload_sha256"], RELEASE_VERSION, SOURCE_COMMIT_SHORT)
+    release = install_from_payload(*args)
+    pointer = tmp_path / "runtime/current.json"
+    before = pointer.read_bytes()
+    sentinel = release / "original"
+    sentinel.write_bytes(b"preserve")
+    replace = os.replace
+
+    def fail_switch(src: Path, dst: Path) -> None:
+        if dst == release and src.name.startswith("staging-"):
+            assert (src / "payload_manifest.json").is_file()
+            if failure == "directory":
+                raise OSError("directory failed")
+        if dst == pointer and failure == "pointer":
+            raise OSError("pointer failed")
+        replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", fail_switch)
+    with pytest.raises(OSError, match=f"{failure} failed"):
+        install_from_payload(*args)
+    assert pointer.read_bytes() == before
+    assert sentinel.read_bytes() == b"preserve"
+    assert not pointer.with_suffix(".json.tmp").exists()
+    assert not list(release.parent.glob(".backup-*"))
+    assert not list(pointer.parent.glob("staging-*"))

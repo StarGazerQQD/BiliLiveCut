@@ -98,8 +98,7 @@ def install_from_payload(
     staging = get_runtime_dir(app_root) / f"staging-{uuid.uuid4().hex[:12]}"
     release_dir = releases_dir / content_release_id
 
-    if staging.exists():
-        shutil.rmtree(staging)
+    backup = releases_dir / f".backup-{uuid.uuid4().hex}"
 
     from blc_portable.archive.locks import FileLock, get_runtime_lock_path
     from blc_portable.archive.safe_zip import safe_extract
@@ -107,9 +106,11 @@ def install_from_payload(
     lock = FileLock(get_runtime_lock_path(app_root))
 
     with lock.acquire(timeout=120):
+        staging.mkdir(parents=True, exist_ok=False)
+        target_replaced = False
+        previous_saved = False
+        activated = False
         try:
-            staging.mkdir(parents=True, exist_ok=True)
-
             # 安全解压
             actual_extracted: set[str] = set()
             with zipfile.ZipFile(zip_path) as zf:
@@ -137,17 +138,18 @@ def install_from_payload(
                     f"Extracted file count mismatch: extracted={len(actual_extracted)} manifest={file_count}"
                 )
 
-            # 原子 rename
-            releases_dir.mkdir(parents=True, exist_ok=True)
-            if release_dir.exists():
-                shutil.rmtree(release_dir)
-            replace_with_retry(staging, release_dir)
-
-            installed_manifest_path = release_dir / "payload_manifest.json"
+            installed_manifest_path = staging / "payload_manifest.json"
             installed_manifest_path.write_text(
                 json.dumps(manifest, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
+            manifest_sha256 = compute_file_sha256(installed_manifest_path)
+            releases_dir.mkdir(parents=True, exist_ok=True)
+            if release_dir.exists():
+                replace_with_retry(release_dir, backup)
+                previous_saved = True
+            replace_with_retry(staging, release_dir)
+            target_replaced = True
 
             # 写入 current.json
             from .activation import write_current_json
@@ -160,13 +162,19 @@ def install_from_payload(
                 source_commit_short=expected_commit,
                 builder_commit=manifest["builder_commit"],
                 payload_sha256=actual_hash,
-                manifest_sha256=compute_file_sha256(installed_manifest_path),
+                manifest_sha256=manifest_sha256,
             )
-
-        except Exception:
+            activated = True
+        finally:
+            if not activated:
+                if target_replaced:
+                    replace_with_retry(release_dir, staging)
+                if previous_saved:
+                    replace_with_retry(backup, release_dir)
+            elif previous_saved:
+                shutil.rmtree(backup)
             if staging.exists():
                 shutil.rmtree(staging)
-            raise
 
     print(f"  Release installed: {release_dir}")
     return release_dir
