@@ -9,10 +9,11 @@ import secrets
 import sqlite3
 import stat
 import sys
+import tempfile
 import time
 import unicodedata
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 ITERATIONS = 600_000
@@ -92,37 +93,41 @@ class AuthStore:
         finally:
             db.close()
 
-    def create(self) -> None:
-        """初始化私有文件与固定 Schema；不覆盖现有或损坏的认证数据。"""
+    @contextmanager
+    def _boot_transaction(self) -> Iterator[tuple[sqlite3.Connection, bool]]:
+        """首次启动在私有目录完成建表与身份写入，关闭连接后才发布完整数据库。"""
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         _private_path(self.path.parent, directory=True)
-        created = False
-        try:
-            descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            pass
-        else:
-            os.close(descriptor)
-            created = True
-        with self.connect() as db:
-            if not created:
+        if self.path.exists() or self.path.is_symlink():
+            with self.connect() as db:
                 if db.execute("PRAGMA user_version").fetchone()[0] != 1:
                     raise RuntimeError("认证库为空、损坏或格式未知，请恢复备份，不会自动覆盖。")
                 self._row(db)
-                return
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS identity (id INTEGER PRIMARY KEY CHECK(id=1), "
-                "mode TEXT NOT NULL, verifier TEXT NOT NULL, setup_hash TEXT NOT NULL, setup_expires REAL NOT NULL)"
-            )
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, username TEXT NOT NULL, "
-                "role TEXT NOT NULL, csrf TEXT NOT NULL, created REAL NOT NULL, seen REAL NOT NULL)"
-            )
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS failures "
-                "(ip TEXT PRIMARY KEY, count INTEGER NOT NULL, started REAL NOT NULL)"
-            )
-            db.execute("PRAGMA user_version = 1")
+                yield db, False
+            return
+        with tempfile.TemporaryDirectory(dir=self.path.parent) as staging:
+            path = Path(staging) / self.path.name
+            path.touch(mode=0o600, exist_ok=False)
+            with closing(sqlite3.connect(path)) as db, db:
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN IMMEDIATE")
+                db.execute(
+                    "CREATE TABLE identity (id INTEGER PRIMARY KEY CHECK(id=1), "
+                    "mode TEXT NOT NULL, verifier TEXT NOT NULL, setup_hash TEXT NOT NULL, setup_expires REAL NOT NULL)"
+                )
+                db.execute(
+                    "CREATE TABLE sessions (token TEXT PRIMARY KEY, username TEXT NOT NULL, "
+                    "role TEXT NOT NULL, csrf TEXT NOT NULL, created REAL NOT NULL, seen REAL NOT NULL)"
+                )
+                db.execute("CREATE TABLE failures (ip TEXT PRIMARY KEY, count INTEGER NOT NULL, started REAL NOT NULL)")
+                db.execute("PRAGMA user_version = 1")
+                yield db, True
+                self._row(db)
+            # Windows 的 rename 拒绝覆盖，POSIX 使用同卷硬链接获得相同保证。
+            if os.name == "nt":
+                path.rename(self.path)
+            else:
+                os.link(path, self.path)
 
     @staticmethod
     def _row(db: sqlite3.Connection) -> sqlite3.Row:
@@ -138,9 +143,8 @@ class AuthStore:
 
     def boot(self, configured_password: str, legacy_password: str | None = None) -> str | None:
         """入口调用：保留已设密码，迁移旧密码，轮换未使用的初始化码并撤销旧会话。"""
-        self.create()
-        with self.connect() as db:
-            row = db.execute("SELECT * FROM identity WHERE id=1").fetchone()
+        with self._boot_transaction() as (db, created):
+            row = None if created else self._row(db)
             db.execute("DELETE FROM sessions")
             # 重启不清除失败冷却，避免通过反复重启绕过登录限流。
             if configured_password.strip():

@@ -413,6 +413,29 @@ async def test_explicit_authorization_cannot_fall_back_to_admin_cookie(browser: 
     assert (await browser.get("/api/dashboard", headers={"Authorization": "Basic invalid"})).status_code == 400
 
 
+def test_interrupted_boot_never_publishes_empty_identity(tmp_path: Path) -> None:
+    import sqlite3
+
+    store = AuthStore(tmp_path)
+    with pytest.raises(sqlite3.OperationalError):
+        with store._boot_transaction() as (db, created):
+            assert created and not store.path.exists()
+            db.execute("INSERT INTO unavailable VALUES (1)")
+    assert not list(store.path.parent.iterdir())
+    assert store.boot("") is not None
+    assert store.state()["setup_required"]
+
+
+def test_first_boot_does_not_replace_concurrently_published_identity(tmp_path: Path) -> None:
+    store = AuthStore(tmp_path)
+    with pytest.raises(FileExistsError):
+        with store._boot_transaction() as (db, created):
+            assert created
+            store._setup(db)
+            store.boot(PASSWORD)
+    assert store.state()["managed_by_environment"]
+
+
 @pytest.mark.parametrize("contents", [b"", b"not-a-sqlite-file"])
 def test_existing_invalid_store_is_never_overwritten(tmp_path: Path, contents: bytes) -> None:
     import sqlite3
