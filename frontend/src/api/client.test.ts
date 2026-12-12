@@ -25,6 +25,63 @@ function mockResponse(
   return request;
 }
 describe("API authentication and backoff", () => {
+  it.each([200, 401, 403, 413, 429])(
+    "preserves HTTP handling for non-JSON uploads (%i)",
+    async (status) => {
+      class Upload {
+        status = status;
+        responseText = "<html/>";
+        upload = {};
+        open() {}
+        setRequestHeader() {}
+        getResponseHeader(key: string) {
+          return key === "Retry-After" ? "30" : "1";
+        }
+        onload = () => {};
+        onloadend = () => {};
+        send() {
+          this.onload();
+          this.onloadend();
+        }
+      }
+      vi.stubGlobal("XMLHttpRequest", Upload);
+      const { upload, getPauseUntil } = await import("./client");
+      await expect(
+        upload(
+          "/api/upload",
+          new File([], "clip.ts"),
+          vi.fn(),
+          new AbortController().signal,
+        ),
+      ).rejects.toMatchObject({
+        name: "ApiError",
+        status: status === 200 ? 502 : status,
+        retryAfter: status === 429 ? 30 : 0,
+      });
+      expect(auth.expireAuth).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
+      expect(auth.refreshAuth).toHaveBeenCalledTimes(status === 403 ? 1 : 0);
+      expect(getPauseUntil() > Date.now()).toBe(status === 429);
+    },
+  );
+  it.each([200, 401, 503])(
+    "reports malformed API responses with an API status (%i)",
+    async (status) => {
+      vi.stubGlobal(
+        "fetch",
+        async () =>
+          new Response("{", {
+            status,
+            headers: { "Content-Type": "application/json" },
+          }),
+      );
+      const { api } = await import("./client");
+      await expect(api("/api/dashboard")).rejects.toMatchObject({
+        name: "ApiError",
+        status: status === 200 ? 502 : status,
+      });
+      expect(auth.expireAuth).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
+    },
+  );
   it("expires the session on 401 without replaying a write", async () => {
     const fetch = mockResponse(401, "expired");
     const { send } = await import("./client");

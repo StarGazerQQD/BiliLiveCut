@@ -76,6 +76,11 @@ def _subdir(name: str) -> Path:
     return path
 
 
+def journal_dir() -> Path:
+    """返回当前存储根下的发布回执目录。"""
+    return _subdir("journal")
+
+
 def raw_dir() -> Path:
     """当前新场次的原片根目录。"""
     path = RecordingStorage.base(settings.storage_raw_dir or "raw", storage_root())

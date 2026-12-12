@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -135,30 +136,11 @@ def _safe_extract_zip(zip_path: Path, dest: Path) -> list[str]:
     :returns: 解压的文件列表。
     :raises RuntimeError: 检测到不安全路径时。
     """
-    extracted: list[str] = []
+    from blc_portable.archive.safe_zip import safe_extract
+
     dest = dest.resolve()
-
     with zipfile.ZipFile(zip_path) as zf:
-        for member in zf.namelist():
-            if member.startswith("/"):
-                raise RuntimeError(f"ZIP 包含绝对路径: {member}")
-            if ".." in member.split("/"):
-                raise RuntimeError(f"ZIP 包含路径遍历: {member}")
-            if ":" in member:
-                raise RuntimeError(f"ZIP 包含盘符: {member}")
-
-            target = (dest / member).resolve()
-            if not str(target).startswith(str(dest)):
-                raise RuntimeError(f"ZIP 路径越界: {member} -> {target}")
-
-            if member.endswith("/"):
-                target.mkdir(parents=True, exist_ok=True)
-            else:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(zf.read(member))
-                extracted.append(member)
-
-    return extracted
+        return [Path(path).relative_to(dest).as_posix() for path in safe_extract(zf, dest)]
 
 
 # ── 原生加速模块编译与注入 ─────────────────────────────────
@@ -179,26 +161,32 @@ def _expected_windows_native_modules(accelerator_dir: Path) -> dict[str, Path]:
         "c": accelerator_dir / f"_c_speedups{suffix}",
         "cython": accelerator_dir / f"_cython_speedups{suffix}",
         "repeat": accelerator_dir / f"_repeat_speedups{suffix}",
-        "rust": accelerator_dir / "_rust_speedups.pyd",
+        "rust": accelerator_dir / f"_rust_speedups{suffix}",
     }
 
 
 def _compile_and_copy_native_modules(staging_dir: Path) -> dict[str, bool]:
-    """编译 C/Cython/C++/Rust 原生加速模块并复制到 staging 目录。"""
-    import subprocess as _sp
-
-    repo_root = PORTABLE_ROOT.parent.parent
-    accelerator_dir = repo_root / "app" / "accelerators"
-    staging_accelerators = staging_dir / "app" / "accelerators"
-    staging_accelerators.mkdir(parents=True, exist_ok=True)
-    results = {"c": False, "cython": False, "repeat": False, "rust": False}
-
+    """只从已冻结的源码编译，隔离编译副产物和开发目录。"""
     if TARGET_PLATFORM != "win_x64":
         raise RuntimeError(f"不支持的 Payload 目标平台：{TARGET_PLATFORM}")
     if sys.platform != "win32":
         raise RuntimeError(f"{TARGET_PLATFORM} Payload 必须在 Windows 构建，当前平台为 {sys.platform}")
 
-    expected = _expected_windows_native_modules(accelerator_dir)
+    with tempfile.TemporaryDirectory(prefix="blc-native-") as temporary:
+        root = Path(temporary)
+        for file in ("setup.py", "setup_c.py", "pyproject.toml", "README.md"):
+            shutil.copy2(staging_dir / file, root / file)
+        for directory in ("app", "tools/native"):
+            shutil.copytree(staging_dir / directory, root / directory)
+        return _build_snapshot_extensions(root, staging_dir / "app" / "accelerators")
+
+
+def _build_snapshot_extensions(repo_root: Path, staging_accelerators: Path) -> dict[str, bool]:
+    """编译并检测快照的本机路径和 ABI，仅复制本轮生成的模块。"""
+    import subprocess as _sp
+
+    results = {"c": False, "cython": False, "repeat": False, "rust": False}
+    expected = _expected_windows_native_modules(repo_root / "app" / "accelerators")
     # 构建返回零仍须生成新文件；旧产物不能冒充本次成功。
     for artifact in expected.values():
         artifact.unlink(missing_ok=True)
@@ -275,7 +263,7 @@ def _compile_and_copy_native_modules(staging_dir: Path) -> dict[str, bool]:
         raise RuntimeError(f"Windows Payload 缺少必需原生模块：{', '.join(missing_required)}")
 
     # 只复制当前 ABI 的已验证 Windows 产物；禁止混入旧 ABI 或其他平台文件。
-    private_roots = {str(path.resolve()) for path in (repo_root, Path.home())}
+    private_roots = {str(path.resolve()) for path in (repo_root, PORTABLE_ROOT.parent.parent, Path.home())}
     private_roots.update(prefix.replace("\\", "/") for prefix in tuple(private_roots))
     for name, source in expected.items():
         if not results[name]:
@@ -340,18 +328,15 @@ def build_payload(
     _logger.info("Step 1: Extracting source from %s", SOURCE_COMMIT_SHORT)
     extract_report = extract_source(SOURCE_COMMIT_FULL, staging_dir)
 
-    # Step 2.5: 编译并注入原生加速模块
-    _logger.info("Step 2.5: Compiling native extensions...")
-    native_results = _compile_and_copy_native_modules(staging_dir)
-    _logger.info("Native module results: %s", native_results)
-
-    # Step 3: 验证业务文件未被非受控修改
-    _logger.info("Step 3: Verifying source origin")
+    _logger.info("Step 2: Verifying source origin")
     verify_source_origin(staging_dir, SOURCE_COMMIT_FULL)
 
     from version_loader import stamp_distribution
 
     stamp_distribution(staging_dir)
+    _logger.info("Step 3: Compiling native extensions...")
+    native_results = _compile_and_copy_native_modules(staging_dir)
+    _logger.info("Native module results: %s", native_results)
     _build_frontend(staging_dir)
 
     # Step 4: 收集统一文件集合
@@ -417,6 +402,7 @@ def build_payload(
 
         # 完全相同的构建流程
         extract_source(SOURCE_COMMIT_FULL, verify_staging)
+        verify_source_origin(verify_staging, SOURCE_COMMIT_FULL)
         stamp_distribution(verify_staging)
         _compile_and_copy_native_modules(verify_staging)
         _build_frontend(verify_staging)

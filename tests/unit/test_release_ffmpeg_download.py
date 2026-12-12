@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import shutil
 import subprocess
@@ -21,17 +22,32 @@ if TYPE_CHECKING:
 
 
 def _build_ffmpeg_fixture(path: Path) -> None:
-    """创建同时兼容 BtbN/Gyan 目录结构的最小 ZIP。"""
+    """创建符合 Gyan 目录结构的最小 ZIP。"""
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as package:
         package.writestr("ffmpeg-fixture/bin/ffmpeg.exe", b"ffmpeg-binary")
         package.writestr("ffmpeg-fixture/bin/ffprobe.exe", b"ffprobe-binary")
 
 
-def test_download_retries_primary_then_validates_and_uses_fallback(tmp_path: Path) -> None:
+def test_valid_zip_with_unpinned_digest_keeps_existing_installation(tmp_path: Path) -> None:
+    def download(url: str, destination: Path, timeout_s: float) -> None:
+        _build_ffmpeg_fixture(destination)
+
+    output = tmp_path / "bin"
+    output.mkdir()
+    existing = output / "ffmpeg.exe"
+    existing.write_bytes(b"installed")
+    with pytest.raises(RuntimeError, match="SHA-256"):
+        download_release_ffmpeg.download_release_ffmpeg(output, attempts=1, download=download)
+    assert list(output.iterdir()) == [existing]
+    assert existing.read_bytes() == b"installed"
+
+
+def test_download_retries_primary_then_validates_and_uses_fallback(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
     """主源持续 504、备用源首包损坏时仍应重试并只落盘完整文件。"""
     fixture = tmp_path / "fixture.zip"
     output_dir = tmp_path / "bin"
     _build_ffmpeg_fixture(fixture)
+    monkeypatch.setattr(download_release_ffmpeg, "ARCHIVE_SHA256", hashlib.sha256(fixture.read_bytes()).hexdigest())
     calls: list[tuple[str, float]] = []
     sleeps: list[float] = []
     per_url_attempts: dict[str, int] = {}
@@ -98,6 +114,7 @@ def test_main_reconfigures_narrow_windows_console_before_logging(
     fixture = tmp_path / "fixture.zip"
     output_dir = tmp_path / "bin"
     _build_ffmpeg_fixture(fixture)
+    monkeypatch.setattr(download_release_ffmpeg, "ARCHIVE_SHA256", hashlib.sha256(fixture.read_bytes()).hexdigest())
     stdout_bytes = io.BytesIO()
     stderr_bytes = io.BytesIO()
     stdout = io.TextIOWrapper(stdout_bytes, encoding="cp1252", errors="strict")
@@ -234,6 +251,7 @@ def test_failed_download_returns_nonzero_without_ci_export(
 def test_main_verifies_download_before_exporting_ci_environment(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
     fixture = tmp_path / "fixture.zip"
     _build_ffmpeg_fixture(fixture)
+    monkeypatch.setattr(download_release_ffmpeg, "ARCHIVE_SHA256", hashlib.sha256(fixture.read_bytes()).hexdigest())
 
     def download(url: str, destination: Path, timeout_s: float) -> None:
         shutil.copyfile(fixture, destination)

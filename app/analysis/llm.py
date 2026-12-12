@@ -1303,6 +1303,7 @@ class _StructuredAttemptResult(Generic[_Result]):
     output_truncated: bool = False
     body: str | None = field(default=None, repr=False)
     issues: list[OutputIssue] = field(default_factory=list)
+    connection_rejected: bool = False
 
 
 def _output_issues(reason: str, feedback: dict[str, object]) -> list[OutputIssue]:
@@ -1427,6 +1428,7 @@ def _structured_attempt(
     request_id = None
     retry_after_s = None
     invalid_response = None
+    connection_rejected = False
     body = None
     issues: list[OutputIssue] = []
     repair_feedback: dict[str, object] = {}
@@ -1521,6 +1523,7 @@ def _structured_attempt(
             error = "unsupported_format"
         elif exc.status_code in {401, 403}:
             error = "unauthorized"
+            connection_rejected = True
         else:
             error = "rate_limited" if exc.status_code == 429 else "provider_error"
     except APIConnectionError as exc:
@@ -1576,6 +1579,7 @@ def _structured_attempt(
             if error is not None
             else []
         ),
+        connection_rejected=connection_rejected,
     )
 
 
@@ -1677,7 +1681,11 @@ def call_structured(
         if not providers:
             return StructuredCallResult(value=None, error="disabled")
         last: StructuredCallResult[_Result] = StructuredCallResult(value=None, error="provider_error")
+        rejected: set[str] = set()
         for provider in providers:
+            connection = provider.connection_id or provider.id
+            if connection in rejected:
+                continue
             repairing = False
             repair_reason = ""
             repair_input: str | None = None
@@ -1770,6 +1778,16 @@ def call_structured(
                     repair_attachment,
                 )
                 last = attempt.result
+                if attempt.connection_rejected:
+                    try:
+                        if provider.authorize is not None:
+                            provider.authorize()
+                    except ModelAuthorizationError:
+                        outputs.clear()
+                        return StructuredCallResult(value=None, error="unauthorized")
+                    outputs.append((budget.request_count, attempt))
+                    rejected.add(connection)
+                    break
                 if last.error in {"cancelled", "unauthorized", "evidence_changed"}:
                     outputs.clear()
                     if last.error == "unauthorized" and budget.request_count > previous_count:
@@ -2025,21 +2043,19 @@ def extract_json_array(raw: str) -> list[object] | None:
 def extract_json(raw: str) -> dict | None:
     """从模型输出中鲁棒地抽取首个 JSON 对象。
 
-    容错处理:剥离 ```json 代码围栏,定位首尾花括号。
+    从第一个左花括号开始解析一个完整对象，保留字符串中的代码围栏。
 
     :param raw: 模型原始输出。
     :returns: 解析出的字典;失败返回 ``None``。
     """
-    text = raw.strip()
-    if "```" in text:
-        text = text.replace("```json", "").replace("```", "").strip()
-    start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end == -1:
+    start = raw.find("{")
+    if start == -1:
         return None
     try:
-        return json.loads(text[start : end + 1])
+        value, _ = json.JSONDecoder().raw_decode(raw, start)
     except json.JSONDecodeError:
         return None
+    return value if isinstance(value, dict) else None
 
 
 _TRANSCRIPT_REFINEMENT_PROMPT = """你是一名中文直播内容编辑。请整理下面这一段自动语音识别文本。

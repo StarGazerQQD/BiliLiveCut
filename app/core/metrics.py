@@ -24,6 +24,7 @@ from app.core.sanitize import safe_exception_summary
 from app.core.supervisor import remaining_shutdown
 
 _collector_lock = threading.Lock()
+_data_lock = threading.Lock()
 _collector_thread: threading.Thread | None = None
 _collector_stop = threading.Event()
 
@@ -95,10 +96,11 @@ def set_task_counts(
     :param completed: 已完成数。
     :param failed: 失败数。
     """
-    _latest_snapshot.tasks_queued = queued
-    _latest_snapshot.tasks_processing = processing
-    _latest_snapshot.tasks_completed = completed
-    _latest_snapshot.tasks_failed = failed
+    with _data_lock:
+        _latest_snapshot.tasks_queued = queued
+        _latest_snapshot.tasks_processing = processing
+        _latest_snapshot.tasks_completed = completed
+        _latest_snapshot.tasks_failed = failed
 
 
 def record_asr_time(ms: float) -> None:
@@ -106,7 +108,8 @@ def record_asr_time(ms: float) -> None:
 
     :param ms: 耗时 (毫秒)。
     """
-    _asr_times.append(ms)
+    with _data_lock:
+        _asr_times.append(ms)
 
 
 def record_render_time(ms: float) -> None:
@@ -114,7 +117,8 @@ def record_render_time(ms: float) -> None:
 
     :param ms: 耗时 (毫秒)。
     """
-    _render_times.append(ms)
+    with _data_lock:
+        _render_times.append(ms)
 
 
 def record_upload_time(ms: float) -> None:
@@ -122,7 +126,8 @@ def record_upload_time(ms: float) -> None:
 
     :param ms: 耗时 (毫秒)。
     """
-    _upload_times.append(ms)
+    with _data_lock:
+        _upload_times.append(ms)
 
 
 def record_lock_wait(ms: float) -> None:
@@ -130,7 +135,8 @@ def record_lock_wait(ms: float) -> None:
 
     :param ms: 等待时间 (毫秒)。
     """
-    _lock_waits.append(ms)
+    with _data_lock:
+        _lock_waits.append(ms)
 
 
 def set_worker_count(count: int) -> None:
@@ -139,7 +145,8 @@ def set_worker_count(count: int) -> None:
     :param count: Worker 数量。
     """
     global _active_workers
-    _active_workers = count
+    with _data_lock:
+        _active_workers = count
 
 
 def set_recording_count(count: int) -> None:
@@ -148,7 +155,8 @@ def set_recording_count(count: int) -> None:
     :param count: 录制数量。
     """
     global _active_recordings
-    _active_recordings = count
+    with _data_lock:
+        _active_recordings = count
 
 
 def add_recording_hours(hours: float) -> None:
@@ -157,7 +165,8 @@ def add_recording_hours(hours: float) -> None:
     :param hours: 时长 (小时)。
     """
     global _recording_hours
-    _recording_hours += hours
+    with _data_lock:
+        _recording_hours += hours
 
 
 def _avg(values: deque[float]) -> float:
@@ -178,17 +187,18 @@ def snapshot() -> MetricsSnapshot:
     """
     global _disk_error
     snap = MetricsSnapshot(timestamp=time.time())
-    snap.tasks_queued = _latest_snapshot.tasks_queued
-    snap.tasks_processing = _latest_snapshot.tasks_processing
-    snap.tasks_completed = _latest_snapshot.tasks_completed
-    snap.tasks_failed = _latest_snapshot.tasks_failed
-    snap.active_workers = _active_workers
-    snap.active_recordings = _active_recordings
-    snap.total_recording_hours = round(_recording_hours, 1)
-    snap.asr_avg_ms = round(_avg(_asr_times), 1)
-    snap.render_avg_ms = round(_avg(_render_times), 1)
-    snap.upload_avg_ms = round(_avg(_upload_times), 1)
-    snap.db_lock_wait_avg_ms = round(_avg(_lock_waits), 1)
+    with _data_lock:
+        snap.tasks_queued = _latest_snapshot.tasks_queued
+        snap.tasks_processing = _latest_snapshot.tasks_processing
+        snap.tasks_completed = _latest_snapshot.tasks_completed
+        snap.tasks_failed = _latest_snapshot.tasks_failed
+        snap.active_workers = _active_workers
+        snap.active_recordings = _active_recordings
+        snap.total_recording_hours = round(_recording_hours, 1)
+        snap.asr_avg_ms = round(_avg(_asr_times), 1)
+        snap.render_avg_ms = round(_avg(_render_times), 1)
+        snap.upload_avg_ms = round(_avg(_upload_times), 1)
+        snap.db_lock_wait_avg_ms = round(_avg(_lock_waits), 1)
 
     # 磁盘信息
     try:
@@ -202,14 +212,14 @@ def snapshot() -> MetricsSnapshot:
         snap.disk_raw_gb = get_directory_size(raw_dir())
     except Exception as exc:  # noqa: BLE001 — 指标采样失败不应阻断业务
         snap.disk_error = safe_exception_summary(exc)
-        if snap.disk_error != _disk_error:
-            logger.warning("磁盘指标采集失败: {}", snap.disk_error)
-    if _disk_error is not None and snap.disk_error is None:
+    with _data_lock:
+        previous_error = _disk_error
+        _disk_error = snap.disk_error
+        _history.append(snap)
+    if snap.disk_error is not None and snap.disk_error != previous_error:
+        logger.warning("磁盘指标采集失败: {}", snap.disk_error)
+    if previous_error is not None and snap.disk_error is None:
         logger.info("磁盘指标采集已恢复")
-    _disk_error = snap.disk_error
-
-    # 入历史
-    _history.append(snap)
 
     return snap
 
@@ -262,7 +272,10 @@ def get_history(limit: int = 60) -> list[dict]:
     :param limit: 最多返回条数。
     :returns: 指标字典列表。
     """
-    items = list(_history)[-limit:]
+    if limit <= 0:
+        return []
+    with _data_lock:
+        items = list(_history)[-limit:]
     return [
         {
             "timestamp": s.timestamp,

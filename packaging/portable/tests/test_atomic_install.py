@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -133,6 +135,36 @@ class TestAtomicInstall:
         with tempfile.TemporaryDirectory() as tmpdir:
             ok, _ = check_installed_models(Path(tmpdir) / "nonexistent")
             assert not ok
+
+    @pytest.mark.parametrize("locked", ["backup", "activation", "rollback"])
+    def test_lock_failure_preserves_installed_engine(
+        self, tmp_path: Path, monkeypatch: MonkeyPatch, locked: str
+    ) -> None:
+        from blc_portable.engine_pack.installer import install_engine_from_staging
+
+        target = tmp_path / "models" / "funasr_nano"
+        source = tmp_path / "staging" / "funasr_nano"
+        for directory, content in ((target, "old"), (source, "new")):
+            directory.mkdir(parents=True)
+            (directory / "model.bin").write_text(content)
+        replace = os.replace
+
+        def locked_replace(src: Path, dst: Path) -> None:
+            if (locked == "backup" and src == target) or (
+                locked != "backup" and dst == target and (".incoming-" in src.name or locked == "rollback")
+            ):
+                raise PermissionError(13, "engine locked", str(src))
+            replace(src, dst)
+
+        monkeypatch.setattr(os, "replace", locked_replace)
+        with pytest.raises(PermissionError, match="engine locked"):
+            install_engine_from_staging(tmp_path, "funasr_nano", source)
+        if locked != "rollback":
+            assert (source / "model.bin").read_text() == "new"
+        shutil.rmtree(source.parent)
+        if locked == "rollback":
+            (target,) = target.parent.glob(".funasr_nano.backup-*")
+        assert (target / "model.bin").read_text() == "old"
 
     def test_rollback_on_manifest_failure(self, monkeypatch: MonkeyPatch) -> None:
         from blc_portable.engine_pack import installer  # noqa: E402

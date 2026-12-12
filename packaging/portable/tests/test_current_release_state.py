@@ -1,6 +1,8 @@
 """拒绝旧发行的安装及续传记录，保留当前版本完整验证。"""
 
 import json
+import os
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -21,6 +23,16 @@ def test_payload_core_schema_matches_business_database() -> None:
     from app.db.schema import CURRENT_SCHEMA_VERSION
 
     assert _get_core_api_level() == CURRENT_SCHEMA_VERSION
+
+
+def test_payload_refuses_unsupported_compression_before_content_validation(tmp_path: Path) -> None:
+    from blc_portable.payload.manifest import validate_manifest
+    from payload_helpers import manifest_for_zip
+
+    payload = tmp_path / "archive.zip"
+    with zipfile.ZipFile(payload, "w", compression=zipfile.ZIP_LZMA) as archive:
+        archive.write(_PORTABLE_DIR.parent.parent / "LICENSE", "LICENSE")
+    assert any("压缩方式" in message for message in validate_manifest(manifest_for_zip(payload), payload))
 
 
 def test_payload_rejects_wrong_core_schema(tmp_path: Path) -> None:
@@ -104,3 +116,108 @@ def test_runtime_entrypoints_reject_old_release(tmp_path: Path, field: str, valu
     assert get_current_release_dir(tmp_path) is None
     ok, errors = verify_runtime(tmp_path)
     assert not ok and errors
+
+
+@pytest.mark.parametrize("change", ["architecture", "manifest_sha256", "file", "startup"])
+def test_runtime_checks_installed_identity_and_contents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    from blc_portable import runtime
+    from blc_portable.runtime.installer import install_from_payload
+    from blc_portable.runtime.verifier import verify_runtime, verify_runtime_files
+    from payload_helpers import manifest_for_zip
+
+    payload = tmp_path / "source.zip"
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.write(_PORTABLE_DIR.parent.parent / "LICENSE", "LICENSE")
+        archive.writestr("app/cli.py", b"pass")
+        archive.writestr("pyproject.toml", b"[project]")
+    manifest = manifest_for_zip(payload)
+    embedded = tmp_path / "payload_manifest.json"
+    embedded.write_text(json.dumps(manifest), encoding="utf-8")
+    release = install_from_payload(
+        tmp_path, payload, manifest, manifest["payload_sha256"], RELEASE_VERSION, SOURCE_COMMIT_SHORT
+    )
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    assert runtime.get_current_release_dir(tmp_path) == release
+    assert verify_runtime(tmp_path) == verify_runtime_files(tmp_path) == (True, [])
+    if change == "startup":
+        from blc_portable.launcher.main import _python_environment
+
+        monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+        for _ in range(2):
+            subprocess.run(
+                [sys.executable, "-S", "-c", "import cli"],
+                cwd=release / "app",
+                env=_python_environment(),
+                check=True,
+                timeout=20,
+            )
+            assert verify_runtime_files(tmp_path) == (True, [])
+        return
+    if change == "file":
+        (release / "app/cli.py").write_bytes(b"None")
+        assert not verify_runtime_files(tmp_path)[0]
+        return
+    if change == "architecture":
+        path = runtime.get_current_json_path(tmp_path)
+        info = json.loads(path.read_bytes())
+        info["architecture"] = "invalid"
+        path.write_text(json.dumps(info), encoding="utf-8")
+    else:
+        (release / "payload_manifest.json").write_bytes(embedded.read_bytes())
+    assert runtime.get_current_release_dir(tmp_path) is None
+    for verify in (verify_runtime, verify_runtime_files):
+        ok, errors = verify(tmp_path)
+        assert not ok and change in errors[0]
+
+
+@pytest.mark.parametrize("failure", ["directory", "pointer"])
+def test_failed_reinstall_restores_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    from blc_portable.runtime.installer import install_from_payload
+    from payload_helpers import manifest_for_zip
+
+    payload = tmp_path / "payload.zip"
+    with zipfile.ZipFile(payload, "w") as archive:
+        for name in ("app/cli.py", "pyproject.toml", "LICENSE"):
+            archive.write(_PORTABLE_DIR.parent.parent / name, name)
+    manifest = manifest_for_zip(payload)
+    args = (tmp_path, payload, manifest, manifest["payload_sha256"], RELEASE_VERSION, SOURCE_COMMIT_SHORT)
+    release = install_from_payload(*args)
+    pointer = tmp_path / "runtime/current.json"
+    before = pointer.read_bytes()
+    sentinel = release / "original"
+    sentinel.write_bytes(b"preserve")
+    replace = os.replace
+
+    def fail_switch(src: Path, dst: Path) -> None:
+        if dst == release and src.name.startswith("staging-"):
+            assert (src / "payload_manifest.json").is_file()
+            if failure == "directory":
+                raise OSError("directory failed")
+        if dst == pointer and failure == "pointer":
+            raise OSError("pointer failed")
+        replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", fail_switch)
+    with pytest.raises(OSError, match=f"{failure} failed"):
+        install_from_payload(*args)
+    assert pointer.read_bytes() == before
+    assert sentinel.read_bytes() == b"preserve"
+    assert not pointer.with_suffix(".json.tmp").exists()
+    assert not list(release.parent.glob(".backup-*"))
+    assert not list(pointer.parent.glob("staging-*"))
+
+
+@pytest.mark.parametrize("name", ["../release-old/LICENSE", r"..\release-old\LICENSE", r"app\cli.py"])
+def test_installed_manifest_requires_canonical_relative_names(tmp_path: Path, name: str) -> None:
+    from blc_portable.payload.manifest import cross_verify_installed
+    from payload_helpers import manifest_for_zip
+
+    payload = tmp_path / "payload.zip"
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.write(_PORTABLE_DIR.parent.parent / "LICENSE", "LICENSE")
+    manifest = manifest_for_zip(payload)
+    manifest["files"][name] = manifest["files"].pop("LICENSE")
+    assert any("路径" in error for error in cross_verify_installed(tmp_path / "release", manifest))

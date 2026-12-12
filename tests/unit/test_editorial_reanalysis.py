@@ -383,6 +383,52 @@ def test_restore_compares_exact_version_and_protects_approval(
             restore(db, sid, first.group, 1, "before", 3, "丙")
 
 
+def test_unapplied_explanation_only_skips_its_own_target(
+    temp_db: None, pcm_wav: Path, monkeypatch: MonkeyPatch
+) -> None:
+    import httpx
+
+    from app.analysis.llm_providers import load_providers, save_providers
+
+    first_id, _ = _seed(pcm_wav)
+    with get_session() as db:
+        first = db.get(HotspotEvent, first_id)
+        assert first is not None
+        second = HotspotEvent(**first.model_dump(exclude={"id", "event_key"}), event_key="second-target")
+        db.add(second)
+        db.flush()
+        second_id = second.id
+    _service(monkeypatch, "reject")
+    with get_session() as db:
+        original = db.get(HotspotEvent, first_id).features_json
+
+    transport_send = httpx.AsyncHTTPTransport.handle_async_request
+    failed = False
+
+    async def send(transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        nonlocal failed
+        if not failed and '"verdict"' not in json.loads(request.content)["messages"][0]["content"]:
+            failed = True
+            return httpx.Response(403, json={"error": {"message": "controlled explanation failure"}})
+        return await transport_send(transport, request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    targets = sorted(_targets(), key=lambda target: target.source_id)
+    drafts = compute_reanalysis(targets, cancelled=lambda: False)
+    assert drafts[0].payload is not None and drafts[0].payload["enrichment"].error == "unauthorized"
+    providers = load_providers()
+    providers[0].api_key = "rotated-fixture"
+    save_providers(providers)
+    with get_session() as db:
+        result = commit_reanalysis(db, drafts)
+    assert failed and result["updated"] == 1 and result["skipped"] == 1, result
+    assert result["targets"][0] == {"key": targets[0].key, "status": "skipped", "reason": "enrichment_not_applied"}
+    with get_session() as db:
+        assert db.get(HotspotEvent, first_id).features_json == original
+        current = json.loads(db.get(HotspotEvent, second_id).features_json)
+        assert current["event_enrichment"]["status"] == "succeeded"
+
+
 def test_reanalysis_batch_shares_attempt_budget(
     temp_db: None,
     pcm_wav: Path,

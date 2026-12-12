@@ -15,27 +15,8 @@ from fastapi.responses import JSONResponse
 from app.core.docker_auth import AuthError
 from app.core.sanitize import safe_exception_summary
 from app.sources.bilibili.login import QrLoginError
-from app.web.login_handler import get_cookie_info, get_login_status, start_login
+from app.web.login_handler import LoginBusy, LoginThrottled, browser_logins, get_cookie_info
 from app.web.qr_login import LoginTask, qr_logins
-
-_LOGIN_FAILURES: dict[str, list[float]] = {}
-_MAX_LOGIN_ATTEMPTS = 5
-_LOGIN_WINDOW_S = 300
-
-
-def _check_login_rate(ip: str) -> bool:
-    now = _login_time.time()
-    timestamps = _LOGIN_FAILURES.get(ip, [])
-    _LOGIN_FAILURES[ip] = [t for t in timestamps if now - t <= _LOGIN_WINDOW_S]
-    return len(_LOGIN_FAILURES[ip]) < _MAX_LOGIN_ATTEMPTS
-
-
-def _record_login_failure(ip: str) -> None:
-    now = _login_time.time()
-    if ip not in _LOGIN_FAILURES:
-        _LOGIN_FAILURES[ip] = []
-    _LOGIN_FAILURES[ip].append(now)
-
 
 router = APIRouter()
 
@@ -189,13 +170,27 @@ def cookie_status() -> dict[str, Any]:
 @router.post("/login")
 def login_start(request: Request) -> dict[str, Any]:
     """启动一次浏览器登录流程（Playwright）,返回任务 ID 供前端轮询。"""
+    from app.web import main
+    from app.web.login_handler import _save_cookie
+
     ip = request.client.host if request.client else "unknown"
-    if not _check_login_rate(ip):
-        raise HTTPException(status_code=429, detail="登录尝试过于频繁,请稍后再试")
+    store = main._DOCKER_AUTH
+    session = getattr(request.state, "auth_session", "")
+    version = getattr(request.state, "auth_credential_version", "")
+
+    def persist(cookie: str) -> None:
+        if store is None:
+            _save_cookie(cookie)
+        else:
+            store.run_admin_action(lambda: _save_cookie(cookie), session=session, credential_version=version)
+
     try:
-        return start_login()
-    except Exception as exc:
-        _record_login_failure(ip)
+        return browser_logins.start(ip, persist)
+    except LoginThrottled as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except LoginBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (RuntimeError, OSError) as exc:
         raise HTTPException(status_code=500, detail=safe_exception_summary(exc)) from exc
 
 
@@ -208,7 +203,7 @@ def login_status(task_id: int) -> dict[str, Any]:
     - ``done``: 登录成功,Cookie 已保存
     - 含 ``error`` 时表示登录失败
     """
-    return get_login_status(task_id)
+    return browser_logins.status(task_id)
 
 
 @router.post("/login/clear")

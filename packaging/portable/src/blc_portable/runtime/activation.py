@@ -44,8 +44,11 @@ def write_current_json(
     tmp = get_runtime_dir(app_root) / "current.json.tmp"
     target = get_runtime_dir(app_root) / "current.json"
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp.write_text(json.dumps(current_info, ensure_ascii=False, indent=2), encoding="utf-8")
-    replace_with_retry(tmp, target)
+    try:
+        tmp.write_text(json.dumps(current_info, ensure_ascii=False, indent=2), encoding="utf-8")
+        replace_with_retry(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def read_current_json(app_root: Path) -> dict[str, Any] | None:

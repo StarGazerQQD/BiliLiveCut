@@ -32,6 +32,12 @@ from app.jobs.contracts import (
 JobHandler = Callable[[JobContext, dict[str, JsonValue]], dict[str, JsonValue] | None]
 
 
+class _AttemptEvent(threading.Event):
+    def __init__(self, number: int) -> None:
+        super().__init__()
+        self.number = number
+
+
 class JobManager:
     """调度已注册的领域处理器，不决定业务结果或执行 SQL。"""
 
@@ -41,7 +47,7 @@ class JobManager:
         self._max_concurrency = max_concurrency
         self._semaphore: asyncio.Semaphore | None = None
         self._tasks: dict[str, asyncio.Task[None]] = {}
-        self._cancel_events: dict[str, threading.Event] = {}
+        self._cancel_events: dict[str, _AttemptEvent] = {}
         self._cancellable_jobs: set[str] = set()
         self._stop_task: asyncio.Task[None] | None = None
         self._handlers: dict[str, JobHandler] = {}
@@ -194,7 +200,7 @@ class JobManager:
         """事务内封锁结果提交后通知处理器退出。"""
         job = job_store.cancel(job_id, actor, is_admin=is_admin)
         event = self._cancel_events.get(job_id)
-        if event is not None:
+        if event is not None and event.number == job["attempt"]:
             event.set()
         return job
 
@@ -239,6 +245,8 @@ class JobManager:
         async with self._semaphore:
             if self._stopping:
                 return
+            event = _AttemptEvent(attempt.number)
+            self._cancel_events[attempt.job_id] = event
             try:
                 job = await run_sync(partial(job_store.claim, attempt), lambda _job: job_store.fail(attempt, None))
             except JobSuperseded:
@@ -254,8 +262,6 @@ class JobManager:
             if handler is None:
                 await asyncio.to_thread(job_store.fail, attempt, "作业处理器不可用")
                 return
-            event = threading.Event()
-            self._cancel_events[attempt.job_id] = event
             if job["cancellable_while_running"]:
                 self._cancellable_jobs.add(attempt.job_id)
             context = JobContext(attempt.job_id, event, attempt.number)

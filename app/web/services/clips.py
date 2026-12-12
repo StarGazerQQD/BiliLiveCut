@@ -14,6 +14,7 @@ from app.core.media_usage import media_reference_scope
 from app.core.osutil import open_path
 from app.core.paths import clips_dir, session_clips_dir
 from app.db.entities import (
+    CandidateStatus,
     ClipStatus,
     FinalClip,
     HighlightCandidate,
@@ -30,14 +31,41 @@ def publish_clip(clip_id: int) -> dict[str, Any]:
     :returns: 结果摘要(是否进入上传)。
     :raises ValueError: 切片不存在时。
     """
-    from app.publishing.copywriter import export_manifest
-
     with get_session() as db:
         clip = db.get(FinalClip, clip_id)
         if clip is None:
             raise ValueError(f"切片不存在: id={clip_id}")
         clip.status = ClipStatus.READY
         db.add(clip)
+    return _export_ready_clip(clip_id)
+
+
+@media_reference_scope()
+def publish_candidate(candidate_id: int) -> dict[str, Any]:
+    """仅当候选有唯一成品时才允许按候选发布，避免猜测多版本的选择。"""
+    with get_session() as db:
+        candidate = db.get(HighlightCandidate, candidate_id)
+        if candidate is None or candidate.status in (
+            CandidateStatus.REJECTED,
+            CandidateStatus.CLEANED,
+            CandidateStatus.MERGED,
+        ):
+            raise ValueError("候选不存在或当前状态不可发布")
+        clips = db.exec(select(FinalClip).where(FinalClip.candidate_id == candidate_id).limit(2)).all()
+        if len(clips) != 1:
+            raise ValueError("候选尚无成品" if not clips else "候选有多个成品，请选择具体成品发布")
+        clip = clips[0]
+        clip_id = clip.id
+        if clip_id is None or clip.status not in (ClipStatus.GENERATED, ClipStatus.REVIEWING, ClipStatus.READY):
+            raise ValueError("成品当前状态不可发布")
+        clip.status = ClipStatus.READY
+        db.add(clip)
+    return {"clip_id": clip_id, **_export_ready_clip(clip_id)}
+
+
+def _export_ready_clip(clip_id: int) -> dict[str, Any]:
+    from app.publishing.copywriter import export_manifest
+
     export_manifest(clip_id)
 
     if settings_store.upload_active():

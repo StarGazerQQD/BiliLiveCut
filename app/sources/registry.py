@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
+from app.core.async_cleanup import complete_cleanup
 from app.plugins.live_source import (
     DanmakuSource,
     LiveEventSource,
@@ -153,7 +154,8 @@ class SourceRegistry:
                 raise SourceUnavailable("来源仍有活动任务，暂不卸载插件")
             operations = tuple(entry.operations)
             for operation in operations:
-                operation.cancel()
+                if not operation.cancelling():
+                    operation.cancel()
             if operations:
                 await asyncio.gather(*operations, return_exceptions=True)
             try:
@@ -200,9 +202,16 @@ class SourceRegistry:
 
         task = asyncio.create_task(execute())
         entry.operations.add(task)
+        task.add_done_callback(entry.operations.discard)
+
+        async def drain() -> None:
+            if not task.cancelling():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
         try:
             async with asyncio.timeout(self.timeout_s * self.attempts + 5):
-                return await task
+                return await asyncio.shield(task)
         except TimeoutError as exc:
             raise SourceTemporaryError("来源请求排队或调用超时") from exc
         except asyncio.CancelledError:
@@ -211,7 +220,8 @@ class SourceRegistry:
                 raise SourceUnavailable("来源已停用") from None
             raise
         finally:
-            entry.operations.discard(task)
+            if not task.done():
+                await complete_cleanup(drain())
 
     def identify(self, value: str, platform: str | None = None) -> str:
         """纯数字保留 Bilibili 语义；URL 只按注册域名识别，不做跨源探测。"""

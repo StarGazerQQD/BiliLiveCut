@@ -284,7 +284,7 @@ class HotspotDetector:
         if text_features is None:
             text_features = _tick_text_features(current, baseline)
         modality_scores: dict[str, float | None] = {
-            "danmaku": _danmaku_modality_score(current, baseline),
+            "danmaku": _danmaku_modality_score(current, baseline, self.config.min_baseline_buckets),
             "audio": _audio_modality_score(current, baseline),
             "sensevoice": _sensevoice_modality_score(current),
             "asr": _asr_modality_score(current, baseline, text_features=text_features),
@@ -550,7 +550,7 @@ class _BucketBuilder:
             danmaku_repetition=repetition if self.danmaku_available else None,
             danmaku_intensity=intensity if self.danmaku_available else None,
             danmaku_high_emotion=high_emotion if self.danmaku_available else None,
-            representative_messages=messages,
+            representative_messages=messages if self.danmaku_available else (),
             audio_rms_mean=audio_mean,
             audio_rms_peak=audio_peak,
             audio_energy_change=energy_change,
@@ -692,27 +692,40 @@ def _fill_sensevoice(
             builders[index].sensevoice.append((event_type, score))
 
 
+def _danmaku_velocity(current: Sequence[SignalBucket], baseline: Sequence[SignalBucket]) -> dict[str, float]:
+    previous = baseline[-len(current) :]
+    if len(previous) != len(current) or any(b.danmaku_count is None for b in (*previous, *current)):
+        return {}
+    prior = sum(b.danmaku_count for b in previous if b.danmaku_count is not None)
+    delta = sum(b.danmaku_count for b in current if b.danmaku_count is not None) - prior
+    return {"count_velocity": delta, "relative_velocity": max(0.0, delta) / max(prior, 1)}
+
+
 def _danmaku_modality_score(
     current: Sequence[SignalBucket],
     baseline: Sequence[SignalBucket],
+    minimum: int = 3,
 ) -> float | None:
-    if not any(bucket.danmaku_count is not None for bucket in current):
+    observed = [b for b in current if b.danmaku_count is not None]
+    scale = len(observed)
+    if not scale:
         return None
-    scale = len(current)
-    current_count = float(sum(bucket.danmaku_count or 0 for bucket in current))
-    current_users = float(sum(bucket.danmaku_unique_users or 0 for bucket in current))
-    count_history = [float((bucket.danmaku_count or 0) * scale) for bucket in baseline]
-    user_history = [float((bucket.danmaku_unique_users or 0) * scale) for bucket in baseline]
-    previous_count = float(sum(bucket.danmaku_count or 0 for bucket in baseline[-scale:]))
-    relative_velocity = max(0.0, current_count - previous_count) / max(previous_count, 1.0)
-    burst = max(
-        robust_relative_uplift(current_count, count_history),
-        robust_relative_uplift(current_users, user_history),
-        _clamp(relative_velocity / 2.0),
-    )
-    repetition = _weighted_bucket_average(current, "danmaku_repetition", "danmaku_count")
-    intensity = _weighted_bucket_average(current, "danmaku_intensity", "danmaku_count")
-    high_emotion = _weighted_bucket_average(current, "danmaku_high_emotion", "danmaku_count")
+    history = [b for b in baseline if b.danmaku_count is not None]
+    count_history = [float(b.danmaku_count * scale) for b in history if b.danmaku_count is not None]
+    users = [b.danmaku_unique_users for b in observed if b.danmaku_unique_users is not None]
+    user_history = [float(b.danmaku_unique_users * len(users)) for b in history if b.danmaku_unique_users is not None]
+    burst = 0.0
+    if len(history) >= minimum:
+        current_count = sum(b.danmaku_count for b in observed if b.danmaku_count is not None)
+        velocity = _danmaku_velocity(current, baseline)
+        burst = max(
+            robust_relative_uplift(float(current_count), count_history),
+            robust_relative_uplift(float(sum(users)), user_history) if users and len(user_history) >= minimum else 0.0,
+            _clamp(velocity["relative_velocity"] / 2.0) if velocity else 0.0,
+        )
+    repetition = _weighted_bucket_average(observed, "danmaku_repetition", "danmaku_count")
+    intensity = _weighted_bucket_average(observed, "danmaku_intensity", "danmaku_count")
+    high_emotion = _weighted_bucket_average(observed, "danmaku_high_emotion", "danmaku_count")
     intrinsic = (repetition + intensity + high_emotion) / 3.0
     return _clamp(burst * 0.70 + intrinsic * 0.30)
 
@@ -796,6 +809,7 @@ def _trend_modality_score(current: Sequence[SignalBucket]) -> float | None:
 
 
 def _danmaku_semantic_score(current: Sequence[SignalBucket]) -> float | None:
+    current = [b for b in current if b.danmaku_count is not None]
     messages = [message for bucket in current for message in bucket.representative_messages]
     if not messages:
         return None
@@ -816,8 +830,8 @@ def _build_tick_evidence(
     evidence: list[EvidenceItem] = []
     danmaku_score = scores.get("danmaku")
     if danmaku_score is not None:
-        current_count = sum(bucket.danmaku_count or 0 for bucket in current)
-        previous_count = sum(bucket.danmaku_count or 0 for bucket in baseline[-len(current) :])
+        observed = [b for b in current if b.danmaku_count is not None]
+        current_count = sum(b.danmaku_count for b in observed if b.danmaku_count is not None)
         evidence.append(
             EvidenceItem(
                 type="danmaku",
@@ -826,27 +840,26 @@ def _build_tick_evidence(
                 metrics={
                     "score": danmaku_score,
                     "count": current_count,
-                    "unique_users": sum(bucket.danmaku_unique_users or 0 for bucket in current),
-                    "count_velocity": current_count - previous_count,
-                    "relative_velocity": max(0.0, current_count - previous_count) / max(previous_count, 1),
+                    "unique_users": sum(bucket.danmaku_unique_users or 0 for bucket in observed),
+                    **_danmaku_velocity(current, baseline),
                     "repetition": _weighted_bucket_average(
-                        current,
+                        observed,
                         "danmaku_repetition",
                         "danmaku_count",
                     ),
                     "intensity": _weighted_bucket_average(
-                        current,
+                        observed,
                         "danmaku_intensity",
                         "danmaku_count",
                     ),
                     "high_emotion": _weighted_bucket_average(
-                        current,
+                        observed,
                         "danmaku_high_emotion",
                         "danmaku_count",
                     ),
                 },
                 excerpts=tuple(
-                    dict.fromkeys(message for bucket in current for message in bucket.representative_messages)
+                    dict.fromkeys(message for bucket in observed for message in bucket.representative_messages)
                 )[:3],
             )
         )

@@ -89,6 +89,27 @@ def test_business_email_escapes_html_after_recipient_verification(
     assert "&lt;script&gt;" in html and "&lt;img" in html
 
 
+@pytest.mark.parametrize("newline", ["\r", "\n", "\r\n"])
+def test_multiline_subject_records_failure_before_smtp(
+    email_setup: tuple[TestClient, list[tuple[MailConfig, str, str]], list[float]],
+    monkeypatch: MonkeyPatch,
+    newline: str,
+) -> None:
+    from app.notify import mail as transport
+
+    client, sent, _ = email_setup
+    verify(client, sent)
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        pytest.fail("标题无效时不应连接 SMTP")
+
+    monkeypatch.setattr(transport.smtplib, "SMTP", forbidden)
+    monkeypatch.setattr(mail, "transmit", transport.transmit)
+    assert not mail.send_verified_email(f"subject{newline}continued", "body")
+    delivery = client.get(BASE).json()["delivery"]
+    assert delivery["ok"] is False and delivery["error"] == "邮件标题不能包含换行符"
+
+
 def test_save_and_code_delivery_do_not_authorize_runtime_mail(email_setup):
     client, sent, _ = email_setup
     assert sent == []

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import http.client
+import re
 import socket
 import threading
 from collections.abc import Iterator
@@ -14,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from app.web.frontend_server import FrontendBindError, FrontendHandler, FrontendHTTPServer
+from app.web.frontend_server import FrontendBindError, FrontendHandler, FrontendHTTPServer, _request_headers
 
 
 @pytest.mark.parametrize(
@@ -192,6 +193,17 @@ def test_frontend_starts_without_reverse_dns(tmp_path: Path, monkeypatch: pytest
         thread.join(timeout=5)
 
 
+def test_knowledge_deep_link_matches_both_gateways(gateway: tuple[int, list[dict[str, object]]]) -> None:
+    port, _ = gateway
+    assert request(port, "/knowledge?scope=session&session_id=17")[2] == b"<main>react app</main>"
+    assert request(port, "/knowledge/unknown")[0] == 404
+    config = (Path(__file__).resolve().parents[2] / "frontend/nginx.conf").read_text(encoding="utf-8")
+    routes = re.search(r'if \(\$uri !~ "([^"]+)"', config)
+    assert routes is not None
+    assert re.fullmatch(routes[1], "/knowledge")
+    assert not re.fullmatch(routes[1], "/knowledge/unknown")
+
+
 def test_spa_and_assets_have_separate_cache_and_fallback_rules(gateway):
     port, _ = gateway
     assert request(port, "/settings/configuration")[2] == b"<main>react app</main>"
@@ -233,6 +245,46 @@ def test_backend_proxy_access_is_suppressed_but_business_logs_remain(monkeypatch
         assert messages == ["business message"]
     finally:
         application_logging.logger.remove(sink)
+
+
+@pytest.mark.parametrize("name", ["Origin", "Sec-Fetch-Site", "X-BLC-CSRF", "Cookie", "Authorization"])
+def test_proxy_protects_identity_and_origin_headers(name: str) -> None:
+    headers = http.client.HTTPMessage()
+    headers["Connection"] = "close"
+    headers["Connection"] = name
+    with pytest.raises(ValueError, match="ambiguous"):
+        _request_headers(headers)
+
+
+def test_proxy_rejects_repeated_transfer_encoding() -> None:
+    headers = http.client.HTTPMessage()
+    headers["Transfer-Encoding"] = "chunked"
+    headers["Transfer-Encoding"] = "chunked"
+    with pytest.raises(ValueError, match="ambiguous"):
+        _request_headers(headers)
+
+
+@pytest.mark.parametrize("gateway", [("127.0.0.1/32",)], indirect=True)
+def test_proxy_forwards_end_to_end_values_and_reads_entire_chain(gateway: tuple[int, list[dict[str, object]]]) -> None:
+    port, observed = gateway
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.putrequest("GET", "/api/check")
+        for index in (1, 2):
+            conn.putheader("X-Forwarded-For", f"192.0.2.{index}")
+            conn.putheader("Cookie", f"id{index}=test")
+            conn.putheader("X-Trace", str(index))
+        conn.endheaders()
+        with conn.getresponse() as response:
+            assert response.status == 200
+            response.read()
+    finally:
+        conn.close()
+    headers = observed[-1]["headers"]
+    assert isinstance(headers, http.client.HTTPMessage)
+    assert headers.get_all("X-Forwarded-For") == ["192.0.2.2"]
+    assert headers.get_all("Cookie") == ["id1=test; id2=test"]
+    assert headers.get_all("X-Trace") == ["1", "2"]
 
 
 def test_proxy_preserves_media_range_auth_csrf_and_cookies(gateway):

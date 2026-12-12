@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from threading import Lock, RLock
+from threading import RLock
 from uuid import uuid4
 
 from loguru import logger
@@ -39,7 +39,7 @@ if _db_url.startswith("sqlite:///"):
 _connect_args = {"check_same_thread": False, "timeout": 30} if _db_url.startswith("sqlite") else {}
 engine = create_engine(_db_url, echo=False, connect_args=_connect_args)
 install_database_telemetry(engine)
-_initialization_lock = Lock()
+_initialization_lock = RLock()
 _database_log_lock = RLock()
 _validated_database: tuple[Engine, str] | None = None
 
@@ -90,6 +90,21 @@ def init_db() -> None:
         with _database_log_lock:
             _validated_database = (engine, uuid4().hex)
     logger.info("数据库初始化完成: {}", settings.database_url)
+
+
+@contextmanager
+def database_replacement() -> Iterator[None]:
+    """在独占维护期间关闭旧连接，完成切换和校验后才恢复日志写入。"""
+    from sqlalchemy.pool import QueuePool
+
+    global _validated_database
+    with _initialization_lock, _database_log_lock:
+        if not isinstance(engine.pool, QueuePool) or engine.pool.checkedout():
+            raise RuntimeError("数据库连接仍在使用或无法确认空闲，请先停止业务进程")
+        _validated_database = None
+        engine.dispose()
+        yield
+        init_db()
 
 
 def database_log_generation() -> str | None:

@@ -279,7 +279,7 @@ def _cleanup_old_raw_files(retention_days: int | None) -> int:
     targets: list[tuple[str, int, bool, list[str]]] = []
     with get_session(operation="raw_cleanup_snapshot") as db:
         # Web 作业可跨场次引用媒体，活动期间保守地停止自动原始文件清理。
-        for row in db.exec(select(AppSetting).where(AppSetting.key.startswith("web_job:"))).all():
+        for row in db.exec(select(AppSetting).where(AppSetting.key.startswith("web_job:", autoescape=True))).all():
             try:
                 payload = json.loads(row.value)
             except json.JSONDecodeError:

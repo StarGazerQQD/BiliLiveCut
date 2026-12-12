@@ -34,7 +34,7 @@ def cmd_db_reset(
 
     from app.db.schema import reset_database
 
-    ok = reset_database(yes=yes, backup=True)
+    ok = reset_database(yes=True, backup=True)
     if ok:
         console.print("[green]数据库已重置重建。[/green]")
     else:

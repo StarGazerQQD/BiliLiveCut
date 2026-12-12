@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import time
@@ -73,10 +74,7 @@ def _dingtalk_sign(secret: str) -> tuple[str, str]:
         string_to_sign.encode("utf-8"),
         hashlib.sha256,
     ).digest()
-    import base64
-
-    sign_encoded = urllib.parse.quote_plus(base64.b64encode(sign).decode("utf-8"))
-    return ts, sign_encoded
+    return ts, base64.b64encode(sign).decode("ascii")
 
 
 def send_dingtalk(title: str, text: str) -> bool:

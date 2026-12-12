@@ -14,6 +14,7 @@ import { toast } from "sonner";
 import { api, send, useAction, useApi, type Row } from "@/api/client";
 import { useAuth } from "@/api/auth";
 import { useDraft } from "@/lib/drafts";
+import { requestId } from "@/lib/request-id";
 import { obj, rows, text } from "@/lib/data";
 import { labelFor } from "@/components/schema-fields";
 import {
@@ -599,7 +600,7 @@ export function LlmPage({
                   onClick={() => {
                     const provider = {
                       ...createLlmProvider(preset),
-                      id: crypto.randomUUID(),
+                      id: requestId(),
                     };
                     updateView({ connections: [...providers, provider] });
                     setConnectionId(provider.id);
@@ -735,7 +736,7 @@ export function LlmPage({
                     routes: [
                       ...routes,
                       {
-                        id: crypto.randomUUID(),
+                        id: requestId(),
                         name:
                           capabilityOptions.find(
                             (item) => item.value === capability,

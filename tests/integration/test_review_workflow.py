@@ -320,6 +320,54 @@ def test_review_workflow_rejects_old_or_partial_persisted_format(temp_db: None) 
         workflow(event)
 
 
+@pytest.mark.parametrize(
+    "conflict", ["rendering", "publishing", "lease", "past_lease", "published", "missing_task", "missing_clip"]
+)
+def test_undo_conflict_preserves_history_and_current_results(review_client: TestClient, conflict: str) -> None:
+    from app.db.entities import ClipStatus, FinalClip, HighlightCandidate, HighlightEvent, SegmentTask, TaskStatus
+    from app.db.session import get_session
+    from app.web.services.review_workflow import push_history
+
+    cid = _seed_candidate()
+    with get_session() as db:
+        candidate = db.get(HighlightCandidate, cid)
+        assert candidate is not None
+        event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == cid)).one()
+        task = SegmentTask(
+            segment_id=9001, session_id=candidate.session_id, candidate_id=cid, stage=TaskStatus.AWAITING_REVIEW
+        )
+        clip = FinalClip(candidate_id=cid, file_path="review.mp4", status=ClipStatus.REVIEWING)
+        if conflict == "past_lease":
+            task.lease_token = "fixture-before"
+        db.add_all([task, clip])
+        db.flush()
+        push_history(db, event, candidate, action="submit_review", actor="admin")
+        if conflict in {"rendering", "publishing"}:
+            task.stage = conflict
+        task.lease_token = "fixture-current" if conflict == "lease" else None
+        if conflict == "published":
+            clip.status = ClipStatus.PUBLISHED
+        if conflict == "missing_task":
+            db.delete(task)
+        if conflict == "missing_clip":
+            db.delete(clip)
+        saved = event.features_json
+
+    with review_client as client:
+        result = client.post(f"/review/api/{cid}/undo", auth=("admin", "admin-pass"))
+        assert result.status_code == 409, result.text
+    with get_session() as db:
+        assert db.get(HighlightEvent, event.id).features_json == saved
+        current = db.get(SegmentTask, task.id)
+        assert (current is None) == (conflict == "missing_task")
+        if current is not None:
+            assert (current.stage, current.lease_token) == (task.stage, task.lease_token)
+        existing = db.get(FinalClip, clip.id)
+        assert (existing is None) == (conflict == "missing_clip")
+        if existing is not None:
+            assert existing.status == clip.status
+
+
 def test_review_submission_releases_claim_and_can_be_undone(
     review_client: TestClient,
     monkeypatch: MonkeyPatch,
@@ -964,6 +1012,48 @@ def test_review_preview_render_uses_server_generated_temporary_path(
     assert rendered_paths[0].parent == first.parent
     assert rendered_paths[0].name.endswith(".partial.mp4")
     assert "987654" not in rendered_paths[0].name
+
+
+def test_waveform_holds_media_reference_and_preview_lock_for_cached_video(
+    temp_db: None, pcm_wav: Path, monkeypatch: MonkeyPatch
+) -> None:
+    import shutil
+    import subprocess
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.core.media_usage import media_cleanup_scope
+    from app.db.entities import HighlightCandidate
+    from app.db.session import get_session
+    from app.web.routers import review_router
+
+    cid = _seed_candidate()
+    with get_session() as db:
+        candidate = db.get(HighlightCandidate, cid)
+        assert candidate is not None
+        preview = review_router._review_preview_path(cid, candidate.start_ts, candidate.end_ts)
+    preview.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(pcm_wav, preview)
+    run = subprocess.run
+    checks: list[tuple[bool, bool]] = []
+
+    def competing_writer() -> tuple[bool, bool]:
+        lock = review_router._preview_lock(cid)
+        acquired = lock.acquire(blocking=False)
+        if acquired:
+            lock.release()
+        with media_cleanup_scope() as exclusive:
+            return acquired, exclusive
+
+    def inspect_read(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        with ThreadPoolExecutor(1) as pool:
+            checks.append(pool.submit(competing_writer).result(timeout=5))
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", inspect_read)
+    waveform = review_router.get_waveform(cid, 64)
+    assert len(waveform["peaks"]) == 64
+    assert checks == [(False, False)]
+    assert competing_writer() == (True, True)
 
 
 def test_review_preview_errors_do_not_expose_internal_details(

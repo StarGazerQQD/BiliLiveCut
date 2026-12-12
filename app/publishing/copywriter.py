@@ -74,7 +74,7 @@ _COPY_PROMPT = """你是一名 Bilibili 资深短视频运营。下面是一个�
 高光理由参考:{reason}
 {trend_block}
 请只输出 JSON,格式:
-{{"title": "标题(<=40字)", "description": "简介", "tags": ["标签1","标签2"], \
+{{"title": "标题(最多{title_limit}字)", "description": "简介(最多{desc_limit}字)", "tags": ["标签1","标签2"], \
 "cover_suggestion": "封面建议", "publish_suggestion": "发布时间或频道建议", \
 "worth_publishing": true/false}}"""
 
@@ -165,25 +165,38 @@ def _llm_copy(text: str, reason: str) -> Copy | None:
             text=text or "(无转写)",
             reason=reason or "无",
             trend_block=_trend_block(),
+            title_limit=settings.title_max_len,
+            desc_limit=settings.desc_max_len,
         ),
         capability="copywriting",
     )
     if raw is None:
         return None
     data = llm_mod.extract_json(raw)
-    if not data:
-        logger.warning("文案 LLM 输出无法解析: {}", raw[:200])
-        return None
+    if data is None:
+        logger.warning("文案模型输出无法解析，规则文案需人工审核")
+        draft = _fallback_copy(text, reason)
+        draft.worth_publishing = False
+        return draft
+
+    def field(key: str) -> str:
+        value = data.get(key)
+        return value.strip() if isinstance(value, str) else ""
+
+    title = field("title")[: settings.title_max_len]
+    description = field("description")[: settings.desc_max_len]
+    decision = data.get("worth_publishing")
+    approved = decision is True or (isinstance(decision, str) and decision.strip().casefold() == "true")
     tags = data.get("tags") or []
     if not isinstance(tags, list):
         tags = []
     return Copy(
-        title=str(data.get("title", "")).strip()[:80],
-        description=str(data.get("description", "")).strip(),
-        tags=[str(t).strip() for t in tags][:10],
-        cover_suggestion=str(data.get("cover_suggestion", "")).strip(),
-        publish_suggestion=str(data.get("publish_suggestion", "")).strip(),
-        worth_publishing=bool(data.get("worth_publishing", True)),
+        title=title,
+        description=description,
+        tags=[t.strip() for t in tags if isinstance(t, str) and t.strip()][:10],
+        cover_suggestion=field("cover_suggestion"),
+        publish_suggestion=field("publish_suggestion"),
+        worth_publishing=approved and bool(title and description),
     )
 
 
@@ -213,8 +226,8 @@ def _fallback_copy(text: str, reason: str) -> Copy:
             logger.warning("回退文案获取网感标签失败: {}", exc)
     tags = list(dict.fromkeys(hits + trend_tags[:4] + ["直播切片", "录播", "高光时刻"]))[:8]
     return Copy(
-        title=title[:80],
-        description=description,
+        title=title[: settings.title_max_len],
+        description=description[: settings.desc_max_len],
         tags=tags,
         cover_suggestion="选用情绪最强烈的一帧,可加大字标题。",
         publish_suggestion="建议晚间 20:00-23:00 发布。",

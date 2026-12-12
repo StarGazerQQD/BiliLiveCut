@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import sys
+import sysconfig
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -135,13 +136,24 @@ def test_rust_build_uses_current_python_interpreter() -> None:
     assert "PYO3_USE_ABI3_FORWARD_COMPATIBILITY" not in source
 
 
-def test_rust_build_uses_exact_windows_platform_match() -> None:
+@pytest.mark.parametrize(
+    ("platform", "suffix"),
+    [
+        ("win32", ".cp312-win_amd64.pyd"),
+        ("darwin", ".cpython-312-darwin.so"),
+        ("linux", ".cpython-312-x86_64-linux-gnu.so"),
+    ],
+)
+def test_rust_build_uses_exact_windows_platform_match(monkeypatch: MonkeyPatch, platform: str, suffix: str) -> None:
     """darwin 不得因名称包含 win 而被误判为 Windows。"""
     from tools.native import build_rust
 
-    assert build_rust._extension_suffix("win32") == ".pyd"
-    assert build_rust._extension_suffix("darwin") == ".so"
-    assert build_rust._extension_suffix("linux") == ".so"
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(sysconfig, "get_config_var", lambda _: suffix)
+    assert build_rust._extension_suffix() == suffix
+    monkeypatch.setattr(sysconfig, "get_config_var", lambda _: ".pyd" if platform == "win32" else ".so")
+    with pytest.raises(RuntimeError, match="ABI"):
+        build_rust._extension_suffix()
 
 
 @pytest.mark.parametrize("encoded", [False, True])
@@ -260,15 +272,23 @@ def test_rust_build_reconfigures_console_to_utf8() -> None:
     assert output.getvalue().decode("utf-8") == "Rust 加速模块编译"
 
 
-def test_rust_build_streams_cargo_output(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("location", ["default", "relative", "absolute"])
+def test_rust_build_streams_cargo_output(monkeypatch: MonkeyPatch, tmp_path: Path, location: str) -> None:
     """Cargo 构建继承控制台输出，不再缓存到进程结束。"""
     from tools.native import build_rust
 
     rust_source = tmp_path / "rust"
-    release_dir = rust_source / "target" / "release"
+    rust_source.mkdir()
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    target = rust_source / "target"
+    if location != "default":
+        custom = Path("custom") if location == "relative" else tmp_path / "absolute"
+        monkeypatch.setenv("CARGO_TARGET_DIR", str(custom))
+        target = rust_source / custom
+    release_dir = target / "release"
     release_dir.mkdir(parents=True)
     (rust_source / "Cargo.toml").write_text("[package]\nname='fixture'\n", encoding="utf-8")
-    destination_suffix = ".pyd" if sys.platform == "win32" else ".so"
+    destination_suffix = sysconfig.get_config_var("EXT_SUFFIX")
     (release_dir / "lib_rust_speedups.d").write_text("dependency-list", encoding="utf-8")
     (release_dir / build_rust._library_filename()).write_bytes(b"native")
     target_dir = tmp_path / "accelerators"

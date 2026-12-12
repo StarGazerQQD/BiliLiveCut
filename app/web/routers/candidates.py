@@ -105,7 +105,10 @@ def reject_candidate(candidate_id: int, request: Request, note: DecisionNote | N
 @router.delete("/candidates/{candidate_id}")
 def remove_candidate(candidate_id: int) -> dict[str, str]:
     """删除候选。"""
-    candidates_service.delete_candidate(candidate_id)
+    try:
+        candidates_service.delete_candidate(candidate_id)
+    except candidates_service.CandidateInUseError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"status": "deleted"}
 
 
@@ -162,10 +165,10 @@ async def batch_candidates(request: BatchRequest, http_request: Request) -> dict
                 )
                 results.append({"candidate_id": cid, "status": "rejected"})
             elif request.action == "publish":
-                result = await run_sync(partial(clips_service.publish_clip, cid))
+                result = await run_sync(partial(clips_service.publish_candidate, cid))
                 results.append({"candidate_id": cid, "status": "ready", **result})
             elif request.action == "delete":
-                candidates_service.delete_candidate(cid)
+                await run_sync(partial(candidates_service.delete_candidate, cid))
                 results.append({"candidate_id": cid, "status": "deleted"})
             else:
                 raise HTTPException(status_code=400, detail=f"未知操作: {request.action}")

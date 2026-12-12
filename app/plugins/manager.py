@@ -8,6 +8,7 @@ import inspect
 import json
 import math
 import re
+import stat
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -83,6 +84,13 @@ class _Discovery:
     errors: list[dict[str, str]] = field(default_factory=list)
 
 
+def _redirected(path: Path) -> bool:
+    metadata = path.lstat()
+    return stat.S_ISLNK(metadata.st_mode) or bool(
+        getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
 class PluginManager:
     """管理一个插件目录中的清单、实例和设置。"""
 
@@ -110,16 +118,25 @@ class PluginManager:
     async def stop(self) -> None:
         """按当前加载状态停用所有插件但保留持久化开关。"""
         async with self._lock:
+            self._started = False
+            failures: dict[str, PluginError] = {}
             for record in list(self._records.values()):
                 if record.loaded:
-                    await self._deactivate(record)
-            self._started = False
+                    try:
+                        await self._deactivate(record)
+                    except PluginError as exc:
+                        failures[record.manifest.id] = exc
+            if failures:
+                raise PluginStateError(f"以下插件尚未完成收尾，请重试停用：{', '.join(failures)}") from next(
+                    iter(failures.values())
+                )
 
     async def refresh(self) -> list[dict[str, object]]:
         """重新扫描目录，并按已保存状态装载新出现的插件。"""
         async with self._lock:
             discovery = self._discover()
             previous = self._records
+            merged: dict[str, _PluginRecord] = {}
 
             for plugin_id, record in previous.items():
                 replacement = discovery.records.get(plugin_id)
@@ -129,10 +146,15 @@ class PluginManager:
                     and replacement.directory == record.directory
                 )
                 if record.loaded and not unchanged:
-                    await self._deactivate(record)
+                    try:
+                        await self._deactivate(record)
+                    except PluginError as exc:
+                        merged[plugin_id] = record
+                        discovery.errors.append({"directory": plugin_id, "error": str(exc)})
 
-            merged: dict[str, _PluginRecord] = {}
             for plugin_id, record in discovery.records.items():
+                if plugin_id in merged:
+                    continue
                 old = previous.get(plugin_id)
                 if old is not None and old.manifest == record.manifest and old.directory == record.directory:
                     old.enabled = self._enabled_setting(plugin_id)
@@ -204,6 +226,8 @@ class PluginManager:
     def update_settings(self, plugin_id: str, values: dict[str, object]) -> dict[str, object]:
         """校验并持久化已启用插件的设置。"""
         record = self._require_loaded(plugin_id)
+        if not record.manifest.settings_page:
+            raise PluginStateError("该插件未声明设置页面")
         schema = {item.key: item for item in record.schema}
         unknown = sorted(set(values) - set(schema))
         if unknown:
@@ -212,6 +236,7 @@ class PluginManager:
         for key, raw_value in values.items():
             setting_field = schema[key]
             if setting_field.kind == "password" and raw_value is None:
+                self._validate_setting_value(setting_field, raw_value)
                 validated[self._setting_key(plugin_id, key)] = json.dumps("")
                 continue
             if setting_field.kind == "password" and raw_value == "":
@@ -289,10 +314,10 @@ class PluginManager:
             if not directory.is_dir() or directory.name.startswith("."):
                 continue
             try:
-                if directory.is_symlink():
-                    raise PluginValidationError("插件目录不能是符号链接")
+                if _redirected(directory) or directory.resolve(strict=True).parent != root:
+                    raise PluginValidationError("插件目录不能使用符号链接或目录联接")
                 manifest_path = directory / "plugin.json"
-                if not manifest_path.is_file() or manifest_path.is_symlink():
+                if not manifest_path.is_file() or _redirected(manifest_path):
                     continue
                 if manifest_path.stat().st_size > _MAX_MANIFEST_BYTES:
                     raise PluginValidationError("plugin.json 超过 64 KiB")
@@ -304,7 +329,7 @@ class PluginManager:
                     raise PluginValidationError(
                         f"不兼容的 api_version={manifest.api_version}，宿主仅支持 {PLUGIN_API_VERSION}"
                     )
-                result.records[manifest.id] = _PluginRecord(manifest=manifest, directory=directory.resolve())
+                result.records[manifest.id] = _PluginRecord(manifest=manifest, directory=directory)
             except (OSError, json.JSONDecodeError, ValidationError, PluginValidationError) as exc:
                 result.errors.append({"directory": directory.name, "error": safe_exception_summary(exc)})
         return result
@@ -412,11 +437,15 @@ class PluginManager:
 
     def _load_instance(self, record: _PluginRecord) -> tuple[BiliLiveCutPlugin, str, tuple[str, ...]]:
         relative_path, _, symbol = record.manifest.entrypoint.partition(":")
-        root = record.directory.resolve()
-        candidate = root / relative_path
-        if candidate.is_symlink():
-            raise PluginValidationError("插件入口不能是符号链接")
-        module_path = candidate.resolve()
+        root = record.directory
+        if _redirected(root) or root.resolve(strict=True).parent != self.root:
+            raise PluginValidationError("插件目录已重定向")
+        candidate = root
+        for part in Path(relative_path).parts:
+            candidate = candidate / part
+            if _redirected(candidate):
+                raise PluginValidationError("插件入口不能使用符号链接或目录联接")
+        module_path = candidate.resolve(strict=True)
         try:
             module_path.relative_to(root)
         except ValueError as exc:
@@ -424,7 +453,10 @@ class PluginManager:
         if not module_path.is_file() or module_path.is_symlink():
             raise PluginValidationError(f"插件入口不存在或为符号链接: {relative_path}")
 
-        module_name = f"_bililivecut_plugin_{record.manifest.id.replace('-', '_')}"
+        plugin_id = record.manifest.id
+        # 标识必须以字母开头，额外的前导下划线将两种命名空间分开。
+        suffix = "_" + plugin_id.encode("ascii").hex() if "_" in plugin_id else plugin_id.replace("-", "_")
+        module_name = f"_bililivecut_plugin_{suffix}"
         spec = importlib.util.spec_from_file_location(module_name, module_path)
         if spec is None or spec.loader is None:
             raise PluginValidationError("无法创建插件模块加载器")
@@ -488,6 +520,9 @@ class PluginManager:
     @classmethod
     def _unload_modules(cls, root: Path) -> None:
         """清除插件生命周期内加载的全部本地模块及其字节码缓存。"""
+        if root.exists() and (_redirected(root) or root.resolve() != root.absolute()):
+            logger.warning("插件目录已重定向，跳过模块及缓存清理 {}", root.name)
+            return
         root = root.resolve()
         names = cls._module_names_from_root(root, set())
         for name in sorted(names, key=lambda value: value.count("."), reverse=True):

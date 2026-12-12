@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import time
 from collections.abc import AsyncIterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,9 +14,35 @@ from app.core.cancellation import OperationCancelledError, cancellation_scope, s
 from app.core.http_transport import (
     CancellableHTTPTransport,
     HTTPRequestDeadline,
+    HTTPResponseInvalid,
     HTTPResponseTooLarge,
+    _read_response,
+    _RequestScope,
     bounded_http_request,
 )
+
+
+@pytest.mark.asyncio
+async def test_gzip_members_share_decoding_limit_and_require_complete_trailers() -> None:
+    first = gzip.compress(b"a" * 80)
+    second = gzip.compress(b"b" * 80)
+
+    async def read(*chunks: bytes, limit: int = 160) -> bytes:
+        async def stream() -> AsyncIterator[bytes]:
+            for chunk in chunks:
+                yield chunk
+
+        response = httpx.Response(200, headers={"Content-Encoding": "gzip"}, content=stream())
+        return await _read_response(response, _RequestScope(time.monotonic() + 5, limit, lambda: None))
+
+    for boundary in (0, len(first), len(first) + 1):
+        data = first + second
+        assert await read(data[:boundary], data[boundary:]) == b"a" * 80 + b"b" * 80
+    with pytest.raises(HTTPResponseTooLarge):
+        await read(first, second, limit=159)
+    for suffix in (b"trailing junk", second[:-1]):
+        with pytest.raises(HTTPResponseInvalid):
+            await read(first + suffix)
 
 
 @pytest.mark.parametrize("interruption", ["cancel", "shutdown", "deadline", "none"])

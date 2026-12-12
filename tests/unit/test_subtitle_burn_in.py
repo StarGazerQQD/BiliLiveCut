@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
@@ -311,19 +312,31 @@ def test_clean_main_and_subtitled_counterpart_share_covering_segments(
         db.add(HighlightEvent(candidate_id=candidate.id, session_id=session.id))
         candidate_id = candidate.id
     assert candidate_id is not None
-    clip = produce_clip(candidate_id, ClipOptions(loudnorm=False, subtitle=False, preset="ultrafast"))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    subtitles: list[str] = []
+
+    def capture(progress: int, _message: str) -> None:
+        if progress == 65:
+            subtitles.extend(path.read_text(encoding="utf-8") for path in tmp_path.glob("blc_clip_*/sub.srt"))
+
+    clip = produce_clip(
+        candidate_id, ClipOptions(loudnorm=False, subtitle=False, preset="ultrafast"), progress_callback=capture
+    )
     clip_path = resolve_storage_path(clip.file_path)
     subtitle_file = clip_path.with_suffix(".srt")
+    assert not subtitle_file.exists()
+    assert not clip_path.with_name(f"{clip_path.stem}_concat.txt").exists()
+    assert not list(tmp_path.glob("blc_clip_*"))
     if transcript_mode != "words":
-        assert not subtitle_file.exists()
+        assert not subtitles
         with get_session() as db:
             variants = db.exec(select(ClipVariant)).all()
             assert variants and all(not item.has_subtitles for item in variants)
             assert not any(item.variant_type == ClipVariantType.SUBTITLED for item in variants)
         assert not clip_path.with_stem(f"{clip_path.stem}_subtitled").exists()
         return
-    assert "CORRECT" in subtitle_file.read_text(encoding="utf-8")
-    assert "wrong" not in subtitle_file.read_text(encoding="utf-8")
+    assert len(subtitles) == 1 and "CORRECT" in subtitles[0]
+    assert "wrong" not in subtitles[0]
     at_s = 1.4 if with_intro else 0.4
     assert _bright_pixels(clip_path, at_s) == 0
     with get_session() as db:
@@ -348,7 +361,7 @@ def test_clean_main_and_subtitled_counterpart_share_covering_segments(
 
 @pytest.mark.parametrize("with_intro,vertical", [(False, False), (True, False), (False, True)])
 def test_danmaku_and_asr_share_cross_segment_timeline_in_all_render_paths(
-    temp_db: None, tmp_path: Path, with_intro: bool, vertical: bool
+    temp_db: None, tmp_path: Path, with_intro: bool, vertical: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from app.db.entities import Danmaku
 
@@ -411,13 +424,22 @@ def test_danmaku_and_asr_share_cross_segment_timeline_in_all_render_paths(
         danmaku_opacity=1,
         preset="ultrafast",
     )
-    clip = produce_clip(candidate_id, options)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    overlays: list[str] = []
+
+    def capture(progress: int, _message: str) -> None:
+        if progress == 65:
+            overlays.extend(path.read_text(encoding="utf-8") for path in tmp_path.glob("blc_clip_*/danmaku.ass"))
+
+    clip = produce_clip(candidate_id, options, progress_callback=capture)
     offset = 1 if with_intro else 0
     dimensions = (1080, 1920) if vertical else (320, 240)
     assert (clip.width, clip.height) == dimensions
     assert clip.duration_s == pytest.approx(3 + offset, abs=0.15)
     ass = resolve_storage_path(clip.file_path).with_suffix(".ass")
-    assert "0:00:00.20,0:00:02.20" in ass.read_text(encoding="utf-8")
+    assert not ass.exists()
+    assert not list(tmp_path.glob("blc_clip_*"))
+    assert len(overlays) == 1 and "0:00:00.20,0:00:02.20" in overlays[0]
     with get_session() as db:
         variants = db.exec(select(ClipVariant).where(ClipVariant.file_path != None)).all()  # noqa: E711
     assert {item.variant_type for item in variants} == {

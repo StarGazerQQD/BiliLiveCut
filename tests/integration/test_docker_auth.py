@@ -257,6 +257,29 @@ def test_absolute_expiry_applies_despite_activity(auth_store: AuthStore) -> None
         assert auth_store.session(token) is None
 
 
+def test_read_checks_do_not_need_writer_lock(auth_store: AuthStore) -> None:
+    token = auth_store.authenticate("admin", PASSWORD, {}, "local", create_session=True)["token"]
+    with auth_store.connect():
+        assert not auth_store.state()["setup_required"]
+        assert auth_store.session(token, touch=False)
+        assert auth_store.admin_authorized(session=token)
+
+
+def test_password_computation_allows_reset_and_rejects_stale_result(auth_store: AuthStore) -> None:
+    import hashlib
+
+    original = hashlib.pbkdf2_hmac
+
+    def reset_during_hash(name: str, password: bytes, salt: bytes, iterations: int) -> bytes:
+        auth_store.reset()
+        return original(name, password, salt, iterations)
+
+    with patch.object(hashlib, "pbkdf2_hmac", reset_during_hash), pytest.raises(AuthError, match="凭据已变更"):
+        auth_store.authenticate("admin", PASSWORD, {}, "local", create_session=True)
+    with auth_store.connect(write=False) as db:
+        assert db.execute("SELECT count(*) FROM sessions").fetchone()[0] == 0
+
+
 def test_status_poll_does_not_extend_idle_timeout(auth_store: AuthStore) -> None:
     with patch("app.core.docker_auth.time.time", return_value=1000):
         token = auth_store.authenticate("admin", PASSWORD, {}, "local", create_session=True)["token"]
@@ -411,6 +434,29 @@ def test_bounded_failure_table_does_not_evict_active_lockouts(auth_store: AuthSt
 async def test_explicit_authorization_cannot_fall_back_to_admin_cookie(browser: httpx.AsyncClient) -> None:
     await login(browser)
     assert (await browser.get("/api/dashboard", headers={"Authorization": "Basic invalid"})).status_code == 400
+
+
+def test_interrupted_boot_never_publishes_empty_identity(tmp_path: Path) -> None:
+    import sqlite3
+
+    store = AuthStore(tmp_path)
+    with pytest.raises(sqlite3.OperationalError):
+        with store._boot_transaction() as (db, created):
+            assert created and not store.path.exists()
+            db.execute("INSERT INTO unavailable VALUES (1)")
+    assert not list(store.path.parent.iterdir())
+    assert store.boot("") is not None
+    assert store.state()["setup_required"]
+
+
+def test_first_boot_does_not_replace_concurrently_published_identity(tmp_path: Path) -> None:
+    store = AuthStore(tmp_path)
+    with pytest.raises(FileExistsError):
+        with store._boot_transaction() as (db, created):
+            assert created
+            store._setup(db)
+            store.boot(PASSWORD)
+    assert store.state()["managed_by_environment"]
 
 
 @pytest.mark.parametrize("contents", [b"", b"not-a-sqlite-file"])

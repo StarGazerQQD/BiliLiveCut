@@ -14,7 +14,7 @@ from weakref import WeakKeyDictionary
 from filelock import FileLock, Timeout
 from pydantic import JsonValue
 from sqlalchemy.engine import Engine
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.core.media_usage import media_reference_scope
 from app.core.sanitize import sanitize_diagnostic
@@ -115,7 +115,7 @@ def iter_active_jobs() -> Iterator[JobData]:
         with get_session() as db:
             rows = db.exec(
                 select(AppSetting)
-                .where(AppSetting.key.startswith(_PREFIX), AppSetting.key > after)
+                .where(col(AppSetting.key).startswith(_PREFIX, autoescape=True), AppSetting.key > after)
                 .order_by(AppSetting.key)
                 .limit(128)
             ).all()
@@ -131,7 +131,9 @@ def iter_active_jobs() -> Iterator[JobData]:
 def list_jobs(limit: int = 100, *, owner: str | None = None) -> list[JobData]:
     """按当前权限范围返回最新持久状态。"""
     with get_session() as db:
-        rows = db.exec(select(AppSetting.value).where(AppSetting.key.startswith(_PREFIX))).yield_per(128)
+        rows = db.exec(
+            select(AppSetting.value).where(col(AppSetting.key).startswith(_PREFIX, autoescape=True))
+        ).yield_per(128)
         try:
             # 全部记录先解码校验，保留其他用户或旧作业损坏时的明确报错。
             decoded = (decode_job(value) for value in rows)
@@ -150,7 +152,9 @@ def register(job: JobData) -> JobData:
     with get_session() as db:
         _lock(db)
         if job["dedup_key"]:
-            rows = db.exec(select(AppSetting.value).where(AppSetting.key.startswith(_PREFIX))).yield_per(128)
+            rows = db.exec(
+                select(AppSetting.value).where(col(AppSetting.key).startswith(_PREFIX, autoescape=True))
+            ).yield_per(128)
             try:
                 for value in rows:
                     existing = decode_job(value)

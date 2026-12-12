@@ -51,9 +51,6 @@ PIP_INDEX = "https://mirrors.aliyun.com/pypi/simple/"
 PIP_EXTRA_INDEX = "https://pypi.tuna.tsinghua.edu.cn/simple"
 PIP_TRUSTED_HOSTS = ["mirrors.aliyun.com", "pypi.tuna.tsinghua.edu.cn"]
 
-# FFmpeg
-FFMPEG_WIN_URL = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
-
 
 # -- Resource paths ──────────────────────────────────────────────
 
@@ -218,6 +215,7 @@ def _python_environment() -> dict[str, str]:
     for name in ("PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE"):
         env.pop(name, None)
     env["PYTHONNOUSERSITE"] = "1"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     return env
 
 
@@ -1161,15 +1159,10 @@ def _verify_installed_models(app_root: Path, optional_models: tuple[str, ...] = 
     print(f"\n  [PASS] {len(selected)} selected engines verified by SHA-256")
 
 
-def _repair_runtime(app_root: Path) -> None:
-    """Clear old Runtime to trigger reinstall。"""
-    from blc_portable.runtime.activation import delete_current_json
-
-    delete_current_json(app_root)
-    releases = app_root / "runtime" / "releases"
-    if releases.exists():
-        shutil.rmtree(releases)
-    print("[Repair] cleared old Runtime, will reinstall")
+def _repair_runtime(app_root: Path) -> Path:
+    """强制从嵌入包重装，保留当前激活版本直至新版本通过校验。"""
+    print("[Repair] Reinstalling Runtime from built-in Payload...")
+    return install_source_from_payload(app_root)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1430,9 +1423,9 @@ def _run_launcher(args: argparse.Namespace) -> int:
 
         # --verify-runtime 模式
         if args.verify_runtime:
-            from blc_portable.runtime.verifier import verify_runtime
+            from blc_portable.runtime.verifier import verify_runtime_files
 
-            ok, errors = verify_runtime(app_root)
+            ok, errors = verify_runtime_files(app_root)
             if errors:
                 for e in errors:
                     print(f"  [FAIL] {e}")
@@ -1458,16 +1451,11 @@ def _run_launcher(args: argparse.Namespace) -> int:
             os.environ["PIP_NO_INDEX"] = "1"
             print("  [OFFLINE] Offline mode enabled -- all network requests blocked")
 
-        # --repair 模式
-        if args.repair:
-            _repair_runtime(app_root)
-            print()
-
         # 1. ensure persistent data dirs
         ensure_data_dirs(app_root)
 
         # 2. check/install Runtime
-        source_dir = get_current_release_dir()
+        source_dir = _repair_runtime(app_root) if args.repair else get_current_release_dir()
         if source_dir is None:
             print("[1/6] Installing source from built-in Payload...")
             source_dir = install_source_from_payload(app_root)

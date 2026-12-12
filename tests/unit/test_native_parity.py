@@ -11,7 +11,11 @@ Coverage:
 
 from __future__ import annotations
 
+import importlib.machinery
 import importlib.util
+import runpy
+import sys
+from pathlib import Path
 from types import ModuleType
 
 import pytest
@@ -19,14 +23,37 @@ import pytest
 # ── Helpers ─────────────────────────────────────────────
 
 
-def _get_backend_id() -> str:
-    """Get current accelerator backend identifier."""
-    try:
-        from app.accelerators.dispatcher import get_backend
+@pytest.mark.parametrize("name", ["_c_speedups", "_cython_speedups", "_repeat_speedups", "_rust_speedups"])
+def test_missing_extension_can_fall_back_but_invalid_binary_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    import app.accelerators
+    from app.accelerators import dispatcher
 
-        return get_backend()
-    except Exception:
-        return "python"
+    monkeypatch.setattr(app.accelerators, "__path__", [str(tmp_path)])
+    monkeypatch.delitem(sys.modules, f"app.accelerators.{name}", raising=False)
+    monkeypatch.delattr(app.accelerators, name, raising=False)
+    accessor = "get_backend" if name == "_c_speedups" else f"get{name.removesuffix('_speedups')}_backend"
+    assert runpy.run_path(dispatcher.__file__)[accessor]() == "python"
+    (tmp_path / (name + importlib.machinery.EXTENSION_SUFFIXES[0])).touch()
+    with pytest.raises(ImportError) as failure:
+        runpy.run_path(dispatcher.__file__)
+    assert not isinstance(failure.value, ModuleNotFoundError)
+
+
+def test_sentiment_uses_an_immutable_snapshot_of_meme_lists() -> None:
+    from app.accelerators.dispatcher import danmaku_sentiment_statistics
+
+    memes = ["示例"]
+    assert danmaku_sentiment_statistics(["示例！"], memes) == (1, 1, 1)
+    memes[0] = "其他"
+    assert danmaku_sentiment_statistics(["示例！"], memes) == (1, 1, 0)
+
+
+def _get_backend_id() -> str:
+    from app.accelerators.dispatcher import get_backend
+
+    return get_backend()
 
 
 # ── Pattern matching parity ──────────────────────────────
@@ -168,6 +195,58 @@ class TestCharBigrams:
 
 class TestCosineSimilarity:
     """fast_cosine_similarity tests."""
+
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+    def test_nonfinite_values_are_rejected(self, value: float) -> None:
+        from app.accelerators import dispatcher
+        from app.accelerators.python_fallback import speedups
+
+        for backend in (dispatcher, speedups):
+            for left, right in (({"a": value}, {"a": 1}), ({}, {"b": value})):
+                with pytest.raises(ValueError, match="finite"):
+                    backend.fast_cosine_similarity(left, right)
+
+    @pytest.mark.parametrize("scale", [1e200, 1e-250])
+    def test_extreme_vectors_keep_direction(self, scale: float) -> None:
+        from app.accelerators import dispatcher
+        from app.accelerators.python_fallback import speedups
+
+        for backend in (dispatcher, speedups):
+            left = {"a": scale, "b": scale}
+            assert backend.fast_cosine_similarity(left, {"b": -scale}) == pytest.approx(-(0.5**0.5))
+
+    def test_native_conversion_uses_stable_snapshots(self) -> None:
+        if importlib.util.find_spec("app.accelerators._c_speedups") is None:
+            return
+        from app.accelerators import _c_speedups
+
+        class Value:
+            def __float__(self) -> float:
+                left.clear()
+                right.clear()
+                return 2.0
+
+        left = {"a": Value()}
+        right = {"a": 1.0}
+        assert _c_speedups.fast_cosine_similarity(left, right) == 1.0
+        assert not left and not right
+
+    def test_lookup_errors_propagate(self) -> None:
+        from app.accelerators.dispatcher import fast_cosine_similarity
+
+        class Key:
+            active = False
+
+            def __hash__(self) -> int:
+                if self.active:
+                    raise ValueError("散列失败")
+                return 1
+
+        key = Key()
+        left = {key: 1.0}
+        key.active = True
+        with pytest.raises(ValueError, match="散列失败"):
+            fast_cosine_similarity(left, {"b": 1.0})
 
     def test_identical(self) -> None:
         """Identical vectors = 1.0."""
@@ -330,6 +409,37 @@ class TestCythonRound2Parity:
         words = [(36_000.1234, 36_001.3579, "测试")]
         assert native.group_srt_blocks(words) == fallback.group_srt_blocks(words)
 
+    @pytest.mark.parametrize("invalid", [None, 123, b"abc", ["字"]])
+    def test_srt_rejects_non_text_before_aggregation(self, invalid: object) -> None:
+        from app.accelerators.python_fallback import speedups_round2 as fallback
+
+        for backend in (fallback, self._native_module()):
+            if backend is not None:
+                with pytest.raises(TypeError):
+                    backend.group_srt_blocks([(0.0, 0.1, "正常"), (0.1, 0.5, invalid)])
+
+    @pytest.mark.parametrize("start", [-0.5, 1.001, 2147483648 * 3600.0])
+    @pytest.mark.parametrize("bounded", [False, True])
+    def test_srt_time_range_matches_reference(self, start: float, bounded: bool) -> None:
+        from app.accelerators import dispatcher
+        from app.accelerators.python_fallback import speedups_round2
+
+        words = [(start, start + 1, "字幕")]
+        limit = start + 2 if bounded else None
+        assert dispatcher.group_srt_blocks(words, duration_s=limit) == speedups_round2.group_srt_blocks(
+            words, duration_s=limit
+        )
+
+    @pytest.mark.parametrize("value", [float("inf"), -float("inf"), float("nan")])
+    def test_srt_rejects_nonfinite_time(self, value: float) -> None:
+        from app.accelerators import dispatcher
+        from app.accelerators.python_fallback import speedups_round2
+
+        for backend in (dispatcher, speedups_round2):
+            for start, end, limit in [(value, 1, None), (0, value, 1), (0, 1, value)]:
+                with pytest.raises(ValueError, match="有限值"):
+                    backend.group_srt_blocks([(start, end, "字")], duration_s=limit)
+
     def test_line_gap_matches_fallback(self) -> None:
         """Cython 和 Python 实现使用相同的停顿断句阈值。"""
         native = self._native_module()
@@ -384,6 +494,8 @@ class TestCythonRound2Parity:
         from app.accelerators.python_fallback import speedups_round2 as fallback
 
         history = np.asarray([10.0, 11.0, 9.0, 10.5, 10.0], dtype=np.float64)
+        for extreme in ([-1e308, -1e308], [1e308, 1e308]):
+            assert native.robust_relative_uplift(0.0, extreme) == fallback.robust_relative_uplift(0.0, extreme)
         assert native.robust_relative_uplift(30.0, history) == pytest.approx(
             fallback.robust_relative_uplift(30.0, history)
         )
@@ -450,6 +562,20 @@ def test_cluster_time_and_decimal_boundaries_match_reference(seconds: float) -> 
     assert dispatcher.cluster_similarity_matrix(items) == reference.cluster_similarity_matrix(items)
 
 
+def test_identical_text_keeps_threshold_grouping_stable() -> None:
+    from datetime import datetime, timedelta
+
+    from app.accelerators import dispatcher
+    from app.accelerators.python_fallback import speedups_round2 as reference
+
+    base = datetime(2026, 1, 1)
+    items = [{"asr_text": "一丁七", "keywords": [], "start_ts": base + timedelta(seconds=t)} for t in (0, 17.1)]
+    matrix = reference.cluster_similarity_matrix(items)
+    assert matrix[0][1] == 0.749
+    assert dispatcher.cluster_similarity_matrix(items) == matrix
+    assert dispatcher.cluster_candidate_groups(items, 0.7491) == reference.cluster_groups(matrix, 0.7491) == []
+
+
 def test_cluster_uses_datetime_semantics_across_different_timezones() -> None:
     from datetime import UTC, datetime, timedelta, timezone
 
@@ -474,6 +600,31 @@ def test_cpu_text_dispatch_preserves_lone_surrogate_semantics() -> None:
     assert dispatcher.danmaku_text_features(texts, ["高能"]) == reference.danmaku_text_features(texts, ["高能"])
     items = [{"asr_text": value, "keywords": [], "start_ts": None} for value in texts]
     assert dispatcher.cluster_similarity_matrix(items) == reference.cluster_similarity_matrix(items)
+
+
+def test_empty_keywords_are_ignored_by_both_matchers() -> None:
+    from app.accelerators import dispatcher
+    from app.accelerators.python_fallback import speedups
+
+    for backend in (speedups, dispatcher):
+        assert backend.fast_match_keywords("abc", ("",)) == []
+        assert backend.fast_match_keywords("abc", ("", "b", "b")) == ["b", "b"]
+        assert backend.fast_meme_count(["abc", "xy"], ("", "x")) == 1
+        assert not backend.fast_aho_has_match(backend.fast_ahocorasick_build(("",)), "abc")
+
+
+def test_keyword_and_sentiment_keep_lone_surrogates_distinct() -> None:
+    from app.accelerators import dispatcher
+
+    text = "高\ud800能\udfff！"
+    words = ("\ud800", "能\udfff", "\ufffd")
+    automaton = dispatcher.fast_ahocorasick_build(words)
+    assert dispatcher.fast_aho_has_match(automaton, text)
+    assert not dispatcher.fast_aho_has_match(automaton, "\ud801")
+    assert dispatcher.fast_ahocorasick_search(automaton, text) == ["\ud800", "能\udfff"]
+    assert dispatcher.fast_match_keywords(text, words * 22) == ["\ud800"] * 22 + ["能\udfff"] * 22
+    assert dispatcher.fast_meme_count([text, "\ud801"], words) == 1
+    assert dispatcher.danmaku_sentiment_statistics([text, text, "\ud801"], words) == (2, 2, 2)
 
 
 def test_matrix_microsecond_range_cannot_overflow() -> None:

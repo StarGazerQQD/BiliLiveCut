@@ -464,7 +464,17 @@ def process_upload_task(task_id: int, *, job_attempt: JobAttempt | None = None) 
             return task
         clip = db.get(FinalClip, task.clip_id)
         if clip is None:
-            return _finish_task(task_id, UploadStatus.FAILED, error="切片不存在")
+            if job_attempt is not None:
+                from app.db.job_store import require_running
+
+                require_running(db, job_attempt)
+            task.status = UploadStatus.FAILED
+            task.claimed_by = None
+            task.remote_id = None
+            task.last_error = "切片不存在"
+            task.updated_at = utcnow()
+            db.add(task)
+            return task
         payload = {"id": clip.id, "file_path": clip.file_path, "title": clip.title, "description": clip.description}
         manual = task.uploader == "manual"
     if manual:
@@ -510,51 +520,6 @@ def process_upload_task(task_id: int, *, job_attempt: JobAttempt | None = None) 
         task = db.get(UploadTask, task_id)
         if task is None:
             raise ValueError(f"上传任务不存在: id={task_id}")
-        return task
-
-
-def _finish_task(
-    task_id: int,
-    status: str,
-    remote_id: str | None = None,
-    error: str | None = None,
-) -> UploadTask:
-    """落地任务最终状态 (V0.1.12.7: ManualUploader 不再标记 PUBLISHED)。
-
-    :param task_id: 任务 id。
-    :param status: 最终状态。
-    :param remote_id: 稿件号。
-    :param error: 错误信息。
-    :returns: 更新后的任务。
-    """
-    from app.db.entities import ClipStatus
-
-    with get_session() as db:
-        task = db.get(UploadTask, task_id)
-        if task is None:
-            raise ValueError(f"上传任务不存在: id={task_id}")
-        task.status = status
-        task.claimed_by = None
-        task.remote_id = remote_id
-        task.last_error = sanitize_diagnostic(error) if error is not None else None
-        task.updated_at = utcnow()
-        db.add(task)
-        # V0.1.12.7: 只有非 manual 的真正成功上传才标记已发布
-        # ManualUploader 导出清单后标记为 MANUAL_EXPORT_READY, 不标记 PUBLISHED
-        if status == UploadStatus.SUCCESS and task.uploader != "manual":
-            clip = db.get(FinalClip, task.clip_id)
-            if clip is not None:
-                clip.status = ClipStatus.PUBLISHED
-                db.add(clip)
-        # V0.1.12.7: 手动导出清单 → FinalClip 保持原状态 (不标记为发布)
-        elif status == UploadStatus.SUCCESS and task.uploader == "manual":
-            logger.info(
-                "[manual] clip={} 导出待上传清单完成, FinalClip 不标记为 PUBLISHED (需人工确认)",
-                task.clip_id,
-            )
-        # V0.1.12.7: db.flush 后 refresh 确保返回正确状态
-        db.flush()
-        db.refresh(task)
         return task
 
 

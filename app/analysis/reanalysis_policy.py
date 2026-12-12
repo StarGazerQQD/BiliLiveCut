@@ -1,7 +1,7 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
-from sqlmodel import Session, or_, select
+from sqlmodel import Session, col, or_, select
 
 from app.clipping.approved_sources import ApprovalHistory, approval_key
 from app.db.entities import (
@@ -84,7 +84,7 @@ def event_protection_reason(db: Session, event: HighlightEvent, own_task_id: int
     ).all():
         if task.id != own_task_id and (reason := task_protection_reason(task)):
             return reason
-    for row in db.exec(select(AppSetting).where(AppSetting.key.startswith("web_job:"))).all():
+    for row in db.exec(select(AppSetting).where(col(AppSetting.key).startswith("web_job:", autoescape=True))).all():
         job = decode_job(row.value)
         if job["status"] not in ACTIVE or job["type"] == "editorial_reanalysis":
             continue

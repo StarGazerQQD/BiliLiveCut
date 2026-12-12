@@ -9,6 +9,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from loguru import logger
@@ -34,7 +35,7 @@ if TYPE_CHECKING:
 
 review_router = APIRouter(prefix="/review", tags=["review"])
 
-_PREVIEW_LOCKS: dict[int, threading.Lock] = {}
+_PREVIEW_LOCKS: WeakValueDictionary[int, threading.RLock] = WeakValueDictionary()
 _PREVIEW_LOCKS_GUARD = threading.Lock()
 
 
@@ -201,10 +202,10 @@ def _candidate_transcript(
     }
 
 
-def _preview_lock(candidate_id: int) -> threading.Lock:
+def _preview_lock(candidate_id: int) -> threading.RLock:
     """返回候选级预览渲染锁，防止播放器和波形请求重复渲染。"""
     with _PREVIEW_LOCKS_GUARD:
-        return _PREVIEW_LOCKS.setdefault(candidate_id, threading.Lock())
+        return _PREVIEW_LOCKS.setdefault(candidate_id, threading.RLock())
 
 
 def _review_preview_root() -> Path:
@@ -767,7 +768,7 @@ def undo_review_action(candidate_id: int, request: Request) -> dict:
             raise HTTPException(status_code=404, detail="候选不存在")
         event = _require_event(db, candidate)
         require_edit_claim(event, actor, role)
-        snapshot = pop_history(event)
+        snapshot = pop_history(db, event)
         event.adjusted_start_ts = _parse_saved_datetime(snapshot["adjusted_start_ts"])
         event.adjusted_end_ts = _parse_saved_datetime(snapshot["adjusted_end_ts"])
         event.review_status = str(snapshot["review_status"])
@@ -777,7 +778,10 @@ def undo_review_action(candidate_id: int, request: Request) -> dict:
         if "subtitle_version" in snapshot:
             from app.clipping.approved_sources import restore_version
 
-            restore_version(db, candidate, snapshot["subtitle_version"])
+            try:
+                restore_version(db, candidate, snapshot["subtitle_version"])
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail="审核字幕版本已变化，无法撤销") from exc
         restore_related_state(db, candidate_id, snapshot)
         refresh_claim(event, actor)
         db.add(event)
@@ -1221,6 +1225,7 @@ def get_review_preview(candidate_id: int) -> MediaFileResponse:
 
 
 @review_router.get("/api/{candidate_id}/waveform")
+@media_reference_scope()
 def get_waveform(candidate_id: int, resolution: Annotated[int, Query(ge=16, le=4000)] = 400) -> dict:
     """生成音频波形采样数据(FFmpeg→PCM→RMS峰值数组)。
 
@@ -1228,6 +1233,12 @@ def get_waveform(candidate_id: int, resolution: Annotated[int, Query(ge=16, le=4
     :param resolution: 采样点数(默认 400,前端 Canvas 宽度)。
     :returns: ``{peaks, duration_s, sample_rate}``。
     """
+    with _preview_lock(candidate_id):
+        return _read_waveform(candidate_id, resolution)
+
+
+def _read_waveform(candidate_id: int, resolution: int) -> dict:
+    """在候选锁内读取预览，直到 FFmpeg 不再需要该文件。"""
     import json as _json
     import struct as _struct
     import subprocess as _sp

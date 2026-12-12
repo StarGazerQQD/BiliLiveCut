@@ -197,6 +197,37 @@ def test_real_reviewer_stream_only_receives_own_job_hints(live_events: str, bus:
         assert client.get("/api/rooms").status_code == 403
 
 
+@pytest.mark.parametrize("action", ["reset", "missing", "invalid"])
+async def test_docker_basic_reviewer_stream_closes_when_store_becomes_unavailable(
+    live_events: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    from app.core.docker_auth import AuthStore
+    from app.web import main
+
+    store = AuthStore(tmp_path / "auth")
+    await asyncio.to_thread(store.boot, "", legacy_password="event-password-long")
+    monkeypatch.setattr(main, "_DOCKER_AUTH", store)
+    async with httpx.AsyncClient(base_url=live_events, trust_env=False, timeout=5) as client:
+        async with client.stream("GET", "/api/events", headers=_headers("alice", "review-password")) as response:
+            assert response.status_code == 200
+            lines = response.aiter_lines()
+            assert (await anext(lines)).startswith("id: ")
+            assert await anext(lines) == "event: resync"
+            if action == "reset":
+                await asyncio.to_thread(store.reset)
+            elif action == "missing":
+                await asyncio.to_thread(store.path.unlink)
+            else:
+
+                def invalidate() -> None:
+                    with store.connect() as db:
+                        db.execute("DROP TABLE identity")
+
+                await asyncio.to_thread(invalidate)
+            async with asyncio.timeout(3):
+                assert [line async for line in lines][-3:] == ["event: auth-expired", "data: {}", ""]
+
+
 @pytest.mark.parametrize("session_cookie", [True, False])
 async def test_real_docker_stream_ends_when_session_or_password_is_revoked(
     live_events: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session_cookie: bool

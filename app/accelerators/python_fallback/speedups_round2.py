@@ -371,8 +371,12 @@ def group_srt_blocks(
     cur_end = words[0][1]
     cur_text = ""
     line_gap_s = line_gap_ms / 1000.0
+    if duration_s is not None and not math.isfinite(duration_s):
+        raise ValueError("字幕时长必须为有限值")
 
     for start, end, text in words:
+        if not math.isfinite(start) or not math.isfinite(end):
+            raise ValueError("字幕时间必须为有限值")
         if cur_text and (len(cur_text) + len(text) > max_chars or start - cur_end >= line_gap_s):
             bs.append(cur_start)
             be.append(cur_end)

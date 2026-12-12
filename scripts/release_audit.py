@@ -279,10 +279,12 @@ def check_ci_bypass(audit: AuditResult) -> None:
             "预发布标签必须使用唯一的 TitleCase GitHub 格式并保持 prerelease 属性",
         )
         audit.check(
-            "release.yml FFmpeg 下载具备重试与备用源",
+            "release.yml FFmpeg 固定版本、摘要、重试与备用源",
             "python scripts/download_release_ffmpeg.py --output-dir bin" in content
-            and "BtbN/FFmpeg-Builds" in ffmpeg_download
-            and "www.gyan.dev" in ffmpeg_download
+            and "GyanD/codexffmpeg/releases/download/{FFMPEG_VERSION}/{ARCHIVE_NAME}" in ffmpeg_download
+            and "www.gyan.dev/ffmpeg/builds/packages/{ARCHIVE_NAME}" in ffmpeg_download
+            and 'hashlib.file_digest(archive, "sha256")' in ffmpeg_download
+            and "digest != ARCHIVE_SHA256" in ffmpeg_download
             and "DEFAULT_ATTEMPTS = 3" in ffmpeg_download
             and "testzip()" in ffmpeg_download
             and 'reconfigure(encoding="utf-8", errors="backslashreplace")' in ffmpeg_download,

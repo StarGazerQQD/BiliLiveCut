@@ -27,6 +27,7 @@ import {
   Status,
 } from "@/components/workbench";
 import { useDraft } from "@/lib/drafts";
+import { requestId } from "@/lib/request-id";
 import { duration, number, obj, rows, text, time } from "@/lib/data";
 import {
   cancelImportUpload,
@@ -35,12 +36,6 @@ import {
   type ImportItem,
 } from "@/features/import-controller";
 import { fileStem, planImports, type ImportPair } from "@/features/import-plan";
-
-function requestId(): string {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (value) =>
-    value.toString(16).padStart(2, "0"),
-  ).join("");
-}
 
 export default function ImportsPage() {
   const query = useApi("/api/recording-imports");
@@ -470,6 +465,7 @@ export default function ImportsPage() {
             <div className="space-y-4">
               {imports.map((item) => {
                 const job = obj(item.job);
+                const jobId = typeof job.id === "string" ? job.id.trim() : "";
                 const analysis = obj(item.analysis);
                 const status =
                   job.status || (!item.sealed ? "draft" : "queued");
@@ -527,6 +523,7 @@ export default function ImportsPage() {
                           </Button>
                         ) : null}
                         {Boolean(item.sealed) &&
+                          jobId &&
                           ["failed", "cancelled"].includes(
                             String(job.status),
                           ) && (
@@ -536,7 +533,7 @@ export default function ImportsPage() {
                               disabled={action.isPending}
                               onClick={() =>
                                 action.mutate({
-                                  path: `/api/recording-imports/${item.id}/start`,
+                                  path: `/api/jobs/${encodeURIComponent(jobId)}/retry`,
                                   success: "已重新提交预处理",
                                 })
                               }

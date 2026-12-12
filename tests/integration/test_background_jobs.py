@@ -243,6 +243,53 @@ async def test_background_job_persists_progress_and_result(temp_db: None) -> Non
 
 
 @pytest.mark.asyncio
+async def test_cancel_at_claim_commit_never_enters_handler(temp_db: None) -> None:
+    from sqlalchemy import event
+    from sqlmodel import Session
+
+    from app.db.entities import AppSetting
+
+    manager = WebJobManager(max_concurrency=1)
+    await manager.start()
+    entered, committed, resume = Event(), Event(), Event()
+
+    def handler(_context: JobContext, _payload: dict[str, Any]) -> None:
+        entered.set()
+
+    manager.register("claim_cancel", handler)
+    job = await manager.enqueue("claim_cancel", {}, label="cancel", owner="tester")
+
+    def observe(db: Session, _context: object) -> None:
+        if any(
+            isinstance(row, AppSetting)
+            and row.key == f"web_job:{job['id']}"
+            and decode_job(row.value)["status"] == "running"
+            for row in db.dirty
+        ):
+            db.info["claim"] = True
+
+    def pause(db: Session) -> None:
+        if db.info.pop("claim", False):
+            committed.set()
+            assert resume.wait(5)
+
+    event.listen(Session, "after_flush", observe)
+    event.listen(Session, "after_commit", pause)
+    try:
+        assert await asyncio.to_thread(committed.wait, 5)
+        assert manager.cancel(job["id"], "tester")["status"] == "cancelling"
+        resume.set()
+        await _wait_for_status(job["id"], {"cancelled"})
+    finally:
+        resume.set()
+        await manager.stop()
+        event.remove(Session, "after_flush", observe)
+        event.remove(Session, "after_commit", pause)
+    assert not entered.is_set()
+    assert not manager._cancel_events
+
+
+@pytest.mark.asyncio
 async def test_background_job_cancel_stops_running_handler(temp_db: None) -> None:
     """运行中的处理器能收到取消信号并进入 cancelled。"""
     manager = WebJobManager(max_concurrency=1)

@@ -327,6 +327,43 @@ async def test_registry_timeout_cancellation_and_drain_wait_for_use() -> None:
     assert source.closed
 
 
+async def test_repeated_cancellation_and_unload_wait_for_plugin_cleanup() -> None:
+    entered, cleaning, release, finished = (asyncio.Event() for _ in range(4))
+
+    class SlowClose(Source):
+        async def get_room_info(self, room: SourceRoom) -> RoomSnapshot:
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cleaning.set()
+                await release.wait()
+                finished.set()
+            return RoomSnapshot(status=LiveStatus.UNKNOWN)
+
+        async def aclose(self) -> None:
+            assert finished.is_set()
+            await super().aclose()
+
+    registry = SourceRegistry()
+    source = SlowClose()
+    registry.register_many("demo", [source])
+    room = await registry.resolve_room("id", "sample")
+    call = asyncio.create_task(registry.get_room_info(room))
+    await asyncio.wait_for(entered.wait(), 2)
+    call.cancel()
+    await asyncio.wait_for(cleaning.wait(), 2)
+    call.cancel()
+    unload = asyncio.create_task(registry.unregister_owner("demo"))
+    await asyncio.sleep(0)
+    assert not source.closed and not call.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    await asyncio.wait_for(unload, 2)
+    assert finished.is_set() and source.closed
+
+
 async def test_registry_revalidates_mutated_headers_and_excludes_expired_streams(monkeypatch: MonkeyPatch) -> None:
     source = Source()
     registry = SourceRegistry()
@@ -555,8 +592,14 @@ async def test_drain_cancels_inflight_before_close_and_fixes_descriptor_ownershi
     assert source.closed and registry.available("bilibili") and not registry.available("sample")
 
 
-async def test_source_close_errors_are_redacted_and_registration_retained(temp_db: None, tmp_path: Path) -> None:
+@pytest.mark.parametrize("refresh", [True, False])
+async def test_source_close_errors_are_redacted_and_registration_retained(
+    temp_db: None, tmp_path: Path, refresh: bool
+) -> None:
+    from tests.unit.test_plugins import _write_plugin
+
     directory = write_source_plugin(tmp_path)
+    other = _write_plugin(tmp_path, "z-other")
     entry = directory / "main.py"
     entry.write_text(
         entry.read_text(encoding="utf-8").replace(
@@ -567,11 +610,23 @@ async def test_source_close_errors_are_redacted_and_registration_retained(temp_d
     manager = PluginManager(tmp_path)
     await manager.start()
     await manager.set_enabled("source-demo", True)
+    await manager.set_enabled("z-other", True)
     with pytest.raises(PluginStateError) as failure:
         await manager.set_enabled("source-demo", False)
     assert "secret-token" not in str(failure.value)
     assert manager.descriptor("source-demo")["loaded"]
     assert not manager.sources.available("external")
+    if refresh:
+        (directory / "plugin.json").unlink()
+        (other / "plugin.json").unlink()
+        await manager.refresh()
+        assert manager.list_payload()["scan_errors"][0]["directory"] == "source-demo"
+    else:
+        with pytest.raises(PluginStateError, match="收尾"):
+            await manager.stop()
+        assert not manager._started
+    assert (other / "disabled.txt").exists()
+    assert manager.descriptor("source-demo")["loaded"]
     # 失败不能卸载仍在排空的模块；取消本次测试实例的关闭故障后重试。
     module = sys.modules["_bililivecut_plugin_source_demo"]
 

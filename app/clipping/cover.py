@@ -9,8 +9,11 @@
 
 from __future__ import annotations
 
+import math
+import shutil
 import subprocess
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 from uuid import uuid4
 
@@ -34,6 +37,8 @@ def extract_cover_candidates(
     :param out_dir: 输出目录(默认临时目录)。
     :returns: ``[{file_path, score, blur_score, brightness}]`` 列表(按 score 降序)。
     """
+    if count <= 0:
+        return []
     vp = Path(video_path)
     if not vp.exists():
         logger.warning("视频文件不存在: {}", video_path)
@@ -41,24 +46,25 @@ def extract_cover_candidates(
 
     # 获取视频时长。
     duration_s = _probe_duration(vp)
-    if duration_s <= 0:
+    if not math.isfinite(duration_s) or duration_s <= 0:
         return []
 
-    # 计算抽帧时间点(避开开头 1s 和结尾 1s)。
-    usable = max(1, duration_s - 2)
+    margin = 1.0 if duration_s > 2 else 0.0
+    usable = duration_s - 2 * margin
     step = usable / (count * 3)  # 抽取 3x 候选帧再筛选
-    timestamps = [1.0 + i * step for i in range(count * 3)]
+    timestamps = [margin + i * step for i in range(count * 3)]
 
-    own_tmp = out_dir is None
-    out = None
-    try:
-        out = Path(out_dir) if out_dir else Path(tempfile.mkdtemp(prefix="blc_covers_"))
-    except Exception:
-        logger.warning("无法创建封面输出目录,回退到临时目录")
-        out = Path(tempfile.mkdtemp(prefix="blc_covers_"))
-    out.mkdir(parents=True, exist_ok=True)
-
-    try:
+    with ExitStack() as stack:
+        out = Path(out_dir) if out_dir else None
+        if out is not None:
+            try:
+                out.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                logger.warning("无法创建封面输出目录，改用场次封面目录: {}", safe_exception_summary(exc))
+                out = None
+        own_tmp = out is None
+        if out is None:
+            out = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="blc_covers_")))
         candidates = []
         for i, ts in enumerate(timestamps):
             cover_path = out / f"cover_{i:03d}.jpg"
@@ -116,17 +122,10 @@ def extract_cover_candidates(
             for c in result:
                 src = Path(c["file_path"])
                 dst = persistent / src.name
-                import shutil as _shutil
-
-                _shutil.copy2(src, dst)
+                shutil.copy2(src, dst)
                 c["file_path"] = str(dst)
 
         return result
-    finally:
-        if own_tmp:
-            import shutil as _shutil2
-
-            _shutil2.rmtree(out, ignore_errors=True)
 
 
 def _probe_duration(video_path: Path) -> float:

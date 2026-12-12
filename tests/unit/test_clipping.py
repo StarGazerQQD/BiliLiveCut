@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -15,6 +16,7 @@ from app.clipping.core import (
     _build_audio_filter,
     _build_video_filter,
     _group_srt,
+    _render_text_card,
     _run_ffmpeg_clip,
     _write_concat_list,
 )
@@ -31,6 +33,42 @@ _HAS_FFMPEG = shutil.which(settings.ffmpeg_path) is not None
 
 
 # ----------------------------- 纯逻辑 ----------------------------- #
+def test_invalid_title_encoding_leaves_no_temporary_files(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    options = ClipOptions(video_encoder="nvidia", hardware_quality=0)
+    with pytest.raises(ValueError, match="硬件编码质量"):
+        _render_text_card(tmp_path / "title.mp4", "title", 1, "Arial", 16, "white", "black", 320, 180, options=options)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.skipif(not _HAS_FFMPEG, reason="需要 FFmpeg")
+def test_title_renders_percent_text_literally(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    output = tmp_path / "card.mp4"
+    _render_text_card(output, "100% %{foo}", 0.3, "Arial", 20, "white", "black", 320, 180, options=ClipOptions())
+    assert list(tmp_path.iterdir()) == [output]
+    frame = subprocess.run(
+        [
+            settings.ffmpeg_path,
+            "-v",
+            "error",
+            "-i",
+            str(output),
+            "-frames:v",
+            "1",
+            "-pix_fmt",
+            "gray",
+            "-f",
+            "rawvideo",
+            "-",
+        ],
+        capture_output=True,
+        check=True,
+        timeout=30,
+    )
+    assert max(frame.stdout) > 180
+
+
 def test_build_audio_filter() -> None:
     """音频后处理必须在最后归零时间轴。"""
     af = _build_audio_filter(ClipOptions(loudnorm=True, remove_silence=False))
@@ -197,6 +235,25 @@ def _make_test_ts(path: Path, duration: int = 6) -> bool:
     return subprocess.run(cmd, capture_output=True).returncode == 0 and path.exists()
 
 
+def test_short_video_cover_fallback_preserves_only_selected_frames(
+    temp_db: None, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    from app.clipping.cover import extract_cover_candidates
+    from app.core.paths import session_clips_dir
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(settings, "storage_root", str(tmp_path))
+    source = tmp_path / "short.ts"
+    assert _make_test_ts(source, duration=1)
+    for count in (0, -1):
+        assert not extract_cover_candidates(source, count)
+    frames = extract_cover_candidates(source, 1, out_dir=source, session_id=7)
+    assert len(frames) == 1 and 0 <= frames[0]["timestamp_s"] < 1
+    cover = Path(frames[0]["file_path"])
+    assert cover.is_relative_to(session_clips_dir(7)) and cover.stat().st_size > 1000
+    assert not list(tmp_path.glob("blc_covers_*"))
+
+
 def _video_start_times(path: Path) -> tuple[float, float]:
     """返回视频流起点和首个实际解码帧的 PTS。"""
     stream_cmd = [
@@ -316,7 +373,21 @@ def test_lossless_source_export_rebases_video_without_dropping_packets(
 
     source_video_packets = _stream_packet_count(source, "v:0")
     source_audio_packets = _stream_packet_count(source, "a:0")
-    output = transcript_service.remux_transcript_source(transcript_id)
+    from app.core.media_usage import media_cleanup_scope
+
+    run = subprocess.run
+    protected: list[bool] = []
+
+    def inspect_read(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        if "-movflags" in command:
+            with media_cleanup_scope() as exclusive:
+                protected.append(not exclusive)
+        return run(command, **kwargs)
+
+    with monkeypatch.context() as guard:
+        guard.setattr(subprocess, "run", inspect_read)
+        output = transcript_service.remux_transcript_source(transcript_id)
+    assert protected == [True]
     stream_start, first_frame_pts = _video_start_times(output)
 
     assert output.parent == (storage_root / "clips" / "session_1" / "source_exports").resolve()

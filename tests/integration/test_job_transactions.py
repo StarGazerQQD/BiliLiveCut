@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -427,9 +428,18 @@ async def test_web_render_publishes_real_media_copy_and_task_together(
         await manager.stop()
 
 
-@pytest.mark.parametrize("publication_state", ["current", "cancelled", "changed"])
+@pytest.mark.parametrize(
+    ("publication_state", "titles"),
+    [
+        ("current", None),
+        ("cancelled", None),
+        ("changed", None),
+        ("current", ["100% %{foo}", ""]),
+        ("current", ["", "title"]),
+    ],
+)
 def test_collection_real_media_publication_checks_cancellation_and_inputs(
-    temp_db: None, tmp_path: Path, publication_state: str
+    temp_db: None, tmp_path: Path, publication_state: str, titles: list[str] | None
 ) -> None:
     from app.core.config import settings
     from app.core.paths import clips_dir
@@ -510,13 +520,50 @@ def test_collection_real_media_publication_checks_cancellation_and_inputs(
 
     def render() -> ClipVariant | None:
         return render_collection(
-            topic_id, event_ids, include_chapter_cards=False, progress_callback=report, job_context=context
+            topic_id,
+            event_ids,
+            chapter_titles=titles,
+            include_chapter_cards=titles is not None,
+            progress_callback=report,
+            job_context=context,
         )
 
     if publication_state == "current":
         result = render()
         assert result is not None and resolve_storage_path(result.file_path).stat().st_size > 0
-        assert result.duration_s == pytest.approx(4, abs=0.3)
+        assert result.duration_s == pytest.approx(6 if titles else 4, abs=0.3)
+        assert result.resolution == "160x90"
+        output = resolve_storage_path(result.file_path)
+        with output.open("rb") as stream:
+            assert result.file_hash == hashlib.file_digest(stream, "sha256").hexdigest()[:16]
+        if titles:
+            assert not list(output.parent.glob("chapter*"))
+            samples = subprocess.run(
+                [
+                    settings.ffmpeg_path,
+                    "-v",
+                    "error",
+                    "-i",
+                    str(output),
+                    "-map",
+                    "0:a:0",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    "8000",
+                    "-f",
+                    "u8",
+                    "-",
+                ],
+                capture_output=True,
+                check=True,
+                timeout=30,
+            ).stdout
+            for index in range(3):
+                start = (index * 2 * 8000) + 4000
+                window = samples[start : start + 8000]
+                assert len(window) == 8000
+                assert (max(window) - min(window) <= 2) == (index == (0 if titles[0] else 1))
     else:
         with pytest.raises(JobSuperseded if publication_state == "cancelled" else ValueError):
             render()

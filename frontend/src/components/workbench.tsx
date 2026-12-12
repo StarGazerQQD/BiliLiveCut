@@ -391,7 +391,7 @@ export function FormField({
         <Textarea
           id={id}
           value={
-            typeof value === "object"
+            value !== null && typeof value === "object"
               ? field.type === "lines" && Array.isArray(value)
                 ? value.join("\n")
                 : JSON.stringify(value, null, 2)

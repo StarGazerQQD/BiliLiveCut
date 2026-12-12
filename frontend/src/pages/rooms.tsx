@@ -502,6 +502,7 @@ export function RoomCard({
                 onClick={() =>
                   action.mutate({
                     path: `/api/rooms/${id}/resume`,
+                    body: { produce: false } satisfies Schemas["StartRequest"],
                     success: "继续录制请求已提交",
                   })
                 }

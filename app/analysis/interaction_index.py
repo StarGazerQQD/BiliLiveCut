@@ -170,7 +170,9 @@ def _database_events(db: Session, sid: int, origin: str) -> Iterator[Interaction
                 actor=row.user,
                 occurred=location.occurred_at,
                 received=location.collected_at,
-                media_offset_at=row.ts if media.platform == "local" else None,
+                media_offset_at=(
+                    row.ts.replace(tzinfo=row.ts.tzinfo or UTC).astimezone(UTC) if media.platform == "local" else None
+                ),
             )
 
 
