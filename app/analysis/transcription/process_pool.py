@@ -290,6 +290,11 @@ def _next_message(slot: _Slot, timeout: float = 0.2) -> dict[str, Any] | None:
     return message
 
 
+def _worker_snapshot(config: Settings) -> dict[str, object]:
+    """只比较按实际子进程请求还原后的转写选项。"""
+    return {key: value for key, value in config.model_dump().items() if key.startswith(("asr_", "whisper_"))}
+
+
 def _roles(config: Settings) -> tuple[str, ...]:
     roles = {"primary"}
     if config.asr_primary in ("funasr_nano", "qwen3_asr") and config.asr_sensevoice and config.asr_sensevoice_enabled:
@@ -488,9 +493,7 @@ class ASRProcessPool:
             slot.stage_started = slot.started
             slot.stage = "starting"
             slot.context = dict(request["context"])
-            slot.settings = {
-                key: value for key, value in config.model_dump().items() if key.startswith(("asr_", "whisper_"))
-            }
+            slot.settings = _worker_snapshot(config)
             for role in roles:
                 self._roles[role] = self._roles.get(role, 0) + 1
             slot.reserved_roles = roles
@@ -657,13 +660,15 @@ class ASRProcessPool:
 
     def cleanup_idle(self) -> None:
         """回收闲置过期槽，正在推理的进程不受影响。"""
+        from app.core.config import Settings
         from app.core.resource_budget import asr_slot_limit
-        from app.core.runtime_settings import process_settings
+        from app.core.runtime_settings import effective_settings, settings_scope
+        from app.models.configuration import asr_worker_settings
 
-        config = process_settings()
-        latest_settings = {
-            key: value for key, value in config.model_dump().items() if key.startswith(("asr_", "whisper_"))
-        }
+        # 不继承调用方的旧任务快照，也不在持有进程池锁时解析模型连接。
+        with settings_scope(fresh=True, refresh=False):
+            config = effective_settings()
+            latest_settings = _worker_snapshot(Settings.model_validate(asr_worker_settings()))
         with self._condition:
             for process in tuple(self._starting):
                 self._reap_starting(process)
