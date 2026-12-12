@@ -9,6 +9,25 @@ import pytest
 from loguru import logger
 
 
+def test_foreign_key_inspection_failure_rejects_schema(temp_db: None) -> None:
+    from sqlalchemy import event
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from app.db.schema import validate_schema
+    from app.db.session import engine
+
+    def unavailable(_conn: object, _cursor: object, statement: str, *_args: object) -> None:
+        if statement.startswith("PRAGMA foreign_key_list('clip_variants')"):
+            raise SQLAlchemyError("foreign key metadata unavailable")
+
+    event.listen(engine, "before_cursor_execute", unavailable)
+    try:
+        assert not validate_schema()
+    finally:
+        event.remove(engine, "before_cursor_execute", unavailable)
+    assert validate_schema()
+
+
 @pytest.mark.parametrize("damage", ["schema", "broken", "wal"])
 def test_cli_reset_backs_up_and_reopens_new_database(
     temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str

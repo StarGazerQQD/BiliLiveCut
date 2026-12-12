@@ -642,8 +642,9 @@ def _verify_foreign_keys() -> bool:
                     all_ok = False
                 else:
                     logger.debug("外键存在: {}", desc)
-    except Exception as exc:
+    except (SQLAlchemyError, sqlite3.Error) as exc:
         logger.error("外键验证异常: {}", exc)
+        return False
 
     return all_ok
 
