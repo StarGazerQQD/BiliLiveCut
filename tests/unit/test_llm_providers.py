@@ -262,6 +262,12 @@ def test_complete_rejects_repeated_empty_content(temp_db: None, monkeypatch: Mon
         llm_mod._complete(provider, "ping", max_tokens=64)
 
 
+def test_extract_json_respects_object_boundary_and_string_contents() -> None:
+    raw = '说明 ```json\n{"content":"```json } {","details":{"n":1}}\n``` 参考 {"n":2}'
+    assert llm_mod.extract_json(raw) == {"content": "```json } {", "details": {"n": 1}}
+    assert llm_mod.extract_json('{"broken": {"ok":1} 尾注 {"ok":2}') is None
+
+
 def test_extract_json_array_salvages_complete_items_from_truncated_output() -> None:
     """数组尾部被截断时应保留此前已经完整闭合的对象。"""
     raw = '[{"title":"第一条"},{"title":"第二条"},{"title":"未完成"'

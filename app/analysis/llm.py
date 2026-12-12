@@ -2043,21 +2043,19 @@ def extract_json_array(raw: str) -> list[object] | None:
 def extract_json(raw: str) -> dict | None:
     """从模型输出中鲁棒地抽取首个 JSON 对象。
 
-    容错处理:剥离 ```json 代码围栏,定位首尾花括号。
+    从第一个左花括号开始解析一个完整对象，保留字符串中的代码围栏。
 
     :param raw: 模型原始输出。
     :returns: 解析出的字典;失败返回 ``None``。
     """
-    text = raw.strip()
-    if "```" in text:
-        text = text.replace("```json", "").replace("```", "").strip()
-    start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end == -1:
+    start = raw.find("{")
+    if start == -1:
         return None
     try:
-        return json.loads(text[start : end + 1])
+        value, _ = json.JSONDecoder().raw_decode(raw, start)
     except json.JSONDecodeError:
         return None
+    return value if isinstance(value, dict) else None
 
 
 _TRANSCRIPT_REFINEMENT_PROMPT = """你是一名中文直播内容编辑。请整理下面这一段自动语音识别文本。
