@@ -386,14 +386,7 @@ error:
 /* ───────────────────────────────────────────────────────────────────────
  * fast_cosine_similarity(vec_a, vec_b) -> float
  * ─────────────────────────────────────────────────────────────────────── */
-static PyObject *fast_cosine_similarity(PyObject *self, PyObject *args) {
-    PyObject *va, *vb;
-    if (!PyArg_ParseTuple(args, "OO", &va, &vb)) return NULL;
-    if (!PyDict_Check(va) || !PyDict_Check(vb)) {
-        PyErr_SetString(PyExc_TypeError, "expected two dicts");
-        return NULL;
-    }
-
+static PyObject *cosine_from_snapshots(PyObject *va, PyObject *vb) {
     double dot = 0.0, na = 0.0, nb = 0.0;
     PyObject *key, *value;
     Py_ssize_t pos = 0;
@@ -404,7 +397,8 @@ static PyObject *fast_cosine_similarity(PyObject *self, PyObject *args) {
         if (PyErr_Occurred()) return NULL;
         na += va_val * va_val;
 
-        PyObject *vb_val = PyDict_GetItem(vb, key);  /* borrowed ref */
+        PyObject *vb_val = PyDict_GetItemWithError(vb, key);
+        if (!vb_val && PyErr_Occurred()) return NULL;
         if (vb_val) {
             double vb_val_d = PyFloat_AsDouble(vb_val);
             if (PyErr_Occurred()) return NULL;
@@ -423,6 +417,19 @@ static PyObject *fast_cosine_similarity(PyObject *self, PyObject *args) {
     if (na == 0.0 || nb == 0.0) return PyFloat_FromDouble(0.0);
     double sim = dot / (sqrt(na) * sqrt(nb));
     return PyFloat_FromDouble(sim < 1.0 ? sim : 1.0);
+}
+
+static PyObject *fast_cosine_similarity(PyObject *self, PyObject *args) {
+    PyObject *va, *vb;
+    if (!PyArg_ParseTuple(args, "O!O!", &PyDict_Type, &va, &PyDict_Type, &vb)) return NULL;
+    /* 数值转换和散列回调都可能改动原始字典，遍历期间由快照持有键和值。 */
+    PyObject *left = PyDict_Copy(va);
+    if (!left) return NULL;
+    PyObject *right = PyDict_Copy(vb);
+    PyObject *result = right ? cosine_from_snapshots(left, right) : NULL;
+    Py_XDECREF(right);
+    Py_DECREF(left);
+    return result;
 }
 
 /* ───────────────────────────────────────────────────────────────────────

@@ -169,6 +169,39 @@ class TestCharBigrams:
 class TestCosineSimilarity:
     """fast_cosine_similarity tests."""
 
+    def test_native_conversion_uses_stable_snapshots(self) -> None:
+        if importlib.util.find_spec("app.accelerators._c_speedups") is None:
+            return
+        from app.accelerators import _c_speedups
+
+        class Value:
+            def __float__(self) -> float:
+                left.clear()
+                right.clear()
+                return 2.0
+
+        left = {"a": Value()}
+        right = {"a": 1.0}
+        assert _c_speedups.fast_cosine_similarity(left, right) == 1.0
+        assert not left and not right
+
+    def test_lookup_errors_propagate(self) -> None:
+        from app.accelerators.dispatcher import fast_cosine_similarity
+
+        class Key:
+            active = False
+
+            def __hash__(self) -> int:
+                if self.active:
+                    raise ValueError("散列失败")
+                return 1
+
+        key = Key()
+        left = {key: 1.0}
+        key.active = True
+        with pytest.raises(ValueError, match="散列失败"):
+            fast_cosine_similarity(left, {"b": 1.0})
+
     def test_identical(self) -> None:
         """Identical vectors = 1.0."""
         from app.accelerators.dispatcher import fast_cosine_similarity
