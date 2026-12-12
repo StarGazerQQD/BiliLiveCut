@@ -242,6 +242,13 @@ def parse_room_id(input_url: str) -> int:
     raise BilibiliError(f"无法从输入解析房间号: {input_url!r}")
 
 
+def _positive_id(value: object) -> int:
+    """对平台可选编号使用 RoomInfo 约定的 0 缺省值。"""
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,19}", value):
+        value = int(value)
+    return value if type(value) is int and 0 < value < 2**63 else 0
+
+
 class BilibiliLiveClient:
     """Bilibili 直播取流客户端。
 
@@ -398,10 +405,12 @@ class BilibiliLiveClient:
         """
         raw_id = parse_room_id(input_url)
         data = await self._get_json(_ROOM_INIT_URL, {"id": raw_id})
-        room_id = int(data["room_id"])
+        room_id = _positive_id(data.get("room_id"))
+        if not room_id:
+            raise BilibiliError("房间信息响应缺少有效房间号")
         title: str | None = None
         uploader_name: str | None = None
-        uid = int(data.get("uid", 0))
+        uid = _positive_id(data.get("uid"))
         detail_status = "not_requested"
         detail_error: BilibiliError | None = None
         if include_detail:
@@ -412,7 +421,7 @@ class BilibiliLiveClient:
                 if isinstance(room_detail, dict):
                     raw_title = str(room_detail.get("title") or "").strip()
                     title = raw_title or None
-                    uid = int(room_detail.get("uid") or uid)
+                    uid = _positive_id(room_detail.get("uid")) or uid
                 if isinstance(anchor_detail, dict):
                     base_info = anchor_detail.get("base_info")
                     if isinstance(base_info, dict):
@@ -427,7 +436,7 @@ class BilibiliLiveClient:
 
         info = RoomInfo(
             room_id=room_id,
-            short_id=int(data.get("short_id", 0)),
+            short_id=_positive_id(data.get("short_id")),
             uid=uid,
             live_status=data.get("live_status") if type(data.get("live_status")) is int else None,
             title=title,
