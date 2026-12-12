@@ -125,10 +125,11 @@ def fast_match_keywords(text: str, patterns: tuple[str, ...]) -> list[str]:
     return _uncached_match_keywords(text, patterns)
 
 
-def danmaku_sentiment_statistics(texts: list[str], memes: tuple[str, ...]) -> tuple[int, int, int]:
+def danmaku_sentiment_statistics(texts: list[str], memes: Sequence[str]) -> tuple[int, int, int]:
     """复用梗词自动机并合并重复率与感叹号统计，不修改情绪公式。"""
     if not texts:
         return 0, 0, 0
+    memes = tuple(memes)
     if _BACKEND == "C":
         automaton = (
             _keyword_automaton(memes)

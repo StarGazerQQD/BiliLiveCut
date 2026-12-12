@@ -41,6 +41,15 @@ def test_missing_extension_can_fall_back_but_invalid_binary_fails(
     assert not isinstance(failure.value, ModuleNotFoundError)
 
 
+def test_sentiment_uses_an_immutable_snapshot_of_meme_lists() -> None:
+    from app.accelerators.dispatcher import danmaku_sentiment_statistics
+
+    memes = ["示例"]
+    assert danmaku_sentiment_statistics(["示例！"], memes) == (1, 1, 1)
+    memes[0] = "其他"
+    assert danmaku_sentiment_statistics(["示例！"], memes) == (1, 1, 0)
+
+
 def _get_backend_id() -> str:
     from app.accelerators.dispatcher import get_backend
 
