@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import sqlite3
 import subprocess
+from contextlib import closing
 from pathlib import Path
 from threading import Event
 from uuid import uuid4
@@ -44,6 +46,33 @@ def job(clip_id: int) -> JobData:
         "finished_at": None,
         "recovered": False,
     }
+
+
+def test_missing_clip_finishes_in_original_job_transaction(temp_db: None, tmp_path: Path) -> None:
+    # 用独立的临时库连接构造旧库遗留的孤立上传任务。
+    with get_session() as db:
+        db.add(FinalClip(id=55, candidate_id=1, file_path="missing.mp4"))
+        db.flush()
+        task = UploadTask(clip_id=55)
+        db.add(task)
+        db.flush()
+        task_id = task.id
+    assert task_id is not None
+    with closing(sqlite3.connect(tmp_path / "test.db")) as connection:
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.execute("DELETE FROM final_clips WHERE id = 55")
+        connection.commit()
+    token = JobAttempt(job_store.register(job(55))["id"], 1)
+    assert job_store.claim(token) is not None
+    with pytest.raises(JobSuperseded):
+        uploader.process_upload_task(task_id, job_attempt=JobAttempt(token.job_id, 2))
+    failed = uploader.process_upload_task(task_id, job_attempt=token)
+    assert failed.status == "failed"
+    with get_session() as db:
+        saved = db.get(UploadTask, task_id)
+        assert saved is not None and saved.status == "failed"
+        assert saved.last_error == "切片不存在" and saved.claimed_by is None
+        assert not db.exec(select(UploadAttempt)).all()
 
 
 def seed(tmp_path: Path) -> tuple[int, JobContext]:
