@@ -27,37 +27,22 @@ from blc_portable.archive.safe_zip import (  # noqa: E402
 class TestZipSlip:
     """Zip Slip 防御测试。"""
 
-    def test_absolute_path(self) -> None:
-        with pytest.raises(RuntimeError, match="绝对路径"):
-            _safe_relative_path(Path("/tmp/root"), "/etc/passwd")
-
-    def test_unix_absolute(self) -> None:
-        with pytest.raises(RuntimeError, match="绝对路径"):
-            _safe_relative_path(Path("/tmp/root"), "/home/user/file.txt")
-
-    def test_windows_drive_path(self) -> None:
-        with pytest.raises(RuntimeError, match="盘符"):
-            _safe_relative_path(Path("C:\\tmp"), "D:\\evil.exe")
-
-    def test_parent_traversal(self) -> None:
-        with pytest.raises(RuntimeError, match="路径遍历"):
-            _safe_relative_path(Path("/tmp/root"), "../etc/passwd")
-
-    def test_deep_traversal(self) -> None:
-        with pytest.raises(RuntimeError, match="路径遍历"):
-            _safe_relative_path(Path("/tmp/root"), "a/../../../../etc/passwd")
-
-    def test_reserved_con(self) -> None:
-        with pytest.raises(RuntimeError, match="保留设备名"):
-            _safe_relative_path(Path("/tmp/root"), "CON/test.txt")
-
-    def test_reserved_nul(self) -> None:
-        with pytest.raises(RuntimeError, match="保留设备名"):
-            _safe_relative_path(Path("/tmp/root"), "NUL")
-
-    def test_reserved_com1(self) -> None:
-        with pytest.raises(RuntimeError, match="保留设备名"):
-            _safe_relative_path(Path("/tmp/root"), "COM1")
+    @pytest.mark.parametrize(
+        ("root", "member", "reason"),
+        [
+            ("/tmp/root", "/etc/passwd", "绝对路径"),
+            ("/tmp/root", "/home/user/file.txt", "绝对路径"),
+            (r"C:\tmp", r"D:\evil.exe", "盘符"),
+            ("/tmp/root", "../etc/passwd", "路径遍历"),
+            ("/tmp/root", "a/../../../../etc/passwd", "路径遍历"),
+            ("/tmp/root", "CON/test.txt", "保留设备名"),
+            ("/tmp/root", "NUL", "保留设备名"),
+            ("/tmp/root", "COM1", "保留设备名"),
+        ],
+    )
+    def test_rejects_unsafe_member(self, root: str, member: str, reason: str) -> None:
+        with pytest.raises(RuntimeError, match=reason):
+            _safe_relative_path(Path(root), member)
 
     def test_valid_path(self) -> None:
         result = _safe_relative_path(Path("/tmp/root"), "models/whisper/model.bin")
@@ -71,20 +56,9 @@ class TestZipSlip:
 class TestIsReservedName:
     """保留设备名测试。"""
 
-    def test_con(self) -> None:
-        assert _is_reserved_name("CON")
-
-    def test_nul(self) -> None:
-        assert _is_reserved_name("NUL")
-
-    def test_prn(self) -> None:
-        assert _is_reserved_name("PRN")
-
-    def test_com9(self) -> None:
-        assert _is_reserved_name("COM9")
-
-    def test_lpt1(self) -> None:
-        assert _is_reserved_name("LPT1")
+    @pytest.mark.parametrize("name", ["CON", "NUL", "PRN", "COM9", "LPT1"])
+    def test_reserved_name(self, name: str) -> None:
+        assert _is_reserved_name(name)
 
     def test_normal_file(self) -> None:
         assert not _is_reserved_name("model.bin")
@@ -97,23 +71,19 @@ class TestIsReservedName:
 class TestCompressionChoice:
     """压缩策略测试。"""
 
-    def test_model_bin_stored(self) -> None:
-        assert _default_compression("model.bin") == zipfile.ZIP_STORED
-
-    def test_pytorch_stored(self) -> None:
-        assert _default_compression("model.pt") == zipfile.ZIP_STORED
-
-    def test_json_deflated(self) -> None:
-        assert _default_compression("manifest.json") == zipfile.ZIP_DEFLATED
-
-    def test_txt_deflated(self) -> None:
-        assert _default_compression("README.txt") == zipfile.ZIP_DEFLATED
-
-    def test_pyd_stored(self) -> None:
-        assert _default_compression("_speedups.pyd") == zipfile.ZIP_STORED
-
-    def test_whl_stored(self) -> None:
-        assert _default_compression("package-1.0-py3-none-any.whl") == zipfile.ZIP_STORED
+    @pytest.mark.parametrize(
+        ("name", "compression"),
+        [
+            ("model.bin", zipfile.ZIP_STORED),
+            ("model.pt", zipfile.ZIP_STORED),
+            ("manifest.json", zipfile.ZIP_DEFLATED),
+            ("README.txt", zipfile.ZIP_DEFLATED),
+            ("_speedups.pyd", zipfile.ZIP_STORED),
+            ("package-1.0-py3-none-any.whl", zipfile.ZIP_STORED),
+        ],
+    )
+    def test_compression_by_filename(self, name: str, compression: int) -> None:
+        assert _default_compression(name) == compression
 
 
 class TestZipExtractCount:

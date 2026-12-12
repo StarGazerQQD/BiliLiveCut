@@ -18,3 +18,5 @@
 ## 发行
 
 [Portable 构建](../../packaging/portable/README.md)描述 Lite/Full、运行时、Payload 与模型包交付。Docker 的实际运行与构建命令在[部署说明](../../packaging/docker/README.md)维护。
+
+[便携版依赖精简与恢复](portable-dependencies.md)记录移除项、保留位置、重新引入步骤和验收方法。

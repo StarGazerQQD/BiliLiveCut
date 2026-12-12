@@ -38,6 +38,16 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 COVERAGE_XML = REPO_ROOT / "coverage.xml"
+PREFLIGHT_TESTS = {
+    "Windows": ("tests/integration/test_frontend_console.py",),
+    "Linux": ("tests/integration/test_state_events.py",),
+    "macOS": (
+        "tests/unit/test_process_tree.py",
+        "tests/unit/test_process_control.py",
+        "tests/unit/test_service_shutdown.py",
+        "tests/integration/test_frontend_console.py",
+    ),
+}
 
 
 def check_native_extension() -> tuple[bool, str]:
@@ -97,7 +107,20 @@ def parse_coverage_xml() -> dict | None:
         return None
 
 
-def run_pytest(*, application_only: bool = False) -> int:
+def _preflight_options(platform: str) -> list[str]:
+    """Reuse only coverage collected by the required platform step in this job."""
+    from coverage import CoverageData
+
+    if platform not in PREFLIGHT_TESTS:
+        raise ValueError(f"Unknown coverage preflight: {platform}")
+    data = CoverageData(basename=os.environ.get("COVERAGE_FILE", str(REPO_ROOT / ".coverage")))
+    data.read()
+    if data.measured_contexts() != {platform}:
+        raise RuntimeError(f"Missing or mismatched preflight coverage for {platform}")
+    return ["--cov-append", *(f"--ignore={path}" for path in PREFLIGHT_TESTS[platform])]
+
+
+def run_pytest(*, application_only: bool = False, preflight: str | None = None) -> int:
     """Run pytest with coverage, matching CI settings exactly.
 
     :returns: pytest exit code.
@@ -121,6 +144,8 @@ def run_pytest(*, application_only: bool = False) -> int:
     ]
     if application_only:
         cmd.append("--ignore=tests/integration/test_wheel_frontend.py")
+    if preflight:
+        cmd.extend(_preflight_options(preflight))
 
     print(f"Running: {' '.join(cmd)}")
     print("-" * 60)
@@ -129,7 +154,7 @@ def run_pytest(*, application_only: bool = False) -> int:
     return result.returncode
 
 
-def main(*, application_only: bool = False) -> int:
+def main(*, application_only: bool = False, preflight: str | None = None) -> int:
     """Entry point.
 
     :returns: 0 if coverage >= 50%, 1 otherwise.
@@ -147,7 +172,7 @@ def main(*, application_only: bool = False) -> int:
 
     # ── Run pytest ──
     print("\n  Running pytest with coverage...")
-    exit_code = run_pytest(application_only=application_only) if application_only else run_pytest()
+    exit_code = run_pytest(application_only=application_only, preflight=preflight)
 
     # ── Parse coverage.xml ──
     data = parse_coverage_xml()
@@ -197,4 +222,6 @@ if __name__ == "__main__":
         action="store_true",
         help="Run application coverage after the separate required sdist/wheel integration step",
     )
-    sys.exit(main(application_only=parser.parse_args().application_only))
+    sys.exit(
+        main(application_only=parser.parse_args().application_only, preflight=os.environ.pop("BLC_CI_PREFLIGHT", None))
+    )

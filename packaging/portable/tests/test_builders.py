@@ -6,6 +6,7 @@ import hashlib
 import json
 import runpy
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -218,12 +219,131 @@ class TestFullBuilder:
         for component in ("portable-python/python.exe", "vendor/wheels/", "bin/ffmpeg.exe", "bin/ffprobe.exe"):
             assert component in str(error.value)
 
-    def test_full_fixture_ok(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("BLC_FIXTURE_BUILD", "1")
-        # Should not crash at import time
-        from blc_portable.builders.full import build_full_bundle  # noqa: E402
+    @pytest.fixture
+    def bundle_inputs(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        from blc_portable.builders import full
 
-        assert callable(build_full_bundle)
+        monkeypatch.delenv("BLC_FIXTURE_BUILD", raising=False)
+        monkeypatch.setattr(full, "PROJECT_ROOT", tmp_path)
+        monkeypatch.setattr(full, "PORTABLE_DIR", tmp_path)
+        for attr in ("LITE_DIR", "DIST_DIR", "PAYLOAD_DIR", "RESOURCES_DIR"):
+            monkeypatch.setattr(full, attr, tmp_path / attr)
+        for directory in (
+            full.LITE_DIR,
+            full.PAYLOAD_DIR,
+            tmp_path / "bin",
+            tmp_path / "locks",
+            tmp_path / "vendor/wheels",
+        ):
+            directory.mkdir(parents=True)
+        for tool in ("ffmpeg.exe", "ffprobe.exe"):
+            (tmp_path / "bin" / tool).write_bytes(b"MZ-test")
+        (full.LITE_DIR / f"BiliLiveCut-Portable-Lite-v{full.RELEASE_VERSION}-x64.exe").write_bytes(b"MZ-lite")
+        payload = dict(
+            core_source_commit="a" * 40,
+            core_source_commit_short="aaaaaaaa",
+            builder_commit="b" * 40,
+            payload_sha256="c" * 64,
+        )
+        (full.PAYLOAD_DIR / "payload_manifest.json").write_text(json.dumps(payload))
+
+        locks = tmp_path / "locks"
+        wheels = tmp_path / "vendor/wheels"
+        shared = "shared-1-py3-none-any.whl"
+        (wheels / shared).write_bytes(b"embedded")
+        digest = hashlib.sha256(b"embedded").hexdigest()
+        (locks / "bootstrap-wheels.json").write_text(json.dumps([{"wheel_filename": shared, "wheel_sha256": digest}]))
+        hashes = {}
+        for abi in ("311", "312"):
+            lock = locks / f"requirements-runtime-py{abi}-win-x64.lock"
+            wheel = f"demo-1-cp{abi}-none-win_amd64.whl"
+            (wheels / wheel).write_bytes(abi.encode())
+            lock.write_text(
+                f"shared==1 --hash=sha256:{digest}  # {shared}\n"
+                f"demo==1 --hash=sha256:{hashlib.sha256(abi.encode()).hexdigest()}  # {wheel}\n"
+            )
+            hashes[lock.name] = hashlib.sha256(lock.read_bytes()).hexdigest()
+        lite = {
+            "artifact_sha256": hashlib.sha256(b"MZ-lite").hexdigest(),
+            "bootstrap_wheels": {shared: digest},
+            "runtime_locks": hashes,
+        }
+        (full.LITE_DIR / "build-manifest.json").write_text(json.dumps(lite))
+        python = tmp_path / "portable-python"
+        python.mkdir()
+        (python / "python.exe").write_bytes(b"MZ-python")
+        return tmp_path
+
+    def test_full_contains_both_abis_and_only_runtime_python(self, bundle_inputs: Path) -> None:
+        from blc_portable.builders import full
+
+        keep = {
+            "LICENSE.txt",
+            "Lib/venv/scripts/nt/python.exe",
+            "Lib/ensurepip/_bundled/pip.whl",
+            "Lib/site-packages/pip/main.py",
+            "Lib/site-packages/pip-1.dist-info/METADATA",
+            "Scripts/pip3.12.exe",
+        }
+        omit = {
+            "Doc/index.html",
+            "include/main.h",
+            "libs/python.lib",
+            "Lib/test/test_os.py",
+            "Lib/turtledemo/example.py",
+            "Lib/__pycache__/os.pyc",
+            "Lib/a.pyc",
+            "Lib/site-packages/pipx/main.py",
+            "Scripts/pipx.exe",
+            "python-3.12.10-amd64.exe",
+        }
+        for name in keep | omit:
+            path = bundle_inputs / "portable-python" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"input")
+        with zipfile.ZipFile(full.build_full_bundle()) as archive:
+            files = {name.removeprefix(full.FULL_NAME + "/") for name in archive.namelist()}
+            assert {
+                name.removeprefix("portable-python/") for name in files if name.startswith("portable-python/")
+            } == keep | {"python.exe"}
+            assert {name for name in files if name.endswith(".whl") and name.startswith("vendor/")} == {
+                "vendor/wheels/demo-1-cp311-none-win_amd64.whl",
+                "vendor/wheels/demo-1-cp312-none-win_amd64.whl",
+            }
+            assert {"BiliLiveCut-Portable.exe", "LICENSE.txt", "bin/ffmpeg.exe", "bin/ffprobe.exe"} <= files
+            metadata = json.loads(archive.read(f"{full.FULL_NAME}/checksums.json"))
+            assert metadata["exe_sha256"] == hashlib.sha256(b"MZ-lite").hexdigest()
+        assert all((bundle_inputs / "portable-python" / name).is_file() for name in omit)
+
+    @pytest.mark.parametrize(
+        ("change", "reason"),
+        [
+            ("missing", "Wheel set mismatch"),
+            ("extra", "Wheel set mismatch"),
+            ("tampered", "Wheel hash mismatch"),
+            ("embedded", "Wheel hash mismatch"),
+            ("launcher", "Lite EXE"),
+            ("lock", "runtime lock mismatch"),
+        ],
+    )
+    def test_full_rejects_inconsistent_inputs(self, bundle_inputs: Path, change: str, reason: str) -> None:
+        from blc_portable.builders import full
+
+        wheels = bundle_inputs / "vendor/wheels"
+        if change == "missing":
+            (wheels / "demo-1-cp311-none-win_amd64.whl").unlink()
+        else:
+            targets = {
+                "extra": wheels / "stray.whl",
+                "tampered": wheels / "demo-1-cp312-none-win_amd64.whl",
+                "embedded": wheels / "shared-1-py3-none-any.whl",
+                "launcher": next(full.LITE_DIR.glob("*.exe")),
+                "lock": next((bundle_inputs / "locks").glob("*.lock")),
+            }
+            targets[change].write_bytes(b"changed")
+        with pytest.raises(RuntimeError, match=reason):
+            full.build_full_bundle()
+        assert not list(full.DIST_DIR.glob("*.zip"))
 
     def test_full_archive_hashes_are_streamed(self, tmp_path: Path) -> None:
         """Full 制品必须同时生成可复核的 SHA-256 与 CRC32。"""

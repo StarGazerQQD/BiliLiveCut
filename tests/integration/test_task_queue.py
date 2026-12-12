@@ -261,18 +261,41 @@ class TestFailedStage:
 class TestRetry:
     """V0.1.11-alpha: 重试恢复逻辑。"""
 
-    def test_retry_from_failed_stage(self) -> None:
-        """TRANSIENT_FAILED(TRANSCRIBING) → QUEUED_FOR_TRANS。"""
-        from app.pipeline.stale_recovery import resume_stage
+    @pytest.mark.parametrize(
+        ("failed_stage", "expected"),
+        [
+            (TaskStatus.TRANSCRIBING, TaskStatus.QUEUED_FOR_TRANS),
+            (TaskStatus.ANALYZING, TaskStatus.QUEUED_FOR_ANALYSIS),
+        ],
+    )
+    def test_retry_persists_queue_for_failed_stage(self, temp_db: None, failed_stage: str, expected: str) -> None:
+        from app.db.entities import SegmentTask
+        from app.db.session import get_session
+        from app.pipeline.stage_result import make_stage_key
+        from app.pipeline.task_worker import retry_task
 
-        assert resume_stage(TaskStatus.TRANSCRIBING) == TaskStatus.QUEUED_FOR_TRANS
-
-    def test_retry_uses_failed_stage(self) -> None:
-        """失败阶段决定恢复后的排队阶段。"""
-        from app.pipeline.stale_recovery import resume_stage
-
-        # failed_stage=ANALYZING → QUEUED_FOR_ANALYSIS
-        assert resume_stage(TaskStatus.ANALYZING) == TaskStatus.QUEUED_FOR_ANALYSIS
+        with get_session() as db:
+            task = SegmentTask(
+                segment_id=1,
+                session_id=1,
+                stage=TaskStatus.TRANSIENT_FAILED,
+                failed_stage=failed_stage,
+                attempts=3,
+                last_error="timeout",
+            )
+            db.add(task)
+            db.flush()
+            task_id = task.id
+        assert task_id is not None
+        assert retry_task(task_id)
+        assert not retry_task(task_id)
+        with get_session() as db:
+            queued = db.get(SegmentTask, task_id)
+            assert queued is not None
+            assert queued.stage == expected
+            assert queued.stage_key == make_stage_key(1, expected)
+            assert queued.attempts == 0
+            assert queued.last_error is None
 
 
 def test_recover_orphans_handles_existing_task_ids(temp_db: None) -> None:

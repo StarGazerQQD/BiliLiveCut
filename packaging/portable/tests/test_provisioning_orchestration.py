@@ -115,16 +115,16 @@ def test_relocated_frozen_provisioner_uses_explicit_config_root(
     monkeypatch: MonkeyPatch,
 ) -> None:
     """Frozen ``provisioner`` and ``provisioner-config`` roots may be siblings."""
+    from blc_portable.builders import PROVISIONER_SOURCES
     from blc_portable.launcher import main as launcher_module
 
     _enable_tiny_provider(monkeypatch)
     source_root = tmp_path / "frozen" / "provisioner"
     config_root = tmp_path / "frozen" / "provisioner-config"
-    shutil.copytree(
-        _PORTABLE_DIR / "src" / "blc_portable",
-        source_root / "blc_portable",
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-    )
+    for name in PROVISIONER_SOURCES:
+        target = source_root / "blc_portable" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(_PORTABLE_DIR / "src" / "blc_portable" / name, target)
     from version_loader import get_full_config
 
     shutil.copytree(_PORTABLE_DIR / "config", config_root)

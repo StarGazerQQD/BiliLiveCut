@@ -10,6 +10,8 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import pytest
+
 if TYPE_CHECKING:
     from _pytest.monkeypatch import MonkeyPatch
 
@@ -130,12 +132,17 @@ class TestSettingsStoreFull:
 class TestDbSession:
     """app.db.session coverage."""
 
-    def test_get_session_context_manager(self, temp_db: None) -> None:
-        """get_session context manager works."""
+    def test_session_rolls_back_flushed_changes_on_error(self, temp_db: None) -> None:
+        from app.db.entities import AppSetting
         from app.db.session import get_session
 
+        with pytest.raises(RuntimeError, match="abort transaction"), get_session() as db:
+            db.add(AppSetting(key="rollback_test", value="pending"))
+            db.flush()
+            assert db.get(AppSetting, "rollback_test") is not None
+            raise RuntimeError("abort transaction")
         with get_session() as db:
-            assert db is not None
+            assert db.get(AppSetting, "rollback_test") is None
 
     def test_engine_is_sqlite(self) -> None:
         """engine is SQLite."""

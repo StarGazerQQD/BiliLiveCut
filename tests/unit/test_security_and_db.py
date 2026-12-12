@@ -62,65 +62,28 @@ def test_recording_session_preserves_naive_utc_storage(temp_db: None, aware: boo
 class TestCsrfOriginParsing:
     """测试 _AuthMiddleware._check_csrf 和 _parse_origin。"""
 
-    def test_parse_origin_http_default_port(self) -> None:
-        """http://host 解析为 (http, host, '')。"""
+    @pytest.mark.parametrize(
+        ("origin", "expected"),
+        [
+            ("http://example.com", ("http", "example.com", "")),
+            ("http://example.com/", ("http", "example.com", "")),
+            ("http://example.com:80", ("http", "example.com", "80")),
+            ("http://example.com:443", ("http", "example.com", "443")),
+            ("https://example.com", ("https", "example.com", "")),
+            ("http://[::1]:8080", ("http", "::1", "8080")),
+            ("http://[::1]", ("http", "::1", "")),
+        ],
+    )
+    def test_parse_http_origin(self, origin: str, expected: tuple[str, str, str]) -> None:
         from app.web.main import _AuthMiddleware
 
-        result = _AuthMiddleware._parse_origin("http://example.com")
-        assert result == ("http", "example.com", "")
+        assert _AuthMiddleware._parse_origin(origin) == expected
 
-    def test_parse_origin_http_explicit_80(self) -> None:
-        """http://host:80 解析为 (http, host, 80)。"""
+    @pytest.mark.parametrize("origin", ["", "example.com", "ftp://example.com"])
+    def test_reject_invalid_origin(self, origin: str) -> None:
         from app.web.main import _AuthMiddleware
 
-        result = _AuthMiddleware._parse_origin("http://example.com:80")
-        assert result == ("http", "example.com", "80")
-
-    def test_parse_origin_http_443_not_default(self) -> None:
-        """http://host:443 → 443 不是 HTTP 默认端口, 保留。"""
-        from app.web.main import _AuthMiddleware
-
-        result = _AuthMiddleware._parse_origin("http://example.com:443")
-        assert result == ("http", "example.com", "443")
-
-    def test_parse_origin_https_default_port(self) -> None:
-        """https://host 解析正确。"""
-        from app.web.main import _AuthMiddleware
-
-        result = _AuthMiddleware._parse_origin("https://example.com")
-        assert result == ("https", "example.com", "")
-
-    def test_parse_origin_ipv6_bracket(self) -> None:
-        """IPv6 bracket form [::1]:8080。"""
-        from app.web.main import _AuthMiddleware
-
-        result = _AuthMiddleware._parse_origin("http://[::1]:8080")
-        assert result == ("http", "::1", "8080")
-
-    def test_parse_origin_ipv6_no_port(self) -> None:
-        """IPv6 without port [::1]。"""
-        from app.web.main import _AuthMiddleware
-
-        result = _AuthMiddleware._parse_origin("http://[::1]")
-        assert result == ("http", "::1", "")
-
-    def test_parse_origin_invalid_empty(self) -> None:
-        """空字符串 → None。"""
-        from app.web.main import _AuthMiddleware
-
-        assert _AuthMiddleware._parse_origin("") is None
-
-    def test_parse_origin_invalid_no_scheme(self) -> None:
-        """无 protocol → None。"""
-        from app.web.main import _AuthMiddleware
-
-        assert _AuthMiddleware._parse_origin("example.com") is None
-
-    def test_parse_origin_non_http_scheme(self) -> None:
-        """ftp:// → None (non-HTTP)。"""
-        from app.web.main import _AuthMiddleware
-
-        assert _AuthMiddleware._parse_origin("ftp://example.com") is None
+        assert _AuthMiddleware._parse_origin(origin) is None
 
     def test_parse_authority_supports_loopback_ipv4_hostname_and_ipv6(self) -> None:
         """Host authority 统一支持三种本机写法及显式端口。"""
@@ -141,13 +104,6 @@ class TestCsrfOriginParsing:
         assert _AuthMiddleware._parse_authority("[::1") is None
         assert _AuthMiddleware._parse_authority("localhost:") is None
         assert _AuthMiddleware._parse_authority("user@localhost:8000") is None
-
-    def test_parse_origin_trailing_slash(self) -> None:
-        """Trailing slash stripped。"""
-        from app.web.main import _AuthMiddleware
-
-        result = _AuthMiddleware._parse_origin("http://example.com/")
-        assert result == ("http", "example.com", "")
 
     def test_loopback_detection(self) -> None:
         """Loopback IP 检测。"""

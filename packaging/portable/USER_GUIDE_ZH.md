@@ -146,7 +146,7 @@ BiliLiveCut-EnginePack-0.2.0-alpha.zip
 [1/6] 安装内置业务源码
 [2/6] 创建 .env 配置
 [3/6] 创建 Python 虚拟环境
-[4/6] 从 vendor/wheels 离线安装依赖
+[4/6] 从启动器和 vendor/wheels 离线安装依赖
 [5/6] 校验或下载所选模型
 [6/6] 启动 Web 控制台
 ```
@@ -448,7 +448,7 @@ storage\
 
 ### 出现 `THESE PACKAGES DO NOT MATCH THE HASHES`
 
-Full 从本地 `vendor\wheels\` 安装 Python 依赖。请使用第 2 节列出的 Full ZIP，核对摘要后解压整个目录，保留随包锁文件。
+Full 从启动器和本地 `vendor\wheels\` 共同安装 Python 依赖。请使用第 2 节列出的 Full ZIP，核对摘要后解压整个目录，保留随包锁文件。不要跨版本混用启动器和依赖目录。
 
 ### 模型下载很慢或中断
 

@@ -27,6 +27,8 @@ _pathex = [str(_here / "src"), str(_project_root), str(_config_dir)]
 _payload_zip = str(_here / "dist" / "payload" / "source_payload.zip")
 _manifest = str(_here / "dist" / "payload" / "payload_manifest.json")
 sys.path.insert(0, str(_config_dir))
+sys.path.insert(0, str(_here / "src"))
+from blc_portable.builders import FROZEN_EXCLUDES, PROVISIONER_SOURCES
 from version_loader import get_full_config, get_lite_exe_name
 
 # Both the frozen interpreter and its managed Python child receive this snapshot.
@@ -62,7 +64,8 @@ if not _bootstrap_wheels:
 # sources and their immutable catalog as explicit data files.
 _provisioner_sources = []
 _provisioner_root = _here / "src"
-for _source in sorted((_provisioner_root / "blc_portable").rglob("*.py")):
+for _name in PROVISIONER_SOURCES:
+    _source = _provisioner_root / "blc_portable" / _name
     _relative_parent = _source.relative_to(_provisioner_root).parent
     _provisioner_sources.append((str(_source), str(Path("provisioner") / _relative_parent)))
 for _name in ("__init__.py", "file_locks.py"):
@@ -92,18 +95,15 @@ a = Analysis(
     binaries=[],
     datas=_datas,
     hiddenimports=[
-        "sqlmodel",
         "sqlalchemy",
-        "pydantic",
-        "uvicorn",
-        "fastapi",
         "model_catalog",
         "version_loader",
     ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    # Web、分析与模型运行在独立虚拟环境中，冻结端只负责准备和启动。
+    excludes=list(FROZEN_EXCLUDES),
     noarchive=False,
     optimize=0,
 )
