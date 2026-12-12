@@ -75,7 +75,10 @@ export function TopicsPage() {
                         },
                         { name: "status", label: "状态" },
                       ]}
-                      initial={topic}
+                      initial={{
+                        ...topic,
+                        keywords_json: JSON.stringify(topic.keywords ?? []),
+                      }}
                       onSubmit={(body) =>
                         action.mutateAsync({
                           path: `/api/topics/${topic.id}`,
