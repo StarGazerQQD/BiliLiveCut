@@ -573,6 +573,17 @@ def test_cpu_text_dispatch_preserves_lone_surrogate_semantics() -> None:
     assert dispatcher.cluster_similarity_matrix(items) == reference.cluster_similarity_matrix(items)
 
 
+def test_empty_keywords_are_ignored_by_both_matchers() -> None:
+    from app.accelerators import dispatcher
+    from app.accelerators.python_fallback import speedups
+
+    for backend in (speedups, dispatcher):
+        assert backend.fast_match_keywords("abc", ("",)) == []
+        assert backend.fast_match_keywords("abc", ("", "b", "b")) == ["b", "b"]
+        assert backend.fast_meme_count(["abc", "xy"], ("", "x")) == 1
+        assert not backend.fast_aho_has_match(backend.fast_ahocorasick_build(("",)), "abc")
+
+
 def test_keyword_and_sentiment_keep_lone_surrogates_distinct() -> None:
     from app.accelerators import dispatcher
 

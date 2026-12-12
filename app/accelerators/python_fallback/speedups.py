@@ -27,6 +27,8 @@ def _build_automaton(patterns: Sequence[str]) -> dict[str, Any]:
     outputs: list[list[str]] = [[]]  # node index → pattern list
 
     for pat in patterns:
+        if pat == "":
+            continue
         node = 0
         for ch in pat:
             cb = ord(ch)
