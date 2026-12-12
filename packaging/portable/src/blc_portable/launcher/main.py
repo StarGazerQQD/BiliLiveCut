@@ -51,9 +51,6 @@ PIP_INDEX = "https://mirrors.aliyun.com/pypi/simple/"
 PIP_EXTRA_INDEX = "https://pypi.tuna.tsinghua.edu.cn/simple"
 PIP_TRUSTED_HOSTS = ["mirrors.aliyun.com", "pypi.tuna.tsinghua.edu.cn"]
 
-# FFmpeg
-FFMPEG_WIN_URL = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
-
 
 # -- Resource paths ──────────────────────────────────────────────
 
