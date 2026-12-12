@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import http.client
+import re
 import socket
 import threading
 from collections.abc import Iterator
@@ -190,6 +191,17 @@ def test_frontend_starts_without_reverse_dns(tmp_path: Path, monkeypatch: pytest
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_knowledge_deep_link_matches_both_gateways(gateway: tuple[int, list[dict[str, object]]]) -> None:
+    port, _ = gateway
+    assert request(port, "/knowledge?scope=session&session_id=17")[2] == b"<main>react app</main>"
+    assert request(port, "/knowledge/unknown")[0] == 404
+    config = (Path(__file__).resolve().parents[2] / "frontend/nginx.conf").read_text(encoding="utf-8")
+    routes = re.search(r'if \(\$uri !~ "([^"]+)"', config)
+    assert routes is not None
+    assert re.fullmatch(routes[1], "/knowledge")
+    assert not re.fullmatch(routes[1], "/knowledge/unknown")
 
 
 def test_spa_and_assets_have_separate_cache_and_fallback_rules(gateway):

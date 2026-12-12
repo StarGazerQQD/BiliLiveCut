@@ -42,7 +42,7 @@ _HOP_HEADERS = {
     "upgrade",
 }
 _UI_ROUTE = re.compile(
-    r"/(?:rooms|recording|imports|schedules|transcripts|danmaku|sessions|topics|clips|uploads|trends|tasks|analytics|monitor|logs"
+    r"/(?:rooms|recording|imports|schedules|transcripts|danmaku|sessions|knowledge|topics|clips|uploads|trends|tasks|analytics|monitor|logs"
     r"|settings(?:/(?:configuration|automation|llm|login|plugins|subtitles|intros|notifications))?"
     r"|review(?:/(?:queue|[0-9]+))?|collection/[0-9]+|plugins/[^/]+/settings)?/?$"
 )
