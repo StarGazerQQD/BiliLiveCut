@@ -533,6 +533,20 @@ def test_cluster_time_and_decimal_boundaries_match_reference(seconds: float) -> 
     assert dispatcher.cluster_similarity_matrix(items) == reference.cluster_similarity_matrix(items)
 
 
+def test_identical_text_keeps_threshold_grouping_stable() -> None:
+    from datetime import datetime, timedelta
+
+    from app.accelerators import dispatcher
+    from app.accelerators.python_fallback import speedups_round2 as reference
+
+    base = datetime(2026, 1, 1)
+    items = [{"asr_text": "一丁七", "keywords": [], "start_ts": base + timedelta(seconds=t)} for t in (0, 17.1)]
+    matrix = reference.cluster_similarity_matrix(items)
+    assert matrix[0][1] == 0.749
+    assert dispatcher.cluster_similarity_matrix(items) == matrix
+    assert dispatcher.cluster_candidate_groups(items, 0.7491) == reference.cluster_groups(matrix, 0.7491) == []
+
+
 def test_cluster_uses_datetime_semantics_across_different_timezones() -> None:
     from datetime import UTC, datetime, timedelta, timezone
 

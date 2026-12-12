@@ -70,7 +70,7 @@ fn weighted_cosine(a: &HashMap<u64, f64>, b: &HashMap<u64, f64>) -> f64 {
     if na == 0.0 || nb == 0.0 {
         0.0
     } else {
-        dot / (na.sqrt() * nb.sqrt())
+        (dot / (na.sqrt() * nb.sqrt())).min(1.0)
     }
 }
 
