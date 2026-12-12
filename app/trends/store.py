@@ -144,21 +144,23 @@ def relevance_score(text: str, term_weights: list[tuple[str, float]]) -> tuple[f
     """
     if not text or not term_weights:
         return 0.0, []
-    terms = tuple(t.strip() for t, _ in term_weights if len(t.strip()) >= 2)
+    # 匹配和去重使用同一键，展示时保留热度最高的原始拼写。
+    terms: dict[str, tuple[str, float]] = {}
+    for raw, weight in term_weights:
+        label = raw.strip()
+        if len(label) < 2:
+            continue
+        key = label.casefold()
+        if key not in terms or weight > terms[key][1]:
+            terms[key] = (label, max(0.0, weight))
     if not terms:
         return 0.0, []
-    hits = fast_match_keywords(text.lower(), terms)
+    hits = fast_match_keywords(text.casefold(), tuple(terms))
     if not hits:
         return 0.0, []
-    # 按权重聚合并去除重复命中。
-    weight_map = {t.strip(): float(w) for t, w in term_weights if len(t.strip()) >= 2}
-    matched: dict[str, float] = {}
-    for hit in hits:
-        w = weight_map.get(hit, 0.0)
-        matched[hit] = max(matched.get(hit, 0.0), w)
-    score = min(sum(matched.values()) / 2.0, 1.0)
-    ordered = sorted(matched, key=lambda k: matched[k], reverse=True)
-    return float(score), ordered
+    ordered = sorted(dict.fromkeys(hits), key=lambda key: terms[key][1], reverse=True)
+    score = min(sum(terms[key][1] for key in ordered) / 2.0, 1.0)
+    return score, [terms[key][0] for key in ordered]
 
 
 def match_text(text: str, days: int = 7) -> tuple[float, list[str]]:
