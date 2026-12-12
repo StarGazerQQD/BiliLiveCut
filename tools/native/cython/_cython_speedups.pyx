@@ -376,6 +376,10 @@ def robust_relative_uplift(double current, history: object) -> float:
             return 0.0
         with nogil:
             baseline = _buffer_median(clean, used)
+        if not isfinite(baseline):
+            # 两个有限中位数相加也可能溢出，沿用参考实现对无穷值的比较顺序。
+            from app.accelerators.python_fallback.speedups_round2 import robust_relative_uplift as reference
+            return reference(current, history)
         if current <= baseline:
             return 0.0
         with nogil:

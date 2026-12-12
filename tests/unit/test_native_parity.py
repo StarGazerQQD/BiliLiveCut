@@ -494,6 +494,8 @@ class TestCythonRound2Parity:
         from app.accelerators.python_fallback import speedups_round2 as fallback
 
         history = np.asarray([10.0, 11.0, 9.0, 10.5, 10.0], dtype=np.float64)
+        for extreme in ([-1e308, -1e308], [1e308, 1e308]):
+            assert native.robust_relative_uplift(0.0, extreme) == fallback.robust_relative_uplift(0.0, extreme)
         assert native.robust_relative_uplift(30.0, history) == pytest.approx(
             fallback.robust_relative_uplift(30.0, history)
         )
