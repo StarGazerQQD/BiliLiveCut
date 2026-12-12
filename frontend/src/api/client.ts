@@ -44,6 +44,7 @@ function message(data: unknown, status: number) {
         })
         .join("；");
   }
+  if (status === 413) return "文件或请求内容超过服务允许的大小（413）";
   return status === 429 ? "请求频率过高，请稍后重试" : `请求失败（${status}）`;
 }
 
@@ -72,43 +73,53 @@ export async function api<T = unknown>(
     },
   });
   const contentType = response.headers.get("content-type") || "";
-  const data = contentType.includes("json") ? await response.json() : undefined;
-  if (!response.ok) {
-    if (
-      response.status === 401 ||
-      (response.status === 403 &&
-        (data as { detail?: string } | undefined)?.detail === "认证失败")
-    )
-      expireAuth();
-    if (
-      response.status === 403 &&
-      response.headers.get("X-BLC-CSRF-Required") === "1"
-    )
-      await refreshAuth();
-    let retryAfter = 0;
-    if (response.status === 429) {
-      const value = response.headers.get("Retry-After");
-      const seconds =
-        value && /^\d+$/.test(value)
-          ? Number(value)
-          : value
-            ? (Date.parse(value) - Date.now()) / 1000
-            : 60;
-      retryAfter = Number.isFinite(seconds) ? Math.max(1, seconds) : 60;
-      pauseUntil = Date.now() + retryAfter * 1000;
-      window.dispatchEvent(
-        new CustomEvent("blc:rate-limit", { detail: pauseUntil }),
-      );
+  let data: unknown;
+  if (response.status !== 204 && contentType.includes("json")) {
+    try {
+      data = await response.json();
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      if (response.ok) throw new ApiError("服务返回了无效的 JSON 响应", 502);
     }
-    throw new ApiError(
-      message(data, response.status),
-      response.status,
-      retryAfter,
-    );
   }
+  if (!response.ok)
+    throw await httpError(response.status, data, (key) =>
+      response.headers.get(key),
+    );
   if (response.status !== 204 && !contentType.includes("json"))
     throw new ApiError("服务返回了非 JSON 响应，请检查前后端代理配置", 502);
   return data as T;
+}
+
+async function httpError(
+  status: number,
+  data: unknown,
+  header: (key: string) => string | null,
+) {
+  if (
+    status === 401 ||
+    (status === 403 &&
+      (data as { detail?: string } | undefined)?.detail === "认证失败")
+  )
+    expireAuth();
+  if (status === 403 && header("X-BLC-CSRF-Required") === "1")
+    await refreshAuth();
+  let retryAfter = 0;
+  if (status === 429) {
+    const value = header("Retry-After");
+    const seconds =
+      value && /^\d+$/.test(value)
+        ? Number(value)
+        : value
+          ? (Date.parse(value) - Date.now()) / 1000
+          : 60;
+    retryAfter = Number.isFinite(seconds) ? Math.max(1, seconds) : 60;
+    pauseUntil = Date.now() + retryAfter * 1000;
+    window.dispatchEvent(
+      new CustomEvent("blc:rate-limit", { detail: pauseUntil }),
+    );
+  }
+  return new ApiError(message(data, status), status, retryAfter);
 }
 
 export const send = <T = unknown>(
@@ -200,35 +211,22 @@ export function upload(
       reject(new Error("上传连接中断，已上传的文件保留，可从导入记录继续"));
     request.onabort = () =>
       reject(new DOMException("上传已停止", "AbortError"));
-    request.onload = async () => {
+    request.onload = () => {
+      const ok = request.status >= 200 && request.status < 300;
       let data: unknown;
       try {
-        data = JSON.parse(request.responseText);
+        if (request.status !== 204) data = JSON.parse(request.responseText);
       } catch {
-        reject(new Error("上传响应无效，请检查导入记录后重试"));
-        return;
-      }
-      if (request.status >= 200 && request.status < 300) resolve(data);
-      else {
-        if (request.status === 401) expireAuth();
-        if (
-          request.status === 403 &&
-          request.getResponseHeader("X-BLC-CSRF-Required") === "1"
-        )
-          await refreshAuth();
-        if (request.status === 429) {
-          const seconds = Number(
-            request.getResponseHeader("Retry-After") || 60,
-          );
-          pauseUntil =
-            Date.now() +
-            (Number.isFinite(seconds) ? Math.max(1, seconds) : 60) * 1000;
-          window.dispatchEvent(
-            new CustomEvent("blc:rate-limit", { detail: pauseUntil }),
-          );
+        if (ok) {
+          reject(new ApiError("上传响应无效，请检查导入记录后重试", 502));
+          return;
         }
-        reject(new ApiError(message(data, request.status), request.status));
       }
+      if (ok) resolve(data);
+      else
+        void httpError(request.status, data, (key) =>
+          request.getResponseHeader(key),
+        ).then(reject, reject);
     };
     if (signal.aborted) reject(new DOMException("上传已停止", "AbortError"));
     else request.send(file);
