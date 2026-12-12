@@ -8,6 +8,7 @@ import inspect
 import json
 import math
 import re
+import stat
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -81,6 +82,13 @@ class _PluginRecord:
 class _Discovery:
     records: dict[str, _PluginRecord] = field(default_factory=dict)
     errors: list[dict[str, str]] = field(default_factory=list)
+
+
+def _redirected(path: Path) -> bool:
+    metadata = path.lstat()
+    return stat.S_ISLNK(metadata.st_mode) or bool(
+        getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
 
 
 class PluginManager:
@@ -303,10 +311,10 @@ class PluginManager:
             if not directory.is_dir() or directory.name.startswith("."):
                 continue
             try:
-                if directory.is_symlink():
-                    raise PluginValidationError("插件目录不能是符号链接")
+                if _redirected(directory) or directory.resolve(strict=True).parent != root:
+                    raise PluginValidationError("插件目录不能使用符号链接或目录联接")
                 manifest_path = directory / "plugin.json"
-                if not manifest_path.is_file() or manifest_path.is_symlink():
+                if not manifest_path.is_file() or _redirected(manifest_path):
                     continue
                 if manifest_path.stat().st_size > _MAX_MANIFEST_BYTES:
                     raise PluginValidationError("plugin.json 超过 64 KiB")
@@ -318,7 +326,7 @@ class PluginManager:
                     raise PluginValidationError(
                         f"不兼容的 api_version={manifest.api_version}，宿主仅支持 {PLUGIN_API_VERSION}"
                     )
-                result.records[manifest.id] = _PluginRecord(manifest=manifest, directory=directory.resolve())
+                result.records[manifest.id] = _PluginRecord(manifest=manifest, directory=directory)
             except (OSError, json.JSONDecodeError, ValidationError, PluginValidationError) as exc:
                 result.errors.append({"directory": directory.name, "error": safe_exception_summary(exc)})
         return result
@@ -426,11 +434,15 @@ class PluginManager:
 
     def _load_instance(self, record: _PluginRecord) -> tuple[BiliLiveCutPlugin, str, tuple[str, ...]]:
         relative_path, _, symbol = record.manifest.entrypoint.partition(":")
-        root = record.directory.resolve()
-        candidate = root / relative_path
-        if candidate.is_symlink():
-            raise PluginValidationError("插件入口不能是符号链接")
-        module_path = candidate.resolve()
+        root = record.directory
+        if _redirected(root) or root.resolve(strict=True).parent != self.root:
+            raise PluginValidationError("插件目录已重定向")
+        candidate = root
+        for part in Path(relative_path).parts:
+            candidate = candidate / part
+            if _redirected(candidate):
+                raise PluginValidationError("插件入口不能使用符号链接或目录联接")
+        module_path = candidate.resolve(strict=True)
         try:
             module_path.relative_to(root)
         except ValueError as exc:
@@ -502,6 +514,9 @@ class PluginManager:
     @classmethod
     def _unload_modules(cls, root: Path) -> None:
         """清除插件生命周期内加载的全部本地模块及其字节码缓存。"""
+        if root.exists() and (_redirected(root) or root.resolve() != root.absolute()):
+            logger.warning("插件目录已重定向，跳过模块及缓存清理 {}", root.name)
+            return
         root = root.resolve()
         names = cls._module_names_from_root(root, set())
         for name in sorted(names, key=lambda value: value.count("."), reverse=True):

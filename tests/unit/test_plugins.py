@@ -144,6 +144,30 @@ class Plugin(BasePlugin):
 
 
 @pytest.mark.asyncio
+async def test_plugin_discovery_rejects_redirected_directory(temp_db: None, tmp_path: Path) -> None:
+    import os
+
+    root = tmp_path / "plugins"
+    root.mkdir()
+    external = _write_plugin(tmp_path / "outside")
+    link = root / "demo"
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(external), str(link))
+    else:
+        link.symlink_to(external, target_is_directory=True)
+    manager = PluginManager(root)
+    await manager.start()
+    try:
+        assert not manager.list_payload()["plugins"]
+        assert manager.list_payload()["scan_errors"][0]["directory"] == "demo"
+        assert not (external / "enabled.txt").exists()
+    finally:
+        await manager.stop()
+
+
+@pytest.mark.asyncio
 async def test_scan_does_not_execute_until_explicit_enable(temp_db: None, tmp_path: Path) -> None:
     plugin_dir = _write_plugin(tmp_path)
     manager = PluginManager(tmp_path)
