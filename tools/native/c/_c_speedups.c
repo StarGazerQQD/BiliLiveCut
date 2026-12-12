@@ -386,21 +386,48 @@ error:
 /* ───────────────────────────────────────────────────────────────────────
  * fast_cosine_similarity(vec_a, vec_b) -> float
  * ─────────────────────────────────────────────────────────────────────── */
+/* 仅在平方有溢出或下溢风险时缩放，保持常规输入的舍入顺序。 */
+static int cosine_scale(PyObject *vec, double *scale) {
+    Py_ssize_t pos = 0;
+    PyObject *key, *value;
+    double peak = 0.0;
+    while (PyDict_Next(vec, &pos, &key, &value)) {
+        double x = PyFloat_AsDouble(value);
+        if (PyErr_Occurred()) return -1;
+        if (!isfinite(x)) {
+            PyErr_SetString(PyExc_ValueError, "cosine values must be finite");
+            return -1;
+        }
+        if (!PyFloat_CheckExact(value) && !PyLong_CheckExact(value)) {
+            PyObject *number = PyFloat_FromDouble(x);
+            if (!number) return -1;
+            int rc = PyDict_SetItem(vec, key, number);
+            Py_DECREF(number);
+            if (rc < 0) return -1;
+        }
+        if (fabs(x) > peak) peak = fabs(x);
+    }
+    *scale = (peak > 1e140 || (peak > 0 && peak < 1e-140)) ? peak : 1.0;
+    return 0;
+}
+
 static PyObject *cosine_from_snapshots(PyObject *va, PyObject *vb) {
+    double sa, sb;
+    if (cosine_scale(va, &sa) < 0 || cosine_scale(vb, &sb) < 0) return NULL;
     double dot = 0.0, na = 0.0, nb = 0.0;
     PyObject *key, *value;
     Py_ssize_t pos = 0;
 
     /* 遍历 vec_a,累积 a 的 norm 和 dot(当 key 在 b 中时) */
     while (PyDict_Next(va, &pos, &key, &value)) {
-        double va_val = PyFloat_AsDouble(value);
+        double va_val = PyFloat_AsDouble(value) / sa;
         if (PyErr_Occurred()) return NULL;
         na += va_val * va_val;
 
         PyObject *vb_val = PyDict_GetItemWithError(vb, key);
         if (!vb_val && PyErr_Occurred()) return NULL;
         if (vb_val) {
-            double vb_val_d = PyFloat_AsDouble(vb_val);
+            double vb_val_d = PyFloat_AsDouble(vb_val) / sb;
             if (PyErr_Occurred()) return NULL;
             dot += va_val * vb_val_d;
         }
@@ -409,14 +436,14 @@ static PyObject *cosine_from_snapshots(PyObject *va, PyObject *vb) {
     /* 遍历 vec_b 累积 b 的 norm */
     pos = 0;
     while (PyDict_Next(vb, &pos, &key, &value)) {
-        double val = PyFloat_AsDouble(value);
+        double val = PyFloat_AsDouble(value) / sb;
         if (PyErr_Occurred()) return NULL;
         nb += val * val;
     }
 
     if (na == 0.0 || nb == 0.0) return PyFloat_FromDouble(0.0);
     double sim = dot / (sqrt(na) * sqrt(nb));
-    return PyFloat_FromDouble(sim < 1.0 ? sim : 1.0);
+    return PyFloat_FromDouble(fmax(-1.0, fmin(sim, 1.0)));
 }
 
 static PyObject *fast_cosine_similarity(PyObject *self, PyObject *args) {

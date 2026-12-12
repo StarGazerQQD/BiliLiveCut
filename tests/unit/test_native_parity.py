@@ -169,6 +169,25 @@ class TestCharBigrams:
 class TestCosineSimilarity:
     """fast_cosine_similarity tests."""
 
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+    def test_nonfinite_values_are_rejected(self, value: float) -> None:
+        from app.accelerators import dispatcher
+        from app.accelerators.python_fallback import speedups
+
+        for backend in (dispatcher, speedups):
+            for left, right in (({"a": value}, {"a": 1}), ({}, {"b": value})):
+                with pytest.raises(ValueError, match="finite"):
+                    backend.fast_cosine_similarity(left, right)
+
+    @pytest.mark.parametrize("scale", [1e200, 1e-250])
+    def test_extreme_vectors_keep_direction(self, scale: float) -> None:
+        from app.accelerators import dispatcher
+        from app.accelerators.python_fallback import speedups
+
+        for backend in (dispatcher, speedups):
+            left = {"a": scale, "b": scale}
+            assert backend.fast_cosine_similarity(left, {"b": -scale}) == pytest.approx(-(0.5**0.5))
+
     def test_native_conversion_uses_stable_snapshots(self) -> None:
         if importlib.util.find_spec("app.accelerators._c_speedups") is None:
             return
