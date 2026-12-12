@@ -389,10 +389,14 @@ export function RecordingPage() {
                     ) && (
                       <ConfirmButton
                         title="停止本场录制？"
+                        disabled={
+                          !Number.isSafeInteger(session.room_db_id) ||
+                          Number(session.room_db_id) <= 0
+                        }
                         description="保留已录制的媒体与后续分析任务。"
                         onConfirm={() =>
                           action.mutateAsync({
-                            path: `/api/rooms/${session.room_id}/stop`,
+                            path: `/api/rooms/${session.room_db_id}/stop`,
                             body: { mode: "graceful", cancel_pending: false },
                             success: "停止请求已提交",
                           })

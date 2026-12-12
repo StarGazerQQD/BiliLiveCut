@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
-import { DanmakuPage, TranscriptsPage } from "./library";
+import { DanmakuPage, RecordingPage, TranscriptsPage } from "./library";
 import { SourceReplayPanel } from "@/components/source-replay";
 
 vi.mock("@/api/auth", () => ({
@@ -54,6 +54,41 @@ it("requests only the selected segment and time after opening its evidence", asy
   );
   await userEvent.selectOptions(screen.getByLabelText("查看方式"), "corrected");
   await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3));
+  view.unmount();
+  client.clear();
+});
+
+it("stops the database room and never substitutes the public room number", async () => {
+  const fetcher = vi.fn(async (path: string) =>
+    Response.json(
+      path === "/api/recording"
+        ? [
+            { id: 1, room_id: 9001, room_db_id: 7, status: "recording" },
+            { id: 2, room_id: 9002, room_db_id: null, status: "starting" },
+          ]
+        : {},
+    ),
+  );
+  vi.stubGlobal("fetch", fetcher);
+  const client = new QueryClient();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <RecordingPage />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const buttons = await screen.findAllByRole("button", { name: "停止录制" });
+  expect(buttons[1]).toBeDisabled();
+  await userEvent.click(buttons[0]);
+  await userEvent.click(await screen.findByText("确认操作"));
+  await waitFor(() =>
+    expect(
+      fetcher.mock.calls
+        .map(([url]) => url)
+        .filter((url) => url.endsWith("/stop")),
+    ).toEqual(["/api/rooms/7/stop"]),
+  );
   view.unmount();
   client.clear();
 });
