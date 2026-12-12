@@ -27,6 +27,7 @@ import {
   Status,
 } from "@/components/workbench";
 import { useDraft } from "@/lib/drafts";
+import { requestId } from "@/lib/request-id";
 import { duration, number, obj, rows, text, time } from "@/lib/data";
 import {
   cancelImportUpload,
@@ -35,12 +36,6 @@ import {
   type ImportItem,
 } from "@/features/import-controller";
 import { fileStem, planImports, type ImportPair } from "@/features/import-plan";
-
-function requestId(): string {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (value) =>
-    value.toString(16).padStart(2, "0"),
-  ).join("");
-}
 
 export default function ImportsPage() {
   const query = useApi("/api/recording-imports");
