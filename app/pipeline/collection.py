@@ -91,8 +91,8 @@ def get_collection_events(topic_id: int) -> list[dict[str, object]]:
                     "duration_s": c.duration_s,
                     "title": c.title,
                 }
-            start = cand.start_ts
-            end = cand.end_ts
+            start = event.adjusted_start_ts or cand.start_ts
+            end = event.adjusted_end_ts or cand.end_ts
             dur = (end - start).total_seconds() if start and end else 0
             events.append(
                 {

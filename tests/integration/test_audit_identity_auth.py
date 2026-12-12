@@ -166,6 +166,40 @@ async def test_topic_list_detail_and_collection_identify_the_source_room(topic_m
     assert first["title"] == "已选主题" and other["source"]["uploader_name"] is None
 
 
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"title": "缺少其他字段"},
+        {
+            "chapters": [{"ts": "invalid"}],
+            "tags": ["示例"],
+            "title": "标题",
+            "description": "简介",
+            "summary": "摘要",
+            "cover_title": "封面",
+        },
+    ],
+)
+def test_collection_copy_uses_adjusted_duration_and_rejects_invalid_response(
+    topic_media: Path, monkeypatch: pytest.MonkeyPatch, invalid: dict[str, object]
+) -> None:
+    from app.pipeline.collection import get_collection_events
+    from app.publishing.collection_copywriter import generate_copywriter_for_topic
+    from tests.integration.test_recording_imports import _configure_llm
+
+    with get_session() as db:
+        event = db.get(HighlightEvent, 707)
+        candidate = db.get(HighlightCandidate, 1001)
+        event.adjusted_start_ts = candidate.start_ts + timedelta(seconds=3)
+        event.adjusted_end_ts = candidate.end_ts - timedelta(seconds=7)
+        db.add(event)
+    calls = _configure_llm(monkeypatch, [json.dumps(invalid)])
+    copy = generate_copywriter_for_topic(1)
+    assert len(calls) == 1 and "00:00:20" in json.dumps(calls[0])
+    assert copy and copy["chapters"][1]["ts"] == "00:00:20"
+    assert get_collection_events(1)[0]["duration_s"] == 20
+
+
 def test_collection_reads_and_renders_correct_candidates(topic_media: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.pipeline import collection
 
