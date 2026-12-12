@@ -572,7 +572,14 @@ class Recorder:
         if self._session_id is not None:
             from app.web.services.rooms import queue_recording_end
 
-            await run_sync(partial(queue_recording_end, self._session_id))
+            try:
+                await run_sync(partial(queue_recording_end, self._session_id))
+            except (RuntimeError, SQLAlchemyError, OSError) as exc:
+                logger.warning(
+                    "录制已停止，后续作业留待周期清算 session={} reason={}",
+                    self._session_id,
+                    safe_exception_summary(exc),
+                )
 
     def _retry_exhausted(self, budget: _ReconnectBudget) -> bool:
         """检查连续取流预算，并在耗尽时记录自动停止原因。"""

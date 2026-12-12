@@ -49,9 +49,11 @@ def mark_finalized(session_id: int, *, error: str = "original recording fault") 
         db.add(recording)
 
 
+@pytest.mark.parametrize("with_callback", [True, False])
 async def test_failed_end_transaction_is_retried_without_restart_or_changing_new_generation(
     runtime: RuntimeSource,
     monkeypatch: pytest.MonkeyPatch,
+    with_callback: bool,
 ) -> None:
     from app.db.session import engine
 
@@ -83,9 +85,10 @@ async def test_failed_end_transaction_is_retried_without_restart_or_changing_new
         db.add(room)
         db.add(RawSegment(session_id=session_id, seq=0, file_path="isolated.ts", duration_s=10))
         identity = room_source(room)
-    recorder = Recorder(identity, room_id, on_end=rooms._on_session_end)
+    recorder = Recorder(identity, room_id, on_end=rooms._on_session_end if with_callback else None)
     recorder._session_id = session_id
-    recorder._recording_error = "original recording fault"
+    if with_callback:
+        recorder._recording_error = "original recording fault"
     event.listen(engine, "before_cursor_execute", fail_once)
     try:
         await recorder._finalize_session()
@@ -114,7 +117,10 @@ async def test_failed_end_transaction_is_retried_without_restart_or_changing_new
         await service.stop()
         with get_session() as db:
             recording = db.get(RecordingSession, session_id)
-            assert recording.status == "error" and recording.error_message == "original recording fault"
+            if with_callback:
+                assert recording.status == "error" and recording.error_message == "original recording fault"
+            else:
+                assert recording.status == "stopped" and not recording.error_message
             assert db.get(AppSetting, f"session_reanalysis:{session_id}") is not None
             assert db.get(LiveRoom, room_id).enabled
             assert intents.load_intent(db, room_id).generation == generation
