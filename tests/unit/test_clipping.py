@@ -235,6 +235,25 @@ def _make_test_ts(path: Path, duration: int = 6) -> bool:
     return subprocess.run(cmd, capture_output=True).returncode == 0 and path.exists()
 
 
+def test_short_video_cover_fallback_preserves_only_selected_frames(
+    temp_db: None, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    from app.clipping.cover import extract_cover_candidates
+    from app.core.paths import session_clips_dir
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(settings, "storage_root", str(tmp_path))
+    source = tmp_path / "short.ts"
+    assert _make_test_ts(source, duration=1)
+    for count in (0, -1):
+        assert not extract_cover_candidates(source, count)
+    frames = extract_cover_candidates(source, 1, out_dir=source, session_id=7)
+    assert len(frames) == 1 and 0 <= frames[0]["timestamp_s"] < 1
+    cover = Path(frames[0]["file_path"])
+    assert cover.is_relative_to(session_clips_dir(7)) and cover.stat().st_size > 1000
+    assert not list(tmp_path.glob("blc_covers_*"))
+
+
 def _video_start_times(path: Path) -> tuple[float, float]:
     """返回视频流起点和首个实际解码帧的 PTS。"""
     stream_cmd = [
