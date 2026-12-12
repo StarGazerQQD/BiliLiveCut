@@ -767,7 +767,7 @@ def undo_review_action(candidate_id: int, request: Request) -> dict:
             raise HTTPException(status_code=404, detail="候选不存在")
         event = _require_event(db, candidate)
         require_edit_claim(event, actor, role)
-        snapshot = pop_history(event)
+        snapshot = pop_history(db, event)
         event.adjusted_start_ts = _parse_saved_datetime(snapshot["adjusted_start_ts"])
         event.adjusted_end_ts = _parse_saved_datetime(snapshot["adjusted_end_ts"])
         event.review_status = str(snapshot["review_status"])
@@ -777,7 +777,10 @@ def undo_review_action(candidate_id: int, request: Request) -> dict:
         if "subtitle_version" in snapshot:
             from app.clipping.approved_sources import restore_version
 
-            restore_version(db, candidate, snapshot["subtitle_version"])
+            try:
+                restore_version(db, candidate, snapshot["subtitle_version"])
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail="审核字幕版本已变化，无法撤销") from exc
         restore_related_state(db, candidate_id, snapshot)
         refresh_claim(event, actor)
         db.add(event)
