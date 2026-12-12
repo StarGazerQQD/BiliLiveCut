@@ -25,6 +25,16 @@ def test_payload_core_schema_matches_business_database() -> None:
     assert _get_core_api_level() == CURRENT_SCHEMA_VERSION
 
 
+def test_payload_refuses_unsupported_compression_before_content_validation(tmp_path: Path) -> None:
+    from blc_portable.payload.manifest import validate_manifest
+    from payload_helpers import manifest_for_zip
+
+    payload = tmp_path / "archive.zip"
+    with zipfile.ZipFile(payload, "w", compression=zipfile.ZIP_LZMA) as archive:
+        archive.write(_PORTABLE_DIR.parent.parent / "LICENSE", "LICENSE")
+    assert any("压缩方式" in message for message in validate_manifest(manifest_for_zip(payload), payload))
+
+
 def test_payload_rejects_wrong_core_schema(tmp_path: Path) -> None:
     from blc_portable.payload.manifest import _get_core_api_level, validate_manifest
     from payload_helpers import manifest_for_zip

@@ -22,7 +22,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from blc_portable.archive.safe_zip import _safe_relative_path, normalized_member_name
+from blc_portable.archive.safe_zip import (
+    _safe_relative_path,
+    iter_archive_members,
+    member_chunks,
+    normalized_member_name,
+)
 from blc_portable.project_license import PROJECT_LICENSE_ID, project_license_sha256
 
 MANIFEST_FORMAT_VERSION = 7
@@ -361,22 +366,11 @@ def validate_manifest(
     # 读取 ZIP 内文件列表 — 处理无效 ZIP
     try:
         with _zipfile.ZipFile(payload_zip_path, "r") as zf:
-            zip_names = set()
-            zip_file_count = 0
-            for name in zf.namelist():
-                # 路径安全检查
-                if name.startswith("/"):
-                    errors.append(f"ZIP 含绝对路径: {name}")
-                    continue
-                if ".." in name.split("/"):
-                    errors.append(f"ZIP 含路径遍历: {name}")
-                    continue
-                if ":" in name:
-                    errors.append(f"ZIP 含盘符: {name}")
-                    continue
-                if not name.endswith("/"):
-                    zip_names.add(name)
-                    zip_file_count += 1
+            root = staging_dir if staging_dir is not None else payload_zip_path.with_suffix(".contents")
+            zip_names = {info.filename for info, _ in iter_archive_members(zf, root)}
+            zip_file_count = len(zip_names)
+    except RuntimeError as exc:
+        return [str(exc)]
     except _zipfile.BadZipFile as exc:
         errors.append(f"Payload ZIP 无效 (not a valid ZIP): {exc}")
         return errors
@@ -420,14 +414,21 @@ def validate_manifest(
             expected_sha = file_info["sha256"]
             expected_size = file_info["size"]
 
-            actual_size = zf.getinfo(rel_path).file_size
+            member = zf.getinfo(rel_path)
+            actual_size = member.file_size
             if actual_size != expected_size:
                 size_mismatches += 1
                 if size_mismatches <= max_errors:
                     errors.append(f"Size 不一致: {rel_path} manifest={expected_size} zip={actual_size}")
 
-            actual_content = zf.read(rel_path)
-            actual_sha = compute_sha256(actual_content)
+            digest = hashlib.sha256()
+            try:
+                for chunk in member_chunks(zf, member, min(actual_size, expected_size)):
+                    digest.update(chunk)
+            except RuntimeError as exc:
+                errors.append(str(exc))
+                continue
+            actual_sha = digest.hexdigest()
             if actual_sha != expected_sha:
                 sha_mismatches += 1
                 if sha_mismatches <= max_errors:
