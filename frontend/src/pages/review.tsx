@@ -444,12 +444,27 @@ function ReviewEditor() {
   const { id = "" } = useParams();
   const path = `/review/api/${id}`;
   const query = useApi<Row>(path, 10000);
-  const waveform = useApi<Row>(`${path}/waveform`, false);
   const auth = useAuth();
   const action = useAction();
   const cache = useQueryClient();
   const data = obj(query.data);
   const candidate = obj(data.candidate);
+  const boundary = obj(data.boundary);
+  const start = text(boundary.adjusted_start_ts || candidate.start_ts, "");
+  const end = text(boundary.adjusted_end_ts || candidate.end_ts, "");
+  const revision =
+    start && end ? new URLSearchParams({ start, end }).toString() : "";
+  const adjusted =
+    (start && start !== candidate.start_ts) ||
+    (end && end !== candidate.end_ts);
+  const preview = text(data.preview_url, `${path}/preview`);
+  const media = adjusted ? preview : text(data.media_url, preview);
+  const suffix = revision ? `?${revision}` : "";
+  const waveform = useApi<Row>(
+    `${path}/waveform${suffix}`,
+    false,
+    !!query.data,
+  );
   const workflow = obj(data.workflow);
   const claim = obj(workflow.claim);
   const serverDraft = obj(workflow.draft);
@@ -556,8 +571,9 @@ function ReviewEditor() {
             )}
             <div className="overflow-hidden rounded-2xl border bg-slate-950">
               <video
+                key={media + suffix}
                 ref={video}
-                src={text(data.media_url, `${path}/preview`)}
+                src={media === preview ? media + suffix : media}
                 controls
                 preload="metadata"
                 className="aspect-video w-full"
