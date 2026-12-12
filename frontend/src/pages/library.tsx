@@ -573,9 +573,8 @@ export function SchedulesPage() {
                       disabled={action.isPending}
                       onClick={() =>
                         action.mutate({
-                          path: `/api/schedules/${schedule.id}`,
+                          path: `/api/schedules/${schedule.id}?enabled=${!schedule.enabled}`,
                           method: "PATCH",
-                          body: { enabled: !schedule.enabled },
                         })
                       }
                     >
