@@ -529,14 +529,36 @@ def test_revoked_snapshot_cannot_send_or_fall_back(temp_db: None, transport: Tra
         assert not budget.attempts and not requests
 
 
-def test_received_result_is_discarded_if_authorization_was_revoked(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+@pytest.mark.parametrize("status", [401, 403])
+def test_remote_rejection_switches_only_to_independent_connection(
+    temp_db: None, transport: Transport, status: int
+) -> None:
+    config = catalog(routes=3)
+    config.connections.append(
+        ConnectionChange(id="backup", name="备用", base_url="https://other.invalid/v1", api_key="fixture")
+    )
+    config.routes[2].connection_id = "backup"
+    save_model_configuration(config)
+    requests = transport([(status, {"error": {"message": "denied"}}), (200, response())])
+    budget = llm.new_editorial_budget()
+    assert call(budget).value == Answer(answer="有效正文")
+    assert len(requests) == 2
+    assert [(a.provider_id, a.error) for a in budget.attempts] == [("route0", "unauthorized"), ("route2", None)]
+
+
+@pytest.mark.parametrize("status", [200, 401, 403])
+def test_received_result_is_discarded_if_authorization_was_revoked(
+    temp_db: None, monkeypatch: MonkeyPatch, status: int
+) -> None:
     save_model_configuration(catalog())
 
     async def send(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
         updated = catalog(1)
         updated.connections[0].enabled = False
         save_model_configuration(updated)
-        return httpx.Response(200, json=response(), request=request)
+        return httpx.Response(
+            status, json=response() if status == 200 else {"error": {"message": "denied"}}, request=request
+        )
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     with settings_scope():
@@ -544,7 +566,7 @@ def test_received_result_is_discarded_if_authorization_was_revoked(temp_db: None
         result = call(budget)
     assert result.error == "unauthorized" and result.value is None
     assert len(budget.attempts) == 1
-    assert llm._today_spend() == pytest.approx(0.00005)
+    assert llm._today_spend() == pytest.approx(0.00005 if status == 200 else 0.0)
 
 
 @pytest.mark.parametrize("mode", ["cancelled", "deadline", "timeout"])
