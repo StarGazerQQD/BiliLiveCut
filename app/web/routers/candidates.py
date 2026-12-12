@@ -162,7 +162,7 @@ async def batch_candidates(request: BatchRequest, http_request: Request) -> dict
                 )
                 results.append({"candidate_id": cid, "status": "rejected"})
             elif request.action == "publish":
-                result = await run_sync(partial(clips_service.publish_clip, cid))
+                result = await run_sync(partial(clips_service.publish_candidate, cid))
                 results.append({"candidate_id": cid, "status": "ready", **result})
             elif request.action == "delete":
                 candidates_service.delete_candidate(cid)
