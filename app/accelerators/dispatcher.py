@@ -49,7 +49,9 @@ try:
 
     _BACKEND = "C"
     _logger.info("加速模块(C): 已加载 app.accelerators._c_speedups")
-except ImportError:
+except ModuleNotFoundError as exc:
+    if exc.name != "app.accelerators._c_speedups":
+        raise
     from app.accelerators.python_fallback.speedups import (  # type: ignore[no-redef]
         fast_aho_has_match,
         fast_ahocorasick_build,
@@ -68,11 +70,13 @@ except ImportError:
 
 # Cython: PCM、文本新颖度、音频峰值/静音、稳健滚动基线、弹幕基线和 SRT 组装。
 try:
-    from app.accelerators import _cython_speedups as _cython_backend  # type: ignore[import]
+    import app.accelerators._cython_speedups as _cython_backend  # type: ignore[import]
 
     _CYTHON_BACKEND = "Cython"
     _logger.info("加速模块(Cython): 已加载 app.accelerators._cython_speedups")
-except ImportError:
+except ModuleNotFoundError as exc:
+    if exc.name != "app.accelerators._cython_speedups":
+        raise
     _cython_backend = None
     _CYTHON_BACKEND = "python"
     _logger.info("加速模块(Cython): 使用 Python 参考实现")
@@ -80,21 +84,25 @@ except ImportError:
 
 # C++17: 独立的精确重复检测内核；只接收 Unicode 文本，不接触设备。
 try:
-    from app.accelerators import _repeat_speedups as _repeat_backend  # type: ignore[import]
+    import app.accelerators._repeat_speedups as _repeat_backend  # type: ignore[import]
 
     _logger.info("加速模块(C++): 已加载 app.accelerators._repeat_speedups")
-except ImportError:
+except ModuleNotFoundError as exc:
+    if exc.name != "app.accelerators._repeat_speedups":
+        raise
     _repeat_backend = None
     _logger.info("加速模块(C++): 使用 Python 重复检测参考实现")
 
 
 # Rust: rayon 聚类矩阵、并查集/簇内统计与弹幕文本特征。
 try:
-    from app.accelerators import _rust_speedups as _rust_backend  # type: ignore[import]
+    import app.accelerators._rust_speedups as _rust_backend  # type: ignore[import]
 
     _RUST_BACKEND = "Rust+rayon"
     _logger.info("加速模块(Rust): 已加载 app.accelerators._rust_speedups")
-except ImportError:
+except ModuleNotFoundError as exc:
+    if exc.name != "app.accelerators._rust_speedups":
+        raise
     _rust_backend = None
     _RUST_BACKEND = "python"
     _logger.info("加速模块(Rust): 使用 Python 参考实现")

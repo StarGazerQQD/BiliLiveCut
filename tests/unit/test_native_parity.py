@@ -11,7 +11,11 @@ Coverage:
 
 from __future__ import annotations
 
+import importlib.machinery
 import importlib.util
+import runpy
+import sys
+from pathlib import Path
 from types import ModuleType
 
 import pytest
@@ -19,14 +23,28 @@ import pytest
 # ── Helpers ─────────────────────────────────────────────
 
 
-def _get_backend_id() -> str:
-    """Get current accelerator backend identifier."""
-    try:
-        from app.accelerators.dispatcher import get_backend
+@pytest.mark.parametrize("name", ["_c_speedups", "_cython_speedups", "_repeat_speedups", "_rust_speedups"])
+def test_missing_extension_can_fall_back_but_invalid_binary_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    import app.accelerators
+    from app.accelerators import dispatcher
 
-        return get_backend()
-    except Exception:
-        return "python"
+    monkeypatch.setattr(app.accelerators, "__path__", [str(tmp_path)])
+    monkeypatch.delitem(sys.modules, f"app.accelerators.{name}", raising=False)
+    monkeypatch.delattr(app.accelerators, name, raising=False)
+    accessor = "get_backend" if name == "_c_speedups" else f"get{name.removesuffix('_speedups')}_backend"
+    assert runpy.run_path(dispatcher.__file__)[accessor]() == "python"
+    (tmp_path / (name + importlib.machinery.EXTENSION_SUFFIXES[0])).touch()
+    with pytest.raises(ImportError) as failure:
+        runpy.run_path(dispatcher.__file__)
+    assert not isinstance(failure.value, ModuleNotFoundError)
+
+
+def _get_backend_id() -> str:
+    from app.accelerators.dispatcher import get_backend
+
+    return get_backend()
 
 
 # ── Pattern matching parity ──────────────────────────────
