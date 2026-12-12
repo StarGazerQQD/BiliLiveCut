@@ -138,7 +138,9 @@ def _discard_damaged_downloads(staging_root: Path, target_dir: Path, engine_def:
     """避免 SDK 根据旧 ETag 复用已证实损坏的暂存文件。"""
     for relative in _damaged_locked_files(target_dir, engine_def):
         damaged = target_dir / relative
-        if not damaged.resolve().is_relative_to(staging_root.resolve()):
+        if not target_dir.resolve().is_relative_to(staging_root.resolve()) or not damaged.resolve().is_relative_to(
+            target_dir.resolve()
+        ):
             raise ValueError("模型文件位于下载暂存区之外")
         damaged.unlink()
 
@@ -250,6 +252,7 @@ def _download_locked_model(engine_id: str, hub: str, model_id: str, target_dir: 
 
 def _download_ms_components(engine_id: str, target_dir: Path, definition: dict[str, Any]) -> int:
     """主仓库与各子仓库使用各自的版本，返回实际请求的仓库数。"""
+    _discard_damaged_downloads(target_dir.parent, target_dir, definition)
     _download_locked_model(
         engine_id, "modelscope", definition["model_id"], target_dir, definition.get("revision") or None
     )

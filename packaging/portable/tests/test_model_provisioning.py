@@ -67,6 +67,25 @@ def test_retry_keeps_valid_downloads_and_replaces_only_damaged_staging(tmp_path:
     assert (tmp_path / "models/qwen/weights.bin").read_bytes() == b"fixture"
 
 
+def test_modelscope_discards_damaged_bytes_before_snapshot(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    from blc_portable.launcher import model_downloader
+
+    target = tmp_path / "staging"
+    _write_files(target, ["keep.bin", "replace.bin"])
+    (target / "replace.bin").write_bytes(b"damaged")
+    expected = {"size": 7, "sha256": hashlib.sha256(b"fixture").hexdigest()}
+    definition = {"model_id": "root", "files": {"keep.bin": expected, "replace.bin": expected}}
+
+    def snapshot(repo: str, path: Path, revision: str | None, endpoint: str) -> None:
+        assert (path / "keep.bin").read_bytes() == b"fixture"
+        assert not (path / "replace.bin").exists()
+        (path / "replace.bin").write_bytes(b"fixture")
+
+    monkeypatch.setattr(model_downloader, "download_ms_snapshot", snapshot)
+    model_downloader._download_ms_components("engine", target, definition)
+    assert (target / "replace.bin").read_bytes() == b"fixture"
+
+
 def test_completed_engine_staging_resumes_without_network(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
     """A completed fingerprint staging directory survives restart and commits offline."""
     from blc_portable.engine_pack.identity import desired_engine_records
