@@ -64,6 +64,21 @@ def test_dashboard_and_room_crud(temp_db: None, monkeypatch: MonkeyPatch) -> Non
         assert created_room["auto_approve_threshold"] == pytest.approx(0.72)
         assert created_room["auto_publish_threshold"] == pytest.approx(0.80)
 
+        for field in ("highlight_threshold", "auto_publish_threshold"):
+            for value in ("-0.01", "1.01", "1e309", "-1e309", '"NaN"'):
+                invalid = client.patch(
+                    f"/api/rooms/{db_id}",
+                    content=f'{{"{field}": {value}}}',
+                    headers={"content-type": "application/json"},
+                )
+                assert invalid.status_code == 422
+            after = next(item for item in client.get("/api/dashboard").json()["rooms"] if item["id"] == db_id)
+            assert after[field] == created_room[field]
+            for boundary in (0.0, 1.0):
+                assert client.patch(f"/api/rooms/{db_id}", json={field: boundary}).status_code == 200
+                rooms = client.get("/api/dashboard").json()["rooms"]
+                assert next(item[field] for item in rooms if item["id"] == db_id) == boundary
+
         # 调整阈值与模式
         r = client.patch(f"/api/rooms/{db_id}", json={"highlight_threshold": 0.7})
         assert r.status_code == 200
