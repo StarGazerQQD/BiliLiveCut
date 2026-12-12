@@ -27,6 +27,7 @@ const protections: Record<string, string> = {
   missing_source: "缺少来源",
   state_changed: "预览状态已变化",
   evidence_changed: "证据已变化",
+  enrichment_not_applied: "本次事件解释未采用，保留当前结果",
 };
 
 export function EditorialReanalysis({ sessionId }: { sessionId: number }) {
