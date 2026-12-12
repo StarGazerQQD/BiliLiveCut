@@ -27,6 +27,7 @@ from uuid import uuid4
 from loguru import logger
 from sqlmodel import select
 
+from app.clipping.core import _escape_filter_value, _windows_font_file
 from app.clipping.drafts import input_fingerprint, publication
 from app.core.config import settings
 from app.core.media_usage import media_reference_scope
@@ -265,20 +266,8 @@ def _render_collection(
     out_dir.mkdir(parents=True, exist_ok=True)
     out_file = output
 
-    # 章节标题卡(简单纯色+文字)。
-    chapter_videos = []
-    if include_chapter_cards and chapter_titles:
-        for title in chapter_titles:
-            _check_collection_cancel(cancel_check)
-            if title:
-                card_path = _generate_chapter_card(title, out_dir)
-                if card_path:
-                    chapter_videos.append(card_path)
-
-    # 构建 concat 文件列表。
-    # 方案:将所有 clip 先做响度标准化,再用 concat demuxer 拼接。
-    # 注意:所有临时文件操作必须在 with 块内完成,不可跨上下文边界。
-    normalized_paths = []
+    titles = (chapter_titles or [])[: len(clip_files)] if include_chapter_cards else []
+    normalized_paths: list[str] = []
     with tempfile.TemporaryDirectory(prefix="blc_collection_") as tmp:
         tmp_path = Path(tmp)
 
@@ -322,33 +311,18 @@ def _render_collection(
                 logger.warning("响度标准化失败 clip={},使用原始文件: {}", cf["path"], safe_exception_summary(exc))
                 normalized_paths.append(cf["path"])
 
-        # 2) 构建 concat 列表(插入章节卡)。
-        concat_list_path = tmp_path / "concat.txt"
-        with open(concat_list_path, "w", encoding="utf-8") as f:
-            for i, np in enumerate(normalized_paths):
-                # 章节标题卡。
-                if include_chapter_cards and i < len(chapter_videos):
-                    card = chapter_videos[i]
-                    if Path(card).exists():
-                        f.write(f"file '{card}'\n")
-                f.write(f"file '{np}'\n")
-
-        # 3) 用 concat demuxer 拼接。
+        # 2) 章节直接参与音视频拼接，不生成持久的中间视频。
         _collection_progress(progress_callback, 60, "正在拼接合集")
         _check_collection_cancel(cancel_check)
         try:
+            inputs = _collection_inputs(normalized_paths, titles, tmp_path, cancel_check)
             run_cancellable(
                 [
                     settings.ffmpeg_path,
                     "-y",
                     "-v",
                     "warning",
-                    "-f",
-                    "concat",
-                    "-safe",
-                    "0",
-                    "-i",
-                    str(concat_list_path),
+                    *inputs,
                     "-c:v",
                     "libx264",
                     "-crf",
@@ -387,23 +361,15 @@ def _render_collection(
         raise
 
     # 计算文件哈希。
-    file_hash = hashlib.sha256(out_file.read_bytes()).hexdigest()[:16]
-    title = topic.title or f"主题合集 #{topic_id}"
-
-    # 检测时长。
-    duration_s = 0.0
+    digest = hashlib.sha256()
+    with out_file.open("rb") as stream:
+        while block := stream.read(1024 * 1024):
+            _check_collection_cancel(cancel_check)
+            digest.update(block)
+    file_hash = digest.hexdigest()[:16]
+    # 使用实际成片的时长和分辨率。
     try:
-        result = subprocess.run(
-            [settings.ffprobe_path, "-v", "error", "-print_format", "json", "-show_format", str(out_file)],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=10,
-        )
-        info = json.loads(result.stdout)
-        duration_s = float(info.get("format", {}).get("duration", 0))
-        if not math.isfinite(duration_s) or duration_s <= 0:
-            raise ValueError("合集时长必须为正有限值")
+        duration_s, width, height, _ = _probe_collection_media(str(out_file), cancel_check)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         logger.error("合集时长探测失败 file={}: {}", out_file, safe_exception_summary(exc))
         out_file.unlink(missing_ok=True)
@@ -432,7 +398,7 @@ def _render_collection(
             event_id=event_ids[0],
             variant_type=ClipVariantType.COLLECTION_CHAPTER,
             has_subtitles=True,
-            resolution="1920x1080",
+            resolution=f"{width}x{height}",
             file_path=to_storage_relative(out_file),
             file_hash=file_hash,
             duration_s=round(duration_s, 2),
@@ -494,72 +460,78 @@ def _check_collection_cancel(cancel_check: Callable[[], bool] | None) -> None:
         raise ProcessCancelledError("用户取消了合集渲染")
 
 
-def _generate_chapter_card(title: str, out_dir: Path) -> str | None:
-    """生成章节标题卡(纯色背景+白色文字,2秒)。
+def _probe_collection_media(path: str, cancel_check: Callable[[], bool] | None) -> tuple[float, int, int, bool]:
+    """取得拼接所需的时间、画幅和音轨信息。"""
+    result = run_cancellable(
+        [
+            settings.ffprobe_path,
+            "-v",
+            "error",
+            "-of",
+            "json",
+            "-show_entries",
+            "stream=codec_type,width,height:format=duration",
+            path,
+        ],
+        capture_output=True,
+        check=True,
+        timeout=10,
+        cancel_check=cancel_check,
+    )
+    info = json.loads(result.stdout)
+    streams = info.get("streams", [])
+    video = next((item for item in streams if item.get("codec_type") == "video"), {})
+    width, height = int(video.get("width") or 0), int(video.get("height") or 0)
+    duration = float(info.get("format", {}).get("duration") or 0)
+    if not math.isfinite(duration) or duration <= 0 or min(width, height) <= 0:
+        raise ValueError("合集媒体时长或画幅无效")
+    return duration, width, height, any(item.get("codec_type") == "audio" for item in streams)
 
-    通过 textfile 方式传递标题,避免 FFmpeg drawtext 参数注入风险。
 
-    :param title: 章节标题。
-    :param out_dir: 输出目录。
-    :returns: 标题卡文件路径或 ``None``。
-    """
-    if not title or not title.strip():
-        return None
+def _collection_inputs(
+    paths: list[str], titles: list[str], directory: Path, cancel_check: Callable[[], bool] | None
+) -> list[str]:
+    """无章节时保留文件列表，有章节时按原片位置配对视频和音频。"""
+    if not any(title.strip() for title in titles):
+        listing = directory / "concat.txt"
+        with listing.open("w", encoding="utf-8") as stream:
+            for path in paths:
+                escaped = Path(path).as_posix().replace("'", "'\\''")
+                stream.write(f"file '{escaped}'\n")
+        return ["-f", "concat", "-safe", "0", "-i", str(listing)]
 
-    card_path = out_dir / f"chapter_card_{hashlib.md5(title.encode()).hexdigest()[:8]}.mp4"
-    if card_path.exists():
-        return str(card_path)
-
-    # 使用 textfile 避免 drawtext 注入。
-    import tempfile as _tf
-
-    with _tf.NamedTemporaryFile(mode="w", suffix=".txt", encoding="utf-8", delete=False) as text_tmp:
-        text_tmp.write(title)
-        text_file_path = text_tmp.name
-
-    try:
-        subprocess.run(
-            [
-                settings.ffmpeg_path,
-                "-y",
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=c=0x1a1a2e:s=1920x1080:d=2:r=30",
-                "-vf",
-                (
-                    f"drawtext=textfile='{text_file_path}':"
-                    "fontcolor=white:fontsize=48:"
-                    "x=(w-text_w)/2:y=(h-text_h)/2:"
-                    "fontfile=/Windows/Fonts/msyh.ttc:"
-                    "box=1:boxcolor=black@0.3:boxborderw=20"
-                ),
-                "-c:v",
-                "libx264",
-                "-crf",
-                "18",
-                "-preset",
-                "ultrafast",
-                "-pix_fmt",
-                "yuv420p",
-                "-an",
-                str(card_path),
-            ],
-            check=True,
-            capture_output=True,
-            timeout=30,
+    font_file = _windows_font_file("Microsoft YaHei") or _windows_font_file("Arial")
+    font = f"fontfile={_escape_filter_value(font_file.as_posix())}" if font_file else "font=sans"
+    command: list[str] = []
+    filters: list[str] = []
+    pairs: list[str] = []
+    width = height = 0
+    for i, path in enumerate(paths):
+        _check_collection_cancel(cancel_check)
+        duration, source_width, source_height, audio = _probe_collection_media(path, cancel_check)
+        if i == 0:
+            width, height = source_width, source_height
+        command.extend(["-i", path])
+        if i < len(titles) and titles[i].strip():
+            text = directory / f"chapter_{i}.txt"
+            text.write_text(titles[i], encoding="utf-8")
+            filters.append(
+                f"color=c=0x1a1a2e:s={width}x{height}:d=2:r=30,"
+                f"drawtext=expansion=none:textfile={_escape_filter_value(text.as_posix())}:{font}:"
+                f"fontcolor=white:fontsize={max(12, height // 22)}:x=(w-text_w)/2:y=(h-text_h)/2:"
+                f"box=1:boxcolor=black@0.3:boxborderw=20[card{i}]"
+            )
+            filters.append(f"anullsrc=r=48000:cl=stereo:d=2[silence{i}]")
+            pairs.append(f"[card{i}][silence{i}]")
+        filters.append(
+            f"[{i}:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease,"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS[v{i}]"
         )
-    except (OSError, subprocess.SubprocessError) as exc:
-        logger.warning("章节标题卡生成失败，跳过: {}", safe_exception_summary(exc))
-        return None
-    finally:
-        try:
-            Path(text_file_path).unlink(missing_ok=True)
-        except OSError:
-            pass
-
-    if card_path.exists():
-        return str(card_path)
-    return None
+        filters.append(
+            f"[{i}:a:0]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[a{i}]"
+            if audio
+            else f"anullsrc=r=48000:cl=stereo:d={duration:.6f}[a{i}]"
+        )
+        pairs.append(f"[v{i}][a{i}]")
+    filters.append(f"{''.join(pairs)}concat=n={len(pairs)}:v=1:a=1[v][a]")
+    return [*command, "-filter_complex", ";".join(filters), "-map", "[v]", "-map", "[a]", "-fps_mode", "vfr"]

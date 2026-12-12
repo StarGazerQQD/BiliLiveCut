@@ -174,16 +174,15 @@ def test_collection_reads_and_renders_correct_candidates(topic_media: Path, monk
     inputs: list[str] = []
 
     def ffmpeg(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if "-show_entries" in command:
+            metadata = '{"streams":[{"codec_type":"video","width":320,"height":180}],"format":{"duration":"60"}}'
+            return subprocess.CompletedProcess(command, 0, metadata, "")
         if "-af" in command:
             inputs.append(command[command.index("-i") + 1])
         Path(command[-1]).write_bytes(b"rendered result")
         return subprocess.CompletedProcess(command, 0, "", "")
 
-    def ffprobe(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(command, 0, '{"format":{"duration":"60"}}', "")
-
     monkeypatch.setattr(collection, "run_cancellable", ffmpeg)
-    monkeypatch.setattr(collection.subprocess, "run", ffprobe)
     from app.core import paths
 
     monkeypatch.setattr(paths, "clips_dir", lambda: topic_media)
