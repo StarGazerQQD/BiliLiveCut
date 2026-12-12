@@ -396,6 +396,30 @@ def test_backend_does_not_serve_frontend_pages(temp_db: None) -> None:
         assert client.get("/api/dashboard").status_code == 200
 
 
+def test_llm_probe_rejects_duplicate_id_before_network_or_save(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    import httpx
+
+    from app.analysis import llm_providers as provs
+    from app.web.main import app
+
+    async def unexpected(_transport: httpx.AsyncHTTPTransport, _request: httpx.Request) -> httpx.Response:
+        pytest.fail("无效表单不应发送模型请求")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", unexpected)
+    provider = {
+        "id": "duplicate",
+        "name": "测试连接",
+        "model": "demo",
+        "base_url": "https://example.invalid/v1",
+        "api_key": "fixture",
+    }
+    with TestClient(app) as client:
+        response = client.post("/api/llm-providers/test", json={"providers": [provider, provider]})
+    assert response.status_code == 400
+    assert "不能重复" in response.json()["detail"] and "fixture" not in response.text
+    assert provs._read_raw() == []  # noqa: SLF001
+
+
 def test_llm_connectivity_uses_unsaved_form_payload(temp_db: None, monkeypatch: MonkeyPatch) -> None:
     """模型连通测试应使用当前表单配置，无需先持久化。"""
     import json
