@@ -852,9 +852,6 @@ def prepare_clip(
         for ending in (
             ".mp4",
             ".jpg",
-            "_concat.txt",
-            ".srt",
-            ".ass",
             "_archive.mp4",
             "_compressed.mp4",
             "_subtitled.mp4",
@@ -983,67 +980,47 @@ def _prepare_clip(
             out_path.unlink(missing_ok=True)
             raise
 
-        # V0.1.8.2: 提前保存临时文件内容,供 with 块外部重建使用(临时目录退出后会清理)。
-        _concat_content = concat_list.read_text(encoding="utf-8")
-        _srt_content = srt_path.read_text(encoding="utf-8") if srt_path else None
-        _danmaku_content = danmaku_path.read_text(encoding="utf-8") if danmaku_path else None
+        _report_progress(progress_callback, 55, "主视频完成，正在检查媒体")
+        try:
+            _raise_if_cancelled(cancel_check)
+        except ProcessCancelledError:
+            out_path.unlink(missing_ok=True)
+            raise
+        real_duration, width, height = probe_media(str(out_path))
+        try:
+            _grab_cover(out_path, cover_path, min(peak_rel, max(0.5, real_duration / 2)))
+        except Exception as exc:  # noqa: BLE001 — 封面抽取失败不影响切片主体
+            logger.warning("封面抽帧异常(不影响切片): {}", exc)
+        content_hash = _file_sha1(out_path)
 
-    _report_progress(progress_callback, 55, "主视频完成，正在检查媒体")
-    try:
-        _raise_if_cancelled(cancel_check)
-    except ProcessCancelledError:
-        out_path.unlink(missing_ok=True)
-        raise
-    real_duration, width, height = probe_media(str(out_path))
-    try:
-        _grab_cover(out_path, cover_path, min(peak_rel, max(0.5, real_duration / 2)))
-    except Exception as exc:  # noqa: BLE001 — 封面抽取失败不影响切片主体
-        logger.warning("封面抽帧异常(不影响切片): {}", exc)
-    content_hash = _file_sha1(out_path)
-
-    clip = FinalClip(
-        candidate_id=candidate_id,
-        file_path=to_storage_relative(out_path),
-        cover_path=to_storage_relative(cover_path) if cover_path.exists() else None,
-        duration_s=real_duration,
-        width=width or (_VERT_W if options.vertical else None),
-        height=height or (_VERT_H if options.vertical else None),
-        content_hash=content_hash,
-        status=ClipStatus.GENERATED,
-    )
-    _report_progress(progress_callback, 65, "主视频草稿已生成")
-    variants: list[ClipVariant] = []
-
-    if render_variants:
-        variants = _prepare_clip_variants(clip, subtitle_rendered=options.subtitle and srt_path is not None)
-
-        # 在持久化目录中重建 concat 清单和 SRT,供变体渲染使用。
-        _recon_dir = resolve_storage_path(clip.file_path).parent
-        _recon_concat = _recon_dir / f"{output_stem}_concat.txt"
-        _recon_concat.write_text(_concat_content, encoding="utf-8")
-        _recon_srt: Path | None = None
-        if _srt_content:
-            _recon_srt = _recon_dir / f"{output_stem}.srt"
-            _recon_srt.write_text(_srt_content, encoding="utf-8")
-        _recon_danmaku: Path | None = None
-        if _danmaku_content:
-            _recon_danmaku = _recon_dir / f"{output_stem}.ass"
-            _recon_danmaku.write_text(_danmaku_content, encoding="utf-8")
-        # V0.1.8 P1.1: 渲染多版本出片(归档版+压制版+互补字幕版)。
-        _render_variants(
-            clip,
-            options,
-            _recon_concat,
-            cut_offset,
-            duration,
-            _recon_srt,
-            danmaku_path=_recon_danmaku,
-            progress_callback=progress_callback,
-            cancel_check=cancel_check,
-            variants=variants,
+        clip = FinalClip(
+            candidate_id=candidate_id,
+            file_path=to_storage_relative(out_path),
+            cover_path=to_storage_relative(cover_path) if cover_path.exists() else None,
+            duration_s=real_duration,
+            width=width or (_VERT_W if options.vertical else None),
+            height=height or (_VERT_H if options.vertical else None),
+            content_hash=content_hash,
+            status=ClipStatus.GENERATED,
         )
-    else:
-        _report_progress(progress_callback, 90, "审核版本已完成")
+        _report_progress(progress_callback, 65, "主视频草稿已生成")
+        variants: list[ClipVariant] = []
+        if render_variants:
+            variants = _prepare_clip_variants(clip, subtitle_rendered=options.subtitle and srt_path is not None)
+            _render_variants(
+                clip,
+                options,
+                concat_list,
+                cut_offset,
+                duration,
+                srt_path,
+                danmaku_path=danmaku_path,
+                progress_callback=progress_callback,
+                cancel_check=cancel_check,
+                variants=variants,
+            )
+        else:
+            _report_progress(progress_callback, 90, "审核版本已完成")
 
     _raise_if_cancelled(cancel_check)
     return ClipDraft(clip=clip, variants=variants, input_fingerprint=source_fingerprint)
