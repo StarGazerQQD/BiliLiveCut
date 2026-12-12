@@ -179,7 +179,7 @@ def _expected_windows_native_modules(accelerator_dir: Path) -> dict[str, Path]:
         "c": accelerator_dir / f"_c_speedups{suffix}",
         "cython": accelerator_dir / f"_cython_speedups{suffix}",
         "repeat": accelerator_dir / f"_repeat_speedups{suffix}",
-        "rust": accelerator_dir / "_rust_speedups.pyd",
+        "rust": accelerator_dir / f"_rust_speedups{suffix}",
     }
 
 

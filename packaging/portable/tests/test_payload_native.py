@@ -81,7 +81,7 @@ def test_payload_native_build_copies_only_current_windows_abi(monkeypatch: Monke
     expected = {
         "setup_c.py": accelerator_dir / "_c_speedups.cp312-win_amd64.pyd",
         "setup.py": accelerator_dir / "_cython_speedups.cp312-win_amd64.pyd",
-        "build_rust.py": accelerator_dir / "_rust_speedups.pyd",
+        "build_rust.py": accelerator_dir / "_rust_speedups.cp312-win_amd64.pyd",
     }
     (accelerator_dir / "_cython_speedups.cp314-win_amd64.pyd").write_bytes(b"old")
     (accelerator_dir / "_repeat_speedups.cp314-win_amd64.pyd").write_bytes(b"old")
@@ -107,7 +107,7 @@ def test_payload_native_build_copies_only_current_windows_abi(monkeypatch: Monke
     assert copied == {
         "_c_speedups.cp312-win_amd64.pyd",
         "_cython_speedups.cp312-win_amd64.pyd",
-        "_rust_speedups.pyd",
+        "_rust_speedups.cp312-win_amd64.pyd",
         "_repeat_speedups.cp312-win_amd64.pyd",
     }
 
@@ -120,7 +120,7 @@ def test_payload_native_build_rejects_embedded_private_source_path(
     expected = {
         "setup_c.py": accelerator_dir / "_c_speedups.cp312-win_amd64.pyd",
         "setup.py": accelerator_dir / "_cython_speedups.cp312-win_amd64.pyd",
-        "build_rust.py": accelerator_dir / "_rust_speedups.pyd",
+        "build_rust.py": accelerator_dir / "_rust_speedups.cp312-win_amd64.pyd",
     }
 
     def fake_run(command: list[str], **_kwargs: object) -> SimpleNamespace:
@@ -136,6 +136,7 @@ def test_payload_native_build_rejects_embedded_private_source_path(
     with pytest.raises(RuntimeError, match="原生模块包含本机构建路径"):
         builder._compile_and_copy_native_modules(staging)
     assert not (staging / "app/accelerators/_rust_speedups.pyd").exists()
+    assert not (staging / "app/accelerators/_rust_speedups.cp312-win_amd64.pyd").exists()
 
 
 @pytest.mark.parametrize("stale", [False, True])
@@ -148,7 +149,7 @@ def test_payload_native_build_requires_fresh_repeat_module(
     expected = {
         "setup_c.py": "_c_speedups.cp312-win_amd64.pyd",
         "setup.py": "_cython_speedups.cp312-win_amd64.pyd",
-        "build_rust.py": "_rust_speedups.pyd",
+        "build_rust.py": "_rust_speedups.cp312-win_amd64.pyd",
     }
 
     def fake_run(command: list[str], **_kwargs: object) -> SimpleNamespace:
