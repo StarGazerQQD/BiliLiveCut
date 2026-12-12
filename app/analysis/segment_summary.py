@@ -417,27 +417,28 @@ def _fits(instructions: str, payload: dict[str, object], schema: dict[str, objec
 
 def _checked(payload: dict[str, object], model: type[MemoryOutput], allowed: set[int]) -> MemoryOutput:
     value = model.model_validate(payload)
+    issues: list[dict[str, object]] = []
     if isinstance(value, SegmentSummaryOutput) and not value.summary.strip():
-        raise StructuredValidationError(
-            "分段摘要不能为空",
-            {"issues": [{"location": ["summary"], "type": "blank_text"}]},
-        )
+        issues.append({"location": ["summary"], "type": "blank_text", "reason": "分段摘要不能为空"})
     for item_index, item in enumerate(value.memory):
         if not item.text.strip():
-            raise StructuredValidationError(
-                "连续总结记忆不能为空",
-                {"issues": [{"location": ["memory", item_index, "text"], "type": "blank_text"}]},
+            issues.append(
+                {"location": ["memory", item_index, "text"], "type": "blank_text", "reason": "连续总结记忆不能为空"}
             )
         for source_index, source_id in enumerate(item.source_ids):
             if source_id not in allowed:
-                raise StructuredValidationError(
-                    "连续总结记忆引用了不存在的原文段号",
+                issues.append(
                     {
-                        "issues": [
-                            {"location": ["memory", item_index, "source_ids", source_index], "type": "not_in_enum"}
-                        ]
-                    },
+                        "location": ["memory", item_index, "source_ids", source_index],
+                        "type": "not_in_enum",
+                        "reason": "连续总结记忆引用了不存在的原文段号",
+                    }
                 )
+    if issues:
+        message = str(issues[0]["reason"])
+        raise StructuredValidationError(
+            message, {"issues": [{key: val for key, val in issue.items() if key != "reason"} for issue in issues]}
+        )
     return value
 
 
@@ -518,6 +519,8 @@ def execute_segment_summary_claim(claim: SegmentSummaryClaim) -> bool:
                     capability="transcript",
                     max_tokens=settings.transcript_llm_refine_max_tokens,
                     repair_scope=_hash([claim.step.signature, "compact"]),
+                    output_target=(claim.step.session_id, "segment-summary", claim.step.segment_id),
+                    output_stage="context_compaction",
                 )
                 if history and _fits(compact_instructions, compact_payload, compact_schema)
                 else None
@@ -557,6 +560,8 @@ def execute_segment_summary_claim(claim: SegmentSummaryClaim) -> bool:
                 capability="transcript",
                 max_tokens=settings.transcript_llm_refine_max_tokens,
                 repair_scope=_hash([claim.step.signature, "segment"]),
+                output_target=(claim.step.session_id, "segment-summary", claim.step.segment_id),
+                output_stage="segment_summary",
             )
             error = result.error
             retry_after_s = result.retry_after_s

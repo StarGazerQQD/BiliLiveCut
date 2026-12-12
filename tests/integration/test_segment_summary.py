@@ -12,6 +12,7 @@ from sqlmodel import select
 
 from app.analysis import llm
 from app.analysis import segment_summary as summaries
+from app.analysis.model_outputs import read_outputs
 from app.core import settings_store
 from app.core.cancellation import OperationCancelledError
 from app.db.entities import AppSetting, LiveRoom, RawSegment, RecordingSession, Transcript
@@ -341,6 +342,10 @@ def test_forced_failure_preserves_same_source_success_and_separate_error(
         view = summaries.segment_summary_view(db, session, ids[0])
         assert view["summary_status"] == "ready" and view["context_summary"] == "本段继续讨论赛制。"
         assert view["summary_error"] == "invalid_output"
+        records = read_outputs(db, session, "segment-summary", ids[0], 0, 10)
+        assert records[0].operation_id == claim.step.operation_id
+        assert records[0].body == "not-json" and records[0].status == "needs_review"
+        assert records[0].issues[0].status == "needs_review"
     assert summaries.claim_pending_segment_summary() is None
     with get_session() as db:
         tail = RawSegment(session_id=session, seq=1, file_path="raw/next.ts", start_ts=datetime(2026, 11, 6, 0, 5))

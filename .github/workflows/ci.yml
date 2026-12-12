@@ -149,7 +149,7 @@ jobs:
         shell: bash
         env:
           ASR_NO_MODEL_DOWNLOAD: "1"
-        run: python -m pytest tests/integration/test_frontend_console.py --timeout=120 --fail-on-skip -vv --durations=10
+        run: python -m coverage run --context=Windows -m pytest tests/integration/test_frontend_console.py --timeout=120 --fail-on-skip -vv --durations=10
         timeout-minutes: 5
 
       - name: Verify SSE state events (Linux)
@@ -157,7 +157,7 @@ jobs:
         shell: bash
         env:
           ASR_NO_MODEL_DOWNLOAD: "1"
-        run: python -m pytest tests/integration/test_state_events.py --timeout=60 --fail-on-skip --tb=long -vv --durations=10
+        run: python -m coverage run --context=Linux -m pytest tests/integration/test_state_events.py --timeout=60 --fail-on-skip --tb=long -vv --durations=10
         timeout-minutes: 5
 
       - name: Verify service member exit (Linux)
@@ -182,6 +182,7 @@ jobs:
         env:
           ASR_NO_MODEL_DOWNLOAD: "1"
           PYTEST_ADDOPTS: "--timeout=120"
+          BLC_CI_PREFLIGHT: ${{ runner.os }}
         run: python scripts/run_coverage.py --application-only
         timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || 30 }}
 
@@ -348,13 +349,14 @@ jobs:
         shell: bash
         env:
           ASR_NO_MODEL_DOWNLOAD: "1"
-        run: python -m pytest tests/unit/test_process_tree.py tests/unit/test_process_control.py tests/unit/test_service_shutdown.py tests/integration/test_frontend_console.py packaging/portable/tests/test_service_member_exit.py --timeout=120 --fail-on-skip
+        run: python -m coverage run --context=macOS -m pytest tests/unit/test_process_tree.py tests/unit/test_process_control.py tests/unit/test_service_shutdown.py tests/integration/test_frontend_console.py packaging/portable/tests/test_service_member_exit.py --timeout=120 --fail-on-skip
         timeout-minutes: 10
 
       - name: Run pytest with coverage (>=50%)
         shell: bash
         env:
           ASR_NO_MODEL_DOWNLOAD: "1"
+          BLC_CI_PREFLIGHT: ${{ runner.os }}
         run: python scripts/run_coverage.py
         timeout-minutes: 90
 

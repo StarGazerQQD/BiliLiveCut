@@ -12,13 +12,11 @@ pydantic==2.14.4
 pydantic-settings==2.16.4
 python-multipart==0.0.34
 websockets==17.4
-aiofiles==25.1.0
 python-dotenv==1.2.4
 playwright==1.65.3
 qrcode==8.2
 httpx==0.29.0
 openai==3.63.0
-orjson==3.13.0
 jinja2==3.1.6
 loguru==0.8.0
 click==8.5.1

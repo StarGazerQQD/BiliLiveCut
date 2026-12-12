@@ -6,17 +6,21 @@ import contextlib
 import io
 from typing import TYPE_CHECKING
 
+import pytest
 import yaml
+from coverage import CoverageData
 
 from scripts import run_coverage
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from pytest import MonkeyPatch
 
 
 def test_main_fails_when_pytest_fails_even_if_coverage_passes(monkeypatch) -> None:
     monkeypatch.setattr(run_coverage, "check_native_extension", lambda: (True, "loaded"))
-    monkeypatch.setattr(run_coverage, "run_pytest", lambda: 2)
+    monkeypatch.setattr(run_coverage, "run_pytest", lambda **kwargs: 2)
     monkeypatch.setattr(
         run_coverage,
         "parse_coverage_xml",
@@ -56,7 +60,7 @@ def test_main_output_is_safe_for_windows_legacy_console(monkeypatch) -> None:
         "check_native_extension",
         lambda: (False, "NOT FOUND - C extension not compiled"),
     )
-    monkeypatch.setattr(run_coverage, "run_pytest", lambda: 0)
+    monkeypatch.setattr(run_coverage, "run_pytest", lambda **kwargs: 0)
     monkeypatch.setattr(
         run_coverage,
         "parse_coverage_xml",
@@ -104,3 +108,34 @@ def test_application_partition_keeps_coverage_and_required_distribution_step(mon
     )
     assert "PYTEST_ADDOPTS" not in macos_coverage["env"]
     assert macos_coverage["timeout-minutes"] == 90
+
+
+@pytest.mark.parametrize("platform", ["Windows", "Linux", "macOS"])
+def test_coverage_reuses_only_completed_platform_tests(platform: str, tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    workflow = yaml.safe_load((run_coverage.REPO_ROOT / ".github/workflows/ci.yml").read_text("utf-8"))
+    job = "test-macos" if platform == "macOS" else "test"
+    steps = workflow["jobs"][job]["steps"]
+    preflight = next(step for step in steps if f"--context={platform} " in step.get("run", ""))
+    suite = next(step for step in steps if "scripts/run_coverage.py" in step.get("run", ""))
+    assert steps.index(preflight) < steps.index(suite)
+    assert not preflight.get("continue-on-error", False)
+    assert "--fail-on-skip" in preflight["run"]
+    assert suite["env"]["BLC_CI_PREFLIGHT"] == "${{ runner.os }}"
+    if job == "test":
+        assert preflight["if"] == f"runner.os == '{platform}'"
+    else:
+        assert "if" not in preflight
+
+    monkeypatch.setattr(run_coverage, "REPO_ROOT", tmp_path)
+    monkeypatch.delenv("COVERAGE_FILE", raising=False)
+    with pytest.raises(RuntimeError, match="preflight coverage"):
+        run_coverage._preflight_options(platform)
+    data = CoverageData(basename=str(tmp_path / ".coverage"))
+    data.set_context(platform)
+    data.add_lines({"app/cli.py": {1}})
+    data.write()
+    paths = [part for part in preflight["run"].split() if part.startswith("tests/")]
+    assert paths
+    assert run_coverage._preflight_options(platform) == ["--cov-append", *(f"--ignore={path}" for path in paths)]
+    with pytest.raises(RuntimeError, match="preflight coverage"):
+        run_coverage._preflight_options("Linux" if platform == "Windows" else "Windows")

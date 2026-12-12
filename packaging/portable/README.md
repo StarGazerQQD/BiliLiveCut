@@ -176,7 +176,9 @@ python scripts/generate_portable_runtime_locks.py
 
 Release CI 对两套锁执行带哈希校验的下载、全新虚拟环境离线安装、`pip check` 和核心模块导入测试，并验证 Launcher 安装、模型准备中断恢复、持久化端口和虚拟环境修复。发布前交叉核对 Payload、Lite、Full 的版本、源码与构建提交，以及实际 SHA-256 / CRC32。
 
-Lite 的 bootstrap wheels 仅用于引导安装，完整虚拟环境损坏后仍需联网恢复；Full 从 `vendor/wheels` 离线恢复依赖，目录缺失或为空时直接报错。维护依赖锁时，保留完整依赖和哈希校验，不通过跳过依赖或离线安装检查绕过兼容错误。
+Lite 的 4 个引导 wheel 随 EXE 提供，完整虚拟环境损坏后仍需联网恢复。Full 组合使用同一 EXE 内的引导包和 `vendor/wheels` 中的其余依赖，离线安装时始终校验哈希。请保留同一发行包的 EXE 和整个目录。离线目录缺失或为空时，安装会直接报错。
+
+构建 Full 时，输入目录仍须提供两份 CPU 锁所列的全部 wheel。构建器核对 Lite 清单、EXE 摘要、两份锁和文件哈希后，才省去 4 个重复副本。请在干净的构建输入目录准备文件，额外的 GPU wheel 留到部署时再加入。具体范围和恢复步骤见[便携版依赖精简与恢复](../../docs/development/portable-dependencies.md)。
 
 ### 方式三：开发者手动构建当前发行物
 

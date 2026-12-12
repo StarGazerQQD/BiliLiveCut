@@ -129,7 +129,7 @@ class TestLevenshtein:
         assert _levenshtein_distance("你好", "你好吗") == 1
 
     def test_replace(self) -> None:
-        assert _levenshtein_distance("你好", "你好吗") == 1
+        assert _levenshtein_distance("你好", "你早") == 1
 
     def test_empty(self) -> None:
         assert _levenshtein_distance("", "测试") == 2

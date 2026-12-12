@@ -186,6 +186,11 @@ export const sections = [
             'Portable 构建',
             '/development/portable.html',
           ],
+          [
+            'docs/development/portable-dependencies.md',
+            '便携版依赖精简与恢复',
+            '/development/portable-dependencies.html',
+          ],
         ],
       },
     ],

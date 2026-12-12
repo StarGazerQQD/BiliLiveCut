@@ -46,6 +46,7 @@ def editorial_presentation(
         state = "available" if enrichment.get("source") == "llm" and error is None else "unverified"
     if enrichment.get("source") == "fallback":
         state = "failed"
+    explanation_operation_id = enrichment.get("operation_id")
     view = EditorialPresentation(
         heat_score=hotspot.heat_score
         if hotspot is not None
@@ -57,6 +58,9 @@ def editorial_presentation(
         summary=summary or "尚无经过核验的内容摘要，请结合原始证据人工判断。",
         explanation_state=state,
         explanation_error=error,
+        explanation_operation_id=explanation_operation_id
+        if state == "available" and isinstance(explanation_operation_id, str)
+        else None,
         technical_score=candidate.highlight_score
         if candidate is not None
         else hotspot.clip_score
@@ -101,8 +105,10 @@ def editorial_presentation(
             raise ValueError("上下文方向无效")
         previous_attempts = []
         subsequent_attempts = []
+        operation_id = None
         if metadata.get("provenance") is not None:
             provenance = ReviewProvenance.model_validate(metadata["provenance"])
+            operation_id = provenance.operation_id
             if [attempt.number for attempt in provenance.prior_attempts] != list(
                 range(1, execution.attempt_offset + 1)
             ):
@@ -156,6 +162,7 @@ def editorial_presentation(
     return view.model_copy(
         update={
             "editorial_state": execution.status,
+            "editorial_operation_id": operation_id if execution.status == "succeeded" else None,
             "execution": execution,
             "previous_attempts": previous_attempts,
             "subsequent_attempts": subsequent_attempts,

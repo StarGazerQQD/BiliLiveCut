@@ -81,6 +81,7 @@ def test_failed_verification_preserves_full_draft_without_repeating_generation(
     assert generated == 1
     view = session_summary.session_timeline_summary_view(session_id, processing_state="completed", ended=True)
     assert view["summary"] == "完整总结正文" and view["verification"]["status"] == "verified"
+    assert view["verification"]["issues"][0]["status"] == "resolved"
 
 
 def test_unsupported_summary_repairs_only_failed_part_before_publishing(
@@ -115,7 +116,92 @@ def test_unsupported_summary_repairs_only_failed_part_before_publishing(
     assert _run(session_id)
     view = session_summary.session_timeline_summary_view(session_id, processing_state="completed", ended=True)
     assert view["summary"] == "因果关系无法确定。"
+    assert view["verification"]["issues"] == [
+        {
+            "location": ["summary", "characters", 0, len("因果关系无法确定。")],
+            "reason": "原文没有因果依据",
+            "status": "resolved",
+        }
+    ]
     assert generated == 1 and revised == 1
+
+
+@pytest.mark.parametrize(
+    "failed_body",
+    ["{损坏的总结", '{"other":"可读文字"}', '{"summary":"一","summary":"二"}', '[{"summary":"数组内文字"}]', ""],
+)
+def test_failed_regeneration_exposes_final_output_and_adopted_summary(
+    temp_db: None, monkeypatch: pytest.MonkeyPatch, failed_body: str
+) -> None:
+    session_id = _seed(count=1, length=40)
+    regenerate = False
+
+    async def send(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        messages = json.loads(request.content)["messages"]
+        if regenerate:
+            body = failed_body
+        elif len(messages) == 1:
+            body = json.dumps({"summary": "已核验的整场总结"})
+        else:
+            body = json.dumps(_support(json.loads(messages[1]["content"])))
+        return httpx.Response(200, json=response(body))
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    assert _run(session_id)
+    regenerate = True
+    assert not _run(session_id)
+    for _ in range(3):
+        with get_session() as db:
+            row = db.get(AppSetting, f"session_timeline_summary_request:{session_id}")
+            state = json.loads(row.value)
+            if state["status"] == "failed":
+                break
+            state["next_retry_at"] = None
+            row.value = json.dumps(state)
+        assert not _continue(session_id)
+    view = session_summary.session_timeline_summary_view(session_id, processing_state="completed", ended=True)
+    assert view["status"] == "failed"
+    assert view["summary"] == "已核验的整场总结" and view["draft_summary"] == (failed_body or None)
+    assert view["verification"]["issues"][0]["status"] == "needs_review"
+    if not failed_body:
+        assert "本次未生成正文" in view["verification"]["error"]
+
+
+def test_marks_only_failed_summary_range_and_checks_following_batch(
+    temp_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_id = _seed(count=1, length=40)
+    _wide_route()
+    first = "待复核。" * 999 + "\n"
+    last = "原文支持的第二段。"
+    seen: list[str] = []
+
+    async def send(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        messages = json.loads(request.content)["messages"]
+        if len(messages) == 1:
+            value = {"summary": first + last}
+        else:
+            payload = json.loads(messages[1]["content"])
+            seen.append(payload["candidate"])
+            value = (
+                {"status": "insufficient_context", "reason": "该段引用缺少原文依据", "evidence_ids": []}
+                if payload["candidate"] == first
+                else _support(payload)
+            )
+        return httpx.Response(200, json=response(json.dumps(value)))
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    assert not _run(session_id)
+    assert seen == [first, last]
+    view = session_summary.session_timeline_summary_view(session_id, processing_state="completed", ended=True)
+    assert view["summary"] is None and view["draft_summary"] == first + last
+    assert view["verification"]["issues"] == [
+        {
+            "location": ["summary", "characters", 0, len(first)],
+            "reason": "该段引用缺少原文依据",
+            "status": "needs_review",
+        }
+    ]
 
 
 def test_summary_plans_for_structured_byte_limit_before_generating_large_source(

@@ -17,8 +17,10 @@ import json
 import os
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
+from blc_portable.builders import FROZEN_EXCLUDES, PROVISIONER_SOURCES
 from blc_portable.console import configure_console_encoding
 from blc_portable.engine_pack.schema import SCHEMA_VERSION as ENGINE_PACK_SCHEMA_VERSION
 from blc_portable.engine_pack.schema import ExternalMetadata
@@ -57,6 +59,31 @@ def check_bootstrap_wheels(wheel_dir: Path = BOOTSTRAP_WHEELS_DIR) -> dict[str, 
 
     print(f"  Lite bootstrap wheels OK: {len(expected)} files")
     return expected
+
+
+def _verify_frozen_contents(exe: Path, expected: dict[str, str]) -> None:
+    """Verify that Full can rely on the actual wheels stored in the frozen launcher."""
+    from PyInstaller.archive.readers import CArchiveReader
+
+    archive = CArchiveReader(str(exe))
+    pyz = archive.open_embedded_archive("PYZ.pyz")
+    unexpected = {name.partition(".")[0] for name in pyz.toc}.intersection(FROZEN_EXCLUDES)
+    if unexpected:
+        raise RuntimeError(f"Unexpected frozen runtime packages: {sorted(unexpected)}")
+    root = Path("provisioner/blc_portable")
+    sources = {Path(key).relative_to(root).as_posix() for key in archive.toc if root in Path(key).parents}
+    if sources != set(PROVISIONER_SOURCES):
+        raise RuntimeError(f"Provisioner source mismatch: {sorted(sources.symmetric_difference(PROVISIONER_SOURCES))}")
+    embedded = {
+        Path(name).name: hashlib.sha256(archive.extract(name)).hexdigest()
+        for name in archive.toc
+        if Path(name).parent == Path("bootstrap-wheels") and name.endswith(".whl")
+    }
+    if not expected or embedded != expected:
+        raise RuntimeError("Frozen Lite bootstrap wheels do not match the verified inputs")
+    for path in BOOTSTRAP_WHEELS_CONFIG.parent.glob("requirements-*-win-x64.lock"):
+        if archive.extract(str(Path("locks") / path.name)) != path.read_bytes():
+            raise RuntimeError(f"Frozen runtime lock mismatch: {path.name}")
 
 
 def build_payload_if_needed() -> None:
@@ -232,6 +259,8 @@ def build_exe(*, without_engine_pack: bool = False) -> Path:
         print(f"\n[Error] EXE not found: {exe_path}")
         sys.exit(1)
 
+    _verify_frozen_contents(exe_path, bootstrap_wheels)
+
     # 生成 build-manifest.json
     is_fixture = os.environ.get("BLC_FIXTURE_BUILD") == "1"
     build_manifest = {
@@ -246,6 +275,10 @@ def build_exe(*, without_engine_pack: bool = False) -> Path:
         "ci_build": is_fixture,
         "engine_pack_metadata": "omitted" if without_engine_pack else "embedded",
         "bootstrap_wheels": bootstrap_wheels,
+        "runtime_locks": {
+            path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(BOOTSTRAP_WHEELS_CONFIG.parent.glob("requirements-runtime-*-win-x64.lock"))
+        },
         "project_license": PROJECT_LICENSE_ID,
         "project_license_sha256": license_sha256,
     }
@@ -254,9 +287,6 @@ def build_exe(*, without_engine_pack: bool = False) -> Path:
     if not without_engine_pack and ENGINE_PACK_INFO_PATH.exists():
         ep_info = json.loads(ENGINE_PACK_INFO_PATH.read_text(encoding="utf-8"))
         build_manifest["engine_pack_crc32"] = ep_info.get("crc32", "")
-
-    import hashlib
-    import zlib
 
     hasher = hashlib.sha256()
     crc_val: int = 0

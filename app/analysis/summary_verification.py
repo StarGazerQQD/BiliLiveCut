@@ -10,8 +10,9 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from app.analysis import llm
-from app.analysis.editorial_contracts import INPUT_MAX_BYTES, FailureCode
-from app.analysis.model_execution import ModelCallBudget
+from app.analysis.editorial_contracts import INPUT_MAX_BYTES, FailureCode, parse_model_object
+from app.analysis.model_execution import ModelCallBudget, StructuredValidationError
+from app.analysis.model_outputs import OutputIssue, OutputTarget
 from app.core.config import settings
 from app.core.sanitize import sanitize_diagnostic
 from app.models.capacity import ModelCapacityError, output_budget
@@ -53,8 +54,36 @@ class SummaryDraftNode(BaseModel):
     material: list[dict[str, JsonValue]]
     checks: list[str] = Field(default_factory=list)
     revisions: list[str] = Field(default_factory=list)
+    issues: list[OutputIssue] = Field(default_factory=list)
     status: Literal["pending", "verifying", "verified", "needs_review", "failed"] = "pending"
     error: str | None = None
+
+    def record_problem(self, start: int, end: int, reason: str) -> None:
+        """按正文字符区间保留核验失败的位置与原因。"""
+        problem = OutputIssue(location=["summary", "characters", start, end], reason=reason)
+        if problem not in self.issues:
+            self.issues.append(problem)
+
+    def mark_supported(self, start: int, end: int) -> None:
+        """只解决本次核验已覆盖的原有问题。"""
+        for issue in self.issues:
+            if issue.location == ["summary", "characters", start, end]:
+                issue.status = "resolved"
+
+    def replace_part(self, start: int, end: int, text: str) -> None:
+        """局部修订时同步移动后续问题的字符区间。"""
+        delta = len(text) - (end - start)
+        self.summary = self.summary[:start] + text + self.summary[end:]
+        for issue in self.issues:
+            if issue.location[:2] != ["summary", "characters"]:
+                continue
+            left, right = issue.location[2:]
+            if not isinstance(left, int) or not isinstance(right, int):
+                continue
+            if left >= end:
+                issue.location[2:] = [left + delta, right + delta]
+            elif right > start:
+                issue.location[2:] = [min(left, start), max(start + len(text), right + delta)]
 
 
 class SummaryGrounding(BaseModel):
@@ -119,13 +148,35 @@ def material_evidence(material: Sequence[dict[str, object]]) -> list[dict[str, J
     return result
 
 
+def parse_summary_output(raw: str | None) -> tuple[str | None, OutputIssue | None]:
+    """检查完整回复是否为含有总结正文的唯一 JSON 对象。"""
+    if raw is None or not raw.strip():
+        return None, OutputIssue(reason="本次未生成正文（模型返回空文本）")
+    try:
+        parsed = parse_model_object(raw)
+    except ValueError as error:
+        return None, OutputIssue(reason=f"总结回复无法解析：{error}")
+    summary = parsed.get("summary")
+    if isinstance(summary, str) and summary.strip():
+        return summary, None
+    return None, OutputIssue(location=["summary"], reason="缺少有效的 summary 字段")
+
+
 def validate_grounding(payload: dict[str, object], identities: set[str]) -> SummaryGrounding:
     """仅接受本批实际提供的原文编号及一致的支持结论。"""
     result = SummaryGrounding.model_validate(payload)
-    if len(set(result.evidence_ids)) != len(result.evidence_ids) or not set(result.evidence_ids).issubset(identities):
-        raise ValueError("事实核验引用不在本次原文编号中")
+    seen: set[str] = set()
+    issues: list[dict[str, object]] = []
+    for index, reference in enumerate(result.evidence_ids):
+        if reference not in identities or reference in seen:
+            reason = "事实核验引用不在本次原文编号中" if reference not in identities else "重复引用同一原文编号"
+            issues.append({"location": ["evidence_ids", index], "reason": reason})
+        seen.add(reference)
     if result.status == "supported" and not result.evidence_ids:
-        raise ValueError("支持结论缺少原文依据")
+        reason = "支持结论缺少原文依据"
+        issues.append({"location": ["evidence_ids"], "reason": reason})
+    if issues:
+        raise StructuredValidationError(str(issues[0]["reason"]), {"issues": issues})
     return result
 
 
@@ -193,6 +244,7 @@ class SummaryVerifier:
         publish: Callable[[], None],
         revision_prompt: Callable[[object], str],
         routes: Sequence[LLMProvider],
+        output_target: OutputTarget | None = None,
     ) -> None:
         self.budget = budget
         self.guard = guard
@@ -200,6 +252,7 @@ class SummaryVerifier:
         self.publish = publish
         self.revision_prompt = revision_prompt
         self.routes = routes
+        self.output_target = output_target
 
     def _payloads(
         self, draft: SummaryDraftNode, source: str, coverage: dict[str, object] | None
@@ -266,6 +319,7 @@ class SummaryVerifier:
             raise SummaryCheckFailure("总结核验缺少可用原文", "context_unavailable")
         identities = {str(item["evidence_id"]) for item in material}
         schema = verification_schema(material)
+        failed: SummaryCheckFailure | None = None
         for start, end, payload, key in self._payloads(draft, source_label, coverage):
             self.guard()
             if key in draft.checks:
@@ -286,17 +340,31 @@ class SummaryVerifier:
                 max_tokens=settings.highlight_llm_max_tokens,
                 repair_scope=key,
                 input_max_bytes=INPUT_MAX_BYTES,
+                output_target=self.output_target,
+                output_stage="summary_verification",
             )
             self.guard()
             if checked.value is None:
                 draft.status = "failed"
                 draft.error = f"事实核验未完成：{checked.error}"
+                draft.record_problem(start, end, draft.error)
                 self.save(draft)
                 self.publish()
-                raise SummaryCheckFailure("整场总结事实核验未完成；完整草稿与已核验进度已保留。", checked.error)
+                failed = SummaryCheckFailure("整场总结事实核验未完成；完整草稿与已核验进度已保留。", checked.error)
+                if checked.error in {
+                    "cancelled",
+                    "unauthorized",
+                    "evidence_changed",
+                    "attempt_budget",
+                    "deadline",
+                    "daily_budget",
+                }:
+                    raise failed
+                continue
             judgement = checked.value
             if judgement.status != "supported":
                 draft.status, draft.error = "needs_review", sanitize_diagnostic(judgement.reason, limit=1000)
+                draft.record_problem(start, end, draft.error)
                 self.save(draft)
                 self.publish()
                 revision_identity = content_hash([self.budget.operation_id, key])
@@ -323,25 +391,40 @@ class SummaryVerifier:
                         capability="summary",
                         budget=self.budget,
                     )
-                    parsed = llm.extract_json(raw) if raw else None
-                    replacement = parsed.get("summary") if parsed else None
+                    replacement, issue = parse_summary_output(raw)
                     self.guard()
+                    if self.output_target is not None:
+                        self.budget.save_output(
+                            self.output_target,
+                            "summary_revision",
+                            replacement if issue is None else raw or None,
+                            [issue] if issue is not None else [],
+                            validated=issue is None,
+                        )
                     if isinstance(replacement, str) and replacement.strip() and replacement != draft.summary[start:end]:
                         original = draft.summary[start:end]
                         leading = original[: len(original) - len(original.lstrip())]
                         trailing = original[len(original.rstrip()) :]
-                        draft.summary = (
-                            draft.summary[:start] + leading + replacement.strip() + trailing + draft.summary[end:]
-                        )
+                        draft.replace_part(start, end, leading + replacement.strip() + trailing)
                         draft.status, draft.error = "pending", None
                         self.save(draft)
                         self.publish()
                         raise SummaryRevisionPending("局部正文已修订，继续核验实际依赖的总结节点")
-                raise SummaryCheckFailure("整场总结存在未获素材支持或上下文不足的内容；草稿已保留。")
+                failed = SummaryCheckFailure("整场总结存在未获素材支持或上下文不足的内容；草稿已保留。")
+                continue
+            draft.mark_supported(start, end)
             draft.checks.append(key)
             self.save(draft)
             self.publish()
+        if failed is not None:
+            draft.status = "failed" if failed.error else "needs_review"
+            draft.error = str(failed)
+            self.save(draft)
+            self.publish()
+            raise failed
         draft.status, draft.error = "verified", None
+        for issue in draft.issues:
+            issue.status = "resolved"
         self.save(draft)
         self.publish()
 

@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { cheerio, getText } from '@vuepress/helper'
 
 const require = createRequire(import.meta.url)
 const themeRequire = createRequire(import.meta.resolve('vuepress-theme-plume'))
@@ -13,6 +14,14 @@ const matterRequire = createRequire(themeRequire.resolve('gray-matter'))
 const yamlPackage = matterRequire.resolve('js-yaml/package.json')
 const yamlMetadata = JSON.parse(readFileSync(yamlPackage, 'utf8'))
 const yamlCli = path.join(path.dirname(yamlPackage), yamlMetadata.bin['js-yaml'])
+
+test('VuePress extracts page text and Cheerio selects matching links in document order', () => {
+  const html = '<article><p><a href="/one">入门</a><a href="/two">安装</a></p><pre>命令</pre></article>'
+  assert.equal(getText(html, '/'), '入门安装')
+  const page = cheerio.load(html)
+  assert.equal(page('article > p a[href^="/"]:eq(1)').text(), '安装')
+  assert.equal(page('article > a[href]').length, 0)
+})
 
 // Exercise the actual parser used by the theme, including its command-line API.
 test('frontmatter metadata survives parsing and serialization', () => {

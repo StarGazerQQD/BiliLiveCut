@@ -1797,6 +1797,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/model-outputs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Session Model Outputs
+         * @description 返回本场次可查看的模型输出和校验问题记录。
+         */
+        get: operations["session_model_outputs_api_sessions__session_id__model_outputs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/narrative": {
         parameters: {
             query?: never;
@@ -2957,6 +2977,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/review/api/{candidate_id}/model-outputs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Review Model Outputs
+         * @description 读取候选对应的模型正文，审核员仅可查看非盲审候选明确关联的热点。
+         */
+        get: operations["review_model_outputs_review_api__candidate_id__model_outputs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/review/api/{candidate_id}/preview": {
         parameters: {
             query?: never;
@@ -3636,6 +3676,8 @@ export interface components {
              * @enum {string}
              */
             cutability: "verified" | "unavailable" | "unknown";
+            /** Editorial Operation Id */
+            editorial_operation_id?: string | null;
             /**
              * Editorial State
              * @default not_run
@@ -3651,6 +3693,8 @@ export interface components {
             expanded_context?: ("before" | "after" | "both") | null;
             /** Explanation Error */
             explanation_error?: ("disabled" | "daily_budget" | "attempt_budget" | "deadline" | "timeout" | "rate_limited" | "unauthorized" | "provider_error" | "unsupported_format" | "empty_response" | "invalid_output" | "context_unavailable" | "cancelled" | "evidence_changed") | null;
+            /** Explanation Operation Id */
+            explanation_operation_id?: string | null;
             /**
              * Explanation State
              * @enum {string}
@@ -3769,6 +3813,8 @@ export interface components {
             point_type: "hotspot" | "segment";
             /** Rejected */
             rejected: boolean;
+            /** Segment Id */
+            segment_id?: number | null;
             source_location?: components["schemas"]["SourceLocation"] | null;
             /** Summary */
             summary: string;
@@ -4516,6 +4562,45 @@ export interface components {
             summary: string;
         };
         /**
+         * ModelOutput
+         * @description 按素材、操作和步骤保存供用户查看的输出。
+         */
+        ModelOutput: {
+            /** Body */
+            body: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at?: string;
+            /** Issues */
+            issues: components["schemas"]["OutputIssue"][];
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "hotspot" | "segment" | "segment-summary" | "session-summary";
+            /** Number */
+            number: number;
+            /** Operation Id */
+            operation_id: string;
+            /**
+             * Phase
+             * @default final
+             * @enum {string}
+             */
+            phase: "final" | "prior_attempt";
+            /** Stage */
+            stage: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "validated" | "needs_review" | "no_body";
+            /** Target Id */
+            target_id: number;
+        };
+        /**
          * ModelProbe
          * @description 仅测试管理员明确选择的文本路由，不保存草稿。
          */
@@ -4698,6 +4783,22 @@ export interface components {
             pieces?: components["schemas"]["TimelinePiece"][];
             /** Unindexed Sessions */
             unindexed_sessions?: number[];
+        };
+        /**
+         * OutputIssue
+         * @description 问题位置使用原始 JSON 字段名和从零开始的数组下标。
+         */
+        OutputIssue: {
+            /** Location */
+            location?: (string | number)[];
+            /** Reason */
+            reason: string;
+            /**
+             * Status
+             * @default needs_review
+             * @enum {string}
+             */
+            status: "resolved" | "needs_review";
         };
         /**
          * PluginSettingsBody
@@ -5063,6 +5164,11 @@ export interface components {
             };
             /** Draft Generated At */
             draft_generated_at?: string | null;
+            /**
+             * Draft Parsed
+             * @default true
+             */
+            draft_parsed: boolean;
             /** Draft Summary */
             draft_summary?: string | null;
             /** Error */
@@ -5406,6 +5512,8 @@ export interface components {
             completed_nodes: number;
             /** Error */
             error?: string | null;
+            /** Issues */
+            issues?: components["schemas"]["OutputIssue"][];
             /**
              * Status
              * @default not_run
@@ -8810,6 +8918,42 @@ export interface operations {
             };
         };
     };
+    session_model_outputs_api_sessions__session_id__model_outputs_get: {
+        parameters: {
+            query?: {
+                kind?: ("hotspot" | "segment" | "segment-summary" | "session-summary") | null;
+                target_id?: number | null;
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelOutput"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     narrative_api_sessions__session_id__narrative_get: {
         parameters: {
             query?: {
@@ -10847,6 +10991,40 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    review_model_outputs_review_api__candidate_id__model_outputs_get: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                candidate_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelOutput"][];
                 };
             };
             /** @description Validation Error */

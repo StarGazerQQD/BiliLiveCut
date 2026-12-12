@@ -1,6 +1,7 @@
 import { copyText } from "@/lib/clipboard";
 import { EditorialBack } from "@/components/editorial-navigation";
 import { SourceReplayPanel } from "@/components/source-replay";
+import { ModelOutputs } from "@/components/model-outputs";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
@@ -776,10 +777,18 @@ export function TranscriptsPage() {
                       ) : null}
                       {number(entry.session_id) > 0 &&
                         number(entry.segment_id) > 0 && (
-                          <SourceReplayPanel
-                            session={number(entry.session_id)}
-                            segment={number(entry.segment_id)}
-                          />
+                          <>
+                            <SourceReplayPanel
+                              session={number(entry.session_id)}
+                              segment={number(entry.segment_id)}
+                            />
+                            <ModelOutputs
+                              key={number(entry.segment_id)}
+                              session={number(entry.session_id)}
+                              kind="segment-summary"
+                              target={number(entry.segment_id)}
+                            />
+                          </>
                         )}
                       {hasContextStatus ? (
                         <p className="mt-2 text-xs text-muted-foreground">

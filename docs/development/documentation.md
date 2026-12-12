@@ -35,6 +35,8 @@ CI 安装严格使用锁文件并禁用依赖安装脚本，随后审计全部�
 
 KaTeX 统一锁定为已修复 [GHSA-238p-pmpm-9mq7](https://github.com/advisories/GHSA-238p-pmpm-9mq7) 的官方 `0.18.10`；`overrides.katex` 引用根依赖版本，确保主题和插件不会再安装较旧副本。现有主题及 Markdown 版本保持固定，公式和站点构建回归验证其兼容性。
 
+`css-what` 固定为官方修复版 `8.1.0`。`@vuepress/helper` 经由 Cheerio 使用的 `cheerio-select` 和 `css-select` 仍声明依赖 6.x，因此文档测试通过 VuePress 的实际接口验证正文提取、属性选择器和位置筛选。两个上游依赖都支持修复版本后，可移除覆盖并重新运行审计与测试。
+
 `gray-matter` 通过 npm 别名统一使用 [Eleventy 维护的 `@11ty/gray-matter`](https://github.com/11ty/gray-matter) `3.0.0`（MIT）。该发行版保留文档所需的 YAML/JSON frontmatter 接口，使用新的 `js-yaml`，从依赖图移除受 [GHSA-hp3w-g68c-fv3c](https://github.com/advisories/GHSA-hp3w-g68c-fv3c) 影响的 `sprintf-js`，不需要本地补丁。文档元数据使用 YAML/JSON；可执行 JavaScript frontmatter 会被明确拒绝。
 
 回归检查覆盖 frontmatter 往返、YAML 命令行帮助、版本和解析、所有 KaTeX 副本的正常公式与继承信任属性防护，以及 JavaScript frontmatter 拒绝行为。后续升级或移除依赖覆盖仍须通过这些检查。

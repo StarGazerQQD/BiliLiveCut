@@ -18,44 +18,21 @@ if str(_src_dir) not in sys.path:
 _lock_dir = _portable_dir / "locks"
 
 
-def test_find_lock_py312_mocked() -> None:
-    """Mock ABI=py312: _find_lock_file returns py312 lock."""
+@pytest.mark.parametrize("abi", ["py311", "py312"])
+def test_find_lock_for_supported_abi(abi: str, monkeypatch: pytest.MonkeyPatch) -> None:
     from blc_portable.launcher.main import _find_lock_file  # noqa: E402
 
     orig = _sp.run
 
-    def _fake(args, **kwargs):
+    def _fake(args: list[str], **kwargs: object) -> _sp.CompletedProcess[str]:
         if "print(f'py" in str(args):
-            return _sp.CompletedProcess(args, 0, stdout="py312\n", stderr="")
+            return _sp.CompletedProcess(args, 0, stdout=f"{abi}\n", stderr="")
         return orig(args, **kwargs)
 
-    _sp.run = _fake
-    try:
-        lock_file = _find_lock_file(Path(sys.executable))
-        assert lock_file.exists()
-        assert "requirements-runtime-py312" in str(lock_file)
-    finally:
-        _sp.run = orig
-
-
-def test_find_lock_py311_mocked() -> None:
-    """Mock ABI=py311: _find_lock_file returns py311 lock."""
-    from blc_portable.launcher.main import _find_lock_file  # noqa: E402
-
-    orig = _sp.run
-
-    def _fake(args, **kwargs):
-        if "print(f'py" in str(args):
-            return _sp.CompletedProcess(args, 0, stdout="py311\n", stderr="")
-        return orig(args, **kwargs)
-
-    _sp.run = _fake
-    try:
-        lock_file = _find_lock_file(Path(sys.executable))
-        assert lock_file.exists()
-        assert "requirements-runtime-py311" in str(lock_file)
-    finally:
-        _sp.run = orig
+    monkeypatch.setattr(_sp, "run", _fake)
+    lock_file = _find_lock_file(Path(sys.executable))
+    assert lock_file.is_file()
+    assert lock_file.name == f"requirements-runtime-{abi}-win-x64.lock"
 
 
 def test_find_lock_unsupported_abi_raises() -> None:
@@ -122,7 +99,10 @@ def test_install_dependencies_recognizes_strict_hash_lock_versions(
     assert any("import openai" in arg for args in calls for arg in args)
 
 
-def test_install_dependencies_auto_uses_full_bundle_wheelhouse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("embedded", [True, False], ids=["shared-bootstrap", "legacy-wheelhouse"])
+def test_install_dependencies_auto_uses_full_bundle_wheelhouse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, embedded: bool
+) -> None:
     """Full Bundle must use app_root/vendor/wheels without an environment flag."""
     from blc_portable.launcher import main  # noqa: E402
 
@@ -131,6 +111,12 @@ def test_install_dependencies_auto_uses_full_bundle_wheelhouse(tmp_path: Path, m
     wheelhouse = tmp_path / "vendor" / "wheels"
     wheelhouse.mkdir(parents=True)
     (wheelhouse / "demo-1.0-py3-none-any.whl").write_bytes(b"fixture")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    bootstrap = tmp_path / "bootstrap-wheels"
+    if embedded:
+        bootstrap.mkdir()
+        (bootstrap / "shared-1-py3-none-any.whl").write_bytes(b"fixture")
     calls: list[list[str]] = []
 
     def _fake_run(args: list[str], **_kwargs: object) -> _sp.CompletedProcess[str]:
@@ -148,7 +134,8 @@ def test_install_dependencies_auto_uses_full_bundle_wheelhouse(tmp_path: Path, m
     install_call = next(args for args in calls if "install" in args)
     assert "--require-hashes" in install_call
     assert "--no-index" in install_call
-    assert install_call[install_call.index("--find-links") + 1] == str(wheelhouse)
+    locations = [install_call[i + 1] for i, arg in enumerate(install_call) if arg == "--find-links"]
+    assert locations == ([str(wheelhouse), str(bootstrap)] if embedded else [str(wheelhouse)])
     assert not any("aliyun" in arg or "tsinghua" in arg for arg in install_call)
     assert any("import playwright" in arg for args in calls for arg in args)
     assert any("import openai" in arg for args in calls for arg in args)

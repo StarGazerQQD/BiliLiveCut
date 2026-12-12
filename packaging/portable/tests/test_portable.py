@@ -306,10 +306,23 @@ class TestPayload:
         with pytest.raises(FileNotFoundError, match=r"\.env\.example"):
             ensure_env(app_root, source_dir)
 
-    def test_payload_reproducible(self) -> None:
-        """验证 Payload 构建的可复现性。"""
-        # 已在 build_payload.py 中验证
-        pass  # 构建时已验证
+    def test_payload_reproducible(self, tmp_path: Path) -> None:
+        """同一内容的文件时间变化不影响制品，正文变化必须影响制品。"""
+        import os
+
+        from blc_portable.payload.builder import _write_zip
+
+        source = tmp_path / "example.txt"
+        source.write_bytes(b"payload")
+        first = tmp_path / "first.zip"
+        second = tmp_path / "second.zip"
+        _write_zip(first, tmp_path, [source.name])
+        os.utime(source, (1000000000, 1000000000))
+        _write_zip(second, tmp_path, [source.name])
+        assert first.read_bytes() == second.read_bytes()
+        source.write_bytes(b"updated")
+        _write_zip(second, tmp_path, [source.name])
+        assert first.read_bytes() != second.read_bytes()
 
     def test_zip_slip_defense(self) -> None:
         """验证 Zip Slip 防护。"""

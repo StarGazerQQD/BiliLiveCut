@@ -26,8 +26,8 @@ import re
 import socket
 import threading
 import time
-from collections.abc import AsyncIterator, Callable
-from contextlib import nullcontext, suppress
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from email.utils import parsedate_to_datetime
@@ -58,6 +58,7 @@ from app.analysis.editorial_contracts import (
 )
 from app.analysis.model_execution import ModelCallBudget, StructuredCallResult
 from app.analysis.model_journal import ModelRequestJournal
+from app.analysis.model_outputs import ModelOutput, OutputIssue, OutputTarget
 from app.analysis.model_search import SearchFailure, search_context
 from app.core.cancellation import OperationCancelledError, check_cancellation, shutdown_event
 from app.core.config import settings
@@ -1254,7 +1255,9 @@ def _validation_failure_diagnostic(error: ValueError, schema: dict[str, object])
     return ModelFailureDiagnostic(category="validation", summary=summary)
 
 
-def _validation_repair_feedback(error: ValueError, schema: dict[str, object]) -> dict[str, object]:
+def _validation_repair_feedback(
+    error: ValueError, schema: dict[str, object], *, for_display: bool = False
+) -> dict[str, object]:
     """把位置和可信数值约束交给纠错输入，日志继续只使用脱敏摘要。"""
     from app.analysis.model_execution import StructuredValidationError
 
@@ -1267,7 +1270,8 @@ def _validation_repair_feedback(error: ValueError, schema: dict[str, object]) ->
         return {}
     paths = _validation_schema_paths(schema)
     issues: list[dict[str, object]] = []
-    for issue in error.errors(include_input=False, include_context=True, include_url=False)[:16]:
+    errors = error.errors(include_input=False, include_context=True, include_url=False)
+    for issue in errors if for_display else errors[:16]:
         kind = issue["type"] if issue["type"] in _VALIDATION_TYPES else "schema_invalid"
         path: tuple[str, ...] = ()
         location: list[str | int] = []
@@ -1285,18 +1289,73 @@ def _validation_repair_feedback(error: ValueError, schema: dict[str, object]) ->
             and type(value) in {int, float}
             and math.isfinite(value)
         }
-        issues.append({"location": location, "type": kind, "limits": limits})
+        issues.append({"location": list(issue["loc"]) if for_display else location, "type": kind, "limits": limits})
     return {"issues": issues}
 
 
 @dataclass(frozen=True, slots=True)
 class _StructuredAttemptResult(Generic[_Result]):
-    """失败正文仅在本次路由的纠错上下文中使用，不进入业务结果和诊断账本。"""
+    """分别保存路由内纠错输入、用户可见正文和校验结论。"""
 
     result: StructuredCallResult[_Result]
     invalid_response: str | None = field(default=None, repr=False)
     repair_feedback: dict[str, object] = field(default_factory=dict, repr=False)
     output_truncated: bool = False
+    body: str | None = field(default=None, repr=False)
+    issues: list[OutputIssue] = field(default_factory=list)
+
+
+def _output_issues(reason: str, feedback: dict[str, object]) -> list[OutputIssue]:
+    rows = feedback.get("issues")
+    items = rows if isinstance(rows, list) else [feedback]
+    result = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        path = item.get("location", [])
+        detail = item.get("reason") or reason
+        if "json_line" in item and "json_column" in item:
+            detail = f"JSON 无法解析（第 {item['json_line']} 行，第 {item['json_column']} 列）"
+        elif item.get("type") == "missing":
+            detail = "缺少必填字段"
+        elif item.get("type") == "blank_text":
+            detail = "正文不能为空"
+        elif item.get("type") == "not_in_enum":
+            detail = "引用的编号不在本次提供的原文中"
+        elif item.get("type") and not item.get("reason"):
+            limits = item.get("limits")
+            constraint = f"，约束 {limits}" if limits else ""
+            detail = f"{reason}（{item['type']}{constraint}）"
+        result.append(OutputIssue(location=path if isinstance(path, list) else [], reason=detail))
+    return result or [OutputIssue(reason=reason)]
+
+
+@contextmanager
+def _output_history(
+    budget: ModelCallBudget, target: OutputTarget | None, stage: str, on_final: Callable[[ModelOutput], None] | None
+) -> Iterator[list[tuple[int, _StructuredAttemptResult[object]]]]:
+    attempts: list[tuple[int, _StructuredAttemptResult[object]]] = []
+    yield attempts
+    if not attempts or target is None:
+        return
+    number, final = attempts[-1]
+    verified = final.result.error is None
+    issues = list(final.issues)
+    if verified:
+        for _, prior in attempts[:-1]:
+            for issue in prior.issues:
+                resolved = issue.model_copy(update={"status": "resolved"})
+                if resolved not in issues:
+                    issues.append(resolved)
+    else:
+        for prior_number, prior in attempts[:-1]:
+            if prior.body != final.body or prior.issues != final.issues:
+                budget.save_output(
+                    target, stage, prior.body, prior.issues, validated=False, number=prior_number, prior_attempt=True
+                )
+    output = budget.save_output(target, stage, final.body, issues, validated=verified, number=number)
+    if on_final is not None:
+        on_final(output)
 
 
 def structured_response_format(
@@ -1368,6 +1427,8 @@ def _structured_attempt(
     request_id = None
     retry_after_s = None
     invalid_response = None
+    body = None
+    issues: list[OutputIssue] = []
     repair_feedback: dict[str, object] = {}
     output_truncated = False
     submitted_attachment = None
@@ -1416,6 +1477,8 @@ def _structured_attempt(
         choice = _first_choice(response)
         message = _field(choice, "message")
         output_truncated = _field(choice, "finish_reason") == "length" and not _field(message, "refusal")
+        if _field(choice, "finish_reason") in ("stop", "length") and not _field(message, "refusal"):
+            body = _extract_text(response) or None
         if _field(choice, "finish_reason") != "stop" or _field(message, "refusal") or _field(message, "tool_calls"):
             raise _StructuredFailure("invalid_output", _response_failure_diagnostic(choice, message))
         text = _extract_text(response)
@@ -1428,6 +1491,12 @@ def _structured_attempt(
             diagnostic = _validation_failure_diagnostic(exc, schema)
             invalid_response = text
             repair_feedback = _validation_repair_feedback(exc, schema)
+            visible_feedback = (
+                _validation_repair_feedback(exc, schema, for_display=True)
+                if isinstance(exc, ValidationError)
+                else repair_feedback
+            )
+            issues = _output_issues(diagnostic.summary, visible_feedback)
         else:
             error = budget.interruption(before_request=False)
             if error is not None:
@@ -1500,6 +1569,13 @@ def _structured_attempt(
         invalid_response,
         repair_feedback,
         output_truncated,
+        body,
+        issues
+        or (
+            [OutputIssue(reason=diagnostic.summary if diagnostic else f"模型请求未完成（{error}）")]
+            if error is not None
+            else []
+        ),
     )
 
 
@@ -1573,6 +1649,9 @@ def call_structured(
     repair_scope: str | None = None,
     input_max_bytes: int = INPUT_MAX_BYTES,
     cloud_candidate: cloud_evidence.CloudCandidate | None = None,
+    output_target: OutputTarget | None = None,
+    output_stage: str | None = None,
+    on_final_output: Callable[[ModelOutput], None] | None = None,
 ) -> StructuredCallResult[_Result]:
     """严格结构化调用，格式协商、一次修复与路由切换全部消耗共享预算。"""
     encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
@@ -1588,7 +1667,10 @@ def call_structured(
     if purpose not in {"explanation", "review", "grounding", "context"}:
         raise ValueError("结构化请求用途无效")
     providers = provs.active_providers(capability)
-    with budget.operation():
+    with (
+        budget.operation(),
+        _output_history(budget, output_target, output_stage or purpose, on_final_output) as outputs,
+    ):
         interruption = budget.interruption()
         if interruption is not None:
             return StructuredCallResult(value=None, error=interruption)
@@ -1612,6 +1694,7 @@ def call_structured(
                 except OperationCancelledError:
                     return StructuredCallResult(value=None, error="cancelled")
                 except ModelAuthorizationError:
+                    outputs.clear()
                     return StructuredCallResult(value=None, error="unauthorized")
             while True:
                 interruption = budget.interruption()
@@ -1624,6 +1707,7 @@ def call_structured(
                     if provider.authorize is not None:
                         provider.authorize()
                 except ModelAuthorizationError:
+                    outputs.clear()
                     return StructuredCallResult(value=None, error="unauthorized")
                 interruption = budget.interruption()
                 if interruption is not None:
@@ -1671,6 +1755,7 @@ def call_structured(
                             ],
                         }
                     )
+                previous_count = budget.request_count
                 attempt = _structured_attempt(
                     provider,
                     messages,
@@ -1685,6 +1770,19 @@ def call_structured(
                     repair_attachment,
                 )
                 last = attempt.result
+                if last.error in {"cancelled", "unauthorized", "evidence_changed"}:
+                    outputs.clear()
+                    if last.error == "unauthorized" and budget.request_count > previous_count:
+                        outputs.append(
+                            (
+                                budget.request_count,
+                                _StructuredAttemptResult(
+                                    last, issues=[OutputIssue(reason="分析路由鉴权失败，本次未生成正文")]
+                                ),
+                            )
+                        )
+                elif budget.request_count > previous_count:
+                    outputs.append((budget.request_count, attempt))
                 if last.error is None or last.error in {"unauthorized", "cancelled", "deadline", "evidence_changed"}:
                     return last
                 if _wait_transport_retry(provider, budget, last.retry_after_s):

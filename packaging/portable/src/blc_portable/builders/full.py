@@ -9,8 +9,10 @@ by a separate Engine Pack.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import shutil
 import tempfile
 import zipfile
@@ -33,8 +35,6 @@ FULL_NAME = f"BiliLiveCut-Portable-Full-{RELEASE_VERSION}-x64"
 
 def _compute_archive_hashes(path: Path) -> tuple[str, str]:
     """流式计算发布制品的 SHA-256 和 CRC32，避免将大文件整体读入内存。"""
-    import hashlib
-
     sha256 = hashlib.sha256()
     crc32 = 0
     with path.open("rb") as stream:
@@ -57,6 +57,76 @@ def _load_production_engine_pack_crc32(info_path: Path) -> str:
     if not crc32:
         raise RuntimeError("Production Engine Pack metadata is missing crc32")
     return crc32
+
+
+def _copy_python(source: Path, target: Path) -> None:
+    """Stage a relocatable interpreter without the build host's development environment."""
+
+    def ignore(directory: str, names: list[str]) -> set[str]:
+        relative = Path(directory).relative_to(source).as_posix().lower()
+        skipped = set()
+        for name in names:
+            key = name.lower()
+            if key == "__pycache__" or key.endswith((".pyc", ".pyo")):
+                skipped.add(name)
+            elif relative == "." and (key in {"doc", "include", "libs"} or re.fullmatch(r"python-.*-amd64\.exe", key)):
+                skipped.add(name)
+            elif relative == "lib" and key in {"test", "turtledemo"}:
+                skipped.add(name)
+            elif relative == "lib/site-packages" and key not in {"pip", "readme.txt"}:
+                if not re.fullmatch(r"pip-.*\.dist-info", key):
+                    skipped.add(name)
+            elif relative == "scripts" and not re.fullmatch(r"pip(?:3(?:\.1[12])?)?\.exe", key):
+                skipped.add(name)
+        return skipped
+
+    shutil.copytree(source, target, ignore=ignore)
+
+
+def _copy_runtime_wheels(source: Path, target: Path, exe_sha256: str) -> int:
+    """Validate both ABI locks and omit only wheels authenticated in the paired Lite EXE."""
+    locks = PORTABLE_DIR / "locks"
+    lite = json.loads((LITE_DIR / "build-manifest.json").read_text(encoding="utf-8"))
+    entries = json.loads((locks / "bootstrap-wheels.json").read_text(encoding="utf-8"))
+    embedded = {entry["wheel_filename"]: entry["wheel_sha256"] for entry in entries}
+    if lite.get("artifact_sha256") != exe_sha256 or not embedded or lite.get("bootstrap_wheels") != embedded:
+        raise RuntimeError("Lite EXE or bootstrap wheels do not match the Lite build manifest")
+
+    expected: dict[str, str] = {}
+    for abi in ("311", "312"):
+        lock = locks / f"requirements-runtime-py{abi}-win-x64.lock"
+        data = lock.read_bytes()
+        if hashlib.sha256(data).hexdigest() != lite.get("runtime_locks", {}).get(lock.name):
+            raise RuntimeError(f"Lite runtime lock mismatch: {lock.name}")
+        selected: dict[str, str] = {}
+        for line in data.decode("utf-8").splitlines():
+            if not line or line.startswith("#"):
+                continue
+            match = re.fullmatch(r"[a-z0-9.-]+==\S+ --hash=sha256:([0-9a-f]{64})  # ([^/\\:\s]+\.whl)", line)
+            if not match:
+                raise RuntimeError(f"Invalid wheel entry in {lock.name}: {line}")
+            digest, name = match.groups()
+            if name in selected or expected.setdefault(name, digest) != digest:
+                raise RuntimeError(f"Duplicate or conflicting wheel in {lock.name}: {name}")
+            selected[name] = digest
+        if not embedded.items() <= selected.items():
+            raise RuntimeError(f"Bootstrap wheels do not match {lock.name}")
+
+    actual = {path.name for path in source.glob("*.whl")}
+    if actual != expected.keys():
+        raise RuntimeError(
+            f"Wheel set mismatch: missing={sorted(expected.keys() - actual)}, extra={sorted(actual - expected.keys())}"
+        )
+    target.mkdir(parents=True)
+    for name, digest in expected.items():
+        wheel = source / name
+        if name not in embedded:
+            shutil.copy2(wheel, target / name)
+            wheel = target / name
+        with wheel.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                raise RuntimeError(f"Wheel hash mismatch: {name}")
+    return len(expected) - len(embedded)
 
 
 def build_full_bundle() -> Path:
@@ -98,28 +168,12 @@ def build_full_bundle() -> Path:
         missing.append("portable-python/python.exe (prepare Portable Python first)")
 
     wheels_dir = PROJECT_ROOT / "vendor" / "wheels"
-    if not wheels_dir.exists() or not list(wheels_dir.glob("*.whl")):
-        candidate = PROJECT_ROOT / "vendor" / "wheels"
-        if candidate.exists() and list(candidate.glob("*.whl")):
-            wheels_dir = candidate
-        else:
-            missing.append("vendor/wheels/ (no .whl files -- offline install will not work)")
+    if not any(wheels_dir.glob("*.whl")):
+        missing.append("vendor/wheels/ (no .whl files -- offline install will not work)")
 
-    ffmpeg = PROJECT_ROOT / "bin" / "ffmpeg.exe"
-    if not ffmpeg.exists():
-        candidate = PROJECT_ROOT / "bin" / "ffmpeg.exe"
-        if candidate.exists():
-            ffmpeg = candidate
-        else:
-            missing.append("bin/ffmpeg.exe")
-
-    ffprobe = PROJECT_ROOT / "bin" / "ffprobe.exe"
-    if not ffprobe.exists():
-        candidate = PROJECT_ROOT / "bin" / "ffprobe.exe"
-        if candidate.exists():
-            ffprobe = candidate
-        else:
-            missing.append("bin/ffprobe.exe")
+    for tool_name in ("ffmpeg.exe", "ffprobe.exe"):
+        if not (PROJECT_ROOT / "bin" / tool_name).is_file():
+            missing.append(f"bin/{tool_name}")
 
     if missing:
         is_fixture = os.environ.get("BLC_FIXTURE_BUILD") == "1"
@@ -152,59 +206,33 @@ def build_full_bundle() -> Path:
 
         # 复制 EXE
         shutil.copy2(lite_path, bundle / "BiliLiveCut-Portable.exe")
+        with (bundle / "BiliLiveCut-Portable.exe").open("rb") as stream:
+            exe_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
         print("  [OK] Copied EXE")
 
         shutil.copy2(PROJECT_LICENSE_PATH, bundle / "LICENSE.txt")
         print("  [OK] Copied project LICENSE.txt")
 
         # 复制 portable-python (如果存在)
-        pp_src = None
-        for candidate in [
-            PROJECT_ROOT / "portable-python",
-            Path("portable-python"),
-        ]:
-            if candidate.exists() and (candidate / "python.exe").exists():
-                pp_src = candidate
-                break
-        if pp_src:
+        if portable_py.is_file():
             pp_dst = bundle / "portable-python"
-            shutil.copytree(pp_src, pp_dst, dirs_exist_ok=True)
+            _copy_python(portable_py.parent, pp_dst)
             py_count = sum(1 for _ in pp_dst.rglob("*.exe") if _.is_file())
             print(f"  [OK] Copied portable-python ({py_count} executables)")
         else:
             print("  [SKIP] portable-python not found")
 
         # 复制 vendor/wheels (如果存在)
-        wh_src = None
-        for candidate in [
-            PROJECT_ROOT / "vendor" / "wheels",
-            Path("vendor") / "wheels",
-        ]:
-            if candidate.exists() and list(candidate.glob("*.whl")):
-                wh_src = candidate
-                break
-        if wh_src:
-            wh_dst = bundle / "vendor" / "wheels"
-            wh_dst.mkdir(parents=True, exist_ok=True)
-            wh_count = 0
-            for whl in wh_src.glob("*.whl"):
-                shutil.copy2(whl, wh_dst / whl.name)
-                wh_count += 1
-            print(f"  [OK] Copied {wh_count} wheels")
+        if any(wheels_dir.glob("*.whl")):
+            wh_count = _copy_runtime_wheels(wheels_dir, bundle / "vendor" / "wheels", exe_sha256)
+            print(f"  [OK] Copied {wh_count} wheels, reusing bootstrap wheels in Lite EXE")
         else:
             print("  [SKIP] vendor/wheels not found")
 
         # 复制 FFmpeg (如果存在)
         for tool_name in ("ffmpeg.exe", "ffprobe.exe"):
-            tool_src = None
-            for candidate in [
-                PROJECT_ROOT / "bin" / tool_name,
-                Path("bin") / tool_name,
-            ]:
-                if candidate.exists():
-                    tool_src = candidate
-                    break
-            if tool_src:
+            tool_src = PROJECT_ROOT / "bin" / tool_name
+            if tool_src.is_file():
                 tool_dst = bundle / "bin"
                 tool_dst.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(tool_src, tool_dst / tool_name)
@@ -238,7 +266,7 @@ No models included:
 File structure:
   BiliLiveCut-Portable.exe    # Launcher (double-click to run)
   portable-python/            # Relocatable Python runtime with venv support
-  vendor/wheels/              # Offline dependency packages
+  vendor/wheels/              # Offline packages paired with bootstrap wheels in the EXE
   bin/                        # FFmpeg/FFprobe
   LICENSE.txt                 # BiliLiveCut project MIT License
 
@@ -246,7 +274,7 @@ First launch:
   Double-click BiliLiveCut-Portable.exe
   -> Extract source code from built-in Payload
   -> Detect portable-python
-  -> Install dependencies (--no-index, local wheels)
+  -> Install dependencies (--no-index, vendor/wheels plus wheels from the EXE)
   -> Detect Engine Pack or download models online
   -> Start web console
 
@@ -270,17 +298,10 @@ Source:
         manifest_path = PAYLOAD_DIR / "payload_manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
-        import hashlib
-
-        exe_sha256 = hashlib.sha256()
-        with open(lite_path, "rb") as f:
-            for chunk in iter(lambda: f.read(65536), b""):
-                exe_sha256.update(chunk)
-
         checksums = {
             "release_version": RELEASE_VERSION,
             "source_commit": manifest["core_source_commit"],
-            "exe_sha256": exe_sha256.hexdigest(),
+            "exe_sha256": exe_sha256,
             "engine_pack_crc32": engine_pack_crc32,
             "project_license": PROJECT_LICENSE_ID,
             "project_license_sha256": license_sha256,

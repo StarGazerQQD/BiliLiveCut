@@ -512,7 +512,7 @@ def _find_local_wheelhouse(app_root: Path) -> Path | None:
 
 
 def _find_bootstrap_wheelhouse() -> Path | None:
-    """Find the minimal wheel set embedded in Lite for online installation."""
+    """Find the verified source-only wheels shared by Lite and Full."""
     if getattr(sys, "frozen", False):
         base = Path(sys._MEIPASS)  # type: ignore[attr-defined]
     else:
@@ -723,6 +723,10 @@ def install_dependencies(
         if wheelhouse is not None:
             print(f"  local wheelhouse detected, enforcing offline install: {wheelhouse}")
             install_source_flags = ["--no-index", "--find-links", str(wheelhouse)]
+            # 新 Full 复用 EXE 内的引导包，旧版完整离线目录仍能独立使用。
+            bootstrap = _find_bootstrap_wheelhouse()
+            if bootstrap is not None:
+                install_source_flags.extend(["--find-links", str(bootstrap)])
         elif (app_root / "portable-python" / "python.exe").is_file():
             raise RuntimeError(
                 "Full Bundle wheelhouse is missing or empty: "

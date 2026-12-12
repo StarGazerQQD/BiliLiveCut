@@ -12,6 +12,7 @@ from sqlmodel import Session
 
 from app.analysis import llm, llm_providers
 from app.analysis.model_execution import ModelCallBudget
+from app.analysis.model_outputs import OutputIssue, OutputTarget
 from app.analysis.summary_verification import (
     NODE_INPUT_MAX_BYTES,
     VERIFICATION_PROMPT,
@@ -22,6 +23,7 @@ from app.analysis.summary_verification import (
     SummaryVerifier,
     material_evidence,
     new_draft,
+    parse_summary_output,
     summary_parts,
     verification_fits,
     verification_payload,
@@ -147,6 +149,9 @@ class SessionSummaryTree:
         save_draft: Callable[[SummaryDraftNode], None] | None = None,
         publish: Callable[[SummaryDraftNode, int, int, str, str | None], None] | None = None,
         has_root_draft: bool = False,
+        output_target: OutputTarget | None = None,
+        generation_issues: Sequence[OutputIssue] = (),
+        publish_invalid: Callable[[str | None, list[OutputIssue]], None] | None = None,
     ) -> None:
         self.policy = policy
         self.budget = budget
@@ -159,6 +164,9 @@ class SessionSummaryTree:
         self.save_draft = save_draft or (lambda _draft: None)
         self.publish = publish or (lambda *_args: None)
         self.has_root_draft = has_root_draft
+        self.output_target = output_target
+        self.generation_issues = list(generation_issues)
+        self.publish_invalid = publish_invalid
         self._drafts: dict[str, SummaryDraftNode] = {}
         self._saved = 0
         self._search_query = ""
@@ -259,18 +267,33 @@ class SessionSummaryTree:
             budget=self.budget,
             search_query=self._search_query,
         )
-        parsed = llm.extract_json(raw) if raw else None
-        value = parsed.get("summary") if parsed is not None else None
-        if not isinstance(value, str) or not value.strip():
+        value, issue = parse_summary_output(raw)
+        if issue is not None:
             failure = self.budget.interruption() or self.budget.last_failure
+            body = raw if raw and raw.strip() else None
+            if body is None and failure:
+                issue = OutputIssue(reason=f"本次未生成正文（{failure}）")
+            if issue not in self.generation_issues:
+                self.generation_issues.append(issue)
+            self.guard()
+            if self.publish_invalid is not None:
+                self.publish_invalid(body, self.generation_issues)
+            if self.output_target is not None:
+                self.budget.save_output(
+                    self.output_target, "summary_generation", body, self.generation_issues, validated=False
+                )
             if failure in {"attempt_budget", "deadline", "daily_budget"}:
                 raise SummaryBudgetExhausted(f"整场总结授权预算已耗尽（{failure}）；请调整配置后人工重新生成。")
             raise RuntimeError("整场 ASR 分析未返回有效 summary；已完成节点保留，未提交部分总结。")
+        assert value is not None
         check_cancellation()
         self.guard()
         if not evidence:
             raise ValueError("总结核验缺少当前节点素材")
         draft = new_draft(key, value.strip(), self.budget.operation_id, evidence)
+        draft.issues = [issue.model_copy(update={"status": "resolved"}) for issue in self.generation_issues]
+        if self.output_target is not None:
+            self.budget.save_output(self.output_target, "summary_generation", value, draft.issues, validated=True)
         draft.verification_policy = self.policy
         self.save_draft(draft)
         self._drafts[key] = draft
@@ -305,6 +328,13 @@ class SessionSummaryTree:
             failed = next((item for item in self._drafts.values() if item.status in {"failed", "needs_review"}), None)
             state = failed.status if failed else ("verified" if complete == len(self._drafts) else "verifying")
             self.publish(root_draft, complete, len(self._drafts), state, failed.error if failed else None)
+            if self.output_target is not None and state in {"failed", "needs_review", "verified"}:
+                issues = list(root_draft.issues)
+                if failed and failed.error and not any(issue.status == "needs_review" for issue in issues):
+                    issues.append(OutputIssue(reason=failed.error))
+                self.budget.save_output(
+                    self.output_target, "session_summary", root_draft.summary, issues, validated=state == "verified"
+                )
 
         publish()
         verifier = SummaryVerifier(
@@ -314,6 +344,7 @@ class SessionSummaryTree:
             publish=publish,
             revision_prompt=lambda content: self._prompt("revision", content),
             routes=self.routes,
+            output_target=self.output_target,
         )
         try:
             verifier.prepare(list(self._drafts.values()), self._source_label, coverage)

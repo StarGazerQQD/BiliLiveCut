@@ -395,20 +395,24 @@ def validate_review_evidence(
     result = EditorialReviewResultV1.model_validate(result)
     source = EditorialReviewInputV1.model_validate(source)
     evidence = {item.evidence_id: item for item in source.evidence}
-    for index, identity in enumerate(result.evidence_ids):
-        item = evidence.get(identity)
-        if item is None or item.state not in {"available", "degraded"}:
-            raise ValidationError.from_exception_data(
-                "EditorialReviewResultV1",
-                [
-                    {
-                        "type": "value_error",
-                        "loc": ("evidence_ids", index),
-                        "input": None,
-                        "ctx": {"error": ValueError("判断引用了不存在或不可用的证据")},
-                    }
-                ],
-            )
+    invalid_indices = [
+        index
+        for index, identity in enumerate(result.evidence_ids)
+        if identity not in evidence or evidence[identity].state not in {"available", "degraded"}
+    ]
+    if invalid_indices:
+        raise ValidationError.from_exception_data(
+            "EditorialReviewResultV1",
+            [
+                {
+                    "type": "value_error",
+                    "loc": ("evidence_ids", index),
+                    "input": None,
+                    "ctx": {"error": ValueError("判断引用了不存在或不可用的证据")},
+                }
+                for index in invalid_indices
+            ],
+        )
     if result.verdict in {"recommend", "reject"} and not any(
         evidence[identity].state == "available" for identity in result.evidence_ids
     ):

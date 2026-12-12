@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
 from app.analysis.editorial_contracts import CloudEvidenceReceipt, ModelAttempt, ModelProtocol, ModelPurpose, TokenUsage
+from app.analysis.model_outputs import ModelOutput
 from app.analysis.search_contracts import SearchEvidence
 from app.db.entities import AppSetting, SystemLog
 from app.db.session import get_session
@@ -130,6 +131,16 @@ class ModelRequestJournal:
                         raise ModelJournalError("模型操作请求记录身份不匹配")
         self._state = state
         return state
+
+    def save_user_output(self, key: str, output: ModelOutput) -> None:
+        """在独立结果行保存响应正文，沿用业务目标的写入授权核查。"""
+        with self._write() as db:
+            if self._guard is not None:
+                self._guard(db)
+            row = db.get(AppSetting, key) or AppSetting(key=key)
+            row.value = output.model_dump_json()
+            row.updated_at = output.created_at
+            db.add(row)
 
     def _save_operation(self, db: Session, state: ModelOperationState) -> None:
         if self._guard is not None:

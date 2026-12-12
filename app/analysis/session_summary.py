@@ -16,6 +16,7 @@ from sqlmodel import Session, select
 from app.analysis.llm_providers import active_providers
 from app.analysis.model_execution import ModelCallBudget
 from app.analysis.model_journal import ModelRequestJournal
+from app.analysis.model_outputs import OutputIssue
 from app.analysis.session_coverage import session_asr_coverage
 from app.analysis.session_summary_tree import (
     SessionSummaryTree,
@@ -450,7 +451,17 @@ def build_session_timeline_summary(session_id: int, *, claim: SessionSummaryClai
         def save_draft(node: SummaryDraftNode) -> None:
             persist(f"summary_draft:v1:{session_id}:{node.key}", node.model_dump_json())
 
-        def publish(node: SummaryDraftNode, completed: int, total: int, status: str, error: str | None) -> None:
+        def publish_progress(
+            body: str | None,
+            generated_at: str,
+            completed: int,
+            total: int,
+            status: str,
+            error: str | None,
+            issues: list[OutputIssue],
+            *,
+            parsed: bool,
+        ) -> None:
             persist(
                 f"summary_progress:v1:{session_id}",
                 _encode(
@@ -460,17 +471,28 @@ def build_session_timeline_summary(session_id: int, *, claim: SessionSummaryClai
                         "coverage": coverage,
                         "operation_id": operation_id,
                         "generation": generation,
-                        "draft_summary": node.summary,
-                        "draft_generated_at": node.generated_at,
+                        "draft_summary": body,
+                        "draft_generated_at": generated_at,
+                        "parsed": parsed,
                         "verification": {
                             "status": status,
                             "completed_nodes": completed,
                             "total_nodes": total,
                             "error": error,
+                            "issues": [issue.model_dump() for issue in issues],
                         },
                     }
                 ),
             )
+
+        def publish(node: SummaryDraftNode, completed: int, total: int, status: str, error: str | None) -> None:
+            issues = list(node.issues)
+            if error and not any(issue.status == "needs_review" for issue in issues):
+                issues.append(OutputIssue(reason=error))
+            publish_progress(node.summary, node.generated_at, completed, total, status, error, issues, parsed=True)
+
+        def publish_invalid(body: str | None, issues: list[OutputIssue]) -> None:
+            publish_progress(body, _now_iso(), 0, 1, "failed", issues[-1].reason, issues, parsed=False)
 
         def plan(keys: list[str]) -> None:
             persist(
@@ -489,13 +511,20 @@ def build_session_timeline_summary(session_id: int, *, claim: SessionSummaryClai
         with get_session() as db:
             progress_row = db.get(AppSetting, f"summary_progress:v1:{session_id}")
             progress = _decode_object(progress_row.value if progress_row else None)
-            has_root_draft = (
+            current_progress = (
                 progress.get("version") == 1
                 and progress.get("signature") == signature
                 and progress.get("coverage") == coverage
                 and progress.get("operation_id") == operation_id
                 and progress.get("generation") == generation
-                and isinstance(progress.get("draft_summary"), str)
+            )
+            has_root_draft = (
+                current_progress and progress.get("parsed", True) and isinstance(progress.get("draft_summary"), str)
+            )
+            generation_issues = (
+                [OutputIssue.model_validate(issue) for issue in progress["verification"].get("issues", [])]
+                if current_progress and progress.get("parsed") is False
+                else []
             )
 
         budget = ModelCallBudget(
@@ -517,6 +546,9 @@ def build_session_timeline_summary(session_id: int, *, claim: SessionSummaryClai
             save_draft=save_draft,
             publish=publish,
             has_root_draft=has_root_draft,
+            output_target=(session_id, "session-summary", session_id),
+            generation_issues=generation_issues,
+            publish_invalid=publish_invalid,
         )
         generated = tree.build(
             full_prompt=_summary_prompt(source_label, blocks)
@@ -576,6 +608,7 @@ def session_timeline_summary_view(
         "needs_regeneration": False,
         "coverage": coverage,
         "draft_summary": None,
+        "draft_parsed": True,
         "draft_generated_at": None,
         "verification": {"status": "not_run", "completed_nodes": 0, "total_nodes": 0, "error": None},
     }
@@ -595,13 +628,20 @@ def session_timeline_summary_view(
         and progress.get("signature") == signature
         and progress.get("coverage") == coverage
         and progress.get("operation_id") == request.get("operation_id")
-        and isinstance(progress.get("draft_summary"), str)
+        and (isinstance(progress.get("draft_summary"), str) or progress.get("parsed") is False)
         and isinstance(progress.get("verification"), dict)
     ):
         base.update(
             draft_summary=progress["draft_summary"],
+            draft_parsed=progress.get("parsed", True),
             draft_generated_at=_gmt8_iso(progress.get("draft_generated_at")),
             verification=progress["verification"],
+        )
+    if result and result["transcript_signature"] == signature and result["coverage"] == coverage:
+        base.update(
+            summary=result["summary"],
+            source=result["source"],
+            generated_at=_gmt8_iso(result["generated_at"]),
         )
     if not ended or processing_state == "recording":
         return {**base, "status": "recording"}
@@ -622,6 +662,14 @@ def session_timeline_summary_view(
             "status": "generating" if request_status == "running" else "pending",
         }
     if request_status == "failed":
+        if base["verification"]["status"] == "not_run":
+            reason = f"本次未生成正文：{request['last_error'] or '整场总结生成失败'}"
+            base["verification"] = {
+                **base["verification"],
+                "status": "failed",
+                "error": reason,
+                "issues": [OutputIssue(reason=reason).model_dump()],
+            }
         return {
             **base,
             "status": "failed",

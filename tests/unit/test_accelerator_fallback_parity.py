@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 # ═══════════════════════════════════════════════════════════
 # 直接导入 fallback — 不通过 dispatcher
 # ═══════════════════════════════════════════════════════════
@@ -84,59 +86,24 @@ class TestAhoCorasickSearch:
         result = fb.fast_ahocorasick_search(am, "aaa")
         assert result == ["a", "a", "a"]
 
-    def test_overlapping_patterns(self) -> None:
-        """ab and abc overlapping — 'abc' should match both at their positions."""
-        am = fb._build_automaton(["ab", "abc"])
-        result = fb.fast_ahocorasick_search(am, "abc")
-        assert "ab" in result
-        assert "abc" in result
+    @pytest.mark.parametrize(
+        ("patterns", "text"),
+        [
+            (["ab", "abc"], "abc"),
+            (["foo", "bar"], "foobar"),
+            (["你好", "世界"], "你好世界"),
+            (["😀", "🎉"], "hello😀world🎉"),
+            (["ACD", "CD"], "ACD"),
+        ],
+        ids=["overlap", "ascii", "cjk", "emoji", "failure-link"],
+    )
+    def test_both_patterns_match(self, patterns: list[str], text: str) -> None:
+        result = fb.fast_ahocorasick_search(fb._build_automaton(patterns), text)
+        assert sorted(result) == sorted(patterns)
 
-    def test_no_match(self) -> None:
-        """Text without pattern returns empty."""
-        am = fb._build_automaton(["zzz"])
-        result = fb.fast_ahocorasick_search(am, "hello")
-        assert result == []
-
-    def test_empty_text(self) -> None:
-        """Empty text returns empty."""
-        am = fb._build_automaton(["a"])
-        result = fb.fast_ahocorasick_search(am, "")
-        assert result == []
-
-    def test_ascii_patterns(self) -> None:
-        """ASCII multi-char patterns."""
-        am = fb._build_automaton(["foo", "bar"])
-        result = fb.fast_ahocorasick_search(am, "foobar")
-        assert "foo" in result
-        assert "bar" in result
-
-    def test_cjk_patterns(self) -> None:
-        """CJK text matching."""
-        am = fb._build_automaton(["你好", "世界"])
-        result = fb.fast_ahocorasick_search(am, "你好世界")
-        assert "你好" in result
-        assert "世界" in result
-
-    def test_emoji_patterns(self) -> None:
-        """Emoji pattern matching."""
-        am = fb._build_automaton(["😀", "🎉"])
-        result = fb.fast_ahocorasick_search(am, "hello😀world🎉")
-        assert "😀" in result
-        assert "🎉" in result
-
-    def test_failure_link_backtracking(self) -> None:
-        """Failure links correctly backtrack (ACD → no match on D, fall back to CD)."""
-        am = fb._build_automaton(["ACD", "CD"])
-        result = fb.fast_ahocorasick_search(am, "ACD")
-        assert "ACD" in result
-        # CD should also match (it's a suffix of ACD)
-        assert "CD" in result
-
-    def test_partial_match_no_complete(self) -> None:
-        """Partial prefix match but no complete pattern."""
-        am = fb._build_automaton(["abcdef"])
-        result = fb.fast_ahocorasick_search(am, "abcxyz")
-        assert result == []
+    @pytest.mark.parametrize(("pattern", "text"), [("zzz", "hello"), ("a", ""), ("abcdef", "abcxyz")])
+    def test_no_complete_match(self, pattern: str, text: str) -> None:
+        assert fb.fast_ahocorasick_search(fb._build_automaton([pattern]), text) == []
 
 
 class TestAhoHasMatch:
@@ -617,30 +584,18 @@ class TestGroupSrtBlocks:
         assert "2\n" in result
         assert "你好" not in result
 
-    def test_fmt_time_hours(self) -> None:
-        """_fmt_time handles hour+ durations."""
-        result = fb2._fmt_time(3661.5)  # 1h 1m 1.5s
-        assert result == "01:01:01,500"
-
-    def test_fmt_time_minutes_only(self) -> None:
-        """_fmt_time with minutes only."""
-        result = fb2._fmt_time(125.0)  # 2m 5s
-        assert result == "00:02:05,000"
-
-    def test_fmt_time_seconds_only(self) -> None:
-        """_fmt_time with seconds only."""
-        result = fb2._fmt_time(3.75)
-        assert result == "00:00:03,750"
-
-    def test_fmt_time_milliseconds(self) -> None:
-        """_fmt_time with sub-second."""
-        result = fb2._fmt_time(0.5)
-        assert result == "00:00:00,500"
-
-    def test_fmt_time_zero(self) -> None:
-        """_fmt_time of zero."""
-        result = fb2._fmt_time(0.0)
-        assert result == "00:00:00,000"
+    @pytest.mark.parametrize(
+        ("seconds", "expected"),
+        [
+            (3661.5, "01:01:01,500"),
+            (125.0, "00:02:05,000"),
+            (3.75, "00:00:03,750"),
+            (0.5, "00:00:00,500"),
+            (0.0, "00:00:00,000"),
+        ],
+    )
+    def test_fmt_time(self, seconds: float, expected: str) -> None:
+        assert fb2._fmt_time(seconds) == expected
 
     def test_fmt_time_large_hours(self) -> None:
         """_fmt_time with many hours."""

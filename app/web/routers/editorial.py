@@ -8,8 +8,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.analysis.editorial_review_sources import media_validation_scope
 from app.analysis.knowledge import KnowledgeConflict
+from app.analysis.model_outputs import ModelOutput, OutputKind, read_outputs
 from app.analysis.reanalysis_targets import ReanalysisSelection, preview_reanalysis
 from app.analysis.reanalysis_versions import EditionView, editions, restore, restore_windows
+from app.db.entities import RecordingSession
 from app.db.session import get_session
 from app.web.editorial_contracts import EditorialJobAccepted, EditorialPreview, EditorialSubmission
 from app.web.services.background_jobs import web_job_manager
@@ -18,6 +20,23 @@ from app.web.services.review_workflow import review_actor
 from app.web.services.session_chapters import ChapterEdit, ChapterView, read_chapters, save_chapters
 
 router = APIRouter()
+
+
+@router.get("/sessions/{session_id}/model-outputs")
+def session_model_outputs(
+    session_id: int,
+    kind: OutputKind | None = None,
+    target_id: Annotated[int | None, Query(ge=1)] = None,
+    offset: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=100),
+) -> list[ModelOutput]:
+    """返回本场次可查看的模型输出和校验问题记录。"""
+    if target_id is not None and kind is None:
+        raise HTTPException(422, "按对象读取时请指定类型")
+    with get_session() as db:
+        if db.get(RecordingSession, session_id) is None:
+            raise HTTPException(404, "场次不存在")
+        return read_outputs(db, session_id, kind, target_id, offset, limit)
 
 
 def _admin(request: Request) -> str:

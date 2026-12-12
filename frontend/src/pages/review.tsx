@@ -41,6 +41,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { EditorialResult } from "@/components/editorial-result";
+import { ModelOutputs } from "@/components/model-outputs";
 import { SourceLocationButton } from "@/components/source-location";
 
 export const decisions = [
@@ -62,7 +63,9 @@ export const decisions = [
 export function ReviewQueuePage() {
   const [params, setParams] = useSearchParams();
   const status = params.get("status") || "pending";
-  const offset = number(params.get("offset"));
+  const rawOffset = Number(params.get("offset"));
+  const offset =
+    Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
   const mine = params.get("mine") === "1";
   const [selected, setSelected] = useState<number[]>([]);
   const [batchReason, setBatchReason] = useState("");
@@ -534,7 +537,22 @@ function ReviewEditor() {
         <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
           <div className="space-y-5">
             {!obj(data.viewer).blinded && (
-              <EditorialResult value={data.editorial} />
+              <>
+                <EditorialResult value={data.editorial} />
+                {number(candidate.session_id) > 0 && (
+                  <ModelOutputs
+                    key={id}
+                    session={number(candidate.session_id)}
+                    candidate={Number(id)}
+                    explanationOperation={
+                      obj(data.editorial).explanation_operation_id
+                    }
+                    editorialOperation={
+                      obj(data.editorial).editorial_operation_id
+                    }
+                  />
+                )}
+              </>
             )}
             <div className="overflow-hidden rounded-2xl border bg-slate-950">
               <video

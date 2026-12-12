@@ -13,6 +13,7 @@ from app.analysis.editorial_contracts import (
     ModelAttempt,
     TimeRange,
 )
+from app.analysis.model_outputs import OutputIssue
 from app.analysis.reanalysis_targets import ReanalysisSelection, ReanalysisTarget
 from app.recording.source_location import SourceLocation
 
@@ -29,6 +30,8 @@ class EditorialPresentation(BaseModel):
     summary: str
     explanation_state: Literal["available", "failed", "unverified", "not_run"]
     explanation_error: FailureCode | None = None
+    explanation_operation_id: str | None = None
+    editorial_operation_id: str | None = None
     editorial_state: Literal["succeeded", "failed", "disabled", "cancelled", "not_run", "invalid"] = "not_run"
     execution: EditorialExecutionV1 | None = None
     previous_attempts: list[ModelAttempt] = Field(default_factory=list, max_length=32)
@@ -51,6 +54,7 @@ class EditorialTimelinePoint(BaseModel):
     model_config = ConfigDict(extra="allow")
     key: str
     point_type: Literal["hotspot", "segment"]
+    segment_id: int | None = None
     source_location: SourceLocation | None = None
     hotspot_event_id: int | None = None
     candidate_id: int | None = None
@@ -72,6 +76,7 @@ class SummaryVerificationPresentation(BaseModel):
     completed_nodes: int = Field(default=0, ge=0)
     total_nodes: int = Field(default=0, ge=0)
     error: str | None = None
+    issues: list[OutputIssue] = Field(default_factory=list)
 
 
 class SessionSummaryPresentation(BaseModel):
@@ -88,6 +93,7 @@ class SessionSummaryPresentation(BaseModel):
     needs_regeneration: bool = False
     coverage: dict[str, JsonValue] = Field(default_factory=dict)
     draft_summary: str | None = None
+    draft_parsed: bool = True
     draft_generated_at: str | None = None
     verification: SummaryVerificationPresentation = Field(default_factory=SummaryVerificationPresentation)
     error: str | None = None

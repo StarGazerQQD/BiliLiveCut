@@ -379,6 +379,7 @@ def _legacy_timeline_points(
         points.append(
             {
                 "key": f"candidate:{candidate.id}",
+                "segment_id": event.segment_id,
                 "source_location": media.locate(
                     media.candidate_key(candidate),
                     start,
@@ -427,6 +428,7 @@ def _legacy_timeline_points(
             points.append(
                 {
                     "key": f"segment:{payload['segment_id']}:{peak:.6f}",
+                    "segment_id": payload["segment_id"],
                     "source_location": media.locate(
                         media.key("raw_segments", payload["segment_id"], f"window:{peak:.6f}"),
                         start,

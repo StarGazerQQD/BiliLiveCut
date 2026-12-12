@@ -81,6 +81,51 @@ def call(budget: ModelCallBudget, **changes: object) -> StructuredCallResult[Ans
 Transport = Callable[[list[tuple[int, dict[str, object]]]], list[httpx.Request]]
 
 
+@pytest.mark.parametrize(
+    ("texts", "status", "location"),
+    [
+        (['{"answer":"可采用的正文"}'], "validated", None),
+        (['{"answer":3}', '{"answer":"修正后的正文"}'], "validated", ["answer"]),
+        (['{"answer":3}', '{"answer":4}'], "needs_review", ["answer"]),
+        (["第一次损坏", "最终的未闭合草稿 {"], "needs_review", []),
+        (["", ""], "no_body", []),
+        (['{"answer":4}', ""], "no_body", []),
+    ],
+)
+def test_reopen_structured_output_and_previous_accepted_version(
+    temp_db: None, transport: Transport, texts: list[str], status: str, location: list[str] | None
+) -> None:
+    from app.analysis.model_outputs import read_outputs
+    from app.db.session import get_session
+
+    save_model_configuration(catalog())
+    # 每轮使用独立操作，同一素材的旧成功结果必须可单独读回。
+    requests = transport([(200, response())] + [(200, response(text)) for text in texts] + [(200, response(""))])
+    target = (1, "hotspot", 7)
+    previous = llm.new_editorial_budget()
+    assert call(previous, output_target=target).value is not None
+    current = llm.new_editorial_budget()
+    outcome = call(current, output_target=target)
+    assert (outcome.value is not None) == (status == "validated")
+    assert len(requests) >= len(texts) + 1
+    with get_session() as db:
+        rows = read_outputs(db, 1, "hotspot", 7, 0, 20)
+    old = next(row for row in rows if row.operation_id == previous.operation_id)
+    current_rows = [row for row in rows if row.operation_id == current.operation_id]
+    final = next(row for row in current_rows if row.phase == "final")
+    assert old.status == "validated" and old.body == '{"answer":"有效正文"}'
+    assert final.status == status and final.body == (texts[-1] or None)
+    if location is None:
+        assert final.issues == []
+    else:
+        assert any(issue.location == location and issue.reason for issue in final.issues)
+        assert {issue.status for issue in final.issues} == ({"resolved"} if status == "validated" else {"needs_review"})
+    if status != "validated" and texts[0] and texts[0] != texts[-1]:
+        assert any(row.phase == "prior_attempt" and row.body == texts[0] for row in current_rows)
+    with get_session() as db:
+        assert read_outputs(db, 2, "hotspot", 7, 0, 20) == []
+
+
 @pytest.fixture
 def transport(monkeypatch: MonkeyPatch) -> Transport:
     def install(replies: list[tuple[int, dict[str, object]]]) -> list[httpx.Request]:
