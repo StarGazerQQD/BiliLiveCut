@@ -145,6 +145,7 @@ async def _application_lifespan(_app: FastAPI, ownership: ServiceOwnership) -> A
     task_worker = get_worker()
     # V0.1.7 P3:启动开播自动录制监控器。
     from app.pipeline.live_monitor import live_monitor
+    from app.web.login_handler import browser_logins
     from app.web.qr_login import qr_logins
 
     async def start_metrics() -> None:
@@ -169,6 +170,7 @@ async def _application_lifespan(_app: FastAPI, ownership: ServiceOwnership) -> A
     supervisor = Supervisor(
         [
             Service("qr_login", stop=qr_logins.stop),
+            Service("browser_login", browser_logins.open, browser_logins.stop, browser_logins.request_stop),
             Service("model_connections", stop=partial(run_sync, close_clients)),
             Service("email_delivery", start_email_delivery, stop_email_delivery, request_stop_delivery),
             Service("metrics", start_metrics, partial(run_sync, stop_metrics_collector)),
