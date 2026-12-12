@@ -300,6 +300,34 @@ def test_fixed_review_does_not_search_even_when_the_route_enables_search(
     assert all(attempt.purpose != "search" for attempt in budget.attempts)
 
 
+def test_context_keeps_interior_words_across_window_and_event_edges(temp_db: None, pcm_wav: Path) -> None:
+    from app.analysis.editorial_evidence import build_event_input
+
+    event_id, segment_id = _seed(pcm_wav)
+    tokens = [
+        ("窗口起点", 0.9, 1.1),
+        ("前文完整", 1.2, 1.7),
+        ("跨入事件", 1.9, 2.1),
+        ("事件正文", 2.2, 5.5),
+        ("跨出事件", 5.8, 6.1),
+        ("后文完整", 6.3, 6.7),
+        ("窗口终点", 6.8, 7.1),
+    ]
+    with get_session() as db:
+        transcript = db.exec(select(Transcript).where(Transcript.segment_id == segment_id)).one()
+        transcript.final_text = "".join(word for word, _, _ in tokens)
+        transcript.words_json = json.dumps([{"w": w, "start": a, "end": b} for w, a, b in tokens])
+    with get_session() as db:
+        event = db.get(HotspotEvent, event_id)
+        assert event is not None
+        source = build_event_input(db, event, context_s=1, max_evidence_chars=8000, max_excerpt_chars=300)
+    excerpts = {item.context_role: item.excerpts for item in source.evidence if item.type == "context_asr"}
+    assert excerpts["before"] == ["前文完整"]
+    assert excerpts["event"] == ["事件正文"]
+    assert excerpts["after"] == ["后文完整"]
+    assert excerpts["mixed"] == ["前文完整跨入事件事件正文跨出事件后文完整"]
+
+
 @pytest.mark.parametrize("crosses_clip_boundary", [False, True])
 def test_segment_path_persists_fixed_review_with_its_snapshot(
     temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, crosses_clip_boundary: bool
