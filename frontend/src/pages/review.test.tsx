@@ -63,6 +63,29 @@ async function editor() {
   };
 }
 
+it("keeps a signed offset draft and only submits a valid numeric offset", async () => {
+  const { fetcher, close } = await editor();
+  const input = screen.getByLabelText("调整秒数");
+  const move = screen.getByRole("button", { name: "移动 3 秒" });
+  await userEvent.clear(input);
+  expect(move).toBeDisabled();
+  await userEvent.type(input, "-901");
+  expect(input).toHaveValue(-901);
+  expect(move).toBeDisabled();
+  await userEvent.clear(input);
+  await userEvent.type(input, "-5.2");
+  expect(input).toHaveValue(-5.2);
+  await userEvent.click(move);
+  await waitFor(() =>
+    expect(
+      fetcher.mock.calls.find(([path]) => path.endsWith("/adjust")),
+    ).toBeDefined(),
+  );
+  const request = fetcher.mock.calls.find(([path]) => path.endsWith("/adjust"));
+  expect(JSON.parse(String(request?.[1]?.body)).adjust_s).toBe(-5.2);
+  close();
+});
+
 it("reloads the preview and waveform for the same bounds and restores the clip on undo", async () => {
   const { video, fetcher, close } = await editor();
   const original = video();

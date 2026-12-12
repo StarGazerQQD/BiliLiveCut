@@ -475,7 +475,10 @@ function ReviewEditor() {
   });
   const video = useRef<HTMLVideoElement>(null);
   const [side, setSide] = useState("both");
-  const [adjust, setAdjust] = useState(3);
+  const [adjust, setAdjust] = useState("3");
+  const adjustment = Number(adjust);
+  const validAdjustment =
+    adjust !== "" && Number.isFinite(adjustment) && Math.abs(adjustment) <= 900;
   const owned = claim.active && claim.claimed_by === obj(data.viewer).actor;
   const disabled = action.isPending || !owned || !auth.authenticated;
   async function write(suffix: string, body?: unknown, method = "POST") {
@@ -698,15 +701,16 @@ function ReviewEditor() {
                     max={900}
                     step="0.1"
                     value={adjust}
-                    onChange={(event) => setAdjust(Number(event.target.value))}
+                    onChange={(event) => setAdjust(event.target.value)}
+                    aria-invalid={!validAdjustment}
                   />
                   <Button
                     variant="outline"
-                    disabled={disabled}
+                    disabled={disabled || !validAdjustment}
                     onClick={() =>
                       void write("adjust", {
                         side,
-                        adjust_s: adjust,
+                        adjust_s: adjustment,
                         reason: draft.value.reason,
                         goal: draft.value.goal,
                       }).catch(() => {})
