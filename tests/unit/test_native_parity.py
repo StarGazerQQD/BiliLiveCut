@@ -391,6 +391,28 @@ class TestCythonRound2Parity:
                 with pytest.raises(TypeError):
                     backend.group_srt_blocks([(0.0, 0.1, "正常"), (0.1, 0.5, invalid)])
 
+    @pytest.mark.parametrize("start", [-0.5, 1.001, 2147483648 * 3600.0])
+    @pytest.mark.parametrize("bounded", [False, True])
+    def test_srt_time_range_matches_reference(self, start: float, bounded: bool) -> None:
+        from app.accelerators import dispatcher
+        from app.accelerators.python_fallback import speedups_round2
+
+        words = [(start, start + 1, "字幕")]
+        limit = start + 2 if bounded else None
+        assert dispatcher.group_srt_blocks(words, duration_s=limit) == speedups_round2.group_srt_blocks(
+            words, duration_s=limit
+        )
+
+    @pytest.mark.parametrize("value", [float("inf"), -float("inf"), float("nan")])
+    def test_srt_rejects_nonfinite_time(self, value: float) -> None:
+        from app.accelerators import dispatcher
+        from app.accelerators.python_fallback import speedups_round2
+
+        for backend in (dispatcher, speedups_round2):
+            for start, end, limit in [(value, 1, None), (0, value, 1), (0, 1, value)]:
+                with pytest.raises(ValueError, match="有限值"):
+                    backend.group_srt_blocks([(start, end, "字")], duration_s=limit)
+
     def test_line_gap_matches_fallback(self) -> None:
         """Cython 和 Python 实现使用相同的停顿断句阈值。"""
         native = self._native_module()
