@@ -17,6 +17,7 @@ import json
 import os
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 from blc_portable.builders import FROZEN_EXCLUDES, PROVISIONER_SOURCES
@@ -286,9 +287,6 @@ def build_exe(*, without_engine_pack: bool = False) -> Path:
     if not without_engine_pack and ENGINE_PACK_INFO_PATH.exists():
         ep_info = json.loads(ENGINE_PACK_INFO_PATH.read_text(encoding="utf-8"))
         build_manifest["engine_pack_crc32"] = ep_info.get("crc32", "")
-
-    import hashlib
-    import zlib
 
     hasher = hashlib.sha256()
     crc_val: int = 0

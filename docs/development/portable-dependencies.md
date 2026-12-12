@@ -19,12 +19,21 @@
 | --- | --- | --- |
 | Full 离线依赖 | `jieba 0.42.1`、`oss2 2.19.1`、`crcmod 1.7`、`antlr4-python3-runtime 4.9.3` 各保留一份，放在启动器内。其余 142 个 wheel 放在 `vendor/wheels/` | 使用同一 Full ZIP 中的 EXE 和目录。单独部署完整 wheel 目录时，从两份锁和已校验的 `dist/bootstrap-wheels/` 准备 146 个文件 |
 | Lite 冻结解释器 | FastAPI、Uvicorn、SQLModel、Starlette、Pydantic、pydantic-core、NumPy 和 tqdm 由应用或模型准备进程的 `.venv` 提供。启动器仍直接使用 SQLAlchemy | 若启动器自身新增直接调用，检查 `builders/__init__.py` 中的 `FROZEN_EXCLUDES` 和 `specs/portable_launcher.spec`，在干净环境重新构建并执行该调用 |
-| Lite 构建工具和可选模块 | 排除 PIL（Pillow）、Cython、pytest 和 _pytest。保留编译后的加速扩展 | 开发和测试按项目依赖安装。若新增业务需要 Pillow 等，按下节维护运行锁，先明确调用发生在哪个解释器 |
+| Lite 构建工具和可选模块 | 排除 PIL（Pillow）、Cython、pytest 和 `_pytest`。保留编译后的加速扩展 | 开发和测试按项目依赖安装。若新增业务需要 Pillow 等，按下节维护运行锁，先明确调用发生在哪个解释器 |
 | 模型准备源码 | 按 `PROVISIONER_SOURCES` 复制 18 个模块和必要配置，省去构建器等无关源码 | 在 `packaging/portable/src/blc_portable/builders/__init__.py` 补齐新模块及其导入，执行迁移目录下的真实子进程测试 |
 | Full 的 Python | 暂存副本排除 CPython 安装程序、Doc、include、libs、Lib/test、Lib/turtledemo、字节码缓存以及构建机的 pipx 等额外包和命令。保留解释器、许可、venv、ensurepip 和 pip | 从相同版本的干净 CPython 准备构建输入，按需要修改 `builders/full.py` 中的 `_copy_python`，验证新建虚拟环境和离线修复。构建工具单独安装在开发环境 |
 | 前端样式 | Tailwind 只扫描 `frontend/src/` 和 `frontend/index.html` | 新增外部模板时在 `frontend/src/index.css` 增加对应的 `@source`，验证生产构建 |
 
 保留第三方 wheel 原始内容及其许可、包内测试和数据文件。直接改写会改变分发哈希。两套 Python ABI、FFmpeg 与 FFprobe、CPU 与可选 CUDA 锁分别承担不同功能。Full 默认提供 CPU 安装，完全离线使用模型仍需本地模型或独立 Engine Pack。
+
+## Full 基础解释器中去掉的额外包
+
+以下版本来自本次核查的 CPython 3.12.10 构建输入。它们随构建机环境进入旧包，具体版本可能随构建机变化。
+
+| 从 `portable-python/Lib/site-packages` 排除的副本 | 处理方式 |
+| --- | --- |
+| `pipx 1.19.2`、`argcomplete 3.8.0`、`userpath 1.9.2` | 同时排除 `pipx.exe`、`userpath.exe`、`activate-global-python-argcomplete.exe`、`register-python-argcomplete.exe`。需要这些命令时，在独立开发环境安装对应工具 |
+| `click 8.5.1`、`colorama 0.4.6`、`filelock 4.3.2`、`packaging 26.4`、`platformdirs 4.14.9` | 五个包仍由应用运行锁安装进 `.venv`，无需额外补装 |
 
 ## 重新加入运行依赖
 
@@ -38,7 +47,7 @@ python scripts/audit_portable_runtime_locks.py
 python scripts/build_portable_runtime_wheels.py --output-dir packaging/portable/dist/bootstrap-wheels
 ```
 
-4. 逐项审查两份锁的版本、来源和哈希变化，核查是否多带入无关包。在 `packaging/portable/tests/test_runtime_locks.py` 按新依赖关系更新数量及移除项断言，补上新增依赖的版本与真实功能测试。安全审计通过后再用于发行。
+4. 逐项审查 `requirements-runtime-py311-win-x64.lock` 和 `requirements-runtime-py312-win-x64.lock` 的版本、来源和哈希变化，核查是否多带入无关包。在 `packaging/portable/tests/test_runtime_locks.py` 按新依赖关系更新数量及移除项断言，补上新增依赖的版本与真实功能测试。安全审计通过后再用于发行。
 5. 按发布工作流为 Python 3.11、3.12 分别执行带 `--require-hashes` 的下载，将两套完整输入放入构建机的 `vendor/wheels/`。重新生成 Payload、Lite 和 Full，核对 EXE、清单、两套锁和 ZIP。Full 构建会拒绝缺少、多余、摘要错误或与 Lite 不匹配的输入。引导 wheel 仅在写入最终 ZIP 时去重。
 6. 在空目录分别验证 Lite 在线安装、Full 断网安装、旧版本升级及离线修复。检查 `pip check`、实际导入、启动器 `--verify-runtime`、模型准备和新功能。若恢复 JSON 加速，还需比较中文、时间、空值、非有限浮点、整数边界和错误响应，确认现有接口契约一致。
 
