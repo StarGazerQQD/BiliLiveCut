@@ -1,6 +1,7 @@
 """拒绝旧发行的安装及续传记录，保留当前版本完整验证。"""
 
 import json
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -106,7 +107,7 @@ def test_runtime_entrypoints_reject_old_release(tmp_path: Path, field: str, valu
     assert not ok and errors
 
 
-@pytest.mark.parametrize("change", ["architecture", "manifest_sha256", "file"])
+@pytest.mark.parametrize("change", ["architecture", "manifest_sha256", "file", "startup"])
 def test_runtime_checks_installed_identity_and_contents(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -130,6 +131,20 @@ def test_runtime_checks_installed_identity_and_contents(
     monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
     assert runtime.get_current_release_dir(tmp_path) == release
     assert verify_runtime(tmp_path) == verify_runtime_files(tmp_path) == (True, [])
+    if change == "startup":
+        from blc_portable.launcher.main import _python_environment
+
+        monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+        for _ in range(2):
+            subprocess.run(
+                [sys.executable, "-S", "-c", "import cli"],
+                cwd=release / "app",
+                env=_python_environment(),
+                check=True,
+                timeout=20,
+            )
+            assert verify_runtime_files(tmp_path) == (True, [])
+        return
     if change == "file":
         (release / "app/cli.py").write_bytes(b"None")
         assert not verify_runtime_files(tmp_path)[0]

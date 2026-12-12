@@ -215,6 +215,7 @@ def _python_environment() -> dict[str, str]:
     for name in ("PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE"):
         env.pop(name, None)
     env["PYTHONNOUSERSITE"] = "1"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     return env
 
 
