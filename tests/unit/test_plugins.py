@@ -144,6 +144,29 @@ class Plugin(BasePlugin):
 
 
 @pytest.mark.asyncio
+async def test_hyphen_and_underscore_plugin_modules_are_independent(temp_db: None, tmp_path: Path) -> None:
+    import sys
+
+    manager = PluginManager(tmp_path)
+    for name in ("foo-bar", "foo_bar"):
+        _write_plugin(tmp_path, name)
+    await manager.start()
+    try:
+        await manager.set_enabled("foo-bar", True)
+        first = sys.modules["_bililivecut_plugin_foo_bar"]
+        await manager.set_enabled("foo_bar", True)
+        second = manager._records["foo_bar"].module_name
+        assert second and sys.modules[second] is not first
+        assert sys.modules["_bililivecut_plugin_foo_bar"] is first
+        await manager.set_enabled("foo-bar", False)
+        assert "_bililivecut_plugin_foo_bar" not in sys.modules
+        assert second in sys.modules
+    finally:
+        await manager.stop()
+    assert second not in sys.modules
+
+
+@pytest.mark.asyncio
 async def test_plugin_discovery_rejects_redirected_directory(temp_db: None, tmp_path: Path) -> None:
     import os
 

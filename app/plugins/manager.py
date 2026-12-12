@@ -450,7 +450,10 @@ class PluginManager:
         if not module_path.is_file() or module_path.is_symlink():
             raise PluginValidationError(f"插件入口不存在或为符号链接: {relative_path}")
 
-        module_name = f"_bililivecut_plugin_{record.manifest.id.replace('-', '_')}"
+        plugin_id = record.manifest.id
+        # 标识必须以字母开头，额外的前导下划线将两种命名空间分开。
+        suffix = "_" + plugin_id.encode("ascii").hex() if "_" in plugin_id else plugin_id.replace("-", "_")
+        module_name = f"_bililivecut_plugin_{suffix}"
         spec = importlib.util.spec_from_file_location(module_name, module_path)
         if spec is None or spec.loader is None:
             raise PluginValidationError("无法创建插件模块加载器")
