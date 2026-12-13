@@ -1233,6 +1233,9 @@ test("Basic media survives worker restart, stays in one tab and stops after logo
   await other.close();
   await page.locator('header button[aria-haspopup="menu"]').click();
   await page.getByRole("menuitem", { name: "退出登录", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "欢迎回来" })).toBeVisible();
+  await expect(page.locator("header")).toHaveCount(0);
+  await expect(page.getByText("工作台概览", { exact: true })).toHaveCount(0);
   const denied = page.waitForResponse(
     (response) =>
       response.url().endsWith("/api/clips/1/cover?after-logout") &&
