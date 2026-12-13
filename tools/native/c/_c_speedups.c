@@ -79,7 +79,6 @@ typedef struct {
     ACNode *nodes;
     int node_count;
     int node_cap;
-    PyObject *patterns;      /* 原始模式列表(保持引用防止GC) */
 } ACAutomaton;
 
 static void ac_clear(ACAutomaton *self) {
@@ -97,7 +96,6 @@ static void ac_clear(ACAutomaton *self) {
 
 static void ac_automaton_dealloc(ACAutomaton *self) {
     ac_clear(self);
-    Py_XDECREF(self->patterns);
     Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
@@ -264,18 +262,17 @@ static PyObject *fast_ahocorasick_build(PyObject *self, PyObject *args) {
 
     ACAutomaton *am = PyObject_New(ACAutomaton, &ACAutomatonType);
     if (!am) return NULL;
-    am->patterns = NULL;
     am->node_count = 0;
     am->node_cap = 16;
     am->nodes = calloc(am->node_cap, sizeof(ACNode));
     if (!am->nodes) { Py_DECREF(am); return PyErr_NoMemory(); }
-    am->patterns = patterns; Py_INCREF(patterns);
 
     /* 初始化根节点 */
     for (int i = 0; i < AC_ALPHABET; i++) am->nodes[0].next[i] = -1;
     am->node_count = 1;
 
     Py_ssize_t n = PySequence_Length(patterns);
+    if (n < 0) { Py_DECREF(am); return NULL; }
     for (Py_ssize_t i = 0; i < n; i++) {
         PyObject *item = PySequence_GetItem(patterns, i);
         if (!item) { Py_DECREF(am); return NULL; }
@@ -547,7 +544,6 @@ static PyObject *fast_match_keywords(PyObject *self, PyObject *args) {
     if (!am_local.nodes) return PyErr_NoMemory();
     for (int i = 0; i < AC_ALPHABET; i++) am_local.nodes[0].next[i] = -1;
     am_local.node_count = 1;
-    am_local.patterns = NULL;
 
     for (Py_ssize_t i = 0; i < np; i++) {
         PyObject *item = PySequence_GetItem(patterns_obj, i);

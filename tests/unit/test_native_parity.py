@@ -15,6 +15,7 @@ import importlib.machinery
 import importlib.util
 import runpy
 import sys
+import weakref
 from pathlib import Path
 from types import ModuleType
 
@@ -39,6 +40,23 @@ def test_missing_extension_can_fall_back_but_invalid_binary_fails(
     with pytest.raises(ImportError) as failure:
         runpy.run_path(dispatcher.__file__)
     assert not isinstance(failure.value, ModuleNotFoundError)
+
+
+def test_native_automaton_releases_input_collection() -> None:
+    if importlib.util.find_spec("app.accelerators._c_speedups") is None:
+        return
+    from app.accelerators import _c_speedups
+
+    class Patterns(list[str]):
+        pass
+
+    patterns = Patterns(["星星"])
+    ref = weakref.ref(patterns)
+    automaton = _c_speedups.fast_ahocorasick_build(patterns)
+    patterns.append(automaton)
+    del patterns
+    assert ref() is None
+    assert _c_speedups.fast_aho_has_match(automaton, "星星")
 
 
 def test_sentiment_uses_an_immutable_snapshot_of_meme_lists() -> None:
