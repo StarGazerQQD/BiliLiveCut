@@ -78,6 +78,14 @@ class SubtitleTemplateUpdate(TemplateUpdate):
     play_res_y: NonNegativeInt | None = None
     is_default: StrictBool | None = None
 
+    @field_validator("name", "font_name")
+    @classmethod
+    def validate_ass_text(cls, value: str) -> str:
+        """ASS 样式的文本列不能跨越列或行边界。"""
+        if "," in value or "\r" in value or "\n" in value:
+            raise ValueError("ASS 样式名称和字体不能包含逗号或换行")
+        return value
+
     @field_validator("bold", "italic", "underline", "strikeout")
     @classmethod
     def validate_ass_flag(cls, value: int) -> int:

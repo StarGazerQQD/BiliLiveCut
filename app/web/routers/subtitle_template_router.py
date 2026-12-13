@@ -352,6 +352,17 @@ def export_template(template_id: int, request: Request) -> PlainTextResponse:
         t = db.get(SubtitleTemplate, template_id)
         if not t:
             raise HTTPException(status_code=404, detail="模板不存在")
+        try:
+            SubtitleTemplateUpdate(
+                name=t.name,
+                font_name=t.font_name,
+                primary_color=t.primary_color,
+                secondary_color=t.secondary_color,
+                outline_color=t.outline_color,
+                back_color=t.back_color,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="请先修正字幕模板中的样式名、字体或颜色，再导出 ASS") from exc
         text = _model_to_ass_full(t)
     return PlainTextResponse(
         content=text,
