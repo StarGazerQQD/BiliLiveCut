@@ -73,7 +73,7 @@ def test_cli_reset_backs_up_and_reopens_new_database(
 
 
 def test_cli_reset_decline_or_active_connection_keeps_database(
-    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    database_log_sink: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from click.testing import CliRunner
 
@@ -88,6 +88,7 @@ def test_cli_reset_decline_or_active_connection_keeps_database(
     assert CliRunner().invoke(app, ["db-reset"], input="n\n").exit_code == 0
     with engine.connect():
         assert CliRunner().invoke(app, ["db-reset", "--yes"]).exit_code == 1
+    logger.complete()
     assert _dump(path) == before and not list(tmp_path.glob("*.bak"))
 
 

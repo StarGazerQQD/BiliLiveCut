@@ -759,7 +759,7 @@ def reset_database(*, yes: bool = False, backup: bool = True) -> bool:
                 _replace_database(db_path, backup=backup)
         logger.info("数据库已重建: {}", db_path)
     except (OSError, RuntimeError, sqlite3.Error, SQLAlchemyError) as exc:
-        logger.error("重建数据库失败: {}", exc)
+        logger.bind(_skip_db=True).error("重建数据库失败: {}", exc)
         return False
 
     return True
