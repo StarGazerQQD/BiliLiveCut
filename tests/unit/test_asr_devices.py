@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -11,6 +13,20 @@ import pytest
 
 from app.core import asr_devices
 from app.core.asr_failures import DeviceFailure, device_failure_context, device_failure_scope, permanent_device_error
+
+
+def test_device_probe_prepends_project_to_pythonpath(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    original = os.pathsep.join((str(tmp_path / "one"), str(tmp_path / "two")))
+    monkeypatch.setenv("PYTHONPATH", original)
+
+    def run(command: list[str], *, env: dict[str, str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        root = Path(asr_devices.__file__).resolve().parents[2]
+        assert env["PYTHONPATH"] == str(root) + os.pathsep + original
+        return subprocess.CompletedProcess(command, 0, stdout='{"ok": true}')
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert asr_devices.probe_device("torch", "cpu") == {"ok": True}
+    assert os.environ["PYTHONPATH"] == original
 
 
 class Tensor:
