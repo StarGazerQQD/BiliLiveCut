@@ -23,6 +23,7 @@ from pathlib import Path
 
 from blc_portable.console import configure_console_encoding
 
+from .file_plan import get_payload_file_list, should_include
 from .manifest import (
     RELEASE_VERSION,
     SOURCE_COMMIT_FULL,
@@ -44,46 +45,12 @@ BUILD_DIR = PORTABLE_ROOT / "build"
 DIST_DIR = PORTABLE_ROOT / "dist"
 PAYLOAD_DIR = DIST_DIR / "payload"
 
-# Payload lists — single source from file_plan.py
-from .file_plan import (  # noqa: E402, I001
-    EXCLUDE_PATTERNS as PAYLOAD_EXCLUDE,
-    PAYLOAD_ITEMS as PAYLOAD_INCLUDE,
-)
-
-PAYLOAD_INCLUDE = list(PAYLOAD_INCLUDE)
-PAYLOAD_EXCLUDE = list(PAYLOAD_EXCLUDE)
-
 # 目标平台 (Portable 始终为 Windows x64)
 TARGET_PLATFORM = "win_x64"
 
 
 def _should_include(rel_path: str) -> bool:
-    """判断路径是否应进入 Payload。
-
-    :param rel_path: 相对于 staging 根的路径 (POSIX)。
-    :returns: True 表示包含。
-    """
-    if rel_path.startswith("frontend/"):
-        return rel_path.startswith("frontend/dist/")
-
-    for pattern in PAYLOAD_EXCLUDE:
-        if pattern.endswith("/"):
-            if rel_path == pattern.rstrip("/") or rel_path.startswith(pattern):
-                return False
-        elif pattern.startswith("*"):
-            if rel_path.endswith(pattern[1:]):
-                return False
-        elif rel_path == pattern:
-            return False
-
-    for pattern in PAYLOAD_INCLUDE:
-        if pattern.endswith("/"):
-            if rel_path == pattern.rstrip("/") or rel_path.startswith(pattern):
-                return True
-        elif rel_path == pattern:
-            return True
-
-    return False
+    return should_include(rel_path)
 
 
 def _collect_included_files(staging_dir: Path) -> list[str]:
@@ -92,13 +59,7 @@ def _collect_included_files(staging_dir: Path) -> list[str]:
     :param staging_dir: staging 目录。
     :returns: 排序后的文件路径列表。
     """
-    files: list[str] = []
-    for p in sorted(staging_dir.rglob("*")):
-        if p.is_file():
-            rel = p.relative_to(staging_dir).as_posix()
-            if _should_include(rel):
-                files.append(rel)
-    return files
+    return get_payload_file_list(staging_dir)
 
 
 def _write_zip(

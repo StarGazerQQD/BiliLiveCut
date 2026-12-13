@@ -41,6 +41,28 @@ def _prepare_builder(monkeypatch: MonkeyPatch, tmp_path: Path) -> tuple[ModuleTy
     return builder, accelerator_dir
 
 
+def test_nested_exclusions_are_shared_by_manifest_and_payload(tmp_path: Path) -> None:
+    from blc_portable.payload import builder, file_plan
+
+    keep = ["app/models/contracts.py", "frontend/dist/index.html", "frontend/dist/assets/index.js", ".env.example"]
+    drop = [
+        "app/sub/name.egg-info/PKG-INFO",
+        "app/nested/build/bin.py",
+        "app/sub/.git/config",
+        "frontend/dist/.env",
+        "frontend/dist/assets/__pycache__/data",
+        "app/models/extra.egg-info/test",
+        "frontend/src/app.ts",
+        "app/sub/state.db",
+    ]
+    for name in keep + drop:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    assert file_plan.get_payload_file_list(tmp_path) == sorted(keep)
+    assert builder._collect_included_files(tmp_path) == sorted(keep)
+
+
 def test_payload_native_build_rejects_non_windows_host(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
     """固定为 win_x64 的 Payload 不得在其他平台生成。"""
     from blc_portable.payload import builder
