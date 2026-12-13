@@ -42,6 +42,33 @@ def test_invalid_title_encoding_leaves_no_temporary_files(tmp_path: Path, monkey
 
 
 @pytest.mark.skipif(not _HAS_FFMPEG, reason="需要 FFmpeg")
+def test_card_blends_background_color_over_black(tmp_path: Path) -> None:
+    output = tmp_path / "blended.mp4"
+    _render_text_card(output, "TITLE", 0.3, "Arial", 20, "white", "red@0.5", 320, 180, options=ClipOptions())
+    frame = subprocess.run(
+        [
+            settings.ffmpeg_path,
+            "-v",
+            "error",
+            "-i",
+            str(output),
+            "-frames:v",
+            "1",
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "-",
+        ],
+        capture_output=True,
+        check=True,
+        timeout=30,
+    ).stdout
+    red, green, blue = frame[:3]
+    assert 110 < red < 145 and green < 12 and blue < 12
+
+
+@pytest.mark.skipif(not _HAS_FFMPEG, reason="需要 FFmpeg")
 def test_title_renders_percent_text_literally(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     output = tmp_path / "card.mp4"

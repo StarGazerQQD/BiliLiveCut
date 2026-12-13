@@ -36,7 +36,7 @@ from app.analysis.transcription.timing import stored_sentences
 from app.clipping.approved_sources import ApprovedSources, for_render, subtitle_rows
 from app.clipping.danmaku import write_danmaku_ass
 from app.clipping.drafts import ClipDraft, input_fingerprint, publication, publish_draft
-from app.clipping.models import ClipOptions
+from app.clipping.models import ClipOptions, validate_card_color
 from app.core.config import settings
 from app.core.ffmpeg_errors import classify_ffmpeg_error
 from app.core.paths import resolve_storage_path, session_clips_dir, to_storage_relative
@@ -451,8 +451,8 @@ def _render_text_card(
         if font_file is not None
         else f"font={_escape_filter_value(family)}"
     )
-    safe_font_color = font_color if re.fullmatch(r"#?[0-9a-fA-F]{3,8}", font_color or "") else "white"
-    safe_bg_color = bg_color if re.fullmatch(r"#?[0-9a-fA-F]{3,8}", bg_color or "") else "black"
+    safe_font_color = validate_card_color(font_color)
+    safe_bg_color = validate_card_color(bg_color)
 
     encoding = (options or ClipOptions.from_settings()).video_encoding_args()
     try:
@@ -467,9 +467,11 @@ def _render_text_card(
                 "-f",
                 "lavfi",
                 "-i",
-                f"color=c={safe_bg_color}:s={width}x{height}:d={duration_s}",
+                f"color=c=black:s={width}x{height}:d={duration_s}",
                 "-vf",
                 (
+                    # 色度降采样前逐像素混色，避免共享色度样本被重复叠加。
+                    f"format=yuv444p,drawbox=color={safe_bg_color}:t=fill,"
                     f"drawtext=expansion=none:textfile={_escape_filter_value(title.as_posix())}:"
                     f"{font_option}:"
                     f"fontcolor={safe_font_color}:fontsize={font_size}:"

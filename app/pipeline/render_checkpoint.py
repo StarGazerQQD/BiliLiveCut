@@ -150,6 +150,7 @@ def render_input_fingerprint(db: Session, task: SegmentTask, options: ClipOption
         session = db.get(RecordingSession, task.session_id)
         room = db.get(LiveRoom, session.room_id) if session is not None and session.room_id else None
         data["intro"] = {
+            "render_version": 2,
             "template": _snapshot(template),
             "date": date.today().isoformat(),
             "streamer_name": room.uploader_name if room is not None else "",
