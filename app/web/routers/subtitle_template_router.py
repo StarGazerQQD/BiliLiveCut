@@ -352,9 +352,11 @@ def export_template(template_id: int, request: Request) -> PlainTextResponse:
         t = db.get(SubtitleTemplate, template_id)
         if not t:
             raise HTTPException(status_code=404, detail="模板不存在")
+        # 旧版 Windows 模板允许名称使用 CRLF。仅处理导出副本，孤立换行和列分隔符仍拒绝。
+        exported = t.model_copy(update={"name": t.name.replace("\r\n", " ")})
         try:
             SubtitleTemplateUpdate(
-                name=t.name,
+                name=exported.name,
                 font_name=t.font_name,
                 primary_color=t.primary_color,
                 secondary_color=t.secondary_color,
@@ -363,14 +365,14 @@ def export_template(template_id: int, request: Request) -> PlainTextResponse:
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="请先修正字幕模板中的样式名、字体或颜色，再导出 ASS") from exc
-        text = _model_to_ass_full(t)
+        text = _model_to_ass_full(exported)
     return PlainTextResponse(
         content=text,
         media_type="text/plain; charset=utf-8",
         headers={
             "Content-Disposition": (
                 f"attachment; filename=subtitle-{template_id}.ass; "
-                f"filename*=UTF-8''{quote(t.name.replace(chr(13), '').replace(chr(10), '') + '.ass', safe='')}"
+                f"filename*=UTF-8''{quote(exported.name + '.ass', safe='')}"
             )
         },
     )

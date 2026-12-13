@@ -36,6 +36,14 @@ def test_subtitle_default_switch_and_unicode_export(temp_db: None) -> None:
         header = exported.headers["content-disposition"]
         assert "filename*=UTF-8''" in header and "中文" in unquote(header)
         assert "\r" not in unquote(header) and "\n" not in unquote(header)
+        assert '中文 标题" 字幕.ass' in unquote(header)
+        lines = exported.text.splitlines()
+        assert 'Title: 中文 标题" 字幕' in lines
+        assert [line.split(",")[0] for line in lines if line.startswith("Style: ")] == ['Style: 中文 标题" 字幕']
+        assert "字幕" not in lines
+        with get_session() as db:
+            original = db.get(SubtitleTemplate, second_id)
+            assert original and original.name == '中文 标题"\r\n字幕'
 
 
 @pytest.mark.parametrize(

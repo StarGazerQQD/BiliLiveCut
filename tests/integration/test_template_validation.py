@@ -113,7 +113,16 @@ def test_invalid_later_ass_style_does_not_commit_earlier_styles(temp_db: None) -
 
 
 @pytest.mark.parametrize(
-    ("field", "value"), [("name", "a,b"), ("font_name", "a\rb"), ("name", "a\nb"), ("back_color", "a,b")]
+    ("field", "value"),
+    [
+        ("name", "a,b"),
+        ("font_name", "a\rb"),
+        ("name", "a\nb"),
+        ("back_color", "a,b"),
+        ("name", "a\r\nb,c"),
+        ("name", "a\r\nb\nc"),
+        ("font_name", "a\r\nb"),
+    ],
 )
 def test_export_rejects_invalid_stored_style_columns(temp_db: None, field: str, value: str) -> None:
     from app.web.main import app
