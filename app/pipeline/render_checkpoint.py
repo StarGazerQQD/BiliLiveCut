@@ -146,11 +146,13 @@ def render_input_fingerprint(db: Session, task: SegmentTask, options: ClipOption
     template = db.exec(select(IntroTemplate).where(IntroTemplate.is_default == True)).first()  # noqa: E712
     if template is None:
         template = db.exec(select(IntroTemplate)).first()
-    if template is not None and template.intro_enabled and template.intro_text:
+    if template is not None and (
+        (template.intro_enabled and template.intro_text) or (template.outro_enabled and template.outro_text)
+    ):
         session = db.get(RecordingSession, task.session_id)
         room = db.get(LiveRoom, session.room_id) if session is not None and session.room_id else None
-        data["intro"] = {
-            "render_version": 2,
+        data["title_cards"] = {
+            "render_version": 3,
             "template": _snapshot(template),
             "date": date.today().isoformat(),
             "streamer_name": room.uploader_name if room is not None else "",

@@ -316,7 +316,7 @@ def _render_intro_outro_cards(
     options: ClipOptions,
     width: int = 1920,
     height: int = 1080,
-) -> list[Path]:
+) -> tuple[Path | None, Path | None]:
     """渲染片头/片尾标题卡视频片段(V0.1.8 P1.2)。
 
     从数据库加载片头/片尾模板,用模板变量替换后,
@@ -327,13 +327,14 @@ def _render_intro_outro_cards(
     :param options: ClipOptions。
     :param width: 视频宽。
     :param height: 视频高。
-    :returns: 按顺序排列的卡片文件列表[]。
+    :returns: 片头与片尾路径，未启用的位置为 None。
     """
     from datetime import date
 
     from app.db.entities import HighlightCandidate, LiveRoom, RecordingSession
 
-    cards: list[Path] = []
+    intro: Path | None = None
+    outro: Path | None = None
 
     # 查找默认模板。
     with get_session() as db:
@@ -343,7 +344,7 @@ def _render_intro_outro_cards(
         if tmpl is None:
             tmpl = db.exec(select(IntroTemplate)).first()
         if tmpl is None:
-            return cards
+            return None, None
 
         # 构建模板变量。
         cand = db.get(HighlightCandidate, candidate_id)
@@ -383,10 +384,22 @@ def _render_intro_outro_cards(
             height,
             options=options,
         )
-        cards.append(card_path)
-
-    # 片尾稍后在主视频后添加(通过修改 concat pipeline 实现)。
-    return cards
+        intro = card_path
+    if tmpl.outro_enabled and tmpl.outro_text:
+        outro = work_dir / "outro_card.mp4"
+        _render_text_card(
+            outro,
+            _resolve_variables(tmpl.outro_text, vars_dict),
+            tmpl.outro_duration_s,
+            tmpl.outro_font_name,
+            tmpl.outro_font_size,
+            tmpl.outro_font_color,
+            tmpl.outro_bg_color,
+            width,
+            height,
+            options=options,
+        )
+    return intro, outro
 
 
 def _windows_font_file(family: str) -> Path | None:
@@ -509,7 +522,7 @@ def _resolve_variables(text: str, vars_dict: dict[str, str]) -> str:
     return re.sub(r"\{(\w+)\}", _repl, text)
 
 
-def _prepend_intro_cards(
+def _attach_title_cards(
     candidate_id: int,
     output_path: Path,
     options: ClipOptions,
@@ -517,38 +530,39 @@ def _prepend_intro_cards(
     audio_bitrate: str = "160k",
     cancel_check: Callable[[], bool] | None = None,
 ) -> float:
-    """Prepend cards after cutting and subtitle burn-in; return their actual duration."""
+    """按片头、主片、片尾拼接，仅返回主片开始前的实测时长。"""
     with tempfile.TemporaryDirectory(prefix="blc_intro_", dir=output_path.parent) as tmp:
         work_dir = Path(tmp)
-        cards = _render_intro_outro_cards(candidate_id, work_dir, options)
-        if not cards:
+        intro, outro = _render_intro_outro_cards(candidate_id, work_dir, options)
+        if intro is None and outro is None:
             return 0.0
         _, width, height = probe_media(str(output_path))
         if width <= 0 or height <= 0:
-            raise RuntimeError("无法确认主片分辨率，不能拼接片头")
-        durations = [probe_media(str(card))[0] for card in cards]
-        if any(value <= 0 for value in durations):
-            raise RuntimeError("片头媒体时长无效")
+            raise RuntimeError("无法确认主片分辨率，不能拼接标题卡")
+        parts = [path for path in (intro, output_path, outro) if path is not None]
+        durations = {card: probe_media(str(card))[0] for card in (intro, outro) if card is not None}
+        if any(value <= 0 for value in durations.values()):
+            raise RuntimeError("标题卡媒体时长无效")
         command = [settings.ffmpeg_path, "-hide_banner", "-loglevel", "error", "-y"]
-        for path in [*cards, output_path]:
+        for path in parts:
             command += ["-i", str(path)]
         filters = []
-        for index in range(len(cards) + 1):
+        for index, path in enumerate(parts):
             filters.append(
                 f"[{index}:v]scale={width}:{height}:force_original_aspect_ratio=decrease,"
                 f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS[v{index}]"
             )
-            if index < len(cards):
+            if path != output_path:
                 filters.append(
-                    f"anullsrc=r=48000:cl=stereo,atrim=duration={durations[index]:.6f},asetpts=PTS-STARTPTS[a{index}]"
+                    f"anullsrc=r=48000:cl=stereo,atrim=duration={durations[path]:.6f},asetpts=PTS-STARTPTS[a{index}]"
                 )
             else:
                 filters.append(
                     f"[{index}:a]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[a{index}]"
                 )
-        inputs = "".join(f"[v{index}][a{index}]" for index in range(len(cards) + 1))
-        filters.append(f"{inputs}concat=n={len(cards) + 1}:v=1:a=1[v][a]")
-        destination = work_dir / "with_intro.mp4"
+        inputs = "".join(f"[v{index}][a{index}]" for index in range(len(parts)))
+        filters.append(f"{inputs}concat=n={len(parts)}:v=1:a=1[v][a]")
+        destination = work_dir / "with_cards.mp4"
         command += [
             "-filter_complex",
             ";".join(filters),
@@ -569,9 +583,9 @@ def _prepend_intro_cards(
         ]
         result = run_cancellable(command, capture_output=True, timeout=1800, cancel_check=cancel_check)
         if result.returncode != 0:
-            raise RuntimeError(f"片头拼接失败: {result.stderr.decode('utf-8', errors='replace')}")
+            raise RuntimeError(f"标题卡拼接失败: {result.stderr.decode('utf-8', errors='replace')}")
         destination.replace(output_path)
-        return sum(durations)
+        return durations[intro] if intro is not None else 0.0
 
 
 def _build_srt(
@@ -802,7 +816,7 @@ def render_clip_to_file(
 
         danmaku_path = _write_clip_danmaku(segments, resolved_start_ts, duration, options, work_dir)
         _run_ffmpeg_clip(concat_list, output_path, cut_offset, duration, options, srt_path, danmaku_path=danmaku_path)
-        peak_rel += _prepend_intro_cards(candidate_id, output_path, options)
+        peak_rel += _attach_title_cards(candidate_id, output_path, options)
 
     real_duration, width, height = probe_media(str(output_path))
 
@@ -979,7 +993,7 @@ def _prepare_clip(
                 danmaku_path=danmaku_path,
                 cancel_check=cancel_check,
             )
-            peak_rel += _prepend_intro_cards(candidate_id, out_path, options, cancel_check=cancel_check)
+            peak_rel += _attach_title_cards(candidate_id, out_path, options, cancel_check=cancel_check)
         except ProcessCancelledError:
             out_path.unlink(missing_ok=True)
             raise
@@ -1444,7 +1458,7 @@ def _render_single_variant(
     try:
         result = run_cancellable(cmd, capture_output=True, timeout=1800, cancel_check=cancel_check)
         if result.returncode == 0:
-            _prepend_intro_cards(
+            _attach_title_cards(
                 clip.candidate_id,
                 out_path,
                 var_opts,

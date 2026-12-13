@@ -253,10 +253,23 @@ def test_burn_in_survives_nonzero_cross_segment_cut_and_special_path(
 
 @pytest.mark.skipif(not _HAS_FFMPEG, reason="需要 FFmpeg")
 @pytest.mark.parametrize(
-    "transcript_mode,with_intro", [("words", False), ("absent", False), ("silent", False), ("words", True)]
+    "transcript_mode,with_intro,with_outro",
+    [
+        ("words", False, False),
+        ("absent", False, False),
+        ("silent", False, False),
+        ("words", True, False),
+        ("words", False, True),
+        ("words", True, True),
+    ],
 )
 def test_clean_main_and_subtitled_counterpart_share_covering_segments(
-    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, transcript_mode: str, with_intro: bool
+    temp_db: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    transcript_mode: str,
+    with_intro: bool,
+    with_outro: bool,
 ) -> None:
     monkeypatch.setattr(settings, "clip_loudnorm", False)
     monkeypatch.setattr(settings, "clip_remove_silence", False)
@@ -264,10 +277,19 @@ def test_clean_main_and_subtitled_counterpart_share_covering_segments(
     _make_black_ts(source, 4)
     base = datetime(2026, 10, 8, tzinfo=UTC)
     with get_session() as db:
-        if with_intro:
+        if with_intro or with_outro:
             db.add(
                 IntroTemplate(
-                    name="intro", is_default=True, intro_text="INTRO", intro_duration_s=1, intro_font_name="Arial"
+                    name="intro",
+                    is_default=True,
+                    intro_text="INTRO",
+                    intro_duration_s=1,
+                    intro_font_name="Arial",
+                    intro_enabled=with_intro,
+                    outro_enabled=with_outro,
+                    outro_text="END",
+                    outro_font_name="Arial",
+                    outro_duration_s=1,
                 )
             )
         session = RecordingSession(room_id=1, started_at=base)
@@ -346,18 +368,25 @@ def test_clean_main_and_subtitled_counterpart_share_covering_segments(
         counterpart_path = resolve_storage_path(counterpart.file_path)
         assert counterpart_path.is_file()
         assert _bright_pixels(counterpart_path, at_s) > 20
+        duration = 2 + int(with_intro) + int(with_outro)
+        assert counterpart.duration_s == pytest.approx(duration, abs=0.15)
+        if with_outro:
+            assert _bright_pixels(counterpart_path, duration - 0.5) > 20
+    if with_intro or with_outro:
+        assert clip.duration_s == pytest.approx(duration, abs=0.15)
         if with_intro:
-            assert counterpart.duration_s == pytest.approx(3, abs=0.15)
-    if with_intro:
-        assert clip.duration_s == pytest.approx(3, abs=0.15)
-        assert _bright_pixels(clip_path, 0.4) > 20
+            assert _bright_pixels(clip_path, 0.4) > 20
+        if with_outro:
+            assert _bright_pixels(clip_path, duration - 0.5) > 20
         output = tmp_path / "compute.mp4"
         result = render_clip_to_file(
             candidate_id, output, ClipOptions(loudnorm=False, subtitle=True, preset="ultrafast")
         )
-        assert result["duration_s"] == pytest.approx(3, abs=0.15)
-        assert result["peak_rel"] == pytest.approx(2, abs=0.1)
-        assert _bright_pixels(output, 1.4) > 20
+        assert result["duration_s"] == pytest.approx(duration, abs=0.15)
+        assert result["peak_rel"] == pytest.approx(1 + int(with_intro), abs=0.1)
+        assert _bright_pixels(output, at_s) > 20
+        if with_outro:
+            assert _bright_pixels(output, duration - 0.5) > 20
 
 
 @pytest.mark.parametrize("with_intro,vertical", [(False, False), (True, False), (False, True)])
@@ -410,7 +439,12 @@ def test_danmaku_and_asr_share_cross_segment_timeline_in_all_render_paths(
         if with_intro:
             db.add(
                 IntroTemplate(
-                    name="intro", is_default=True, intro_text="INTRO", intro_duration_s=1, intro_font_name="Arial"
+                    name="intro",
+                    is_default=True,
+                    intro_text="INTRO",
+                    intro_duration_s=1,
+                    intro_font_name="Arial",
+                    outro_enabled=False,
                 )
             )
     assert candidate_id is not None

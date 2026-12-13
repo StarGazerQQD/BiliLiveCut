@@ -655,7 +655,9 @@ def test_process_exit_after_move_recovers_once_without_rerender(
     assert recover_pending_clips() == 0
 
 
-@pytest.mark.parametrize("change", ["transcript", "subtitle_template", "intro_template", "danmaku", "danmaku_lag"])
+@pytest.mark.parametrize(
+    "change", ["transcript", "subtitle_template", "intro_template", "outro_template", "danmaku", "danmaku_lag"]
+)
 def test_render_fingerprint_tracks_effective_text_inputs(
     temp_db: None,
     tmp_path: Path,
@@ -677,7 +679,17 @@ def test_render_fingerprint_tracks_effective_text_inputs(
         elif change == "subtitle_template":
             db.add(SubtitleTemplate(name="恢复断句", is_default=True, max_chars_per_line=10))
         elif change == "intro_template":
-            db.add(IntroTemplate(name="恢复片头", is_default=True, intro_enabled=True, intro_text="新片头"))
+            db.add(
+                IntroTemplate(
+                    name="恢复片头", is_default=True, intro_enabled=True, intro_text="新片头", outro_enabled=False
+                )
+            )
+        elif change == "outro_template":
+            db.add(
+                IntroTemplate(
+                    name="恢复片尾", is_default=True, intro_enabled=False, outro_enabled=True, outro_text="新片尾"
+                )
+            )
         elif change == "danmaku":
             db.add(Danmaku(session_id=1, room_id=1, ts=candidate.start_ts + timedelta(seconds=1), content="新弹幕"))
         else:
