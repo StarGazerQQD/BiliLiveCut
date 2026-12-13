@@ -2,6 +2,8 @@
 
 历史版本归档见 [docs/changelog/CHANGELOG_INDEX.md](docs/changelog/CHANGELOG_INDEX.md)。
 
+[v0.2.0.1-Alpha 更新日志](docs/changelog/CHANGELOG_PRE_0.2.0.md)涵盖模型输出复核、审片分页和 Windows 便携版依赖变更。
+
 ## V2.0.2 Alpha
 
 ### 录制、审片与发布

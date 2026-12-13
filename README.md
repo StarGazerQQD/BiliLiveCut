@@ -19,7 +19,7 @@
 - 合集插入章节卡时保留正片声音，片头和片尾可单独使用。每次最多导入 256 条 ASS 样式，超过时请拆分导入。
 - Windows 便携版构建会校验指定版本的 FFmpeg。安装模型或运行时遇到文件占用时保留可恢复的旧文件。开发用 `blc db-reset` 会备份并重建数据库，执行前须停止服务并独立备份数据。正常升级无需执行此命令。
 
-从 0.2.0 系列升级前，请停止服务并备份运行目录。本次保留数据库 Schema 6 和 Engine Pack Schema 5，复用前仍需通过完整性检查。上个系列的审片分页、模型草稿和便携版依赖变化见[历史更新记录](docs/changelog/CHANGELOG_PRE_0.2.0.md)。
+从 0.2.0 系列升级前，请停止服务并备份运行目录。本次保留数据库 Schema 6 和 Engine Pack Schema 5，复用前仍需通过完整性检查。审片分页、模型草稿和便携版依赖变化见 [v0.2.0.1-Alpha 更新日志](docs/changelog/CHANGELOG_PRE_0.2.0.md)。其他版本可在[历史版本索引](docs/changelog/CHANGELOG_INDEX.md)中查找。
 
 ## 核心功能
 
