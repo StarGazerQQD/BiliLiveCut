@@ -570,7 +570,10 @@ def test_received_result_is_discarded_if_authorization_was_revoked(
 
 
 @pytest.mark.parametrize("mode", ["cancelled", "deadline", "timeout"])
-def test_inflight_interruption_waits_for_transport_cleanup(temp_db: None, monkeypatch: MonkeyPatch, mode: str) -> None:
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+def test_inflight_interruption_waits_for_transport_cleanup(
+    temp_db: None, monkeypatch: MonkeyPatch, mode: str, cleanup_fails: bool
+) -> None:
     save_model_configuration(catalog())
     closed = Event()
     cancelled = Event()
@@ -579,6 +582,10 @@ def test_inflight_interruption_waits_for_transport_cleanup(temp_db: None, monkey
         try:
             await asyncio.sleep(10)
             return httpx.Response(200, json=response(), request=request)
+        except asyncio.CancelledError as exc:
+            if cleanup_fails:
+                raise OSError("transport cleanup failed") from exc
+            raise
         finally:
             closed.set()
 

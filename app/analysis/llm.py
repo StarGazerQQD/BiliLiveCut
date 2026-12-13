@@ -24,10 +24,11 @@ import math
 import os
 import re
 import socket
+import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from email.utils import parsedate_to_datetime
@@ -876,6 +877,7 @@ async def _bounded_structured_response(
     )
     check: asyncio.Task[FailureCode | None] | None = None
     next_check = 0.0
+    completed = False
     try:
         async with asyncio.timeout(timeout):
             while not request.done():
@@ -890,20 +892,25 @@ async def _bounded_structured_response(
                 if check is None and time.monotonic() >= next_check:
                     check = asyncio.create_task(_async_budget_interruption(budget))
                 await asyncio.wait({request}, timeout=0.05)
-            return request.result()
+            response = request.result()
+            completed = True
+            return response
     except TimeoutError as exc:
         # Windows 事件循环定时器允许提前一个时钟粒度唤醒；分类依据实际设置的边界。
         raise _StructuredFailure("deadline" if deadline_limited else "timeout") from exc
     finally:
-        try:
-            if not request.done():
-                request.cancel()
-            # 先关闭网络，再等待已发出的身份读取归还数据库连接。
-            with suppress(asyncio.CancelledError):
-                await request
-        finally:
+        if completed:
             if check is not None:
-                await check
+                interruption = await check
+                if interruption is not None:
+                    raise _StructuredFailure(interruption)
+        else:
+            # 请求已经失败或中断。等待身份读取归还连接，避免回收异常覆盖原始失败。
+            request.cancel()
+            pending = [request] if check is None else [request, check]
+            for result in await asyncio.gather(*pending, return_exceptions=True):
+                if isinstance(result, Exception) and result is not sys.exception():
+                    logger.warning("结构化请求回收时另有异常 type={}", type(result).__name__)
 
 
 def _reported_usage(provider: provs.LLMProvider, response: object) -> TokenUsage:
