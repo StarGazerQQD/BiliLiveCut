@@ -196,27 +196,6 @@ def _download_hf_model(
     download_hf_snapshot(repo_id, target_dir, revision, mirror)
 
 
-# ── ModelScope 下载 ───────────────────────────────────────
-
-
-def _download_ms_model(
-    model_id: str,
-    target_dir: Path,
-    revision: str | None,
-) -> None:
-    """从 ModelScope 下载单个模型。
-
-    使用 modelscope 的 snapshot_download。
-
-    :param model_id: 模型 ID。
-    :param target_dir: 目标目录。
-    :param revision: 版本。
-    :raises ImportError: modelscope 未安装时。
-    :raises RuntimeError: 下载失败时。
-    """
-    download_ms_snapshot(model_id, target_dir, revision, MODELSCOPE_MIRRORS[0])
-
-
 # ── 进度显示 ──────────────────────────────────────────────
 
 
@@ -243,7 +222,7 @@ def _download_locked_model(engine_id: str, hub: str, model_id: str, target_dir: 
         endpoints = MODELSCOPE_MIRRORS
 
         def download(endpoint: str) -> None:
-            _download_ms_model(model_id, target_dir, revision)
+            download_ms_snapshot(model_id, target_dir, revision, endpoint)
 
     else:
         raise RuntimeError(f"Unsupported model hub for {engine_id}: {hub}")

@@ -119,7 +119,7 @@ def test_completed_engine_staging_resumes_without_network(tmp_path: Path, monkey
     )
     monkeypatch.setattr(
         model_downloader,
-        "_download_ms_model",
+        "download_ms_snapshot",
         lambda *_args, **_kwargs: pytest.fail("reusable engines must avoid ModelScope"),
     )
 
@@ -139,13 +139,13 @@ def test_later_download_failure_preserves_earlier_engine_success(tmp_path: Path,
     nano = get_engine_by_id("funasr_nano")
     assert nano is not None
 
-    def download_nano(_repo: str, target: Path, _revision: str) -> None:
+    def download_nano(_repo: str, target: Path, _revision: str | None, endpoint: str) -> None:
         _write_files(target, [*nano.required_files, "Qwen3-0.6B/config.json"])
 
     def fail_qwen(*_args: object, **_kwargs: object) -> None:
         raise RuntimeError("injected second-engine failure")
 
-    monkeypatch.setattr(model_downloader, "_download_ms_model", download_nano)
+    monkeypatch.setattr(model_downloader, "download_ms_snapshot", download_nano)
     monkeypatch.setattr(model_downloader, "_download_hf_model", fail_qwen)
 
     with pytest.raises(RuntimeError, match="injected second-engine failure"):
@@ -173,6 +173,24 @@ def test_independent_model_revisions(
     definition = {"model_id": "root", "revision": main, "sub_models": [{"model_id": "nested", "revision": sub}]}
     assert model_downloader._download_ms_components("engine", tmp_path, definition) == 2
     assert calls == [("root", main), ("nested", sub)]
+
+
+def test_modelscope_retry_uses_selected_endpoint(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    from blc_portable.launcher import model_downloader
+    from huggingface_hub.errors import FileMetadataError
+
+    endpoints = ("https://first.invalid", "https://second.invalid")
+    calls: list[tuple[str, str | None]] = []
+
+    def snapshot(model: str, target: Path, revision: str | None, endpoint: str) -> None:
+        calls.append((endpoint, revision))
+        if endpoint == endpoints[0]:
+            raise FileMetadataError("missing metadata")
+
+    monkeypatch.setattr(model_downloader, "MODELSCOPE_MIRRORS", endpoints)
+    monkeypatch.setattr(model_downloader, "download_ms_snapshot", snapshot)
+    model_downloader._download_locked_model("engine", "modelscope", "repo", tmp_path, "pinned")
+    assert calls == [(endpoint, "pinned") for endpoint in endpoints]
 
 
 def test_fingerprint_ignores_display_and_release_metadata() -> None:
@@ -207,11 +225,11 @@ def test_repair_rehashes_and_downloads_only_damaged_engine(tmp_path: Path, monke
     damaged.write_bytes(b"damaged")  # 与 fixture 等长，快速大小检查无法辨识。
     calls: list[str] = []
 
-    def download(repo: str, target: Path, revision: str) -> None:
+    def download(repo: str, target: Path, revision: str | None, endpoint: str) -> None:
         calls.append(repo)
         _write_files(target, list(auxiliary.required_files))
 
-    monkeypatch.setattr(model_downloader, "_download_ms_model", download)
+    monkeypatch.setattr(model_downloader, "download_ms_snapshot", download)
     monkeypatch.setattr(
         model_downloader, "_download_hf_model", lambda *args: pytest.fail("unselected Qwen must be omitted")
     )
