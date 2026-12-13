@@ -137,8 +137,11 @@ async def test_upload_job_reflects_actual_upload_terminal_status(
     settings_store.set_bool("biliup_enabled", True)
     monkeypatch.setattr(journal, "_JOURNAL_DIR", tmp_path / "journal")
     monkeypatch.setattr(uploader.settings, "biliup_upload_cmd", 'biliup upload "{file}"')
+    upload_calls = 0
 
     def external_upload(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        nonlocal upload_calls
+        upload_calls += 1
         if status == "failed":
             raise PermissionError("token=private-error")
         if status == "reconciliation_required":
@@ -149,12 +152,22 @@ async def test_upload_job_reflects_actual_upload_terminal_status(
     monkeypatch.setattr(uploader.subprocess, "run", external_upload)
     manager = WebJobManager()
     await manager.start()
-    job = await manager.enqueue(
-        "clip_upload", {"clip_id": 1}, label="upload", owner="test", cancellable_while_running=False
-    )
-    result = await _wait_for_status(job["id"], {"failed", "succeeded"})
-    await manager.stop()
+    try:
+        job = await manager.enqueue(
+            "clip_upload", {"clip_id": 1}, label="upload", owner="test", cancellable_while_running=False
+        )
+        # 等待本次执行完成并写入终态，观察超时也不能取消仍在使用测试资源的上传线程。
+        execution = manager._tasks[job["id"]]
+        await asyncio.wait_for(asyncio.shield(execution), timeout=30)
+    finally:
+        await manager.stop()
+    result = await asyncio.to_thread(get_job, job["id"])
+    assert result is not None and result["finished_at"] is not None
     assert result["status"] == ("succeeded" if status == "success" else "failed")
+    assert upload_calls == (0 if status == "skipped" else 1)
+    with get_session() as db:
+        task = db.get(UploadTask, 55)
+        assert task is not None and task.status == ("failed_permanent" if status == "failed" else status)
     if status != "success":
         assert "upload_task_id=55" in result["error"] and status in result["error"]
         assert "private-error" not in result["error"]
