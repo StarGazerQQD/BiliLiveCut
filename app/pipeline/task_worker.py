@@ -21,6 +21,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
+from sqlalchemy import func
 from sqlmodel import select
 
 from app.core.config import settings
@@ -207,11 +208,8 @@ def task_counts() -> dict[str, int]:
     :returns: stage → count 字典。
     """
     with get_session() as db:
-        rows = db.exec(select(SegmentTask.stage, SegmentTask.id)).all()
-        counts: dict[str, int] = {}
-        for stage, _ in rows:
-            counts[stage] = counts.get(stage, 0) + 1
-        return counts
+        rows = db.exec(select(SegmentTask.stage, func.count()).group_by(SegmentTask.stage))
+        return {stage: count for stage, count in rows}
 
 
 def list_tasks(limit: int = 50, stage: str | None = None) -> list[dict[str, Any]]:

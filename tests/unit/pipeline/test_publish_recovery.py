@@ -215,6 +215,17 @@ def test_latest_success_wins_when_receipts_have_equal_timestamps(temp_db: None) 
         assert upload is not None and upload.status == UploadStatus.SUCCESS and upload.remote_id == "video-2"
 
 
+def test_task_counts_group_by_stage(temp_db: None) -> None:
+    from app.pipeline.task_worker import task_counts
+
+    assert task_counts() == {}
+    with get_session() as db:
+        for index, stage in enumerate([TaskStatus.RENDERED, TaskStatus.PUBLISHING, TaskStatus.RENDERED], 1):
+            db.add(SegmentTask(segment_id=index, session_id=0, stage=stage))
+        db.commit()
+    assert task_counts() == {TaskStatus.RENDERED: 2, TaskStatus.PUBLISHING: 1}
+
+
 class TestSyncSegmentTaskFromAttempt:
     """根据 UploadAttempt 状态同步 SegmentTask。"""
 
