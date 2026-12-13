@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAction, useApi, type Row, type Schemas } from "@/api/client";
+import { command } from "@/api/command";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -533,7 +534,11 @@ export default function ImportsPage() {
                               disabled={action.isPending}
                               onClick={() =>
                                 action.mutate({
-                                  path: `/api/jobs/${encodeURIComponent(jobId)}/retry`,
+                                  ...command(
+                                    "/api/jobs/{job_id}/retry",
+                                    "post",
+                                    { path: { job_id: jobId } },
+                                  ),
                                   success: "已重新提交预处理",
                                 })
                               }

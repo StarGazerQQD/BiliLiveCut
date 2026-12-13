@@ -15,6 +15,7 @@ import {
   WandSparkles,
 } from "lucide-react";
 import { useAction, useApi, send, type Row, type Schemas } from "@/api/client";
+import { command } from "@/api/command";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -501,8 +502,10 @@ export function RoomCard({
               <DropdownMenuItem
                 onClick={() =>
                   action.mutate({
-                    path: `/api/rooms/${id}/resume`,
-                    body: { produce: false } satisfies Schemas["StartRequest"],
+                    ...command("/api/rooms/{db_id}/resume", "post", {
+                      path: { db_id: id },
+                      body: { produce: false },
+                    }),
                     success: "继续录制请求已提交",
                   })
                 }
