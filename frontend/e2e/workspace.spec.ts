@@ -74,6 +74,26 @@ async function mock(page: Page) {
 }
 test.beforeEach(async ({ page }) => mock(page));
 
+test("theme works without storage permission", async ({ page }) => {
+  await page.addInitScript(() => {
+    for (const method of ["getItem", "setItem"] as const) {
+      const original = Storage.prototype[method];
+      Object.defineProperty(Storage.prototype, method, {
+        value(this: Storage, key: string, ...args: string[]) {
+          if (key === "blc-theme")
+            throw new DOMException("blocked", "SecurityError");
+          return Reflect.apply(original, this, [key, ...args]);
+        },
+      });
+    }
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "切换深色模式" }).click();
+  await expect(page.locator("html")).toHaveClass(/dark/);
+  await page.getByRole("button", { name: "切换浅色模式" }).click();
+  await expect(page.locator("html")).not.toHaveClass(/dark/);
+});
+
 test("logs default to newest first and keep the selected order after filtering and refresh", async ({
   page,
 }) => {

@@ -108,9 +108,14 @@ export function Shell() {
   const [search, setSearch] = useState("");
   const [notices, setNotices] = useState(false);
   const [seen, setSeen] = useState(0);
-  const [dark, setDark] = useState(
-    () => localStorage.getItem("blc-theme") === "dark",
-  );
+  const [dark, setDark] = useState(() => {
+    try {
+      return localStorage.getItem("blc-theme") === "dark";
+    } catch (error) {
+      if (!(error instanceof DOMException)) throw error;
+      return document.documentElement.classList.contains("dark");
+    }
+  });
   const [pause, setPause] = useState(getPauseUntil);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -140,7 +145,12 @@ export function Shell() {
     );
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
-    localStorage.setItem("blc-theme", dark ? "dark" : "light");
+    try {
+      localStorage.setItem("blc-theme", dark ? "dark" : "light");
+    } catch (error) {
+      if (!(error instanceof DOMException)) throw error;
+      // 浏览器禁止存储时，主题仅在当前页面生效。
+    }
   }, [dark]);
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
