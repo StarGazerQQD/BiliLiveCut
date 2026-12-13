@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import os
 import runpy
 import sys
+import sysconfig
 import weakref
 from pathlib import Path
 from types import ModuleType
@@ -360,6 +362,17 @@ class TestBackendReporting:
         assert get_cython_backend() in ("Cython", "python")
         assert get_repeat_backend() in ("C++", "python")
         assert get_rust_backend() in ("Rust+rayon", "python")
+        if os.environ.get("BLC_REQUIRE_NATIVE") == "1":
+            assert _get_backend_id() == "C"
+            assert get_cython_backend() == "Cython"
+            assert get_repeat_backend() == "C++"
+            assert get_rust_backend() == "Rust+rayon"
+            suffix = sysconfig.get_config_var("EXT_SUFFIX")
+            assert suffix
+            for name in ("_c_speedups", "_cython_speedups", "_repeat_speedups", "_rust_speedups"):
+                spec = importlib.util.find_spec(f"app.accelerators.{name}")
+                assert spec and spec.origin
+                assert Path(spec.origin).name == name + suffix
 
     @pytest.mark.parametrize(
         "module_name",

@@ -237,6 +237,7 @@ jobs:
     env:
       ASR_NO_MODEL_DOWNLOAD: "1"
       BLC_SKIP_C_EXTENSIONS: ${{ matrix.skip-extensions }}
+      BLC_REQUIRE_NATIVE: ${{ matrix.mode == 'native' && '1' || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -259,6 +260,9 @@ jobs:
         run: uv run --locked --no-dev --extra web blc --help
       - name: Install default development environment
         run: uv sync --locked
+      - name: Build Rust accelerator for the active Python ABI
+        if: matrix.mode == 'native'
+        run: uv run --locked python tools/native/build_rust.py
       - name: Require native extensions
         if: matrix.mode == 'native'
         run: uv run --locked python -c "from app.accelerators import _c_speedups, _cython_speedups, _repeat_speedups; from app.accelerators.dispatcher import get_repeat_backend; assert get_repeat_backend() == 'C++'; assert _repeat_speedups.consecutive_repeat_details('abc' * 100) == (0, 3, 100)"
@@ -283,6 +287,7 @@ jobs:
     timeout-minutes: 120
     env:
       BLC_SKIP_C_EXTENSIONS: "0"
+      BLC_REQUIRE_NATIVE: "1"
       CC: clang
       CXX: clang++
 
