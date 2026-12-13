@@ -358,6 +358,14 @@ def test_windows_payload_jobs_run_on_windows_and_verify_native_modules() -> None
     assert "Full Bundle native acceleration OK" in release_source
 
 
+def test_release_notes_read_tag_only_from_environment() -> None:
+    workflow = yaml.safe_load((run_ruff.REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+    step = next(item for item in workflow["jobs"]["release"]["steps"] if item.get("id") == "changelog")
+    assert step["env"]["RELEASE_VERSION"] == "${{ steps.tag.outputs.tag }}"
+    assert "${{" not in step["run"]
+    assert 'os.environ["RELEASE_VERSION"]' in step["run"]
+
+
 def test_release_full_suite_budget_preserves_required_checks() -> None:
     workflow = yaml.safe_load((run_ruff.REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
     job = workflow["jobs"]["test"]

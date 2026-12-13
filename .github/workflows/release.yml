@@ -719,8 +719,9 @@ jobs:
 
       - name: Generate release notes from CHANGELOG
         id: changelog
+        env:
+          RELEASE_VERSION: ${{ steps.tag.outputs.tag }}
         run: |
-          VERSION="${{ steps.tag.outputs.tag }}"
           cat > /tmp/extract_notes.py << 'PYEOF'
           import re, sys, os
           version = os.environ["RELEASE_VERSION"].removeprefix("v").split("-", 1)[0]
@@ -734,7 +735,7 @@ jobs:
           else:
               print(f"Release {version}")
           PYEOF
-          RELEASE_VERSION="$VERSION" python /tmp/extract_notes.py > /tmp/release_notes.md
+          python /tmp/extract_notes.py > /tmp/release_notes.md
           cat /tmp/release_notes.md
 
       - name: Publish verified release assets
