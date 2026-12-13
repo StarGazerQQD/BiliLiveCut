@@ -46,6 +46,27 @@ async def test_unicode_basic_auth_enters_authorized_page(
             assert denied.status_code == 403
 
 
+def test_login_failures_are_bounded_and_reads_do_not_create_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.web import main
+
+    monkeypatch.setattr(main, "_LOGIN_FAILURES", {})
+    monkeypatch.setattr(main, "_MAX_LOGIN_ADDRESSES", 2)
+    assert main._check_login_rate("unused")
+    assert not main._LOGIN_FAILURES
+    main._record_login_failure("old")
+    main._record_login_failure("recent")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(main._record_login_failure, ["repeated"] * 50))
+    assert set(main._LOGIN_FAILURES) == {"recent", "repeated"}
+    assert len(main._LOGIN_FAILURES["repeated"]) == main._MAX_LOGIN_ATTEMPTS
+    assert not main._check_login_rate("repeated")
+    main._LOGIN_FAILURES["recent"] = [main._time.time() - main._LOGIN_WINDOW_S - 1]
+    assert main._check_login_rate("recent")
+    assert "recent" not in main._LOGIN_FAILURES
+
+
 async def test_correct_password_cannot_bypass_cooldown(temp_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.web import main
 
