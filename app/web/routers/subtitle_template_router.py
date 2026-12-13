@@ -203,7 +203,7 @@ def get_template(template_id: int, request: Request) -> dict[str, object]:
 
 
 @router.put("/{template_id}")
-async def update_template(template_id: int, body: SubtitleTemplateUpdate) -> dict[str, str]:
+def update_template(template_id: int, body: SubtitleTemplateUpdate) -> dict[str, str]:
     """更新模板配置。
 
     :param template_id: 模板 ID。
@@ -256,7 +256,7 @@ def delete_template(template_id: int, request: Request) -> dict[str, str]:
 
 
 @router.post("/import/ass")
-async def import_ass_file(
+def import_ass_file(
     file: UploadFile = File(...),  # noqa: B008
 ) -> dict[str, object]:
     """导入 ASS 文件,提取其样式配置并创建模板。
@@ -275,7 +275,7 @@ async def import_ass_file(
     chunks: list[bytes] = []
     total = 0
     while True:
-        chunk = await file.read(min(65536, max_bytes - total + 1))
+        chunk = file.file.read(min(65536, max_bytes - total + 1))
         if not chunk:
             break
         total += len(chunk)

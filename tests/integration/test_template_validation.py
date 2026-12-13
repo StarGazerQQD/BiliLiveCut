@@ -47,6 +47,19 @@ def test_invalid_template_update_leaves_row_unchanged(temp_db: None, kind: str, 
         assert stored is not None and stored.name == "original" and not stored.is_default
 
 
+def test_template_writes_are_dispatched_as_sync_endpoints() -> None:
+    from inspect import iscoroutinefunction
+
+    from app.web.routers import intro_template_router, subtitle_template_router
+
+    for endpoint in (
+        intro_template_router.update_template,
+        subtitle_template_router.update_template,
+        subtitle_template_router.import_ass_file,
+    ):
+        assert not iscoroutinefunction(endpoint)
+
+
 def test_partial_subtitle_update_validates_combined_display_times(temp_db: None) -> None:
     from app.web.main import app
 

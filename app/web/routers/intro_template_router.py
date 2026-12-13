@@ -85,7 +85,7 @@ def get_template(template_id: int, request: Request) -> dict[str, object]:
 
 
 @router.put("/{template_id}")
-async def update_template(template_id: int, body: IntroTemplateUpdate) -> dict[str, str]:
+def update_template(template_id: int, body: IntroTemplateUpdate) -> dict[str, str]:
     """更新模板配置。"""
     changes = body.model_dump(exclude_unset=True)
     with get_session() as db:
