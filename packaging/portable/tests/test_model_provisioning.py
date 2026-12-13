@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -123,7 +124,22 @@ def test_completed_engine_staging_resumes_without_network(tmp_path: Path, monkey
         lambda *_args, **_kwargs: pytest.fail("reusable engines must avoid ModelScope"),
     )
 
+    replace = os.replace
+
+    def fail_publish(src: Path, dst: Path) -> None:
+        if dst == tmp_path / "models" / nano.engine_id:
+            raise PermissionError("installation blocked")
+        replace(src, dst)
+
+    with monkeypatch.context() as filesystem:
+        filesystem.setattr(os, "replace", fail_publish)
+        with pytest.raises(PermissionError, match="installation blocked"):
+            model_downloader.download_all_engines(tmp_path, config_dir=_portable_dir / "config")
+    marker = staging.parent / f"{staging.name}.provision-complete.json"
+    assert marker.is_file() and staging.is_dir()
     result = model_downloader.download_all_engines(tmp_path, config_dir=_portable_dir / "config")
+    assert not marker.exists()
+    assert not (tmp_path / "models" / nano.engine_id / ".provision-complete.json").exists()
 
     assert result["network_requests"] == 0
     assert result["resumed_staging"] == ["funasr_nano"]

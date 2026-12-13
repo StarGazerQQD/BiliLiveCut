@@ -303,7 +303,12 @@ def download_all_engines(
             continue
         fingerprint = str(desired[engine_id]["content_fingerprint"])
         target_dir = staging_root / f"{engine_id}-{fingerprint[:16]}"
-        marker = target_dir / ".provision-complete.json"
+        marker = staging_root / f"{target_dir.name}.provision-complete.json"
+        previous_marker = target_dir / ".provision-complete.json"
+        if previous_marker.is_file():
+            from blc_portable.atomic_fs import replace_with_retry
+
+            replace_with_retry(previous_marker, marker)
         desc = str(engine_def.get("description", engine_id))
         _print_progress(idx, total, desc)
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -347,8 +352,8 @@ def download_all_engines(
             )
 
         emit_progress("install", engine_id)
-        marker.unlink(missing_ok=True)
         install_engine_from_staging(app_root, engine_id, target_dir, desired_engines=catalog_engines)
+        marker.unlink(missing_ok=True)
         installed_now.append(engine_id)
 
     emit_progress("verify", "全部模型文件 SHA-256")
