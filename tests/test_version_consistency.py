@@ -17,6 +17,24 @@ sys.path.insert(0, str(CONFIG))
 from version_loader import checkout_identity  # noqa: E402
 
 
+@pytest.mark.parametrize(
+    "outdated", ["README.md", "packaging/portable/README.md", "packaging/portable/USER_GUIDE_ZH.md"]
+)
+def test_documentation_rejects_stale_version_even_with_current_history_link(tmp_path: Path, outdated: str) -> None:
+    from scripts.check_version_consistency import check_documented_version
+
+    (tmp_path / "packaging/portable").mkdir(parents=True)
+    for path in ("README.md", "packaging/portable/README.md", "packaging/portable/USER_GUIDE_ZH.md"):
+        prefix = "适用版本 " if path.endswith("USER_GUIDE_ZH.md") else "**源码版本 "
+        (tmp_path / path).write_text(f"{prefix}`v1.2.3-Alpha`\n", encoding="utf-8")
+    check_documented_version(tmp_path, "1.2.3-alpha")
+    target = tmp_path / outdated
+    prefix = "适用版本 " if outdated.endswith("USER_GUIDE_ZH.md") else "**源码版本 "
+    target.write_text(f"{prefix}`v1.2.2-Alpha`\n历史条目 `v1.2.3-Alpha`\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="不一致"):
+        check_documented_version(tmp_path, "1.2.3-alpha")
+
+
 @pytest.mark.parametrize("annotated", [False, True])
 def test_build_identity_follows_tag_and_is_readable_without_git(tmp_path: Path, annotated: bool) -> None:
     checkout = tmp_path / "repo"

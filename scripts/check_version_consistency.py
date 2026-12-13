@@ -9,12 +9,29 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "packaging/portable/config"))
-from version_loader import get_full_config  # noqa: E402
+from version_loader import TAG_PATTERN, get_full_config  # noqa: E402
+
+
+def check_documented_version(root: Path, version: str) -> None:
+    """核对各入口的版本声明，历史记录和临时构建标签不参与比较。"""
+    for path, prefix in (
+        ("README.md", "**源码版本 "),
+        ("packaging/portable/README.md", "**源码版本 "),
+        ("packaging/portable/USER_GUIDE_ZH.md", "适用版本 "),
+    ):
+        lines = (root / path).read_text(encoding="utf-8").splitlines()
+        declarations = [line.removeprefix(prefix).split("`") for line in lines if line.startswith(prefix)]
+        if len(declarations) != 1 or len(declarations[0]) < 3:
+            raise ValueError(f"{path} 缺少唯一的版本声明")
+        tag = declarations[0][1]
+        if not TAG_PATTERN.fullmatch(tag) or tag[1:].lower() != version:
+            raise ValueError(f"{path} 的版本 {tag!r} 与源码版本 {version} 不一致")
 
 
 def main() -> int:
     """Validate the package version source, selected release and native lockfile."""
     cfg = get_full_config()
+    check_documented_version(ROOT, runpy.run_path(str(ROOT / "app/_source_identity.py"))["RELEASE_VERSION"])
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     if project["tool"]["setuptools"]["dynamic"]["version"]["attr"] != "app._packaging_identity.RELEASE_VERSION":
         raise ValueError("Python package version must use the build identity")

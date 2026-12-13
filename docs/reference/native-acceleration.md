@@ -1,6 +1,8 @@
 # 原生加速模块
 
-适用版本：`0.2.0-alpha`。
+适用版本为 `2.0.2-alpha`。
+
+构建 Rust 扩展时会读取当前 Python 的 `EXT_SUFFIX` 和 Cargo 的目标目录。不同解释器需要分别构建。原生验证任务设置 `BLC_REQUIRE_NATIVE=1`，检查 C、C++、Cython 和 Rust 的实际后端与文件名。源码运行时，缺少对应扩展可使用 Python 实现，二进制加载失败会报告错误。
 
 Rust 构建通过 `CARGO_ENCODED_RUSTFLAGS` 传递路径映射，保留显式编译选项，避免用户目录或 Cargo 缓存路径嵌入原生模块；含空格的路径保持完整。Payload 在收录原生模块前检查 UTF-8/UTF-16 本机构建路径，发现残留则拒绝构建。
 
