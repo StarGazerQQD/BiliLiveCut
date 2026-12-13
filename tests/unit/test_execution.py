@@ -192,6 +192,28 @@ async def test_notification_shutdown_cancellation_keeps_executor_until_real_deli
     assert delivery._executor is None
 
 
+async def test_invalid_shutdown_budget_still_broadcasts_and_closes_services() -> None:
+    actions: list[str] = []
+
+    def budget() -> float:
+        raise OSError("unavailable timeout")
+
+    async def stop() -> None:
+        actions.append("stop")
+
+    supervisor = Supervisor(
+        [Service("source", stop=stop, request_stop=lambda: actions.append("source"))],
+        lambda: actions.append("global"),
+        shutdown_timeout_s=budget,
+    )
+    with pytest.raises(ExceptionGroup) as caught:
+        async with supervisor.running():
+            pass
+    assert str(caught.value.exceptions[0]) == "unavailable timeout"
+    assert actions == ["global", "source", "stop"]
+    assert not supervisor.shutdown_confirmed
+
+
 async def test_supervisor_broadcast_failure_still_notifies_and_closes_every_service() -> None:
     actions: list[str] = []
 
