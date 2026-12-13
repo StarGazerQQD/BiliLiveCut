@@ -33,8 +33,10 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 import sys
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -460,6 +462,15 @@ def check_distribution_config(audit: AuditResult) -> None:
     )
 
 
+def _python_sources(root: Path) -> Iterator[Path]:
+    ignored = {".git", ".venv", ".local", ".cache", ".tox", "__pycache__", "build", "dist", "node_modules"}
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [name for name in dirs if name not in ignored]
+        for name in files:
+            if name.endswith(".py"):
+                yield Path(folder) / name
+
+
 def check_model_single_source(audit: AuditResult) -> None:
     """检查模型定义是否只有一个来源。"""
     downloader = REPO_ROOT / "packaging" / "portable" / "src" / "blc_portable" / "engine_pack" / "downloader.py"
@@ -482,11 +493,7 @@ def check_model_single_source(audit: AuditResult) -> None:
         )
 
     # 检查无 legacy repo reference
-    for py_file in REPO_ROOT.rglob("*.py"):
-        if "build" in py_file.parts or "dist" in py_file.parts or "__pycache__" in py_file.parts:
-            continue
-        if py_file.suffix != ".py":
-            continue
+    for py_file in _python_sources(REPO_ROOT):
         ct = py_file.read_text(encoding="utf-8", errors="replace")
         if "iic/Fun-ASR-Nano" in ct and "FunAudioLLM" not in ct:
             audit.check(

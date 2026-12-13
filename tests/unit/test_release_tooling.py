@@ -21,6 +21,16 @@ if TYPE_CHECKING:
     from _pytest.monkeypatch import MonkeyPatch
 
 
+def test_model_audit_prunes_local_artifacts(tmp_path: Path) -> None:
+    from scripts.release_audit import _python_sources
+
+    for directory in ("app", ".local", "web/node_modules", ".venv", "src/build", "dist"):
+        folder = tmp_path / directory
+        folder.mkdir(parents=True)
+        (folder / "module.py").touch()
+    assert list(_python_sources(tmp_path)) == [tmp_path / "app/module.py"]
+
+
 def test_release_audit_checks_real_revision_expressions() -> None:
     from scripts import release_audit
 
