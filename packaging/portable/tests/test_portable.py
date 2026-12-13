@@ -99,6 +99,9 @@ class TestSourceSnapshot:
 
         report = extract_source(SOURCE_COMMIT_FULL, staging)
         verify_source_origin(staging, SOURCE_COMMIT_FULL)
+        actual = sorted(path.relative_to(staging).as_posix() for path in staging.rglob("*") if path.is_file())
+        assert report["files"] == actual
+        assert report["file_count"] == len(actual)
 
         assert report["source_commit_full"] == SOURCE_COMMIT_FULL
 
