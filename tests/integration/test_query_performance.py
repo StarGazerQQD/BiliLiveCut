@@ -316,6 +316,15 @@ def test_streamed_jobs_preserve_owner_stable_ties_and_limit(temp_db: None, limit
     assert job_store.list_jobs(limit, owner=owner) == expected[: max(1, min(limit, 500))]
 
 
+def test_same_timestamp_limit_keeps_insertion_order_across_index_keys(temp_db: None) -> None:
+    with get_session() as db:
+        for index in (99, 19, 49):
+            job = _job(index)
+            db.add(AppSetting(key=f"web_job:{job['id']}", value=json.dumps(job)))
+            db.flush()
+    assert job_store.list_jobs(2, owner="alice") == [_job(99), _job(19)]
+
+
 def test_lookalike_keys_do_not_count_as_jobs_or_media_locks(temp_db: None) -> None:
     from app.core.media_usage import media_in_use
 
