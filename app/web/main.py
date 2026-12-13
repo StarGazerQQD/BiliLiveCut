@@ -36,6 +36,7 @@ from app.web.routers.intro_template_router import router as intro_template_route
 from app.web.routers.monitor_router import monitor_router
 from app.web.routers.review_router import review_router
 from app.web.routers.subtitle_template_router import router as subtitle_template_router
+from app.web.security_headers import SECURITY_HEADERS, SecurityHeadersMiddleware
 from app.web.services import notifications as notifications_service
 from app.web.services import rooms as rooms_service
 
@@ -240,7 +241,9 @@ async def report_unexpected_error(request: Request, exc: Exception) -> JSONRespo
     logger.opt(exception=exc).error(
         "Web 请求失败 reference={} method={} path={}", reference, request.method, request.url.path
     )
-    return JSONResponse(status_code=500, content={"detail": f"服务处理失败，请查看日志，编号 {reference}"})
+    return JSONResponse(
+        status_code=500, content={"detail": f"服务处理失败，请查看日志，编号 {reference}"}, headers=SECURITY_HEADERS
+    )
 
 
 # ── 认证中间件(V0.1.8.2) ──────────────────────────────────────────────────
@@ -657,6 +660,7 @@ app.add_middleware(_RateLimitMiddleware)
 from app.web.request_limits import RequestBodyLimitMiddleware  # noqa: E402
 
 app.add_middleware(RequestBodyLimitMiddleware)
+app.add_middleware(SecurityHeadersMiddleware)
 
 app.include_router(api_router)
 app.include_router(review_router)

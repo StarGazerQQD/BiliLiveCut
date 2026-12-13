@@ -17,6 +17,25 @@ if TYPE_CHECKING:
     from _pytest.monkeypatch import MonkeyPatch
 
 
+def test_api_headers_cover_early_responses_and_preserve_docs(temp_db: None) -> None:
+    from app.web.main import app
+    from app.web.security_headers import SECURITY_HEADERS
+
+    with TestClient(app) as client:
+        for response, status in (
+            (client.get("/auth/status"), 200),
+            (client.get("/api/unknown-url"), 404),
+            (client.put("/api/settings", content=b"a", headers={"Content-Length": "99999999"}), 413),
+        ):
+            assert response.status_code == status
+            for key, value in SECURITY_HEADERS.items():
+                assert response.headers.get_list(key) == [value]
+        docs = client.get("/docs")
+        assert docs.status_code == 200
+        assert "content-security-policy" not in docs.headers
+        assert docs.headers["x-frame-options"] == "DENY"
+
+
 def test_dashboard_and_room_crud(temp_db: None, monkeypatch: MonkeyPatch) -> None:
     """概览、添加直播间(mock 取流)、调阈值等核心 API 正常工作。"""
     from app.sources.bilibili.client import BilibiliLiveClient, RoomInfo
