@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import io
 import sys
 import sysconfig
@@ -18,6 +19,26 @@ from scripts import run_ruff
 if TYPE_CHECKING:
     from _pytest.capture import CaptureFixture
     from _pytest.monkeypatch import MonkeyPatch
+
+
+def test_release_audit_checks_real_revision_expressions() -> None:
+    from scripts import release_audit
+
+    result = release_audit.AuditResult()
+    release_audit.check_resolved_revision(result)
+    assert result.passed and not result.failed
+    for main, child in (
+        ("e.requested_revision", "s.resolved_revision"),
+        ("e.resolved_revision", "s.requested_revision"),
+        ("e.resolved_revision", "e.resolved_revision"),
+        ("e.resolved_revision or e.requested_revision", "s.resolved_revision"),
+    ):
+        source = (
+            "def _get_engines_for_build():  # resolved_revision\n"
+            f"    return {{'engine_id': e.id, 'model_id': e.repository, 'revision': {main}, "
+            f"'sub_models': [{{'model_id': s.repository, 'revision': {child}}}]}}"
+        )
+        assert not release_audit._builder_revisions_locked(ast.parse(source))
 
 
 def test_tracked_ruff_scope_includes_previously_missed_files() -> None:
