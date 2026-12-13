@@ -117,10 +117,21 @@ def check_browser(
             change.get_by_label("当前密码", exact=False).fill(password)
             change.get_by_label("新密码", exact=False).fill(changed)
             change.get_by_role("button", name="保存修改", exact=True).click()
-            expect(relogin).to_be_visible()
-            relogin.get_by_label("密码", exact=True).fill(changed)
-            relogin.get_by_role("button", name="进入工作台").click()
-            expect(relogin).not_to_be_visible()
+
+            def login_after_signout() -> None:
+                # 主动结束身份后不得保留后台内容，只有被动失效才允许在原页面继续。
+                welcome = page.get_by_role("heading", name="欢迎回来", exact=True)
+                settings = page.get_by_role("heading", name="设置中心", exact=True)
+                expect(welcome).to_be_visible()
+                expect(relogin).to_have_count(0)
+                expect(settings).to_have_count(0)
+                page.get_by_label("密码", exact=True).fill(changed)
+                page.get_by_role("button", name="进入工作台").click()
+                expect(welcome).not_to_be_visible()
+                expect(settings).to_be_visible()
+
+            expect(page.get_by_text("密码已更新，请重新登录。", exact=True)).to_be_visible()
+            login_after_signout()
 
             # 跨标签页换发 Cookie 后，首次写入携带旧 CSRF 时应刷新状态并要求手动重试。
             result = context.request.post(
@@ -135,10 +146,7 @@ def check_browser(
             logout()
             expect(page.get_by_text("登录状态已更新", exact=False)).to_be_visible()
             logout()
-            expect(relogin).to_be_visible()
-            relogin.get_by_label("密码", exact=True).fill(changed)
-            relogin.get_by_role("button", name="进入工作台").click()
-            expect(relogin).not_to_be_visible()
+            login_after_signout()
             page.reload()
             expect(page.get_by_role("heading", name="设置中心", exact=True)).to_be_visible()
             assert page.evaluate(
