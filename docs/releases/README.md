@@ -2,7 +2,7 @@
 
 使用方式和参数以当前指南为准；历史更新描述当时行为，不作为旧配置或数据库可迁移的承诺。
 
-- [当前版本更新](../../CHANGELOG.md)
+- [v0.2.0.2-Alpha 当前版本更新](../../CHANGELOG.md)
 - [历史版本索引](../changelog/CHANGELOG_INDEX.md)按系列列出每个版本，点击文件名可阅读该系列的完整记录。
 - [第三方模型声明](../../packaging/portable/licenses/THIRD_PARTY_NOTICES.md)：模型与依赖的许可边界。
 
@@ -10,6 +10,6 @@
 
 ## v0.2.0.1-Alpha
 
-[阅读完整更新日志](../changelog/CHANGELOG_PRE_0.2.0.md) · [查看发布附件](https://github.com/StarGazerQQD/BiliLiveCut/releases/tag/v0.2.0.1-Alpha)
+[阅读完整更新日志](../../CHANGELOG.md#v0201-alpha) · [查看发布附件](https://github.com/StarGazerQQD/BiliLiveCut/releases/tag/v0.2.0.1-Alpha)
 
 这一版修复了审片队列点击“下一页”仍停在第一页的问题。模型输出未通过校验时，可以分别查看采用版本和本次草稿，并在“校验问题”中查看重试结果。Windows Lite 和 Full 的新安装移除了 `orjson` 和 `aiofiles`，复用旧环境时请参阅[便携版依赖变更说明](../development/portable-dependencies.md)。

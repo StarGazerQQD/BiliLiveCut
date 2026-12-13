@@ -24,13 +24,29 @@ def test_write_index_keeps_preexisting_archive_series(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    _write_index(tmp_path, "0.1.18")
+    _write_index(tmp_path, "0.1.18", ["V0.1.18"])
 
     index = (tmp_path / "CHANGELOG_INDEX.md").read_text(encoding="utf-8")
     assert "| 0.1.18 | [`../../CHANGELOG.md`](../../CHANGELOG.md) | 当前版本 |" in index
     assert "| 0.1.17 | [`CHANGELOG_PRE_0.1.17.md`](CHANGELOG_PRE_0.1.17.md) | V0.1.17.4 |" in index
     assert "| 0.1.13 | [`CHANGELOG_PRE_0.1.13.md`](CHANGELOG_PRE_0.1.13.md) | V0.1.13.2 |" in index
     assert "| 0.1.11 | [`CHANGELOG_PRE_0.1.11.md`](CHANGELOG_PRE_0.1.11.md) | V0.1.11 |" in index
+
+
+def test_current_series_indexes_all_patch_versions_without_duplicate_archive(tmp_path: Path) -> None:
+    changelog = tmp_path / "CHANGELOG.md"
+    content = "# Changelog\n\n## V0.2.0.2 Alpha\n\n## V0.2.0.1 Alpha\n\n## V0.2.0 Alpha\n"
+    changelog.write_text(content, encoding="utf-8")
+    archive(tmp_path)
+    directory = tmp_path / "docs" / "changelog"
+    index = directory / "CHANGELOG_INDEX.md"
+    original = index.read_text(encoding="utf-8")
+    assert "当前版本系列（V0.2.0.2, V0.2.0.1, V0.2.0）" in original
+    assert changelog.read_text(encoding="utf-8") == content
+    assert not (directory / "CHANGELOG_PRE_0.2.0.md").exists()
+    assert check(tmp_path) == 0
+    index.write_text(original.replace("V0.2.0.1, ", ""), encoding="utf-8")
+    assert check(tmp_path) == 1
 
 
 def test_minor_release_archives_full_history_and_validates_links(tmp_path: Path) -> None:
