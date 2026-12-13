@@ -289,6 +289,8 @@ def delete_candidate(candidate_id: int) -> None:
     from app.db.entities import FinalClip, HighlightEvent, HotspotEvent, SegmentTask, ThresholdFeedback
 
     with get_session() as db:
+        if db.get_bind().dialect.name == "sqlite":
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
         cand = db.get(HighlightCandidate, candidate_id)
         if cand is None:
             return

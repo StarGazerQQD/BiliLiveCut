@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 from app.core.paths import session_upload_dir
 from app.db.entities import CandidateStatus, ClipStatus, FinalClip, HighlightCandidate
@@ -47,6 +51,36 @@ def test_batch_publish_resolves_only_unambiguous_candidate_clip(temp_db: None) -
     directory = session_upload_dir(None)
     assert json.loads((directory / "clip_10.json").read_bytes())["candidate_id"] == 1
     assert not (directory / "clip_1.json").exists()
+
+
+def test_delete_excludes_competing_writer_through_reference_checks(temp_db: None) -> None:
+    from app.db.session import engine
+    from app.web.services.candidates import delete_candidate
+
+    with get_session() as db:
+        db.add(_candidate(1))
+    assert engine.url.database
+    with closing(sqlite3.connect(engine.url.database, timeout=0)) as writer:
+        checks = 0
+
+        def probe_writer(*, statement: str, **_kwargs: object) -> None:
+            nonlocal checks
+            if statement.startswith("SELECT"):
+                with pytest.raises(sqlite3.OperationalError) as error:
+                    writer.execute("BEGIN IMMEDIATE")
+                assert error.value.sqlite_errorcode == sqlite3.SQLITE_BUSY
+                checks += 1
+
+        event.listen(engine, "before_cursor_execute", probe_writer, named=True)
+        try:
+            delete_candidate(1)
+        finally:
+            event.remove(engine, "before_cursor_execute", probe_writer)
+        assert checks > 1
+        writer.execute("BEGIN IMMEDIATE")
+        writer.rollback()
+    with get_session() as db:
+        assert db.get(HighlightCandidate, 1) is None
 
 
 def test_delete_preserves_references_and_continues_with_unlinked_candidates(temp_db: None) -> None:
