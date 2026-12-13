@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from datetime import datetime, timedelta
@@ -71,6 +72,52 @@ def _write_scorer(root: Path, plugin_id: str, *, implementation: str) -> Path:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("hook", ["score", "feedback"])
+async def test_disable_preserves_scorer_while_sync_hook_runs(temp_db: None, tmp_path: Path, hook: str) -> None:
+    _write_scorer(
+        tmp_path,
+        "scorer",
+        implementation="""from threading import Event
+from app.plugins import BasePlugin, HighlightScoringResult
+
+class Plugin(BasePlugin):
+    started = Event()
+    finish = Event()
+    def score_highlight(self, request):
+        self.started.set()
+        assert self.finish.wait(10)
+        return HighlightScoringResult(requested_mode="champion",effective_mode="champion",champion_version=7,champion_probability=0.9,champion_threshold=0.6)
+    def record_highlight_feedback(self, feedback):
+        self.started.set()
+        assert self.finish.wait(10)
+""",
+    )
+    manager = PluginManager(tmp_path)
+    await manager.start()
+    await manager.set_enabled("scorer", True)
+    record = manager._records["scorer"]
+    plugin = record.instance
+    module = record.module_name
+    assert plugin is not None and module is not None
+    pending = asyncio.create_task(
+        asyncio.to_thread(manager.score_highlight, _request())
+        if hook == "score"
+        else asyncio.to_thread(manager.record_highlight_feedback, _feedback())
+    )
+    try:
+        assert await asyncio.to_thread(plugin.started.wait, 5)
+        with pytest.raises(PluginStateError, match="同步钩子"):
+            await manager.set_enabled("scorer", False)
+        assert module in sys.modules and record.instance is plugin
+    finally:
+        plugin.finish.set()
+        result = await pending
+    assert result is not None and result.error is None
+    await manager.set_enabled("scorer", False)
+    assert module not in sys.modules
+    await manager.stop()
+
+
 async def test_highlight_scorer_loads_sibling_package_and_is_cleaned_up(
     temp_db: None,
     tmp_path: Path,

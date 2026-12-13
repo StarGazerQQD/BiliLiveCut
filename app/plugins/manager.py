@@ -10,9 +10,11 @@ import math
 import re
 import stat
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Lock
 from types import ModuleType
 from typing import cast
 
@@ -72,6 +74,22 @@ class _PluginRecord:
     module_name: str | None = None
     module_names: tuple[str, ...] = ()
     error: str | None = None
+    hook_lock: Lock = field(default_factory=Lock)
+    running_hooks: int = 0
+    stopping: bool = False
+
+    @contextmanager
+    def synchronous_hook(self, instance: BiliLiveCutPlugin) -> Iterator[None]:
+        """对同一实例登记同步调用，第三方代码运行期间不持锁。"""
+        with self.hook_lock:
+            if self.stopping or self.instance is not instance:
+                raise PluginStateError("插件已停用或正在停用")
+            self.running_hooks += 1
+        try:
+            yield
+        finally:
+            with self.hook_lock:
+                self.running_hooks -= 1
 
     @property
     def loaded(self) -> bool:
@@ -262,7 +280,8 @@ class PluginManager:
         if instance is None or not isinstance(instance, HighlightScoringPlugin):
             return HighlightDispatch(plugin_id=record.manifest.id, error="已启用插件不满足高光评分契约")
         try:
-            prediction = instance.score_highlight(request)
+            with record.synchronous_hook(instance):
+                prediction = instance.score_highlight(request)
             if not isinstance(prediction, HighlightScoringResult):
                 raise TypeError("score_highlight 必须返回 HighlightScoringResult")
             return HighlightDispatch(plugin_id=record.manifest.id, prediction=prediction)
@@ -290,7 +309,8 @@ class PluginManager:
                 error="已启用插件不满足高光评分反馈契约",
             )
         try:
-            instance.record_highlight_feedback(feedback)
+            with record.synchronous_hook(instance):
+                instance.record_highlight_feedback(feedback)
             return HighlightFeedbackDispatch(plugin_id=feedback.plugin_id, delivered=True)
         except Exception as exc:
             error = safe_exception_summary(exc)
@@ -356,7 +376,9 @@ class PluginManager:
             accepting_sources = False
             if "live_source" in record.manifest.capabilities:
                 self.sources.register_many(record.manifest.id, pending_sources)
-            record.instance = instance
+            with record.hook_lock:
+                record.stopping = False
+                record.instance = instance
             record.schema = schema
             record.module_name = module_name
             record.module_names = module_names
@@ -412,13 +434,24 @@ class PluginManager:
             raise PluginStateError(f"插件 {record.manifest.id} 启用失败: {record.error}") from exc
 
     async def _deactivate(self, record: _PluginRecord) -> None:
-        instance = record.instance
+        with record.hook_lock:
+            if record.running_hooks:
+                raise PluginStateError("插件仍在执行同步钩子，请稍后重试停用")
+            record.stopping = True
+            instance = record.instance
         try:
             await self.sources.unregister_owner(record.manifest.id)
         except (SourceError, TimeoutError) as exc:
+            with record.hook_lock:
+                record.stopping = False
             record.error = "直播源尚未完成收尾，插件模块保留，请重试停用"
             raise PluginStateError(record.error) from exc
-        record.instance = None
+        except asyncio.CancelledError:
+            with record.hook_lock:
+                record.stopping = False
+            raise
+        with record.hook_lock:
+            record.instance = None
         record.schema = ()
         try:
             if instance is not None:
