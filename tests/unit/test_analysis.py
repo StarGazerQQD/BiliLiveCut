@@ -163,7 +163,7 @@ def test_snap_to_silence() -> None:
     assert snap_to_silence(7.0, [], max_shift_s=5.0) == 7.0
 
 
-def test_scoring_config_defaults() -> None:
+def test_scoring_config_defaults(temp_db: None) -> None:
     """评分配置可加载,且含必要字段。"""
     from app.analysis.scoring_config import get_scoring_config
 
@@ -171,6 +171,18 @@ def test_scoring_config_defaults() -> None:
     assert "volume" in cfg.weights
     assert cfg.pre_roll_s > 0
     assert 0 <= cfg.iou_threshold <= 1
+
+
+def test_danmaku_baseline_keeps_buckets_across_batches_and_excludes_window_edges(temp_db: None) -> None:
+    from app.analysis.highlight import _danmaku_baseline
+    from app.db.entities import Danmaku
+    from app.db.session import get_session
+
+    start = datetime.now(UTC)
+    with get_session() as db:
+        for offset in [0, 30] + [31] * 513 + [41] * 3 + [91] * 7:
+            db.add(Danmaku(session_id=17, room_id=1, ts=start + timedelta(seconds=offset), content="样本"))
+    assert _danmaku_baseline(17, start, start, start + timedelta(seconds=30)) == (0.7, 523)
 
 
 def test_danmaku_baseline_accepts_sqlmodel_scalar_rows(temp_db: None) -> None:
