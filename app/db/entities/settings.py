@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlmodel import Field, SQLModel
+from sqlalchemy.sql.elements import ColumnElement
+from sqlmodel import Field, SQLModel, col
 
 from app.db.entities.base import UTC_DATETIME, utcnow
 
@@ -35,6 +36,19 @@ class AppSetting(SQLModel, table=True):
     key: str = Field(primary_key=True, description="配置键")
     value: str = Field(default="", description="配置值(字符串)")
     updated_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME)
+
+    @classmethod
+    def key_prefix(cls, prefix: str) -> ColumnElement[bool]:
+        """对使用二进制排序的主键按字面前缀扫描，避免 LIKE 通配和大小写折叠。"""
+        if not prefix:
+            raise ValueError("查询前缀不能为空")
+        key = col(cls.key)
+        for index in range(len(prefix) - 1, -1, -1):
+            code = ord(prefix[index])
+            if code < 0x10FFFF:
+                upper = prefix[:index] + chr(0xE000 if code == 0xD7FF else code + 1)
+                return (key >= prefix) & (key < upper)
+        return key >= prefix
 
 
 class SystemLog(SQLModel, table=True):

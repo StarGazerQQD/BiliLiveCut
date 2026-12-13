@@ -58,7 +58,7 @@ def has_saved_asr(db: Session, task: SegmentTask) -> bool:
     return (
         db.execute(
             select(AppSetting.key).where(
-                AppSetting.key.startswith(f"asr_checkpoint:v1:{task.id}:"),
+                AppSetting.key_prefix(f"asr_checkpoint:v1:{task.id}:"),
                 AppSetting.key.endswith(":raw"),
             )
         ).first()

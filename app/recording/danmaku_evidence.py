@@ -67,6 +67,6 @@ def freeze_evidence(db: Session, session_id: int) -> None:
 def freeze_interrupted_captures() -> None:
     """旧 writer 清算及 journal 重放后，冻结没有正式执行记录的遗留连接。"""
     with get_session() as db:
-        rows = db.exec(select(AppSetting.key).where(AppSetting.key.startswith("session_danmaku:"))).all()
+        rows = db.exec(select(AppSetting.key).where(AppSetting.key_prefix("session_danmaku:"))).all()
         for key in rows:
             freeze_evidence(db, int(key.split(":", 1)[1]))

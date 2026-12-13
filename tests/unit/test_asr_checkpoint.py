@@ -49,6 +49,18 @@ def seed() -> TaskLease:
     return claim()
 
 
+def test_settings_key_prefix_is_literal_and_case_sensitive(temp_db: None) -> None:
+    prefix = "audit_%:"
+    with get_session() as db:
+        for key in (prefix, prefix + "1", "auditX%:1", "audit_x:2", "AUDIT_%:1", "audit_%;"):
+            db.add(AppSetting(key=key, value="test"))
+        db.flush()
+        keys = db.exec(select(AppSetting.key).where(AppSetting.key_prefix(prefix)).order_by(AppSetting.key)).all()
+        assert keys == [prefix, prefix + "1"]
+        with pytest.raises(ValueError, match="前缀"):
+            AppSetting.key_prefix("")
+
+
 def test_raw_checkpoint_preserves_fields_and_rejects_old_lease(temp_db: None, pcm_wav: Path) -> None:
     lease = seed()
     first = ASRCheckpoint(lease, str(pcm_wav), asr_worker_settings(), "prompt", None, no_cancel)

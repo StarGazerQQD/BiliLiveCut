@@ -252,7 +252,7 @@ def _digest(step: SummaryStep | None) -> str:
 def _steps(db: Session, session_id: int) -> dict[int, SummaryStep]:
     return {
         s.segment_id: s
-        for row in db.exec(select(AppSetting).where(AppSetting.key.startswith(f"{_STEP}{session_id}:"))).all()
+        for row in db.exec(select(AppSetting).where(AppSetting.key_prefix(f"{_STEP}{session_id}:"))).all()
         for s in [SummaryStep.model_validate_json(row.value)]
     }
 
@@ -345,9 +345,7 @@ def claim_pending_segment_summary() -> SegmentSummaryClaim | None:
     with get_session() as db:
         if db.get_bind().dialect.name == "sqlite":
             db.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        rows = db.exec(
-            select(AppSetting).where(AppSetting.key.startswith(_QUEUE)).order_by(AppSetting.updated_at)
-        ).all()
+        rows = db.exec(select(AppSetting).where(AppSetting.key_prefix(_QUEUE)).order_by(AppSetting.updated_at)).all()
         for row in rows:
             queue = SummaryQueue.model_validate_json(row.value)
             if queue.status != "pending" or (queue.retry_at is not None and queue.retry_at > now):
@@ -643,12 +641,12 @@ def release_segment_summary(claim: SegmentSummaryClaim, *, failed: bool = False)
 def recover_segment_summaries() -> None:
     """服务持有独占身份后恢复遗留领取，不创建新的模型操作。"""
     with get_session() as db:
-        for row in db.exec(select(AppSetting).where(AppSetting.key.startswith(_STEP))).all():
+        for row in db.exec(select(AppSetting).where(AppSetting.key_prefix(_STEP))).all():
             step = SummaryStep.model_validate_json(row.value)
             if step.status == "running":
                 step.status, step.lease = "pending", uuid4().hex
                 _put(db, row.key, step)
-        for row in db.exec(select(AppSetting).where(AppSetting.key.startswith(_QUEUE))).all():
+        for row in db.exec(select(AppSetting).where(AppSetting.key_prefix(_QUEUE))).all():
             queue = SummaryQueue.model_validate_json(row.value)
             if queue.status == "running":
                 queue.status = "pending"
@@ -665,7 +663,7 @@ def compensate_segment_summaries(*, after_key: str = "", limit: int = 16) -> str
         rows = db.exec(
             select(AppSetting)
             .where(
-                AppSetting.key.startswith(_QUEUE),
+                AppSetting.key_prefix(_QUEUE),
                 AppSetting.key > after_key,
             )
             .order_by(AppSetting.key)

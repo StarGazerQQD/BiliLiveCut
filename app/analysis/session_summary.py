@@ -249,7 +249,7 @@ def recover_running_session_summary_requests() -> int:
     with _SUMMARY_LOCK, get_session() as db:
         if db.get_bind().dialect.name == "sqlite":
             db.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        rows = db.exec(select(AppSetting).where(AppSetting.key.startswith(_REQUEST_PREFIX))).all()
+        rows = db.exec(select(AppSetting).where(AppSetting.key_prefix(_REQUEST_PREFIX))).all()
         for row in rows:
             payload = _decode_request(row.value)
             if payload.get("version") != _REQUEST_VERSION:
@@ -283,7 +283,7 @@ def claim_pending_session_summary() -> SessionSummaryClaim | None:
         if db.get_bind().dialect.name == "sqlite":
             db.connection().exec_driver_sql("BEGIN IMMEDIATE")
         rows = db.exec(
-            select(AppSetting).where(AppSetting.key.startswith(_REQUEST_PREFIX)).order_by(AppSetting.updated_at.asc())
+            select(AppSetting).where(AppSetting.key_prefix(_REQUEST_PREFIX)).order_by(AppSetting.updated_at.asc())
         ).all()
         for row in rows:
             payload = _decode_request(row.value)

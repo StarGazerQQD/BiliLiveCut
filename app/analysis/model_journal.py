@@ -103,7 +103,7 @@ class ModelRequestJournal:
             row = db.get(AppSetting, key)
             if row is None:
                 existing = db.exec(
-                    select(AppSetting.key).where(AppSetting.key.startswith(f"{_PREFIX}{operation_id}:")).limit(1)
+                    select(AppSetting.key).where(AppSetting.key_prefix(f"{_PREFIX}{operation_id}:")).limit(1)
                 ).first()
                 if existing is not None:
                     raise ModelJournalError("模型操作预算缺失，禁止重新授予已发送操作的额度")

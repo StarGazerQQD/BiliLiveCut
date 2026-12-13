@@ -98,7 +98,7 @@ def all_intents(db: Session) -> list[RecordingIntent]:
     """返回所有已持久接受的请求。"""
     return [
         RecordingIntent.model_validate_json(row.value)
-        for row in db.exec(select(AppSetting).where(AppSetting.key.startswith(INTENT_PREFIX))).all()
+        for row in db.exec(select(AppSetting).where(AppSetting.key_prefix(INTENT_PREFIX))).all()
     ]
 
 
@@ -106,7 +106,7 @@ def pending_executions(db: Session) -> list[RecordingExecution]:
     """返回尚未完成清算的正式场次。"""
     records = [
         RecordingExecution.model_validate_json(row.value)
-        for row in db.exec(select(AppSetting).where(AppSetting.key.startswith(SESSION_PREFIX))).all()
+        for row in db.exec(select(AppSetting).where(AppSetting.key_prefix(SESSION_PREFIX))).all()
     ]
     return [record for record in records if not record.settled]
 

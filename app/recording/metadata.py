@@ -161,9 +161,7 @@ def session_title_at(db: Session, session_id: int, observed_at: datetime | None 
     instant = observed_at.replace(tzinfo=UTC) if observed_at.tzinfo is None else observed_at
     title = metadata.start_title
     rows = db.exec(
-        select(AppSetting)
-        .where(AppSetting.key.startswith(f"session_title_change:{session_id}:"))
-        .order_by(AppSetting.key)
+        select(AppSetting).where(AppSetting.key_prefix(f"session_title_change:{session_id}:")).order_by(AppSetting.key)
     ).all()
     for row in rows:
         observation = read_metadata(db, row.key, TitleObservation)
