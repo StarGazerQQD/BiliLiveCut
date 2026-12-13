@@ -32,6 +32,12 @@ if TYPE_CHECKING:
     from pytest import MonkeyPatch
 
 
+def test_clip_duration_accepts_the_schema_minimum() -> None:
+    assert Settings(_env_file=None, clip_max_duration_s=5).clip_max_duration_s == 5
+    with pytest.raises(ValueError, match="clip_max_duration_s"):
+        Settings(_env_file=None, clip_max_duration_s=4)
+
+
 def test_registry_covers_every_core_runtime_field_without_secrets(temp_db: None) -> None:
     response = save_configuration(
         ConfigurationChange(

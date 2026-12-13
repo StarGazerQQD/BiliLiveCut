@@ -455,10 +455,6 @@ class Settings(BaseSettings):
                 f"asr_review_risk_threshold 必须在 0.0 ~ 1.0 之间,当前值: {self.asr_review_risk_threshold}"
             )
 
-        # clip_max_duration_s 必须大于 5 秒
-        if self.clip_max_duration_s <= 5:
-            raise ValueError(f"clip_max_duration_s 必须大于 5 秒,当前值: {self.clip_max_duration_s}")
-
         # upload_max_retries 必须 >= 0
         if self.upload_max_retries < 0:
             raise ValueError(f"upload_max_retries 必须 >= 0,当前值: {self.upload_max_retries}")
