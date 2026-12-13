@@ -1925,6 +1925,8 @@ def _call_text_routes(
     with call_budget.operation():
         call_budget.note_failure(None)
         for provider in provs.active_providers(capability):
+            call_budget.note_failure(None)
+            before_route = call_budget.request_count
             deepseek_search = provider.deepseek_search_enabled and (capability != "trends" or search)
             search_param = provider.web_search_param.strip() if search and not deepseek_search else ""
             extra = _low_reasoning_options(provider)
@@ -1974,6 +1976,14 @@ def _call_text_routes(
                 if exc.code in {"attempt_budget", "deadline", "daily_budget", "unauthorized"}:
                     return None
             except (EmptyLLMResponseError, ModelCapacityError, OpenAIError, httpx.HTTPError) as exc:
+                if isinstance(exc, ModelCapacityError):
+                    call_budget.note_failure("context_unavailable")
+                elif isinstance(exc, EmptyLLMResponseError):
+                    call_budget.note_failure("empty_response")
+                elif call_budget.request_count > before_route:
+                    call_budget.note_failure(call_budget.attempts[-1].error or "provider_error")
+                else:
+                    call_budget.note_failure("provider_error")
                 logger.opt(exception=exc).warning(
                     "模型调用失败 operation={} provider={} model={}，尝试下一已配置路由: {}",
                     call_budget.operation_id,
