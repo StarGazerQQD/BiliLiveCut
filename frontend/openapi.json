@@ -6798,6 +6798,8 @@
           "auto_publish_threshold": {
             "anyOf": [
               {
+                "maximum": 1.0,
+                "minimum": 0.0,
                 "type": "number"
               },
               {
@@ -6864,6 +6866,8 @@
           "highlight_threshold": {
             "anyOf": [
               {
+                "maximum": 1.0,
+                "minimum": 0.0,
                 "type": "number"
               },
               {
@@ -7166,7 +7170,7 @@
   },
   "info": {
     "title": "BiliLiveCut 控制台",
-    "version": "0.2.0.1-alpha"
+    "version": "2.0.2-alpha"
   },
   "openapi": "3.1.0",
   "paths": {

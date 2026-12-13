@@ -202,17 +202,7 @@ export function SchemaFields({
               key={key}
               field={field}
               value={current[key] ?? child.default}
-              onChange={(next) =>
-                onChange({
-                  ...current,
-                  [key]:
-                    child.type === "number" || child.type === "integer"
-                      ? next === ""
-                        ? ""
-                        : Number(next)
-                      : next,
-                })
-              }
+              onChange={(next) => onChange({ ...current, [key]: next })}
               disabled={disabled}
             />
           );
@@ -283,12 +273,7 @@ export function SchemaFields({
     <FormField
       field={field}
       value={value}
-      onChange={(next) => {
-        if (schema.type === "object") onChange(next);
-        else if (schema.type === "array")
-          onChange(String(next).split("\n").filter(Boolean));
-        else onChange(next);
-      }}
+      onChange={onChange}
       disabled={disabled}
     />
   );
@@ -321,10 +306,13 @@ export function normalizeSchema(
       ]),
     );
   }
-  if (schema.type === "array")
-    return (Array.isArray(value) ? value : []).map((item) =>
+  if (schema.type === "array") {
+    const items =
+      typeof value === "string" ? value.split(/\r?\n/).filter(Boolean) : value;
+    return (Array.isArray(items) ? items : []).map((item) =>
       normalizeSchema(obj(schema.items), item, root),
     );
+  }
   if (schema.type === "number" || schema.type === "integer") {
     if (value === "" || !Number.isFinite(Number(value)))
       throw new Error("数值配置必须为有效数字");

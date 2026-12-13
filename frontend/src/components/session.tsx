@@ -118,6 +118,7 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
   useEffect(() => {
     const identity = (event: Event) => {
       if ((event as CustomEvent<{ clear: boolean }>).detail.clear) {
+        setEntered(false);
         cache.clear();
         clearDrafts();
       }

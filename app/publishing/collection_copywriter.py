@@ -14,12 +14,28 @@
 
 from __future__ import annotations
 
-import json
 import re
 
 from loguru import logger
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app.analysis.llm import call_text, is_llm_enabled
+from app.analysis.llm import call_text, extract_json, is_llm_enabled
+
+
+class _Chapter(BaseModel):
+    model_config = ConfigDict(strict=True, str_strip_whitespace=True, str_min_length=1)
+    ts: str = Field(pattern=r"^[0-9]{2,}:[0-5][0-9]:[0-5][0-9]$")
+    title: str
+
+
+class _CollectionCopy(BaseModel):
+    model_config = ConfigDict(strict=True, str_strip_whitespace=True, str_min_length=1)
+    title: str
+    description: str
+    summary: str
+    cover_title: str
+    chapters: list[_Chapter]
+    tags: str | list[str]
 
 
 def generate_copywriter(
@@ -86,18 +102,15 @@ def _llm_copywriter(
 {{"summary":"...","title":"...","description":"...","chapters":[{{"ts":"HH:MM:SS","title":"..."}},...],"tags":"...","cover_title":"..."}}
 只输出 JSON,不要其他内容。""".strip()
 
+    raw = call_text(prompt, capability="copywriting")
+    if raw is None:
+        return None
     try:
-        raw = call_text(prompt, capability="copywriting")
-        if raw is None:
-            return None
-        match = re.search(r"\{[\s\S]*\}", raw)
-        if match:
-            return json.loads(match.group(0))
-        logger.warning("LLM 合集文案返回非 JSON: {}", raw[:200])
+        copy = _CollectionCopy.model_validate(extract_json(raw))
+    except ValidationError:
+        logger.warning("模型合集文案字段缺失或格式无效，使用规则文案")
         return None
-    except Exception as exc:
-        logger.warning("LLM 合集文案生成失败: {}", exc)
-        return None
+    return copy.model_dump()
 
 
 def _fallback_copywriter(
@@ -172,7 +185,7 @@ def generate_copywriter_for_topic(topic_id: int) -> dict[str, object] | None:
             .where(
                 HighlightTopic.topic_id == topic_id,
             )
-            .order_by(HighlightTopic.sort_order.asc())
+            .order_by(HighlightTopic.sort_order.asc(), HighlightTopic.created_at.asc())
         ).all()
 
         event_summaries = []
@@ -180,9 +193,11 @@ def generate_copywriter_for_topic(topic_id: int) -> dict[str, object] | None:
         for link in links:
             event = db.get(HighlightEvent, link.event_id)
             cand = db.get(HighlightCandidate, event.candidate_id) if event else None
-            if cand is None:
+            if cand is None or event is None:
                 continue
-            dur = (cand.end_ts - cand.start_ts).total_seconds() if cand.start_ts and cand.end_ts else 30
+            start = event.adjusted_start_ts or cand.start_ts
+            end = event.adjusted_end_ts or cand.end_ts
+            dur = (end - start).total_seconds() if start and end else 0
             total_dur += dur
             event_summaries.append(
                 {
@@ -190,7 +205,7 @@ def generate_copywriter_for_topic(topic_id: int) -> dict[str, object] | None:
                     "score": cand.highlight_score,
                     "reason": cand.reason or "",
                     "asr_text": event.asr_text or "",
-                    "duration_s": round(dur, 1),
+                    "duration_s": dur,
                 }
             )
 

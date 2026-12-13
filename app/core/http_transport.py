@@ -71,16 +71,25 @@ async def _read_response(response: httpx.Response, scope: _RequestScope | None) 
         received += len(chunk)
         if received > scope.max_response_bytes:
             raise HTTPResponseTooLarge("模型网络响应超过大小上限")
+        if decoder is None:
+            body.extend(chunk)
+            continue
         try:
-            # zlib 的 max_length 在解压分配前生效，不先展开完整压缩块。
-            body.extend(
-                decoder.decompress(chunk, scope.max_response_bytes - len(body) + 1) if decoder is not None else chunk
-            )
+            # 多个 gzip 成员共享解码预算，限制每次传入的尾部数据复制量。
+            for start in range(0, len(chunk), 16384):
+                pending = chunk[start : start + 16384]
+                while pending:
+                    if decoder.eof:
+                        if time.monotonic() >= scope.deadline:
+                            raise HTTPRequestDeadline("模型请求超过绝对时间预算")
+                        decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                    body.extend(decoder.decompress(pending, scope.max_response_bytes - len(body) + 1))
+                    if len(body) > scope.max_response_bytes:
+                        raise HTTPResponseTooLarge("模型解码正文超过大小上限")
+                    pending = decoder.unused_data
         except zlib.error as exc:
             raise HTTPResponseInvalid("模型响应压缩格式无效") from exc
-        if len(body) > scope.max_response_bytes:
-            raise HTTPResponseTooLarge("模型解码正文超过大小上限")
-    if decoder is not None and (not decoder.eof or decoder.unused_data):
+    if decoder is not None and not decoder.eof:
         raise HTTPResponseInvalid("模型压缩响应不完整或包含额外数据")
     return bytes(body)
 

@@ -124,7 +124,7 @@ def get_session_titles(session_id: int) -> dict[str, object]:
         snapshot = read_metadata(db, f"session_metadata:{session_id}", SessionMetadata)
         rows = db.exec(
             select(AppSetting)
-            .where(AppSetting.key.startswith(f"session_title_change:{session_id}:"))
+            .where(AppSetting.key_prefix(f"session_title_change:{session_id}:"))
             .order_by(AppSetting.key)
         ).all()
         changes = []

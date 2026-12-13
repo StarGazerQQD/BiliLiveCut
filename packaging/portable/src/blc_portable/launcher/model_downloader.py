@@ -138,7 +138,9 @@ def _discard_damaged_downloads(staging_root: Path, target_dir: Path, engine_def:
     """避免 SDK 根据旧 ETag 复用已证实损坏的暂存文件。"""
     for relative in _damaged_locked_files(target_dir, engine_def):
         damaged = target_dir / relative
-        if not damaged.resolve().is_relative_to(staging_root.resolve()):
+        if not target_dir.resolve().is_relative_to(staging_root.resolve()) or not damaged.resolve().is_relative_to(
+            target_dir.resolve()
+        ):
             raise ValueError("模型文件位于下载暂存区之外")
         damaged.unlink()
 
@@ -194,27 +196,6 @@ def _download_hf_model(
     download_hf_snapshot(repo_id, target_dir, revision, mirror)
 
 
-# ── ModelScope 下载 ───────────────────────────────────────
-
-
-def _download_ms_model(
-    model_id: str,
-    target_dir: Path,
-    revision: str = "v2.0.4",
-) -> None:
-    """从 ModelScope 下载单个模型。
-
-    使用 modelscope 的 snapshot_download。
-
-    :param model_id: 模型 ID。
-    :param target_dir: 目标目录。
-    :param revision: 版本。
-    :raises ImportError: modelscope 未安装时。
-    :raises RuntimeError: 下载失败时。
-    """
-    download_ms_snapshot(model_id, target_dir, revision, MODELSCOPE_MIRRORS[0])
-
-
 # ── 进度显示 ──────────────────────────────────────────────
 
 
@@ -241,11 +222,27 @@ def _download_locked_model(engine_id: str, hub: str, model_id: str, target_dir: 
         endpoints = MODELSCOPE_MIRRORS
 
         def download(endpoint: str) -> None:
-            _download_ms_model(model_id, target_dir, revision or "v2.0.4")
+            download_ms_snapshot(model_id, target_dir, revision, endpoint)
 
     else:
         raise RuntimeError(f"Unsupported model hub for {engine_id}: {hub}")
     download_with_retry(engine=engine_id, model=model_id, revision=revision, endpoints=endpoints, operation=download)
+
+
+def _download_ms_components(engine_id: str, target_dir: Path, definition: dict[str, Any]) -> int:
+    """主仓库与各子仓库使用各自的版本，返回实际请求的仓库数。"""
+    _discard_damaged_downloads(target_dir.parent, target_dir, definition)
+    _download_locked_model(
+        engine_id, "modelscope", definition["model_id"], target_dir, definition.get("revision") or None
+    )
+    components = definition.get("sub_models", [])
+    for sub in components:
+        sub_id = sub["model_id"]
+        sub_dir = target_dir / sub.get("target_subdir", sub_id.rsplit("/", 1)[-1])
+        sub_dir.mkdir(parents=True, exist_ok=True)
+        print(f"    下载子模型: {sub_id}")
+        _download_locked_model(engine_id, "modelscope", sub_id, sub_dir, sub.get("revision") or None)
+    return 1 + len(components)
 
 
 # ── 在线下载主入口 ────────────────────────────────────────
@@ -306,7 +303,12 @@ def download_all_engines(
             continue
         fingerprint = str(desired[engine_id]["content_fingerprint"])
         target_dir = staging_root / f"{engine_id}-{fingerprint[:16]}"
-        marker = target_dir / ".provision-complete.json"
+        marker = staging_root / f"{target_dir.name}.provision-complete.json"
+        previous_marker = target_dir / ".provision-complete.json"
+        if previous_marker.is_file():
+            from blc_portable.atomic_fs import replace_with_retry
+
+            replace_with_retry(previous_marker, marker)
         desc = str(engine_def.get("description", engine_id))
         _print_progress(idx, total, desc)
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -330,18 +332,7 @@ def download_all_engines(
                     _download_locked_model(engine_id, hub, str(engine_def["repo_id"]), target_dir, revision)
                     network_requests += 1
                 elif hub == "modelscope":
-                    revision = str(engine_def.get("revision", "v2.0.4"))
-                    _download_locked_model(engine_id, hub, str(engine_def["model_id"]), target_dir, revision)
-                    network_requests += 1
-                    for sub in engine_def.get("sub_models", []):
-                        sub_id = str(sub["model_id"])
-                        sub_rev = str(sub.get("revision", revision))
-                        sub_name = str(sub.get("target_subdir", sub_id.rsplit("/", 1)[-1]))
-                        sub_dir = target_dir / sub_name
-                        sub_dir.mkdir(parents=True, exist_ok=True)
-                        print(f"    下载子模型: {sub_id}")
-                        _download_locked_model(engine_id, hub, sub_id, sub_dir, sub_rev)
-                        network_requests += 1
+                    network_requests += _download_ms_components(engine_id, target_dir, engine_def)
                 else:
                     raise RuntimeError(f"Unsupported model hub for {engine_id}: {hub}")
             missing = _missing_required_files(target_dir, validation)
@@ -361,8 +352,8 @@ def download_all_engines(
             )
 
         emit_progress("install", engine_id)
-        marker.unlink(missing_ok=True)
         install_engine_from_staging(app_root, engine_id, target_dir, desired_engines=catalog_engines)
+        marker.unlink(missing_ok=True)
         installed_now.append(engine_id)
 
     emit_progress("verify", "全部模型文件 SHA-256")

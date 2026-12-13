@@ -31,6 +31,7 @@ from functools import partial
 from pathlib import Path
 
 from loguru import logger
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.analysis.transcription.process_tree import ProcessTree
 from app.core.async_cleanup import complete_cleanup
@@ -40,7 +41,7 @@ from app.core.ffmpeg_errors import FfmpegErrorType, classify_ffmpeg_error
 from app.core.paths import resolve_storage_path, session_raw_dir, storage_root
 from app.core.process_spawn import spawn_owned_async, terminate_owned_async, wait_process_exit
 from app.core.recording_storage import RecordingStorage
-from app.core.sanitize import sanitize_diagnostic
+from app.core.sanitize import safe_exception_summary, sanitize_diagnostic
 from app.core.supervisor import remaining_shutdown
 from app.db.entities import (
     RawSegment,
@@ -204,9 +205,17 @@ class Recorder:
     def force_stop(self) -> None:
         """立即终止当前 FFmpeg,随后仍由主循环执行数据库和回调收尾。"""
         self.stop()
-        if self._active_process is not None and self._active_process.returncode is None:
+        proc = self._active_process
+        if proc is not None and proc.returncode is None:
             logger.warning("强制终止 FFmpeg room={} session={}", self.db_room_id, self._session_id)
-            self._active_process.kill()
+            try:
+                proc.kill()
+            except OSError as exc:
+                logger.warning(
+                    "强停信号未送达，等待进程监督确认退出 session={} reason={}",
+                    self._session_id,
+                    safe_exception_summary(exc),
+                )
 
     def fail(self, message: str) -> None:
         """记录无法由主循环自行收尾的录制异常。"""
@@ -239,11 +248,22 @@ class Recorder:
             )
             await self._danmaku.start()
 
-    async def _stop_danmaku(self) -> None:
-        """采集连接完成收尾后才允许释放直播源。"""
+    async def _stop_danmaku(self) -> bool:
+        """收回采集连接，返回能否立即登记场次后续任务。"""
         if self._danmaku is not None:
-            await self._danmaku.stop()
+            try:
+                await self._danmaku.stop()
+            except (OSError, SQLAlchemyError, ValueError) as exc:
+                logger.error(
+                    "弹幕收尾失败，保留补做记录并继续视频收尾 room={} session={} error={}",
+                    self.db_room_id,
+                    self._session_id,
+                    safe_exception_summary(exc),
+                )
+                self._danmaku = None
+                return False
             self._danmaku = None
+        return True
 
     async def _drain_source(self) -> None:
         """来源停用不争抢房间控制锁，也不改写用户的暂停标记。"""
@@ -277,8 +297,6 @@ class Recorder:
                             self._writer = None
         except Exception as exc:
             # 来源、writer 和会话初始化属于同一执行边界；尚无场次也必须结算已接受请求。
-            from app.core.sanitize import safe_exception_summary
-
             self._recording_error = self._recording_error or f"录制失败：{safe_exception_summary(exc)}"
             self._recording_action_required = True
             self.fail(self._recording_error)
@@ -309,16 +327,12 @@ class Recorder:
             failed = "录制任务被取消"
             raise
         except OSError as exc:
-            from app.core.sanitize import safe_exception_summary
-
             failed = self._recording_error or f"录制文件或进程失败：{safe_exception_summary(exc)}"
             self._recording_error = failed
             self._recording_action_required = True
             raise
         except Exception as exc:
             # 插件与子进程边界；不持久化可能包含 URL/请求头的异常正文。
-            from app.core.sanitize import safe_exception_summary
-
             failed = self._recording_error or f"录制失败：{safe_exception_summary(exc)}"
             self._recording_error = failed
             self._recording_action_required = True
@@ -329,7 +343,6 @@ class Recorder:
                 metadata_task.cancel()
                 await asyncio.gather(metadata_task, return_exceptions=True)
                 try:
-                    await self._stop_danmaku()
                     await self._finalize_session()
                 finally:
                     end_session_metadata(self._session_id)
@@ -340,8 +353,6 @@ class Recorder:
 
     async def _refresh_metadata_loop(self) -> None:
         """录制及重连期间独立刷新标题，停止时由录制生命周期取消。"""
-        from sqlalchemy.exc import SQLAlchemyError
-
         from app.recording.metadata import refresh_room_metadata
 
         while not self._stopping():
@@ -544,8 +555,8 @@ class Recorder:
 
     async def _finalize_session(self) -> None:
         """正常停止、取消和异常都执行一次会话收尾。"""
+        danmaku_ready = await self._stop_danmaku()
         self._update_session(status=SessionStatus.FINALIZING)
-        await self._stop_danmaku()
         self._update_session(
             status=SessionStatus.ERROR if self._recording_error else SessionStatus.STOPPED,
             error_message=self._recording_error,
@@ -553,6 +564,9 @@ class Recorder:
         )
         logger.info("录制已停止 room={} session={}", self.db_room_id, self._session_id)
 
+        if not danmaku_ready:
+            # 写入进程退出后由周期清算关闭补做记录并登记后续任务。
+            return
         if self._tail_registration_pending:
             logger.warning("录制尾片登记尚未完成，保留周期清算请求 session={}", self._session_id)
             return
@@ -566,7 +580,14 @@ class Recorder:
         if self._session_id is not None:
             from app.web.services.rooms import queue_recording_end
 
-            await run_sync(partial(queue_recording_end, self._session_id))
+            try:
+                await run_sync(partial(queue_recording_end, self._session_id))
+            except (RuntimeError, SQLAlchemyError, OSError) as exc:
+                logger.warning(
+                    "录制已停止，后续作业留待周期清算 session={} reason={}",
+                    self._session_id,
+                    safe_exception_summary(exc),
+                )
 
     def _retry_exhausted(self, budget: _ReconnectBudget) -> bool:
         """检查连续取流预算，并在耗尽时记录自动停止原因。"""
@@ -960,8 +981,6 @@ class Recorder:
                         if task is media_guard and self._media_stalled and proc.returncode is None:
                             await terminate_owned_async(proc, tree)
                     except Exception as exc:
-                        from app.core.sanitize import safe_exception_summary
-
                         self._recording_action_required = True
                         self._recording_error = (
                             f"录制辅助任务失败 stage={supervisors[task]}: {safe_exception_summary(exc)}"
@@ -1323,20 +1342,31 @@ class Recorder:
                     pass
             if proc.returncode is None:
                 logger.info("收到停止信号,正在终止 FFmpeg ...")
-                if proc.stdin is not None:
-                    try:
+                try:
+                    if proc.stdin is not None:
                         proc.stdin.write(b"q\n")
                         await proc.stdin.drain()
-                    except (BrokenPipeError, ConnectionResetError):
-                        logger.debug("FFmpeg 输入已关闭 session={}", self._session_id)
-                else:
-                    proc.terminate()
+                    else:
+                        proc.terminate()
+                except OSError as exc:
+                    logger.warning(
+                        "停止信号未送达，等待 FFmpeg 退出 session={} reason={}",
+                        self._session_id,
+                        safe_exception_summary(exc),
+                    )
                 try:
                     await asyncio.wait_for(proc.wait(), timeout=remaining_shutdown(10.0))
                 except TimeoutError:
                     if proc.returncode is None:
-                        proc.kill()
-                        await proc.wait()
+                        try:
+                            proc.kill()
+                        except OSError as exc:
+                            logger.warning(
+                                "等待 FFmpeg 强停确认 session={} reason={}",
+                                self._session_id,
+                                safe_exception_summary(exc),
+                            )
+                        await asyncio.wait_for(proc.wait(), timeout=remaining_shutdown(5.0))
         except asyncio.CancelledError:
             pass
 

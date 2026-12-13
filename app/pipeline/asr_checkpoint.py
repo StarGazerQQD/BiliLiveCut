@@ -121,7 +121,7 @@ class ASRCheckpoint:
         """仅返回相同输入身份下已经提交成功的块。"""
         with get_session() as db:
             require_current_lease(db, self.lease)
-            rows = db.exec(select(AppSetting).where(AppSetting.key.startswith(self.prefix + "chunk:"))).all()
+            rows = db.exec(select(AppSetting).where(AppSetting.key_prefix(self.prefix + "chunk:"))).all()
             return [
                 RemoteChunk.model_validate(CheckpointValue.model_validate_json(row.value).payload).model_dump()
                 for row in rows

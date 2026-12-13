@@ -1,6 +1,7 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
+import tempfile
 import wave
 from functools import cache
 from threading import Lock
@@ -13,6 +14,14 @@ if TYPE_CHECKING:
     from silero_vad.sequence_vad import SileroVADSequence
 
 _load_lock = Lock()
+_BLOCK_FRAMES = 16_000 * 60
+
+
+def _read_block(stream: wave.Wave_read, frames: int) -> NDArray[np.float32]:
+    raw = stream.readframes(frames)
+    if len(raw) != frames * 2:
+        raise ValueError("ASR WAV 实际样本数与声明不一致")
+    return np.frombuffer(raw, dtype="<i2").astype(np.float32) / np.float32(32768)
 
 
 def read_pcm(source: str | BinaryIO) -> NDArray[np.float32]:
@@ -26,10 +35,17 @@ def read_pcm(source: str | BinaryIO) -> NDArray[np.float32]:
         ):
             raise ValueError("ASR 需要 16kHz 单声道 PCM16 WAV")
         count = stream.getnframes()
-        raw = stream.readframes(count)
-    if count <= 0 or len(raw) != 2 * count:
-        raise ValueError("ASR WAV 实际样本数与声明不一致")
-    return np.frombuffer(raw, dtype="<i2").astype(np.float32) / np.float32(32768)
+        if count <= 0:
+            raise ValueError("ASR WAV 实际样本数与声明不一致")
+        if count <= _BLOCK_FRAMES:
+            return _read_block(stream, count)
+        # 只按实际读到的样本增长文件，避免信任 WAV 头预分配大块内存。
+        with tempfile.TemporaryFile() as target:
+            for start in range(0, count, _BLOCK_FRAMES):
+                block = _read_block(stream, min(count - start, _BLOCK_FRAMES))
+                target.write(memoryview(block).cast("B"))
+            target.flush()
+            return np.memmap(target, dtype=np.float32, mode="c", shape=(count,))
 
 
 @cache

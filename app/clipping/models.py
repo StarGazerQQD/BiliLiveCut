@@ -13,6 +13,8 @@
 
 from __future__ import annotations
 
+import math
+import re
 from dataclasses import dataclass
 from typing import Literal
 
@@ -20,6 +22,20 @@ from app.core.config import settings
 
 # 竖屏目标分辨率(适合手机端短视频)。
 _VERT_W, _VERT_H = 1080, 1920
+
+
+def validate_card_color(value: str) -> str:
+    """校验传入 FFmpeg 的标题卡颜色和透明度。"""
+    color, separator, alpha = value.partition("@")
+    if not re.fullmatch(r"(?:0x|#)?[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?|[A-Za-z]+", color):
+        raise ValueError("片头颜色格式无效")
+    if separator:
+        if not re.fullmatch(r"0x[0-9a-fA-F]{1,2}|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?", alpha):
+            raise ValueError("片头颜色透明度无效")
+        opacity = int(alpha, 16) / 255 if alpha.startswith("0x") else float(alpha)
+        if not math.isfinite(opacity) or not 0 <= opacity <= 1:
+            raise ValueError("片头颜色透明度必须在 0 到 1 之间")
+    return value
 
 
 @dataclass(slots=True)

@@ -429,10 +429,13 @@ def _install_engine_directory(
     incoming = models_dir / f".{engine_id}.incoming-{uuid.uuid4().hex[:8]}"
     backup = models_dir / f".{engine_id}.backup-{uuid.uuid4().hex[:8]}"
     shutil.move(str(source_dir), str(incoming))
+    backed_up = published = committed = False
     try:
         if target.exists():
-            shutil.move(str(target), str(backup))
+            replace_with_retry(target, backup)
+            backed_up = True
         replace_with_retry(incoming, target)
+        published = True
         record = _new_engine_record(
             engine_id,
             target,
@@ -443,18 +446,17 @@ def _install_engine_directory(
         records = _existing_records(models_dir)
         records[engine_id] = record
         _write_current_manifest(models_dir, records, desired)
-    except Exception:
-        if target.exists():
-            source_dir.parent.mkdir(parents=True, exist_ok=True)
-            if source_dir.exists():
-                shutil.rmtree(source_dir, ignore_errors=True)
-            shutil.move(str(target), str(source_dir))
-        if backup.exists():
-            shutil.move(str(backup), str(target))
-        if incoming.exists():
-            shutil.rmtree(incoming, ignore_errors=True)
-        raise
-    if backup.exists():
+        committed = True
+    finally:
+        if not committed:
+            # 只有本次已发布的目录可以撤回，备份失败时目标仍是现役模型。
+            if published:
+                replace_with_retry(target, incoming)
+            if backed_up:
+                replace_with_retry(backup, target)
+            if not source_dir.exists():
+                shutil.move(str(incoming), str(source_dir))
+    if backed_up:
         shutil.rmtree(backup, ignore_errors=True)
 
 

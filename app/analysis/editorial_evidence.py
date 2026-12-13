@@ -220,7 +220,6 @@ def _context_window(
     limit: int,
     *,
     owner: int | None,
-    whole_words_only: bool = False,
 ) -> tuple[list[EditorialEvidence], bool]:
     result: list[EditorialEvidence] = []
     location = _source_window(media, origin, window, owner)
@@ -251,7 +250,7 @@ def _context_window(
                 start_s=section.start_s,
                 end_s=section.end_s,
                 duration_s=section.file_duration,
-                whole_words_only=whole_words_only,
+                whole_words_only=True,
                 sentences=stored_sentences(transcript.auxiliary_json),
             )
         except ValueError:
@@ -311,9 +310,7 @@ def fixed_clip_transcripts(
     db: Session, media: SegmentCoverage, origin: float, bounds: TimeRange, owner: int | None
 ) -> tuple[list[EditorialEvidence], bool]:
     """重新读取成片范围内的转写，仅保留实际可定位的摘录。"""
-    items, truncated = _context_window(
-        db, media, origin, bounds, bounds, EXCERPT_MAX_CHARS, owner=owner, whole_words_only=True
-    )
+    items, truncated = _context_window(db, media, origin, bounds, bounds, EXCERPT_MAX_CHARS, owner=owner)
     return [item for item in items if item.excerpts and item.start_s is not None and item.end_s is not None], truncated
 
 

@@ -108,7 +108,7 @@ def test_unloading_plugin_preserves_shared_namespace(tmp_path: Path, monkeypatch
                 sys.modules.pop(name, None)
 
 
-def _write_plugin(root: Path, plugin_id: str = "demo") -> Path:
+def _write_plugin(root: Path, plugin_id: str = "demo", *, page: bool = True, required: bool = False) -> Path:
     directory = root / plugin_id
     directory.mkdir(parents=True)
     manifest = {
@@ -118,17 +118,17 @@ def _write_plugin(root: Path, plugin_id: str = "demo") -> Path:
         "api_version": "1",
         "entrypoint": "main.py:Plugin",
         "description": "用于验证宿主插件契约",
-        "settings_page": True,
+        "settings_page": page,
     }
     (directory / "plugin.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
     (directory / "main.py").write_text(
-        """from app.plugins import BasePlugin, PluginSetting
+        f"""from app.plugins import BasePlugin, PluginSetting
 
 class Plugin(BasePlugin):
     settings_schema = (
         PluginSetting(key="mode", label="模式", kind="select", choices=("safe", "fast"), default="safe"),
         PluginSetting(key="limit", label="上限", kind="number", default=2, minimum=1, maximum=5),
-        PluginSetting(key="token", label="令牌", kind="password", default=""),
+        PluginSetting(key="token", label="令牌", kind="password", default="", required={required}),
     )
 
     def on_enable(self, context):
@@ -141,6 +141,53 @@ class Plugin(BasePlugin):
         encoding="utf-8",
     )
     return directory
+
+
+@pytest.mark.asyncio
+async def test_hyphen_and_underscore_plugin_modules_are_independent(temp_db: None, tmp_path: Path) -> None:
+    import sys
+
+    manager = PluginManager(tmp_path)
+    for name in ("foo-bar", "foo_bar"):
+        _write_plugin(tmp_path, name)
+    await manager.start()
+    try:
+        await manager.set_enabled("foo-bar", True)
+        first = sys.modules["_bililivecut_plugin_foo_bar"]
+        await manager.set_enabled("foo_bar", True)
+        second = manager._records["foo_bar"].module_name
+        assert second and sys.modules[second] is not first
+        assert sys.modules["_bililivecut_plugin_foo_bar"] is first
+        await manager.set_enabled("foo-bar", False)
+        assert "_bililivecut_plugin_foo_bar" not in sys.modules
+        assert second in sys.modules
+    finally:
+        await manager.stop()
+    assert second not in sys.modules
+
+
+@pytest.mark.asyncio
+async def test_plugin_discovery_rejects_redirected_directory(temp_db: None, tmp_path: Path) -> None:
+    import os
+
+    root = tmp_path / "plugins"
+    root.mkdir()
+    external = _write_plugin(tmp_path / "outside")
+    link = root / "demo"
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(external), str(link))
+    else:
+        link.symlink_to(external, target_is_directory=True)
+    manager = PluginManager(root)
+    await manager.start()
+    try:
+        assert not manager.list_payload()["plugins"]
+        assert manager.list_payload()["scan_errors"][0]["directory"] == "demo"
+        assert not (external / "enabled.txt").exists()
+    finally:
+        await manager.stop()
 
 
 @pytest.mark.asyncio
@@ -163,6 +210,27 @@ async def test_scan_does_not_execute_until_explicit_enable(temp_db: None, tmp_pa
     await manager.set_enabled("demo", False)
     assert (plugin_dir / "disabled.txt").read_text(encoding="utf-8") == "disabled"
     await manager.stop()
+
+
+@pytest.mark.asyncio
+async def test_settings_rejection_precedes_persistence(temp_db: None, tmp_path: Path) -> None:
+    _write_plugin(tmp_path, "hidden", page=False)
+    _write_plugin(tmp_path, "required", required=True)
+    manager = PluginManager(tmp_path)
+    await manager.start()
+    try:
+        await manager.set_enabled("hidden", True)
+        await manager.set_enabled("required", True)
+        with pytest.raises(PluginStateError, match="设置页面"):
+            manager.update_settings("hidden", {"mode": "fast"})
+        assert manager._read_setting("hidden", "mode", None) is None
+        manager.update_settings("required", {"token": "fixture"})
+        with pytest.raises(PluginValidationError, match="不能为空"):
+            manager.update_settings("required", {"mode": "fast", "token": None})
+        assert manager._read_setting("required", "mode", None) is None
+        assert manager._read_setting("required", "token", None) == "fixture"
+    finally:
+        await manager.stop()
 
 
 @pytest.mark.asyncio

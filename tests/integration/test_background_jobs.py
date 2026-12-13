@@ -137,8 +137,11 @@ async def test_upload_job_reflects_actual_upload_terminal_status(
     settings_store.set_bool("biliup_enabled", True)
     monkeypatch.setattr(journal, "_JOURNAL_DIR", tmp_path / "journal")
     monkeypatch.setattr(uploader.settings, "biliup_upload_cmd", 'biliup upload "{file}"')
+    upload_calls = 0
 
     def external_upload(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        nonlocal upload_calls
+        upload_calls += 1
         if status == "failed":
             raise PermissionError("token=private-error")
         if status == "reconciliation_required":
@@ -149,12 +152,22 @@ async def test_upload_job_reflects_actual_upload_terminal_status(
     monkeypatch.setattr(uploader.subprocess, "run", external_upload)
     manager = WebJobManager()
     await manager.start()
-    job = await manager.enqueue(
-        "clip_upload", {"clip_id": 1}, label="upload", owner="test", cancellable_while_running=False
-    )
-    result = await _wait_for_status(job["id"], {"failed", "succeeded"})
-    await manager.stop()
+    try:
+        job = await manager.enqueue(
+            "clip_upload", {"clip_id": 1}, label="upload", owner="test", cancellable_while_running=False
+        )
+        # 等待本次执行完成并写入终态，观察超时也不能取消仍在使用测试资源的上传线程。
+        execution = manager._tasks[job["id"]]
+        await asyncio.wait_for(asyncio.shield(execution), timeout=30)
+    finally:
+        await manager.stop()
+    result = await asyncio.to_thread(get_job, job["id"])
+    assert result is not None and result["finished_at"] is not None
     assert result["status"] == ("succeeded" if status == "success" else "failed")
+    assert upload_calls == (0 if status == "skipped" else 1)
+    with get_session() as db:
+        task = db.get(UploadTask, 55)
+        assert task is not None and task.status == ("failed_permanent" if status == "failed" else status)
     if status != "success":
         assert "upload_task_id=55" in result["error"] and status in result["error"]
         assert "private-error" not in result["error"]
@@ -240,6 +253,53 @@ async def test_background_job_persists_progress_and_result(temp_db: None) -> Non
     assert completed["result"] == {"value": 42}
     assert completed["started_at"] is not None
     assert completed["finished_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_cancel_at_claim_commit_never_enters_handler(temp_db: None) -> None:
+    from sqlalchemy import event
+    from sqlmodel import Session
+
+    from app.db.entities import AppSetting
+
+    manager = WebJobManager(max_concurrency=1)
+    await manager.start()
+    entered, committed, resume = Event(), Event(), Event()
+
+    def handler(_context: JobContext, _payload: dict[str, Any]) -> None:
+        entered.set()
+
+    manager.register("claim_cancel", handler)
+    job = await manager.enqueue("claim_cancel", {}, label="cancel", owner="tester")
+
+    def observe(db: Session, _context: object) -> None:
+        if any(
+            isinstance(row, AppSetting)
+            and row.key == f"web_job:{job['id']}"
+            and decode_job(row.value)["status"] == "running"
+            for row in db.dirty
+        ):
+            db.info["claim"] = True
+
+    def pause(db: Session) -> None:
+        if db.info.pop("claim", False):
+            committed.set()
+            assert resume.wait(5)
+
+    event.listen(Session, "after_flush", observe)
+    event.listen(Session, "after_commit", pause)
+    try:
+        assert await asyncio.to_thread(committed.wait, 5)
+        assert manager.cancel(job["id"], "tester")["status"] == "cancelling"
+        resume.set()
+        await _wait_for_status(job["id"], {"cancelled"})
+    finally:
+        resume.set()
+        await manager.stop()
+        event.remove(Session, "after_flush", observe)
+        event.remove(Session, "after_commit", pause)
+    assert not entered.is_set()
+    assert not manager._cancel_events
 
 
 @pytest.mark.asyncio

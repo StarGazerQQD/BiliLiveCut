@@ -17,6 +17,25 @@ if TYPE_CHECKING:
     from _pytest.monkeypatch import MonkeyPatch
 
 
+def test_api_headers_cover_early_responses_and_preserve_docs(temp_db: None) -> None:
+    from app.web.main import app
+    from app.web.security_headers import SECURITY_HEADERS
+
+    with TestClient(app) as client:
+        for response, status in (
+            (client.get("/auth/status"), 200),
+            (client.get("/api/unknown-url"), 404),
+            (client.put("/api/settings", content=b"a", headers={"Content-Length": "99999999"}), 413),
+        ):
+            assert response.status_code == status
+            for key, value in SECURITY_HEADERS.items():
+                assert response.headers.get_list(key) == [value]
+        docs = client.get("/docs")
+        assert docs.status_code == 200
+        assert "content-security-policy" not in docs.headers
+        assert docs.headers["x-frame-options"] == "DENY"
+
+
 def test_dashboard_and_room_crud(temp_db: None, monkeypatch: MonkeyPatch) -> None:
     """概览、添加直播间(mock 取流)、调阈值等核心 API 正常工作。"""
     from app.sources.bilibili.client import BilibiliLiveClient, RoomInfo
@@ -63,6 +82,21 @@ def test_dashboard_and_room_crud(temp_db: None, monkeypatch: MonkeyPatch) -> Non
         assert created_room["review_threshold"] == pytest.approx(0.40)
         assert created_room["auto_approve_threshold"] == pytest.approx(0.72)
         assert created_room["auto_publish_threshold"] == pytest.approx(0.80)
+
+        for field in ("highlight_threshold", "auto_publish_threshold"):
+            for value in ("-0.01", "1.01", "1e309", "-1e309", '"NaN"'):
+                invalid = client.patch(
+                    f"/api/rooms/{db_id}",
+                    content=f'{{"{field}": {value}}}',
+                    headers={"content-type": "application/json"},
+                )
+                assert invalid.status_code == 422
+            after = next(item for item in client.get("/api/dashboard").json()["rooms"] if item["id"] == db_id)
+            assert after[field] == created_room[field]
+            for boundary in (0.0, 1.0):
+                assert client.patch(f"/api/rooms/{db_id}", json={field: boundary}).status_code == 200
+                rooms = client.get("/api/dashboard").json()["rooms"]
+                assert next(item[field] for item in rooms if item["id"] == db_id) == boundary
 
         # 调整阈值与模式
         r = client.patch(f"/api/rooms/{db_id}", json={"highlight_threshold": 0.7})
@@ -379,6 +413,30 @@ def test_backend_does_not_serve_frontend_pages(temp_db: None) -> None:
             assert response.status_code == 404
             assert response.headers["content-type"].startswith("application/json")
         assert client.get("/api/dashboard").status_code == 200
+
+
+def test_llm_probe_rejects_duplicate_id_before_network_or_save(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    import httpx
+
+    from app.analysis import llm_providers as provs
+    from app.web.main import app
+
+    async def unexpected(_transport: httpx.AsyncHTTPTransport, _request: httpx.Request) -> httpx.Response:
+        pytest.fail("无效表单不应发送模型请求")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", unexpected)
+    provider = {
+        "id": "duplicate",
+        "name": "测试连接",
+        "model": "demo",
+        "base_url": "https://example.invalid/v1",
+        "api_key": "fixture",
+    }
+    with TestClient(app) as client:
+        response = client.post("/api/llm-providers/test", json={"providers": [provider, provider]})
+    assert response.status_code == 400
+    assert "不能重复" in response.json()["detail"] and "fixture" not in response.text
+    assert provs._read_raw() == []  # noqa: SLF001
 
 
 def test_llm_connectivity_uses_unsaved_form_payload(temp_db: None, monkeypatch: MonkeyPatch) -> None:

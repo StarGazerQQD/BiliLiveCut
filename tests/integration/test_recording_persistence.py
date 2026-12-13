@@ -324,6 +324,34 @@ async def test_unexpected_database_failure_has_one_error_terminal_before_end_cal
         assert intents.load_intent(db, room.id).state == "blocked"
 
 
+async def test_cancelling_stop_preserves_running_recorder_until_it_exits(
+    runtime: RuntimeSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    room = await register_room("123", True, "external")
+    runtime.stream_gate = asyncio.Event()
+    manager = rooms.RecorderManager()
+    monkeypatch.setattr(rooms, "recorder_manager", manager)
+    assert await manager.start(room.id, pipeline=False)
+    try:
+        async with asyncio.timeout(5):
+            while not runtime.stream_calls:
+                await asyncio.sleep(0.01)
+            original = manager.recording_token(room.id)
+            closing = asyncio.create_task(manager.stop(room.id, preserve_intent=True))
+            while manager.status(room.id)["state"] != "stopping":
+                await asyncio.sleep(0.01)
+            closing.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await closing
+            assert manager.recording_token(room.id) is original
+            assert manager.is_running(room.id)
+            assert manager.status(room.id)["state"] == "stopping"
+    finally:
+        runtime.stream_gate.set()
+        await manager.stop_all()
+    assert not manager.is_running(room.id)
+
+
 @pytest.mark.parametrize("permanent_error", [False, True])
 async def test_service_shutdown_preserves_request_or_confirmed_error(
     runtime: RuntimeSource,

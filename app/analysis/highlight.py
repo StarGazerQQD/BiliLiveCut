@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
+from statistics import median
 
 from loguru import logger
 from sqlmodel import select
@@ -534,46 +535,28 @@ def _danmaku_baseline(
     before_n = _n(before_end)  # type: ignore[arg-type]
     baseline_start = before_n - timedelta(minutes=_DANMAKU_BASELINE_MINUTES)  # type: ignore[operator]
 
-    with get_session() as db:
-        rows = db.exec(
-            select(Danmaku.ts).where(
-                Danmaku.session_id == session_id,
-                Danmaku.ts >= baseline_start,
-                Danmaku.ts < before_n,
-                Danmaku.msg_type == "danmaku",
-            )
-        ).all()
-
-    if len(rows) < _DANMAKU_MIN_SAMPLES:
-        # 扩大:取整场弹幕(排除当前窗口)。
+    def measure(*, whole_session: bool) -> tuple[float, int]:
+        query = select(Danmaku.ts).where(Danmaku.session_id == session_id, Danmaku.msg_type == "danmaku")
+        if not whole_session:
+            query = query.where(Danmaku.ts >= baseline_start, Danmaku.ts < before_n)
+        elif window_start is not None and window_end is not None:
+            query = query.where((Danmaku.ts < window_start) | (Danmaku.ts > window_end))
+        base = None
+        buckets: dict[int, int] = {}
+        count = 0
         with get_session() as db:
-            all_rows = db.exec(
-                select(Danmaku.ts).where(
-                    Danmaku.session_id == session_id,
-                    Danmaku.msg_type == "danmaku",
-                )
-            ).all()
-        # 排除落在窗口内的弹幕。
-        w_start_n = _n(window_start) if window_start else None  # type: ignore[arg-type]
-        w_end_n = _n(window_end) if window_end else None  # type: ignore[arg-type]
-        filtered: list[_datetime] = []
-        for ts in all_rows:
-            t = _n(ts)  # type: ignore[arg-type]
-            if w_start_n is not None and w_end_n is not None and w_start_n <= t <= w_end_n:  # type: ignore[operator]
-                continue
-            filtered.append(t)
-        rows = filtered
+            for ts in db.exec(query.order_by(Danmaku.ts).execution_options(yield_per=512)):
+                if base is None:
+                    base = ts
+                index = int((ts - base).total_seconds() / _DANMAKU_BUCKET_S)
+                buckets[index] = buckets.get(index, 0) + 1
+                count += 1
+        if count < _DANMAKU_MIN_SAMPLES:
+            return 0.0, 0
+        return float(median(value / _DANMAKU_BUCKET_S for value in buckets.values())), count
 
-    if not rows or len(rows) < _DANMAKU_MIN_SAMPLES:
-        return 0.0, 0
-
-    # V0.1.10: 使用加速版分桶+中位数 (排序→float 秒→分桶→速率→中位数)。
-    from app.accelerators.dispatcher import danmaku_baseline_rate
-
-    timestamps_sorted = sorted(_n(ts) for ts in rows)  # type: ignore[arg-type]
-    base_ts = timestamps_sorted[0]
-    times_sorted = [(ts - base_ts).total_seconds() for ts in timestamps_sorted]
-    return danmaku_baseline_rate(times_sorted, _DANMAKU_BUCKET_S)
+    recent = measure(whole_session=False)
+    return recent if recent[1] else measure(whole_session=True)
 
 
 def _danmaku_score(session_id: int, start_ts: object, end_ts: object) -> float:

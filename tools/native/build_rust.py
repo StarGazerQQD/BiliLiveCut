@@ -1,6 +1,6 @@
 """BiliLiveCut Rust 加速模块编译脚本.
 
-编译聚类矩阵与弹幕文本特征 Rust 扩展 (_rust_speedups.pyd/.so)。
+编译带当前解释器 ABI 后缀的 Rust 聚类矩阵与弹幕文本特征扩展。
 
 用法:
     python tools/native/build_rust.py          # 编译并复制到包目录
@@ -20,6 +20,7 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tomllib
 from pathlib import Path
 from typing import TextIO
@@ -49,10 +50,13 @@ def _configure_console_encoding() -> None:
         _configure_stream_encoding(stream)
 
 
-def _extension_suffix(platform: str | None = None) -> str:
-    """返回目标平台的 Python 原生扩展后缀。"""
-    current_platform = sys.platform if platform is None else platform
-    return ".pyd" if current_platform == "win32" else ".so"
+def _extension_suffix() -> str:
+    """未启用 abi3 的扩展必须使用构建解释器的完整 ABI 后缀。"""
+    suffix = sysconfig.get_config_var("EXT_SUFFIX")
+    ending = ".pyd" if sys.platform == "win32" else ".so"
+    if not isinstance(suffix, str) or not suffix.endswith(ending) or suffix == ending:
+        raise RuntimeError(f"无法确定 Rust 扩展 ABI 后缀，EXT_SUFFIX={suffix!r}")
+    return suffix
 
 
 def _library_filename(platform: str | None = None) -> str:
@@ -181,7 +185,8 @@ def build() -> bool:
 
     # 使用精确文件名，不接受旧平台产物或 Cargo 生成的 .d 文本清单。
     ext = _extension_suffix()
-    src = RUST_SRC / "target" / "release" / _library_filename()
+    target = RUST_SRC / (env.get("CARGO_TARGET_DIR") or "target")
+    src = target / "release" / _library_filename()
     if not src.is_file():
         print(f"  [build_rust] 错误: 未找到编译产物 {src.name}")
         return False

@@ -11,6 +11,7 @@ from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 from sqlalchemy import func
 from sqlmodel import Session, select
@@ -54,7 +55,7 @@ class TranscriptRetranscribeConflict(RuntimeError):
     """当前转写关联的人工或成片资产不允许自动覆盖。"""
 
 
-_SOURCE_EXPORT_LOCKS: dict[int, threading.Lock] = {}
+_SOURCE_EXPORT_LOCKS: WeakValueDictionary[int, threading.Lock] = WeakValueDictionary()
 _SOURCE_EXPORT_LOCKS_GUARD = threading.Lock()
 _GMT8 = timezone(timedelta(hours=8), name="GMT+8")
 
@@ -235,6 +236,7 @@ def _source_file_name(file_path: str | None) -> str | None:
 
 
 @configured_task
+@media_reference_scope()
 def remux_transcript_source(transcript_id: int) -> Path:
     """把转写关联的 TS 无损重封装为首视频帧从 0 秒开始的 MP4。
 
@@ -261,6 +263,7 @@ def remux_transcript_source(transcript_id: int) -> Path:
 
 
 @configured_task
+@media_reference_scope()
 def play_segment_source(session_id: int, segment_id: int) -> Path:
     """按已登记的场次与原片读取，同一文件可由多个时间点共用。"""
     with get_session() as db:

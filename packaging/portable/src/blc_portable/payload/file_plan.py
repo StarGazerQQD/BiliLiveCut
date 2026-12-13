@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 # 需从 git archive 提取的目录/文件
@@ -28,9 +29,9 @@ PAYLOAD_ITEMS = [
 
 # 禁止进入 Payload 的路径
 EXCLUDE_PATTERNS = [
-    "frontend/node_modules/",
-    "frontend/test-results/",
-    "frontend/playwright-report/",
+    "node_modules/",
+    "test-results/",
+    "playwright-report/",
     ".git",
     ".github",
     "tests/",
@@ -61,6 +62,24 @@ EXCLUDE_PATTERNS = [
 ]
 
 
+def should_include(rel_path: str) -> bool:
+    """仅允许白名单内的文件，嵌套路径同样排除缓存和构建副产物。"""
+    if rel_path.startswith("frontend/") and not rel_path.startswith("frontend/dist/"):
+        return False
+    if not any(rel_path.startswith(item) if item.endswith("/") else rel_path == item for item in PAYLOAD_ITEMS):
+        return False
+    parts = rel_path.split("/")
+    for index, name in enumerate(parts):
+        if index == 1 and (parts[0], name) in {("frontend", "dist"), ("app", "models")}:
+            continue
+        for pattern in EXCLUDE_PATTERNS:
+            if pattern.endswith("/") and index == len(parts) - 1:
+                continue
+            if fnmatchcase(name, pattern.removesuffix("/")):
+                return False
+    return True
+
+
 def get_payload_file_list(staging_dir: Path, *, base_path: Path | None = None) -> list[str]:
     """生成 Payload 文件清单 (相对于 staging_dir 的路径)。
 
@@ -74,19 +93,6 @@ def get_payload_file_list(staging_dir: Path, *, base_path: Path | None = None) -
         if p.is_file():
             # 检查排除模式
             rel = p.relative_to(staging_dir).as_posix()
-            skip = False
-            for pat in EXCLUDE_PATTERNS:
-                if pat.startswith("*"):
-                    if Path(rel).match(pat):
-                        skip = True
-                        break
-                elif pat.endswith("/"):
-                    if rel.startswith(pat) or rel == pat[:-1]:
-                        skip = True
-                        break
-                elif rel == pat:
-                    skip = True
-                    break
-            if not skip:
+            if should_include(rel):
                 files.append(p.relative_to(base).as_posix() if base != staging_dir else rel)
     return sorted(files)

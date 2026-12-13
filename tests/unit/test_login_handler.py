@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -11,6 +14,8 @@ import pytest
 from app.web import login_handler
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from _pytest.monkeypatch import MonkeyPatch
 
 
@@ -145,7 +150,7 @@ def test_install_chromium_uses_current_python_without_dry_run(monkeypatch: Monke
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("BLC_PORTABLE", "1")
     monkeypatch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
-    monkeypatch.setattr(login_handler.subprocess, "run", fake_run)
+    monkeypatch.setattr(login_handler, "run_cancellable", fake_run)
     result: login_handler.LoginResult = {"status": "starting"}
 
     login_handler._install_playwright_chromium(result)
@@ -166,10 +171,81 @@ def test_install_chromium_reports_download_failure(monkeypatch: MonkeyPatch) -> 
     def fail_run(_command: list[str], **_options: object) -> subprocess.CompletedProcess[str]:
         raise subprocess.CalledProcessError(7, "playwright install chromium")
 
-    monkeypatch.setattr(login_handler.subprocess, "run", fail_run)
+    monkeypatch.setattr(login_handler, "run_cancellable", fail_run)
 
     with pytest.raises(RuntimeError, match="退出码 7"):
         login_handler._install_playwright_chromium({"status": "starting"})
+
+
+async def test_browser_login_limits_background_failures_and_closes_on_shutdown(
+    monkeypatch: MonkeyPatch, temp_db: None
+) -> None:
+    from types import SimpleNamespace
+
+    from playwright import sync_api
+
+    started = threading.Event()
+    closed = threading.Event()
+    fail = True
+
+    class Context:
+        @property
+        def pages(self) -> list[Context]:
+            return [self]
+
+        def clear_cookies(self) -> None:
+            pass
+
+        def goto(self, _url: str, **_options: object) -> None:
+            if fail:
+                raise sync_api.Error("controlled browser failure")
+            started.set()
+
+        def cookies(self) -> list[dict[str, str]]:
+            return []
+
+        def close(self) -> None:
+            closed.set()
+
+    @contextmanager
+    def browser() -> Iterator[SimpleNamespace]:
+        yield SimpleNamespace(chromium=SimpleNamespace(launch_persistent_context=lambda **_kwargs: Context()))
+
+    monkeypatch.setattr(sync_api, "sync_playwright", browser)
+    manager = login_handler.BrowserLogins()
+    saved: list[str] = []
+    try:
+        for index in range(5):
+            task_id = int(manager.start("one", saved.append)["task_id"])
+            async with asyncio.timeout(5):
+                while manager._thread and manager._thread.is_alive():
+                    await asyncio.sleep(0.01)
+            assert closed.is_set()
+            closed.clear()
+            if index == 0:
+                assert manager.status(task_id)["status"] == "failed"
+                assert manager.status(task_id)["status"] == "not_found"
+        with pytest.raises(login_handler.LoginThrottled):
+            manager.start("one", saved.append)
+        expired = login_handler.time.monotonic() + 301
+        with monkeypatch.context() as clock:
+            clock.setattr(login_handler, "time", SimpleNamespace(monotonic=lambda: expired))
+            assert manager.status(task_id)["status"] == "not_found"
+        fail = False
+        active = int(manager.start("one", saved.append)["task_id"])
+        assert await asyncio.to_thread(started.wait, 3)
+        with pytest.raises(login_handler.LoginBusy):
+            manager.start("other", saved.append)
+        assert manager.status(active)["status"] == "waiting"
+        manager.request_stop()
+        with pytest.raises(login_handler.LoginBusy):
+            manager.start("other", saved.append)
+    finally:
+        await asyncio.wait_for(manager.stop(), 5)
+    assert closed.is_set() and not saved
+    assert manager.status(active)["status"] == "not_found"
+    await manager.open()
+    assert manager.status(task_id)["status"] == "not_found"
 
 
 def test_non_portable_environment_preserves_playwright_browser_path(monkeypatch: MonkeyPatch) -> None:

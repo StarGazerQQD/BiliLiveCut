@@ -1,11 +1,12 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
-import math
 import re
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator, model_validator
+
+from app.clipping.models import validate_card_color
 
 PositiveInt = Annotated[int, Field(strict=True, gt=0)]
 NonNegativeInt = Annotated[int, Field(strict=True, ge=0)]
@@ -78,6 +79,14 @@ class SubtitleTemplateUpdate(TemplateUpdate):
     play_res_y: NonNegativeInt | None = None
     is_default: StrictBool | None = None
 
+    @field_validator("name", "font_name")
+    @classmethod
+    def validate_ass_text(cls, value: str) -> str:
+        """ASS 样式的文本列不能跨越列或行边界。"""
+        if "," in value or "\r" in value or "\n" in value:
+            raise ValueError("ASS 样式名称和字体不能包含逗号或换行")
+        return value
+
     @field_validator("bold", "italic", "underline", "strikeout")
     @classmethod
     def validate_ass_flag(cls, value: int) -> int:
@@ -137,14 +146,4 @@ class IntroTemplateUpdate(TemplateUpdate):
     @classmethod
     def validate_color(cls, value: str) -> str:
         """限制颜色语法及透明度，保留命名颜色。"""
-        color, separator, alpha = value.partition("@")
-        if not re.fullmatch(r"(?:0x|#)?[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?|[A-Za-z]+", color):
-            raise ValueError("片头颜色格式无效")
-        if separator:
-            try:
-                opacity = int(alpha, 16) / 255 if re.fullmatch(r"0x[0-9A-Fa-f]{1,2}", alpha) else float(alpha)
-            except ValueError as exc:
-                raise ValueError("片头颜色透明度无效") from exc
-            if not math.isfinite(opacity) or not 0 <= opacity <= 1:
-                raise ValueError("片头颜色透明度必须在 0 到 1 之间")
-        return value
+        return validate_card_color(value)

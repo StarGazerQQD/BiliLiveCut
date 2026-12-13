@@ -338,10 +338,12 @@ def commit_reanalysis(
             old_review = (before.window or {}).get("editorial_review")
             snapshot = payload["editorial_snapshot"]
             review = snapshot.review
-        if retains_current_review(db, old_review, review, snapshot=snapshot):
-            if target.kind == "hotspot" and payload["enrichment"] is not None:
-                if not commit_event_enrichment(db, payload["enrichment"]):
-                    raise ValueError("已校验的热点解释在同一事务中失效")
+        retain_review = retains_current_review(db, old_review, review, snapshot=snapshot)
+        if target.kind == "hotspot" and payload["enrichment"] is not None:
+            if not commit_event_enrichment(db, payload["enrichment"]):
+                results.append({"key": target.key, "status": "skipped", "reason": "enrichment_not_applied"})
+                continue
+        if retain_review:
             version = reanalysis_versions.record(db, retained or target, before, actor)
             results.append(
                 {
@@ -356,9 +358,6 @@ def commit_reanalysis(
             continue
         if target.kind == "hotspot":
             clip = payload["clip_draft"]
-            enrichment = payload["enrichment"]
-            if enrichment is not None and not commit_event_enrichment(db, enrichment):
-                raise ValueError("已校验的热点解释在同一事务中失效")
             candidate = _persist_candidate(
                 db, retained if retained and clip.decision == "candidate" else target, clip.to_payload()
             )

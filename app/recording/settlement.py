@@ -59,7 +59,7 @@ class RecordingSettlement:
         with get_session(operation="recording_settlement_scan") as db:
             rows = db.exec(
                 select(AppSetting)
-                .where(AppSetting.key.startswith(intents.SESSION_PREFIX), AppSetting.key > self._after)
+                .where(AppSetting.key_prefix(intents.SESSION_PREFIX), AppSetting.key > self._after)
                 .order_by(AppSetting.key)
                 .limit(_PAGE_SIZE)
             ).all()

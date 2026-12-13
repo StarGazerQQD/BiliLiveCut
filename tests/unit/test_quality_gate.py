@@ -138,7 +138,7 @@ def test_shared_hooks_are_immutable_and_do_not_modify_sources() -> None:
 
 
 def test_release_build_jobs_have_read_only_tokens_and_keep_tls_verification() -> None:
-    for filename in ("ci.yml", "release.yml"):
+    for filename in ("ci.yml", "release.yml", "codeql.yml"):
         text = (ci_gate.REPO_ROOT / ".github/workflows" / filename).read_text(encoding="utf-8")
         workflow = yaml.safe_load(text)
         assert workflow["permissions"]["contents"] == "read"

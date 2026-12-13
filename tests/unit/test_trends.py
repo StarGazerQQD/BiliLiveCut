@@ -27,6 +27,12 @@ def test_relevance_score_pure() -> None:
     assert store.relevance_score("", weights) == (0.0, [])
 
 
+def test_mixed_case_terms_count_once_at_maximum_heat() -> None:
+    weights = [(" DeepSeek ", 1.0), ("AI", 0.5), ("deepseek", 0.125), ("AI", 0.25)]
+    for terms in (weights, weights[::-1]):
+        assert store.relevance_score("ai DeepSeek DEEPSEEK", terms) == (0.75, ["DeepSeek", "AI"])
+
+
 def test_relevance_score_ignores_short_terms() -> None:
     """长度小于 2 的热词应被忽略,避免噪声误命中。"""
     score, matched = store.relevance_score("abc", [("a", 1.0)])

@@ -444,12 +444,27 @@ function ReviewEditor() {
   const { id = "" } = useParams();
   const path = `/review/api/${id}`;
   const query = useApi<Row>(path, 10000);
-  const waveform = useApi<Row>(`${path}/waveform`, false);
   const auth = useAuth();
   const action = useAction();
   const cache = useQueryClient();
   const data = obj(query.data);
   const candidate = obj(data.candidate);
+  const boundary = obj(data.boundary);
+  const start = text(boundary.adjusted_start_ts || candidate.start_ts, "");
+  const end = text(boundary.adjusted_end_ts || candidate.end_ts, "");
+  const revision =
+    start && end ? new URLSearchParams({ start, end }).toString() : "";
+  const adjusted =
+    (start && start !== candidate.start_ts) ||
+    (end && end !== candidate.end_ts);
+  const preview = text(data.preview_url, `${path}/preview`);
+  const media = adjusted ? preview : text(data.media_url, preview);
+  const suffix = revision ? `?${revision}` : "";
+  const waveform = useApi<Row>(
+    `${path}/waveform${suffix}`,
+    false,
+    !!query.data,
+  );
   const workflow = obj(data.workflow);
   const claim = obj(workflow.claim);
   const serverDraft = obj(workflow.draft);
@@ -460,7 +475,10 @@ function ReviewEditor() {
   });
   const video = useRef<HTMLVideoElement>(null);
   const [side, setSide] = useState("both");
-  const [adjust, setAdjust] = useState(3);
+  const [adjust, setAdjust] = useState("3");
+  const adjustment = Number(adjust);
+  const validAdjustment =
+    adjust !== "" && Number.isFinite(adjustment) && Math.abs(adjustment) <= 900;
   const owned = claim.active && claim.claimed_by === obj(data.viewer).actor;
   const disabled = action.isPending || !owned || !auth.authenticated;
   async function write(suffix: string, body?: unknown, method = "POST") {
@@ -556,8 +574,9 @@ function ReviewEditor() {
             )}
             <div className="overflow-hidden rounded-2xl border bg-slate-950">
               <video
+                key={media + suffix}
                 ref={video}
-                src={text(data.media_url, `${path}/preview`)}
+                src={media === preview ? media + suffix : media}
                 controls
                 preload="metadata"
                 className="aspect-video w-full"
@@ -682,15 +701,16 @@ function ReviewEditor() {
                     max={900}
                     step="0.1"
                     value={adjust}
-                    onChange={(event) => setAdjust(Number(event.target.value))}
+                    onChange={(event) => setAdjust(event.target.value)}
+                    aria-invalid={!validAdjustment}
                   />
                   <Button
                     variant="outline"
-                    disabled={disabled}
+                    disabled={disabled || !validAdjustment}
                     onClick={() =>
                       void write("adjust", {
                         side,
-                        adjust_s: adjust,
+                        adjust_s: adjustment,
                         reason: draft.value.reason,
                         goal: draft.value.goal,
                       }).catch(() => {})

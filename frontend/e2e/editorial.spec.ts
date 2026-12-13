@@ -174,6 +174,24 @@ test("刷新后保留当前采用的解释、待复核引文、无正文原因�
   }
 });
 
+test("invalid interaction link does not issue a detail request", async ({
+  page,
+}) => {
+  await basicRoutes(page);
+  const details: string[] = [];
+  page.on("request", (request) => {
+    if (
+      new URL(request.url()).pathname.startsWith(
+        "/api/sessions/7/interactions/",
+      )
+    )
+      details.push(request.url());
+  });
+  await page.goto("/sessions?session=7&interaction=invalid%2Fitem%3Fother");
+  await expect(page.getByText("互动编号无效，请重新选择互动。")).toBeVisible();
+  expect(details).toEqual([]);
+});
+
 test("历史检索返回场次后保留筛选条件", async ({ page }) => {
   await basicRoutes(page);
   const eid = "c".repeat(64);

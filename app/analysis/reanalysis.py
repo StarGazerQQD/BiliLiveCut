@@ -204,7 +204,7 @@ def process_pending_session_reanalyses(*, limit: int = 4) -> list[ReanalysisResu
     with get_session() as db:
         rows = db.exec(
             select(AppSetting)
-            .where(AppSetting.key.startswith(_PENDING_KEY_PREFIX))
+            .where(AppSetting.key_prefix(_PENDING_KEY_PREFIX))
             .order_by(AppSetting.updated_at.asc())
             .limit(max(1, limit))
         ).all()

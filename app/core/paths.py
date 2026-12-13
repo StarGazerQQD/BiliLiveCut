@@ -32,9 +32,14 @@ def resolve_storage_path(value: str | Path) -> Path:
 def to_storage_relative(value: str | Path) -> str:
     """为受管物理路径保存相对引用，保留显式外部输出的绝对位置。"""
     path = Path(value)
-    root = Path(settings.storage_root).expanduser().resolve()
+    configured = Path(settings.storage_root).expanduser().absolute()
+    root = configured.resolve()
     physical = resolve_storage_path(value)
-    if path.is_absolute() and path.is_relative_to(root) and not physical.is_relative_to(root):
+    if (
+        path.is_absolute()
+        and (path.is_relative_to(configured) or path.is_relative_to(root))
+        and not physical.is_relative_to(root)
+    ):
         raise ValueError("媒体文件不能通过符号链接越过存储根")
     if physical.is_relative_to(root):
         relative = physical.relative_to(root)
@@ -74,6 +79,11 @@ def _subdir(name: str) -> Path:
     if not path.resolve().is_relative_to(root):
         raise ValueError("存储目录不能通过链接越过存储根")
     return path
+
+
+def journal_dir() -> Path:
+    """返回当前存储根下的发布回执目录。"""
+    return _subdir("journal")
 
 
 def raw_dir() -> Path:

@@ -10,7 +10,15 @@ from fastapi import HTTPException, Request
 from sqlmodel import select
 
 from app.core.config import settings
-from app.db.entities import FinalClip, HighlightCandidate, HighlightEvent, SegmentTask, SystemLog
+from app.db.entities import (
+    ClipStatus,
+    FinalClip,
+    HighlightCandidate,
+    HighlightEvent,
+    SegmentTask,
+    SystemLog,
+    TaskStatus,
+)
 
 if TYPE_CHECKING:
     from sqlmodel import Session
@@ -244,13 +252,34 @@ def push_history(
     save_workflow(event, data)
 
 
-def pop_history(event: HighlightEvent) -> dict[str, Any]:
+def pop_history(db: Session, event: HighlightEvent) -> dict[str, Any]:
     """弹出最近一次可撤销快照。"""
     data = workflow(event)
     history = data["history"]
     if not history:
         raise HTTPException(status_code=409, detail="没有可撤销的审核操作")
-    snapshot = history.pop()
+    snapshot = history[-1]
+    tasks = db.exec(select(SegmentTask).where(SegmentTask.candidate_id == event.candidate_id)).all()
+    clips = db.exec(select(FinalClip).where(FinalClip.candidate_id == event.candidate_id)).all()
+    if {task.id for task in tasks} != {state["id"] for state in snapshot["task_states"]} or {
+        clip.id for clip in clips
+    } != {state["id"] for state in snapshot["clip_statuses"]}:
+        raise HTTPException(status_code=409, detail="关联任务或成片已变化，无法撤销审核")
+    active = {
+        TaskStatus.TRANSCRIBING,
+        TaskStatus.ANALYZING,
+        TaskStatus.RENDERING,
+        TaskStatus.PUBLISHING,
+        TaskStatus.CANCELLING,
+    }
+    for state in [*snapshot["task_states"], *(_task_state(task) for task in tasks)]:
+        if state["stage"] in active or state["lease_token"] or state["claimed_by"]:
+            raise HTTPException(status_code=409, detail="当前任务或审核快照中存在执行中的任务，无法撤销")
+    if any(clip.status == ClipStatus.PUBLISHED for clip in clips) or any(
+        state["status"] == ClipStatus.PUBLISHED for state in snapshot["clip_statuses"]
+    ):
+        raise HTTPException(status_code=409, detail="关联成片已发布，无法撤销审核")
+    history.pop()
     data["history"] = history
     save_workflow(event, data)
     return snapshot

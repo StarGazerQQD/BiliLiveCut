@@ -62,4 +62,4 @@ def test_macos_requires_compiled_native_extensions_before_full_tests() -> None:
     native = next(
         index for index, text in enumerate(commands) if "import _c_speedups, _cython_speedups, _repeat_speedups" in text
     )
-    assert native < commands.index("python scripts/run_coverage.py")
+    assert native < commands.index('python scripts/run_coverage.py 2>&1 | tee "$RUNNER_TEMP/pytest-output-suite.log"')

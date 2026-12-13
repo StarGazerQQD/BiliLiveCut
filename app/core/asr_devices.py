@@ -129,7 +129,9 @@ def device_report(backend: str, device: str) -> dict[str, str | bool | None]:
 def probe_device(backend: str, device: str) -> dict[str, str | bool | None]:
     """Bound diagnostic imports/CUDA initialization in a separate interpreter."""
     environment = os.environ.copy()
-    environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[2])
+    root = str(Path(__file__).resolve().parents[2])
+    inherited = environment.get("PYTHONPATH")
+    environment["PYTHONPATH"] = os.pathsep.join((root, inherited)) if inherited else root
     result = subprocess.run(
         [sys.executable, "-m", "app.core.asr_devices", backend, device],
         env=environment,

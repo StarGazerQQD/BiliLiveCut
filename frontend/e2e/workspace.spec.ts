@@ -74,6 +74,26 @@ async function mock(page: Page) {
 }
 test.beforeEach(async ({ page }) => mock(page));
 
+test("theme works without storage permission", async ({ page }) => {
+  await page.addInitScript(() => {
+    for (const method of ["getItem", "setItem"] as const) {
+      const original = Storage.prototype[method];
+      Object.defineProperty(Storage.prototype, method, {
+        value(this: Storage, key: string, ...args: string[]) {
+          if (key === "blc-theme")
+            throw new DOMException("blocked", "SecurityError");
+          return Reflect.apply(original, this, [key, ...args]);
+        },
+      });
+    }
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "切换深色模式" }).click();
+  await expect(page.locator("html")).toHaveClass(/dark/);
+  await page.getByRole("button", { name: "切换浅色模式" }).click();
+  await expect(page.locator("html")).not.toHaveClass(/dark/);
+});
+
 test("logs default to newest first and keep the selected order after filtering and refresh", async ({
   page,
 }) => {
@@ -1233,6 +1253,9 @@ test("Basic media survives worker restart, stays in one tab and stops after logo
   await other.close();
   await page.locator('header button[aria-haspopup="menu"]').click();
   await page.getByRole("menuitem", { name: "退出登录", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "欢迎回来" })).toBeVisible();
+  await expect(page.locator("header")).toHaveCount(0);
+  await expect(page.getByText("工作台概览", { exact: true })).toHaveCount(0);
   const denied = page.waitForResponse(
     (response) =>
       response.url().endsWith("/api/clips/1/cover?after-logout") &&

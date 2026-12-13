@@ -27,6 +27,8 @@ def _build_automaton(patterns: Sequence[str]) -> dict[str, Any]:
     outputs: list[list[str]] = [[]]  # node index → pattern list
 
     for pat in patterns:
+        if pat == "":
+            continue
         node = 0
         for ch in pat:
             cb = ord(ch)
@@ -144,13 +146,25 @@ def fast_char_bigrams(text: str) -> list[str]:
     return [chars[i] + chars[i + 1] for i in range(len(chars) - 1)]
 
 
-def fast_cosine_similarity(vec_a: dict, vec_b: dict) -> float:
+def _scaled_vector(vector: dict[str, float]) -> dict[str, float]:
+    values = {key: float(value) for key, value in vector.items()}
+    if not all(math.isfinite(x) for x in values.values()):
+        raise ValueError("cosine values must be finite")
+    peak = max(map(abs, values.values()), default=0.0)
+    if peak > 1e140 or 0 < peak < 1e-140:
+        return {key: x / peak for key, x in values.items()}
+    return values
+
+
+def fast_cosine_similarity(vec_a: dict[str, float], vec_b: dict[str, float]) -> float:
     """快速余弦相似度 (直接迭代 key)。
 
     :param vec_a: {str: float}。
     :param vec_b: {str: float}。
-    :returns: 0-1 相似度。
+    :returns: [-1, 1] 范围内的相似度。
     """
+    left, right = vec_a.copy(), vec_b.copy()
+    vec_a, vec_b = _scaled_vector(left), _scaled_vector(right)
     dot = 0.0
     na = 0.0
     for k, va in vec_a.items():
@@ -164,7 +178,7 @@ def fast_cosine_similarity(vec_a: dict, vec_b: dict) -> float:
     if nb == 0:
         return 0.0
     sim = dot / (math.sqrt(na) * math.sqrt(nb))
-    return min(sim, 1.0)
+    return max(-1.0, min(sim, 1.0))
 
 
 def fast_match_keywords(text: str, patterns: tuple[str, ...]) -> list[str]:

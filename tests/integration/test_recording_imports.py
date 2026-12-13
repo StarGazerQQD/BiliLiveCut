@@ -661,6 +661,33 @@ def test_job_restart_reuses_published_session(temp_db: None, monkeypatch: Monkey
         assert source is not None and json.loads(source.value)["has_comments"]
 
 
+@pytest.mark.parametrize("decision", ["false", False, None, 1, True])
+def test_copy_requires_explicit_approval_and_limits_text(
+    temp_db: None, monkeypatch: MonkeyPatch, decision: object
+) -> None:
+    from app.core.config import settings
+    from app.publishing import copywriter
+
+    monkeypatch.setattr(settings, "title_max_len", 10)
+    monkeypatch.setattr(settings, "desc_max_len", 12)
+    payload = {
+        "title": "题" * 20,
+        "description": "介" * 20,
+        "tags": [None, 1, " ", " 标签 "],
+        "cover_suggestion": None,
+        "worth_publishing": decision,
+    }
+    _configure_llm(monkeypatch, [json.dumps(payload), '{"title":null,"worth_publishing":true}', "invalid"])
+    value = copywriter._llm_copy("正文", "")
+    assert value and value.worth_publishing is (decision is True)
+    assert value.title == "题" * 10 and value.description == "介" * 12
+    assert value.cover_suggestion == "" and value.tags == ["标签"]
+    missing = copywriter._llm_copy("正文", "")
+    assert missing and not missing.worth_publishing and not missing.title
+    fallback = copywriter._llm_copy("正文" * 12, "")
+    assert fallback and not fallback.worth_publishing and len(fallback.title) <= 10 and len(fallback.description) <= 12
+
+
 def test_imported_clip_and_collection_use_configured_llm(temp_db: None, monkeypatch: MonkeyPatch) -> None:
     from app.db.entities import FinalClip, HighlightCandidate, HighlightEvent, HighlightTopic, Topic, Transcript
     from app.publishing import collection_copywriter, copywriter

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { toast } from "sonner";
 
 export interface AuthState {
   ready: boolean;
@@ -124,6 +125,7 @@ export async function refreshAuth() {
 }
 
 export function expireAuth() {
+  basic = "";
   if (state.authenticated)
     update({
       authenticated: false,
@@ -172,8 +174,8 @@ export async function login(username: string, password: string, code?: string) {
         },
       ),
     );
+    const mediaAvailable = await prepareMediaAuth();
     basic = token;
-    await prepareMediaAuth();
     update({
       ready: true,
       authenticated: true,
@@ -182,6 +184,10 @@ export async function login(username: string, password: string, code?: string) {
       role: username === "admin" ? "admin" : "reviewer",
       error: "",
     });
+    if (!mediaAvailable)
+      toast.warning(
+        "已登录。当前浏览器无法为媒体请求附加认证，视频预览可能不可用。",
+      );
   }
   window.dispatchEvent(
     new CustomEvent("blc:identity", {
@@ -255,18 +261,30 @@ function listenForMediaAuth(): void {
 
 export async function prepareMediaAuth() {
   if (!("serviceWorker" in navigator) || !window.isSecureContext) return false;
-  listenForMediaAuth();
-  await navigator.serviceWorker.register("/media-auth.js");
-  await navigator.serviceWorker.ready;
-  if (!navigator.serviceWorker.controller)
-    await new Promise<void>((resolve) => {
-      const done = () => {
-        clearTimeout(timer);
-        navigator.serviceWorker.removeEventListener("controllerchange", done);
-        resolve();
-      };
-      const timer = setTimeout(done, 5000);
-      navigator.serviceWorker.addEventListener("controllerchange", done);
+  const abort = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    listenForMediaAuth();
+    const worker = navigator.serviceWorker;
+    const controlled = new Promise<boolean>((resolve) => {
+      worker.addEventListener(
+        "controllerchange",
+        () => resolve(!!worker.controller),
+        { signal: abort.signal },
+      );
     });
-  return true;
+    return await Promise.race([
+      worker
+        .register("/media-auth.js")
+        .then(() => (worker.controller ? true : controlled)),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), 5000);
+      }),
+    ]);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+    abort.abort();
+  }
 }

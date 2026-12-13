@@ -167,7 +167,7 @@ def _publication(
     for row in db.exec(
         select(AppSetting).where(
             AppSetting.key.in_({"llm_providers", MODEL_CONFIGURATION_KEY, AUTHORIZATION_REVISIONS_KEY})
-            | AppSetting.key.startswith("plugin.")
+            | AppSetting.key_prefix("plugin.")
         )
     ).all():
         extras[row.key] = row.value

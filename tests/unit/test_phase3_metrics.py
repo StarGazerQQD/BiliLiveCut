@@ -560,6 +560,26 @@ class TestMetricsSnapshot:
 class TestMetricsGetHistory:
     """get_history function."""
 
+    def test_concurrent_sampling_and_nonpositive_limit(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        from app.core import metrics
+
+        def collect(index: int) -> None:
+            metrics.record_asr_time(2.5)
+            metrics.add_recording_hours(1.0)
+            metrics.set_task_counts(queued=index, completed=index)
+            snap = metrics.snapshot()
+            assert snap.tasks_queued == snap.tasks_completed
+            assert snap.asr_avg_ms == 2.5
+            assert len(metrics.get_history(1)) == 1
+
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            list(workers.map(collect, range(24)))
+        assert metrics.snapshot().total_recording_hours == 24
+        assert len(metrics.get_history(60)) == 25
+        assert metrics.get_history(0) == metrics.get_history(-1) == []
+
     def test_get_history_empty(self) -> None:
         """Empty history returns empty list."""
         from app.core.metrics import get_history

@@ -5,10 +5,6 @@ from __future__ import annotations
 import click
 from rich.console import Console
 
-from app.db.entities import LiveRoom
-from app.db.session import get_session
-from app.sources.rooms import room_is_removed
-
 console = Console()
 
 
@@ -18,7 +14,7 @@ console = Console()
     "at_time",
     required=True,
     type=str,
-    help="计划启动时间,ISO 格式(如 2026-07-03T20:00:00)或 HH:MM(默认今天)",
+    help="计划启动时间，支持带时区的 ISO 时间。无时区 ISO 和 HH:MM 使用本地时间，HH:MM 已过则预约明天",
     show_default=True,
 )
 @click.option("--daily", default=False, is_flag=True, help="设为每日重复", show_default=True)
@@ -35,16 +31,10 @@ def cmd_schedule(
     :param at_time: 计划时间。
     :param daily: 是否为每日重复。
     """
-    from datetime import datetime
+    from datetime import UTC, datetime
 
     from app.core.config import settings as s
-    from app.db.entities import RecordingSchedule
-
-    with get_session() as db:
-        room = db.get(LiveRoom, room_id)
-        if room is None or room_is_removed(db, room_id):
-            console.print(f"[red]房间不存在: db_id={room_id}[/red]")
-            raise click.exceptions.Exit(code=1)
+    from app.recording.schedules import create_schedule
 
     # 解析时间:ISO 格式直接解析;HH:MM 则补齐到本地今天的完整时间。
     try:
@@ -64,19 +54,13 @@ def cmd_schedule(
             raise click.exceptions.Exit(code=1) from err
 
     recurrent = "daily" if daily else ""
-    with get_session() as db:
-        sched = RecordingSchedule(
-            room_id=room_id,
-            scheduled_at=ts,
-            enabled=True,
-            recurrent=recurrent,
-        )
-        db.add(sched)
-        db.flush()
-        db.refresh(sched)
+    try:
+        sched = create_schedule(room_id, ts.astimezone(UTC).isoformat(), recurrent)
+    except (ValueError, OverflowError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
 
     label = "每日" if daily else "单次"
-    console.print(f"[green]预约已创建[/green] id={sched.id} 房间=#{room_id} {label} @ {ts.isoformat()}")
+    console.print(f"[green]预约已创建[/green] id={sched['id']} 房间=#{room_id} {label} @ {ts.isoformat()}")
     console.print(f"[dim]提示:预约在 Web 控制台运行时生效(后台每 {s.schedule_check_interval_s}s 检查一次)。[/dim]")
 
 

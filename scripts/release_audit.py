@@ -33,8 +33,10 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 import sys
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -279,10 +281,12 @@ def check_ci_bypass(audit: AuditResult) -> None:
             "预发布标签必须使用唯一的 TitleCase GitHub 格式并保持 prerelease 属性",
         )
         audit.check(
-            "release.yml FFmpeg 下载具备重试与备用源",
+            "release.yml FFmpeg 固定版本、摘要、重试与备用源",
             "python scripts/download_release_ffmpeg.py --output-dir bin" in content
-            and "BtbN/FFmpeg-Builds" in ffmpeg_download
-            and "www.gyan.dev" in ffmpeg_download
+            and "GyanD/codexffmpeg/releases/download/{FFMPEG_VERSION}/{ARCHIVE_NAME}" in ffmpeg_download
+            and "www.gyan.dev/ffmpeg/builds/packages/{ARCHIVE_NAME}" in ffmpeg_download
+            and 'hashlib.file_digest(archive, "sha256")' in ffmpeg_download
+            and "digest != ARCHIVE_SHA256" in ffmpeg_download
             and "DEFAULT_ATTEMPTS = 3" in ffmpeg_download
             and "testzip()" in ffmpeg_download
             and 'reconfigure(encoding="utf-8", errors="backslashreplace")' in ffmpeg_download,
@@ -458,6 +462,15 @@ def check_distribution_config(audit: AuditResult) -> None:
     )
 
 
+def _python_sources(root: Path) -> Iterator[Path]:
+    ignored = {".git", ".venv", ".local", ".cache", ".tox", "__pycache__", "build", "dist", "node_modules"}
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [name for name in dirs if name not in ignored]
+        for name in files:
+            if name.endswith(".py"):
+                yield Path(folder) / name
+
+
 def check_model_single_source(audit: AuditResult) -> None:
     """检查模型定义是否只有一个来源。"""
     downloader = REPO_ROOT / "packaging" / "portable" / "src" / "blc_portable" / "engine_pack" / "downloader.py"
@@ -480,11 +493,7 @@ def check_model_single_source(audit: AuditResult) -> None:
         )
 
     # 检查无 legacy repo reference
-    for py_file in REPO_ROOT.rglob("*.py"):
-        if "build" in py_file.parts or "dist" in py_file.parts or "__pycache__" in py_file.parts:
-            continue
-        if py_file.suffix != ".py":
-            continue
+    for py_file in _python_sources(REPO_ROOT):
         ct = py_file.read_text(encoding="utf-8", errors="replace")
         if "iic/Fun-ASR-Nano" in ct and "FunAudioLLM" not in ct:
             audit.check(
@@ -494,21 +503,61 @@ def check_model_single_source(audit: AuditResult) -> None:
             )
 
 
+def _locked_revision(expr: ast.expr | None, owner: str) -> bool:
+    """只接受来自相应仓库的固定版本和空值归一化。"""
+    if isinstance(expr, ast.IfExp) and isinstance(expr.orelse, ast.Constant) and expr.orelse.value is None:
+        return _locked_revision(expr.test, owner) and _locked_revision(expr.body, owner)
+    if isinstance(expr, ast.BoolOp) and isinstance(expr.op, ast.Or) and len(expr.values) == 2:
+        fallback = expr.values[1]
+        return isinstance(fallback, ast.Constant) and fallback.value is None and _locked_revision(expr.values[0], owner)
+    return (
+        isinstance(expr, ast.Attribute)
+        and expr.attr == "resolved_revision"
+        and isinstance(expr.value, ast.Name)
+        and expr.value.id == owner
+    )
+
+
+def _builder_revisions_locked(tree: ast.Module) -> bool:
+    builder = next(
+        (node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_get_engines_for_build"),
+        None,
+    )
+    if builder is None:
+        return False
+    kinds: set[str] = set()
+    for node in ast.walk(builder):
+        if not isinstance(node, ast.Dict):
+            continue
+        fields = {
+            key.value: value for key, value in zip(node.keys, node.values, strict=True) if isinstance(key, ast.Constant)
+        }
+        if "model_id" not in fields:
+            continue
+        owners = {
+            ref.value.id
+            for ref in ast.walk(fields["model_id"])
+            if isinstance(ref, ast.Attribute) and isinstance(ref.value, ast.Name)
+        }
+        if len(owners) != 1 or not _locked_revision(fields.get("revision"), owners.pop()):
+            return False
+        kinds.add("main" if "engine_id" in fields else "sub")
+    return kinds == {"main", "sub"}
+
+
 def check_resolved_revision(audit: AuditResult) -> None:
     """检查 Builder 是否使用 resolved_revision。"""
     builder_py = REPO_ROOT / "packaging" / "portable" / "src" / "blc_portable" / "engine_pack" / "builder.py"
-    if not builder_py.exists():
+    try:
+        tree = ast.parse(builder_py.read_text(encoding="utf-8"), filename=str(builder_py))
+    except (OSError, SyntaxError, UnicodeError) as exc:
+        audit.check("Builder 使用 resolved_revision", False, str(exc))
         return
-    content = builder_py.read_text(encoding="utf-8")
-    # Builder should use e.resolved_revision, not e.requested_revision
-    uses_resolved = "resolved_revision" in content
-    # The old way: e.requested_revision
-    uses_requested = "requested_revision" in content
     audit.check(
-        "Builder 使用 resolved_revision", uses_resolved, "Builder 未使用 resolved_revision" if not uses_resolved else ""
+        "Builder 使用 resolved_revision",
+        _builder_revisions_locked(tree),
+        "主模型和子模型必须分别使用自身的 resolved_revision",
     )
-    if uses_requested and "resolved_revision" not in content:
-        audit.check("Builder 使用 resolved_revision", False, "必须使用 resolved_revision")
 
 
 def check_engine_pack_metadata(audit: AuditResult) -> None:

@@ -13,6 +13,7 @@ from weakref import WeakKeyDictionary
 
 from filelock import FileLock, Timeout
 from pydantic import JsonValue
+from sqlalchemy import Integer, literal_column
 from sqlalchemy.engine import Engine
 from sqlmodel import Session, select
 
@@ -115,7 +116,7 @@ def iter_active_jobs() -> Iterator[JobData]:
         with get_session() as db:
             rows = db.exec(
                 select(AppSetting)
-                .where(AppSetting.key.startswith(_PREFIX), AppSetting.key > after)
+                .where(AppSetting.key_prefix(_PREFIX), AppSetting.key > after)
                 .order_by(AppSetting.key)
                 .limit(128)
             ).all()
@@ -131,12 +132,19 @@ def iter_active_jobs() -> Iterator[JobData]:
 def list_jobs(limit: int = 100, *, owner: str | None = None) -> list[JobData]:
     """按当前权限范围返回最新持久状态。"""
     with get_session() as db:
-        rows = db.exec(select(AppSetting.value).where(AppSetting.key.startswith(_PREFIX))).yield_per(128)
+        # 前缀索引按键名返回，时间相同的记录仍按 SQLite 原表顺序展示。
+        position = (
+            literal_column("rowid", type_=Integer)
+            if db.get_bind().dialect.name == "sqlite"
+            else literal_column("0", type_=Integer)
+        )
+        rows = db.exec(select(AppSetting.value, position).where(AppSetting.key_prefix(_PREFIX))).yield_per(128)
         try:
             # 全部记录先解码校验，保留其他用户或旧作业损坏时的明确报错。
-            decoded = (decode_job(value) for value in rows)
-            visible = (job for job in decoded if owner is None or job["owner"] == owner)
-            return nlargest(max(1, min(limit, 500)), visible, key=lambda job: job["updated_at"])
+            decoded = ((decode_job(value), index) for value, index in rows)
+            visible = ((job, index) for job, index in decoded if owner is None or job["owner"] == owner)
+            latest = nlargest(max(1, min(limit, 500)), visible, key=lambda pair: (pair[0]["updated_at"], -pair[1]))
+            return [job for job, _ in latest]
         finally:
             rows.close()
 
@@ -150,7 +158,7 @@ def register(job: JobData) -> JobData:
     with get_session() as db:
         _lock(db)
         if job["dedup_key"]:
-            rows = db.exec(select(AppSetting.value).where(AppSetting.key.startswith(_PREFIX))).yield_per(128)
+            rows = db.exec(select(AppSetting.value).where(AppSetting.key_prefix(_PREFIX))).yield_per(128)
             try:
                 for value in rows:
                     existing = decode_job(value)

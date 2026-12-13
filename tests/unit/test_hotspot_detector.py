@@ -118,6 +118,24 @@ def test_relative_baseline_favors_small_room_eightfold_burst() -> None:
     assert large_room < 0.15
 
 
+def test_reconnection_gap_does_not_supply_zero_counts_or_messages() -> None:
+    from app.analysis.hotspot_detector import _BucketBuilder, _danmaku_velocity
+
+    buckets = [_danmaku_bucket(i, count=10, users=8) for i in range(12)]
+    assert (
+        _danmaku_velocity(buckets[7:9], [_danmaku_bucket(i, count=0, users=0) for i in (5, 6)])["count_velocity"] == 20
+    )
+    for index in (5, 6):
+        builder = _BucketBuilder()
+        builder.danmaku_texts.append("未覆盖")
+        buckets[index] = builder.freeze(
+            start_ts=buckets[index].start_ts, end_ts=buckets[index].end_ts, previous_audio_mean=None
+        )
+        assert buckets[index].representative_messages == ()
+    assert not _danmaku_velocity(buckets[7:9], buckets[:7])
+    assert not HotspotDetector(_CONFIG).detect(7, buckets)
+
+
 def test_danmaku_burst_without_asr_creates_provisional_draft() -> None:
     buckets = [_danmaku_bucket(index, count=10, users=8) for index in range(12)]
     for index in (7, 8):

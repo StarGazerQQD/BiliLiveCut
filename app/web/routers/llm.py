@@ -64,7 +64,10 @@ def put_llm_providers(req: LLMProvidersRequest) -> dict[str, Any]:
 async def test_llm_providers(req: LLMProvidersRequest | None = None) -> dict[str, Any]:
     """逐个测试当前表单或已保存大模型的连通性，不持久化草稿。"""
     items = None if req is None else [p.model_dump() for p in req.providers]
-    return await settings_service.test_llm_providers(items)
+    try:
+        return await settings_service.test_llm_providers(items)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/model-configuration")

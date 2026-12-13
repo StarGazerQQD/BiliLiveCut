@@ -44,6 +44,8 @@ Portable Launcher 的 Web 端口可在“设置中心 → 房间自动化与端�
 
 插件默认从 `./storage/plugins` 读取，可通过 `PLUGIN_DIR` 修改。扫描只读取 `plugin.json`，入口代码仅在管理员显式启用后执行；插件与主程序同进程运行，因此只应启用可信插件。开发接口、清单 Schema 和最小示例见 [`plugin/README.md`](../../plugin/README.md)。
 
+插件列表和手动刷新接口在 `scan_errors` 中报告插件目录名和检查提示。遇到清单错误时，请检查 `plugin.json` 的 UTF-8 编码、JSON 格式和提示中列出的字段。插件启停失败时，可按插件编号查询服务端日志，接口不会返回原始异常链。
+
 ## 场次检索与编辑
 
 ### 查看模型输出与校验问题

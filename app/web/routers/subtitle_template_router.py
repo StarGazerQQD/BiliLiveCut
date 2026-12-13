@@ -22,6 +22,7 @@ router = APIRouter(prefix="/api/templates", tags=["subtitle_templates"])
 # --------------------------------------------------------------------------- #
 # 样式提取正则(V4+ Styles)
 # --------------------------------------------------------------------------- #
+MAX_ASS_STYLES = 256
 _STYLE_LINE_RE = re.compile(
     r"^Style:\s*(?P<Name>[^,]+),\s*"
     r"(?P<Fontname>[^,]*),\s*(?P<Fontsize>[^,]*),\s*(?P<PrimaryColour>[^,]*),\s*"
@@ -62,6 +63,8 @@ def _parse_ass_styles(text: str) -> list[dict[str, str]]:
         if in_styles and stripped.startswith("Style:"):
             match = _STYLE_LINE_RE.match(stripped)
             if match:
+                if len(styles) >= MAX_ASS_STYLES:
+                    raise HTTPException(status_code=413, detail=f"单次最多导入 {MAX_ASS_STYLES} 条 ASS 样式")
                 styles.append(match.groupdict())
     return styles
 
@@ -203,7 +206,7 @@ def get_template(template_id: int, request: Request) -> dict[str, object]:
 
 
 @router.put("/{template_id}")
-async def update_template(template_id: int, body: SubtitleTemplateUpdate) -> dict[str, str]:
+def update_template(template_id: int, body: SubtitleTemplateUpdate) -> dict[str, str]:
     """更新模板配置。
 
     :param template_id: 模板 ID。
@@ -256,7 +259,7 @@ def delete_template(template_id: int, request: Request) -> dict[str, str]:
 
 
 @router.post("/import/ass")
-async def import_ass_file(
+def import_ass_file(
     file: UploadFile = File(...),  # noqa: B008
 ) -> dict[str, object]:
     """导入 ASS 文件,提取其样式配置并创建模板。
@@ -275,7 +278,7 @@ async def import_ass_file(
     chunks: list[bytes] = []
     total = 0
     while True:
-        chunk = await file.read(min(65536, max_bytes - total + 1))
+        chunk = file.file.read(min(65536, max_bytes - total + 1))
         if not chunk:
             break
         total += len(chunk)
@@ -349,14 +352,27 @@ def export_template(template_id: int, request: Request) -> PlainTextResponse:
         t = db.get(SubtitleTemplate, template_id)
         if not t:
             raise HTTPException(status_code=404, detail="模板不存在")
-        text = _model_to_ass_full(t)
+        # 旧版 Windows 模板允许名称使用 CRLF。仅处理导出副本，孤立换行和列分隔符仍拒绝。
+        exported = t.model_copy(update={"name": t.name.replace("\r\n", " ")})
+        try:
+            SubtitleTemplateUpdate(
+                name=exported.name,
+                font_name=t.font_name,
+                primary_color=t.primary_color,
+                secondary_color=t.secondary_color,
+                outline_color=t.outline_color,
+                back_color=t.back_color,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="请先修正字幕模板中的样式名、字体或颜色，再导出 ASS") from exc
+        text = _model_to_ass_full(exported)
     return PlainTextResponse(
         content=text,
         media_type="text/plain; charset=utf-8",
         headers={
             "Content-Disposition": (
                 f"attachment; filename=subtitle-{template_id}.ass; "
-                f"filename*=UTF-8''{quote(t.name.replace(chr(13), '').replace(chr(10), '') + '.ass', safe='')}"
+                f"filename*=UTF-8''{quote(exported.name + '.ass', safe='')}"
             )
         },
     )

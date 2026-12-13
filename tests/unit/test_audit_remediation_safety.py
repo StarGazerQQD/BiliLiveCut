@@ -17,6 +17,27 @@ from app.plugins.live_source import SourceRoom, StreamSpec
 from tests.process_fixtures import ExternalProcess, install_process_boundary
 
 
+def test_journal_removes_all_matching_duplicates_across_working_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core.config import settings
+    from app.publishing import journal
+
+    monkeypatch.delenv("BLC_JOURNAL_DIR", raising=False)
+    monkeypatch.setattr(settings, "storage_root", str(tmp_path / "data"))
+    monkeypatch.chdir(tmp_path)
+    for generation, remote in [(1, "BV1"), (1, "BV1"), (2, "BV1"), (1, "BV2")]:
+        assert journal.write_remote_success("same", generation, 1, 1, remote)
+    assert len(list((tmp_path / "data" / "journal").glob("*.json"))) == 4
+    monkeypatch.chdir(tmp_path / "data")
+    assert journal.mark_replayed("same", 1, remote_id="BV1")
+    assert sorted((r["publish_generation"], r["remote_id"]) for r in journal.read_pending_entries()) == [
+        (1, "BV2"),
+        (2, "BV1"),
+    ]
+    assert not journal.mark_replayed("same", 1, remote_id="BV1")
+
+
 def test_journal_replay_preserves_success_written_during_replay(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

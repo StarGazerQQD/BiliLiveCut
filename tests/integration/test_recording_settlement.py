@@ -23,8 +23,8 @@ from app.db.session import get_session
 from app.plugins.live_source import SourceUnavailable
 from app.recording import intents
 from app.recording import settlement as settlement_module
-from app.recording.danmaku import CaptureInterval, DanmakuEvidence, read_evidence
-from app.recording.danmaku_journal import DanmakuJournal
+from app.recording.danmaku import CaptureInterval, DanmakuCapture, DanmakuEvidence, read_evidence
+from app.recording.danmaku_journal import DanmakuJournal, journal_path
 from app.recording.recorder import Recorder
 from app.recording.settlement import RecordingSettlement
 from app.recording.writer_ownership import SessionWriter
@@ -49,9 +49,11 @@ def mark_finalized(session_id: int, *, error: str = "original recording fault") 
         db.add(recording)
 
 
+@pytest.mark.parametrize("with_callback", [True, False])
 async def test_failed_end_transaction_is_retried_without_restart_or_changing_new_generation(
     runtime: RuntimeSource,
     monkeypatch: pytest.MonkeyPatch,
+    with_callback: bool,
 ) -> None:
     from app.db.session import engine
 
@@ -83,9 +85,10 @@ async def test_failed_end_transaction_is_retried_without_restart_or_changing_new
         db.add(room)
         db.add(RawSegment(session_id=session_id, seq=0, file_path="isolated.ts", duration_s=10))
         identity = room_source(room)
-    recorder = Recorder(identity, room_id, on_end=rooms._on_session_end)
+    recorder = Recorder(identity, room_id, on_end=rooms._on_session_end if with_callback else None)
     recorder._session_id = session_id
-    recorder._recording_error = "original recording fault"
+    if with_callback:
+        recorder._recording_error = "original recording fault"
     event.listen(engine, "before_cursor_execute", fail_once)
     try:
         await recorder._finalize_session()
@@ -114,7 +117,10 @@ async def test_failed_end_transaction_is_retried_without_restart_or_changing_new
         await service.stop()
         with get_session() as db:
             recording = db.get(RecordingSession, session_id)
-            assert recording.status == "error" and recording.error_message == "original recording fault"
+            if with_callback:
+                assert recording.status == "error" and recording.error_message == "original recording fault"
+            else:
+                assert recording.status == "stopped" and not recording.error_message
             assert db.get(AppSetting, f"session_reanalysis:{session_id}") is not None
             assert db.get(LiveRoom, room_id).enabled
             assert intents.load_intent(db, room_id).generation == generation
@@ -214,6 +220,43 @@ async def test_periodic_settlement_respects_persisted_no_pipeline_policy(runtime
         assert intents.load_execution(db, session_id).settled
         assert db.get(AppSetting, f"session_reanalysis:{session_id}") is None
         assert db.get(AppSetting, f"session_timeline_summary_request:{session_id}") is None
+
+
+async def test_danmaku_journal_failure_does_not_block_video_finalization(
+    runtime: RuntimeSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    room_id, session_id, _, writer = await seed_execution()
+    try:
+        with get_session() as db:
+            identity = room_source(db.get(LiveRoom, room_id))
+        recorder = Recorder(identity, room_id)
+        recorder._session_id = session_id
+        capture = DanmakuCapture(runtime, identity, room_id, session_id)
+        recorder._danmaku = capture
+        await capture.start()
+        journal = journal_path(session_id)
+        original = Path.open
+
+        def fail_append(path: Path, mode: str = "r", *args: object, **kwargs: object) -> object:
+            if path == journal and mode == "a+b":
+                raise OSError("journal unavailable")
+            return original(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", fail_append)
+        await recorder._finalize_session()
+        assert capture.evidence.interrupted and recorder._danmaku is None
+        assert journal.is_file()
+        with get_session() as db:
+            recording = db.get(RecordingSession, session_id)
+            assert recording is not None and recording.status == "stopped" and recording.ended_at is not None
+            assert intents.load_execution(db, session_id).finalized
+            assert intents.load_intent(db, room_id).state == "stopped"
+    finally:
+        writer.close()
+    assert RecordingSettlement(rooms.finalize_recording_requests).scan() == [session_id]
+    with get_session() as db:
+        assert intents.load_execution(db, session_id).settled
+        assert db.get(RecordingSession, session_id).status == "stopped"
 
 
 async def test_terminal_database_outage_is_recovered_after_writer_exit(runtime: RuntimeSource) -> None:

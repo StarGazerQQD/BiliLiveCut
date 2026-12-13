@@ -240,8 +240,18 @@ def test_release_workflow_has_payload_contract_verify() -> None:
 def test_release_payload_contract_uses_version_config_source_baseline() -> None:
     """Release workflow 的 Payload 基线校验必须引用版本配置真源。"""
     release_yml = _PROJ_ROOT / ".github" / "workflows" / "release.yml"
-    content = release_yml.read_text(encoding="utf-8")
-    assert 'version_config = json.load(open("packaging/portable/config/version.json"))' in content
+    workflow = yaml.safe_load(release_yml.read_text(encoding="utf-8"))
+    [content] = [
+        step["run"]
+        for step in workflow["jobs"]["build-payload"]["steps"]
+        if step.get("name") == "Verify Payload Manifest/ZIP contract"
+    ]
+    for path, variable in (
+        ("packaging/portable/config/version.json", "version_config"),
+        ("packaging/portable/dist/payload/payload_manifest.json", "manifest"),
+    ):
+        assert f'with open("{path}", encoding="utf-8") as stream:\n    {variable} = json.load(stream)' in content
+    assert 'manifest["format_version"] == version_config["payload_schema"]' in content
     assert 'manifest["core_source_commit"] == os.environ["GITHUB_SHA"]' in content
     assert 'manifest["core_source_commit_short"] == os.environ["GITHUB_SHA"][:7]' in content
 

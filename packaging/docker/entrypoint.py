@@ -46,10 +46,28 @@ def read_password(path: Path) -> str | None:
     return password
 
 
+def _prepare_paths(environment: dict[str, str]) -> set[str]:
+    """空白目录使用镜像默认值，预检与最终子进程使用相同路径。"""
+    defaults = {
+        "STORAGE_ROOT": "/data",
+        "PLUGIN_DIR": "/data/plugins",
+        "HF_HOME": "/data/cache/huggingface",
+        "MODELSCOPE_CACHE": "/data/cache/modelscope",
+        "PLAYWRIGHT_BROWSERS_PATH": "/data/cache/playwright",
+    }
+    for key, default in defaults.items():
+        if not environment.get(key, "").strip():
+            environment[key] = default
+    if not environment.get("BLC_APP_ROOT", "").strip():
+        environment["BLC_APP_ROOT"] = environment["STORAGE_ROOT"]
+    return {environment[key] for key in (*defaults, "BLC_APP_ROOT")}
+
+
 def prepare_auth(environment: dict[str, str]) -> None:
     """Docker 强制启用网页登录；首次设置需持有只输出在容器日志中的初始化码。"""
     environment["DOCKER_AUTH_ENABLED"] = "true"
-    root = Path(environment.get("BLC_APP_ROOT", environment.get("STORAGE_ROOT", "/data"))).resolve()
+    _prepare_paths(environment)
+    root = Path(environment["BLC_APP_ROOT"]).resolve()
     store = AuthStore(root)
     legacy_path = root / "config" / "admin-password"
     legacy = None
@@ -72,14 +90,7 @@ def prepare_auth(environment: dict[str, str]) -> None:
 
 def prepare_environment(environment: dict[str, str]) -> None:
     """检查可写运行目录，并准备 Docker 管理员初始化或登录。"""
-    paths = {
-        environment.get("STORAGE_ROOT", "/data"),
-        environment.get("PLUGIN_DIR", "/data/plugins"),
-        environment.get("BLC_APP_ROOT", "/data"),
-        environment.get("HF_HOME", "/data/cache/huggingface"),
-        environment.get("MODELSCOPE_CACHE", "/data/cache/modelscope"),
-        environment.get("PLAYWRIGHT_BROWSERS_PATH", "/data/cache/playwright"),
-    }
+    paths = _prepare_paths(environment)
     for name in sorted(paths):
         path = Path(name)
         try:

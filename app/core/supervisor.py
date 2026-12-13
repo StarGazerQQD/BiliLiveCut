@@ -86,6 +86,9 @@ class Service:
     request_stop: Callable[[], None] | None = None
 
 
+_DEFAULT_SHUTDOWN_TIMEOUT_S = 30.0
+
+
 class Supervisor:
     """顺序启动服务，先通知停止接单，再逆序清理所有已登记服务。"""
 
@@ -94,7 +97,7 @@ class Supervisor:
         services: Sequence[Service],
         request_stop: Callable[[], None],
         *,
-        shutdown_timeout_s: float | Callable[[], float] = 30.0,
+        shutdown_timeout_s: float | Callable[[], float] = _DEFAULT_SHUTDOWN_TIMEOUT_S,
     ) -> None:
         if len({service.name for service in services}) != len(services):
             raise ValueError("受监管服务名称必须唯一")
@@ -154,11 +157,20 @@ class Supervisor:
                             await service.start()
                     yield
                 finally:
-                    self._closing_timeout_s = (
-                        self._shutdown_timeout_s() if callable(self._shutdown_timeout_s) else self._shutdown_timeout_s
-                    )
-                    deadline_token = _deadline.set(shutdown_deadline(self._closing_timeout_s))
                     errors: list[Exception] = []
+                    try:
+                        self._closing_timeout_s = (
+                            self._shutdown_timeout_s()
+                            if callable(self._shutdown_timeout_s)
+                            else self._shutdown_timeout_s
+                        )
+                        deadline = shutdown_deadline(self._closing_timeout_s)
+                    except Exception as exc:
+                        # 延后报告预算读取错误，确保所有已启动服务都有机会停止接单。
+                        errors.append(exc)
+                        self._closing_timeout_s = _DEFAULT_SHUTDOWN_TIMEOUT_S
+                        deadline = shutdown_deadline(self._closing_timeout_s)
+                    deadline_token = _deadline.set(deadline)
                     callbacks = [self._request_stop, *(service.request_stop for service in registered)]
                     for callback in callbacks:
                         if callback is not None:

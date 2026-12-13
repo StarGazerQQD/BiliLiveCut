@@ -16,7 +16,8 @@ if TYPE_CHECKING:
 
 
 @pytest.mark.parametrize(
-    "protection", ["recording", "pending_task", "review", "shared_clip", "web_job", "reanalysis", "none"]
+    "protection",
+    ["recording", "pending_task", "review", "shared_clip", "web_job", "reanalysis", "unknown_status", "none"],
 )
 def test_raw_cleanup_preserves_live_references_and_unknown_files(temp_db: None, protection: str) -> None:
     from app.core.paths import raw_dir
@@ -45,7 +46,11 @@ def test_raw_cleanup_preserves_live_references_and_unknown_files(temp_db: None, 
             room_id=room.id,
             started_at=old,
             ended_at=None if protection == "recording" else old,
-            status="recording" if protection == "recording" else "stopped",
+            status="recording"
+            if protection == "recording"
+            else "unrecognized"
+            if protection == "unknown_status"
+            else "stopped",
         )
         db.add(recording)
         db.flush()

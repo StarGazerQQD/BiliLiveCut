@@ -9,10 +9,11 @@ import secrets
 import sqlite3
 import stat
 import sys
+import tempfile
 import time
 import unicodedata
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 ITERATIONS = 600_000
@@ -79,50 +80,55 @@ class AuthStore:
         self.session_seconds = session_seconds
 
     @contextmanager
-    def connect(self) -> Iterator[sqlite3.Connection]:
+    def connect(self, *, write: bool = True) -> Iterator[sqlite3.Connection]:
         """仅打开已存在的私有认证库，运行中丢失文件时失败关闭。"""
         _private_path(self.path.parent, directory=True)
         _private_path(self.path)
-        db = sqlite3.connect(f"{self.path.as_uri()}?mode=rw", uri=True, timeout=10)
+        mode = "rw" if write else "ro"
+        db = sqlite3.connect(f"{self.path.as_uri()}?mode={mode}", uri=True, timeout=10)
         db.row_factory = sqlite3.Row
         try:
             with db:
-                db.execute("BEGIN IMMEDIATE")
+                db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
                 yield db
         finally:
             db.close()
 
-    def create(self) -> None:
-        """初始化私有文件与固定 Schema；不覆盖现有或损坏的认证数据。"""
+    @contextmanager
+    def _boot_transaction(self) -> Iterator[tuple[sqlite3.Connection, bool]]:
+        """首次启动在私有目录完成建表与身份写入，关闭连接后才发布完整数据库。"""
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         _private_path(self.path.parent, directory=True)
-        created = False
-        try:
-            descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            pass
-        else:
-            os.close(descriptor)
-            created = True
-        with self.connect() as db:
-            if not created:
+        if self.path.exists() or self.path.is_symlink():
+            with self.connect() as db:
                 if db.execute("PRAGMA user_version").fetchone()[0] != 1:
                     raise RuntimeError("认证库为空、损坏或格式未知，请恢复备份，不会自动覆盖。")
                 self._row(db)
-                return
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS identity (id INTEGER PRIMARY KEY CHECK(id=1), "
-                "mode TEXT NOT NULL, verifier TEXT NOT NULL, setup_hash TEXT NOT NULL, setup_expires REAL NOT NULL)"
-            )
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, username TEXT NOT NULL, "
-                "role TEXT NOT NULL, csrf TEXT NOT NULL, created REAL NOT NULL, seen REAL NOT NULL)"
-            )
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS failures "
-                "(ip TEXT PRIMARY KEY, count INTEGER NOT NULL, started REAL NOT NULL)"
-            )
-            db.execute("PRAGMA user_version = 1")
+                yield db, False
+            return
+        with tempfile.TemporaryDirectory(dir=self.path.parent) as staging:
+            path = Path(staging) / self.path.name
+            path.touch(mode=0o600, exist_ok=False)
+            with closing(sqlite3.connect(path)) as db, db:
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN IMMEDIATE")
+                db.execute(
+                    "CREATE TABLE identity (id INTEGER PRIMARY KEY CHECK(id=1), "
+                    "mode TEXT NOT NULL, verifier TEXT NOT NULL, setup_hash TEXT NOT NULL, setup_expires REAL NOT NULL)"
+                )
+                db.execute(
+                    "CREATE TABLE sessions (token TEXT PRIMARY KEY, username TEXT NOT NULL, "
+                    "role TEXT NOT NULL, csrf TEXT NOT NULL, created REAL NOT NULL, seen REAL NOT NULL)"
+                )
+                db.execute("CREATE TABLE failures (ip TEXT PRIMARY KEY, count INTEGER NOT NULL, started REAL NOT NULL)")
+                db.execute("PRAGMA user_version = 1")
+                yield db, True
+                self._row(db)
+            # Windows 的 rename 拒绝覆盖，POSIX 使用同卷硬链接获得相同保证。
+            if os.name == "nt":
+                path.rename(self.path)
+            else:
+                os.link(path, self.path)
 
     @staticmethod
     def _row(db: sqlite3.Connection) -> sqlite3.Row:
@@ -138,18 +144,21 @@ class AuthStore:
 
     def boot(self, configured_password: str, legacy_password: str | None = None) -> str | None:
         """入口调用：保留已设密码，迁移旧密码，轮换未使用的初始化码并撤销旧会话。"""
-        self.create()
-        with self.connect() as db:
-            row = db.execute("SELECT * FROM identity WHERE id=1").fetchone()
+        environment = password_hash(configured_password) if configured_password.strip() else None
+        legacy = None
+        if not environment and legacy_password is not None and not self.path.exists():
+            legacy = password_hash(legacy_password)
+        with self._boot_transaction() as (db, created):
+            row = None if created else self._row(db)
             db.execute("DELETE FROM sessions")
             # 重启不清除失败冷却，避免通过反复重启绕过登录限流。
-            if configured_password.strip():
-                self._identity(db, "environment", password_hash(configured_password))
+            if environment:
+                self._identity(db, "environment", environment)
                 return None
             if row is not None and row["mode"] == "password":
                 return None
-            if row is None and legacy_password is not None:
-                self._identity(db, "password", password_hash(legacy_password))
+            if row is None and legacy:
+                self._identity(db, "password", legacy)
                 return None
             return self._setup(db)
 
@@ -169,7 +178,7 @@ class AuthStore:
 
     def state(self) -> dict[str, bool | int]:
         """返回公开初始化状态和会话时限，不暴露凭据摘要。"""
-        with self.connect() as db:
+        with self.connect(write=False) as db:
             row = self._row(db)
             return {
                 "enabled": True,
@@ -181,15 +190,15 @@ class AuthStore:
 
     @staticmethod
     def _rate(db: sqlite3.Connection, ip: str) -> None:
-        now = time.time()
-        db.execute("DELETE FROM failures WHERE started < ?", (now - 300,))
-        row = db.execute("SELECT count FROM failures WHERE ip=?", (ip,)).fetchone()
-        count = db.execute("SELECT count(*) FROM failures").fetchone()[0]
+        since = time.time() - 300
+        row = db.execute("SELECT count FROM failures WHERE ip=? AND started >= ?", (ip, since)).fetchone()
+        count = db.execute("SELECT count(*) FROM failures WHERE started >= ?", (since,)).fetchone()[0]
         if (row is not None and row["count"] >= 5) or (row is None and count >= 1000):
             raise AuthError("登录尝试过于频繁，请在 5 分钟后重试。", 429)
 
     @staticmethod
     def _failure(db: sqlite3.Connection, ip: str) -> None:
+        db.execute("DELETE FROM failures WHERE started < ?", (time.time() - 300,))
         db.execute(
             "INSERT INTO failures VALUES (?, 1, ?) ON CONFLICT(ip) DO UPDATE SET count=count+1",
             (ip, time.time()),
@@ -198,21 +207,25 @@ class AuthStore:
     def initialize(self, code: str, password: str, ip: str) -> None:
         """一次性核销有效初始化码，原子保存首个管理员密码。"""
         validate_password(password)
-        valid = False
+        with self.connect(write=False) as db:
+            self._rate(db, ip)
+            initial = self._row(db)
+            if initial["mode"] != "setup":
+                raise AuthError("初始化已完成，请直接登录。", 409)
+        matches = secrets.compare_digest(initial["setup_hash"], token_hash(code))
+        verifier = password_hash(password) if matches and initial["setup_expires"] > time.time() else None
         with self.connect() as db:
             self._rate(db, ip)
             row = self._row(db)
             if row is None or row["mode"] != "setup":
                 raise AuthError("初始化已完成，请直接登录。", 409)
-            valid = row["setup_expires"] > time.time() and secrets.compare_digest(row["setup_hash"], token_hash(code))
-            if valid:
-                self._identity(db, "password", password_hash(password))
+            if verifier and row == initial and row["setup_expires"] > time.time():
+                self._identity(db, "password", verifier)
                 db.execute("DELETE FROM sessions")
                 db.execute("DELETE FROM failures WHERE ip=?", (ip,))
-            else:
-                self._failure(db, ip)
-        if not valid:
-            raise AuthError("初始化码无效或已过期，请从当前容器日志获取；过期后重启容器生成新码。", 401)
+                return
+            self._failure(db, ip)
+        raise AuthError("初始化码无效或已过期，请从当前容器日志获取；过期后重启容器生成新码。", 401)
 
     def authenticate(
         self,
@@ -225,29 +238,38 @@ class AuthStore:
     ) -> dict[str, str] | None:
         """验证管理员或审核员；失败次数保留在事务中，成功后解除该 IP 冷却计数。"""
         role = None
-        with self.connect() as db:
+        with self.connect(write=False) as db:
             self._rate(db, ip)
             row = self._row(db)
             if row is None or row["mode"] == "setup":
                 raise AuthError("请先完成管理员初始化。", 401)
-            if username == "admin" and password_matches(password, row["verifier"]):
-                role = "admin"
-            elif username != "admin" and username in reviewers:
-                if secrets.compare_digest(password.encode("utf-8"), reviewers[username].encode("utf-8")):
-                    role = "reviewer"
+        if username == "admin" and password_matches(password, row["verifier"]):
+            role = "admin"
+        elif username != "admin" and username in reviewers:
+            if secrets.compare_digest(password.encode("utf-8"), reviewers[username].encode("utf-8")):
+                role = "reviewer"
+        with self.connect() as db:
+            self._rate(db, ip)
+            if self._row(db) != row:
+                raise AuthError("管理员凭据已变更，请重新登录。", 401)
             if role:
                 db.execute("DELETE FROM failures WHERE ip=?", (ip,))
                 token = self._issue_session(db, username, role) if create_session else ""
-                # 在验证密码的同一事务内捕获版本；不保留明文或可用于验密的摘要。
+                # 在复核凭据版本的同一事务内签发会话。
                 credential_version = token_hash(row["verifier"]) if role == "admin" else ""
             else:
                 self._failure(db, ip)
         return {"role": role, "token": token, "credential_version": credential_version} if role else None
 
+    def _active_session(self, db: sqlite3.Connection, token: str, now: float) -> sqlite3.Row | None:
+        return db.execute(
+            "SELECT * FROM sessions WHERE token=? AND created > ? AND seen > ?",
+            (token_hash(token), now - self.session_seconds, now - self.idle_seconds),
+        ).fetchone()
+
     def _admin_authorized(self, db: sqlite3.Connection, session: str, credential_version: str) -> bool:
         if session:
-            self._prune(db, time.time())
-            row = db.execute("SELECT role FROM sessions WHERE token=?", (token_hash(session),)).fetchone()
+            row = self._active_session(db, session, time.time())
             return row is not None and row["role"] == "admin"
         identity = self._row(db)
         return bool(
@@ -258,7 +280,7 @@ class AuthStore:
 
     def admin_authorized(self, *, session: str = "", credential_version: str = "") -> bool:
         """检查已认证任务的会话或密码版本，不延长会话或保存原始凭据。"""
-        with self.connect() as db:
+        with self.connect(write=False) as db:
             return self._admin_authorized(db, session, credential_version)
 
     def run_admin_action(self, action: Callable[[], None], *, session: str = "", credential_version: str = "") -> None:
@@ -293,10 +315,9 @@ class AuthStore:
         """检查绝对有效期及空闲期限；状态探测不会延长会话寿命。"""
         if not token or len(token) > 128:
             return None
-        now = time.time()
-        with self.connect() as db:
-            self._prune(db, now)
-            row = db.execute("SELECT * FROM sessions WHERE token=?", (token_hash(token),)).fetchone()
+        with self.connect(write=touch) as db:
+            now = time.time()
+            row = self._active_session(db, token, now)
             if row is None:
                 return None
             if touch:
@@ -317,24 +338,25 @@ class AuthStore:
     def change_password(self, token: str, current: str, password: str, ip: str) -> None:
         """管理员验证旧密码后修改密码，所有旧会话立即失效。"""
         validate_password(password)
-        valid = False
-        with self.connect() as db:
-            self._prune(db, time.time())
-            session = db.execute("SELECT role FROM sessions WHERE token=?", (token_hash(token),)).fetchone()
-            if session is None or session["role"] != "admin":
+        with self.connect(write=False) as db:
+            if not token or not self._admin_authorized(db, token, ""):
                 raise AuthError("请以管理员身份重新登录。", 401)
             self._rate(db, ip)
             row = self._row(db)
             if row["mode"] == "environment":
                 raise AuthError("密码由 ADMIN_PASSWORD 管理，请修改部署环境后重建容器。", 409)
-            valid = password_matches(current, row["verifier"])
-            if valid:
-                self._identity(db, "password", password_hash(password))
+        verifier = password_hash(password) if password_matches(current, row["verifier"]) else None
+        with self.connect() as db:
+            self._rate(db, ip)
+            if self._row(db) != row or not self._admin_authorized(db, token, ""):
+                raise AuthError("请以管理员身份重新登录。", 401)
+            if verifier:
+                self._identity(db, "password", verifier)
                 db.execute("DELETE FROM sessions")
                 db.execute("DELETE FROM failures WHERE ip=?", (ip,))
             else:
                 self._failure(db, ip)
-        if not valid:
+        if not verifier:
             raise AuthError("当前密码不正确。", 403)
 
     def reset(self) -> str:

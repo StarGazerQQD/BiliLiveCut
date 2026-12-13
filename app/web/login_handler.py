@@ -10,17 +10,23 @@ Cookie 仅从本次 Playwright 受控上下文中读取。
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
 
 from loguru import logger
+from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.process_control import run_cancellable
 from app.core.sanitize import safe_exception_summary
 
 if TYPE_CHECKING:
@@ -31,12 +37,11 @@ class LoginResult(TypedDict, total=False):
     """浏览器登录后台任务的可观察状态。"""
 
     status: str
-    cookie: str
     error: str
+    stop: threading.Event
+    notify: Callable[[str], None]
 
 
-_RUNNING_LOGINS: dict[int, LoginResult] = {}
-_next_task_id = 1
 _BROWSER_INSTALL_LOCK = threading.Lock()
 
 # 登录完成所需的 cookie key
@@ -52,14 +57,27 @@ def _playwright_environment() -> dict[str, str]:
     return os.environ.copy()
 
 
+def _progress(result: LoginResult, status: str) -> None:
+    result["status"] = status
+    if "notify" in result:
+        result["notify"](status)
+
+
 def _install_playwright_chromium(result_store: LoginResult) -> None:
     """使用当前运行环境的 Python 安装 Playwright Chromium。"""
-    result_store["status"] = "installing_browser"
+    _progress(result_store, "installing_browser")
     command = [sys.executable, "-m", "playwright", "install", "chromium"]
     logger.info("未找到可用的 Chrome，正在下载 Playwright Chromium。")
     with _BROWSER_INSTALL_LOCK:
         try:
-            subprocess.run(command, check=True, timeout=900, env=_playwright_environment())
+            stop = result_store.get("stop")
+            run_cancellable(
+                command,
+                check=True,
+                timeout=900,
+                env=_playwright_environment(),
+                cancel_check=stop.is_set if stop else None,
+            )
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError("Playwright Chromium 下载超过 15 分钟，请检查网络后重试。") from exc
         except subprocess.CalledProcessError as exc:
@@ -68,7 +86,7 @@ def _install_playwright_chromium(result_store: LoginResult) -> None:
             ) from exc
         except OSError as exc:
             raise RuntimeError(f"无法启动 Chromium 下载程序：{exc}") from exc
-    result_store["status"] = "starting"
+    _progress(result_store, "starting")
 
 
 def _launch_login_context(
@@ -146,11 +164,9 @@ def _save_cookie(cookie_string: str) -> None:
     logger.info("Bilibili Cookie saved: {} kv pairs, keys=[{}]", kv_count, key_list)
 
 
-def _login_task(result_store: LoginResult) -> None:
-    """在后台线程中执行浏览器登录流程。
-
-    :param result_store: 外部注入的字典,用于回传结果。
-    """
+def _login_task(result_store: LoginResult, persist: Callable[[str], None]) -> None:
+    """浏览器上下文仅在所属线程中打开和关闭。"""
+    stop = result_store["stop"]
     try:
         from playwright.sync_api import Error as PlaywrightError
         from playwright.sync_api import sync_playwright
@@ -162,20 +178,23 @@ def _login_task(result_store: LoginResult) -> None:
 
     try:
         _playwright_environment()
-        with sync_playwright() as p:
-            context = _launch_login_context(p, result_store, PlaywrightError)
+        if stop.is_set():
+            return
+        with sync_playwright() as p, closing(_launch_login_context(p, result_store, PlaywrightError)) as context:
+            if stop.is_set():
+                return
             page = context.pages[0]
             # 先清除所有 cookie（确保无残留）
             context.clear_cookies()
 
-            result_store["status"] = "waiting"
+            _progress(result_store, "waiting")
             page.goto("https://passport.bilibili.com/login", timeout=30000, wait_until="domcontentloaded")
             logger.info("Bilibili 登录页已打开,请在浏览器中完成登录。")
 
             # 轮询检测登录成功:检查 cookie 中是否出现 DedeUserID
             logged_in = False
-            deadline = time.time() + 120  # 最多等 2 分钟
-            while time.time() < deadline:
+            deadline = time.monotonic() + 120
+            while time.monotonic() < deadline and not stop.is_set():
                 cookies = _get_bilibili_cookies(context)
                 for c in cookies:
                     if c["name"] == _LOGIN_MARKER and c["value"]:
@@ -183,71 +202,146 @@ def _login_task(result_store: LoginResult) -> None:
                         break
                 if logged_in:
                     break
-                time.sleep(1.5)
+                if stop.wait(1.5):
+                    return
 
             if not logged_in:
                 result_store["error"] = "登录超时（2 分钟）,未检测到 Bilibili 登录态。"
-                context.close()
                 return
 
             # 等待页面稳定,确保所有 cookie 写入完毕
-            time.sleep(2)
+            if stop.wait(2):
+                return
 
             cookie_str = _extract_cookie_string(context)
             if cookie_str and _LOGIN_MARKER.lower() in cookie_str.lower():
-                _save_cookie(cookie_str)
+                if stop.is_set():
+                    return
+                persist(cookie_str)
                 result_store["status"] = "done"
                 logger.info("Bilibili 登录成功,Cookie 已自动保存。")
             else:
                 result_store["error"] = "Cookie 提取失败,请重试。"
 
-            context.close()
-    except RuntimeError as exc:
+    except (PlaywrightError, RuntimeError, OSError, ValueError, sqlite3.Error, SQLAlchemyError) as exc:
         logger.opt(exception=exc).error("浏览器登录流程失败")
         result_store["error"] = safe_exception_summary(exc)
-    except Exception as exc:
-        logger.exception("浏览器登录流程异常")
-        result_store["error"] = safe_exception_summary(exc)
 
 
-def start_login() -> dict:
-    """启动一次浏览器登录流程,立即返回任务 ID 与初始状态。
-
-    登录在后台线程中异步执行,前端通过 ``/api/login/status`` 轮询结果。
-
-    :returns: ``{task_id, status}``。
-    """
-    global _next_task_id  # noqa: PLW0603
-    task_id = _next_task_id
-    _next_task_id += 1
-
-    result: dict = {"status": "starting"}
-    _RUNNING_LOGINS[task_id] = result
-
-    thread = threading.Thread(target=_login_task, args=(result,), daemon=True)
-    thread.start()
-    return {"task_id": task_id, "status": "starting"}
+class LoginBusy(RuntimeError):
+    """已有登录任务或服务正在停机。"""
 
 
-def get_login_status(task_id: int) -> dict:
-    """查询登录任务当前状态。
+class LoginThrottled(RuntimeError):
+    """短时间内的失败次数超过限制。"""
 
-    :param task_id: ``start_login`` 返回的任务 id。
-    :returns: ``{status, cookie?, error?, uid?}``。
-    """
-    result = _RUNNING_LOGINS.get(task_id)
-    if result is None:
-        return {"status": "not_found"}
-    status = result.get("status", "unknown")
-    resp: dict = {"status": status}
-    if "cookie" in result:
-        resp["cookie_available"] = True  # 仅告知前端 cookie 已就绪,不暴露完整值
-    if "error" in result:
-        resp["error"] = result["error"]
-    # 清理已完成/失败的任务
-    if status in ("done",) or "error" in result:
-        _RUNNING_LOGINS.pop(task_id, None)
-    return resp
+
+class BrowserLogins:
+    """串行管理本机浏览器，按来源限制失败次数并淘汰未领取的结果。"""
+
+    def __init__(self) -> None:
+        self._guard = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._last_id = 0
+        self._status: dict[int, tuple[float, dict[str, str]]] = {}
+        self._failures: dict[str, list[float]] = {}
+
+    def _prune(self, now: float) -> None:
+        self._status = {k: v for k, v in self._status.items() if v[0] > now}
+        for ip, times in list(self._failures.items()):
+            if recent := [t for t in times if now - t < 300]:
+                self._failures[ip] = recent
+            else:
+                del self._failures[ip]
+
+    def _failed(self, ip: str, now: float) -> None:
+        if ip not in self._failures and len(self._failures) >= 1024:
+            del self._failures[next(iter(self._failures))]
+        self._failures.setdefault(ip, []).append(now)
+
+    def _run(self, task_id: int, ip: str, persist: Callable[[str], None]) -> None:
+        def report(stage: str) -> None:
+            with self._guard:
+                self._status[task_id] = (float("inf"), {"status": stage})
+
+        result: LoginResult = {"stop": self._stop, "notify": report}
+        try:
+            _login_task(result, persist)
+        finally:
+            with self._guard:
+                now = time.monotonic()
+                if self._stop.is_set():
+                    self._status.pop(task_id, None)
+                elif result.get("status") == "done" and "error" not in result:
+                    self._status[task_id] = (now + 300, {"status": "done"})
+                else:
+                    self._failed(ip, now)
+                    self._status[task_id] = (
+                        now + 300,
+                        {"status": "failed", "error": result.get("error", "登录任务异常结束")},
+                    )
+
+    def start(self, ip: str, persist: Callable[[str], None]) -> dict[str, int | str]:
+        """持锁完成限流、登记和启动，失败时撤销登记。"""
+        with self._guard:
+            self._prune(time.monotonic())
+            if self._stop.is_set() or (self._thread and self._thread.is_alive()):
+                raise LoginBusy("已有浏览器登录任务或服务正在停止")
+            if len(self._failures.get(ip, [])) >= 5:
+                raise LoginThrottled("登录尝试过于频繁，请稍后再试")
+            if len(self._status) >= 32:
+                del self._status[next(iter(self._status))]
+            self._last_id += 1
+            task_id = self._last_id
+            self._status[task_id] = (float("inf"), {"status": "starting"})
+            worker = threading.Thread(target=self._run, args=(task_id, ip, persist), name="browser-login", daemon=True)
+            try:
+                worker.start()
+            except (RuntimeError, OSError):
+                self._status.pop(task_id)
+                self._failed(ip, time.monotonic())
+                raise
+            self._thread = worker
+            return {"task_id": task_id, "status": "starting"}
+
+    def status(self, task_id: int) -> dict[str, str]:
+        """完成或失败的结果只领取一次，不返回浏览器凭据。"""
+        with self._guard:
+            self._prune(time.monotonic())
+            item = self._status.get(task_id)
+            if item is None:
+                return {"status": "not_found"}
+            if item[1]["status"] in {"done", "failed"}:
+                del self._status[task_id]
+            return dict(item[1])
+
+    async def open(self) -> None:
+        """启动新一轮服务前确认旧线程没有继续运行。"""
+        with self._guard:
+            if self._thread and self._thread.is_alive():
+                raise LoginBusy("上次浏览器登录尚未退出")
+            self._stop.clear()
+
+    def request_stop(self) -> None:
+        """停止接单并唤醒浏览器等待。"""
+        with self._guard:
+            self._stop.set()
+
+    async def stop(self) -> None:
+        """在监管器的关闭期限内等待浏览器物理退出。"""
+        self.request_stop()
+        with self._guard:
+            worker = self._thread
+        while worker and worker.is_alive():
+            await asyncio.sleep(0.05)
+        with self._guard:
+            self._thread = None
+            self._status.clear()
+            self._failures.clear()
+
+
+browser_logins = BrowserLogins()
 
 
 def get_cookie_info() -> dict:

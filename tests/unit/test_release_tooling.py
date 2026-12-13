@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import ast
+import hashlib
 import io
 import sys
+import sysconfig
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -17,6 +20,36 @@ from scripts import run_ruff
 if TYPE_CHECKING:
     from _pytest.capture import CaptureFixture
     from _pytest.monkeypatch import MonkeyPatch
+
+
+def test_model_audit_prunes_local_artifacts(tmp_path: Path) -> None:
+    from scripts.release_audit import _python_sources
+
+    for directory in ("app", ".local", "web/node_modules", ".venv", "src/build", "dist"):
+        folder = tmp_path / directory
+        folder.mkdir(parents=True)
+        (folder / "module.py").touch()
+    assert list(_python_sources(tmp_path)) == [tmp_path / "app/module.py"]
+
+
+def test_release_audit_checks_real_revision_expressions() -> None:
+    from scripts import release_audit
+
+    result = release_audit.AuditResult()
+    release_audit.check_resolved_revision(result)
+    assert result.passed and not result.failed
+    for main, child in (
+        ("e.requested_revision", "s.resolved_revision"),
+        ("e.resolved_revision", "s.requested_revision"),
+        ("e.resolved_revision", "e.resolved_revision"),
+        ("e.resolved_revision or e.requested_revision", "s.resolved_revision"),
+    ):
+        source = (
+            "def _get_engines_for_build():  # resolved_revision\n"
+            f"    return {{'engine_id': e.id, 'model_id': e.repository, 'revision': {main}, "
+            f"'sub_models': [{{'model_id': s.repository, 'revision': {child}}}]}}"
+        )
+        assert not release_audit._builder_revisions_locked(ast.parse(source))
 
 
 def test_tracked_ruff_scope_includes_previously_missed_files() -> None:
@@ -135,13 +168,24 @@ def test_rust_build_uses_current_python_interpreter() -> None:
     assert "PYO3_USE_ABI3_FORWARD_COMPATIBILITY" not in source
 
 
-def test_rust_build_uses_exact_windows_platform_match() -> None:
+@pytest.mark.parametrize(
+    ("platform", "suffix"),
+    [
+        ("win32", ".cp312-win_amd64.pyd"),
+        ("darwin", ".cpython-312-darwin.so"),
+        ("linux", ".cpython-312-x86_64-linux-gnu.so"),
+    ],
+)
+def test_rust_build_uses_exact_windows_platform_match(monkeypatch: MonkeyPatch, platform: str, suffix: str) -> None:
     """darwin 不得因名称包含 win 而被误判为 Windows。"""
     from tools.native import build_rust
 
-    assert build_rust._extension_suffix("win32") == ".pyd"
-    assert build_rust._extension_suffix("darwin") == ".so"
-    assert build_rust._extension_suffix("linux") == ".so"
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(sysconfig, "get_config_var", lambda _: suffix)
+    assert build_rust._extension_suffix() == suffix
+    monkeypatch.setattr(sysconfig, "get_config_var", lambda _: ".pyd" if platform == "win32" else ".so")
+    with pytest.raises(RuntimeError, match="ABI"):
+        build_rust._extension_suffix()
 
 
 @pytest.mark.parametrize("encoded", [False, True])
@@ -260,15 +304,23 @@ def test_rust_build_reconfigures_console_to_utf8() -> None:
     assert output.getvalue().decode("utf-8") == "Rust 加速模块编译"
 
 
-def test_rust_build_streams_cargo_output(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("location", ["default", "relative", "absolute"])
+def test_rust_build_streams_cargo_output(monkeypatch: MonkeyPatch, tmp_path: Path, location: str) -> None:
     """Cargo 构建继承控制台输出，不再缓存到进程结束。"""
     from tools.native import build_rust
 
     rust_source = tmp_path / "rust"
-    release_dir = rust_source / "target" / "release"
+    rust_source.mkdir()
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    target = rust_source / "target"
+    if location != "default":
+        custom = Path("custom") if location == "relative" else tmp_path / "absolute"
+        monkeypatch.setenv("CARGO_TARGET_DIR", str(custom))
+        target = rust_source / custom
+    release_dir = target / "release"
     release_dir.mkdir(parents=True)
     (rust_source / "Cargo.toml").write_text("[package]\nname='fixture'\n", encoding="utf-8")
-    destination_suffix = ".pyd" if sys.platform == "win32" else ".so"
+    destination_suffix = sysconfig.get_config_var("EXT_SUFFIX")
     (release_dir / "lib_rust_speedups.d").write_text("dependency-list", encoding="utf-8")
     (release_dir / build_rust._library_filename()).write_bytes(b"native")
     target_dir = tmp_path / "accelerators"
@@ -291,6 +343,32 @@ def test_rust_build_streams_cargo_output(monkeypatch: MonkeyPatch, tmp_path: Pat
     assert (target_dir / f"_rust_speedups{destination_suffix}").read_bytes() == b"native"
 
 
+def test_payload_checksum_gate_requires_exact_files_and_hashes(tmp_path: Path) -> None:
+    from scripts.release_gate import _verify_payload_checksums
+
+    items = []
+    for name in ("source_payload.zip", "payload_manifest.json"):
+        payload = name.encode()
+        (tmp_path / name).write_bytes(payload)
+        items.append(f"{hashlib.sha256(payload).hexdigest()}  {name}\n")
+    checksum = tmp_path / "SHA256SUMS.txt"
+    valid = "".join(items)
+    checksum.write_text(valid, encoding="utf-8")
+    _verify_payload_checksums(tmp_path)
+    for text in (
+        "",
+        items[0],
+        items[1],
+        valid + items[0],
+        valid + "hash  ../outside",
+        valid + "hash  SHA256SUMS.txt",
+        "x" + valid,
+    ):
+        checksum.write_text(text, encoding="utf-8")
+        with pytest.raises(ValueError):
+            _verify_payload_checksums(tmp_path)
+
+
 def test_windows_payload_jobs_run_on_windows_and_verify_native_modules() -> None:
     """CI 和 Release 必须在 Windows 构建目标平台原生模块。"""
     release_workflow = yaml.safe_load(
@@ -303,8 +381,18 @@ def test_windows_payload_jobs_run_on_windows_and_verify_native_modules() -> None
 
     release_source = (run_ruff.REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
     assert "Missing Windows native modules" in release_source
+    for path in ("dist/payload/payload_manifest.json", "config/version.json"):
+        assert f'with open("packaging/portable/{path}", encoding="utf-8")' in release_source
     assert "Foreign native modules in Windows Payload" in release_source
     assert "Full Bundle native acceleration OK" in release_source
+
+
+def test_release_notes_read_tag_only_from_environment() -> None:
+    workflow = yaml.safe_load((run_ruff.REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+    step = next(item for item in workflow["jobs"]["release"]["steps"] if item.get("id") == "changelog")
+    assert step["env"]["RELEASE_VERSION"] == "${{ steps.tag.outputs.tag }}"
+    assert "${{" not in step["run"]
+    assert 'os.environ["RELEASE_VERSION"]' in step["run"]
 
 
 def test_release_full_suite_budget_preserves_required_checks() -> None:
@@ -328,7 +416,11 @@ def test_macos_coverage_timeout_has_runtime_headroom() -> None:
     ci_workflow = yaml.safe_load((run_ruff.REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     job = ci_workflow["jobs"]["test-macos"]
     steps = job["steps"]
-    coverage_step = next(step for step in steps if step.get("run") == "python scripts/run_coverage.py")
+    coverage_step = next(
+        step
+        for step in steps
+        if step.get("run") == 'python scripts/run_coverage.py 2>&1 | tee "$RUNNER_TEMP/pytest-output-suite.log"'
+    )
 
     assert coverage_step["timeout-minutes"] >= 90
     assert job["timeout-minutes"] >= coverage_step["timeout-minutes"] + 30

@@ -9,6 +9,7 @@ import json
 import os
 import runpy
 import sys
+import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -190,9 +191,10 @@ def test_launcher_uses_persisted_port_for_command_and_runtime_env(
     assert captured["owned"] and captured["resumed"] and captured["terminated"]
 
 
-def test_runtime_repair_preserves_launcher_port(tmp_path: Path) -> None:
+def test_runtime_repair_preserves_launcher_port(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
     """Runtime 更新/修复只替换 runtime，持久化 Launcher 配置必须保留。"""
     from blc_portable.launcher.main import _repair_runtime
+    from payload_helpers import manifest_for_zip
 
     from config.launcher_settings import load_launcher_config, save_launcher_config
 
@@ -200,7 +202,26 @@ def test_runtime_repair_preserves_launcher_port(tmp_path: Path) -> None:
     release.mkdir(parents=True)
     save_launcher_config(tmp_path, web_port=8080)
 
-    _repair_runtime(tmp_path)
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    project = _portable_dir.parent.parent
+    (bundle / "LICENSE").write_bytes((project / "LICENSE").read_bytes())
+    payload = bundle / "source_payload.zip"
+    with zipfile.ZipFile(payload, "w") as archive:
+        for name in ("app/cli.py", "LICENSE", "pyproject.toml"):
+            archive.write(project / name, name)
+    (bundle / "payload_manifest.json").write_text(json.dumps(manifest_for_zip(payload)), encoding="utf-8")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(bundle), raising=False)
+    installed = _repair_runtime(tmp_path)
+    assert release.is_dir()
+    pointer = tmp_path / "runtime/current.json"
+    before = pointer.read_bytes()
+    payload.write_bytes(b"invalid")
+    with pytest.raises(RuntimeError):
+        _repair_runtime(tmp_path)
+    assert pointer.read_bytes() == before
+    assert (installed / "app/cli.py").is_file()
 
     assert load_launcher_config(tmp_path).web_port == 8080
 

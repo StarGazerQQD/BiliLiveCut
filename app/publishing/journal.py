@@ -16,14 +16,22 @@ from uuid import uuid4
 
 from loguru import logger
 
-_JOURNAL_DIR = Path(os.environ.get("BLC_JOURNAL_DIR", "storage/journal"))
+from app.core.paths import journal_dir
+
+_JOURNAL_DIR: Path | None = None
+
+
+def _directory() -> Path:
+    override = _JOURNAL_DIR or os.environ.get("BLC_JOURNAL_DIR")
+    return Path(override).expanduser() if override else journal_dir()
 
 
 def _journal_path() -> Path:
     """每次写入独立文件，避免回放重写覆盖同时追加的成功结果。"""
-    _JOURNAL_DIR.mkdir(parents=True, exist_ok=True)
+    directory = _directory()
+    directory.mkdir(parents=True, exist_ok=True)
     today = datetime.now(UTC).strftime("%Y%m%d")
-    return _JOURNAL_DIR / f"publish_journal_{today}_{uuid4().hex}.json"
+    return directory / f"publish_journal_{today}_{uuid4().hex}.json"
 
 
 def _atomic_write(path: Path, content: str) -> None:
@@ -103,7 +111,7 @@ def read_pending_entries() -> list[dict[str, str | int | None]]:
     """按文件时间顺序读取当前独立日志，不读取或迁移旧多行日志。"""
     return [
         entry
-        for path in sorted(_JOURNAL_DIR.glob("publish_journal_*.json"))
+        for path in sorted(_directory().glob("publish_journal_*.json"))
         if (entry := _read_entry(path)) is not None
     ]
 
@@ -112,7 +120,8 @@ def mark_replayed(
     attempt_token: str, publish_generation: int, *, remote_id: str | None = None, remote_url: str | None = None
 ) -> bool:
     """回填成功后仅删除对应独立文件，不重写其他成功结果。"""
-    for path in sorted(_JOURNAL_DIR.glob("publish_journal_*.json")):
+    matched = failed = False
+    for path in sorted(_directory().glob("publish_journal_*.json")):
         entry = _read_entry(path)
         if (
             entry is not None
@@ -125,7 +134,8 @@ def mark_replayed(
         ):
             try:
                 path.unlink(missing_ok=True)
-                return True
+                matched = True
             except OSError as exc:
+                failed = True
                 logger.warning("journal_mark_replayed_failed: {} error={}", path, exc)
-    return False
+    return matched and not failed

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
@@ -156,7 +158,7 @@ def _make_black_ts(path: Path, duration: int = 3) -> None:
     )
 
 
-def _bright_pixels(path: Path, at_s: float, dimensions: tuple[int, int] = (320, 240)) -> int:
+def _gray_frame(path: Path, at_s: float, dimensions: tuple[int, int] = (320, 240)) -> bytes:
     pixels = subprocess.run(
         [
             settings.ffmpeg_path,
@@ -180,7 +182,11 @@ def _bright_pixels(path: Path, at_s: float, dimensions: tuple[int, int] = (320, 
         timeout=30,
     ).stdout
     assert len(pixels) == dimensions[0] * dimensions[1]
-    return sum(value > 150 for value in pixels)
+    return pixels
+
+
+def _bright_pixels(path: Path, at_s: float, dimensions: tuple[int, int] = (320, 240)) -> int:
+    return sum(value > 150 for value in _gray_frame(path, at_s, dimensions))
 
 
 @pytest.mark.parametrize("variant", [False, True])
@@ -190,7 +196,7 @@ def test_burn_in_survives_nonzero_cross_segment_cut_and_special_path(
 ) -> None:
     monkeypatch.setattr(settings, "clip_loudnorm", False)
     monkeypatch.setattr(settings, "clip_remove_silence", False)
-    special = tmp_path / "中文 it's [clip],semi;"
+    special = tmp_path / ("中文 it's [clip],semi;" + (r"\literal" if os.name == "posix" else ""))
     special.mkdir()
     segments = []
     for index in range(2):
@@ -251,10 +257,23 @@ def test_burn_in_survives_nonzero_cross_segment_cut_and_special_path(
 
 @pytest.mark.skipif(not _HAS_FFMPEG, reason="需要 FFmpeg")
 @pytest.mark.parametrize(
-    "transcript_mode,with_intro", [("words", False), ("absent", False), ("silent", False), ("words", True)]
+    "transcript_mode,with_intro,with_outro",
+    [
+        ("words", False, False),
+        ("absent", False, False),
+        ("silent", False, False),
+        ("words", True, False),
+        ("words", False, True),
+        ("words", True, True),
+    ],
 )
 def test_clean_main_and_subtitled_counterpart_share_covering_segments(
-    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, transcript_mode: str, with_intro: bool
+    temp_db: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    transcript_mode: str,
+    with_intro: bool,
+    with_outro: bool,
 ) -> None:
     monkeypatch.setattr(settings, "clip_loudnorm", False)
     monkeypatch.setattr(settings, "clip_remove_silence", False)
@@ -262,10 +281,19 @@ def test_clean_main_and_subtitled_counterpart_share_covering_segments(
     _make_black_ts(source, 4)
     base = datetime(2026, 10, 8, tzinfo=UTC)
     with get_session() as db:
-        if with_intro:
+        if with_intro or with_outro:
             db.add(
                 IntroTemplate(
-                    name="intro", is_default=True, intro_text="INTRO", intro_duration_s=1, intro_font_name="Arial"
+                    name="intro",
+                    is_default=True,
+                    intro_text="INTRO",
+                    intro_duration_s=1,
+                    intro_font_name="Arial",
+                    intro_enabled=with_intro,
+                    outro_enabled=with_outro,
+                    outro_text="END",
+                    outro_font_name="Arial",
+                    outro_duration_s=1,
                 )
             )
         session = RecordingSession(room_id=1, started_at=base)
@@ -311,19 +339,31 @@ def test_clean_main_and_subtitled_counterpart_share_covering_segments(
         db.add(HighlightEvent(candidate_id=candidate.id, session_id=session.id))
         candidate_id = candidate.id
     assert candidate_id is not None
-    clip = produce_clip(candidate_id, ClipOptions(loudnorm=False, subtitle=False, preset="ultrafast"))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    subtitles: list[str] = []
+
+    def capture(progress: int, _message: str) -> None:
+        if progress == 65:
+            subtitles.extend(path.read_text(encoding="utf-8") for path in tmp_path.glob("blc_clip_*/sub.srt"))
+
+    clip = produce_clip(
+        candidate_id, ClipOptions(loudnorm=False, subtitle=False, preset="ultrafast"), progress_callback=capture
+    )
     clip_path = resolve_storage_path(clip.file_path)
     subtitle_file = clip_path.with_suffix(".srt")
+    assert not subtitle_file.exists()
+    assert not clip_path.with_name(f"{clip_path.stem}_concat.txt").exists()
+    assert not list(tmp_path.glob("blc_clip_*"))
     if transcript_mode != "words":
-        assert not subtitle_file.exists()
+        assert not subtitles
         with get_session() as db:
             variants = db.exec(select(ClipVariant)).all()
             assert variants and all(not item.has_subtitles for item in variants)
             assert not any(item.variant_type == ClipVariantType.SUBTITLED for item in variants)
         assert not clip_path.with_stem(f"{clip_path.stem}_subtitled").exists()
         return
-    assert "CORRECT" in subtitle_file.read_text(encoding="utf-8")
-    assert "wrong" not in subtitle_file.read_text(encoding="utf-8")
+    assert len(subtitles) == 1 and "CORRECT" in subtitles[0]
+    assert "wrong" not in subtitles[0]
     at_s = 1.4 if with_intro else 0.4
     assert _bright_pixels(clip_path, at_s) == 0
     with get_session() as db:
@@ -332,23 +372,34 @@ def test_clean_main_and_subtitled_counterpart_share_covering_segments(
         counterpart_path = resolve_storage_path(counterpart.file_path)
         assert counterpart_path.is_file()
         assert _bright_pixels(counterpart_path, at_s) > 20
+        duration = 2 + int(with_intro) + int(with_outro)
+        assert counterpart.duration_s == pytest.approx(duration, abs=0.15)
+        if with_outro:
+            assert _bright_pixels(counterpart_path, duration - 0.5) > 20
+            # 48 像素字号的片尾在 4:3 成片上仍应清晰，避免先画到宽屏卡片再整体缩小。
+            frame = _gray_frame(counterpart_path, duration - 0.5)
+            bright_rows = {index // 320 for index, value in enumerate(frame) if value > 150}
+            assert len(bright_rows) >= 20
+    if with_intro or with_outro:
+        assert clip.duration_s == pytest.approx(duration, abs=0.15)
         if with_intro:
-            assert counterpart.duration_s == pytest.approx(3, abs=0.15)
-    if with_intro:
-        assert clip.duration_s == pytest.approx(3, abs=0.15)
-        assert _bright_pixels(clip_path, 0.4) > 20
+            assert _bright_pixels(clip_path, 0.4) > 20
+        if with_outro:
+            assert _bright_pixels(clip_path, duration - 0.5) > 20
         output = tmp_path / "compute.mp4"
         result = render_clip_to_file(
             candidate_id, output, ClipOptions(loudnorm=False, subtitle=True, preset="ultrafast")
         )
-        assert result["duration_s"] == pytest.approx(3, abs=0.15)
-        assert result["peak_rel"] == pytest.approx(2, abs=0.1)
-        assert _bright_pixels(output, 1.4) > 20
+        assert result["duration_s"] == pytest.approx(duration, abs=0.15)
+        assert result["peak_rel"] == pytest.approx(1 + int(with_intro), abs=0.1)
+        assert _bright_pixels(output, at_s) > 20
+        if with_outro:
+            assert _bright_pixels(output, duration - 0.5) > 20
 
 
 @pytest.mark.parametrize("with_intro,vertical", [(False, False), (True, False), (False, True)])
 def test_danmaku_and_asr_share_cross_segment_timeline_in_all_render_paths(
-    temp_db: None, tmp_path: Path, with_intro: bool, vertical: bool
+    temp_db: None, tmp_path: Path, with_intro: bool, vertical: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from app.db.entities import Danmaku
 
@@ -396,7 +447,12 @@ def test_danmaku_and_asr_share_cross_segment_timeline_in_all_render_paths(
         if with_intro:
             db.add(
                 IntroTemplate(
-                    name="intro", is_default=True, intro_text="INTRO", intro_duration_s=1, intro_font_name="Arial"
+                    name="intro",
+                    is_default=True,
+                    intro_text="INTRO",
+                    intro_duration_s=1,
+                    intro_font_name="Arial",
+                    outro_enabled=False,
                 )
             )
     assert candidate_id is not None
@@ -411,13 +467,22 @@ def test_danmaku_and_asr_share_cross_segment_timeline_in_all_render_paths(
         danmaku_opacity=1,
         preset="ultrafast",
     )
-    clip = produce_clip(candidate_id, options)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    overlays: list[str] = []
+
+    def capture(progress: int, _message: str) -> None:
+        if progress == 65:
+            overlays.extend(path.read_text(encoding="utf-8") for path in tmp_path.glob("blc_clip_*/danmaku.ass"))
+
+    clip = produce_clip(candidate_id, options, progress_callback=capture)
     offset = 1 if with_intro else 0
     dimensions = (1080, 1920) if vertical else (320, 240)
     assert (clip.width, clip.height) == dimensions
     assert clip.duration_s == pytest.approx(3 + offset, abs=0.15)
     ass = resolve_storage_path(clip.file_path).with_suffix(".ass")
-    assert "0:00:00.20,0:00:02.20" in ass.read_text(encoding="utf-8")
+    assert not ass.exists()
+    assert not list(tmp_path.glob("blc_clip_*"))
+    assert len(overlays) == 1 and "0:00:00.20,0:00:02.20" in overlays[0]
     with get_session() as db:
         variants = db.exec(select(ClipVariant).where(ClipVariant.file_path != None)).all()  # noqa: E711
     assert {item.variant_type for item in variants} == {

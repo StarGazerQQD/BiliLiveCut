@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import shutil
 import subprocess
 import sys
@@ -14,8 +15,11 @@ import zipfile
 from collections.abc import Callable, Sequence
 from pathlib import Path, PurePosixPath
 
-PRIMARY_URL = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
-FALLBACK_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+FFMPEG_VERSION = "9.1"
+ARCHIVE_NAME = f"ffmpeg-{FFMPEG_VERSION}-essentials_build.zip"
+ARCHIVE_SHA256 = "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd"
+PRIMARY_URL = f"https://github.com/GyanD/codexffmpeg/releases/download/{FFMPEG_VERSION}/{ARCHIVE_NAME}"
+FALLBACK_URL = f"https://www.gyan.dev/ffmpeg/builds/packages/{ARCHIVE_NAME}"
 DEFAULT_URLS = (PRIMARY_URL, FALLBACK_URL)
 DEFAULT_ATTEMPTS = 3
 DEFAULT_BACKOFF_S = 2.0
@@ -110,6 +114,10 @@ def _required_members(package: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
 
 def _verify_and_extract(archive_path: Path, output_dir: Path) -> None:
     """完整校验 ZIP，并把两个必需文件安全提取到目标目录。"""
+    with archive_path.open("rb") as archive:
+        digest = hashlib.file_digest(archive, "sha256").hexdigest()
+    if digest != ARCHIVE_SHA256:
+        raise RuntimeError(f"FFmpeg {FFMPEG_VERSION} ZIP SHA-256 不匹配，实际为 {digest}")
     staging_dir = archive_path.parent / "staged"
     if staging_dir.exists():
         shutil.rmtree(staging_dir)

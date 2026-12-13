@@ -43,6 +43,8 @@ class MailConfig:
 def transmit(config: MailConfig, subject: str, body: str, *, html: bool = False) -> None:
     """发送一封邮件；超时有限，不将 QUIT 失败误认为已接受邮件未发送。"""
     config.validate()
+    if "\r" in subject or "\n" in subject:
+        raise MailError("邮件标题不能包含换行符")
     message = EmailMessage()
     message["Subject"] = subject
     message["From"] = config.sender

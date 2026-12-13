@@ -104,7 +104,7 @@ def get_import(import_id: str, db: Session | None = None) -> ImportRecord:
 def list_imports() -> list[ImportRecord]:
     """按创建时间倒序列出独立录播来源。"""
     with get_session() as db:
-        rows = db.exec(select(AppSetting).where(AppSetting.key.startswith(_PREFIX))).all()
+        rows = db.exec(select(AppSetting).where(AppSetting.key_prefix(_PREFIX))).all()
         records = [ImportRecord.model_validate_json(row.value) for row in rows]
     return sorted(records, key=lambda item: item.created_at, reverse=True)
 

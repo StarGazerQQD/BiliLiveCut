@@ -24,6 +24,46 @@ def test_all_commands_count_and_structure() -> None:
         assert callable(cmd_func)
 
 
+@pytest.mark.parametrize("at", ["2031-01-02T01:00:00+08:00", "2031-01-02T01:00:00", "20:30"])
+def test_schedule_uses_utc_and_requires_room_authorization(
+    temp_db: None, monkeypatch: pytest.MonkeyPatch, at: str
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from sqlmodel import select
+
+    from app.cli import app
+    from app.core.config import settings
+    from app.db.entities import LiveRoom, RecordingSchedule
+    from app.db.session import get_session
+
+    monkeypatch.setattr(settings, "require_authorization", True)
+    with get_session() as db:
+        room = LiveRoom(room_id=991, input_url="https://live.bilibili.com/991", authorized=False)
+        db.add(room)
+        db.flush()
+        args = ["schedule", str(room.id), "--at", at, "--daily"]
+    denied = CliRunner().invoke(app, args)
+    assert denied.exit_code == 1 and "未确认授权" in denied.output
+    with get_session() as db:
+        assert not db.exec(select(RecordingSchedule)).all()
+        db_room = db.get(LiveRoom, room.id)
+        assert db_room is not None
+        db_room.authorized = True
+    before = datetime.now()
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    with get_session() as db:
+        schedule = db.exec(select(RecordingSchedule)).one()
+        assert schedule.recurrent == "daily" and schedule.enabled
+        if at == "20:30":
+            local = schedule.scheduled_at.replace(tzinfo=UTC).astimezone().replace(tzinfo=None)
+            assert before < local <= datetime.now() + timedelta(days=1)
+            assert local.strftime("%H:%M:%S") == "20:30:00"
+        else:
+            assert schedule.scheduled_at == datetime.fromisoformat(at).astimezone(UTC).replace(tzinfo=None)
+
+
 def test_cli_app_version_present() -> None:
     """app.cli has version command and __version__."""
     from app import __version__

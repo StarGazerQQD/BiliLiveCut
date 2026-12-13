@@ -38,7 +38,7 @@ def main(root: Path = ROOT) -> int:
     for line in rows:
         if not re.match(r"^\| [0-9]", line):
             continue
-        row = re.fullmatch(rf"\| ({SERIES}) \| `([^`]+)` \| (.+) \|", line)
+        row = re.fullmatch(rf"\| ({SERIES}) \| \[`([^`]+)`\]\(\2\) \| (.+) \|", line)
         if not row:
             print(f"无法读取索引行：{line}")
             return 1

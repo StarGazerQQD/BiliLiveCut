@@ -638,6 +638,16 @@ class RecorderManager:
                 self._set_recording_flags(db_id, wait_for_next_live=True)
             return True
 
+    @staticmethod
+    async def _wait_recorder(task: asyncio.Task[None], timeout: float | None) -> None:
+        """只吸收录制任务自身的取消，停止调用方被取消时立即向上传播。"""
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+        except asyncio.CancelledError:
+            caller = asyncio.current_task()
+            if not task.cancelled() or (caller is not None and caller.cancelling()):
+                raise
+
     async def _stop_locked(
         self,
         db_id: int,
@@ -679,22 +689,19 @@ class RecorderManager:
         forced = mode == "force"
         if task is not None:
             try:
-                await asyncio.wait_for(asyncio.shield(task), timeout=5 if forced else 30)
+                await self._wait_recorder(task, 5 if forced else 30)
             except TimeoutError:
                 if recorder is not None and not forced:
                     forced = True
                     recorder.force_stop()
                     try:
-                        await asyncio.wait_for(asyncio.shield(task), timeout=5)
+                        await self._wait_recorder(task, 5)
                     except TimeoutError:
                         task.cancel()
-                        await asyncio.gather(task, return_exceptions=True)
+                        await self._wait_recorder(task, None)
                 else:
                     task.cancel()
-                    await asyncio.gather(task, return_exceptions=True)
-            except asyncio.CancelledError:
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+                    await self._wait_recorder(task, None)
         self._recorders.pop(db_id, None)
         self._tasks.pop(db_id, None)
 

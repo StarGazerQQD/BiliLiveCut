@@ -27,6 +27,7 @@ from cpython.unicode cimport PyUnicode_READ_CHAR, Py_UNICODE_ISALNUM
 
 from app.accelerators.python_fallback.speedups_round2 import (
     _DANMAKU_SPACE_PATTERN, _DANMAKU_REACTION_PATTERN, _DANMAKU_TOKEN_PATTERN,
+    _fmt_time as _reference_time, _time_milliseconds as _reference_milliseconds,
 )
 
 
@@ -375,6 +376,10 @@ def robust_relative_uplift(double current, history: object) -> float:
             return 0.0
         with nogil:
             baseline = _buffer_median(clean, used)
+        if not isfinite(baseline):
+            # 两个有限中位数相加也可能溢出，沿用参考实现对无穷值的比较顺序。
+            from app.accelerators.python_fallback.speedups_round2 import robust_relative_uplift as reference
+            return reference(current, history)
         if current <= baseline:
             return 0.0
         with nogil:
@@ -578,6 +583,9 @@ def group_srt_blocks(
     cdef Py_ssize_t i
     cdef double line_gap_s = line_gap_ms / 1000.0
 
+    if duration_s is not None and not isfinite(duration_s):
+        raise ValueError("字幕时长必须为有限值")
+
     cur_start = PyFloat_AsDouble(words[0][0])
     cur_end = PyFloat_AsDouble(words[0][1])
     cur_text_str = ""
@@ -586,7 +594,12 @@ def group_srt_blocks(
         item = words[i]
         start = PyFloat_AsDouble(item[0])
         end = PyFloat_AsDouble(item[1])
-        word_text = <str>item[2]
+        if not isfinite(start) or not isfinite(end):
+            raise ValueError("字幕时间必须为有限值")
+        text = item[2]
+        if not isinstance(text, str):
+            raise TypeError("SRT 词条文本必须为字符串")
+        word_text = str.__str__(text)
 
         if cur_text_str and (
             len(cur_text_str) + len(word_text) > max_chars
@@ -644,6 +657,8 @@ def group_srt_blocks(
 
 cdef object _time_milliseconds(double t):
     """按现有时分秒拆分顺序取整，保留浮点边界行为。"""
+    if not (0 <= t < 2147483648.0 * 3600.0):
+        return _reference_milliseconds(t)
     cdef int h = <int>(t / 3600.0)
     t -= h * 3600.0
     cdef int m = <int>(t / 60.0)
@@ -660,7 +675,9 @@ cdef str _fmt_milliseconds(object value):
 
 
 cdef str _fmt_time(double t):
-    """浮点秒 → SRT 时间格式 HH:MM:SS,mmm (纯 C 实现,避免 Python 热点)。"""
+    """常规时间直接格式化，负值和超出 C 整数范围的小时数遵循 Python 语义。"""
+    if not (0 <= t < 2147483648.0 * 3600.0):
+        return _reference_time(t)
     cdef int h = <int>(t / 3600.0)
     t -= h * 3600.0
     cdef int m = <int>(t / 60.0)

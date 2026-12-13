@@ -8,6 +8,8 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
+import tarfile
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -55,6 +57,7 @@ def verify_workspace_source_baseline(source_commit: str) -> None:
     :param source_commit: 当前配置的业务源码完整 Commit Hash。
     :raises RuntimeError: Git 查询失败或业务源码与固定基线不一致。
     """
+    inputs = [*PAYLOAD_ITEMS, "tools/native/", "README.md"]
     changed = _git_path_list(
         [
             "git",
@@ -65,7 +68,7 @@ def verify_workspace_source_baseline(source_commit: str) -> None:
             "--diff-filter=ACDMRTUXB",
             source_commit,
             "--",
-            *PAYLOAD_ITEMS,
+            *inputs,
         ]
     )
     untracked = _git_path_list(
@@ -75,7 +78,7 @@ def verify_workspace_source_baseline(source_commit: str) -> None:
             "--others",
             "--exclude-standard",
             "--",
-            *PAYLOAD_ITEMS,
+            *inputs,
         ]
     )
     stale_paths = sorted(set(changed) | set(untracked))
@@ -150,7 +153,8 @@ def extract_source(commit_ref: str, output_dir: Path) -> dict:
     repo_root = Path(repo_root_result.stdout.strip())
 
     # 使用 git archive 提取
-    tmp_tar = output_dir / "_archive.tar"
+    with tempfile.NamedTemporaryFile(dir=output_dir.resolve().parent, suffix=".tar", delete=False) as stream:
+        tmp_tar = Path(stream.name)
 
     try:
         cmd = ["git", "-c", "core.autocrlf=false", "archive", "--format=tar", "--output", str(tmp_tar), full_hash]
@@ -161,8 +165,6 @@ def extract_source(commit_ref: str, output_dir: Path) -> dict:
             raise RuntimeError("git archive 未产生有效输出")
 
         # 解包到 output_dir (安全: 使用 data filter, 拒绝链接和越界)
-        import tarfile
-
         with tarfile.open(tmp_tar) as tar:
             # 逐成员验证, 拒绝路径遍历和符号链接
             for member in tar.getmembers():
@@ -185,13 +187,14 @@ def extract_source(commit_ref: str, output_dir: Path) -> dict:
             raise RuntimeError(f"提取后缺失关键文件: {', '.join(missing)}")
 
         # 生成报告
-        file_count = sum(1 for _ in output_dir.rglob("*") if _.is_file())
+        files = sorted(p.relative_to(output_dir).as_posix() for p in output_dir.rglob("*") if p.is_file())
+        file_count = len(files)
         report: dict = {
             "source_commit_short": SOURCE_COMMIT_SHORT,
             "source_commit_full": full_hash,
             "output_dir": str(output_dir),
             "file_count": file_count,
-            "files": sorted(str(p.relative_to(output_dir).as_posix()) for p in output_dir.rglob("*") if p.is_file()),
+            "files": files,
             "extracted_at": datetime.now(UTC).isoformat(),
         }
 

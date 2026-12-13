@@ -5,6 +5,7 @@ import asyncio
 import base64
 import json
 import secrets
+import sqlite3
 from collections.abc import AsyncIterator
 from functools import partial
 from typing import cast
@@ -30,16 +31,22 @@ def still_authorized(request: Request) -> bool:
     owner, role = request.state.auth_user, request.state.auth_role
     store = main._DOCKER_AUTH
     token = getattr(request.state, "auth_session", "")
-    if store is not None and token:
-        session = store.session(token, touch=False)
-        return bool(
-            session
-            and session["username"] == owner
-            and session["role"] == role
-            and (role == "admin" or owner in main._REVIEWER_PASSWORDS)
-        )
-    if store is not None and role == "admin":
-        return store.admin_authorized(credential_version=getattr(request.state, "auth_credential_version", ""))
+    if store is not None:
+        try:
+            if token:
+                session = store.session(token, touch=False)
+                return bool(
+                    session
+                    and session["username"] == owner
+                    and session["role"] == role
+                    and (role == "admin" or owner in main._REVIEWER_PASSWORDS)
+                )
+            if role == "admin":
+                return store.admin_authorized(credential_version=getattr(request.state, "auth_credential_version", ""))
+            if role != "reviewer" or store.state()["setup_required"]:
+                return False
+        except (OSError, sqlite3.Error, RuntimeError):
+            return False
     if store is None and owner == "local-admin":
         return not main._ADMIN_PASSWORD
     authorization = request.headers.get("authorization", "")

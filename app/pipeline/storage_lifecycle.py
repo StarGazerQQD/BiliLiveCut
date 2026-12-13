@@ -279,7 +279,9 @@ def _cleanup_old_raw_files(retention_days: int | None) -> int:
     targets: list[tuple[str, int, bool, list[str]]] = []
     with get_session(operation="raw_cleanup_snapshot") as db:
         # Web 作业可跨场次引用媒体，活动期间保守地停止自动原始文件清理。
-        for row in db.exec(select(AppSetting).where(AppSetting.key.startswith("web_job:"))).all():
+        for row in db.exec(
+            select(AppSetting).where(AppSetting.key_prefix("web_job:")).execution_options(yield_per=128)
+        ):
             try:
                 payload = json.loads(row.value)
             except json.JSONDecodeError:
@@ -287,36 +289,62 @@ def _cleanup_old_raw_files(retention_days: int | None) -> int:
                 return 0
             if not isinstance(payload, dict) or payload.get("status") in {"queued", "running", "cancelling"}:
                 return 0
-        protected_values = {value for value in db.exec(select(FinalClip.file_path)).all() if value}
-        protected_values.update(value for value in db.exec(select(ClipVariant.file_path)).all() if value)
-        sources = db.exec(select(RawSegment.file_path, RawSegment.session_id)).all()
-        recordings = db.exec(select(RecordingSession).where(RecordingSession.ended_at.is_not(None))).all()
+        protected_values = {
+            value for value in db.exec(select(FinalClip.file_path).execution_options(yield_per=512)) if value
+        }
+        protected_values.update(
+            value for value in db.exec(select(ClipVariant.file_path).execution_options(yield_per=512)) if value
+        )
+        sources = set(db.exec(select(RawSegment.file_path, RawSegment.session_id).execution_options(yield_per=512)))
+        active_task = (
+            select(SegmentTask.id)
+            .where(
+                SegmentTask.session_id == RecordingSession.id,
+                SegmentTask.stage.not_in([TaskStatus.COMPLETED, TaskStatus.CANCELLED]),
+            )
+            .exists()
+        )
+        review = (
+            select(HighlightCandidate.id)
+            .where(
+                HighlightCandidate.session_id == RecordingSession.id,
+                HighlightCandidate.status.in_([CandidateStatus.PENDING, CandidateStatus.APPROVED]),
+            )
+            .exists()
+        )
+        enriching = (
+            select(HotspotEvent.id)
+            .where(
+                HotspotEvent.session_id == RecordingSession.id, HotspotEvent.status.in_(["provisional", "enriching"])
+            )
+            .exists()
+        )
+        source = select(RawSegment.id).where(RawSegment.session_id == RecordingSession.id).exists()
+        recordings = db.exec(
+            select(RecordingSession.id, RecordingSession.ended_at)
+            .where(
+                RecordingSession.ended_at.is_not(None),
+                RecordingSession.status.in_(["stopped", "paused", "error"]),
+                source,
+                ~active_task,
+                ~review,
+                ~enriching,
+            )
+            .execution_options(yield_per=128)
+        )
         for recording in recordings:
             if get_locations(db, recording.id).source_session_id is not None:
-                continue
-            if recording.status not in {"stopped", "paused", "error"}:
                 continue
             if terminal_settlement_pending(db, recording.id):
                 continue
             if db.get(AppSetting, f"session_reanalysis:{recording.id}") is not None:
                 continue
-            tasks = db.exec(select(SegmentTask).where(SegmentTask.session_id == recording.id)).all()
-            if any(task.stage not in {TaskStatus.COMPLETED, TaskStatus.CANCELLED} for task in tasks):
-                continue
-            candidates = db.exec(select(HighlightCandidate).where(HighlightCandidate.session_id == recording.id)).all()
-            if any(candidate.status in {CandidateStatus.PENDING, CandidateStatus.APPROVED} for candidate in candidates):
-                continue
-            if (
-                db.exec(
-                    select(HotspotEvent.id)
-                    .where(
-                        HotspotEvent.session_id == recording.id, HotspotEvent.status.in_(["provisional", "enriching"])
-                    )
-                    .limit(1)
-                ).first()
-                is not None
-            ):
-                continue
+            tasks = db.exec(
+                select(SegmentTask.segment_id, SegmentTask.stage, SegmentTask.completed_at).where(
+                    SegmentTask.session_id == recording.id
+                )
+            ).all()
+            task_by_segment = {task.segment_id: task for task in tasks}
             from app.web.services.review_workflow import claim_state, has_review_draft
 
             review_events = db.exec(
@@ -326,7 +354,11 @@ def _cleanup_old_raw_files(retention_days: int | None) -> int:
             ).all()
             if any(has_review_draft(event.features_json) or claim_state(event)["active"] for event in review_events):
                 continue
-            segments = db.exec(select(RawSegment).where(RawSegment.session_id == recording.id)).all()
+            segments = db.exec(
+                select(RawSegment.id, RawSegment.file_path, RawSegment.start_ts, RawSegment.end_ts)
+                .where(RawSegment.session_id == recording.id)
+                .execution_options(yield_per=128)
+            )
             try:
                 allowed_roots[recording.id] = managed_media_root(db, recording.id)
             except (ValueError, OSError):
@@ -341,7 +373,7 @@ def _cleanup_old_raw_files(retention_days: int | None) -> int:
             for segment in segments:
                 rendered_paths: list[str] = []
                 if completed and segment.start_ts is not None and segment.end_ts is not None:
-                    segment_task = next((task for task in tasks if task.segment_id == segment.id), None)
+                    segment_task = task_by_segment.get(segment.id)
                     if (
                         segment_task is not None
                         and segment_task.completed_at is not None

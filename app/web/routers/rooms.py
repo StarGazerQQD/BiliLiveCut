@@ -29,8 +29,8 @@ class UpdateRoomRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    highlight_threshold: float | None = None
-    auto_publish_threshold: float | None = None
+    highlight_threshold: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
+    auto_publish_threshold: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
     authorized: bool | None = None
     title: str | None = None
     uploader_name: str | None = None

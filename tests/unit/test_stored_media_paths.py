@@ -50,6 +50,23 @@ def test_storage_aliases_cover_relative_and_existing_absolute_paths(
     assert paths.resolve_storage_path(external) == external
 
 
+def test_storage_alias_root_still_rejects_nested_escape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, alias, outside = (tmp_path / name for name in ("real", "alias", "external"))
+    root.mkdir()
+    outside.mkdir()
+    for link, target in ((alias, root), (root / "raw", outside)):
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+        else:
+            link.symlink_to(target, target_is_directory=True)
+    monkeypatch.setattr(paths.settings, "storage_root", str(alias))
+    assert paths.to_storage_relative(alias / "valid.mp4") == "valid.mp4"
+    assert paths.to_storage_relative(outside / "external.mp4") == str(outside / "external.mp4")
+    for prefix in (root, alias):
+        with pytest.raises(ValueError, match="越过存储根"):
+            paths.to_storage_relative(prefix / "raw" / "clip.mp4")
+
+
 def test_storage_symlink_escape_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = tmp_path / "storage"
     outside = tmp_path / "outside"

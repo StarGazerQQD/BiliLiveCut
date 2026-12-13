@@ -5,7 +5,6 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict
 
-from app.core.sanitize import safe_exception_summary
 from app.plugins.manager import (
     PluginError,
     PluginNotFoundError,
@@ -33,12 +32,12 @@ class PluginSettingsBody(BaseModel):
 
 def _http_error(exc: PluginError) -> HTTPException:
     if isinstance(exc, PluginNotFoundError):
-        return HTTPException(status_code=404, detail=safe_exception_summary(exc))
+        return HTTPException(status_code=404, detail="插件不存在")
     if isinstance(exc, PluginValidationError):
-        return HTTPException(status_code=422, detail=safe_exception_summary(exc))
+        return HTTPException(status_code=422, detail="插件配置无效，请检查清单和设置项")
     if isinstance(exc, PluginStateError):
-        return HTTPException(status_code=409, detail=safe_exception_summary(exc))
-    return HTTPException(status_code=500, detail=safe_exception_summary(exc))
+        return HTTPException(status_code=409, detail="插件当前无法执行此操作，请检查启用状态或查看服务端日志")
+    return HTTPException(status_code=500, detail="插件操作失败，请查看服务端日志")
 
 
 @api_router.get("")

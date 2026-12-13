@@ -56,7 +56,9 @@ Portable 依赖锁固定 `hydra-core==1.3.8`、`msgpack==1.2.4` 和 `urllib3==2.
 
 定向更新时执行 `uv run --locked python scripts/generate_portable_runtime_locks.py --upgrade-package hydra-core --upgrade-package msgpack --cache-dir .local/portable-runtime-sdists`。可重复的 `--upgrade-package` 从输出目录已有的两个完整锁中保留其他包版本，交由 pip 重新解析依赖并下载真实 wheel；原锁或目标包缺失时立即失败，依赖冲突不会自动放宽其他版本。未提供该选项时仍完整解析全部传递依赖。两个 ABI 均成功后才写入新锁。
 
-Windows 的 `FFMPEG_PATH`、`FFPROBE_PATH` 应指向真实二进制文件，避免指向 Chocolatey 的 `bin` 包装程序。包装进程可能在停止时留下仍持有管道的 FFmpeg 子进程。Windows CI 共用 `scripts/download_release_ffmpeg.py` 的 Release 下载入口，沿用 BtbN/Gyan 来源、每源最多三次尝试及 ZIP 完整性校验，绕开 Chocolatey 服务超时后返回成功但未安装文件的问题。通过 `--github-env` 指定 Actions 环境文件时，脚本先执行两个二进制的版本探测并确认 `subtitles`、`drawtext` 滤镜，全部成功后才写入真实绝对路径，并把已验证目录加入后续步骤的 PATH；失败保留具体原因并返回非零状态。Portable Full 已使用随包二进制的绝对路径。
+Windows 的 `FFMPEG_PATH`、`FFPROBE_PATH` 应指向真实二进制文件，避免指向 Chocolatey 的 `bin` 包装程序。包装进程可能在停止时留下仍持有管道的 FFmpeg 子进程。Windows CI 与 Portable Full 共用 `scripts/download_release_ffmpeg.py`，从 GitHub 或 Gyan 的固定地址下载 [Gyan FFmpeg 9.1 Essentials](https://github.com/GyanD/codexffmpeg/releases/tag/9.1)，每个来源最多尝试三次。脚本先比对固定的 SHA-256，再检查 ZIP 的 CRC 和必要文件。更新时应核对两个来源的摘要，并同步修改脚本中的版本和摘要。
+
+通过 `--github-env` 指定 Actions 环境文件时，脚本先执行两个二进制的版本探测并确认 `subtitles`、`drawtext` 滤镜，全部成功后才写入真实绝对路径。CI 将已验证目录加入后续步骤的 PATH。失败时保留具体原因并返回非零状态。Portable Full 使用随包二进制的绝对路径。
 
 ### 原生扩展构建与安装排错
 

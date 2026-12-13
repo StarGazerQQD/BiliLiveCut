@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -67,6 +68,25 @@ def test_retry_keeps_valid_downloads_and_replaces_only_damaged_staging(tmp_path:
     assert (tmp_path / "models/qwen/weights.bin").read_bytes() == b"fixture"
 
 
+def test_modelscope_discards_damaged_bytes_before_snapshot(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    from blc_portable.launcher import model_downloader
+
+    target = tmp_path / "staging"
+    _write_files(target, ["keep.bin", "replace.bin"])
+    (target / "replace.bin").write_bytes(b"damaged")
+    expected = {"size": 7, "sha256": hashlib.sha256(b"fixture").hexdigest()}
+    definition = {"model_id": "root", "files": {"keep.bin": expected, "replace.bin": expected}}
+
+    def snapshot(repo: str, path: Path, revision: str | None, endpoint: str) -> None:
+        assert (path / "keep.bin").read_bytes() == b"fixture"
+        assert not (path / "replace.bin").exists()
+        (path / "replace.bin").write_bytes(b"fixture")
+
+    monkeypatch.setattr(model_downloader, "download_ms_snapshot", snapshot)
+    model_downloader._download_ms_components("engine", target, definition)
+    assert (target / "replace.bin").read_bytes() == b"fixture"
+
+
 def test_completed_engine_staging_resumes_without_network(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
     """A completed fingerprint staging directory survives restart and commits offline."""
     from blc_portable.engine_pack.identity import desired_engine_records
@@ -100,11 +120,26 @@ def test_completed_engine_staging_resumes_without_network(tmp_path: Path, monkey
     )
     monkeypatch.setattr(
         model_downloader,
-        "_download_ms_model",
+        "download_ms_snapshot",
         lambda *_args, **_kwargs: pytest.fail("reusable engines must avoid ModelScope"),
     )
 
+    replace = os.replace
+
+    def fail_publish(src: Path, dst: Path) -> None:
+        if dst == tmp_path / "models" / nano.engine_id:
+            raise PermissionError("installation blocked")
+        replace(src, dst)
+
+    with monkeypatch.context() as filesystem:
+        filesystem.setattr(os, "replace", fail_publish)
+        with pytest.raises(PermissionError, match="installation blocked"):
+            model_downloader.download_all_engines(tmp_path, config_dir=_portable_dir / "config")
+    marker = staging.parent / f"{staging.name}.provision-complete.json"
+    assert marker.is_file() and staging.is_dir()
     result = model_downloader.download_all_engines(tmp_path, config_dir=_portable_dir / "config")
+    assert not marker.exists()
+    assert not (tmp_path / "models" / nano.engine_id / ".provision-complete.json").exists()
 
     assert result["network_requests"] == 0
     assert result["resumed_staging"] == ["funasr_nano"]
@@ -120,13 +155,13 @@ def test_later_download_failure_preserves_earlier_engine_success(tmp_path: Path,
     nano = get_engine_by_id("funasr_nano")
     assert nano is not None
 
-    def download_nano(_repo: str, target: Path, _revision: str) -> None:
+    def download_nano(_repo: str, target: Path, _revision: str | None, endpoint: str) -> None:
         _write_files(target, [*nano.required_files, "Qwen3-0.6B/config.json"])
 
     def fail_qwen(*_args: object, **_kwargs: object) -> None:
         raise RuntimeError("injected second-engine failure")
 
-    monkeypatch.setattr(model_downloader, "_download_ms_model", download_nano)
+    monkeypatch.setattr(model_downloader, "download_ms_snapshot", download_nano)
     monkeypatch.setattr(model_downloader, "_download_hf_model", fail_qwen)
 
     with pytest.raises(RuntimeError, match="injected second-engine failure"):
@@ -137,6 +172,41 @@ def test_later_download_failure_preserves_earlier_engine_success(tmp_path: Path,
     reusable, _ = reusable_engine_ids(tmp_path / "models", full_rehash=True)
     assert reusable == {"funasr_nano"}
     assert (tmp_path / "models" / "funasr_nano").is_dir()
+
+
+@pytest.mark.parametrize(("main", "sub"), [(None, None), ("primary", None), (None, "secondary")])
+def test_independent_model_revisions(
+    tmp_path: Path, monkeypatch: MonkeyPatch, main: str | None, sub: str | None
+) -> None:
+    from blc_portable.launcher import model_downloader
+
+    calls: list[tuple[str, str | None]] = []
+
+    def snapshot(model: str, target: Path, revision: str | None, endpoint: str) -> None:
+        calls.append((model, revision))
+
+    monkeypatch.setattr(model_downloader, "download_ms_snapshot", snapshot)
+    definition = {"model_id": "root", "revision": main, "sub_models": [{"model_id": "nested", "revision": sub}]}
+    assert model_downloader._download_ms_components("engine", tmp_path, definition) == 2
+    assert calls == [("root", main), ("nested", sub)]
+
+
+def test_modelscope_retry_uses_selected_endpoint(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    from blc_portable.launcher import model_downloader
+    from huggingface_hub.errors import FileMetadataError
+
+    endpoints = ("https://first.invalid", "https://second.invalid")
+    calls: list[tuple[str, str | None]] = []
+
+    def snapshot(model: str, target: Path, revision: str | None, endpoint: str) -> None:
+        calls.append((endpoint, revision))
+        if endpoint == endpoints[0]:
+            raise FileMetadataError("missing metadata")
+
+    monkeypatch.setattr(model_downloader, "MODELSCOPE_MIRRORS", endpoints)
+    monkeypatch.setattr(model_downloader, "download_ms_snapshot", snapshot)
+    model_downloader._download_locked_model("engine", "modelscope", "repo", tmp_path, "pinned")
+    assert calls == [(endpoint, "pinned") for endpoint in endpoints]
 
 
 def test_fingerprint_ignores_display_and_release_metadata() -> None:
@@ -171,11 +241,11 @@ def test_repair_rehashes_and_downloads_only_damaged_engine(tmp_path: Path, monke
     damaged.write_bytes(b"damaged")  # 与 fixture 等长，快速大小检查无法辨识。
     calls: list[str] = []
 
-    def download(repo: str, target: Path, revision: str) -> None:
+    def download(repo: str, target: Path, revision: str | None, endpoint: str) -> None:
         calls.append(repo)
         _write_files(target, list(auxiliary.required_files))
 
-    monkeypatch.setattr(model_downloader, "_download_ms_model", download)
+    monkeypatch.setattr(model_downloader, "download_ms_snapshot", download)
     monkeypatch.setattr(
         model_downloader, "_download_hf_model", lambda *args: pytest.fail("unselected Qwen must be omitted")
     )

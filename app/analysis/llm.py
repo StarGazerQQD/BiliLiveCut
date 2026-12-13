@@ -24,10 +24,11 @@ import math
 import os
 import re
 import socket
+import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from email.utils import parsedate_to_datetime
@@ -867,7 +868,7 @@ async def _bounded_structured_response(
     budget: ModelCallBudget,
     extra_body: dict[str, object] | None,
     received: Callable[[], None] | None = None,
-) -> dict[str, object]:
+) -> tuple[dict[str, object], FailureCode | None]:
     remaining = budget.remaining_s
     deadline_limited = remaining <= settings.llm_request_timeout_s
     timeout = min(settings.llm_request_timeout_s, remaining)
@@ -876,6 +877,7 @@ async def _bounded_structured_response(
     )
     check: asyncio.Task[FailureCode | None] | None = None
     next_check = 0.0
+    completed = False
     try:
         async with asyncio.timeout(timeout):
             while not request.done():
@@ -890,20 +892,21 @@ async def _bounded_structured_response(
                 if check is None and time.monotonic() >= next_check:
                     check = asyncio.create_task(_async_budget_interruption(budget))
                 await asyncio.wait({request}, timeout=0.05)
-            return request.result()
+            response = request.result()
+            completed = True
     except TimeoutError as exc:
         # Windows 事件循环定时器允许提前一个时钟粒度唤醒；分类依据实际设置的边界。
         raise _StructuredFailure("deadline" if deadline_limited else "timeout") from exc
     finally:
-        try:
-            if not request.done():
-                request.cancel()
-            # 先关闭网络，再等待已发出的身份读取归还数据库连接。
-            with suppress(asyncio.CancelledError):
-                await request
-        finally:
-            if check is not None:
-                await check
+        if not completed:
+            # 请求已经失败或中断。等待身份读取归还连接，避免回收异常覆盖原始失败。
+            request.cancel()
+            pending = [request] if check is None else [request, check]
+            for result in await asyncio.gather(*pending, return_exceptions=True):
+                if isinstance(result, Exception) and result is not sys.exception():
+                    logger.warning("结构化请求回收时另有异常 type={}", type(result).__name__)
+    # 完整回包和取消可能同时到达。交给调用方先登记已产生的费用，再拒绝采纳正文。
+    return response, await check if check is not None else None
 
 
 def _reported_usage(provider: provs.LLMProvider, response: object) -> TokenUsage:
@@ -1303,6 +1306,7 @@ class _StructuredAttemptResult(Generic[_Result]):
     output_truncated: bool = False
     body: str | None = field(default=None, repr=False)
     issues: list[OutputIssue] = field(default_factory=list)
+    connection_rejected: bool = False
 
 
 def _output_issues(reason: str, feedback: dict[str, object]) -> list[OutputIssue]:
@@ -1427,6 +1431,7 @@ def _structured_attempt(
     request_id = None
     retry_after_s = None
     invalid_response = None
+    connection_rejected = False
     body = None
     issues: list[OutputIssue] = []
     repair_feedback: dict[str, object] = {}
@@ -1451,7 +1456,7 @@ def _structured_attempt(
             ):
                 raise _StructuredFailure("evidence_changed")
         submitted_attachment = attachment.receipt if attachment is not None else None
-        response = asyncio.run(
+        response, late_interruption = asyncio.run(
             _bounded_structured_response(
                 provider, messages, response_format, max_tokens, budget, extra_body, mark_received
             )
@@ -1460,6 +1465,8 @@ def _structured_attempt(
         usage = _reported_usage(provider, response)
         budget.request_receipt(usage, request_id, cloud_evidence=submitted_attachment)
         _account_usage(provider, usage)
+        if late_interruption is not None:
+            raise _StructuredFailure(late_interruption)
         model = response.get("model")
         if (
             isinstance(model, str)
@@ -1521,6 +1528,7 @@ def _structured_attempt(
             error = "unsupported_format"
         elif exc.status_code in {401, 403}:
             error = "unauthorized"
+            connection_rejected = True
         else:
             error = "rate_limited" if exc.status_code == 429 else "provider_error"
     except APIConnectionError as exc:
@@ -1576,6 +1584,7 @@ def _structured_attempt(
             if error is not None
             else []
         ),
+        connection_rejected=connection_rejected,
     )
 
 
@@ -1677,7 +1686,11 @@ def call_structured(
         if not providers:
             return StructuredCallResult(value=None, error="disabled")
         last: StructuredCallResult[_Result] = StructuredCallResult(value=None, error="provider_error")
+        rejected: set[str] = set()
         for provider in providers:
+            connection = provider.connection_id or provider.id
+            if connection in rejected:
+                continue
             repairing = False
             repair_reason = ""
             repair_input: str | None = None
@@ -1770,6 +1783,16 @@ def call_structured(
                     repair_attachment,
                 )
                 last = attempt.result
+                if attempt.connection_rejected:
+                    try:
+                        if provider.authorize is not None:
+                            provider.authorize()
+                    except ModelAuthorizationError:
+                        outputs.clear()
+                        return StructuredCallResult(value=None, error="unauthorized")
+                    outputs.append((budget.request_count, attempt))
+                    rejected.add(connection)
+                    break
                 if last.error in {"cancelled", "unauthorized", "evidence_changed"}:
                     outputs.clear()
                     if last.error == "unauthorized" and budget.request_count > previous_count:
@@ -1907,6 +1930,8 @@ def _call_text_routes(
     with call_budget.operation():
         call_budget.note_failure(None)
         for provider in provs.active_providers(capability):
+            call_budget.note_failure(None)
+            before_route = call_budget.request_count
             deepseek_search = provider.deepseek_search_enabled and (capability != "trends" or search)
             search_param = provider.web_search_param.strip() if search and not deepseek_search else ""
             extra = _low_reasoning_options(provider)
@@ -1956,6 +1981,14 @@ def _call_text_routes(
                 if exc.code in {"attempt_budget", "deadline", "daily_budget", "unauthorized"}:
                     return None
             except (EmptyLLMResponseError, ModelCapacityError, OpenAIError, httpx.HTTPError) as exc:
+                if isinstance(exc, ModelCapacityError):
+                    call_budget.note_failure("context_unavailable")
+                elif isinstance(exc, EmptyLLMResponseError):
+                    call_budget.note_failure("empty_response")
+                elif call_budget.request_count > before_route:
+                    call_budget.note_failure(call_budget.attempts[-1].error or "provider_error")
+                else:
+                    call_budget.note_failure("provider_error")
                 logger.opt(exception=exc).warning(
                     "模型调用失败 operation={} provider={} model={}，尝试下一已配置路由: {}",
                     call_budget.operation_id,
@@ -2025,21 +2058,19 @@ def extract_json_array(raw: str) -> list[object] | None:
 def extract_json(raw: str) -> dict | None:
     """从模型输出中鲁棒地抽取首个 JSON 对象。
 
-    容错处理:剥离 ```json 代码围栏,定位首尾花括号。
+    从第一个左花括号开始解析一个完整对象，保留字符串中的代码围栏。
 
     :param raw: 模型原始输出。
     :returns: 解析出的字典;失败返回 ``None``。
     """
-    text = raw.strip()
-    if "```" in text:
-        text = text.replace("```json", "").replace("```", "").strip()
-    start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end == -1:
+    start = raw.find("{")
+    if start == -1:
         return None
     try:
-        return json.loads(text[start : end + 1])
+        value, _ = json.JSONDecoder().raw_decode(raw, start)
     except json.JSONDecodeError:
         return None
+    return value if isinstance(value, dict) else None
 
 
 _TRANSCRIPT_REFINEMENT_PROMPT = """你是一名中文直播内容编辑。请整理下面这一段自动语音识别文本。

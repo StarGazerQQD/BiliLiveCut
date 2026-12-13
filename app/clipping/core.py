@@ -36,7 +36,7 @@ from app.analysis.transcription.timing import stored_sentences
 from app.clipping.approved_sources import ApprovedSources, for_render, subtitle_rows
 from app.clipping.danmaku import write_danmaku_ass
 from app.clipping.drafts import ClipDraft, input_fingerprint, publication, publish_draft
-from app.clipping.models import ClipOptions
+from app.clipping.models import ClipOptions, validate_card_color
 from app.core.config import settings
 from app.core.ffmpeg_errors import classify_ffmpeg_error
 from app.core.paths import resolve_storage_path, session_clips_dir, to_storage_relative
@@ -302,7 +302,9 @@ def _write_concat_list(segments: list[RawSegment], work_dir: Path) -> Path:
     for seg in segments:
         # concat demuxer 要求 POSIX 风格路径并对特殊字符转义。
         p = resolve_storage_path(seg.file_path).as_posix()
-        p = p.replace("\\", "\\\\").replace("'", "'\\''")
+        if "\r" in p or "\n" in p:
+            raise ValueError("拼接文件路径不能包含换行符")
+        p = p.replace("'", "'\\''")
         lines.append(f"file '{p}'")
     list_path.write_text("\n".join(lines), encoding="utf-8")
     return list_path
@@ -312,9 +314,8 @@ def _render_intro_outro_cards(
     candidate_id: int,
     work_dir: Path,
     options: ClipOptions,
-    width: int = 1920,
-    height: int = 1080,
-) -> list[Path]:
+    output_path: Path,
+) -> tuple[Path | None, Path | None]:
     """渲染片头/片尾标题卡视频片段(V0.1.8 P1.2)。
 
     从数据库加载片头/片尾模板,用模板变量替换后,
@@ -323,15 +324,15 @@ def _render_intro_outro_cards(
     :param candidate_id: 候选 ID。
     :param work_dir: 临时工作目录。
     :param options: ClipOptions。
-    :param width: 视频宽。
-    :param height: 视频高。
-    :returns: 按顺序排列的卡片文件列表[]。
+    :param output_path: 已渲染的主片或派生视频，用于确定标题卡尺寸。
+    :returns: 片头与片尾路径，未启用的位置为 None。
     """
     from datetime import date
 
     from app.db.entities import HighlightCandidate, LiveRoom, RecordingSession
 
-    cards: list[Path] = []
+    intro: Path | None = None
+    outro: Path | None = None
 
     # 查找默认模板。
     with get_session() as db:
@@ -340,8 +341,8 @@ def _render_intro_outro_cards(
         ).first()
         if tmpl is None:
             tmpl = db.exec(select(IntroTemplate)).first()
-        if tmpl is None:
-            return cards
+        if tmpl is None or not ((tmpl.intro_enabled and tmpl.intro_text) or (tmpl.outro_enabled and tmpl.outro_text)):
+            return None, None
 
         # 构建模板变量。
         cand = db.get(HighlightCandidate, candidate_id)
@@ -365,6 +366,10 @@ def _render_intro_outro_cards(
         if cand:
             vars_dict["time"] = cand.start_ts.strftime("%H:%M") if cand.start_ts else ""
 
+    _, width, height = probe_media(str(output_path))
+    if width <= 0 or height <= 0:
+        raise RuntimeError("无法确认主片分辨率，不能拼接标题卡")
+
     # 生成片头。
     if tmpl.intro_enabled and tmpl.intro_text:
         text = _resolve_variables(tmpl.intro_text, vars_dict)
@@ -381,10 +386,22 @@ def _render_intro_outro_cards(
             height,
             options=options,
         )
-        cards.append(card_path)
-
-    # 片尾稍后在主视频后添加(通过修改 concat pipeline 实现)。
-    return cards
+        intro = card_path
+    if tmpl.outro_enabled and tmpl.outro_text:
+        outro = work_dir / "outro_card.mp4"
+        _render_text_card(
+            outro,
+            _resolve_variables(tmpl.outro_text, vars_dict),
+            tmpl.outro_duration_s,
+            tmpl.outro_font_name,
+            tmpl.outro_font_size,
+            tmpl.outro_font_color,
+            tmpl.outro_bg_color,
+            width,
+            height,
+            options=options,
+        )
+    return intro, outro
 
 
 def _windows_font_file(family: str) -> Path | None:
@@ -449,37 +466,39 @@ def _render_text_card(
         if font_file is not None
         else f"font={_escape_filter_value(family)}"
     )
-    safe_font_color = font_color if re.fullmatch(r"#?[0-9a-fA-F]{3,8}", font_color or "") else "white"
-    safe_bg_color = bg_color if re.fullmatch(r"#?[0-9a-fA-F]{3,8}", bg_color or "") else "black"
+    safe_font_color = validate_card_color(font_color)
+    safe_bg_color = validate_card_color(bg_color)
 
-    tf = tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False, encoding="utf-8")
-    tf.write(text)
-    tf.close()
-
-    cmd = [
-        settings.ffmpeg_path,
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-f",
-        "lavfi",
-        "-i",
-        f"color=c={safe_bg_color}:s={width}x{height}:d={duration_s}",
-        "-vf",
-        (
-            f"drawtext=textfile={_escape_filter_value(Path(tf.name).as_posix())}:"
-            f"{font_option}:"
-            f"fontcolor={safe_font_color}:fontsize={font_size}:"
-            f"x=(w-text_w)/2:y=(h-text_h)/2:"
-            f"box=1:boxcolor=black@0.4:boxborderw=20"
-        ),
-        *(options or ClipOptions.from_settings()).video_encoding_args(),
-        "-an",
-        "-y",
-        str(out_path),
-    ]
+    encoding = (options or ClipOptions.from_settings()).video_encoding_args()
     try:
-        subprocess.run(cmd, capture_output=True, check=True, timeout=60)
+        with tempfile.TemporaryDirectory(prefix="blc_title_") as directory:
+            title = Path(directory) / "title.txt"
+            title.write_text(text, encoding="utf-8")
+            cmd = [
+                settings.ffmpeg_path,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"color=c=black:s={width}x{height}:d={duration_s}",
+                "-vf",
+                (
+                    # 色度降采样前逐像素混色，避免共享色度样本被重复叠加。
+                    f"format=yuv444p,drawbox=color={safe_bg_color}:t=fill,"
+                    f"drawtext=expansion=none:textfile={_escape_filter_value(title.as_posix())}:"
+                    f"{font_option}:"
+                    f"fontcolor={safe_font_color}:fontsize={font_size}:"
+                    f"x=(w-text_w)/2:y=(h-text_h)/2:"
+                    f"box=1:boxcolor=black@0.4:boxborderw=20"
+                ),
+                *encoding,
+                "-an",
+                "-y",
+                str(out_path),
+            ]
+            subprocess.run(cmd, capture_output=True, check=True, timeout=60)
         logger.info("标题卡已生成: {} ({}s)", out_path.name, duration_s)
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError("标题卡渲染超时（60秒）") from exc
@@ -488,11 +507,6 @@ def _render_text_card(
         error_type = classify_ffmpeg_error(exc.returncode, stderr)
         logger.warning("标题卡渲染失败 [{}]: {}", error_type.name, stderr)
         raise RuntimeError(f"标题卡渲染失败（{error_type.name}，退出码 {exc.returncode}）") from exc
-    finally:
-        try:
-            os.unlink(tf.name)
-        except OSError:
-            pass
 
 
 def _resolve_variables(text: str, vars_dict: dict[str, str]) -> str:
@@ -510,7 +524,7 @@ def _resolve_variables(text: str, vars_dict: dict[str, str]) -> str:
     return re.sub(r"\{(\w+)\}", _repl, text)
 
 
-def _prepend_intro_cards(
+def _attach_title_cards(
     candidate_id: int,
     output_path: Path,
     options: ClipOptions,
@@ -518,38 +532,33 @@ def _prepend_intro_cards(
     audio_bitrate: str = "160k",
     cancel_check: Callable[[], bool] | None = None,
 ) -> float:
-    """Prepend cards after cutting and subtitle burn-in; return their actual duration."""
+    """按片头、主片、片尾拼接，仅返回主片开始前的实测时长。"""
     with tempfile.TemporaryDirectory(prefix="blc_intro_", dir=output_path.parent) as tmp:
         work_dir = Path(tmp)
-        cards = _render_intro_outro_cards(candidate_id, work_dir, options)
-        if not cards:
+        intro, outro = _render_intro_outro_cards(candidate_id, work_dir, options, output_path)
+        if intro is None and outro is None:
             return 0.0
-        _, width, height = probe_media(str(output_path))
-        if width <= 0 or height <= 0:
-            raise RuntimeError("无法确认主片分辨率，不能拼接片头")
-        durations = [probe_media(str(card))[0] for card in cards]
-        if any(value <= 0 for value in durations):
-            raise RuntimeError("片头媒体时长无效")
+        parts = [path for path in (intro, output_path, outro) if path is not None]
+        durations = {card: probe_media(str(card))[0] for card in (intro, outro) if card is not None}
+        if any(value <= 0 for value in durations.values()):
+            raise RuntimeError("标题卡媒体时长无效")
         command = [settings.ffmpeg_path, "-hide_banner", "-loglevel", "error", "-y"]
-        for path in [*cards, output_path]:
+        for path in parts:
             command += ["-i", str(path)]
         filters = []
-        for index in range(len(cards) + 1):
-            filters.append(
-                f"[{index}:v]scale={width}:{height}:force_original_aspect_ratio=decrease,"
-                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS[v{index}]"
-            )
-            if index < len(cards):
+        for index, path in enumerate(parts):
+            filters.append(f"[{index}:v]setsar=1,setpts=PTS-STARTPTS[v{index}]")
+            if path != output_path:
                 filters.append(
-                    f"anullsrc=r=48000:cl=stereo,atrim=duration={durations[index]:.6f},asetpts=PTS-STARTPTS[a{index}]"
+                    f"anullsrc=r=48000:cl=stereo,atrim=duration={durations[path]:.6f},asetpts=PTS-STARTPTS[a{index}]"
                 )
             else:
                 filters.append(
                     f"[{index}:a]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[a{index}]"
                 )
-        inputs = "".join(f"[v{index}][a{index}]" for index in range(len(cards) + 1))
-        filters.append(f"{inputs}concat=n={len(cards) + 1}:v=1:a=1[v][a]")
-        destination = work_dir / "with_intro.mp4"
+        inputs = "".join(f"[v{index}][a{index}]" for index in range(len(parts)))
+        filters.append(f"{inputs}concat=n={len(parts)}:v=1:a=1[v][a]")
+        destination = work_dir / "with_cards.mp4"
         command += [
             "-filter_complex",
             ";".join(filters),
@@ -570,9 +579,9 @@ def _prepend_intro_cards(
         ]
         result = run_cancellable(command, capture_output=True, timeout=1800, cancel_check=cancel_check)
         if result.returncode != 0:
-            raise RuntimeError(f"片头拼接失败: {result.stderr.decode('utf-8', errors='replace')}")
+            raise RuntimeError(f"标题卡拼接失败: {result.stderr.decode('utf-8', errors='replace')}")
         destination.replace(output_path)
-        return sum(durations)
+        return durations[intro] if intro is not None else 0.0
 
 
 def _build_srt(
@@ -803,7 +812,7 @@ def render_clip_to_file(
 
         danmaku_path = _write_clip_danmaku(segments, resolved_start_ts, duration, options, work_dir)
         _run_ffmpeg_clip(concat_list, output_path, cut_offset, duration, options, srt_path, danmaku_path=danmaku_path)
-        peak_rel += _prepend_intro_cards(candidate_id, output_path, options)
+        peak_rel += _attach_title_cards(candidate_id, output_path, options)
 
     real_duration, width, height = probe_media(str(output_path))
 
@@ -857,9 +866,6 @@ def prepare_clip(
         for ending in (
             ".mp4",
             ".jpg",
-            "_concat.txt",
-            ".srt",
-            ".ass",
             "_archive.mp4",
             "_compressed.mp4",
             "_subtitled.mp4",
@@ -983,72 +989,52 @@ def _prepare_clip(
                 danmaku_path=danmaku_path,
                 cancel_check=cancel_check,
             )
-            peak_rel += _prepend_intro_cards(candidate_id, out_path, options, cancel_check=cancel_check)
+            peak_rel += _attach_title_cards(candidate_id, out_path, options, cancel_check=cancel_check)
         except ProcessCancelledError:
             out_path.unlink(missing_ok=True)
             raise
 
-        # V0.1.8.2: 提前保存临时文件内容,供 with 块外部重建使用(临时目录退出后会清理)。
-        _concat_content = concat_list.read_text(encoding="utf-8")
-        _srt_content = srt_path.read_text(encoding="utf-8") if srt_path else None
-        _danmaku_content = danmaku_path.read_text(encoding="utf-8") if danmaku_path else None
+        _report_progress(progress_callback, 55, "主视频完成，正在检查媒体")
+        try:
+            _raise_if_cancelled(cancel_check)
+        except ProcessCancelledError:
+            out_path.unlink(missing_ok=True)
+            raise
+        real_duration, width, height = probe_media(str(out_path))
+        try:
+            _grab_cover(out_path, cover_path, min(peak_rel, max(0.5, real_duration / 2)))
+        except Exception as exc:  # noqa: BLE001 — 封面抽取失败不影响切片主体
+            logger.warning("封面抽帧异常(不影响切片): {}", exc)
+        content_hash = _file_sha1(out_path)
 
-    _report_progress(progress_callback, 55, "主视频完成，正在检查媒体")
-    try:
-        _raise_if_cancelled(cancel_check)
-    except ProcessCancelledError:
-        out_path.unlink(missing_ok=True)
-        raise
-    real_duration, width, height = probe_media(str(out_path))
-    try:
-        _grab_cover(out_path, cover_path, min(peak_rel, max(0.5, real_duration / 2)))
-    except Exception as exc:  # noqa: BLE001 — 封面抽取失败不影响切片主体
-        logger.warning("封面抽帧异常(不影响切片): {}", exc)
-    content_hash = _file_sha1(out_path)
-
-    clip = FinalClip(
-        candidate_id=candidate_id,
-        file_path=to_storage_relative(out_path),
-        cover_path=to_storage_relative(cover_path) if cover_path.exists() else None,
-        duration_s=real_duration,
-        width=width or (_VERT_W if options.vertical else None),
-        height=height or (_VERT_H if options.vertical else None),
-        content_hash=content_hash,
-        status=ClipStatus.GENERATED,
-    )
-    _report_progress(progress_callback, 65, "主视频草稿已生成")
-    variants: list[ClipVariant] = []
-
-    if render_variants:
-        variants = _prepare_clip_variants(clip, subtitle_rendered=options.subtitle and srt_path is not None)
-
-        # 在持久化目录中重建 concat 清单和 SRT,供变体渲染使用。
-        _recon_dir = resolve_storage_path(clip.file_path).parent
-        _recon_concat = _recon_dir / f"{output_stem}_concat.txt"
-        _recon_concat.write_text(_concat_content, encoding="utf-8")
-        _recon_srt: Path | None = None
-        if _srt_content:
-            _recon_srt = _recon_dir / f"{output_stem}.srt"
-            _recon_srt.write_text(_srt_content, encoding="utf-8")
-        _recon_danmaku: Path | None = None
-        if _danmaku_content:
-            _recon_danmaku = _recon_dir / f"{output_stem}.ass"
-            _recon_danmaku.write_text(_danmaku_content, encoding="utf-8")
-        # V0.1.8 P1.1: 渲染多版本出片(归档版+压制版+互补字幕版)。
-        _render_variants(
-            clip,
-            options,
-            _recon_concat,
-            cut_offset,
-            duration,
-            _recon_srt,
-            danmaku_path=_recon_danmaku,
-            progress_callback=progress_callback,
-            cancel_check=cancel_check,
-            variants=variants,
+        clip = FinalClip(
+            candidate_id=candidate_id,
+            file_path=to_storage_relative(out_path),
+            cover_path=to_storage_relative(cover_path) if cover_path.exists() else None,
+            duration_s=real_duration,
+            width=width or (_VERT_W if options.vertical else None),
+            height=height or (_VERT_H if options.vertical else None),
+            content_hash=content_hash,
+            status=ClipStatus.GENERATED,
         )
-    else:
-        _report_progress(progress_callback, 90, "审核版本已完成")
+        _report_progress(progress_callback, 65, "主视频草稿已生成")
+        variants: list[ClipVariant] = []
+        if render_variants:
+            variants = _prepare_clip_variants(clip, subtitle_rendered=options.subtitle and srt_path is not None)
+            _render_variants(
+                clip,
+                options,
+                concat_list,
+                cut_offset,
+                duration,
+                srt_path,
+                danmaku_path=danmaku_path,
+                progress_callback=progress_callback,
+                cancel_check=cancel_check,
+                variants=variants,
+            )
+        else:
+            _report_progress(progress_callback, 90, "审核版本已完成")
 
     _raise_if_cancelled(cancel_check)
     return ClipDraft(clip=clip, variants=variants, input_fingerprint=source_fingerprint)
@@ -1468,7 +1454,7 @@ def _render_single_variant(
     try:
         result = run_cancellable(cmd, capture_output=True, timeout=1800, cancel_check=cancel_check)
         if result.returncode == 0:
-            _prepend_intro_cards(
+            _attach_title_cards(
                 clip.candidate_id,
                 out_path,
                 var_opts,

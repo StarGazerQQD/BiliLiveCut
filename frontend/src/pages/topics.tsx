@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router";
 import { ArrowDown, ArrowUp, FolderKanban } from "lucide-react";
 import { toast } from "sonner";
 import { send, useAction, useApi, type Row } from "@/api/client";
+import { command } from "@/api/command";
 import { useDraft } from "@/lib/drafts";
 import { obj, rows, text, number, duration, sessionSource } from "@/lib/data";
 import {
@@ -75,13 +76,38 @@ export function TopicsPage() {
                         },
                         { name: "status", label: "状态" },
                       ]}
-                      initial={topic}
+                      initial={{
+                        ...topic,
+                        keywords_json: JSON.stringify(topic.keywords ?? []),
+                      }}
                       onSubmit={(body) =>
-                        action.mutateAsync({
-                          path: `/api/topics/${topic.id}`,
-                          method: "PATCH",
-                          body,
-                        })
+                        action.mutateAsync(
+                          command("/api/topics/{topic_id}", "patch", {
+                            path: { topic_id: number(topic.id) },
+                            body: {
+                              title:
+                                typeof body.title === "string"
+                                  ? body.title
+                                  : undefined,
+                              summary:
+                                typeof body.summary === "string"
+                                  ? body.summary
+                                  : undefined,
+                              keywords_json:
+                                typeof body.keywords_json === "string"
+                                  ? body.keywords_json
+                                  : undefined,
+                              is_collection:
+                                typeof body.is_collection === "boolean"
+                                  ? body.is_collection
+                                  : undefined,
+                              status:
+                                typeof body.status === "string"
+                                  ? body.status
+                                  : undefined,
+                            },
+                          }),
+                        )
                       }
                     />
                     <FormDialog

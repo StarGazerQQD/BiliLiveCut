@@ -1,5 +1,5 @@
 # BiliLiveCut Release 工作流
-# 触发: 推送 v* 标签 (如 v0.2.0-Alpha)
+# 触发: 推送 v* 标签 (如 v2.0.2-Alpha)
 #   1) 全量测试 + release_audit
 #   2) 构建源码包 (sdist + wheel)
 #   3) 构建 Payload + 契约验证
@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "发布 tag 名称 (如 v0.2.0-Alpha, 必须 v* 格式且指向当前 SHA)"
+        description: "发布 tag 名称 (如 v2.0.2-Alpha, 必须 v* 格式且指向当前 SHA)"
         required: true
         type: string
 
@@ -209,8 +209,10 @@ jobs:
           import os
           import zipfile
 
-          manifest = json.load(open("packaging/portable/dist/payload/payload_manifest.json"))
-          version_config = json.load(open("packaging/portable/config/version.json"))
+          with open("packaging/portable/dist/payload/payload_manifest.json", encoding="utf-8") as stream:
+              manifest = json.load(stream)
+          with open("packaging/portable/config/version.json", encoding="utf-8") as stream:
+              version_config = json.load(stream)
           zip_path = "packaging/portable/dist/payload/source_payload.zip"
           with zipfile.ZipFile(zip_path) as zip_file:
               entries = set(zip_file.namelist())
@@ -231,7 +233,7 @@ jobs:
               f"app/accelerators/_c_speedups.{abi}-win_amd64.pyd",
               f"app/accelerators/_cython_speedups.{abi}-win_amd64.pyd",
               f"app/accelerators/_repeat_speedups.{abi}-win_amd64.pyd",
-              "app/accelerators/_rust_speedups.pyd",
+              f"app/accelerators/_rust_speedups.{abi}-win_amd64.pyd",
               "app/accelerators/licenses/libsais-LICENSE.txt",
           }
           missing_native = sorted(required_native - entries)
@@ -719,8 +721,9 @@ jobs:
 
       - name: Generate release notes from CHANGELOG
         id: changelog
+        env:
+          RELEASE_VERSION: ${{ steps.tag.outputs.tag }}
         run: |
-          VERSION="${{ steps.tag.outputs.tag }}"
           cat > /tmp/extract_notes.py << 'PYEOF'
           import re, sys, os
           version = os.environ["RELEASE_VERSION"].removeprefix("v").split("-", 1)[0]
@@ -734,7 +737,7 @@ jobs:
           else:
               print(f"Release {version}")
           PYEOF
-          RELEASE_VERSION="$VERSION" python /tmp/extract_notes.py > /tmp/release_notes.md
+          python /tmp/extract_notes.py > /tmp/release_notes.md
           cat /tmp/release_notes.md
 
       - name: Publish verified release assets

@@ -50,6 +50,44 @@ it.each(["logout", "password"])(
   },
 );
 
+it.each(["blocked", "pending"])(
+  "allows Basic API access when the media worker is %s",
+  async (mode) => {
+    const register = vi.fn(() =>
+      mode === "blocked"
+        ? Promise.reject(new DOMException("disabled", "SecurityError"))
+        : new Promise(() => {}),
+    );
+    vi.stubGlobal("isSecureContext", true);
+    vi.stubGlobal("navigator", {
+      serviceWorker: { register, addEventListener: vi.fn(), controller: null },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({}))
+        .mockResolvedValueOnce(Response.json({}, { status: 401 })),
+    );
+    const auth = await import("./auth");
+    vi.useFakeTimers();
+    try {
+      const loggingIn = auth.login("admin", "test-password");
+      await vi.advanceTimersByTimeAsync(5100);
+      await loggingIn;
+      expect(register).toHaveBeenCalledOnce();
+      expect(auth.getAuth().authenticated).toBe(true);
+      expect(auth.authHeaders().Authorization).toMatch(/^Basic /);
+      auth.expireAuth();
+      expect(auth.authHeaders()).not.toHaveProperty("Authorization");
+      await expect(auth.login("admin", "invalid")).rejects.toThrow();
+      expect(auth.authHeaders()).not.toHaveProperty("Authorization");
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 it("answers only its current same-origin worker and clears media access on expiry and logout", async () => {
   const controller = {};
   let receive!: (event: MessageEvent) => void;

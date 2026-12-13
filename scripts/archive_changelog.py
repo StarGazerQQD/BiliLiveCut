@@ -38,12 +38,13 @@ def _write_index(directory: Path, current: str) -> None:
         "",
         "| 三级版本系列 | 文件 | 含版本 |",
         "|-------------|------|--------|",
-        f"| {current} | `../../CHANGELOG.md` | 当前版本 |",
+        f"| {current} | [`../../CHANGELOG.md`](../../CHANGELOG.md) | 当前版本 |",
     ]
     archives = read_archives(directory)
     for series in sorted(archives, key=series_key, reverse=True):
         versions = archives[series]
-        rows.append(f"| {series} | `CHANGELOG_PRE_{series}.md` | {', '.join(versions)} |")
+        filename = f"CHANGELOG_PRE_{series}.md"
+        rows.append(f"| {series} | [`{filename}`]({filename}) | {', '.join(versions)} |")
     (directory / "CHANGELOG_INDEX.md").write_text("\n".join(rows) + "\n", encoding="utf-8")
 
 

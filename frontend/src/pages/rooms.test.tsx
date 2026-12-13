@@ -1,8 +1,38 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { RoomCard } from "./rooms";
+
+afterEach(() => vi.unstubAllGlobals());
+
+it("resumes recording with an explicit start request", async () => {
+  const fetcher = vi.fn(async (_path: string, _init?: RequestInit) =>
+    Response.json({ status: "starting" }),
+  );
+  vi.stubGlobal("fetch", fetcher);
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <RoomCard
+          room={{ id: 25, running: false, recording_state: "paused" }}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "更多直播间操作" }));
+  await userEvent.click(await screen.findByText("继续录制"));
+  await waitFor(() =>
+    expect(fetcher).toHaveBeenCalledWith(
+      "/api/rooms/25/resume",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ produce: false }),
+      }),
+    ),
+  );
+});
 
 it.each([
   ["stopped", "stopped", "已停止", "已暂停"],

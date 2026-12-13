@@ -46,6 +46,27 @@ async def test_unicode_basic_auth_enters_authorized_page(
             assert denied.status_code == 403
 
 
+def test_login_failures_are_bounded_and_reads_do_not_create_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.web import main
+
+    monkeypatch.setattr(main, "_LOGIN_FAILURES", {})
+    monkeypatch.setattr(main, "_MAX_LOGIN_ADDRESSES", 2)
+    assert main._check_login_rate("unused")
+    assert not main._LOGIN_FAILURES
+    main._record_login_failure("old")
+    main._record_login_failure("recent")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(main._record_login_failure, ["repeated"] * 50))
+    assert set(main._LOGIN_FAILURES) == {"recent", "repeated"}
+    assert len(main._LOGIN_FAILURES["repeated"]) == main._MAX_LOGIN_ATTEMPTS
+    assert not main._check_login_rate("repeated")
+    main._LOGIN_FAILURES["recent"] = [main._time.time() - main._LOGIN_WINDOW_S - 1]
+    assert main._check_login_rate("recent")
+    assert "recent" not in main._LOGIN_FAILURES
+
+
 async def test_correct_password_cannot_bypass_cooldown(temp_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.web import main
 
@@ -166,6 +187,40 @@ async def test_topic_list_detail_and_collection_identify_the_source_room(topic_m
     assert first["title"] == "已选主题" and other["source"]["uploader_name"] is None
 
 
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"title": "缺少其他字段"},
+        {
+            "chapters": [{"ts": "invalid"}],
+            "tags": ["示例"],
+            "title": "标题",
+            "description": "简介",
+            "summary": "摘要",
+            "cover_title": "封面",
+        },
+    ],
+)
+def test_collection_copy_uses_adjusted_duration_and_rejects_invalid_response(
+    topic_media: Path, monkeypatch: pytest.MonkeyPatch, invalid: dict[str, object]
+) -> None:
+    from app.pipeline.collection import get_collection_events
+    from app.publishing.collection_copywriter import generate_copywriter_for_topic
+    from tests.integration.test_recording_imports import _configure_llm
+
+    with get_session() as db:
+        event = db.get(HighlightEvent, 707)
+        candidate = db.get(HighlightCandidate, 1001)
+        event.adjusted_start_ts = candidate.start_ts + timedelta(seconds=3)
+        event.adjusted_end_ts = candidate.end_ts - timedelta(seconds=7)
+        db.add(event)
+    calls = _configure_llm(monkeypatch, [json.dumps(invalid)])
+    copy = generate_copywriter_for_topic(1)
+    assert len(calls) == 1 and "00:00:20" in json.dumps(calls[0])
+    assert copy and copy["chapters"][1]["ts"] == "00:00:20"
+    assert get_collection_events(1)[0]["duration_s"] == 20
+
+
 def test_collection_reads_and_renders_correct_candidates(topic_media: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.pipeline import collection
 
@@ -174,16 +229,15 @@ def test_collection_reads_and_renders_correct_candidates(topic_media: Path, monk
     inputs: list[str] = []
 
     def ffmpeg(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if "-show_entries" in command:
+            metadata = '{"streams":[{"codec_type":"video","width":320,"height":180}],"format":{"duration":"60"}}'
+            return subprocess.CompletedProcess(command, 0, metadata, "")
         if "-af" in command:
             inputs.append(command[command.index("-i") + 1])
         Path(command[-1]).write_bytes(b"rendered result")
         return subprocess.CompletedProcess(command, 0, "", "")
 
-    def ffprobe(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(command, 0, '{"format":{"duration":"60"}}', "")
-
     monkeypatch.setattr(collection, "run_cancellable", ffmpeg)
-    monkeypatch.setattr(collection.subprocess, "run", ffprobe)
     from app.core import paths
 
     monkeypatch.setattr(paths, "clips_dir", lambda: topic_media)

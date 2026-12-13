@@ -63,7 +63,7 @@ class BlockModels(importlib.abc.MetaPathFinder):
         if fullname.split('.')[0] in blocked:
             raise AssertionError('unexpected model import: ' + fullname)
         if sys.argv[1] == '1' and fullname == 'app.accelerators._repeat_speedups':
-            raise ImportError('simulate installation without native module')
+            raise ModuleNotFoundError('simulate installation without native module', name=fullname)
 sys.meta_path.insert(0, BlockModels())
 from app.accelerators.dispatcher import consecutive_repeat_details, get_repeat_backend
 from app.analysis.transcription.quality import assess_transcript_quality, repair_local_decode_loop

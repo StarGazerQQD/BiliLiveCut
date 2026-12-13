@@ -171,6 +171,19 @@ class TestZipCorruptionDetection:
         (tmp_path / "models" / "funasr_nano" / "model.bin").write_bytes(b"tampered")
         assert any("SHA-256" in error for error in verify_extracted_tree(tmp_path, manifest))
 
+    def test_same_size_corruptions_are_reported_with_limited_examples(self, tmp_path: Path) -> None:
+        from blc_portable.engine_pack.verifier import verify_extracted_tree
+
+        _make_models(tmp_path)
+        (tmp_path / "models/funasr_nano/extra.bin").write_bytes(b"data")
+        manifest = current_tree_manifest(tmp_path)
+        for path in sorted(tmp_path.rglob("*.bin"))[:4]:
+            path.write_bytes(b"x" * path.stat().st_size)
+        errors = verify_extracted_tree(tmp_path, manifest)
+        assert len(errors) == 1
+        assert "SHA-256 不匹配 (4)" in errors[0]
+        assert errors[0].count("expected=") == 3 and errors[0].endswith("...")
+
     def test_missing_and_extra_file_detected(self, tmp_path: Path) -> None:
         from blc_portable.engine_pack.verifier import verify_extracted_tree
 

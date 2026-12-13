@@ -5,9 +5,23 @@
 [![License](https://img.shields.io/github/license/StarGazerQQD/BiliLiveCut)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-online-00AEEC?logo=readthedocs&logoColor=white)](https://stargazerqqd.github.io/BiliLiveCut/)
 
-**当前版本：V0.2.0 Alpha** (`0.2.0-alpha`) · [更新记录](CHANGELOG.md)
+**源码版本 `v2.0.2-Alpha`** · [更新记录](CHANGELOG.md) · [已发布安装包](https://github.com/StarGazerQQD/BiliLiveCut/releases)
 
 面向 Bilibili 直播的自动切片工具：**录制 → 转写 → 识别高光 → 人工审核 → 生成切片与文案 → 可选上传**。通过 Web 控制台管理直播间、录制场次、转写、候选和成品。
+
+## v2.0.2-Alpha 更新要点
+
+本分支的包版本为 `2.0.2-alpha`。未打标签的构建显示 `dev` 和提交号。可下载的安装包以 Releases 页面为准。
+
+- 录制页按数据库中的房间编号停止录制。房间页可继续录制，预约页可切换启用状态，录播导入页可重试失败或取消的预处理。知识库支持直接访问和刷新。
+- 批量发布按候选关联查找唯一成品。删除仍被引用的候选时会说明原因，批次中的其他候选可继续处理。正在渲染、发布或已经发布的内容受到撤销保护。
+- 弹幕收尾失败时保留视频录制结果。长音频和弹幕按批次读取，整场高光总结仍使用整场原文单次生成。
+- 取消模型任务时，已收到完整响应的请求仍记录服务商返回的用量。已取消的正文不会被采用。
+- 审片预览和波形生成失败时仅提示出错环节。插件扫描和启停错误不再向页面返回内部异常详情，见[安全修复记录](CHANGELOG.md#安全修复)。
+- 合集插入章节卡时保留正片声音。片头和片尾可单独使用，标题卡按各成片的实际分辨率绘制。每次最多导入 256 条 ASS 样式，超过时请拆分导入。
+- Windows 便携版构建会校验指定版本的 FFmpeg。安装模型或运行时遇到文件占用时保留可恢复的旧文件。开发用 `blc db-reset` 会备份并重建数据库，执行前须停止服务并独立备份数据。正常升级无需执行此命令。
+
+从 0.2.0 系列升级前，请停止服务并备份运行目录。本次保留数据库 Schema 6 和 Engine Pack Schema 5，复用前仍需通过完整性检查。审片分页、模型草稿和便携版依赖变化见 [v0.2.0.1-Alpha 更新日志](docs/changelog/CHANGELOG_PRE_0.2.0.md)。其他版本可在[历史版本索引](docs/changelog/CHANGELOG_INDEX.md)中查找。
 
 ## 核心功能
 
@@ -17,6 +31,7 @@
 - **弹幕烧录**：独立于 ASR 字幕，支持滚动、顶部与下方样式及字号、颜色、不透明度和密度设置，按场次时间轴用于主片和派生版本。
 - **场次高光时间线**：融合弹幕、音频、语音与趋势信号识别事件，支持跨连续分段的动态剪辑边界。
 - **证据与编辑判断**：分别展示内容解释、推荐/拒绝/待复核和技术分数；管理员可预览并重评已有对象，保留人工操作。支持只读导出与独立标注评估，详见[评估流程](docs/development/editorial-evaluation.md)。
+- **模型输出复核**。在事件解释、事实核验、编辑复核、分段或整场总结中展开“校验问题”，可查看受影响的引文、段落和重试状态。重新生成后可以分别打开采用版本和本次草稿，未生成正文时会显示原因。
 - **审核与出片**：支持人工修订、多人审核、字幕、封面和后台渲染，并保存任务状态。
 - **统一设置与扩展**：Web 设置中心管理业务配置，支持房间级开关、模型共享连接、独立业务路由和插件；配置按即时读取、安全边界或重启生效。
 - **直播源插件**：通过正式契约接入其他平台，共用监控、录制和分析流水线；平台取流由独立插件提供，弹幕能力可选。
@@ -31,7 +46,7 @@
 2. 按 [Portable 小白使用说明](https://stargazerqqd.github.io/BiliLiveCut/guide/portable.html) 完成启动和模型准备。两种发行包均不含 ASR 模型，可在线下载，或使用单独的 Engine Pack。
 3. 在 Web 控制台添加已获授权的直播间，开始录制；需要无人值守时开启“开播后自动录制并分析”。
 
-0.2.0 Alpha 首次安装准备 Fun-ASR-Nano-2512 和 Silero VAD。Qwen3-ASR-0.6B 与 SenseVoice-Small 按需补装。离线部署可自行构建完整 Engine Pack，文件大小和校验值以该次构建的清单为准。[Portable 构建与导入说明](packaging/portable/README.md)
+首次安装默认准备 Fun-ASR-Nano-2512 和 Silero VAD。Qwen3-ASR-0.6B 与 SenseVoice-Small 按需补装。离线部署可自行构建完整 Engine Pack，文件大小和校验值以该次构建的清单为准。[Portable 构建与导入说明](packaging/portable/README.md)
 
 ### 源码运行
 

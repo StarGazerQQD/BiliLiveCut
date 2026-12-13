@@ -92,6 +92,32 @@ def test_retry_after_cannot_extend_deadline_or_repeat_early(temp_db: None, monke
     assert len(requests) == 1
 
 
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [(401, "unauthorized"), (429, "rate_limited"), (500, "provider_error"), (200, "empty_response")],
+)
+def test_text_route_reports_the_actual_last_failure(
+    temp_db: None, monkeypatch: MonkeyPatch, status: int, reason: str
+) -> None:
+    save_model_configuration(catalog())
+
+    async def send(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            status,
+            json=response("") if status == 200 else {"error": {"message": "rejected"}},
+            headers={"Retry-After": "60"},
+        )
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    budget = ModelCallBudget(max_attempts=2, max_elapsed_s=5)
+    try:
+        assert llm.call_text("正文", budget=budget) is None
+        assert budget.attempts[-1].error == reason
+        assert budget.last_failure == reason
+    finally:
+        llm.close_clients()
+
+
 def test_text_and_structured_calls_share_every_actual_attempt(temp_db: None, monkeypatch: MonkeyPatch) -> None:
     save_model_configuration(catalog())
     requests: list[httpx.Request] = []

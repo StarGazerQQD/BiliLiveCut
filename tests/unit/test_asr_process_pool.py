@@ -720,6 +720,28 @@ def test_shutdown_reaps_parent_decoder_before_returning(tmp_path: Path) -> None:
     decoder.wait(timeout=5)
 
 
+def test_idle_cleanup_reuses_worker_with_unrelated_remote_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.models.configuration import asr_worker_settings
+
+    monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
+    monkeypatch.setattr(settings, "asr_remote_timeout_s", 173.0)
+    monkeypatch.setattr(settings, "whisper_model", "unselected")
+    pool = ASRProcessPool(sdk_process)
+    try:
+        first = pool.execute(
+            {"context": {}, "settings": asr_worker_settings()}, timeout_s=15, check_cancelled=no_cancel
+        )
+        pool.cleanup_idle()
+        monkeypatch.setattr(settings, "asr_remote_timeout_s", 174.0)
+        pool.cleanup_idle()
+        second = pool.execute(
+            {"context": {}, "settings": asr_worker_settings()}, timeout_s=15, check_cancelled=no_cancel
+        )
+        assert first["pid"] == second["pid"]
+    finally:
+        pool.shutdown(0)
+
+
 def test_idle_configuration_change_discards_old_process(monkeypatch: pytest.MonkeyPatch) -> None:
     pool = ASRProcessPool(sdk_process)
     try:

@@ -63,6 +63,10 @@ def isolated_model_pool() -> Iterator[None]:
 
     model_pool.cleanup_idle(force=True)
     yield
+    # 在解释器销毁网络线程前关闭测试调用创建的模型连接。
+    llm = sys.modules.get("app.analysis.llm")
+    if llm is not None:
+        llm.close_clients()
     model_pool.cleanup_idle(force=True)
 
 

@@ -17,6 +17,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from functools import partial
 from ipaddress import ip_address
+from threading import Lock
 
 import psutil
 from fastapi import FastAPI, Request
@@ -35,6 +36,7 @@ from app.web.routers.intro_template_router import router as intro_template_route
 from app.web.routers.monitor_router import monitor_router
 from app.web.routers.review_router import review_router
 from app.web.routers.subtitle_template_router import router as subtitle_template_router
+from app.web.security_headers import SECURITY_HEADERS, SecurityHeadersMiddleware
 from app.web.services import notifications as notifications_service
 from app.web.services import rooms as rooms_service
 
@@ -145,6 +147,7 @@ async def _application_lifespan(_app: FastAPI, ownership: ServiceOwnership) -> A
     task_worker = get_worker()
     # V0.1.7 P3:启动开播自动录制监控器。
     from app.pipeline.live_monitor import live_monitor
+    from app.web.login_handler import browser_logins
     from app.web.qr_login import qr_logins
 
     async def start_metrics() -> None:
@@ -169,6 +172,7 @@ async def _application_lifespan(_app: FastAPI, ownership: ServiceOwnership) -> A
     supervisor = Supervisor(
         [
             Service("qr_login", stop=qr_logins.stop),
+            Service("browser_login", browser_logins.open, browser_logins.stop, browser_logins.request_stop),
             Service("model_connections", stop=partial(run_sync, close_clients)),
             Service("email_delivery", start_email_delivery, stop_email_delivery, request_stop_delivery),
             Service("metrics", start_metrics, partial(run_sync, stop_metrics_collector)),
@@ -237,7 +241,9 @@ async def report_unexpected_error(request: Request, exc: Exception) -> JSONRespo
     logger.opt(exception=exc).error(
         "Web 请求失败 reference={} method={} path={}", reference, request.method, request.url.path
     )
-    return JSONResponse(status_code=500, content={"detail": f"服务处理失败，请查看日志，编号 {reference}"})
+    return JSONResponse(
+        status_code=500, content={"detail": f"服务处理失败，请查看日志，编号 {reference}"}, headers=SECURITY_HEADERS
+    )
 
 
 # ── 认证中间件(V0.1.8.2) ──────────────────────────────────────────────────
@@ -308,6 +314,8 @@ _AUTH_WHITE_LIST = tuple()  # 未来可扩展公开端点
 
 # ── 登录失败限流 ────────────────────────────────────────────────────────────
 _LOGIN_FAILURES: dict[str, list[float]] = {}
+_LOGIN_LOCK = Lock()
+_MAX_LOGIN_ADDRESSES = 4096
 _MAX_LOGIN_ATTEMPTS = 5
 _LOGIN_WINDOW_S = 300  # 5 分钟窗口
 
@@ -318,11 +326,15 @@ def _check_login_rate(ip: str) -> bool:
     :param ip: 客户端 IP 地址。
     :returns: ``True`` 表示允许继续尝试,``False`` 表示已触发限流。
     """
-    now = _time.time()
-    timestamps = _LOGIN_FAILURES.get(ip, [])
-    # 清理窗口外的旧时间戳
-    _LOGIN_FAILURES[ip] = [t for t in timestamps if now - t <= _LOGIN_WINDOW_S]
-    return len(_LOGIN_FAILURES[ip]) < _MAX_LOGIN_ATTEMPTS
+    with _LOGIN_LOCK:
+        history = _LOGIN_FAILURES.get(ip)
+        if not history:
+            return True
+        cutoff = _time.time() - _LOGIN_WINDOW_S
+        if history[-1] < cutoff:
+            del _LOGIN_FAILURES[ip]
+            return True
+        return len(history) < _MAX_LOGIN_ATTEMPTS or history[0] < cutoff
 
 
 def _record_login_failure(ip: str) -> None:
@@ -330,10 +342,15 @@ def _record_login_failure(ip: str) -> None:
 
     :param ip: 客户端 IP 地址。
     """
-    now = _time.time()
-    if ip not in _LOGIN_FAILURES:
-        _LOGIN_FAILURES[ip] = []
-    _LOGIN_FAILURES[ip].append(now)
+    with _LOGIN_LOCK:
+        now = _time.time()
+        history = _LOGIN_FAILURES.pop(ip, [])
+        history = [t for t in history if now - t <= _LOGIN_WINDOW_S]
+        history.append(now)
+        # 键按最近失败时间排列，淘汰最早到期的一项。
+        if len(_LOGIN_FAILURES) >= _MAX_LOGIN_ADDRESSES:
+            del _LOGIN_FAILURES[next(iter(_LOGIN_FAILURES))]
+        _LOGIN_FAILURES[ip] = history[-_MAX_LOGIN_ATTEMPTS:]
 
 
 class _AuthMiddleware(_BaseMiddleware):
@@ -643,6 +660,7 @@ app.add_middleware(_RateLimitMiddleware)
 from app.web.request_limits import RequestBodyLimitMiddleware  # noqa: E402
 
 app.add_middleware(RequestBodyLimitMiddleware)
+app.add_middleware(SecurityHeadersMiddleware)
 
 app.include_router(api_router)
 app.include_router(review_router)

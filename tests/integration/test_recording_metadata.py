@@ -33,7 +33,12 @@ def platform(temp_db: None, monkeypatch: pytest.MonkeyPatch) -> dict[str, object
         await asyncio.sleep(0)
         state["requests"] = int(state["requests"]) + 1
         if request.url.path == "/room/v1/Room/room_init":
-            data = {"room_id": state["room_id"], "uid": 1, "live_status": state["live"]}
+            data = {
+                "room_id": state["room_id"],
+                "uid": state.get("uid", 1),
+                "short_id": None,
+                "live_status": state["live"],
+            }
         else:
             entered, release = state.get("entered"), state.get("release")
             if isinstance(entered, asyncio.Event) and isinstance(release, asyncio.Event):
@@ -55,6 +60,20 @@ def platform(temp_db: None, monkeypatch: pytest.MonkeyPatch) -> dict[str, object
         db.flush()
         bind_bilibili_room(db, room)
     return state
+
+
+@pytest.mark.parametrize("invalid", [None, True, 202.5, [], {}, 0, "unknown", 2**63])
+async def test_bad_room_id_is_transient_and_optional_ids_can_be_null(
+    platform: dict[str, object], invalid: object
+) -> None:
+    from app.plugins.live_source import SourceTemporaryError
+
+    source = bili_source.BilibiliSource()
+    platform["room_id"] = invalid
+    with pytest.raises(SourceTemporaryError):
+        await source.resolve_room("202")
+    platform.update(room_id="202", uid=None)
+    assert (await source.resolve_room("202")).source_id == "202"
 
 
 async def test_title_changes_are_observed_once_and_history_is_frozen(platform: dict[str, object]) -> None:

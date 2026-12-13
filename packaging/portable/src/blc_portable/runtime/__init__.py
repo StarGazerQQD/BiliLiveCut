@@ -5,7 +5,6 @@ Launcher、测试、verifier 必须通过此模块获取路径，不得各自硬
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
@@ -61,42 +60,13 @@ def get_current_release_dir(app_root: Path | None = None) -> Path | None:
     :returns: Release 目录，不存在返回 None。
     """
     root = app_root if app_root is not None else get_app_root()
-    current_path = get_current_json_path(root)
-    if not current_path.exists():
-        return None
-    from .activation import read_current_json
+    from .verifier import checked_release
 
-    info = read_current_json(app_root=root)
-    if info is None:
-        return None
-    rid = info["release_id"]
-    if not rid:
-        return None
-    d = get_releases_dir(root) / rid
-    if not d.exists() or not (d / "app" / "cli.py").exists():
-        return None
-
-    # Compare embedded payload identity with installed identity — fail-closed
-    # Any mismatch, missing manifest, empty hash, or parse error → reinstall
-    embedded_manifest_path = _find_embedded_manifest()
-    if embedded_manifest_path is None:
-        return None
     try:
-        embedded = json.loads(embedded_manifest_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+        release, _ = checked_release(root)
+    except (ValueError, OSError):
         return None
-    from blc_portable.payload.manifest import MANIFEST_FORMAT_VERSION, validate_manifest_schema
-
-    if validate_manifest_schema(embedded) or embedded["format_version"] != MANIFEST_FORMAT_VERSION:
-        return None
-    embedded_sha = embedded["payload_sha256"]
-    installed_sha = info["payload_sha256"]
-    if not embedded_sha or not installed_sha:
-        return None
-    if embedded_sha != installed_sha:
-        return None
-
-    return d
+    return release
 
 
 def _find_embedded_manifest() -> Path | None:

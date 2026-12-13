@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, send, useAction, useApi } from "@/api/client";
+import { command } from "@/api/command";
 import { authHeaders, expireAuth } from "@/api/auth";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -389,11 +390,17 @@ export function RecordingPage() {
                     ) && (
                       <ConfirmButton
                         title="停止本场录制？"
+                        disabled={
+                          !Number.isSafeInteger(session.room_db_id) ||
+                          Number(session.room_db_id) <= 0
+                        }
                         description="保留已录制的媒体与后续分析任务。"
                         onConfirm={() =>
                           action.mutateAsync({
-                            path: `/api/rooms/${session.room_id}/stop`,
-                            body: { mode: "graceful", cancel_pending: false },
+                            ...command("/api/rooms/{db_id}/stop", "post", {
+                              path: { db_id: Number(session.room_db_id) },
+                              body: { mode: "graceful", cancel_pending: false },
+                            }),
                             success: "停止请求已提交",
                           })
                         }
@@ -568,11 +575,12 @@ export function SchedulesPage() {
                       className="ml-auto"
                       disabled={action.isPending}
                       onClick={() =>
-                        action.mutate({
-                          path: `/api/schedules/${schedule.id}`,
-                          method: "PATCH",
-                          body: { enabled: !schedule.enabled },
-                        })
+                        action.mutate(
+                          command("/api/schedules/{schedule_id}", "patch", {
+                            path: { schedule_id: Number(schedule.id) },
+                            query: { enabled: !schedule.enabled },
+                          }),
+                        )
                       }
                     >
                       {schedule.enabled ? "停用" : "启用"}

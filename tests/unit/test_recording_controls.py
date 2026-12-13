@@ -480,6 +480,41 @@ async def test_manual_marker_is_persisted_and_clamped_to_media(temp_db: None, tm
     await manager._tasks[room_id]  # noqa: SLF001
 
 
+@pytest.mark.parametrize("action", ["kill", "terminate", "stdin"])
+async def test_stop_signal_racing_process_exit(action: str) -> None:
+    from app.recording.recorder import Recorder
+    from tests.process_fixtures import ExternalProcess
+
+    class Exiting(ExternalProcess):
+        def kill(self) -> None:
+            self.returncode = 0
+            raise ProcessLookupError()
+
+        def terminate(self) -> None:
+            self.returncode = 0
+            raise PermissionError()
+
+        def write(self, _data: bytes) -> None:
+            self.returncode = 0
+            raise OSError("pipe unavailable")
+
+    recorder = Recorder(
+        source_room=SourceRoom(platform="bilibili", source_id="1", canonical_url="https://live.bilibili.com/1"),
+        db_room_id=1,
+    )
+    proc = Exiting()
+    if action == "stdin":
+        proc.stdin = proc
+    recorder._active_process = proc
+    if action == "kill":
+        recorder.force_stop()
+    else:
+        recorder.stop()
+        await recorder._terminate_on_stop(proc)
+    assert proc.returncode == 0
+    assert not recorder._recording_error
+
+
 def test_recorder_force_stop_kills_active_process(monkeypatch: MonkeyPatch) -> None:
     """Recorder 强制停止会终止活动 FFmpeg 进程。"""
     from app.recording.recorder import Recorder

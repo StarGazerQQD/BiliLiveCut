@@ -90,6 +90,27 @@ def _room() -> int:
         return room.id
 
 
+def test_imported_comments_keep_utc_media_offsets_on_refresh(temp_db: None, tmp_path: Path) -> None:
+    from app.analysis.interaction_index import active_records
+
+    with get_session() as db:
+        room = LiveRoom(platform="local", input_url="local:interaction")
+        db.add(room)
+        db.flush()
+        assert room.id is not None
+        room_id = room.id
+    sid = _session(tmp_path, room_id, START, [])
+    offset = START + timedelta(seconds=5.125)
+    with get_session() as db:
+        db.add(Danmaku(session_id=sid, room_id=room_id, ts=offset, content="导入评论"))
+    for _ in range(2):
+        assert refresh(sid).database_observations == 1
+        with get_session() as db:
+            (record,) = active_records(db, sid, "chat")
+            assert record.event.media_offset_at == offset
+            assert record.event.occurred is None and record.event.received is None
+
+
 def _archive(sid: int) -> DanmakuArchive:
     return DanmakuArchive(
         sid, SourceRoom(platform="bilibili", source_id="123", canonical_url="https://live.bilibili.com/123")

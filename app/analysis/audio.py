@@ -5,13 +5,15 @@
 * RMS 能量包络(用于音量峰值打分);
 * 静音区间(用于把切片边界吸附到自然停顿,避免断在词中间)。
 
-所有计算基于 numpy,不写临时文件(PCM 直接从 ffmpeg 的 stdout 读取)。
+长音频经临时文件分块计算，保留完整时间轴和全局峰值。
 """
 
 from __future__ import annotations
 
 import subprocess
+import tempfile
 from dataclasses import dataclass
+from typing import BinaryIO
 
 import numpy as np
 from loguru import logger
@@ -139,8 +141,8 @@ def analysis_probe_offsets(
     return sorted(selected)
 
 
-def extract_pcm(path: str) -> np.ndarray:
-    """用 FFmpeg 把媒体文件解码为归一化的单声道 PCM 浮点数组。
+def _decode_pcm(path: str, stream: BinaryIO) -> int:
+    """用 FFmpeg 把媒体文件解码为临时 PCM16 流，返回样本数。
 
     FFmpeg 参数说明:
 
@@ -150,10 +152,10 @@ def extract_pcm(path: str) -> np.ndarray:
     * ``-ar 16000``:重采样到 16kHz;
     * ``-f s16le``:输出 16-bit 小端有符号 PCM(裸流);
     * ``-acodec pcm_s16le``:对应编码器;
-    * ``pipe:1``:写到 stdout,避免落临时文件。
+    * ``pipe:1``:由调用方将 stdout 重定向至自动清理的临时文件。
 
     :param path: 媒体文件路径。
-    :returns: 取值约在 ``[-1, 1]`` 的一维 ``float32`` 数组;无音频时为空数组。
+    :returns: 单声道采样数。
     :raises RuntimeError: FFmpeg 执行失败时。
     """
     cmd = [
@@ -177,16 +179,31 @@ def extract_pcm(path: str) -> np.ndarray:
     try:
         from app.pipeline.lifecycle import shutdown_event
 
-        proc = run_cancellable(cmd, capture_output=True, check=True, timeout=600, cancel_check=shutdown_event.is_set)
+        run_cancellable(
+            cmd, stdout=stream, stderr=subprocess.PIPE, check=True, timeout=600, cancel_check=shutdown_event.is_set
+        )
     except (subprocess.SubprocessError, OSError) as exc:
         raise RuntimeError(f"FFmpeg 解码音频失败: {safe_exception_summary(exc)}") from exc
 
-    if not proc.stdout:
+    size = stream.seek(0, 2)
+    stream.seek(0)
+    if size % 2:
+        raise ValueError("解码得到不完整的 PCM16 采样")
+    if not size:
         logger.warning("片段无音频数据: {}", path)
-        return np.zeros(0, dtype=np.float32)
+    return size // 2
 
-    pcm = np.frombuffer(proc.stdout, dtype=np.int16).astype(np.float32) / 32768.0
-    return pcm
+
+def extract_pcm(path: str) -> np.ndarray:
+    """为需要完整波形的调用方返回归一化单声道 float32 数组。"""
+    with tempfile.TemporaryFile() as stream:
+        count = _decode_pcm(path, stream)
+        result = np.empty(count, dtype=np.float32)
+        for start in range(0, count, 65536):
+            target = result[start : start + 65536]
+            target[:] = np.frombuffer(stream.read(2 * target.size), dtype="<i2")
+            target /= np.float32(32768)
+        return result
 
 
 def compute_rms_envelope(
@@ -213,6 +230,13 @@ def compute_rms_envelope(
         frames = pcm[: n_frames * hop].reshape(n_frames, hop)
 
     rms = np.sqrt(np.mean(frames**2, axis=1) + 1e-12)
+    return _normalize_envelope(rms, hop_s)
+
+
+def _normalize_envelope(rms: np.ndarray, hop_s: float) -> tuple[np.ndarray, np.ndarray]:
+    n_frames = len(rms)
+    if not n_frames:
+        return np.zeros(0), np.zeros(0)
     peak = float(np.max(rms))
     if peak > 1e-9:
         rms = rms / peak  # 归一化便于跨片段比较与阈值设定
@@ -253,9 +277,21 @@ def analyze_audio(path: str, hop_s: float = 0.1) -> AudioFeatures:
     :param hop_s: RMS 帧步长(秒)。
     :returns: :class:`AudioFeatures`。
     """
-    pcm = extract_pcm(path)
-    times, rms = compute_rms_envelope(pcm, _SAMPLE_RATE, hop_s)
-    duration = float(pcm.size / _SAMPLE_RATE) if pcm.size else 0.0
+    with tempfile.TemporaryFile() as stream:
+        count = _decode_pcm(path, stream)
+        hop = max(1, int(_SAMPLE_RATE * hop_s))
+        frames = max(1, count // hop) if count else 0
+        width = min(hop, count)
+        values = np.empty(frames, dtype=np.float32)
+        block = max(1, 262144 // hop)
+        for start in range(0, frames, block):
+            target = values[start : start + block]
+            raw = stream.read(2 * width * len(target))
+            chunk = np.frombuffer(raw, dtype="<i2").astype(np.float32).reshape(-1, width)
+            chunk /= np.float32(32768)
+            target[:] = np.sqrt(np.mean(chunk**2, axis=1) + 1e-12)
+    times, rms = _normalize_envelope(values, hop_s)
+    duration = count / _SAMPLE_RATE
     silences = find_silences(times, rms)
     return AudioFeatures(
         sample_rate=_SAMPLE_RATE,

@@ -12,6 +12,9 @@ from app.db.session import get_session
     ("kind", "payload"),
     [
         ("subtitle", {"font_size": True}),
+        ("subtitle", {"name": "a,b"}),
+        ("subtitle", {"font_name": "a\rb"}),
+        ("subtitle", {"name": "a\nb"}),
         ("subtitle", {"font_size": "36"}),
         ("subtitle", {"font_size": None}),
         ("subtitle", {"bold": True}),
@@ -45,6 +48,19 @@ def test_invalid_template_update_leaves_row_unchanged(temp_db: None, kind: str, 
     with get_session() as db:
         stored = db.get(type(entity), identity)
         assert stored is not None and stored.name == "original" and not stored.is_default
+
+
+def test_template_writes_are_dispatched_as_sync_endpoints() -> None:
+    from inspect import iscoroutinefunction
+
+    from app.web.routers import intro_template_router, subtitle_template_router
+
+    for endpoint in (
+        intro_template_router.update_template,
+        subtitle_template_router.update_template,
+        subtitle_template_router.import_ass_file,
+    ):
+        assert not iscoroutinefunction(endpoint)
 
 
 def test_partial_subtitle_update_validates_combined_display_times(temp_db: None) -> None:
@@ -94,6 +110,31 @@ def test_invalid_later_ass_style_does_not_commit_earlier_styles(temp_db: None) -
         assert response.status_code == 422, response.text
     with get_session() as db:
         assert len(db.exec(select(SubtitleTemplate)).all()) == before
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("name", "a,b"),
+        ("font_name", "a\rb"),
+        ("name", "a\nb"),
+        ("back_color", "a,b"),
+        ("name", "a\r\nb,c"),
+        ("name", "a\r\nb\nc"),
+        ("font_name", "a\r\nb"),
+    ],
+)
+def test_export_rejects_invalid_stored_style_columns(temp_db: None, field: str, value: str) -> None:
+    from app.web.main import app
+
+    with get_session() as db:
+        row = SubtitleTemplate(name="style")
+        setattr(row, field, value)
+        db.add(row)
+        db.flush()
+        identity = row.id
+    with TestClient(app) as client:
+        assert client.get(f"/api/templates/{identity}/export").status_code == 422
 
 
 def test_negative_ass_spacing_survives_import_update_and_export(temp_db: None) -> None:
