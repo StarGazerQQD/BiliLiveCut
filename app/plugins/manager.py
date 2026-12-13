@@ -168,7 +168,14 @@ class PluginManager:
                         await self._deactivate(record)
                     except PluginError as exc:
                         merged[plugin_id] = record
-                        discovery.errors.append({"directory": plugin_id, "error": str(exc)})
+                        discovery.errors.append(
+                            {"directory": plugin_id, "error": "插件尚未完成停用，已保留原实例，请稍后重试"}
+                        )
+                        logger.warning(
+                            "刷新时插件未完成停用 plugin={} {}",
+                            plugin_id,
+                            safe_exception_trace(exc, trusted_message=False),
+                        )
 
             for plugin_id, record in discovery.records.items():
                 if plugin_id in merged:
@@ -188,8 +195,9 @@ class PluginManager:
                     if record.enabled and not record.loaded:
                         try:
                             await self._activate(record)
-                        except PluginError as exc:
-                            logger.error("插件 {} 自动启用失败: {}", record.manifest.id, exc)
+                        except PluginError:
+                            # _activate 已在服务端记录定位信息，继续启用其他插件。
+                            logger.error("插件 {} 自动启用失败", record.manifest.id)
             return self._serialize_plugins()
 
     async def set_enabled(self, plugin_id: str, enabled: bool) -> dict[str, object]:
@@ -333,26 +341,52 @@ class PluginManager:
         for directory in sorted(root.iterdir(), key=lambda item: item.name.casefold()):
             if not directory.is_dir() or directory.name.startswith("."):
                 continue
-            try:
-                if _redirected(directory) or directory.resolve(strict=True).parent != root:
-                    raise PluginValidationError("插件目录不能使用符号链接或目录联接")
-                manifest_path = directory / "plugin.json"
-                if not manifest_path.is_file() or _redirected(manifest_path):
-                    continue
-                if manifest_path.stat().st_size > _MAX_MANIFEST_BYTES:
-                    raise PluginValidationError("plugin.json 超过 64 KiB")
-                raw = json.loads(manifest_path.read_text(encoding="utf-8"))
-                manifest = PluginManifest.model_validate(raw)
-                if manifest.id != directory.name:
-                    raise PluginValidationError("清单 id 必须与插件目录名一致")
-                if manifest.api_version != PLUGIN_API_VERSION:
-                    raise PluginValidationError(
-                        f"不兼容的 api_version={manifest.api_version}，宿主仅支持 {PLUGIN_API_VERSION}"
-                    )
+            manifest = self._read_manifest(directory, root)
+            if isinstance(manifest, str):
+                result.errors.append({"directory": directory.name, "error": manifest})
+            elif manifest is not None:
                 result.records[manifest.id] = _PluginRecord(manifest=manifest, directory=directory)
-            except (OSError, json.JSONDecodeError, ValidationError, PluginValidationError) as exc:
-                result.errors.append({"directory": directory.name, "error": safe_exception_summary(exc)})
         return result
+
+    @staticmethod
+    def _read_manifest(directory: Path, root: Path) -> PluginManifest | str | None:
+        """返回清单或可公开的检查提示，跳过没有常规清单文件的目录。"""
+        try:
+            if _redirected(directory) or directory.resolve(strict=True).parent != root:
+                return "插件目录不能使用符号链接或目录联接"
+            manifest_path = directory / "plugin.json"
+            if not manifest_path.is_file() or _redirected(manifest_path):
+                return None
+            if manifest_path.stat().st_size > _MAX_MANIFEST_BYTES:
+                return "plugin.json 超过 64 KiB"
+            raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest = PluginManifest.model_validate(raw)
+        except OSError as exc:
+            logger.warning(
+                "插件清单读取失败 plugin={} {}", directory.name, safe_exception_trace(exc, trusted_message=False)
+            )
+            return "无法读取 plugin.json，请检查文件和目录权限"
+        except UnicodeDecodeError:
+            return "plugin.json 必须使用 UTF-8 编码"
+        except json.JSONDecodeError:
+            return "plugin.json 的 JSON 格式无效"
+        except ValidationError as exc:
+            # 只展示宿主声明的字段名，未知键和校验器输入可能含有私有内容。
+            errors = exc.errors(include_url=False, include_context=False, include_input=False)
+            invalid = {error["loc"][0] for error in errors if error["loc"]}
+            fields = [name for name in PluginManifest.model_fields if name in invalid]
+            if fields:
+                return "plugin.json 字段缺失或无效，请检查 " + "、".join(fields)
+            if any(error["type"] == "extra_forbidden" for error in errors):
+                return "plugin.json 包含未声明的字段"
+            if not isinstance(raw, dict):
+                return "plugin.json 顶层必须是 JSON 对象"
+            return "plugin.json 校验失败，请检查 entrypoint、capabilities 和 live_source_api_version"
+        if manifest.id != directory.name:
+            return "清单 id 必须与插件目录名一致"
+        if manifest.api_version != PLUGIN_API_VERSION:
+            return f"不兼容的 api_version，宿主仅支持 {PLUGIN_API_VERSION}"
+        return manifest
 
     async def _activate(self, record: _PluginRecord) -> None:
         module_name: str | None = None
@@ -413,11 +447,7 @@ class PluginManager:
                     )
             record.instance = None
             record.schema = ()
-            record.error = (
-                safe_exception_summary(exc)
-                if isinstance(exc, (PluginError, SourceError))
-                else f"插件初始化失败: {type(exc).__name__}"
-            )
+            record.error = "插件初始化失败，请检查插件配置或查看服务端日志"
             logger.error(
                 "插件初始化失败 plugin={} version={}: {}",
                 record.manifest.id,
@@ -431,7 +461,8 @@ class PluginManager:
                 raise
             if isinstance(exc, PluginError):
                 raise
-            raise PluginStateError(f"插件 {record.manifest.id} 启用失败: {record.error}") from exc
+            detail = safe_exception_summary(exc) if isinstance(exc, SourceError) else record.error
+            raise PluginStateError(f"插件 {record.manifest.id} 启用失败: {detail}") from exc
 
     async def _deactivate(self, record: _PluginRecord) -> None:
         with record.hook_lock:
@@ -459,7 +490,7 @@ class PluginManager:
                 if inspect.isawaitable(outcome):
                     await asyncio.wait_for(outcome, timeout=30)
         except Exception as exc:
-            record.error = f"停用钩子失败: {type(exc).__name__}，请检查插件资源清理实现"
+            record.error = "停用钩子失败，请检查插件资源清理实现"
             logger.error(
                 "插件 {} 停用钩子失败: {}", record.manifest.id, safe_exception_trace(exc, trusted_message=False)
             )

@@ -621,6 +621,7 @@ async def test_source_close_errors_are_redacted_and_registration_retained(
         (other / "plugin.json").unlink()
         await manager.refresh()
         assert manager.list_payload()["scan_errors"][0]["directory"] == "source-demo"
+        assert manager.list_payload()["scan_errors"][0]["error"] == "插件尚未完成停用，已保留原实例，请稍后重试"
     else:
         with pytest.raises(PluginStateError, match="收尾"):
             await manager.stop()

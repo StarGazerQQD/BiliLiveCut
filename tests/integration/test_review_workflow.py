@@ -1101,6 +1101,40 @@ def test_review_preview_errors_do_not_expose_internal_details(
     assert secret_detail not in waveform.text
 
 
+@pytest.mark.parametrize("probe", [True, False], ids=["ffprobe", "ffmpeg"])
+def test_waveform_tool_failure_returns_only_public_diagnostics(
+    review_client: TestClient, tmp_path: Path, monkeypatch: MonkeyPatch, probe: bool
+) -> None:
+    from app.core.config import settings
+    from app.db.entities import HighlightCandidate, HighlightEvent
+    from app.db.session import get_session
+    from app.web.routers.review_router import _review_preview_path
+
+    cid = _seed_candidate()
+    with get_session() as db:
+        candidate = db.get(HighlightCandidate, cid)
+        assert candidate is not None
+        start, end = candidate.start_ts, candidate.end_ts
+        if probe:
+            # 已缓存的预览没有可用时长时才需要调用 FFprobe。
+            event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == cid)).one()
+            event.adjusted_end_ts = end = start
+            db.add(event)
+    preview = _review_preview_path(cid, start, end)
+    preview.parent.mkdir(parents=True, exist_ok=True)
+    preview.write_bytes(b"cached preview")
+    monkeypatch.setattr(settings, "ffprobe_path" if probe else "ffmpeg_path", str(tmp_path / "missing-tool"))
+    with review_client as client:
+        response = client.get(f"/review/api/{cid}/waveform", auth=("alice", "alice-pass"))
+    assert response.status_code == 200
+    assert response.json() == {
+        "peaks": [],
+        "duration_s": None if probe else 40,
+        "sample_rate": 0 if probe else 8000,
+        "error": "波形时长探测失败" if probe else "FFmpeg 波形生成失败",
+    }
+
+
 @pytest.mark.parametrize("resolution", [0, -1, 1000000000])
 def test_waveform_resolution_is_bounded(review_client: TestClient, resolution: int) -> None:
     response = review_client.get(f"/review/api/1/waveform?resolution={resolution}", auth=("admin", "admin-pass"))
