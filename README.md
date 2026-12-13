@@ -5,9 +5,25 @@
 [![License](https://img.shields.io/github/license/StarGazerQQD/BiliLiveCut)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-online-00AEEC?logo=readthedocs&logoColor=white)](https://stargazerqqd.github.io/BiliLiveCut/)
 
-**当前版本：V0.2.0 Alpha** (`0.2.0-alpha`) · [更新记录](CHANGELOG.md)
+**最新发布 [v0.2.0.1-Alpha](https://github.com/StarGazerQQD/BiliLiveCut/releases/tag/v0.2.0.1-Alpha)** · [更新记录](CHANGELOG.md)
 
 面向 Bilibili 直播的自动切片工具：**录制 → 转写 → 识别高光 → 人工审核 → 生成切片与文案 → 可选上传**。通过 Web 控制台管理直播间、录制场次、转写、候选和成品。
+
+## 版本与近期变化
+
+**v0.2.0.1-Alpha 已发布**
+
+- 在事件解释、事实核验、编辑复核、分段和整场高光总结中展开“校验问题”，可以定位需复核的引文、段落或字段。重新生成后可分别查看当前采用的版本和本次草稿。没有生成正文时，页面会显示原因。
+- 审片队列支持翻页并在刷新后保留页码。更改筛选条件会回到第一页。
+- Lite 和 Full 新安装已精简依赖。复用旧环境时可能保留旧包，详见[便携版依赖精简与恢复](docs/development/portable-dependencies.md)。
+
+**开发分支的审计修复（尚未发布）**
+
+- 录制页按数据库中的房间编号停止录制。房间页可继续录制，预约页可切换启用状态，录播导入页可重试失败或取消的预处理。知识库支持直接访问和刷新。
+- 批量发布按候选关联查找唯一成品。删除仍被引用的候选时会说明原因，批次中的其他候选可继续处理。正在渲染、发布或已经发布的内容受到撤销保护。
+- 弹幕收尾失败时保留视频录制结果。长音频和弹幕按批次读取，整场高光总结仍使用整场原文单次生成。
+- 合集插入章节卡时保留正片声音，片头和片尾可单独使用。每次最多导入 256 条 ASS 样式，超过时请拆分导入。
+- Windows 便携版构建会校验指定版本的 FFmpeg。安装模型或运行时遇到文件占用时保留可恢复的旧文件。开发用 `blc db-reset` 会备份并重建数据库，执行前须停止服务并独立备份数据。正常升级无需执行此命令。
 
 ## 核心功能
 
@@ -31,7 +47,7 @@
 2. 按 [Portable 小白使用说明](https://stargazerqqd.github.io/BiliLiveCut/guide/portable.html) 完成启动和模型准备。两种发行包均不含 ASR 模型，可在线下载，或使用单独的 Engine Pack。
 3. 在 Web 控制台添加已获授权的直播间，开始录制；需要无人值守时开启“开播后自动录制并分析”。
 
-0.2.0 Alpha 首次安装准备 Fun-ASR-Nano-2512 和 Silero VAD。Qwen3-ASR-0.6B 与 SenseVoice-Small 按需补装。离线部署可自行构建完整 Engine Pack，文件大小和校验值以该次构建的清单为准。[Portable 构建与导入说明](packaging/portable/README.md)
+首次安装默认准备 Fun-ASR-Nano-2512 和 Silero VAD。Qwen3-ASR-0.6B 与 SenseVoice-Small 按需补装。离线部署可自行构建完整 Engine Pack，文件大小和校验值以该次构建的清单为准。[Portable 构建与导入说明](packaging/portable/README.md)
 
 ### 源码运行
 
