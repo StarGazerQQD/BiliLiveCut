@@ -7,7 +7,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from functools import partialmethod
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Event, Thread, Timer
+from threading import Event, Thread, Timer, current_thread
 from typing import TYPE_CHECKING
 
 import httpx
@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict
 
 from app.analysis import llm
 from app.analysis.model_execution import ModelCallBudget, StructuredCallResult
+from app.core.cancellation import cancellation_scope
 from app.core.config import settings
 from app.core.configuration import ConfigurationChange, configuration_view, save_configuration
 from app.core.runtime_settings import settings_scope
@@ -567,6 +568,36 @@ def test_received_result_is_discarded_if_authorization_was_revoked(
     assert result.error == "unauthorized" and result.value is None
     assert len(budget.attempts) == 1
     assert llm._today_spend() == pytest.approx(0.00005 if status == 200 else 0.0)
+
+
+def test_late_cancellation_keeps_received_usage_without_accepting_body(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    save_model_configuration(catalog())
+    owner = current_thread()
+    replied = Event()
+    checked = Event()
+
+    def cancelled() -> bool:
+        if current_thread() is owner:
+            return False
+        assert replied.wait(2)
+        checked.set()
+        return True
+
+    async def send(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        reply = httpx.Response(200, json=response(), headers={"x-request-id": "late-reply"}, request=request)
+        replied.set()
+        return reply
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    budget = llm.new_editorial_budget()
+    with cancellation_scope(cancelled):
+        result = call(budget)
+    assert checked.is_set() and result.error == "cancelled" and result.value is None
+    assert len(budget.attempts) == 1
+    attempt = budget.attempts[0]
+    assert attempt.error == "cancelled" and attempt.request_id == "late-reply"
+    assert attempt.usage.estimated_cost_usd == pytest.approx(0.00005)
+    assert llm._today_spend() == pytest.approx(0.00005)
 
 
 @pytest.mark.parametrize("mode", ["cancelled", "deadline", "timeout"])

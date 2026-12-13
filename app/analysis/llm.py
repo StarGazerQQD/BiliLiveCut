@@ -868,7 +868,7 @@ async def _bounded_structured_response(
     budget: ModelCallBudget,
     extra_body: dict[str, object] | None,
     received: Callable[[], None] | None = None,
-) -> dict[str, object]:
+) -> tuple[dict[str, object], FailureCode | None]:
     remaining = budget.remaining_s
     deadline_limited = remaining <= settings.llm_request_timeout_s
     timeout = min(settings.llm_request_timeout_s, remaining)
@@ -894,23 +894,19 @@ async def _bounded_structured_response(
                 await asyncio.wait({request}, timeout=0.05)
             response = request.result()
             completed = True
-            return response
     except TimeoutError as exc:
         # Windows 事件循环定时器允许提前一个时钟粒度唤醒；分类依据实际设置的边界。
         raise _StructuredFailure("deadline" if deadline_limited else "timeout") from exc
     finally:
-        if completed:
-            if check is not None:
-                interruption = await check
-                if interruption is not None:
-                    raise _StructuredFailure(interruption)
-        else:
+        if not completed:
             # 请求已经失败或中断。等待身份读取归还连接，避免回收异常覆盖原始失败。
             request.cancel()
             pending = [request] if check is None else [request, check]
             for result in await asyncio.gather(*pending, return_exceptions=True):
                 if isinstance(result, Exception) and result is not sys.exception():
                     logger.warning("结构化请求回收时另有异常 type={}", type(result).__name__)
+    # 完整回包和取消可能同时到达。交给调用方先登记已产生的费用，再拒绝采纳正文。
+    return response, await check if check is not None else None
 
 
 def _reported_usage(provider: provs.LLMProvider, response: object) -> TokenUsage:
@@ -1460,7 +1456,7 @@ def _structured_attempt(
             ):
                 raise _StructuredFailure("evidence_changed")
         submitted_attachment = attachment.receipt if attachment is not None else None
-        response = asyncio.run(
+        response, late_interruption = asyncio.run(
             _bounded_structured_response(
                 provider, messages, response_format, max_tokens, budget, extra_body, mark_received
             )
@@ -1469,6 +1465,8 @@ def _structured_attempt(
         usage = _reported_usage(provider, response)
         budget.request_receipt(usage, request_id, cloud_evidence=submitted_attachment)
         _account_usage(provider, usage)
+        if late_interruption is not None:
+            raise _StructuredFailure(late_interruption)
         model = response.get("model")
         if (
             isinstance(model, str)
