@@ -81,6 +81,24 @@ def test_legacy_password_is_migrated_once_without_changing_login(tmp_path: Path)
     assert store.authenticate("admin", "Abcdefghijk1234_", {}, "local")
 
 
+def test_blank_paths_use_image_defaults_and_auth_follows_storage(tmp_path: Path) -> None:
+    entrypoint = load_entrypoint()
+    defaults = {key: "  " for key in environment(tmp_path) if key != "ADMIN_PASSWORD"}
+    assert entrypoint._prepare_paths(defaults) == {
+        "/data",
+        "/data/plugins",
+        "/data/cache/huggingface",
+        "/data/cache/modelscope",
+        "/data/cache/playwright",
+    }
+    assert defaults["STORAGE_ROOT"] == defaults["BLC_APP_ROOT"] == "/data"
+    env = environment(tmp_path)
+    env["BLC_APP_ROOT"] = ""
+    entrypoint.prepare_environment(env)
+    assert env["BLC_APP_ROOT"] == str(tmp_path)
+    assert AuthStore(tmp_path).path.is_file()
+
+
 def test_custom_password_does_not_read_or_create_default_file(tmp_path: Path) -> None:
     entrypoint = load_entrypoint()
     env = environment(tmp_path)
