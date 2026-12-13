@@ -754,7 +754,9 @@ PyMODINIT_FUNC PyInit__c_speedups(void) {
     if (PyType_Ready(&ACAutomatonType) < 0) return NULL;
     m = PyModule_Create(&speedups_module);
     if (m == NULL) return NULL;
-    Py_INCREF(&ACAutomatonType);
-    PyModule_AddObject(m, "ACAutomaton", (PyObject *)&ACAutomatonType);
+    if (PyModule_AddObjectRef(m, "ACAutomaton", (PyObject *)&ACAutomatonType) < 0) {
+        Py_DECREF(m);
+        return NULL;
+    }
     return m;
 }
