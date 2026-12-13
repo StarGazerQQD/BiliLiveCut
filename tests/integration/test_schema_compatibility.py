@@ -9,6 +9,20 @@ import pytest
 from loguru import logger
 
 
+def test_sqlite_directory_handling_respects_driver_and_uri(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sqlalchemy.engine import make_url
+
+    from app.db.session import _prepare_sqlite_directory
+
+    monkeypatch.chdir(tmp_path)
+    for url in ("sqlite://", "sqlite:///:memory:", "sqlite+pysqlite:///file:cache/nested?mode=memory&uri=true"):
+        _prepare_sqlite_directory(make_url(url))
+    assert not list(tmp_path.iterdir())
+    _prepare_sqlite_directory(make_url("sqlite+pysqlite:///nested/data.db?timeout=2"))
+    assert (tmp_path / "nested").is_dir()
+    assert not list((tmp_path / "nested").iterdir())
+
+
 def test_foreign_key_inspection_failure_rejects_schema(temp_db: None) -> None:
     from sqlalchemy import event
     from sqlalchemy.exc import SQLAlchemyError
