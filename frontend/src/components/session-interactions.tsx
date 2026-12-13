@@ -32,7 +32,7 @@ const states = {
   withdrawn: "已撤销",
 };
 const itemUrl = (sid: number, id: string) =>
-  `/api/sessions/${sid}/interactions/${id}`;
+  `/api/sessions/${sid}/interactions/${encodeURIComponent(id)}`;
 
 export function InteractionLabel({ hit }: { hit: Hit }) {
   const e = hit.record.event;
@@ -436,6 +436,7 @@ export function SessionInteractions({
 }) {
   const [open, setOpen] = useState(Boolean(initial));
   const [selected, setSelected] = useState(initial || "");
+  const valid = /^[0-9a-f]{64}$/.test(selected);
   return (
     <details
       open={open}
@@ -449,7 +450,12 @@ export function SessionInteractions({
             sid={sid}
             onPick={(hit) => setSelected(hit.record.event.id)}
           />
-          {selected && <Selected key={selected} sid={sid} eid={selected} />}
+          {selected &&
+            (valid ? (
+              <Selected key={selected} sid={sid} eid={selected} />
+            ) : (
+              <p role="alert">互动编号无效，请重新选择互动。</p>
+            ))}
         </>
       )}
     </details>
