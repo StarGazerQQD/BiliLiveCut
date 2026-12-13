@@ -18,7 +18,6 @@ import shutil
 import subprocess
 import sys
 import sysconfig
-import tempfile
 import zipfile
 from pathlib import Path
 
@@ -172,13 +171,17 @@ def _compile_and_copy_native_modules(staging_dir: Path) -> dict[str, bool]:
     if sys.platform != "win32":
         raise RuntimeError(f"{TARGET_PLATFORM} Payload 必须在 Windows 构建，当前平台为 {sys.platform}")
 
-    with tempfile.TemporaryDirectory(prefix="blc-native-") as temporary:
-        root = Path(temporary)
+    # MSVC 链接布局受编译目录影响。两次独立构建沿用同一路径，不复用任何中间文件。
+    root = staging_dir.parent / "native_snapshot"
+    root.mkdir()
+    try:
         for file in ("setup.py", "setup_c.py", "pyproject.toml", "README.md"):
             shutil.copy2(staging_dir / file, root / file)
         for directory in ("app", "tools/native"):
             shutil.copytree(staging_dir / directory, root / directory)
         return _build_snapshot_extensions(root, staging_dir / "app" / "accelerators")
+    finally:
+        shutil.rmtree(root)
 
 
 def _build_snapshot_extensions(repo_root: Path, staging_accelerators: Path) -> dict[str, bool]:

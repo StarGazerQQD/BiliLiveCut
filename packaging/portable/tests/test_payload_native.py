@@ -50,6 +50,17 @@ def test_payload_native_build_rejects_non_windows_host(monkeypatch: MonkeyPatch,
         builder._compile_and_copy_native_modules(tmp_path / "staging")
 
 
+def test_native_snapshot_preserves_an_existing_directory(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
+    builder, _ = _prepare_builder(monkeypatch, tmp_path)
+    workspace = tmp_path / "native_snapshot"
+    workspace.mkdir()
+    marker = workspace / "busy"
+    marker.write_bytes(b"owned")
+    with pytest.raises(FileExistsError):
+        builder._compile_and_copy_native_modules(tmp_path / "staging")
+    assert marker.read_bytes() == b"owned"
+
+
 def test_payload_native_build_rejects_false_success(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
     """构建命令返回零但目标文件缺失时必须失败。"""
     builder, _accelerator_dir = _prepare_builder(monkeypatch, tmp_path)
@@ -60,6 +71,7 @@ def test_payload_native_build_rejects_false_success(monkeypatch: MonkeyPatch, tm
     monkeypatch.setattr(subprocess, "run", fake_run)
     with pytest.raises(RuntimeError, match="缺少必需原生模块：c, cython, repeat, rust"):
         builder._compile_and_copy_native_modules(tmp_path / "staging")
+    assert not (tmp_path / "native_snapshot").exists()
 
 
 def test_payload_native_build_requires_rust(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
