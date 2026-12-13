@@ -149,7 +149,7 @@ jobs:
         shell: bash
         env:
           ASR_NO_MODEL_DOWNLOAD: "1"
-        run: python -m coverage run --context=Windows -m pytest tests/integration/test_frontend_console.py --timeout=120 --fail-on-skip -vv --durations=10
+        run: python -m coverage run --context=Windows -m pytest tests/integration/test_frontend_console.py --timeout=120 --fail-on-skip -vv --durations=10 2>&1 | tee "$RUNNER_TEMP/pytest-output-console.log"
         timeout-minutes: 5
 
       - name: Verify SSE state events (Linux)
@@ -157,13 +157,13 @@ jobs:
         shell: bash
         env:
           ASR_NO_MODEL_DOWNLOAD: "1"
-        run: python -m coverage run --context=Linux -m pytest tests/integration/test_state_events.py --timeout=60 --fail-on-skip --tb=long -vv --durations=10
+        run: python -m coverage run --context=Linux -m pytest tests/integration/test_state_events.py --timeout=60 --fail-on-skip --tb=long -vv --durations=10 2>&1 | tee "$RUNNER_TEMP/pytest-output-events.log"
         timeout-minutes: 5
 
       - name: Verify service member exit (Linux)
         if: runner.os == 'Linux'
         shell: bash
-        run: python -m pytest packaging/portable/tests/test_service_member_exit.py --timeout=60 --fail-on-skip --tb=long -vv
+        run: python -m pytest packaging/portable/tests/test_service_member_exit.py --timeout=60 --fail-on-skip --tb=long -vv 2>&1 | tee "$RUNNER_TEMP/pytest-output-service.log"
         timeout-minutes: 3
 
       # 实际日志显示发行包用例占用约 285 秒；独立验收保留全部检查和各步时限。
@@ -171,7 +171,7 @@ jobs:
         shell: bash
         env:
           ASR_NO_MODEL_DOWNLOAD: "1"
-        run: python -m pytest tests/integration/test_wheel_frontend.py --fail-on-skip --durations=10
+        run: python -m pytest tests/integration/test_wheel_frontend.py --fail-on-skip --durations=10 2>&1 | tee "$RUNNER_TEMP/pytest-output-wheel.log"
         timeout-minutes: 15
 
       # Windows/Python 3.11 的 4193 项全部通过耗时 1799.33 秒，30 分钟总限在报告收尾时触发。
@@ -183,7 +183,7 @@ jobs:
           ASR_NO_MODEL_DOWNLOAD: "1"
           PYTEST_ADDOPTS: "--timeout=120"
           BLC_CI_PREFLIGHT: ${{ runner.os }}
-        run: python scripts/run_coverage.py --application-only
+        run: python scripts/run_coverage.py --application-only 2>&1 | tee "$RUNNER_TEMP/pytest-output-suite.log"
         timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || 30 }}
 
       - name: Upload coverage report
@@ -212,7 +212,7 @@ jobs:
         with:
           name: pytest-stdout-${{ matrix.os }}-py${{ matrix.python-version }}
           path: |
-            /tmp/pytest-output-*.log
+            ${{ runner.temp }}/pytest-output-*.log
           retention-days: 7
           if-no-files-found: warn
 
@@ -349,7 +349,7 @@ jobs:
         shell: bash
         env:
           ASR_NO_MODEL_DOWNLOAD: "1"
-        run: python -m coverage run --context=macOS -m pytest tests/unit/test_process_tree.py tests/unit/test_process_control.py tests/unit/test_service_shutdown.py tests/integration/test_frontend_console.py packaging/portable/tests/test_service_member_exit.py --timeout=120 --fail-on-skip
+        run: python -m coverage run --context=macOS -m pytest tests/unit/test_process_tree.py tests/unit/test_process_control.py tests/unit/test_service_shutdown.py tests/integration/test_frontend_console.py packaging/portable/tests/test_service_member_exit.py --timeout=120 --fail-on-skip 2>&1 | tee "$RUNNER_TEMP/pytest-output-preflight.log"
         timeout-minutes: 10
 
       - name: Run pytest with coverage (>=50%)
@@ -357,7 +357,7 @@ jobs:
         env:
           ASR_NO_MODEL_DOWNLOAD: "1"
           BLC_CI_PREFLIGHT: ${{ runner.os }}
-        run: python scripts/run_coverage.py
+        run: python scripts/run_coverage.py 2>&1 | tee "$RUNNER_TEMP/pytest-output-suite.log"
         timeout-minutes: 90
 
       - name: Upload coverage report
@@ -386,7 +386,7 @@ jobs:
         with:
           name: pytest-stdout-macos-latest-py3.12
           path: |
-            /tmp/pytest-output-*.log
+            ${{ runner.temp }}/pytest-output-*.log
           retention-days: 7
           if-no-files-found: warn
 

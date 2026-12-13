@@ -110,6 +110,21 @@ def test_application_partition_keeps_coverage_and_required_distribution_step(mon
     assert macos_coverage["timeout-minutes"] == 90
 
 
+@pytest.mark.parametrize("job", ["test", "test-macos"])
+def test_coverage_failure_artifacts_match_pytest_output(job: str) -> None:
+    workflow = yaml.safe_load((run_coverage.REPO_ROOT / ".github/workflows/ci.yml").read_text("utf-8"))
+    steps = workflow["jobs"][job]["steps"]
+    upload = next(step for step in steps if step.get("name") == "Upload pytest output on failure")
+    assert upload["if"] == "failure()"
+    assert upload["with"]["path"].strip() == "${{ runner.temp }}/pytest-output-*.log"
+    for step in steps:
+        command = step.get("run", "")
+        if "-m pytest " in command or "scripts/run_coverage.py" in command:
+            assert step["shell"] == "bash"
+            assert '2>&1 | tee "$RUNNER_TEMP/pytest-output-' in command
+            assert command.endswith('.log"')
+
+
 @pytest.mark.parametrize("platform", ["Windows", "Linux", "macOS"])
 def test_coverage_reuses_only_completed_platform_tests(platform: str, tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
     workflow = yaml.safe_load((run_coverage.REPO_ROOT / ".github/workflows/ci.yml").read_text("utf-8"))

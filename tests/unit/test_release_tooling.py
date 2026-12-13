@@ -389,7 +389,11 @@ def test_macos_coverage_timeout_has_runtime_headroom() -> None:
     ci_workflow = yaml.safe_load((run_ruff.REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     job = ci_workflow["jobs"]["test-macos"]
     steps = job["steps"]
-    coverage_step = next(step for step in steps if step.get("run") == "python scripts/run_coverage.py")
+    coverage_step = next(
+        step
+        for step in steps
+        if step.get("run") == 'python scripts/run_coverage.py 2>&1 | tee "$RUNNER_TEMP/pytest-output-suite.log"'
+    )
 
     assert coverage_step["timeout-minutes"] >= 90
     assert job["timeout-minutes"] >= coverage_step["timeout-minutes"] + 30
