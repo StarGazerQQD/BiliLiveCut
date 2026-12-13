@@ -354,6 +354,8 @@ def test_windows_payload_jobs_run_on_windows_and_verify_native_modules() -> None
 
     release_source = (run_ruff.REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
     assert "Missing Windows native modules" in release_source
+    for path in ("dist/payload/payload_manifest.json", "config/version.json"):
+        assert f'with open("packaging/portable/{path}", encoding="utf-8")' in release_source
     assert "Foreign native modules in Windows Payload" in release_source
     assert "Full Bundle native acceleration OK" in release_source
 

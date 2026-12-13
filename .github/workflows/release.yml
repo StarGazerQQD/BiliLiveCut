@@ -209,8 +209,10 @@ jobs:
           import os
           import zipfile
 
-          manifest = json.load(open("packaging/portable/dist/payload/payload_manifest.json"))
-          version_config = json.load(open("packaging/portable/config/version.json"))
+          with open("packaging/portable/dist/payload/payload_manifest.json", encoding="utf-8") as stream:
+              manifest = json.load(stream)
+          with open("packaging/portable/config/version.json", encoding="utf-8") as stream:
+              version_config = json.load(stream)
           zip_path = "packaging/portable/dist/payload/source_payload.zip"
           with zipfile.ZipFile(zip_path) as zip_file:
               entries = set(zip_file.namelist())
