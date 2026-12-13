@@ -22,6 +22,7 @@ router = APIRouter(prefix="/api/templates", tags=["subtitle_templates"])
 # --------------------------------------------------------------------------- #
 # 样式提取正则(V4+ Styles)
 # --------------------------------------------------------------------------- #
+MAX_ASS_STYLES = 256
 _STYLE_LINE_RE = re.compile(
     r"^Style:\s*(?P<Name>[^,]+),\s*"
     r"(?P<Fontname>[^,]*),\s*(?P<Fontsize>[^,]*),\s*(?P<PrimaryColour>[^,]*),\s*"
@@ -62,6 +63,8 @@ def _parse_ass_styles(text: str) -> list[dict[str, str]]:
         if in_styles and stripped.startswith("Style:"):
             match = _STYLE_LINE_RE.match(stripped)
             if match:
+                if len(styles) >= MAX_ASS_STYLES:
+                    raise HTTPException(status_code=413, detail=f"单次最多导入 {MAX_ASS_STYLES} 条 ASS 样式")
                 styles.append(match.groupdict())
     return styles
 
