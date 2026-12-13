@@ -41,11 +41,11 @@ def parse_hhmm(value: str, default_minutes: int) -> int:
     """
     try:
         h, m = value.strip().split(":")
-        minutes = int(h) * 60 + int(m)
+        hours, minutes = int(h), int(m)
     except (ValueError, AttributeError):
         return default_minutes
-    if 0 <= minutes < 24 * 60:
-        return minutes
+    if 0 <= hours < 24 and 0 <= minutes < 60:
+        return hours * 60 + minutes
     return default_minutes
 
 

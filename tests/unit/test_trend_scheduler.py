@@ -28,6 +28,9 @@ def test_parse_hhmm() -> None:
     assert parse_hhmm("00:00", 999) == 0
     assert parse_hhmm("bad", 60) == 60
     assert parse_hhmm("25:00", 60) == 60
+    assert parse_hhmm("23:59", 0) == 1439
+    for value in ("1:90", "2:-30", "-1:85", "0:60"):
+        assert parse_hhmm(value, 123) == 123
 
 
 def test_in_window_normal_and_wrap() -> None:
