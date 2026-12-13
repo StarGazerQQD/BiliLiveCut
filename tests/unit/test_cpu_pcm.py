@@ -74,6 +74,24 @@ def test_streamed_audio_matches_whole_signal(tmp_path: Path, count: int) -> None
     assert result.silences == find_silences(expected_time, expected_value)
 
 
+def test_long_vad_input_retains_one_contiguous_timeline(tmp_path: Path) -> None:
+    import numpy as np
+
+    from app.analysis.transcription.vad import _BLOCK_FRAMES, read_pcm
+
+    samples = [0] * (_BLOCK_FRAMES - 1) + [-32768, 32767, 42]
+    path = tmp_path / "vad.wav"
+    write_wav(path, samples)
+    audio = read_pcm(str(path))
+    assert isinstance(audio, np.memmap)
+    assert audio.flags.c_contiguous and audio.dtype == np.float32
+    np.testing.assert_array_equal(audio, np.asarray(samples, dtype=np.float32) / 32768)
+    with path.open("r+b") as stream:
+        stream.truncate(path.stat().st_size - 2)
+    with pytest.raises(ValueError, match="样本数"):
+        read_pcm(str(path))
+
+
 def test_wav_evidence_preserves_energy_across_blocks(tmp_path: Path) -> None:
     samples = [-32768, 32767, 0, -100, 200] * 28000
     path = tmp_path / "audio.wav"
