@@ -23,7 +23,6 @@ from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.timing import stored_sentences
 from app.core.execution import run_sync
 from app.core.media_usage import media_reference_scope
-from app.core.sanitize import safe_exception_summary
 from app.web.media_response import MediaFileResponse
 
 if TYPE_CHECKING:
@@ -1287,7 +1286,7 @@ def _read_waveform(candidate_id: int, resolution: int) -> dict:
             duration_s = float(info.get("format", {}).get("duration", 0))
         except (OSError, _sp.SubprocessError, ValueError) as exc:
             logger.opt(exception=exc).error("波形时长探测失败 candidate_id={}", candidate_id)
-            return {"peaks": [], "duration_s": None, "sample_rate": 0, "error": safe_exception_summary(exc)}
+            return {"peaks": [], "duration_s": None, "sample_rate": 0, "error": "波形时长探测失败"}
 
     if duration_s <= 0:
         return {"peaks": [0.0] * resolution, "duration_s": 0, "sample_rate": 0}
@@ -1327,8 +1326,8 @@ def _read_waveform(candidate_id: int, resolution: int) -> dict:
             "peaks": [],
             "duration_s": duration_s,
             "sample_rate": sample_rate,
-            "error": f"FFmpeg 波形生成失败: {safe_exception_summary(exc)}",
-        }  # noqa: E501
+            "error": "FFmpeg 波形生成失败",
+        }
     finally:
         try:
             Path(tmp_path).unlink()
