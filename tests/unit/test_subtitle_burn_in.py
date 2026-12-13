@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -191,7 +192,7 @@ def test_burn_in_survives_nonzero_cross_segment_cut_and_special_path(
 ) -> None:
     monkeypatch.setattr(settings, "clip_loudnorm", False)
     monkeypatch.setattr(settings, "clip_remove_silence", False)
-    special = tmp_path / "中文 it's [clip],semi;"
+    special = tmp_path / ("中文 it's [clip],semi;" + (r"\literal" if os.name == "posix" else ""))
     special.mkdir()
     segments = []
     for index in range(2):

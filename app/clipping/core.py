@@ -302,7 +302,9 @@ def _write_concat_list(segments: list[RawSegment], work_dir: Path) -> Path:
     for seg in segments:
         # concat demuxer 要求 POSIX 风格路径并对特殊字符转义。
         p = resolve_storage_path(seg.file_path).as_posix()
-        p = p.replace("\\", "\\\\").replace("'", "'\\''")
+        if "\r" in p or "\n" in p:
+            raise ValueError("拼接文件路径不能包含换行符")
+        p = p.replace("'", "'\\''")
         lines.append(f"file '{p}'")
     list_path.write_text("\n".join(lines), encoding="utf-8")
     return list_path
