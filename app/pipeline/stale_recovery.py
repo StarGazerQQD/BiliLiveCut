@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, timedelta
 
 from loguru import logger
+from sqlalchemy import union
 from sqlmodel import or_, select
 
 from app.core.config import settings
@@ -395,16 +396,47 @@ def sync_segment_task_from_attempt() -> int:
 
     synced = 0
     with get_session() as db:
-        latest: dict[int, UploadAttempt] = {}
+        pending = (
+            TaskStatus.PUBLISHING,
+            TaskStatus.QUEUED_FOR_PUBLISH,
+            TaskStatus.RENDERED,
+            TaskStatus.AWAITING_PUBLISH_CONFIRMATION,
+        )
+        targets = union(
+            select(SegmentTask.clip_id.label("clip_id")).where(
+                SegmentTask.stage.in_(pending), SegmentTask.clip_id.is_not(None)
+            ),
+            select(UploadTask.clip_id).where(
+                or_(
+                    UploadTask.status != UploadStatus.SUCCESS,
+                    UploadTask.remote_id.is_(None),
+                    UploadTask.claimed_by.is_not(None),
+                )
+            ),
+            select(FinalClip.id).where(FinalClip.status != ClipStatus.PUBLISHED),
+        ).subquery()
+        # 必须先选最新一次，再筛选终态，避免历史失败覆盖正在进行的重试。
+        latest = (
+            select(UploadAttempt.id)
+            .where(UploadAttempt.clip_id == targets.c.clip_id)
+            .order_by(
+                (UploadAttempt.status == UploadStatus.SUCCESS).desc(),
+                UploadAttempt.created_at.desc(),
+                UploadAttempt.id.desc(),
+            )
+            .limit(1)
+            .correlate(targets)
+            .scalar_subquery()
+        )
         attempts = db.exec(
-            select(UploadAttempt).order_by(UploadAttempt.created_at.desc(), UploadAttempt.id.desc())
+            select(UploadAttempt).where(
+                UploadAttempt.id.in_(select(latest).select_from(targets)),
+                UploadAttempt.status.in_(
+                    [UploadStatus.SUCCESS, UploadStatus.RECONCILIATION_REQUIRED, "failed_permanent"]
+                ),
+            )
         ).all()
         for attempt in attempts:
-            if attempt.clip_id not in latest or attempt.status == UploadStatus.SUCCESS:
-                latest[attempt.clip_id] = attempt
-        for attempt in latest.values():
-            if attempt.status not in {"success", "reconciliation_required", "failed_permanent"}:
-                continue
             upload = db.get(UploadTask, attempt.upload_task_id)
             if upload is not None and upload.publish_generation == attempt.publish_generation:
                 upload.status = attempt.status
@@ -420,14 +452,7 @@ def sync_segment_task_from_attempt() -> int:
             tasks = db.exec(
                 select(SegmentTask).where(
                     SegmentTask.clip_id == attempt.clip_id,
-                    SegmentTask.stage.in_(
-                        [
-                            TaskStatus.PUBLISHING,
-                            TaskStatus.QUEUED_FOR_PUBLISH,
-                            TaskStatus.RENDERED,
-                            TaskStatus.AWAITING_PUBLISH_CONFIRMATION,
-                        ]
-                    ),
+                    SegmentTask.stage.in_(pending),
                 )
             ).all()
             for task in tasks:

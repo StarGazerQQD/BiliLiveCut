@@ -189,6 +189,32 @@ class TestStaleUploadAttemptRecovery:
             assert attempt.status == UploadStatus.RECONCILIATION_REQUIRED
 
 
+def test_latest_success_wins_when_receipts_have_equal_timestamps(temp_db: None) -> None:
+    when = datetime.now(UTC)
+    with get_session() as db:
+        db.add(_make_final_clip(730, candidate_id=730))
+        db.flush()
+        db.add(UploadTask(id=731, clip_id=730, publish_generation=2, status=UploadStatus.UPLOADING))
+        db.flush()
+        for generation in (1, 2):
+            db.add(
+                UploadAttempt(
+                    upload_task_id=731,
+                    clip_id=730,
+                    publish_generation=generation,
+                    attempt_token=f"receipt-{generation}",
+                    status=UploadStatus.SUCCESS,
+                    remote_id=f"video-{generation}",
+                    created_at=when,
+                )
+            )
+        db.commit()
+    sync_segment_task_from_attempt()
+    with get_session() as db:
+        upload = db.get(UploadTask, 731)
+        assert upload is not None and upload.status == UploadStatus.SUCCESS and upload.remote_id == "video-2"
+
+
 class TestSyncSegmentTaskFromAttempt:
     """根据 UploadAttempt 状态同步 SegmentTask。"""
 
