@@ -152,7 +152,7 @@ const pages: [string, ReactNode][] = [
   ["/settings/subtitles", <Templates key="/settings/subtitles" />],
   ["/settings/intros", <Templates key="/settings/intros" intro />],
 ];
-const router = createBrowserRouter([
+export const router = createBrowserRouter([
   {
     element: (
       <SessionBoundary>
