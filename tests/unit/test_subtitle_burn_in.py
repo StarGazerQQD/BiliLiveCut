@@ -158,7 +158,7 @@ def _make_black_ts(path: Path, duration: int = 3) -> None:
     )
 
 
-def _bright_pixels(path: Path, at_s: float, dimensions: tuple[int, int] = (320, 240)) -> int:
+def _gray_frame(path: Path, at_s: float, dimensions: tuple[int, int] = (320, 240)) -> bytes:
     pixels = subprocess.run(
         [
             settings.ffmpeg_path,
@@ -182,7 +182,11 @@ def _bright_pixels(path: Path, at_s: float, dimensions: tuple[int, int] = (320, 
         timeout=30,
     ).stdout
     assert len(pixels) == dimensions[0] * dimensions[1]
-    return sum(value > 150 for value in pixels)
+    return pixels
+
+
+def _bright_pixels(path: Path, at_s: float, dimensions: tuple[int, int] = (320, 240)) -> int:
+    return sum(value > 150 for value in _gray_frame(path, at_s, dimensions))
 
 
 @pytest.mark.parametrize("variant", [False, True])
@@ -372,6 +376,10 @@ def test_clean_main_and_subtitled_counterpart_share_covering_segments(
         assert counterpart.duration_s == pytest.approx(duration, abs=0.15)
         if with_outro:
             assert _bright_pixels(counterpart_path, duration - 0.5) > 20
+            # 48 像素字号的片尾在 4:3 成片上仍应清晰，避免先画到宽屏卡片再整体缩小。
+            frame = _gray_frame(counterpart_path, duration - 0.5)
+            bright_rows = {index // 320 for index, value in enumerate(frame) if value > 150}
+            assert len(bright_rows) >= 20
     if with_intro or with_outro:
         assert clip.duration_s == pytest.approx(duration, abs=0.15)
         if with_intro:

@@ -314,8 +314,7 @@ def _render_intro_outro_cards(
     candidate_id: int,
     work_dir: Path,
     options: ClipOptions,
-    width: int = 1920,
-    height: int = 1080,
+    output_path: Path,
 ) -> tuple[Path | None, Path | None]:
     """渲染片头/片尾标题卡视频片段(V0.1.8 P1.2)。
 
@@ -325,8 +324,7 @@ def _render_intro_outro_cards(
     :param candidate_id: 候选 ID。
     :param work_dir: 临时工作目录。
     :param options: ClipOptions。
-    :param width: 视频宽。
-    :param height: 视频高。
+    :param output_path: 已渲染的主片或派生视频，用于确定标题卡尺寸。
     :returns: 片头与片尾路径，未启用的位置为 None。
     """
     from datetime import date
@@ -343,7 +341,7 @@ def _render_intro_outro_cards(
         ).first()
         if tmpl is None:
             tmpl = db.exec(select(IntroTemplate)).first()
-        if tmpl is None:
+        if tmpl is None or not ((tmpl.intro_enabled and tmpl.intro_text) or (tmpl.outro_enabled and tmpl.outro_text)):
             return None, None
 
         # 构建模板变量。
@@ -367,6 +365,10 @@ def _render_intro_outro_cards(
                     vars_dict["room_title"] = session_title_at(db, cand.session_id, cand.start_ts) or ""
         if cand:
             vars_dict["time"] = cand.start_ts.strftime("%H:%M") if cand.start_ts else ""
+
+    _, width, height = probe_media(str(output_path))
+    if width <= 0 or height <= 0:
+        raise RuntimeError("无法确认主片分辨率，不能拼接标题卡")
 
     # 生成片头。
     if tmpl.intro_enabled and tmpl.intro_text:
@@ -533,12 +535,9 @@ def _attach_title_cards(
     """按片头、主片、片尾拼接，仅返回主片开始前的实测时长。"""
     with tempfile.TemporaryDirectory(prefix="blc_intro_", dir=output_path.parent) as tmp:
         work_dir = Path(tmp)
-        intro, outro = _render_intro_outro_cards(candidate_id, work_dir, options)
+        intro, outro = _render_intro_outro_cards(candidate_id, work_dir, options, output_path)
         if intro is None and outro is None:
             return 0.0
-        _, width, height = probe_media(str(output_path))
-        if width <= 0 or height <= 0:
-            raise RuntimeError("无法确认主片分辨率，不能拼接标题卡")
         parts = [path for path in (intro, output_path, outro) if path is not None]
         durations = {card: probe_media(str(card))[0] for card in (intro, outro) if card is not None}
         if any(value <= 0 for value in durations.values()):
@@ -548,10 +547,7 @@ def _attach_title_cards(
             command += ["-i", str(path)]
         filters = []
         for index, path in enumerate(parts):
-            filters.append(
-                f"[{index}:v]scale={width}:{height}:force_original_aspect_ratio=decrease,"
-                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS[v{index}]"
-            )
+            filters.append(f"[{index}:v]setsar=1,setpts=PTS-STARTPTS[v{index}]")
             if path != output_path:
                 filters.append(
                     f"anullsrc=r=48000:cl=stereo,atrim=duration={durations[path]:.6f},asetpts=PTS-STARTPTS[a{index}]"
