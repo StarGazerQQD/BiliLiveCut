@@ -85,7 +85,7 @@ uv run --no-sync blc start
 - 调整常用项与高级参数：查看[配置参考](guide/configuration.md)。
 - 修改 Web 页面：查看 [Web 页面开发与验证](development/frontend.md)。
 - 开发新平台或分析能力：查看[插件开发](../plugin/README.md)与[直播源契约](development/live-source-plugins.md)。
-- 了解版本变化可查看[当前版本更新](../CHANGELOG.md)、[v0.2.0.1-Alpha 更新日志](changelog/CHANGELOG_PRE_0.2.0.md)和[历史版本索引](changelog/CHANGELOG_INDEX.md)。
+- 了解版本变化可查看[当前版本更新](../CHANGELOG.md)、[v0.2.0.1-Alpha 更新日志](../CHANGELOG.md#v0201-alpha)和[历史版本索引](changelog/CHANGELOG_INDEX.md)。
 - 查找其他主题请查看[文档导览](guide/README.md)。
 
 ::: warning Alpha 版本升级

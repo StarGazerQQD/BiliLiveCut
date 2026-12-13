@@ -5,13 +5,13 @@
 [![License](https://img.shields.io/github/license/StarGazerQQD/BiliLiveCut)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-online-00AEEC?logo=readthedocs&logoColor=white)](https://stargazerqqd.github.io/BiliLiveCut/)
 
-**源码版本 `v2.0.2-Alpha`** · [更新记录](CHANGELOG.md) · [已发布安装包](https://github.com/StarGazerQQD/BiliLiveCut/releases)
+**源码版本 `v0.2.0.2-Alpha`** · [更新记录](CHANGELOG.md) · [已发布安装包](https://github.com/StarGazerQQD/BiliLiveCut/releases)
 
 面向 Bilibili 直播的自动切片工具：**录制 → 转写 → 识别高光 → 人工审核 → 生成切片与文案 → 可选上传**。通过 Web 控制台管理直播间、录制场次、转写、候选和成品。
 
-## v2.0.2-Alpha 更新要点
+## v0.2.0.2-Alpha 更新要点
 
-本分支的包版本为 `2.0.2-alpha`。未打标签的构建显示 `dev` 和提交号。可下载的安装包以 Releases 页面为准。
+本分支的包版本为 `0.2.0.2-alpha`。未打标签的构建显示 `dev` 和提交号。可下载的安装包以 Releases 页面为准。
 
 - 录制页按数据库中的房间编号停止录制。房间页可继续录制，预约页可切换启用状态，录播导入页可重试失败或取消的预处理。知识库支持直接访问和刷新。
 - 批量发布按候选关联查找唯一成品。删除仍被引用的候选时会说明原因，批次中的其他候选可继续处理。正在渲染、发布或已经发布的内容受到撤销保护。
@@ -21,7 +21,7 @@
 - 合集插入章节卡时保留正片声音。片头和片尾可单独使用，标题卡按各成片的实际分辨率绘制。每次最多导入 256 条 ASS 样式，超过时请拆分导入。
 - Windows 便携版构建会校验指定版本的 FFmpeg。安装模型或运行时遇到文件占用时保留可恢复的旧文件。开发用 `blc db-reset` 会备份并重建数据库，执行前须停止服务并独立备份数据。正常升级无需执行此命令。
 
-从 0.2.0 系列升级前，请停止服务并备份运行目录。本次保留数据库 Schema 6 和 Engine Pack Schema 5，复用前仍需通过完整性检查。审片分页、模型草稿和便携版依赖变化见 [v0.2.0.1-Alpha 更新日志](docs/changelog/CHANGELOG_PRE_0.2.0.md)。其他版本可在[历史版本索引](docs/changelog/CHANGELOG_INDEX.md)中查找。
+从 0.2.0 系列旧版升级前，请停止服务并备份运行目录。本次保留数据库 Schema 6 和 Engine Pack Schema 5，复用前仍需通过完整性检查。审片分页、模型草稿和便携版依赖变化见 [v0.2.0.1-Alpha 更新日志](CHANGELOG.md#v0201-alpha)。其他版本可在[历史版本索引](docs/changelog/CHANGELOG_INDEX.md)中查找。
 
 ## 核心功能
 

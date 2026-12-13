@@ -32,13 +32,18 @@ def read_archives(directory: Path) -> dict[str, list[str]]:
     return archives
 
 
-def _write_index(directory: Path, current: str) -> None:
+def current_label(versions: list[str]) -> str:
+    """同一系列有多个版本时，在索引保留各补丁版本的入口说明。"""
+    return f"当前版本系列（{', '.join(versions)}）" if len(versions) > 1 else "当前版本"
+
+
+def _write_index(directory: Path, current: str, current_versions: list[str]) -> None:
     rows = [
         "# CHANGELOG 归档索引",
         "",
         "| 三级版本系列 | 文件 | 含版本 |",
         "|-------------|------|--------|",
-        f"| {current} | [`../../CHANGELOG.md`](../../CHANGELOG.md) | 当前版本 |",
+        f"| {current} | [`../../CHANGELOG.md`](../../CHANGELOG.md) | {current_label(current_versions)} |",
     ]
     archives = read_archives(directory)
     for series in sorted(archives, key=series_key, reverse=True):
@@ -94,7 +99,7 @@ def main(root: Path = ROOT) -> None:
         if INDEX_NOTICE not in preface:
             preface = f"{preface}\n\n{INDEX_NOTICE}"
         changelog.write_text("\n\n".join([preface, *kept]) + "\n", encoding="utf-8")
-    _write_index(directory, current)
+    _write_index(directory, current, [h["version"] for h in headings if h["series"] == current])
 
 
 if __name__ == "__main__":

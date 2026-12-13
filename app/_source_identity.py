@@ -1,3 +1,3 @@
-RELEASE_VERSION = "2.0.2-alpha"
+RELEASE_VERSION = "0.2.0.2-alpha"
 VERSION_LABEL = "dev"
 SOURCE_COMMIT = ""
