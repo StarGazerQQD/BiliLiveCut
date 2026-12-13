@@ -87,6 +87,25 @@ def test_queue_filters_before_pagination_and_counts_all_history(review_client: T
         assert mine["total"] == 1 and mine["items"][0]["id"] == ids[-1]
 
 
+def test_only_admin_sees_existing_clip_paths(review_client: TestClient) -> None:
+    from app.db.entities import FinalClip
+    from app.db.session import get_session
+
+    cid = _seed_candidate()
+    with get_session() as db:
+        clip = FinalClip(candidate_id=cid, file_path="private/review.mp4")
+        db.add(clip)
+        db.flush()
+        clip_id = clip.id
+    with review_client as client:
+        path = f"/review/api/{cid}"
+        admin = client.get(path, auth=("admin", "admin-pass")).json()["existing_clips"][0]
+        reviewer = client.get(path, auth=("alice", "alice-pass")).json()["existing_clips"][0]
+        assert admin.pop("file_path") == "private/review.mp4"
+        assert reviewer == admin
+        assert reviewer["video_url"] == f"/api/clips/{clip_id}/video"
+
+
 def test_review_transcript_and_sc_resolve_the_same_registered_media_with_role_permissions(
     review_client: TestClient, monkeypatch: MonkeyPatch, tmp_path: Path
 ) -> None:

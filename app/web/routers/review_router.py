@@ -549,7 +549,7 @@ def get_review_data(request: Request, candidate_id: int) -> dict:
         existing_clips = [
             {
                 "id": cl.id,
-                "file_path": cl.file_path,
+                **({"file_path": cl.file_path} if role == "admin" else {}),
                 "video_url": f"/api/clips/{cl.id}/video",
                 "title": cl.title,
             }
