@@ -340,10 +340,9 @@ def build_payload(
     from .manifest import compute_file_sha256
 
     sums_lines: list[str] = []
-    for p in sorted(PAYLOAD_DIR.glob("*")):
-        if p.is_file() and p.name != "SHA256SUMS.txt":
-            sha = compute_file_sha256(p)
-            sums_lines.append(f"{sha}  {p.name}")
+    for filename in ("payload_manifest.json", "source_payload.zip"):
+        sha = compute_file_sha256(PAYLOAD_DIR / filename)
+        sums_lines.append(f"{sha}  {filename}")
 
     sums_path = PAYLOAD_DIR / "SHA256SUMS.txt"
     sums_path.write_text("\n".join(sums_lines) + "\n", encoding="utf-8")

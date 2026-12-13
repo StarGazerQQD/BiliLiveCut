@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import subprocess
 import sys
 import tempfile
@@ -75,6 +76,25 @@ def _pytest(path: str, desc: str = "") -> bool:
         )
 
 
+def _verify_payload_checksums(payload_dir: Path) -> None:
+    """只核对规定的两个产物，拒绝缺项、重复及非预期路径。"""
+    required = {"source_payload.zip", "payload_manifest.json"}
+    for line in (payload_dir / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines():
+        expected, filename = line.split(maxsplit=1)
+        if filename not in required:
+            raise ValueError(f"重复或非预期的载荷摘要项：{filename}")
+        required.remove(filename)
+        path = payload_dir / filename
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"无效载荷文件：{filename}")
+        with path.open("rb") as stream:
+            actual = hashlib.file_digest(stream, "sha256").hexdigest()
+        if actual != expected.lower():
+            raise ValueError(f"载荷摘要不一致：{filename}")
+    if required:
+        raise ValueError(f"缺少载荷摘要：{', '.join(sorted(required))}")
+
+
 def main() -> int:  # noqa: D103
     print("=" * 60)
     print("  BiliLiveCut Release Gate")
@@ -110,7 +130,6 @@ def main() -> int:  # noqa: D103
         if not payload_built:
             raise RuntimeError("Payload 构建失败；拒绝校验已有产物")
 
-        import hashlib
         import json
         import zipfile
 
@@ -142,17 +161,7 @@ def main() -> int:  # noqa: D103
             print(f"{RED}  5/9 Payload native contract FAIL: foreign={foreign_native}{RESET}")
             payload_ok = False
 
-        sums_lines = (payload_dir / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines()
-        for line in sums_lines:
-            expected, filename = line.split(maxsplit=1)
-            if filename == "SHA256SUMS.txt":
-                print(f"{RED}  5/9 Payload checksum FAIL: checksum file lists itself{RESET}")
-                payload_ok = False
-                continue
-            actual = hashlib.sha256((payload_dir / filename).read_bytes()).hexdigest()
-            if actual != expected:
-                print(f"{RED}  5/9 Payload checksum FAIL: {filename}{RESET}")
-                payload_ok = False
+        _verify_payload_checksums(payload_dir)
         if payload_ok:
             print(f"{GREEN}  5/9 Payload contract OK: {zf_cnt} files{RESET}")
     except Exception as exc:

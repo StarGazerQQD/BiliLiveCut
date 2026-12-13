@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import io
 import sys
 import sysconfig
@@ -340,6 +341,32 @@ def test_rust_build_streams_cargo_output(monkeypatch: MonkeyPatch, tmp_path: Pat
     assert observed_kwargs["env"]["PYO3_PYTHON"] == sys.executable  # type: ignore[index]
     assert "PYO3_USE_ABI3_FORWARD_COMPATIBILITY" not in observed_kwargs["env"]  # type: ignore[operator]
     assert (target_dir / f"_rust_speedups{destination_suffix}").read_bytes() == b"native"
+
+
+def test_payload_checksum_gate_requires_exact_files_and_hashes(tmp_path: Path) -> None:
+    from scripts.release_gate import _verify_payload_checksums
+
+    items = []
+    for name in ("source_payload.zip", "payload_manifest.json"):
+        payload = name.encode()
+        (tmp_path / name).write_bytes(payload)
+        items.append(f"{hashlib.sha256(payload).hexdigest()}  {name}\n")
+    checksum = tmp_path / "SHA256SUMS.txt"
+    valid = "".join(items)
+    checksum.write_text(valid, encoding="utf-8")
+    _verify_payload_checksums(tmp_path)
+    for text in (
+        "",
+        items[0],
+        items[1],
+        valid + items[0],
+        valid + "hash  ../outside",
+        valid + "hash  SHA256SUMS.txt",
+        "x" + valid,
+    ):
+        checksum.write_text(text, encoding="utf-8")
+        with pytest.raises(ValueError):
+            _verify_payload_checksums(tmp_path)
 
 
 def test_windows_payload_jobs_run_on_windows_and_verify_native_modules() -> None:
