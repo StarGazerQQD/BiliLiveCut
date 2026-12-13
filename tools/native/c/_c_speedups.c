@@ -25,35 +25,6 @@
 #include <math.h>
 #include <wchar.h>
 
-/* ── UTF-8 校验 (V0.1.12.5) ────────────────────────────────────────── */
-
-/* 检查 bytes 是否为合法 UTF-8 */
-static int _is_valid_utf8(const char *s, Py_ssize_t len) {
-    const unsigned char *p = (const unsigned char *)s;
-    const unsigned char *end = p + len;
-    while (p < end) {
-        if (*p < 0x80) { p++; continue; }
-        int clen;
-        if ((*p & 0xE0) == 0xC0) {        /* 2 字节 */
-            clen = 2;
-            if (p + 2 > end) return 0;
-        } else if ((*p & 0xF0) == 0xE0) { /* 3 字节 */
-            clen = 3;
-            if (p + 3 > end) return 0;
-        } else if ((*p & 0xF8) == 0xF0) { /* 4 字节 */
-            clen = 4;
-            if (p + 4 > end) return 0;
-        } else {
-            return 0;  /* 非法起始字节 */
-        }
-        for (int i = 1; i < clen; i++) {
-            if ((p[i] & 0xC0) != 0x80) return 0;  /* 非法续字节 */
-        }
-        p += clen;
-    }
-    return 1;
-}
-
 /* ───────────────────────────────────────────────────────────────────────
  * Aho-Corasick 自动机数据结构
  * ─────────────────────────────────────────────────────────────────────── */
