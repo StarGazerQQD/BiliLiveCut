@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -37,6 +38,7 @@ from app.clipping.approved_sources import ApprovedSources, for_render, subtitle_
 from app.clipping.danmaku import write_danmaku_ass
 from app.clipping.drafts import ClipDraft, input_fingerprint, publication, publish_draft
 from app.clipping.models import ClipOptions, validate_card_color
+from app.core.cancellation import cancellation_requested
 from app.core.config import settings
 from app.core.ffmpeg_errors import classify_ffmpeg_error
 from app.core.paths import resolve_storage_path, session_clips_dir, to_storage_relative
@@ -272,7 +274,7 @@ def _clip_filters(
     bounds = f"start={cut_offset:.6f}:duration={duration:.6f}"
     audio = f"asetpts=PTS-STARTPTS,atrim={bounds}," + _build_audio_filter(options)
     video = f"setpts=PTS-STARTPTS,trim={bounds}," + _build_video_filter(options, srt_path, danmaku_path)
-    return audio, video
+    return audio, video + ",pad=ceil(iw/2)*2:ceil(ih/2)*2"
 
 
 def _write_clip_danmaku(
@@ -310,12 +312,41 @@ def _write_concat_list(segments: list[RawSegment], work_dir: Path) -> Path:
     return list_path
 
 
+def probe_concat_media(path: str, cancel_check: Callable[[], bool] | None) -> tuple[float, int, int, bool]:
+    """取得拼接所需的时间、偶数画幅和音轨信息。"""
+    result = run_cancellable(
+        [
+            settings.ffprobe_path,
+            "-v",
+            "error",
+            "-of",
+            "json",
+            "-show_entries",
+            "stream=codec_type,width,height:format=duration",
+            path,
+        ],
+        capture_output=True,
+        check=True,
+        timeout=10,
+        cancel_check=cancel_check,
+    )
+    info = json.loads(result.stdout)
+    streams = info.get("streams", [])
+    video = next((item for item in streams if item.get("codec_type") == "video"), {})
+    width, height = int(video.get("width") or 0), int(video.get("height") or 0)
+    duration = float(info.get("format", {}).get("duration") or 0)
+    if not math.isfinite(duration) or duration <= 0 or min(width, height) <= 0:
+        raise ValueError("拼接媒体时长或画幅无效")
+    return duration, width + width % 2, height + height % 2, any(item.get("codec_type") == "audio" for item in streams)
+
+
 def _render_intro_outro_cards(
     candidate_id: int,
     work_dir: Path,
     options: ClipOptions,
     output_path: Path,
-) -> tuple[Path | None, Path | None]:
+    cancel_check: Callable[[], bool] | None,
+) -> tuple[Path | None, Path | None, float, bool] | None:
     """渲染片头/片尾标题卡视频片段(V0.1.8 P1.2)。
 
     从数据库加载片头/片尾模板,用模板变量替换后,
@@ -325,7 +356,7 @@ def _render_intro_outro_cards(
     :param work_dir: 临时工作目录。
     :param options: ClipOptions。
     :param output_path: 已渲染的主片或派生视频，用于确定标题卡尺寸。
-    :returns: 片头与片尾路径，未启用的位置为 None。
+    :returns: 片头与片尾路径、主片时长及音轨状态，未启用标题卡时返回 None。
     """
     from datetime import date
 
@@ -342,7 +373,7 @@ def _render_intro_outro_cards(
         if tmpl is None:
             tmpl = db.exec(select(IntroTemplate)).first()
         if tmpl is None or not ((tmpl.intro_enabled and tmpl.intro_text) or (tmpl.outro_enabled and tmpl.outro_text)):
-            return None, None
+            return None
 
         # 构建模板变量。
         cand = db.get(HighlightCandidate, candidate_id)
@@ -366,9 +397,7 @@ def _render_intro_outro_cards(
         if cand:
             vars_dict["time"] = cand.start_ts.strftime("%H:%M") if cand.start_ts else ""
 
-    _, width, height = probe_media(str(output_path))
-    if width <= 0 or height <= 0:
-        raise RuntimeError("无法确认主片分辨率，不能拼接标题卡")
+    duration, width, height, has_audio = probe_concat_media(str(output_path), cancel_check)
 
     # 生成片头。
     if tmpl.intro_enabled and tmpl.intro_text:
@@ -385,6 +414,7 @@ def _render_intro_outro_cards(
             width,
             height,
             options=options,
+            cancel_check=cancel_check,
         )
         intro = card_path
     if tmpl.outro_enabled and tmpl.outro_text:
@@ -400,8 +430,9 @@ def _render_intro_outro_cards(
             width,
             height,
             options=options,
+            cancel_check=cancel_check,
         )
-    return intro, outro
+    return intro, outro, duration, has_audio
 
 
 def _windows_font_file(family: str) -> Path | None:
@@ -444,6 +475,7 @@ def _render_text_card(
     height: int,
     *,
     options: ClipOptions | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> None:
     """用 FFmpeg color 源 + drawtext 生成文字标题卡视频。
 
@@ -498,7 +530,7 @@ def _render_text_card(
                 "-y",
                 str(out_path),
             ]
-            subprocess.run(cmd, capture_output=True, check=True, timeout=60)
+            run_cancellable(cmd, capture_output=True, check=True, timeout=60, cancel_check=cancel_check)
         logger.info("标题卡已生成: {} ({}s)", out_path.name, duration_s)
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError("标题卡渲染超时（60秒）") from exc
@@ -535,20 +567,25 @@ def _attach_title_cards(
     """按片头、主片、片尾拼接，仅返回主片开始前的实测时长。"""
     with tempfile.TemporaryDirectory(prefix="blc_intro_", dir=output_path.parent) as tmp:
         work_dir = Path(tmp)
-        intro, outro = _render_intro_outro_cards(candidate_id, work_dir, options, output_path)
-        if intro is None and outro is None:
-            return 0.0
+        try:
+            cards = _render_intro_outro_cards(candidate_id, work_dir, options, output_path, cancel_check)
+            if cards is None:
+                return 0.0
+            intro, outro, duration, has_audio = cards
+            durations = {
+                card: probe_concat_media(str(card), cancel_check)[0] for card in (intro, outro) if card is not None
+            }
+        except subprocess.SubprocessError as exc:
+            raise RuntimeError("标题卡拼接媒体探测失败") from exc
         parts = [path for path in (intro, output_path, outro) if path is not None]
-        durations = {card: probe_media(str(card))[0] for card in (intro, outro) if card is not None}
-        if any(value <= 0 for value in durations.values()):
-            raise RuntimeError("标题卡媒体时长无效")
+        durations[output_path] = duration
         command = [settings.ffmpeg_path, "-hide_banner", "-loglevel", "error", "-y"]
         for path in parts:
             command += ["-i", str(path)]
         filters = []
         for index, path in enumerate(parts):
-            filters.append(f"[{index}:v]setsar=1,setpts=PTS-STARTPTS[v{index}]")
-            if path != output_path:
+            filters.append(f"[{index}:v:0]pad=ceil(iw/2)*2:ceil(ih/2)*2,setsar=1,setpts=PTS-STARTPTS[v{index}]")
+            if path != output_path or not has_audio:
                 filters.append(
                     f"anullsrc=r=48000:cl=stereo,atrim=duration={durations[path]:.6f},asetpts=PTS-STARTPTS[a{index}]"
                 )
@@ -811,8 +848,17 @@ def render_clip_to_file(
                 srt_path.write_text(srt_text, encoding="utf-8")
 
         danmaku_path = _write_clip_danmaku(segments, resolved_start_ts, duration, options, work_dir)
-        _run_ffmpeg_clip(concat_list, output_path, cut_offset, duration, options, srt_path, danmaku_path=danmaku_path)
-        peak_rel += _attach_title_cards(candidate_id, output_path, options)
+        _run_ffmpeg_clip(
+            concat_list,
+            output_path,
+            cut_offset,
+            duration,
+            options,
+            srt_path,
+            danmaku_path=danmaku_path,
+            cancel_check=cancellation_requested,
+        )
+        peak_rel += _attach_title_cards(candidate_id, output_path, options, cancel_check=cancellation_requested)
 
     real_duration, width, height = probe_media(str(output_path))
 
