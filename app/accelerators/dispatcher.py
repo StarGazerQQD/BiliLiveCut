@@ -183,16 +183,20 @@ def interval_conflicts(
     iou_threshold: float,
 ) -> bool:
     """检查候选与已选区间，时间对象和业务排序由调用方处理。"""
-    if _cython_backend is None:
-        return _fallback_round2.interval_conflicts(peak, start, end, selected, cooldown_s, iou_threshold)
-    return _cython_backend.interval_conflicts(peak, start, end, selected, cooldown_s, iou_threshold)
+    if _rust_backend is not None:
+        return bool(_rust_backend.interval_conflicts(peak, start, end, selected, cooldown_s, iou_threshold))
+    if _cython_backend is not None:
+        return _cython_backend.interval_conflicts(peak, start, end, selected, cooldown_s, iou_threshold)
+    return _fallback_round2.interval_conflicts(peak, start, end, selected, cooldown_s, iou_threshold)
 
 
 def audio_bucket_indices(times: Sequence[float], duration_s: float, bucket_s: float, count: int) -> list[list[int]]:
     """为主机端 RMS 数组构建稳定分桶索引。"""
-    if _cython_backend is None:
-        return _fallback_round2.audio_bucket_indices(times, duration_s, bucket_s, count)
-    return _cython_backend.audio_bucket_indices(_float64_contiguous(times), duration_s, bucket_s, count)
+    if _rust_backend is not None:
+        return _rust_backend.audio_bucket_indices(_float64_contiguous(times), duration_s, bucket_s, count)
+    if _cython_backend is not None:
+        return _cython_backend.audio_bucket_indices(_float64_contiguous(times), duration_s, bucket_s, count)
+    return _fallback_round2.audio_bucket_indices(times, duration_s, bucket_s, count)
 
 
 def consecutive_repeat_details(text: str) -> tuple[int, int, int]:
@@ -215,9 +219,11 @@ def review_text_statistics(text: str, hotwords: list[str] | None = None) -> tupl
 
 def pcm16_statistics(raw: bytes) -> tuple[int, int, int]:
     """在独立 CPU 内核中汇总 PCM16，不接收设备张量或执行文件 I/O。"""
-    if _cython_backend is None:
-        return _fallback_round2.pcm16_statistics(raw)
-    return _cython_backend.pcm16_statistics(raw)
+    if _rust_backend is not None:
+        return _rust_backend.pcm16_statistics(raw)
+    if _cython_backend is not None:
+        return _cython_backend.pcm16_statistics(raw)
+    return _fallback_round2.pcm16_statistics(raw)
 
 
 def audio_peak_offsets(
@@ -229,15 +235,23 @@ def audio_peak_offsets(
     min_prominence: float = 0.15,
 ) -> list[float]:
     """选择按能量排序且彼此分离的局部峰值。"""
-    if _cython_backend is None:
-        return _fallback_round2.audio_peak_offsets(times, rms, limit, min_distance_s, min_prominence)
-    return _cython_backend.audio_peak_offsets(
-        _float64_contiguous(times),
-        _float64_contiguous(rms),
-        limit,
-        min_distance_s,
-        min_prominence,
-    )
+    if _rust_backend is not None:
+        return _rust_backend.audio_peak_offsets(
+            _float64_contiguous(times),
+            _float64_contiguous(rms),
+            limit,
+            min_distance_s,
+            min_prominence,
+        )
+    if _cython_backend is not None:
+        return _cython_backend.audio_peak_offsets(
+            _float64_contiguous(times),
+            _float64_contiguous(rms),
+            limit,
+            min_distance_s,
+            min_prominence,
+        )
+    return _fallback_round2.audio_peak_offsets(times, rms, limit, min_distance_s, min_prominence)
 
 
 def find_silence_ranges(
@@ -248,22 +262,31 @@ def find_silence_ranges(
     min_silence_s: float = 0.3,
 ) -> list[tuple[float, float]]:
     """从 RMS 包络中提取连续静音区间。"""
-    if _cython_backend is None:
-        return _fallback_round2.find_silence_ranges(times, rms, threshold_ratio, min_silence_s)
-    return _cython_backend.find_silence_ranges(
-        _float64_contiguous(times),
-        _float64_contiguous(rms),
-        threshold_ratio,
-        min_silence_s,
-    )
+    if _rust_backend is not None:
+        return _rust_backend.find_silence_ranges(
+            _float64_contiguous(times),
+            _float64_contiguous(rms),
+            threshold_ratio,
+            min_silence_s,
+        )
+    if _cython_backend is not None:
+        return _cython_backend.find_silence_ranges(
+            _float64_contiguous(times),
+            _float64_contiguous(rms),
+            threshold_ratio,
+            min_silence_s,
+        )
+    return _fallback_round2.find_silence_ranges(times, rms, threshold_ratio, min_silence_s)
 
 
 def robust_relative_uplift(current: float, history: Sequence[float]) -> float:
     """按当前场次历史计算稳健相对增幅。"""
-    if _cython_backend is None:
-        return _fallback_round2.robust_relative_uplift(current, history)
     values = history if isinstance(history, (list, tuple)) else _float64_contiguous(history)
-    return _cython_backend.robust_relative_uplift(current, values)
+    if _rust_backend is not None:
+        return float(_rust_backend.robust_relative_uplift(current, values))
+    if _cython_backend is not None:
+        return _cython_backend.robust_relative_uplift(current, values)
+    return _fallback_round2.robust_relative_uplift(current, history)
 
 
 def danmaku_text_features(
@@ -290,9 +313,11 @@ def danmaku_baseline_rate(ts_seconds: list[float], bucket_s: float = 10.0) -> tu
     """按固定秒数分桶并返回弹幕速率中位数和样本总数。"""
     if len(ts_seconds) < 10:
         return 0.0, 0
-    if _cython_backend is None:
-        return _fallback_round2.danmaku_baseline_rate(ts_seconds, bucket_s)
-    return _cython_backend.danmaku_baseline_rate(ts_seconds, bucket_s)
+    if _rust_backend is not None:
+        return _rust_backend.danmaku_baseline_rate(ts_seconds, bucket_s)
+    if _cython_backend is not None:
+        return _cython_backend.danmaku_baseline_rate(ts_seconds, bucket_s)
+    return _fallback_round2.danmaku_baseline_rate(ts_seconds, bucket_s)
 
 
 def group_srt_blocks(
@@ -305,24 +330,35 @@ def group_srt_blocks(
     duration_s: float | None = None,
 ) -> str:
     """把词级条目聚合为 SRT 字幕块。"""
-    if _cython_backend is None:
-        return _fallback_round2.group_srt_blocks(
-            words,
-            max_chars,
-            min_display_ms,
-            max_display_ms,
-            line_gap_ms,
-            duration_s=duration_s,
+    if _rust_backend is not None:
+        return str(
+            _rust_backend.group_srt_blocks(
+                words,
+                max_chars,
+                min_display_ms,
+                max_display_ms,
+                line_gap_ms,
+                duration_s=duration_s,
+            )
         )
-    return str(
-        _cython_backend.group_srt_blocks(
-            words,
-            max_chars,
-            min_display_ms,
-            max_display_ms,
-            line_gap_ms,
-            duration_s=duration_s,
+    if _cython_backend is not None:
+        return str(
+            _cython_backend.group_srt_blocks(
+                words,
+                max_chars,
+                min_display_ms,
+                max_display_ms,
+                line_gap_ms,
+                duration_s=duration_s,
+            )
         )
+    return _fallback_round2.group_srt_blocks(
+        words,
+        max_chars,
+        min_display_ms,
+        max_display_ms,
+        line_gap_ms,
+        duration_s=duration_s,
     )
 
 

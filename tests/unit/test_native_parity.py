@@ -427,15 +427,13 @@ class TestDanmakuBaseline:
 
 
 class TestCythonRound2Parity:
-    """当前环境生成 Cython 扩展时，必须与 Python 参考实现保持一致。"""
+    """当前环境生成统一 Rust 扩展时，数值、音频与字幕热点必须与 Python 参考实现保持一致。"""
 
     @staticmethod
     def _native_module() -> ModuleType | None:
-        try:
-            from app.accelerators import _cython_speedups
-        except ImportError:
-            return None
-        return _cython_speedups
+        from app.accelerators import dispatcher
+
+        return dispatcher._rust_backend
 
     def test_epoch_danmaku_buckets_match_fallback(self) -> None:
         """Unix epoch 秒不得因 float32 收窄破坏十秒分桶。"""

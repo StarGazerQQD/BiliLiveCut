@@ -23,6 +23,7 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+mod numeric_audio;
 mod repeat;
 mod text_match;
 
@@ -526,6 +527,14 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(text_match::fast_cosine_similarity, m)?)?;
     m.add_function(wrap_pyfunction!(text_match::danmaku_sentiment_statistics, m)?)?;
     m.add_function(wrap_pyfunction!(repeat::consecutive_repeat_details, m)?)?;
+    m.add_function(wrap_pyfunction!(numeric_audio::pcm16_statistics, m)?)?;
+    m.add_function(wrap_pyfunction!(numeric_audio::interval_conflicts, m)?)?;
+    m.add_function(wrap_pyfunction!(numeric_audio::audio_bucket_indices, m)?)?;
+    m.add_function(wrap_pyfunction!(numeric_audio::audio_peak_offsets, m)?)?;
+    m.add_function(wrap_pyfunction!(numeric_audio::find_silence_ranges, m)?)?;
+    m.add_function(wrap_pyfunction!(numeric_audio::robust_relative_uplift, m)?)?;
+    m.add_function(wrap_pyfunction!(numeric_audio::danmaku_baseline_rate, m)?)?;
+    m.add_function(wrap_pyfunction!(numeric_audio::group_srt_blocks, m)?)?;
     m.add_function(wrap_pyfunction!(cluster_similarity_matrix, m)?)?;
     m.add_function(wrap_pyfunction!(danmaku_text_features, m)?)?;
     m.add_function(wrap_pyfunction!(cluster_groups, m)?)?;
