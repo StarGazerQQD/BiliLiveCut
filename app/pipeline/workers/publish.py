@@ -66,11 +66,12 @@ def _generate_attempt_token() -> str:
     return uuid.uuid4().hex[:16]
 
 
-def _atomic_claim_upload_task(db: Session, upload_task_id: int, worker_id: str) -> int | None:
+def _atomic_claim_upload_task(
+    db: Session, upload_task_id: int, worker_id: str, *, retry_generation: int | None = None
+) -> int | None:
     """原子占用 UploadTask — 使用条件 SQL UPDATE。
 
-    只有 status IN (QUEUED, FAILED_RETRYABLE) 且 claimed_by IS NULL
-    的 upload_task 才能被占用。
+    永久失败只能由明确的人工重试领取，且代次必须与用户操作时一致。
 
     :param db: SQLModel Session。
     :param upload_task_id: UploadTask ID。
@@ -86,7 +87,13 @@ def _atomic_claim_upload_task(db: Session, upload_task_id: int, worker_id: str) 
                claimed_by = :worker_id,
                publish_generation = publish_generation + 1
                WHERE id = :task_id
-               AND status IN ('queued', 'failed', 'failed_retryable')
+               AND (status IN ('queued', 'failed', 'failed_retryable')
+                    OR (status = 'failed_permanent' AND publish_generation = :retry_generation
+                        AND coalesce(remote_id, '') = ''))
+               AND NOT EXISTS (
+                   SELECT 1 FROM final_clips c WHERE c.id = upload_tasks.clip_id
+                   AND c.status IN ('published', 'rejected')
+               )
                AND (claimed_by IS NULL OR claimed_by = '')
                AND NOT EXISTS (
                    SELECT 1 FROM upload_tasks other
@@ -96,7 +103,7 @@ def _atomic_claim_upload_task(db: Session, upload_task_id: int, worker_id: str) 
                )
                RETURNING publish_generation"""
         ),
-        params={"worker_id": worker_id, "task_id": upload_task_id},
+        params={"worker_id": worker_id, "task_id": upload_task_id, "retry_generation": retry_generation},
     )
     row = result.fetchone()
     if row is None:
@@ -174,6 +181,7 @@ def prepare_upload_attempt(
     *,
     task_lease: TaskLease | None = None,
     job_attempt: JobAttempt | None = None,
+    retry_generation: int | None = None,
 ) -> dict[str, Any]:
     """为 Web、CLI 和 Worker 原子领取同一上传任务并持久化请求前记录。"""
     from app.publishing.uploader import precheck_clip
@@ -207,13 +215,18 @@ def prepare_upload_attempt(
             select(UploadAttempt).where(
                 UploadAttempt.clip_id == clip_id,
                 UploadAttempt.status.in_(
-                    ["prepared", "in_progress", "remote_result_unknown", "reconciliation_required"]
+                    ["prepared", "in_progress", "remote_result_unknown", "reconciliation_required", "success"]
                 ),
             )
         ).first()
         if blocked is not None:
             return {"error": "上传执行中或需要核对平台结果，不能重复发起", "permanent": False}
-        if upload_task.status not in {"queued", "failed", "failed_retryable"}:
+        retry_permanent = (
+            upload_task.status == "failed_permanent"
+            and upload_task.publish_generation == retry_generation
+            and not upload_task.remote_id
+        )
+        if upload_task.status not in {"queued", "failed", "failed_retryable"} and not retry_permanent:
             return {"error": f"上传任务不能领取: {upload_task.status}", "permanent": True}
         clip = db.get(FinalClip, clip_id)
         if clip is None:
@@ -221,18 +234,19 @@ def prepare_upload_attempt(
             upload_task.last_error = "切片不存在"
             db.add(upload_task)
             return {"error": "切片不存在", "permanent": True}
+        if clip.status in {ClipStatus.REJECTED, ClipStatus.PUBLISHED}:
+            return {"error": "成片已被拒绝或发布", "permanent": True}
         if precheck is None or not precheck.ok:
-            upload_task.status = UploadStatus.SKIPPED
+            if not retry_permanent:
+                upload_task.status = UploadStatus.SKIPPED
             upload_task.last_error = ";".join(precheck.reasons) if precheck is not None else "切片不存在"
             db.add(upload_task)
             return {"error": upload_task.last_error, "permanent": True}
-        if clip.status == ClipStatus.REJECTED:
-            return {"error": "成片已被拒绝", "permanent": True}
         assert file_proof is not None
         fingerprint = file_proof.fingerprint(clip)
         if fingerprint != prepared_fingerprint:
             return {"error": "上传预检期间成片内容或文案发生改变", "permanent": True}
-        generation = _atomic_claim_upload_task(db, upload_task_id, worker_id)
+        generation = _atomic_claim_upload_task(db, upload_task_id, worker_id, retry_generation=retry_generation)
         if generation is None:
             return {"error": "同一成片的上传已被占用", "permanent": False}
         attempt = UploadAttempt(
@@ -371,8 +385,8 @@ def execute_remote_upload(
                 not current_bool(db, "biliup_enabled") or uploader.name != binding.uploader or uploader.name == "manual"
             ):
                 error = "自动上传设置已改变，当前尝试不能发送"
-            elif clip is None or clip.status == ClipStatus.REJECTED:
-                error = "成片不存在或已被拒绝"
+            elif clip is None or clip.status in {ClipStatus.REJECTED, ClipStatus.PUBLISHED}:
+                error = "成片不存在、已被拒绝或已发布"
             elif file_proof is None or file_proof.fingerprint(clip) != attempt.request_fingerprint:
                 error = "上传内容或文案与准备时的请求指纹不一致"
             else:

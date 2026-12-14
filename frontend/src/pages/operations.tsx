@@ -241,7 +241,11 @@ export function UploadsPage() {
                         查看平台稿件
                       </ExternalLink>
                     ) : null}
-                    {/failed|retry/.test(text(item.status || item.stage)) && (
+                    {[
+                      "failed",
+                      "failed_retryable",
+                      "failed_permanent",
+                    ].includes(text(item.status || item.stage)) && (
                       <ConfirmButton
                         title="重试上传？"
                         description="如果平台结果不明确，请先核对稿件，避免重复投稿。"

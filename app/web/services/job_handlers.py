@@ -134,7 +134,7 @@ def _retry_upload(context: JobContext, payload: dict[str, Any]) -> dict[str, Any
 
     context.report(10, "正在重新执行上传")
     context.check_cancelled()
-    task = process_upload_task(int(payload["upload_task_id"]), job_attempt=context.token)
+    task = process_upload_task(int(payload["upload_task_id"]), job_attempt=context.token, explicit_retry=True)
     context.check_cancelled()
     if task.status != "success":
         raise RuntimeError(

@@ -101,7 +101,7 @@ async def retry_upload(task_id: int) -> dict[str, Any]:
     """
     from app.publishing.uploader import process_upload_task
 
-    task = await asyncio.to_thread(process_upload_task, task_id)
+    task = await asyncio.to_thread(process_upload_task, task_id, explicit_retry=True)
     return {"task_id": task.id, "status": task.status, "error": task.last_error}
 
 
