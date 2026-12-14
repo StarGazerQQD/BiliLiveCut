@@ -129,25 +129,41 @@ def iter_active_jobs_in_session(db: Session) -> Iterator[JobData]:
             yield job
 
 
-def has_blocking_active_jobs(db: Session) -> bool:
+def has_blocking_active_jobs(db: Session, maintenance: JobAttempt | None = None) -> bool:
     """检查是否存在活动或损坏的 Web 作业（供原片自动清理快照安全拦截使用）。"""
-    for job_id, payload_json in db.exec(
-        select(WebJobRecord.job_id, WebJobRecord.payload_json).execution_options(yield_per=128)
-    ):
+    authorized = maintenance is None
+    for row in db.exec(select(WebJobRecord).execution_options(yield_per=128)):
         try:
-            payload = json.loads(payload_json)
-        except json.JSONDecodeError:
-            logger.warning("原片清理暂停：Web 作业记录损坏 job_id={}。", job_id)
+            payload = decode_job(row.payload_json)
+        except ValueError:
+            logger.warning("原片清理暂停：Web 作业记录损坏 job_id={}。", row.job_id)
             return True
-        if not isinstance(payload, dict) or payload.get("status") in ACTIVE:
+        if (row.job_id, row.job_type, row.status, row.attempt) != (
+            payload["id"],
+            payload["type"],
+            payload["status"],
+            payload["attempt"],
+        ):
             return True
-    for row in db.exec(select(AppSetting).where(AppSetting.key_prefix(_PREFIX)).execution_options(yield_per=128)):
+        if (
+            maintenance is not None
+            and row.job_id == maintenance.job_id
+            and row.attempt == maintenance.number
+            and row.job_type == "disk_maintenance"
+            and row.status == "running"
+        ):
+            authorized = True
+        elif row.status in ACTIVE:
+            return True
+    if not authorized:
+        return True
+    for legacy in db.exec(select(AppSetting).where(AppSetting.key_prefix(_PREFIX)).execution_options(yield_per=128)):
         try:
-            payload = json.loads(row.value)
-        except json.JSONDecodeError:
-            logger.warning("原片清理暂停：Web 作业记录损坏 key={}。", row.key)
+            payload = decode_job(legacy.value)
+        except ValueError:
+            logger.warning("原片清理暂停：Web 作业记录损坏 key={}。", legacy.key)
             return True
-        if not isinstance(payload, dict) or payload.get("status") in ACTIVE:
+        if payload["status"] in ACTIVE or legacy.key != _PREFIX + payload["id"]:
             return True
     return False
 

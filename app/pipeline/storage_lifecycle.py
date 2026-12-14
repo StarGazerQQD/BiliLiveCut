@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from sqlmodel import Session
 
     from app.db.entities import FinalClip
+    from app.jobs.context import JobContext
 
 
 def _safe_unlink(disk_path: str, allowed_root: Path) -> bool:
@@ -235,16 +236,16 @@ def should_stop_recording() -> bool:
     return False
 
 
-def cleanup_old_raw_files(retention_days: int | None = None) -> int:
+def cleanup_old_raw_files(retention_days: int | None = None, *, maintenance: JobContext | None = None) -> int:
     """取得媒体独占门后读取快照，在数据库事务外清理原始分段。"""
     with media_cleanup_scope() as acquired:
         if not acquired or media_in_use():
             logger.info("原片清理暂停：媒体操作仍在使用源文件。")
             return 0
-        return _cleanup_old_raw_files(retention_days)
+        return _cleanup_old_raw_files(retention_days, maintenance)
 
 
-def _cleanup_old_raw_files(retention_days: int | None) -> int:
+def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext | None) -> int:
     """按数据库引用清理已结束且无活动任务的原始分段，保留未知文件。"""
     from datetime import UTC, datetime, timedelta
 
@@ -280,7 +281,7 @@ def _cleanup_old_raw_files(retention_days: int | None) -> int:
         from app.db.job_store import has_blocking_active_jobs
 
         # Web 作业可跨场次引用媒体，活动期间保守地停止自动原始文件清理。
-        if has_blocking_active_jobs(db):
+        if has_blocking_active_jobs(db, maintenance.token if maintenance else None):
             return 0
         protected_values = {
             value for value in db.exec(select(FinalClip.file_path).execution_options(yield_per=512)) if value
@@ -394,6 +395,12 @@ def _cleanup_old_raw_files(retention_days: int | None) -> int:
         if not file.is_file() or resolved in protected_paths or shared_sources.get(resolved, set()) - {session_id}:
             continue
         # 独占门保护引用快照；文件系统访问不再持有业务数据库事务。
+        if maintenance is not None:
+            from app.db.job_store import require_running
+
+            with get_session() as db:
+                require_running(db, maintenance.token)
+            maintenance.check_cancelled()
         if _safe_unlink(raw_path, allowed_roots[session_id]):
             cleaned += 1
             if cleaned >= 100:
@@ -477,7 +484,7 @@ def _cleanup_rejected_candidates() -> int:
     return cleanup_batch(clips_dir())
 
 
-def run_disk_maintenance(*, cleanup: bool = True) -> dict:
+def run_disk_maintenance(*, cleanup: bool = True, maintenance: JobContext | None = None) -> dict:
     """执行一次磁盘维护(清理 + 检查)。
 
     建议每 60 分钟调用一次。
@@ -498,7 +505,9 @@ def run_disk_maintenance(*, cleanup: bool = True) -> dict:
         from app.db.runtime_logs import prune_runtime_logs
 
         result["cleaned_logs"] = prune_runtime_logs()
-        result["cleaned_raw"] = cleanup_old_raw_files()
+        result["cleaned_raw"] = cleanup_old_raw_files(maintenance=maintenance)
+        if maintenance is not None:
+            maintenance.check_cancelled()
         result["cleaned_rejected"] = cleanup_rejected_candidates()
 
     # 安全检查。

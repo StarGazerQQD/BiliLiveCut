@@ -39,6 +39,47 @@ def seed_media() -> tuple[int, int, Path]:
     return 7, 1, path
 
 
+def test_disk_maintenance_only_excludes_its_own_running_attempt(temp_db: None) -> None:
+    from app.db import job_store
+    from app.jobs.context import JobContext
+    from app.jobs.contracts import JobAttempt, JobCancelled
+    from app.web.services.job_handlers import _run_disk_maintenance
+    from tests.integration.test_sqlite_evolution_t3_1 import _sample_job
+
+    _, _, path = seed_media()
+    job = _sample_job("a" * 32)
+    job.update(
+        type="disk_maintenance",
+        label="磁盘维护",
+        payload={},
+        dedup_key="disk-maintenance",
+        progress=0,
+        status="queued",
+        message="等待执行",
+        result=None,
+        started_at=None,
+        finished_at=None,
+    )
+    cancel = Event()
+    context = JobContext(job["id"], cancel)
+    job_store.register(job)
+    job_store.claim(context.token)
+    with get_session() as db:
+        assert job_store.has_blocking_active_jobs(db)
+        assert job_store.has_blocking_active_jobs(db, JobAttempt(job["id"], 2))
+        assert not job_store.has_blocking_active_jobs(db, context.token)
+    cancel.set()
+    with pytest.raises(JobCancelled):
+        storage_lifecycle.cleanup_old_raw_files(maintenance=context)
+    assert path.exists()
+    cancel.clear()
+    result = _run_disk_maintenance(context, {})
+    job_store.finish(context.token, result)
+    assert result["cleaned_raw"] == 1
+    assert not path.exists()
+    assert storage_lifecycle.cleanup_old_raw_files() == 0
+
+
 def _hold_shared_in_child(root: str, pipe: ProcessConnection) -> None:
     lock = ReadWriteLock(Path(root) / ".media-references.lock", is_singleton=False)
     try:

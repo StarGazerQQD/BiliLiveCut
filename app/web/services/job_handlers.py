@@ -194,7 +194,7 @@ def _run_disk_maintenance(context: JobContext, payload: dict[str, Any]) -> dict[
     _ = payload
     context.report(10, "正在扫描并清理过期录制与临时文件")
     context.check_cancelled()
-    result = run_disk_maintenance()
+    result = run_disk_maintenance(maintenance=context)
     context.check_cancelled()
     context.report(100, "磁盘空间维护完成")
     return dict(result)

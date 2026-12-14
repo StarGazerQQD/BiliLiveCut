@@ -208,10 +208,6 @@ async def test_long_running_write_endpoints_run_via_web_job_manager(
         lambda tid: {"title": f"合集标题-{tid}", "description": "精彩看点", "tags": ["高能"]},
     )
     monkeypatch.setattr(
-        "app.pipeline.storage_lifecycle.run_disk_maintenance",
-        lambda: {"status": "cleaned", "freed_bytes": 2048},
-    )
-    monkeypatch.setattr(
         "app.publishing.uploader.enqueue_and_upload",
         lambda cid, **_kw: UploadTask(id=upload_task_id, clip_id=cid, uploader="biliup", status="success"),
     )
@@ -271,6 +267,6 @@ async def test_long_running_write_endpoints_run_via_web_job_manager(
             assert final_jobs[r_trend.json()["job"]["id"]]["result"]["saved"] == 3
             assert final_jobs[r_cluster.json()["job"]["id"]]["result"]["topic_count"] == 1
             assert final_jobs[r_copy.json()["job"]["id"]]["result"]["title"] == f"合集标题-{topic_id}"
-            assert final_jobs[r_disk.json()["job"]["id"]]["result"]["freed_bytes"] == 2048
+            assert final_jobs[r_disk.json()["job"]["id"]]["result"]["cleaned_raw"] == 0
     finally:
         await web_job_manager.stop()
