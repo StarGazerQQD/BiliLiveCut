@@ -14,7 +14,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
 from multiprocessing.connection import Connection
 from multiprocessing.process import BaseProcess
@@ -122,6 +122,7 @@ def _asr_child(connection: Connection) -> None:
     from app.analysis.transcription.progress import set_progress_sink
     from app.analysis.transcription.remote import RemoteCheckpoint, RemoteChunk
     from app.core.config import Settings
+    from app.core.resource_governor import current_budget, recording_activity_scope
     from app.core.runtime_settings import publish_settings, settings_scope
     from app.core.sanitize import sanitize_diagnostic
 
@@ -192,11 +193,13 @@ def _asr_child(connection: Connection) -> None:
             publish_settings(values, {})
             with (
                 settings_scope(fresh=True, refresh=False),
+                recording_activity_scope() if request.get("recording_active") else nullcontext(),
                 logger.contextualize(**request["context"]),
                 device_failure_context(
                     failures, lambda failure, emit=emit: emit("device_failure", failure=failure.model_dump())
                 ),
             ):
+                budget = current_budget()
                 model_pool.cleanup_idle()
                 if request.get("operation") == "preload":
                     preload_models(refresh=False)
@@ -213,6 +216,13 @@ def _asr_child(connection: Connection) -> None:
                         request["audio_path"], request.get("initial_prompt"), checkpoint=checkpoint
                     )
                     result.metadata.setdefault("audio_evidence", request["audio_evidence"])
+                    result.metadata["worker_budget"] = {
+                        "profile": budget.effective_profile,
+                        "recording_active": budget.recording_active,
+                        "batch_size": budget.asr_batch_size,
+                        "cpu_threads": budget.cpu_threads,
+                        "gpu_duty_cycle_pct": budget.gpu_duty_cycle_pct,
+                    }
                 model_pool.cleanup_idle()
                 last_models = model_pool.infos()
                 emit(
@@ -416,6 +426,7 @@ class ASRProcessPool:
         from app.analysis.asr_metrics import measure_time
         from app.core.config import Settings
         from app.core.resource_budget import asr_has_reservation, asr_slot_limit
+        from app.core.resource_governor import is_recording_active
         from app.core.runtime_settings import process_settings
 
         config = Settings.model_validate(request["settings"])
@@ -512,6 +523,13 @@ class ASRProcessPool:
                     slot.ready = True
                 elif not slot.process.is_alive():
                     raise ASRProcessExitError(f"ASR child startup failed exitcode={slot.process.exitcode}")
+            # 排队期间档位和录制状态可能变化，仅刷新性能选项，保留原任务模型与连接快照。
+            latest = process_settings().model_dump(mode="json")
+            request["settings"] = {
+                **request["settings"],
+                **{key: value for key, value in latest.items() if key.startswith("performance_")},
+            }
+            request["recording_active"] = is_recording_active()
             slot.outgoing.put(request)
             while True:
                 self._check(deadline, check_cancelled, slot.stage)

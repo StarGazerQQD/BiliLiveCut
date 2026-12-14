@@ -798,8 +798,11 @@ def test_real_child_returns_silence_with_cpu_vad_without_model_download(
     pcm_wav: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from app.analysis.transcription.isolated import IsolatedPipeline
+    from app.core.resource_governor import recording_activity_scope
 
     monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
+    monkeypatch.setattr(settings, "performance_profile", "turbo")
+    monkeypatch.setattr(settings, "performance_auto_eco_on_recording", True)
     pool = ASRProcessPool()
     try:
         result = IsolatedPipeline(pool=pool, context={"task_id": 159, "session_id": 1}).transcribe(str(pcm_wav))
@@ -808,6 +811,15 @@ def test_real_child_returns_silence_with_cpu_vad_without_model_download(
         assert result.metadata["audio_evidence"]["duration_s"] == 8.336
         assert result.metadata["audio_evidence"]["sample_count"] == 133376
         process = pool._slots[0].process
+        assert result.metadata["worker_budget"]["profile"] == "turbo"
+        pipeline = IsolatedPipeline(pool=pool, context={"task_id": 160})
+        with recording_activity_scope():
+            eco = pipeline.transcribe(str(pcm_wav)).metadata["worker_budget"]
+            assert eco["recording_active"] and eco["profile"] == "eco" and eco["batch_size"] == 1
+        monkeypatch.setattr(settings, "performance_asr_batch_size", 3)
+        after = pipeline.transcribe(str(pcm_wav)).metadata["worker_budget"]
+        assert not after["recording_active"] and after["profile"] == "turbo" and after["batch_size"] == 3
+        assert pool._slots[0].process is process
     finally:
         pool.shutdown(0)
     assert process.exitcode == 0

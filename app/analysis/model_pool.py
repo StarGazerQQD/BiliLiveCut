@@ -24,6 +24,7 @@ class _Entry:
     last_used: float = 0.0
     loaded_at: float | None = None
     load_duration: float | None = None
+    auxiliary_threads: int | None = None
     device: str = "cpu"
     keep_loaded: bool = False
 
@@ -51,6 +52,9 @@ class ModelPool:
     def use(self, role: str, identity: str, loader: Callable[[], object]) -> Iterator[object]:
         """获取推理许可；降并发不取消正在执行的任务，异常也会释放名额。"""
         fingerprint = _fingerprint()
+        threads = (
+            min(4, resource_governor.current_budget(sync_native=False).cpu_threads) if role == "auxiliary" else None
+        )
         with self._condition:
             while sum(entry.active for entry in self._entries if entry.role == role) >= getattr(
                 process_settings(), f"asr_{role}_max_concurrency"
@@ -64,6 +68,7 @@ class ModelPool:
                     and item.role == role
                     and item.identity == identity
                     and item.fingerprint == fingerprint
+                    and item.auxiliary_threads == threads
                 ),
                 None,
             )
@@ -72,6 +77,7 @@ class ModelPool:
                     role,
                     identity,
                     fingerprint,
+                    auxiliary_threads=threads,
                     device=getattr(settings, f"asr_{role}_device"),
                     keep_loaded=getattr(settings, f"asr_{role}_keep_loaded"),
                 )
@@ -123,6 +129,7 @@ class ModelPool:
                 and (
                     force
                     or entry.fingerprint not in live_fingerprints
+                    or (entry.auxiliary_threads is not None and entry.auxiliary_threads != min(4, budget.cpu_threads))
                     or (
                         (eco_active or not getattr(process_settings(), f"asr_{entry.role}_keep_loaded"))
                         and timeout > 0
