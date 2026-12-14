@@ -15,6 +15,7 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlmodel import select
@@ -610,4 +611,9 @@ def test_performance_profile_hot_switch_with_recording_backoff_asr_and_clipping_
     assert custom_budget.gpu_duty_cycle_pct == 50
     assert custom_budget.process_priority == "below_normal"
     assert resource_governor.ffmpeg_thread_args(custom_budget) == ["-threads", "2"]
-    assert abs(resource_governor.throttle_gpu_duty_cycle(0.05, budget=custom_budget) - 0.05) < 0.03
+    # 只替换时钟边界，避免宿主调度延迟影响占空比计算与实际休眠请求的断言。
+    pauses: list[float] = []
+    clock = SimpleNamespace(monotonic=lambda: sum(pauses), sleep=pauses.append)
+    monkeypatch.setattr(resource_governor, "time", clock)
+    assert resource_governor.throttle_gpu_duty_cycle(0.05, budget=custom_budget) == pytest.approx(0.05)
+    assert pauses == pytest.approx([0.05])
