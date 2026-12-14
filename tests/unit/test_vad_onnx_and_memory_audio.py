@@ -168,22 +168,32 @@ def test_local_asr_pipeline_shares_memory_audio_with_zero_temp_files_or_memmap(
         for samples in inputs:
             assert isinstance(samples, torch.Tensor) and samples.ndim == 1
             lengths.append(samples.numel())
+            samples.fill_(1)
         batch_lengths.append(lengths)
         return [
             {"text": f"第{i}段零落盘内存共享转写完成，主播正在演示第{i}关卡战术细节。"}
             for i in range(1, len(inputs) + 1)
         ]
 
+    auxiliary_windows: list[np.ndarray] = []
+
+    def read_window(**kwargs: object) -> list[dict[str, str]]:
+        window = kwargs["input"]
+        assert isinstance(window, np.ndarray) and window.flags.writeable
+        auxiliary_windows.append(window)
+        return [{"text": "<|Laughter|>"}]
+
     def fake_auto_model(**kwargs: object) -> object:
         model_name = str(kwargs.get("model", ""))
         if "SenseVoice" in model_name or "sensevoice" in model_name:
-            return SimpleNamespace(generate=lambda **_kw: [{"text": "<|Laughter|>"}])
+            return SimpleNamespace(generate=read_window)
         return SimpleNamespace(generate=fake_nano_generate)
 
     monkeypatch.setitem(sys.modules, "funasr", SimpleNamespace(AutoModel=fake_auto_model))
 
     result = ASRPipeline().transcribe(str(wav_path))
     assert batch_lengths == [[16000 * 10, 16000 * 30, 16000 * 30]]
+    np.testing.assert_array_equal(np.concatenate(auxiliary_windows), pcm.astype(np.float32) / 32768)
     assert "零落盘内存共享" in result.text
     assert result.metadata["sensevoice_status"] == "available"
     assert any(ev.event_type == "laughter" for ev in result.emotions)

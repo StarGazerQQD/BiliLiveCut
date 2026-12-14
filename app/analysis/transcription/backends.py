@@ -243,7 +243,10 @@ class FunASRBackend:
                 stop = min(start + window, len(samples))
                 win_t0 = time.monotonic()
                 with measure_time("sensevoice_generate"):
-                    response = sv.generate(input=samples[start:stop], language="auto")
+                    segment = samples[start:stop]
+                    response = sv.generate(
+                        input=segment if segment.flags.writeable else segment.copy(), language="auto"
+                    )
                 win_elapsed = time.monotonic() - win_t0
                 if (
                     not isinstance(response, list)

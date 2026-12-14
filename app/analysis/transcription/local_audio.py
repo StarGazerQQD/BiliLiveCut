@@ -56,7 +56,11 @@ def _stage_batch_slices(
 ) -> list[tuple[NDArray[np.float32], float, float]]:
     """在后台生产者线程中预先物化下一批次的连续 ``float32`` 切片。"""
     return [
-        (np.ascontiguousarray(samples[spec.begin : spec.stop], dtype=np.float32), spec.start_s, spec.end_s)
+        (
+            np.require(samples[spec.begin : spec.stop], dtype=np.float32, requirements=["C", "W"]),
+            spec.start_s,
+            spec.end_s,
+        )
         for spec in batch
     ]
 
@@ -145,7 +149,7 @@ def transcribe_local_audio(
 
         if len(batches) <= 1:
             if batches:
-                first_staged = [(samples[s.begin : s.stop], s.start_s, s.end_s) for s in batches[0]]
+                first_staged = _stage_batch_slices(samples, batches[0])
                 _consume_staged(batches[0], first_staged)
         else:
             # 双缓冲生产者-消费者：GPU 推理当前 batch 时，后台线程并行预切并物化下一 batch 连续内存块
