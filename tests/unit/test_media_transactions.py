@@ -132,6 +132,30 @@ def test_slow_cleanup_releases_business_database_and_serializes_orphan_recovery(
         assert db.exec(select(SegmentTask)).one().stage == TaskStatus.RECORDED
 
 
+@pytest.mark.parametrize("failed", [True, False])
+def test_media_registry_cleanup_removes_lock_on_database_failure(temp_db: None, failed: bool) -> None:
+    from sqlalchemy import text
+    from sqlalchemy.exc import IntegrityError
+
+    from app.core.media_usage import media_in_use, media_operation
+
+    with get_session() as db:
+        db.execute(
+            text(
+                "CREATE TRIGGER block_delete BEFORE DELETE ON app_settings "
+                "WHEN OLD.key LIKE 'media_usage:%' BEGIN SELECT RAISE(ABORT, 'busy'); END"
+            )
+        )
+    with pytest.raises(ValueError if failed else IntegrityError, match="original" if failed else "busy"):
+        with media_operation():
+            if failed:
+                raise ValueError("original")
+    assert not list((storage_root() / ".media_usage").glob("*.lock"))
+    with get_session() as db:
+        db.execute(text("DROP TRIGGER block_delete"))
+    assert not media_in_use()
+
+
 def test_shared_media_operations_can_overlap_and_prevent_cleanup(temp_db: None) -> None:
     seed_media()
     entered, release = Event(), Event()
