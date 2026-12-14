@@ -4,7 +4,7 @@
 
 * Schema 由当前 SQLModel/SQLAlchemy 模型确定性创建;
 * 使用 SHA-256 指纹 + 数据库格式版本双重验证一致性;
-* 数据库不存在时创建; 存在的数据库仅在精确匹配时启动;
+* 数据库不存在时创建，符合条件的本地 Schema 6 文件先备份并在事务内升级;
 * 任何校验失败均阻止应用启动。
 
 应用版本仅记录创建来源，不决定格式兼容性；不提供不兼容格式的自动迁移。
@@ -16,7 +16,8 @@ import hashlib
 import json
 import shutil
 import sqlite3
-from contextlib import ExitStack, closing
+from collections.abc import Callable
+from contextlib import AbstractContextManager, ExitStack, closing, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -24,7 +25,7 @@ from uuid import uuid4
 
 from loguru import logger
 from sqlalchemy import DateTime
-from sqlalchemy.engine import URL, make_url
+from sqlalchemy.engine import URL, Connection, make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Field, Session, SQLModel, create_engine
 
@@ -241,7 +242,12 @@ def _compute_model_schema_fingerprint() -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def compute_actual_schema_fingerprint() -> str:
+def _schema_connection(connection: Connection | None) -> AbstractContextManager[Connection]:
+    """迁移校验复用未提交的连接，普通诊断自行管理连接。"""
+    return nullcontext(connection) if connection is not None else _get_engine().connect()
+
+
+def compute_actual_schema_fingerprint(connection: Connection | None = None) -> str:
     """从真实数据库结构计算 Actual Schema 指纹 (V0.1.13)。
 
     使用 PRAGMA 命令读取实际数据库结构, 生成与
@@ -251,7 +257,7 @@ def compute_actual_schema_fingerprint() -> str:
     """
     tables_info: dict[str, dict] = {}
 
-    with _get_engine().connect() as conn:
+    with _schema_connection(connection) as conn:
         # 读取所有用户表
         tables = conn.exec_driver_sql(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
@@ -395,7 +401,7 @@ def create_schema(db: Session) -> None:
 # ── Schema 校验 ───────────────────────────────────────────
 
 
-def validate_schema() -> bool:
+def validate_schema(connection: Connection | None = None) -> bool:
     """校验数据库是否精确符合当前程序 Schema。
 
     校验项:
@@ -411,7 +417,7 @@ def validate_schema() -> bool:
     """
     try:
         # 1. 检查 schema_meta 是否存在
-        with _get_engine().connect() as conn:
+        with _schema_connection(connection) as conn:
             table_check = conn.exec_driver_sql(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_meta'"
             ).fetchone()
@@ -420,7 +426,7 @@ def validate_schema() -> bool:
                 return False
 
         # 2. 读取元信息
-        with Session(_get_engine()) as db:
+        with Session(connection if connection is not None else _get_engine()) as db:
             meta = db.get(SchemaMeta, 1)
             if meta is None:
                 logger.error("schema_meta 中无记录")
@@ -449,25 +455,25 @@ def validate_schema() -> bool:
             return False
 
         # 5. 校验关键索引
-        if not _verify_critical_indexes():
+        if not _verify_critical_indexes(connection):
             logger.error("关键索引校验失败")
             return False
 
         # 6. 校验外键
-        if not _verify_foreign_keys():
+        if not _verify_foreign_keys(connection):
             logger.error("外键约束校验失败")
             return False
 
         # 7. 完整性检查
-        with _get_engine().connect() as conn:
+        with _schema_connection(connection) as conn:
             result = conn.exec_driver_sql("PRAGMA integrity_check").fetchone()
             if result and result[0] != "ok":
                 logger.error("数据库完整性检查失败: {}", result[0])
                 return False
 
         # 8. 验证实际数据库与当前模型具有完全一致的表和列
-        actual_fp = compute_actual_schema_fingerprint()
-        ok, msg = _verify_actual_structure()
+        actual_fp = compute_actual_schema_fingerprint(connection)
+        ok, msg = _verify_actual_structure(connection)
         if not ok:
             logger.error("实际数据库结构不匹配: {}", msg)
             return False
@@ -479,7 +485,7 @@ def validate_schema() -> bool:
         )
 
         # 9. 外键一致性检查
-        with _get_engine().connect() as conn_fk:
+        with _schema_connection(connection) as conn_fk:
             result_fk = conn_fk.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
         if result_fk:
             logger.error("PRAGMA foreign_key_check 失败: {} 个不一致的外键", len(result_fk))
@@ -583,7 +589,7 @@ def _stored_version() -> int:
         return -1
 
 
-def _verify_critical_indexes() -> bool:
+def _verify_critical_indexes(connection: Connection | None = None) -> bool:
     """按精确列集合校验当前 Schema 的全部关键唯一约束。
 
     SQLite 会为表级 ``UniqueConstraint`` 生成不稳定的自动索引名，因此这里只
@@ -631,7 +637,7 @@ def _verify_critical_indexes() -> bool:
 
     all_ok = True
     try:
-        with _get_engine().connect() as conn:
+        with _schema_connection(connection) as conn:
             for table, constraints in expected_unique.items():
                 rows = conn.exec_driver_sql(f"PRAGMA index_list('{table}')").fetchall()
                 actual_unique: set[frozenset[str]] = set()
@@ -668,7 +674,7 @@ def _verify_critical_indexes() -> bool:
     return all_ok
 
 
-def _verify_actual_structure() -> tuple[bool, str]:
+def _verify_actual_structure(connection: Connection | None = None) -> tuple[bool, str]:
     """验证实际数据库与当前模型具有完全一致的表和列。
 
     从 SQLModel metadata 获取预期结构, 与 PRAGMA 读取的实际结构比较。
@@ -681,7 +687,7 @@ def _verify_actual_structure() -> tuple[bool, str]:
         for table in SQLModel.metadata.sorted_tables:
             expected[table.name] = {col.name for col in table.columns}
 
-        with _get_engine().connect() as conn:
+        with _schema_connection(connection) as conn:
             tables = conn.exec_driver_sql(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
             ).fetchall()
@@ -699,7 +705,7 @@ def _verify_actual_structure() -> tuple[bool, str]:
             return False, f"存在未定义表: {unexpected_tables}"
 
         # 检查每个表的列
-        with _get_engine().connect() as conn:
+        with _schema_connection(connection) as conn:
             for tname, expected_cols in expected.items():
                 actual_cols_raw = conn.exec_driver_sql(f"PRAGMA table_info({tname})").fetchall()
                 actual_cols = {row[1] for row in actual_cols_raw}
@@ -715,7 +721,7 @@ def _verify_actual_structure() -> tuple[bool, str]:
         return False, f"结构验证异常: {exc}"
 
 
-def _verify_foreign_keys() -> bool:
+def _verify_foreign_keys(connection: Connection | None = None) -> bool:
     """按列精确校验当前 Schema 的关键外键。"""
     fk_checks = [
         ("clip_variants", "event_id", "highlight_events", "id", "ClipVariant.event_id -> HighlightEvent"),
@@ -759,7 +765,7 @@ def _verify_foreign_keys() -> bool:
 
     all_ok = True
     try:
-        with _get_engine().connect() as conn:
+        with _schema_connection(connection) as conn:
             for table, column, ref_table, ref_column, desc in fk_checks:
                 fk_rows = conn.exec_driver_sql(f"PRAGMA foreign_key_list('{table}')").fetchall()
                 found = any(row[2] == ref_table and row[3] == column and row[4] == ref_column for row in fk_rows)
@@ -778,15 +784,15 @@ def _verify_foreign_keys() -> bool:
 # ── 版本化增量迁移器（带自动备份快照与失败原子回滚） ────────────────
 
 
-def _can_incrementally_migrate_v6(db_path: Path) -> bool:
-    """严格核验待升级库确系完整、指纹未经篡改的 Schema v6 本地文件库。"""
+def _can_incrementally_migrate_v6(db_path: Path, connection: Connection | None = None) -> bool:
+    """检查本地文件身份、v6 元数据、迁移目标表和 SQLite 完整性。"""
     url = _get_engine().url
     if url.get_backend_name() != "sqlite" or not url.database or url.database == ":memory:":
         return False
-    if not db_path.is_file() or db_path.is_symlink():
+    if not db_path.is_file() or db_path.is_symlink() or not db_path.samefile(url.database):
         return False
     try:
-        with _get_engine().connect() as conn:
+        with _schema_connection(connection) as conn:
             has_meta = conn.exec_driver_sql(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_meta'"
             ).fetchone()
@@ -807,8 +813,8 @@ def _can_incrementally_migrate_v6(db_path: Path) -> bool:
                 return False
             integrity = conn.exec_driver_sql("PRAGMA integrity_check").fetchone()
             return bool(integrity and integrity[0] == "ok")
-    except Exception:
-        return False
+    except (SQLAlchemyError, sqlite3.Error) as exc:
+        raise RuntimeError(f"读取迁移前数据库结构失败: {db_path}") from exc
 
 
 def _migrate_v6_to_v7_data(conn: sqlite3.Connection) -> None:
@@ -961,25 +967,15 @@ def _migrate_v6_to_v7_data(conn: sqlite3.Connection) -> None:
     )
 
 
-def _restore_snapshot_atomically(db_path: Path, snapshot_path: Path) -> None:
-    """迁移异常或后置校验失败时，清理残留 WAL/SHM 并从一致性快照原子回滚原库。"""
-    _get_engine().dispose()
-    for suffix in ("-wal", "-shm", "-journal"):
-        Path(f"{db_path}{suffix}").unlink(missing_ok=True)
-    staged_restore = db_path.with_name(f"{db_path.name}.rollback.{uuid4().hex[:8]}.tmp")
-    shutil.copy2(snapshot_path, staged_restore)
-    staged_restore.replace(db_path)
-
-
 def migrate_schema_incremental(
     db_path: Path | None = None,
     *,
-    inject_fault: object | None = None,
+    inject_fault: Callable[[sqlite3.Connection], None] | None = None,
 ) -> Path:
     """将受支持的旧版数据库（v6 -> v7）增量升级，升级前自动生成一致性备份快照，失败时原子回滚。"""
     from app.db import entities  # noqa: F401
 
-    target_path = (_db_path() if db_path is None else db_path).resolve()
+    target_path = _db_path() if db_path is None else db_path
     if not _can_incrementally_migrate_v6(target_path):
         raise RuntimeError(f"数据库不符合 v6 -> v{CURRENT_SCHEMA_VERSION} 增量迁移前置校验: {target_path}")
 
@@ -987,40 +983,36 @@ def migrate_schema_incremental(
     snapshot_path = target_path.with_name(
         f"{target_path.stem}_migrate_v6_to_v{CURRENT_SCHEMA_VERSION}_{uuid4().hex[:8]}.bak"
     )
-    with (
-        closing(sqlite3.connect(target_path)) as src_conn,
-        closing(sqlite3.connect(snapshot_path)) as bak_conn,
-    ):
-        src_conn.backup(bak_conn)
-    logger.info("Schema 增量迁移前已生成自动快照备份: {}", snapshot_path)
+    with _get_engine().connect() as conn:
+        # 在第一条 DDL 前显式开启写事务，读者仍可使用原库，无需替换打开的文件。
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        if not _can_incrementally_migrate_v6(target_path, conn):
+            raise RuntimeError(f"等待写锁期间数据库状态已改变: {target_path}")
+        raw_conn = conn.connection.driver_connection
+        if not isinstance(raw_conn, sqlite3.Connection):
+            raise RuntimeError("增量迁移需要 SQLite 连接")
+        # 从独立读连接备份已提交状态，避免让持有写锁的连接备份自身。
+        with closing(sqlite3.connect(target_path)) as src_conn, closing(sqlite3.connect(snapshot_path)) as bak_conn:
+            src_conn.backup(bak_conn)
+        logger.info("Schema 增量迁移前已生成自动快照备份: {}", snapshot_path)
 
-    try:
-        SQLModel.metadata.create_all(_get_engine())
-        with closing(sqlite3.connect(target_path)) as raw_conn:
-            raw_conn.execute("PRAGMA foreign_keys=ON")
-            raw_conn.execute("BEGIN IMMEDIATE")
-            try:
-                ensure_fts5_schema(raw_conn)
-                _migrate_v6_to_v7_data(raw_conn)
-                if callable(inject_fault):
-                    inject_fault(raw_conn)
-                new_fp = compute_schema_fingerprint()
-                raw_conn.execute(
-                    "UPDATE schema_meta SET schema_version = ?, schema_fingerprint = ? WHERE id = 1",
-                    (CURRENT_SCHEMA_VERSION, new_fp),
-                )
-                raw_conn.commit()
-            except BaseException:
-                raw_conn.rollback()
-                raise
-
-        _get_engine().dispose()
-        if not validate_schema():
-            raise RuntimeError("增量迁移后 Schema 完整性或指纹校验未通过")
-    except BaseException as exc:
-        logger.error("Schema v6 -> v{} 增量迁移失败 ({})，正在从备份快照原子回滚", CURRENT_SCHEMA_VERSION, exc)
-        _restore_snapshot_atomically(target_path, snapshot_path)
-        raise RuntimeError(f"Schema 增量迁移失败并已原子回滚至原库状态: {exc}") from exc
+        try:
+            SQLModel.metadata.create_all(conn)
+            ensure_fts5_schema(conn)
+            _migrate_v6_to_v7_data(raw_conn)
+            if inject_fault is not None:
+                inject_fault(raw_conn)
+            conn.exec_driver_sql(
+                "UPDATE schema_meta SET schema_version = ?, schema_fingerprint = ? WHERE id = 1",
+                (CURRENT_SCHEMA_VERSION, compute_schema_fingerprint()),
+            )
+            if not validate_schema(conn):
+                raise RuntimeError("增量迁移后 Schema 完整性或指纹校验未通过")
+            conn.commit()
+        except (SQLAlchemyError, sqlite3.Error, ValueError, RuntimeError, OSError) as exc:
+            conn.rollback()
+            logger.error("Schema v6 -> v{} 增量迁移失败，已回滚，快照保留于 {}", CURRENT_SCHEMA_VERSION, snapshot_path)
+            raise RuntimeError(f"Schema 增量迁移失败并已原子回滚至原库状态: {exc}") from exc
 
     logger.info("Schema 增量迁移完成: v6 -> v{} (备份保留于 {})", CURRENT_SCHEMA_VERSION, snapshot_path)
     return snapshot_path

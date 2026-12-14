@@ -225,7 +225,8 @@ def test_incremental_migration_v6_to_v7_migrates_blobs_backfills_fts_and_preserv
         assert {h.doc_type for h in hits} >= {"transcript", "danmaku", "interaction_event", "knowledge"}
 
 
-def test_incremental_migration_fault_atomically_rolls_back_to_v6_snapshot(temp_db: None) -> None:
+@pytest.mark.parametrize("fail_validation", [False, True])
+def test_incremental_migration_fault_atomically_rolls_back_to_v6_snapshot(temp_db: None, fail_validation: bool) -> None:
     with get_session() as db:
         db.add(AppSetting(key="performance_profile", value="turbo"))
 
@@ -235,12 +236,25 @@ def test_incremental_migration_fault_atomically_rolls_back_to_v6_snapshot(temp_d
     with closing(sqlite3.connect(db_path)) as conn:
         before_dump = tuple(conn.iterdump())
 
-    def boom(_conn: sqlite3.Connection) -> None:
+    def boom(conn: sqlite3.Connection) -> None:
+        if fail_validation:
+            conn.execute("CREATE TABLE unexpected_after_migration(id INTEGER PRIMARY KEY)")
+            return
         raise RuntimeError("simulated disk full mid-migration")
 
-    with pytest.raises(RuntimeError, match="已原子回滚"):
-        migrate_schema_incremental(db_path, inject_fault=boom)
+    with closing(sqlite3.connect(db_path)) as reader:
+        reader.execute("BEGIN")
+        assert reader.execute("SELECT schema_version FROM schema_meta").fetchone() == (6,)
+        with pytest.raises(RuntimeError, match="已原子回滚") as error:
+            migrate_schema_incremental(db_path, inject_fault=boom)
+        expected = "完整性或指纹校验未通过" if fail_validation else "simulated disk full"
+        assert expected in str(error.value.__cause__)
+        assert tuple(reader.iterdump()) == before_dump
 
+    snapshots = list(db_path.parent.glob(f"{db_path.stem}_migrate_v6_to_v7_*.bak"))
+    assert len(snapshots) == 1
+    with closing(sqlite3.connect(snapshots[0])) as backup:
+        assert tuple(backup.iterdump()) == before_dump
     with closing(sqlite3.connect(db_path)) as conn:
         after_dump = tuple(conn.iterdump())
         ver_row = conn.execute("SELECT schema_version, schema_fingerprint FROM schema_meta WHERE id=1").fetchone()
