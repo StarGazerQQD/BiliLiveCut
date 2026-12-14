@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import Condition
 
+from app.core import resource_governor
 from app.core.config import Settings, settings
 from app.core.runtime_settings import active_settings_views, effective_settings, process_settings
 from app.core.sanitize import safe_exception_summary
@@ -100,13 +101,20 @@ class ModelPool:
             self.cleanup_idle()
 
     def cleanup_idle(self, *, force: bool = False) -> int:
-        """只移除无使用者的退役或超时实例，不调用活动模型的卸载方法。"""
+        """只移除无使用者的退役或超时实例；``eco`` 模式下按节流器上限主动回收空闲显存。"""
         now = time.monotonic()
         live_fingerprints = {
             _fingerprint(process_settings()),
             *(_fingerprint(config) for config in active_settings_views()),
         }
-        timeout = process_settings().asr_model_idle_unload_seconds
+        configured_timeout = process_settings().asr_model_idle_unload_seconds
+        budget = resource_governor.current_budget(sync_native=False)
+        eco_active = budget.effective_profile == "eco"
+        if budget.idle_model_unload_cap_s is not None:
+            cap = int(budget.idle_model_unload_cap_s)
+            timeout = min(configured_timeout, cap) if configured_timeout > 0 else cap
+        else:
+            timeout = configured_timeout
         with self._condition:
             removed = [
                 entry
@@ -116,13 +124,21 @@ class ModelPool:
                     force
                     or entry.fingerprint not in live_fingerprints
                     or (
-                        not getattr(process_settings(), f"asr_{entry.role}_keep_loaded")
+                        (eco_active or not getattr(process_settings(), f"asr_{entry.role}_keep_loaded"))
                         and timeout > 0
                         and now - entry.last_used >= timeout
                     )
                 )
             ]
             self._entries = [entry for entry in self._entries if entry not in removed]
+        if removed and any(entry.device.startswith("cuda") for entry in removed):
+            try:
+                import torch
+
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except ImportError:
+                pass
         return len(removed)
 
     def infos(self) -> list[dict[str, object]]:

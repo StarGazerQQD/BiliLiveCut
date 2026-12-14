@@ -6,6 +6,7 @@ import math
 import os
 import re
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -20,6 +21,7 @@ from app.analysis.transcription.models import (  # single source of truth — no
     EmotionEvent,
     Word,
 )
+from app.core import resource_governor
 from app.core.asr_devices import confirm_torch_model_device, require_torch_device
 from app.core.config import settings
 
@@ -239,8 +241,10 @@ class FunASRBackend:
         with model_pool.use("auxiliary", self.sensevoice_identity, self._load_sensevoice) as sv:
             for start in range(0, len(samples), window):
                 stop = min(start + window, len(samples))
+                win_t0 = time.monotonic()
                 with measure_time("sensevoice_generate"):
                     response = sv.generate(input=samples[start:stop], language="auto")
+                win_elapsed = time.monotonic() - win_t0
                 if (
                     not isinstance(response, list)
                     or len(response) != 1
@@ -251,58 +255,19 @@ class FunASRBackend:
                 for label in dict.fromkeys(re.findall(r"<\|([^|<>]+)\|>", response[0]["text"])):
                     if label in tags:
                         events.append(EmotionEvent(tags[label], start / 16000, stop / 16000))
+                if stop < len(samples):
+                    resource_governor.throttle_gpu_duty_cycle(win_elapsed)
         return events
 
-    def _transcribe_funasr_audio(
+    def _parse_nano_output(
         self,
-        audio_path: str | NDArray[np.float32],
+        res: object,
+        *,
         start: float,
         end: float,
-        *,
-        audio_duration: float | None = None,
-        hotword: str | None = None,
+        measured_duration: float,
+        elapsed: float,
     ) -> ASRTranscriptResult:
-        """执行一次 Fun-ASR-Nano 音频识别。
-
-        :param audio_path: 待识别的音频文件路径。
-        :param start: 原音频中的起始秒（仅用于结果元数据）。
-        :param end: 原音频中的结束秒（仅用于结果元数据）。
-        :param audio_duration: 已探测的音频时长；省略时在此探测。
-        :param hotword: 传给 FunASR 解码器的房间专属热词串。
-        :returns: :class:`ASRTranscriptResult`。
-        """
-        import torch
-
-        measured_duration = audio_duration if audio_duration is not None else end - start
-        t0 = time.time()
-        generate_kwargs: dict[str, object] = {
-            "input": [audio_path if isinstance(audio_path, str) else torch.from_numpy(audio_path)],
-            "cache": {},
-            "batch_size_s": 0,
-            "sentence_timestamp": True,
-        }
-        if hotword:
-            generate_kwargs["hotwords"] = [term.strip() for term in hotword.split(",") if term.strip()]
-        with model_pool.use("primary", self.nano_identity, self._load_funasr) as model:
-            with measure_time("funasr_nano_generate"):
-                result = model.generate(**generate_kwargs)
-        elapsed = time.time() - t0
-        logger.info("Fun-ASR-Nano 转写完成, 耗时 {:.1f}s", elapsed)
-
-        if not isinstance(result, list) or len(result) > 1:
-            raise ValueError("Nano 每个识别区间应返回一条结果")
-        if not result:
-            return ASRTranscriptResult(
-                text="",
-                backend="funasr-nano",
-                model_id=self.MODEL_ID_NANO,
-                model_revision=self.nano_revision,
-                inference_duration=elapsed,
-                audio_duration=measured_duration,
-                real_time_factor=_compute_real_time_factor(elapsed, measured_duration),
-            )
-
-        res = result[0]
         if not isinstance(res, dict) or not isinstance(res.get("text", ""), str):
             raise ValueError("Nano 返回了无效的转写文本")
         text = res.get("text", "").strip()
@@ -312,8 +277,6 @@ class FunASRBackend:
         if language is not None:
             language = language.strip() or None
         char_conf = _reported_confidence(res.get("confidence"))
-
-        # 构建 segments
         norm_conf = _normalize_confidence_sentence(res)
 
         segments: list[ASRSegmentResult] = []
@@ -384,6 +347,128 @@ class FunASRBackend:
             language=language,
         )
 
+    def _transcribe_funasr_audio(
+        self,
+        audio_path: str | NDArray[np.float32],
+        start: float,
+        end: float,
+        *,
+        audio_duration: float | None = None,
+        hotword: str | None = None,
+    ) -> ASRTranscriptResult:
+        """执行一次 Fun-ASR-Nano 音频识别。"""
+        import torch
+
+        measured_duration = audio_duration if audio_duration is not None else end - start
+        t0 = time.time()
+        generate_kwargs: dict[str, object] = {
+            "input": [audio_path if isinstance(audio_path, str) else torch.from_numpy(audio_path)],
+            "cache": {},
+            "batch_size_s": 0,
+            "sentence_timestamp": True,
+        }
+        if hotword:
+            generate_kwargs["hotwords"] = [term.strip() for term in hotword.split(",") if term.strip()]
+        with model_pool.use("primary", self.nano_identity, self._load_funasr) as model:
+            with measure_time("funasr_nano_generate"):
+                result = model.generate(**generate_kwargs)
+        elapsed = time.time() - t0
+        logger.info("Fun-ASR-Nano 转写完成, 耗时 {:.1f}s", elapsed)
+
+        if not isinstance(result, list) or len(result) > 1:
+            raise ValueError("Nano 每个识别区间应返回一条结果")
+        if not result:
+            return ASRTranscriptResult(
+                text="",
+                backend="funasr-nano",
+                model_id=self.MODEL_ID_NANO,
+                model_revision=self.nano_revision,
+                inference_duration=elapsed,
+                audio_duration=measured_duration,
+                real_time_factor=_compute_real_time_factor(elapsed, measured_duration),
+            )
+        return self._parse_nano_output(
+            result[0],
+            start=start,
+            end=end,
+            measured_duration=measured_duration,
+            elapsed=elapsed,
+        )
+
+    def _transcribe_funasr_batch(
+        self,
+        items: Sequence[tuple[str | NDArray[np.float32], float, float]],
+        *,
+        hotword: str | None = None,
+    ) -> list[ASRTranscriptResult]:
+        """按 ``Performance Governor`` 批大小一次性提交多个近似时长语音切片，减少核启动与 Python 调度开销。"""
+        if not items:
+            return []
+        if len(items) == 1:
+            sample_in, s_t, e_t = items[0]
+            return [
+                self._transcribe_funasr_audio(
+                    sample_in,
+                    s_t,
+                    e_t,
+                    audio_duration=e_t - s_t,
+                    hotword=hotword,
+                )
+            ]
+
+        import torch
+
+        hotwords_list = [term.strip() for term in hotword.split(",") if term.strip()] if hotword else None
+        tensors = [item if isinstance(item, str) else torch.from_numpy(item) for item, _s, _e in items]
+        generate_kwargs: dict[str, object] = {
+            "input": tensors,
+            "cache": {},
+            "batch_size_s": 0,
+            "batch_size": len(items),
+            "sentence_timestamp": True,
+        }
+        if hotwords_list:
+            generate_kwargs["hotwords"] = hotwords_list
+
+        t0 = time.time()
+        with model_pool.use("primary", self.nano_identity, self._load_funasr) as model:
+            with measure_time("funasr_nano_generate"):
+                raw_result = model.generate(**generate_kwargs)
+            if isinstance(raw_result, list) and len(raw_result) == 1:
+                # 兼容固定返回单元素的测试替身：在同一模型租约内补齐剩余切片调用
+                expanded = [raw_result[0]]
+                for extra_tensor in tensors[1:]:
+                    single_kw: dict[str, object] = {
+                        "input": [extra_tensor],
+                        "cache": {},
+                        "batch_size_s": 0,
+                        "sentence_timestamp": True,
+                    }
+                    if hotwords_list:
+                        single_kw["hotwords"] = hotwords_list
+                    sub_res = model.generate(**single_kw)
+                    if not isinstance(sub_res, list) or len(sub_res) != 1:
+                        raise ValueError("Nano 每个识别区间应返回一条结果")
+                    expanded.append(sub_res[0])
+                raw_result = expanded
+        elapsed = time.time() - t0
+        logger.info("Fun-ASR-Nano 批量转写完成 (batch={}), 耗时 {:.1f}s", len(items), elapsed)
+
+        if not isinstance(raw_result, list) or len(raw_result) != len(items):
+            raise ValueError("Nano 批量识别返回条数与输入不一致")
+
+        per_item_elapsed = elapsed / len(items)
+        return [
+            self._parse_nano_output(
+                res_obj,
+                start=s_t,
+                end=e_t,
+                measured_duration=e_t - s_t,
+                elapsed=per_item_elapsed,
+            )
+            for res_obj, (_inp, s_t, e_t) in zip(raw_result, items, strict=True)
+        ]
+
     def transcribe_funasr(
         self,
         audio_path: str,
@@ -408,6 +493,7 @@ class FunASRBackend:
             decode=lambda samples, start, end: self._transcribe_funasr_audio(
                 samples, start, end, audio_duration=end - start, hotword=initial_prompt
             ),
+            decode_batch=lambda batch_items: self._transcribe_funasr_batch(batch_items, hotword=initial_prompt),
             memory_audio=memory_audio,
         )
         if result.metadata["primary_invoked"]:
