@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict
 
-from app.web.contracts import TrendCollectResponse, TrendsOverviewResponse
+from app.web.contracts import JobAcceptedResponse, TrendsOverviewResponse
 from app.web.services import trends as trends_service
 
 _MAX_QUERY_LIMIT = 500
@@ -37,8 +37,20 @@ def get_trends(limit: int = 30, days: int = 7) -> dict[str, Any]:
     return trends_service.trends_overview(limit=limit, days=days)
 
 
-@router.post("/trends/collect", response_model=TrendCollectResponse)
-async def collect_trends(req: TrendCollectRequest | None = None) -> dict[str, Any]:
-    """立即触发一次联网采集并写入资料库。"""
-    topic = req.topic if req else ""
-    return await trends_service.collect_trends_now(topic=topic or "")
+@router.post("/trends/collect", response_model=JobAcceptedResponse)
+async def collect_trends(request: Request, req: TrendCollectRequest | None = None) -> dict[str, Any]:
+    """把联网网感采集提交至后台作业，避免外部网络 I/O 阻塞 HTTP 线程池。"""
+    from app.web.services.background_jobs import web_job_manager
+    from app.web.services.review_workflow import review_actor
+
+    topic = (req.topic if req else "").strip()
+    actor, _ = review_actor(request)
+    label = f"网感资料采集（{topic}）" if topic else "网感资料采集"
+    job = await web_job_manager.enqueue(
+        "trend_collect",
+        {"topic": topic},
+        label=label,
+        owner=actor,
+        dedup_key=f"trend-collect:{topic or 'default'}",
+    )
+    return {"status": "accepted", "job": job}

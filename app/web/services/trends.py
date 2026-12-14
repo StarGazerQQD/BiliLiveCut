@@ -55,16 +55,17 @@ def trends_overview(limit: int = 30, days: int = 7) -> dict[str, Any]:
     }
 
 
-async def collect_trends_now(topic: str = "") -> dict[str, Any]:
-    """立即触发一次网感采集(在线程池中执行,避免阻塞事件循环)。
-
-    :param topic: 采集主题提示。
-    :returns: ``{"enabled", "saved"}``。
-    """
+def collect_trends_sync(topic: str = "") -> dict[str, Any]:
+    """执行一次网感资料采集（供后台作业处理器直接同步调用）。"""
     if not settings.trend_enabled:
         return {"enabled": False, "saved": 0, "note": "网感资料库未启用(TREND_ENABLED=false)。"}
     from app.trends.collector import collect_and_save
 
-    saved = await asyncio.to_thread(collect_and_save, topic)
+    saved = collect_and_save(topic)
     push_notification(f"网感采集完成,新增/更新 {saved} 条。")
     return {"enabled": True, "saved": saved}
+
+
+async def collect_trends_now(topic: str = "") -> dict[str, Any]:
+    """异步包装一次网感采集（供非 Web 作业调用方在线程池执行）。"""
+    return await asyncio.to_thread(collect_trends_sync, topic)

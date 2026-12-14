@@ -1,5 +1,5 @@
 import { copyText } from "@/lib/clipboard";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router";
 import { ArrowDown, ArrowUp, FolderKanban } from "lucide-react";
 import { toast } from "sonner";
@@ -163,6 +163,24 @@ export function CollectionPage() {
   const [selected, setSelected] = useState<number[]>([]);
   const [cards, setCards] = useState(true);
   const [copy, setCopy] = useState<unknown>(null);
+  const [copyJobId, setCopyJobId] = useState<string | null>(null);
+  const copyJobQuery = useApi<Row>(
+    copyJobId ? `/api/jobs/${encodeURIComponent(copyJobId)}` : "/api/jobs",
+    1500,
+    Boolean(copyJobId),
+  );
+  useEffect(() => {
+    if (!copyJobId || !copyJobQuery.data) return;
+    const status = text(copyJobQuery.data.status, "");
+    if (status === "succeeded") {
+      setCopy(copyJobQuery.data.result ?? null);
+      setCopyJobId(null);
+      toast.success("合集文案已生成");
+    } else if (status === "failed" || status === "cancelled") {
+      toast.error(text(copyJobQuery.data.error, "文案生成失败"));
+      setCopyJobId(null);
+    }
+  }, [copyJobId, copyJobQuery.data]);
   const events = draft.value ?? rows(query.data?.events);
   const eventId = (entry: Row) => number(entry.id || entry.event_id);
   const chapterTitle = (entry: Row) =>
@@ -244,14 +262,23 @@ export function CollectionPage() {
           </ConfirmButton>
           <Button
             variant="outline"
-            disabled={action.isPending}
+            disabled={action.isPending || Boolean(copyJobId)}
             onClick={() =>
-              void send(`${path}/copywriter`, "POST")
-                .then(setCopy)
+              void send<Row>(`${path}/copywriter`, "POST")
+                .then((payload) => {
+                  const job = obj(payload?.job);
+                  const jobId = text(job.id, "");
+                  if (jobId) {
+                    setCopyJobId(jobId);
+                    toast.success("已提交合集文案后台生成作业");
+                  } else {
+                    setCopy(payload);
+                  }
+                })
                 .catch((error: Error) => toast.error(error.message))
             }
           >
-            生成合集文案
+            {copyJobId ? "正在生成文案…" : "生成合集文案"}
           </Button>
         </div>
         {rows(query.data?.overlaps).length > 0 && (

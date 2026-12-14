@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from app.web.contracts import (
+    JobAcceptedResponse,
     StatusResponse,
-    TopicClusterResponse,
     TopicItem,
     TopicListResponse,
     TopicSplitResponse,
@@ -150,10 +150,23 @@ def reorder_topic_events(topic_id: int, req: ReorderTopicRequest) -> dict[str, s
     return {"status": "reordered"}
 
 
-@router.post("/sessions/{session_id}/cluster", response_model=TopicClusterResponse)
-def cluster_session_candidates(session_id: int) -> dict[str, Any]:
-    """对一场直播的候选进行主题聚类。"""
-    from app.analysis.topic_cluster import cluster_candidates
+@router.post("/sessions/{session_id}/cluster", response_model=JobAcceptedResponse)
+async def cluster_session_candidates(session_id: int, request: Request) -> dict[str, Any]:
+    """把整场候选主题聚类（含 LLM 调用）提交至后台作业。"""
+    from app.db.entities import RecordingSession
+    from app.db.session import get_session
+    from app.web.services.background_jobs import web_job_manager
+    from app.web.services.review_workflow import review_actor
 
-    topics = cluster_candidates(session_id)
-    return {"status": "clustered", "topics": topics}
+    with get_session() as db:
+        if db.get(RecordingSession, session_id) is None:
+            raise HTTPException(status_code=404, detail="录制场次不存在")
+    actor, _ = review_actor(request)
+    job = await web_job_manager.enqueue(
+        "topic_cluster",
+        {"session_id": session_id},
+        label=f"场次 #{session_id} 主题聚类",
+        owner=actor,
+        dedup_key=f"topic-cluster:{session_id}",
+    )
+    return {"status": "accepted", "job": job}

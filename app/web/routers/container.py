@@ -129,24 +129,13 @@ async def enqueue_upload(clip_id: int, request: Request) -> dict[str, Any]:
 @router.post("/uploads/{task_id}/retry", response_model=JobAcceptedResponse)
 async def retry_upload(task_id: int, request: Request) -> dict[str, Any]:
     """把上传重试提交到后台作业。"""
-    from app.db.entities import UploadTask
-    from app.db.session import get_session
-    from app.web.services.background_jobs import web_job_manager
     from app.web.services.review_workflow import review_actor
 
-    with get_session() as db:
-        if db.get(UploadTask, task_id) is None:
-            raise HTTPException(status_code=404, detail="上传任务不存在")
     actor, _ = review_actor(request)
-    job = await web_job_manager.enqueue(
-        "upload_retry",
-        {"upload_task_id": task_id},
-        label=f"上传任务 #{task_id} 重试",
-        owner=actor,
-        dedup_key=f"upload-retry:{task_id}",
-        cancellable_while_running=False,
-    )
-    return {"status": "accepted", "job": job}
+    try:
+        return await clips_service.submit_upload_retry(task_id, actor)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="上传任务不存在") from exc
 
 
 @router.get("/notifications", response_model=list[NotificationItem])

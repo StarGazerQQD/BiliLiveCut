@@ -957,43 +957,6 @@
         "title": "CloudKnowledgeVersion",
         "type": "object"
       },
-      "CollectionCopywriterResponse": {
-        "additionalProperties": true,
-        "description": "合集文案生成响应。",
-        "properties": {
-          "description": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Description"
-          },
-          "tags": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Tags",
-            "type": "array"
-          },
-          "title": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Title"
-          }
-        },
-        "title": "CollectionCopywriterResponse",
-        "type": "object"
-      },
       "CollectionDetailResponse": {
         "additionalProperties": true,
         "description": "合集编辑详情响应。",
@@ -2140,36 +2103,6 @@
           "reason"
         ],
         "title": "DecisionRequest",
-        "type": "object"
-      },
-      "DiskMaintenanceResponse": {
-        "additionalProperties": true,
-        "description": "手动触发磁盘维护结果。",
-        "properties": {
-          "freed_bytes": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Freed Bytes"
-          },
-          "status": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Status"
-          }
-        },
-        "title": "DiskMaintenanceResponse",
         "type": "object"
       },
       "Edge": {
@@ -9628,29 +9561,6 @@
         "title": "TokenUsage",
         "type": "object"
       },
-      "TopicClusterResponse": {
-        "additionalProperties": true,
-        "description": "场次候选主题聚类响应。",
-        "properties": {
-          "status": {
-            "title": "Status",
-            "type": "string"
-          },
-          "topics": {
-            "items": {
-              "$ref": "#/components/schemas/TopicItem"
-            },
-            "title": "Topics",
-            "type": "array"
-          }
-        },
-        "required": [
-          "status",
-          "topics"
-        ],
-        "title": "TopicClusterResponse",
-        "type": "object"
-      },
       "TopicItem": {
         "additionalProperties": true,
         "description": "主题/合集条目。",
@@ -10047,36 +9957,6 @@
           }
         },
         "title": "TrendCollectRequest",
-        "type": "object"
-      },
-      "TrendCollectResponse": {
-        "additionalProperties": true,
-        "description": "立即采集网感资料响应。",
-        "properties": {
-          "count": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Count"
-          },
-          "status": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Status"
-          }
-        },
-        "title": "TrendCollectResponse",
         "type": "object"
       },
       "TrendsOverviewResponse": {
@@ -13460,14 +13340,14 @@
     },
     "/api/monitor/disk-maintenance": {
       "post": {
-        "description": "手动触发磁盘维护。",
+        "description": "把手动磁盘空间扫描与清理提交至后台作业，避免海量媒体目录遍历阻塞 HTTP 线程池。",
         "operationId": "trigger_maintenance_api_monitor_disk_maintenance_post",
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DiskMaintenanceResponse"
+                  "$ref": "#/components/schemas/JobAcceptedResponse"
                 }
               }
             },
@@ -14952,7 +14832,7 @@
     },
     "/api/sessions/{session_id}/cluster": {
       "post": {
-        "description": "对一场直播的候选进行主题聚类。",
+        "description": "把整场候选主题聚类（含 LLM 调用）提交至后台作业。",
         "operationId": "cluster_session_candidates_api_sessions__session_id__cluster_post",
         "parameters": [
           {
@@ -14970,7 +14850,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TopicClusterResponse"
+                  "$ref": "#/components/schemas/JobAcceptedResponse"
                 }
               }
             },
@@ -17854,7 +17734,7 @@
     },
     "/api/trends/collect": {
       "post": {
-        "description": "立即触发一次联网采集并写入资料库。",
+        "description": "把联网网感采集提交至后台作业，避免外部网络 I/O 阻塞 HTTP 线程池。",
         "operationId": "collect_trends_api_trends_collect_post",
         "requestBody": {
           "content": {
@@ -17878,7 +17758,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TrendCollectResponse"
+                  "$ref": "#/components/schemas/JobAcceptedResponse"
                 }
               }
             },
@@ -18028,7 +17908,7 @@
     },
     "/collection/api/{topic_id}/copywriter": {
       "post": {
-        "description": "为主题合集生成标题/简介/章节/标签等文案。",
+        "description": "把主题合集文案生成（LLM 调用）提交至后台作业。",
         "operationId": "generate_copywriter_collection_api__topic_id__copywriter_post",
         "parameters": [
           {
@@ -18046,7 +17926,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CollectionCopywriterResponse"
+                  "$ref": "#/components/schemas/JobAcceptedResponse"
                 }
               }
             },

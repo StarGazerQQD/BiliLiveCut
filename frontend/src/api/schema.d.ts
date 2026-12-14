@@ -1060,7 +1060,7 @@ export interface paths {
         put?: never;
         /**
          * Trigger Maintenance
-         * @description 手动触发磁盘维护。
+         * @description 把手动磁盘空间扫描与清理提交至后台作业，避免海量媒体目录遍历阻塞 HTTP 线程池。
          */
         post: operations["trigger_maintenance_api_monitor_disk_maintenance_post"];
         delete?: never;
@@ -1644,7 +1644,7 @@ export interface paths {
         put?: never;
         /**
          * Cluster Session Candidates
-         * @description 对一场直播的候选进行主题聚类。
+         * @description 把整场候选主题聚类（含 LLM 调用）提交至后台作业。
          */
         post: operations["cluster_session_candidates_api_sessions__session_id__cluster_post"];
         delete?: never;
@@ -2744,7 +2744,7 @@ export interface paths {
         put?: never;
         /**
          * Collect Trends
-         * @description 立即触发一次联网采集并写入资料库。
+         * @description 把联网网感采集提交至后台作业，避免外部网络 I/O 阻塞 HTTP 线程池。
          */
         post: operations["collect_trends_api_trends_collect_post"];
         delete?: never;
@@ -2824,7 +2824,7 @@ export interface paths {
         put?: never;
         /**
          * Generate Copywriter
-         * @description 为主题合集生成标题/简介/章节/标签等文案。
+         * @description 把主题合集文案生成（LLM 调用）提交至后台作业。
          */
         post: operations["generate_copywriter_collection_api__topic_id__copywriter_post"];
         delete?: never;
@@ -3553,20 +3553,6 @@ export interface components {
             sequence: number;
         };
         /**
-         * CollectionCopywriterResponse
-         * @description 合集文案生成响应。
-         */
-        CollectionCopywriterResponse: {
-            /** Description */
-            description?: string | null;
-            /** Tags */
-            tags?: string[];
-            /** Title */
-            title?: string | null;
-        } & {
-            [key: string]: unknown;
-        };
-        /**
          * CollectionDetailResponse
          * @description 合集编辑详情响应。
          */
@@ -4105,18 +4091,6 @@ export interface components {
              * @enum {string}
              */
             state: "confirmed" | "rejected" | "withdrawn";
-        };
-        /**
-         * DiskMaintenanceResponse
-         * @description 手动触发磁盘维护结果。
-         */
-        DiskMaintenanceResponse: {
-            /** Freed Bytes */
-            freed_bytes?: number | null;
-            /** Status */
-            status?: string | null;
-        } & {
-            [key: string]: unknown;
         };
         /**
          * Edge
@@ -7061,18 +7035,6 @@ export interface components {
             reasoning_tokens?: number | null;
         };
         /**
-         * TopicClusterResponse
-         * @description 场次候选主题聚类响应。
-         */
-        TopicClusterResponse: {
-            /** Status */
-            status: string;
-            /** Topics */
-            topics: components["schemas"]["TopicItem"][];
-        } & {
-            [key: string]: unknown;
-        };
-        /**
          * TopicItem
          * @description 主题/合集条目。
          */
@@ -7206,18 +7168,6 @@ export interface components {
              * @default
              */
             topic: string;
-        };
-        /**
-         * TrendCollectResponse
-         * @description 立即采集网感资料响应。
-         */
-        TrendCollectResponse: {
-            /** Count */
-            count?: number | null;
-            /** Status */
-            status?: string | null;
-        } & {
-            [key: string]: unknown;
         };
         /**
          * TrendsOverviewResponse
@@ -9205,7 +9155,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["DiskMaintenanceResponse"];
+                    "application/json": components["schemas"]["JobAcceptedResponse"];
                 };
             };
         };
@@ -10243,7 +10193,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TopicClusterResponse"];
+                    "application/json": components["schemas"]["JobAcceptedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -12132,7 +12082,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TrendCollectResponse"];
+                    "application/json": components["schemas"]["JobAcceptedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -12256,7 +12206,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CollectionCopywriterResponse"];
+                    "application/json": components["schemas"]["JobAcceptedResponse"];
                 };
             };
             /** @description Validation Error */

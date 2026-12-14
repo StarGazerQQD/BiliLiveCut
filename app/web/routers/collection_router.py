@@ -6,7 +6,6 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
 from app.web.contracts import (
-    CollectionCopywriterResponse,
     CollectionDetailResponse,
     JobAcceptedResponse,
     StatusResponse,
@@ -95,12 +94,21 @@ async def render_collection(
     return {"status": "accepted", "job": job}
 
 
-@collection_router.post("/api/{topic_id}/copywriter", response_model=CollectionCopywriterResponse)
-def generate_copywriter(topic_id: int) -> dict:
-    """为主题合集生成标题/简介/章节/标签等文案。"""
-    from app.publishing.collection_copywriter import generate_copywriter_for_topic
+@collection_router.post("/api/{topic_id}/copywriter", response_model=JobAcceptedResponse)
+async def generate_copywriter(topic_id: int, request: Request) -> dict:
+    """把主题合集文案生成（LLM 调用）提交至后台作业。"""
+    from app.analysis.topic_cluster import get_topic
+    from app.web.services.background_jobs import web_job_manager
+    from app.web.services.review_workflow import review_actor
 
-    result = generate_copywriter_for_topic(topic_id)
-    if result is None:
-        raise HTTPException(status_code=500, detail="文案生成失败")
-    return result
+    if get_topic(topic_id) is None:
+        raise HTTPException(status_code=404, detail="主题不存在")
+    actor, _ = review_actor(request)
+    job = await web_job_manager.enqueue(
+        "collection_copywriter",
+        {"topic_id": topic_id},
+        label=f"主题 #{topic_id} 合集文案生成",
+        owner=actor,
+        dedup_key=f"collection-copywriter:{topic_id}",
+    )
+    return {"status": "accepted", "job": job}

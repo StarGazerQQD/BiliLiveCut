@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from typing import Any
 
@@ -131,28 +130,38 @@ async def submit_publication(item_id: int, owner: str, *, candidate: bool = Fals
 # --------------------------------------------------------------------------- #
 
 
-async def enqueue_clip_upload(clip_id: int) -> dict[str, Any]:
-    """手动把某成品加入上传队列并执行(线程池运行)。
+def _check_upload_task(task_id: int) -> None:
+    from app.db.entities import UploadTask
 
-    :param clip_id: 成品切片 id。
-    :returns: 任务状态摘要。
-    """
-    from app.publishing.uploader import enqueue_and_upload
-
-    task = await asyncio.to_thread(enqueue_and_upload, clip_id)
-    return {"task_id": task.id, "status": task.status, "error": task.last_error}
+    with get_session() as db:
+        if db.get(UploadTask, task_id) is None:
+            raise ValueError(f"上传任务不存在: id={task_id}")
 
 
-async def retry_upload(task_id: int) -> dict[str, Any]:
-    """重试一个上传任务(线程池运行)。
+async def submit_upload_retry(task_id: int, owner: str) -> dict[str, Any]:
+    """统一通过后台作业入口提交上传重试并按任务编号去重。"""
+    from app.web.services.background_jobs import web_job_manager
 
-    :param task_id: 上传任务 id。
-    :returns: 任务状态摘要。
-    """
-    from app.publishing.uploader import process_upload_task
+    await run_sync(lambda: _check_upload_task(task_id))
+    job = await web_job_manager.enqueue(
+        "upload_retry",
+        {"upload_task_id": task_id},
+        label=f"上传任务 #{task_id} 重试",
+        owner=owner,
+        dedup_key=f"upload-retry:{task_id}",
+        cancellable_while_running=False,
+    )
+    return {"status": "accepted", "job": job}
 
-    task = await asyncio.to_thread(process_upload_task, task_id, explicit_retry=True)
-    return {"task_id": task.id, "status": task.status, "error": task.last_error}
+
+async def enqueue_clip_upload(clip_id: int, owner: str = "system") -> dict[str, Any]:
+    """将单成片上传收口至 ``web_job_manager`` 后台作业模型（避免同步阻塞 HTTP 线程池）。"""
+    return await submit_clip_upload(clip_id, owner)
+
+
+async def retry_upload(task_id: int, owner: str = "system") -> dict[str, Any]:
+    """将上传任务重试收口至 ``web_job_manager`` 后台作业模型（避免同步阻塞 HTTP 线程池）。"""
+    return await submit_upload_retry(task_id, owner)
 
 
 def open_clips_directory(*, session_id: int | None = None, unknown_session: bool = False) -> str:
