@@ -109,6 +109,8 @@ python -m pre_commit run --all-files --show-diff-on-failure
 
 CI 的每周定时任务只运行依赖审计，避免无源码变更时重复执行整套测试与 Portable 构建。各矩阵覆盖率文件按目录保存；`CI status` 汇总所有适用 job 的结果，可作为分支保护的必需检查。是否启用分支保护由仓库管理员配置。
 
+CI 的 Linux 和 Windows 矩阵单独运行源码包和 wheel 集成测试，限时 15 分钟。应用测试及覆盖率报告共用 40 分钟，单项测试限时 120 秒。跳过测试、覆盖率低于 50% 或缺少 `coverage.xml` 都会导致检查失败。
+
 Release 工作流在 Ubuntu / Python 3.12 上执行完整 `tests/`，测试步骤上限为 30 分钟，保留发行包集成测试、`--fail-on-skip` 和 `ASR_NO_MODEL_DOWNLOAD=1`。测试失败或达到总时限后，后续构建与发布作业不会执行。
 
 GitHub Actions 在推送至 `main`、`develop/v0.2.0`，提交面向这两个分支的 PR，或手动运行 CI（`workflow_dispatch`）时执行 macOS 全量测试。这些事件的 `CI status` 都要求 macOS 成功。macOS 先运行进程清理与真实服务退出回归，失败时保留子进程诊断，再执行完整覆盖率测试。覆盖率测试步骤上限为 90 分钟，整个 job 上限为 120 分钟，为依赖安装和报告上传保留余量。

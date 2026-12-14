@@ -116,7 +116,7 @@ blc start
 | 已有视频、弹幕导入与智能分析 | [录播导入](https://stargazerqqd.github.io/BiliLiveCut/features/imports.html) |
 | Web 设置、环境变量与生效边界 | [配置参考](https://stargazerqqd.github.io/BiliLiveCut/guide/configuration.html) |
 | 高光事件、评分与剪辑边界 | [热点检测器](https://stargazerqqd.github.io/BiliLiveCut/reference/hotspot-detector.html) |
-| 开发、测试与发行维护 | [开发与维护](https://stargazerqqd.github.io/BiliLiveCut/development/environment.html) |
+| 开发、测试与发行维护 | [开发环境、CI 验收与发布检查](https://stargazerqqd.github.io/BiliLiveCut/development/environment.html) |
 | 插件接口与示例 | [插件开发](https://stargazerqqd.github.io/BiliLiveCut/development/plugins.html) |
 | 直播源契约、平台身份及房间登记 | [直播源插件](https://stargazerqqd.github.io/BiliLiveCut/development/live-sources.html) |
 | 全部指南与版本历史 | [文档索引](https://stargazerqqd.github.io/BiliLiveCut/guide/) · [CHANGELOG](https://stargazerqqd.github.io/BiliLiveCut/releases/current.html) |

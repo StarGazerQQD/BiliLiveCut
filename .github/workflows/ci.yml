@@ -174,9 +174,8 @@ jobs:
         run: python -m pytest tests/integration/test_wheel_frontend.py --fail-on-skip --durations=10 2>&1 | tee "$RUNNER_TEMP/pytest-output-wheel.log"
         timeout-minutes: 15
 
-      # Windows/Python 3.11 的 4193 项全部通过耗时 1799.33 秒，30 分钟总限在报告收尾时触发。
-      # Windows 预留完整测试及收尾余量；Linux 保留 30 分钟步骤预算。
-      # 应用测试单项限时 120 秒；发行包构建仍使用上方独立步骤的预算。
+      # Linux / Python 3.11 收集 4696 项，运行到 99% 时触及 30 分钟上限。
+      # 两个平台均为完整回归和覆盖率报告预留 40 分钟，单项仍限时 120 秒。
       - name: Run pytest with coverage (≥50%)
         shell: bash
         env:
@@ -184,7 +183,7 @@ jobs:
           PYTEST_ADDOPTS: "--timeout=120"
           BLC_CI_PREFLIGHT: ${{ runner.os }}
         run: python scripts/run_coverage.py --application-only 2>&1 | tee "$RUNNER_TEMP/pytest-output-suite.log"
-        timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || 30 }}
+        timeout-minutes: 40
 
       - name: Upload coverage report
         if: always()
