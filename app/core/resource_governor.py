@@ -248,6 +248,10 @@ def apply_subprocess_priority(pid: int, priority: ProcessPriorityLevel | None = 
         return False
 
 
+class EncoderCapacityExceeded(RuntimeError):
+    """当前硬件编码上限无法同时容纳请求的全部输出。"""
+
+
 class _DynamicConcurrencyGate:
     """支持运行时热调整配额上限与协作取消的并发门控器。"""
 
@@ -269,25 +273,33 @@ class _DynamicConcurrencyGate:
         self,
         limit_fn: Callable[[], int],
         *,
+        slots: int = 1,
         cancel_check: Callable[[], bool] | None = None,
         poll_interval_s: float = 0.05,
     ) -> Iterator[None]:
         from app.core.process_control import ProcessCancelledError, ProcessShutdownError
         from app.pipeline.lifecycle import shutdown_event
 
+        if slots < 1:
+            raise ValueError("申请的硬件编码路数必须为正")
         with self._cond:
-            while self._in_use >= max(1, limit_fn()):
+            while True:
                 if shutdown_event.is_set():
                     raise ProcessShutdownError("服务正在关闭，放弃等待硬件编码配额")
                 if cancel_check is not None and cancel_check():
                     raise ProcessCancelledError("任务已取消，停止等待硬件编码配额")
+                limit = max(1, limit_fn())
+                if slots > limit:
+                    raise EncoderCapacityExceeded(f"需要 {slots} 路硬件编码，当前上限 {limit}")
+                if self._in_use + slots <= limit:
+                    self._in_use += slots
+                    break
                 self._cond.wait(timeout=max(0.01, poll_interval_s))
-            self._in_use += 1
         try:
             yield
         finally:
             with self._cond:
-                self._in_use = max(0, self._in_use - 1)
+                self._in_use -= slots
                 self._cond.notify_all()
 
 
@@ -297,12 +309,14 @@ _HW_ENCODE_GATE = _DynamicConcurrencyGate()
 @contextmanager
 def acquire_hw_encoder(
     *,
+    slots: int = 1,
     cancel_check: Callable[[], bool] | None = None,
     poll_interval_s: float = 0.05,
 ) -> Iterator[None]:
     """同步申请硬件编码并发槽位；配额可在运行期实时扩缩。"""
     with _HW_ENCODE_GATE.acquire(
         lambda: current_budget(sync_native=False).hw_encode_concurrency,
+        slots=slots,
         cancel_check=cancel_check,
         poll_interval_s=poll_interval_s,
     ):

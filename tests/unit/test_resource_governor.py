@@ -15,6 +15,8 @@ from app.accelerators import dispatcher
 from app.core.config import Settings
 from app.core.process_control import ProcessCancelledError, run_cancellable
 from app.core.resource_governor import (
+    EncoderCapacityExceeded,
+    _DynamicConcurrencyGate,
     acquire_hw_encoder,
     apply_subprocess_priority,
     compute_gpu_throttle_sleep_s,
@@ -184,6 +186,36 @@ def test_runtime_web_configuration_hot_switches_governor_and_endpoint(temp_db: N
             ]
         },
     )
+
+
+def test_two_dual_outputs_wait_atomically_and_recheck_shrinking_budget() -> None:
+    gate = _DynamicConcurrencyGate()
+    waiting = threading.Event()
+    rejected = threading.Event()
+    limit = 3
+
+    def current_limit() -> int:
+        waiting.set()
+        return limit
+
+    def contender() -> None:
+        try:
+            with gate.acquire(current_limit, slots=2):
+                pytest.fail("不可超额占用编码器")
+        except EncoderCapacityExceeded:
+            rejected.set()
+
+    with gate.acquire(lambda: 3, slots=2):
+        thread = threading.Thread(target=contender)
+        thread.start()
+        assert waiting.wait(2) and gate.in_use == 2
+        limit = 1
+        gate.notify_budget_change()
+        thread.join(2)
+        assert rejected.is_set() and gate.in_use == 2
+    assert gate.in_use == 0
+    with gate.acquire(lambda: 2, slots=2):
+        assert gate.in_use == 2
 
 
 def test_dynamic_hw_encoder_concurrency_gate_and_cancellation(temp_db: None) -> None:

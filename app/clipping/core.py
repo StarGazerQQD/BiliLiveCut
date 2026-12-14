@@ -44,7 +44,7 @@ from app.core.config import settings
 from app.core.ffmpeg_errors import classify_ffmpeg_error
 from app.core.paths import resolve_storage_path, session_clips_dir, to_storage_relative
 from app.core.process_control import ProcessCancelledError, run_cancellable
-from app.core.resource_governor import acquire_hw_encoder, current_budget, ffmpeg_thread_args
+from app.core.resource_governor import EncoderCapacityExceeded, acquire_hw_encoder, current_budget, ffmpeg_thread_args
 from app.core.runtime_settings import configured_task
 from app.db.entities import (
     ClipStatus,
@@ -1189,6 +1189,7 @@ def _run_governed_ffmpeg(
     cmd: list[str],
     *,
     options: ClipOptions,
+    encoders: int = 1,
     capture_output: bool = True,
     check: bool = False,
     timeout: float = 600,
@@ -1196,7 +1197,7 @@ def _run_governed_ffmpeg(
 ) -> subprocess.CompletedProcess[bytes] | subprocess.CompletedProcess[str]:
     """在主机性能预算（T2.0）下执行 FFmpeg；硬件编码时持有并发槽位门控。"""
     if options.video_encoder != "cpu":
-        with acquire_hw_encoder(cancel_check=cancel_check):
+        with acquire_hw_encoder(slots=encoders, cancel_check=cancel_check):
             return run_cancellable(
                 cmd,
                 capture_output=capture_output,
@@ -1519,7 +1520,7 @@ def _render_variants_single_pass(
     )
     try:
         result = _run_governed_ffmpeg(
-            cmd, options=options, capture_output=True, timeout=1800, cancel_check=cancel_check
+            cmd, options=options, encoders=len(specs), capture_output=True, timeout=1800, cancel_check=cancel_check
         )
         if result.returncode == 0:
             for spec, var_opts in zip(specs, var_options_list, strict=True):
@@ -1630,8 +1631,8 @@ def _render_variants(
     if can_single_pass:
         _report_progress(progress_callback, 70, "正在单遍分流生成派生版本")
         _raise_if_cancelled(cancel_check)
-        variants.extend(
-            _render_variants_single_pass(
+        try:
+            rendered = _render_variants_single_pass(
                 specs,
                 clip,
                 options,
@@ -1642,13 +1643,16 @@ def _render_variants(
                 danmaku_path=danmaku_path,
                 cancel_check=cancel_check,
             )
-        )
-        _report_progress(
-            progress_callback,
-            90,
-            "派生版本已完成（本窗口无字幕）" if srt_path is None else "派生版本已完成",
-        )
-        return
+        except EncoderCapacityExceeded as exc:
+            logger.info("等待期间硬件编码配额降低，改为串行渲染，{}", exc)
+        else:
+            variants.extend(rendered)
+            _report_progress(
+                progress_callback,
+                90,
+                "派生版本已完成（本窗口无字幕）" if srt_path is None else "派生版本已完成",
+            )
+            return
 
     progress_steps = (
         (70, "正在生成高码率版本"),
