@@ -114,10 +114,11 @@ def _windows_extension_suffix() -> str:
 
 
 def _expected_windows_native_modules(accelerator_dir: Path) -> dict[str, Path]:
-    """返回当前 Python ABI 对应的 Windows 原生模块路径。"""
-    suffix = _windows_extension_suffix()
+    """Windows x64 便携包共用一份支持 Python 3.11 及以上的扩展。"""
+    if not _windows_extension_suffix().endswith("-win_amd64.pyd"):
+        raise RuntimeError("Windows Payload 需要 x64 构建解释器")
     return {
-        "rust": accelerator_dir / f"_rust_speedups{suffix}",
+        "rust": accelerator_dir / "_rust_speedups.abi3.pyd",
     }
 
 
@@ -191,7 +192,7 @@ def _build_snapshot_extensions(repo_root: Path, staging_accelerators: Path) -> d
     _logger.info("Compiling unified Rust extension...")
     results["rust"] = _run_build(
         "rust",
-        [sys.executable, str(repo_root / "tools" / "native" / "build_rust.py")],
+        [sys.executable, str(repo_root / "tools" / "native" / "build_rust.py"), "--abi3"],
         300,
     )
 
@@ -199,7 +200,7 @@ def _build_snapshot_extensions(repo_root: Path, staging_accelerators: Path) -> d
     if missing_required:
         raise RuntimeError(f"Windows Payload 缺少必需原生模块：{', '.join(missing_required)}")
 
-    # 只复制当前 ABI 的已验证 Windows 产物；禁止混入旧 ABI 或其他平台文件。
+    # 只复制本次生成的稳定 ABI 产物，禁止混入解释器专用或其他平台文件。
     private_roots = {str(path.resolve()) for path in (repo_root, PORTABLE_ROOT.parent.parent, Path.home())}
     private_roots.update(prefix.replace("\\", "/") for prefix in tuple(private_roots))
     for name, source in expected.items():

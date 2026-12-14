@@ -414,6 +414,9 @@ def test_windows_payload_jobs_run_on_windows_and_verify_native_modules() -> None
     for path in ("dist/payload/payload_manifest.json", "config/version.json"):
         assert f'with open("packaging/portable/{path}", encoding="utf-8")' in release_source
     assert "Foreign native modules in Windows Payload" in release_source
+    assert "app/accelerators/_rust_speedups.abi3.pyd" in release_source
+    assert "Lite Payload native acceleration OK" in release_source
+    assert "Full Bundle stable ABI import failed" in release_source
     assert "Full Bundle native acceleration OK" in release_source
 
 

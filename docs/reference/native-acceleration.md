@@ -4,7 +4,7 @@
 
 无 ABI 后缀的旧 `_rust_speedups.pyd` 或 `_rust_speedups.so` 会被跳过，运行时使用 Python 实现。使用当前解释器成功构建 Rust 扩展后，构建工具会移除这两个旧文件。带当前 ABI 后缀的文件加载失败时仍会报错。
 
-构建 Rust 扩展时会读取当前 Python 的 `EXT_SUFFIX` 和 Cargo 的目标目录。不同解释器需要分别构建。原生验证任务设置 `BLC_REQUIRE_NATIVE=1`，检查统一 Rust 扩展（`app.accelerators._rust_speedups`）的实际后端与文件名。源码运行时，缺少原生扩展可按函数粒度自动使用 Python 参考实现，二进制加载失败会报告错误。
+源码默认构建读取当前 Python 的 `EXT_SUFFIX` 和 Cargo 的目标目录，按解释器分别命名。原生验证任务设置 `BLC_REQUIRE_NATIVE=1`，检查统一 Rust 扩展（`app.accelerators._rust_speedups`）的实际后端与文件名。源码运行时，缺少原生扩展或旧扩展的接口版本不匹配时会使用 Python 参考实现，二进制加载失败会报告错误。
 
 Rust 构建通过 `CARGO_ENCODED_RUSTFLAGS` 传递路径映射，保留显式编译选项，避免用户目录或 Cargo 缓存路径嵌入原生模块；含空格的路径保持完整。Payload 在收录原生模块前检查 UTF-8/UTF-16 本机构建路径，发现残留则拒绝构建。
 
@@ -67,8 +67,7 @@ print(dispatcher.get_rust_backend())
 print(dispatcher.get_cluster_backend())
 ```
 
-Windows Payload 和 Full Bundle 将当前 Python ABI 的统一 `_rust_speedups` `.pyd` 及 `libsais` 许可证视为强制发行
-契约；普通源码运行仍可按函数粒度使用 Python 参考实现。
+Windows x64 便携包使用 `build_rust.py --abi3` 生成 `_rust_speedups.abi3.pyd`，并随包提供 `libsais` 许可证。发布流程在 Python 3.11 和 3.12 分别加载同一份 Payload 中的扩展并运行重复检测。清单的 `python_abi` 记录构建解释器，扩展使用 PyO3 的 `abi3-py311`。
 
 Docker 同样构建 Rust 弹幕与矩阵内核，并在真实容器验收中确认加载成功。PCM 内核只读取主机内存中的小端 PCM16 字节，返回 Python 整数统计；不接收 CUDA 张量，不修改样本、设备配置或模型加载路径。没有编译扩展时使用等价 Python 参考实现。
 

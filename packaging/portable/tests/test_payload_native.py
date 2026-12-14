@@ -107,11 +107,11 @@ def test_payload_native_build_requires_rust(monkeypatch: MonkeyPatch, tmp_path: 
         builder._compile_and_copy_native_modules(tmp_path / "staging")
 
 
-def test_payload_native_build_copies_only_current_windows_abi(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
-    """只复制当前 ABI 的 Windows 模块，排除旧 ABI 与 Linux 产物。"""
+def test_payload_native_build_copies_only_windows_stable_abi(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
+    """只复制稳定 ABI 的 Windows 模块，排除解释器专用与 Linux 产物。"""
     builder, accelerator_dir = _prepare_builder(monkeypatch, tmp_path)
     expected = {
-        "build_rust.py": accelerator_dir / "_rust_speedups.cp312-win_amd64.pyd",
+        "build_rust.py": accelerator_dir / "_rust_speedups.abi3.pyd",
     }
     (accelerator_dir / "_rust_speedups.cp314-win_amd64.pyd").write_bytes(b"old")
     (accelerator_dir / "_rust_speedups.cpython-312-x86_64-linux-gnu.so").write_bytes(b"foreign")
@@ -120,6 +120,7 @@ def test_payload_native_build_copies_only_current_windows_abi(monkeypatch: Monke
         assert Path(cwd) not in (tmp_path, staging_dir)
         assert Path(command[1]).is_relative_to(cwd)
         assert Path(command[1]).read_bytes() == b"snapshot"
+        assert command[2:] == ["--abi3"]
         output = Path(cwd) / "app/accelerators"
         script_name = Path(command[1]).name
         (output / expected[script_name].name).write_bytes(script_name.encode("ascii"))
@@ -137,7 +138,7 @@ def test_payload_native_build_copies_only_current_windows_abi(monkeypatch: Monke
     assert result == {"rust": True}
     copied = {path.name for path in (staging_dir / "app" / "accelerators").iterdir() if path.is_file()}
     assert copied == {
-        "_rust_speedups.cp312-win_amd64.pyd",
+        "_rust_speedups.abi3.pyd",
     }
 
 
@@ -147,7 +148,7 @@ def test_payload_native_build_rejects_embedded_private_source_path(
 ) -> None:
     builder, accelerator_dir = _prepare_builder(monkeypatch, tmp_path)
     expected = {
-        "build_rust.py": accelerator_dir / "_rust_speedups.cp312-win_amd64.pyd",
+        "build_rust.py": accelerator_dir / "_rust_speedups.abi3.pyd",
     }
 
     def fake_run(command: list[str], *, cwd: str, **_kwargs: object) -> SimpleNamespace:
@@ -163,18 +164,31 @@ def test_payload_native_build_rejects_embedded_private_source_path(
         builder._compile_and_copy_native_modules(staging)
     assert not (staging / "app/accelerators/_rust_speedups.pyd").exists()
     assert not (staging / "app/accelerators/_rust_speedups.cp312-win_amd64.pyd").exists()
+    assert not (staging / "app/accelerators/_rust_speedups.abi3.pyd").exists()
 
 
 @pytest.mark.parametrize("stale", [False, True])
 def test_payload_native_build_requires_fresh_rust_module(monkeypatch: MonkeyPatch, tmp_path: Path, stale: bool) -> None:
     builder, accelerator_dir = _prepare_builder(monkeypatch, tmp_path)
     if stale:
-        (accelerator_dir / "_rust_speedups.cp312-win_amd64.pyd").write_bytes(b"stale")
+        (accelerator_dir / "_rust_speedups.abi3.pyd").write_bytes(b"stale")
 
     def fake_run(*_args: object, **_kwargs: object) -> SimpleNamespace:
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError, match="缺少必需原生模块：rust"):
+        builder._compile_and_copy_native_modules(tmp_path / "staging")
+
+
+def test_payload_rejects_build_with_only_cp312(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
+    builder, _ = _prepare_builder(monkeypatch, tmp_path)
+
+    def build(*_args: object, cwd: str, **_kwargs: object) -> SimpleNamespace:
+        (Path(cwd) / "app/accelerators/_rust_speedups.cp312-win_amd64.pyd").write_bytes(b"cp312")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", build)
     with pytest.raises(RuntimeError, match="缺少必需原生模块：rust"):
         builder._compile_and_copy_native_modules(tmp_path / "staging")
 
