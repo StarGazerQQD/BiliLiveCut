@@ -522,6 +522,8 @@ fn group_matrix(matrix: &[Vec<f64>], threshold: f64) -> Vec<(usize, Vec<usize>, 
 
 #[pymodule(gil_used = true)]
 fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    // Python ABI 与业务接口独立演进。修改不兼容的参数或返回值时同步递增。
+    m.add("BLC_API_VERSION", 1)?;
     m.add_class::<text_match::ACAutomaton>()?;
     m.add_class::<audio_stream::PcmStreamAccumulator>()?;
     m.add_function(wrap_pyfunction!(audio_stream::pcm16_waveform_peaks, m)?)?;

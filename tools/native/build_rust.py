@@ -66,6 +66,7 @@ def abi3_extension_suffix(platform: str | None = None) -> str:
 
 
 _LEGACY_NATIVE_PREFIXES = (
+    "_c_speedups.",
     "_speedups.",
     "_repeat_speedups.",
     "_cython_speedups.",

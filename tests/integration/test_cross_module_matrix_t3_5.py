@@ -191,6 +191,7 @@ def test_rust_abi3_py311_stable_abi_binary_and_stale_artifact_cleanup(
     accel_dir = tmp_path / "accelerators"
     accel_dir.mkdir()
     stale_names = (
+        "_c_speedups.cp312-win_amd64.pyd",
         "_speedups.cp311-win_amd64.pyd",
         "_repeat_speedups.cp311-win_amd64.pyd",
         "_cython_speedups.cp311-win_amd64.pyd",

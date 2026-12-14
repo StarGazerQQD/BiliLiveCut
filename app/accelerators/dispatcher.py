@@ -68,6 +68,28 @@ def _load_windows_abi3_module(binary_path: Path) -> Any:
     return module
 
 
+_REQUIRED_EXPORTS = """
+    fast_aho_has_match fast_ahocorasick_build fast_ahocorasick_search fast_char_bigrams
+    fast_cosine_similarity fast_meme_count fast_match_keywords danmaku_sentiment_statistics
+    representative_danmaku_statistics normalize_asr_text normalize_asr_with_indexes interval_conflicts
+    audio_bucket_indices consecutive_repeat_details review_text_statistics pcm16_statistics
+    pcm16_waveform_peaks PcmStreamAccumulator grayscale_frame_metrics batch_grayscale_frame_metrics
+    unpack_bilibili_danmaku_frames render_danmaku_ass_content audio_peak_offsets find_silence_ranges
+    robust_relative_uplift danmaku_text_features danmaku_baseline_rate danmaku_center_weighted_rate
+    detect_hotspot_ticks_soa group_srt_blocks cluster_similarity_matrix cluster_candidate_groups
+    cluster_groups novelty_features novelty_from_features text_novelty set_native_max_threads get_native_max_threads
+""".split()
+
+
+def _native_incompatibility(module: object) -> str | None:
+    if getattr(module, "BLC_API_VERSION", None) != 1:
+        return "业务接口版本不匹配"
+    for symbol in _REQUIRED_EXPORTS:
+        if not callable(getattr(module, symbol, None)):
+            return f"缺少可调用接口 {symbol}"
+    return None
+
+
 # 统一 Rust 原生扩展（PyO3 abi3-py311 稳定 ABI）：承载全部文本匹配、精确重复检测（静态链接 libsais）、
 # 音频数值/基线/SRT、Unicode ASR 规范化、词项新颖度、代表弹幕统计、灰度图像指标、弹幕 ASS 排版与有界 rayon 并行核。
 _rust_origin: str | None = None
@@ -85,19 +107,26 @@ if _rust_spec is not None and Path(_rust_spec.origin or "").name.lower() not in 
     import app.accelerators._rust_speedups as _rust_backend  # type: ignore[import]
 
     _rust_origin = str(_rust_spec.origin or "")
-    _logger.info("加速模块(Rust): 已加载 app.accelerators._rust_speedups (%s)", Path(_rust_origin).name)
 else:
     _win_abi3 = _find_windows_abi3_pyd()
     if _win_abi3 is not None:
         _rust_backend = _load_windows_abi3_module(_win_abi3)
         _rust_origin = str(_win_abi3)
-        _logger.info("加速模块(Rust/abi3): 已加载 %s", _win_abi3.name)
     else:
         _rust_backend = None
         if _rust_spec is not None:
             _logger.warning("忽略缺少 Python ABI 标识的旧 Rust 扩展，请用当前解释器重新构建")
         else:
             _logger.info("加速模块(Rust): 使用 Python 参考实现")
+
+if _rust_backend is not None:
+    _reason = _native_incompatibility(_rust_backend)
+    if _reason:
+        _logger.warning("忽略旧扩展 %s，%s，使用 Python 参考实现，请重新构建", _rust_origin, _reason)
+        _rust_backend = None
+        _rust_origin = None
+    else:
+        _logger.info("加速模块(Rust): 已加载 %s", _rust_origin)
 
 
 def get_native_abi_info() -> dict[str, Any]:
