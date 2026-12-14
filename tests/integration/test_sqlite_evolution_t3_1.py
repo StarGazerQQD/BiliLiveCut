@@ -1,0 +1,294 @@
+"""数据层与 SQLite 演进回归测试：状态表独立化、FTS5 触发器检索、增量迁移回滚与统一文件锁（T3.1）。"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+from sqlmodel import select
+
+from app.analysis.history_search import fts_search_documents
+from app.analysis.interaction_evidence import Interaction
+from app.analysis.interaction_graph import Edge
+from app.analysis.interaction_index import (
+    EDGE,
+    EVENT,
+    INDEX,
+    MEMBERS,
+    EventRecord,
+    IndexState,
+    edge_id,
+)
+from app.analysis.knowledge import stable_id
+from app.core.file_locks import acquire_file_lock, exclusive_file_lock
+from app.db import job_store
+from app.db.entities import (
+    AppSetting,
+    Danmaku,
+    InteractionEdgeRow,
+    InteractionEventRow,
+    InteractionIndexStateRow,
+    InteractionMemberRow,
+    LiveRoom,
+    RawSegment,
+    RecordingSession,
+    Transcript,
+    WebJobRecord,
+)
+from app.db.schema import (
+    CURRENT_SCHEMA_VERSION,
+    FTS5_VIRTUAL_TABLE,
+    SCHEMA_V6_FINGERPRINT,
+    _db_path,
+    migrate_schema_incremental,
+    validate_schema,
+)
+from app.db.session import engine, get_session, init_db
+from app.jobs.contracts import JobData
+
+if TYPE_CHECKING:
+    pass
+
+
+def _sample_job(job_id: str) -> JobData:
+    stamp = "2026-10-01T12:00:00+00:00"
+    return JobData(
+        version=1,
+        id=job_id,
+        type="candidate_render",
+        owner="alice",
+        label="渲染成片",
+        dedup_key="render-1",
+        cancellable_while_running=True,
+        payload={"candidate_id": 1, "reviewed_by": "alice"},
+        status="succeeded",
+        progress=100,
+        message="执行完成",
+        result={"ok": True},
+        error=None,
+        attempt=1,
+        created_at=stamp,
+        updated_at=stamp,
+        started_at=stamp,
+        finished_at=stamp,
+        recovered=False,
+    )
+
+
+def _downgrade_current_db_to_v6_fixture(db_path: Path) -> None:
+    """将新建库退化为模拟真实用户的 Schema v6 历史库（含 app_settings 大 JSON 状态）。"""
+    engine.dispose()
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        for trig in (
+            "trg_fts_interaction_events_ai",
+            "trg_fts_interaction_events_au",
+            "trg_fts_interaction_events_ad",
+            "trg_fts_transcripts_ai",
+            "trg_fts_transcripts_au",
+            "trg_fts_transcripts_ad",
+            "trg_fts_danmaku_ai",
+            "trg_fts_danmaku_ad",
+            "trg_fts_knowledge_ai",
+        ):
+            conn.execute(f"DROP TRIGGER IF EXISTS {trig}")
+        conn.execute(f"DROP TABLE IF EXISTS {FTS5_VIRTUAL_TABLE}")
+        for tbl in (
+            "web_jobs",
+            "interaction_index_states",
+            "interaction_events",
+            "interaction_members",
+            "interaction_edges",
+        ):
+            conn.execute(f"DROP TABLE IF EXISTS {tbl}")
+        conn.execute(
+            "UPDATE schema_meta SET schema_version = 6, schema_fingerprint = ? WHERE id = 1",
+            (SCHEMA_V6_FINGERPRINT,),
+        )
+
+
+def test_incremental_migration_v6_to_v7_migrates_blobs_backfills_fts_and_preserves_settings(
+    temp_db: None,
+) -> None:
+    now_dt = datetime(2026, 10, 1, 12, 0, 0, tzinfo=UTC)
+    with get_session() as db:
+        room = LiveRoom(id=1, room_id=1001, input_url="1001", title="测试直播间")
+        session = RecordingSession(id=1, room_id=1, started_at=now_dt.replace(tzinfo=None))
+        seg = RawSegment(id=1, session_id=1, seq=0, file_path="raw/1.ts")
+        db.add_all([room, session, seg])
+        db.flush()
+        db.add(Transcript(segment_id=1, final_text="这一把超级高能五杀翻盘教学"))
+        db.add(Danmaku(session_id=1, room_id=1001, user="热心水友", content="主播五杀太强了"))
+        db.add(AppSetting(key="performance_profile", value="eco"))
+        db.add(
+            AppSetting(
+                key="knowledge:v1:revision:entry1:0000000000000001",
+                value=json.dumps(
+                    {"title": "五杀战术词条", "summary": "团战拉扯细节", "body": "高地反打", "actor": "editor"}
+                ),
+            )
+        )
+
+    db_path = _db_path()
+    _downgrade_current_db_to_v6_fixture(db_path)
+
+    # 在 v6 库中写入历史 web_job:* 与 interaction:v1:* 键值
+    ev1 = Interaction(
+        id=stable_id("ev1"),
+        kind="sc",
+        source="archive",
+        text="感谢主播的五杀复盘讲解",
+        actor="舰长甲",
+        occurred=now_dt,
+    )
+    ev2 = Interaction(
+        id=stable_id("ev2"),
+        kind="speech",
+        source="transcript",
+        text="谢谢舰长甲的支持我们继续复盘",
+        actor="主播",
+        occurred=now_dt,
+        revision="rev-1",
+    )
+    rec1 = EventRecord(event=ev1, community="comm-1")
+    rec2 = EventRecord(event=ev2, community="comm-1")
+    raw1, raw2 = rec1.model_dump_json(), rec2.model_dump_json()
+    dig1, dig2 = stable_id(raw1), stable_id(raw2)
+    state = IndexState(
+        origin="orig-1",
+        community="comm-1",
+        indexed_at=now_dt,
+        archive="available",
+        covered=1,
+        total_segments=1,
+        missing_sequences=[],
+        observations=1,
+        events=2,
+    )
+    eid = edge_id("thanks", ev1.id, ev2.id)
+    edge_v1 = Edge(
+        id=eid,
+        source=ev1.id,
+        target=ev2.id,
+        relation="thanks",
+        strength="explicit",
+        reason="明确致谢",
+        state="pending",
+        version=1,
+        at=now_dt,
+    )
+    edge_v2 = edge_v1.model_copy(update={"version": 2, "state": "confirmed", "actor": "admin"})
+    legacy_job = _sample_job("legacy-job-001")
+
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        for k, v in (
+            (f"web_job:{legacy_job['id']}", json.dumps(legacy_job, ensure_ascii=False)),
+            (f"{INDEX}1", state.model_dump_json()),
+            (f"{EVENT}1:{ev1.id}:{dig1}", raw1),
+            (f"{EVENT}1:{ev2.id}:{dig2}", raw2),
+            (f"{MEMBERS}1", json.dumps({ev1.id: dig1, ev2.id: f"~{dig2}"})),
+            (f"{EDGE}{eid}:0000000000000001", edge_v1.model_dump_json()),
+            (f"{EDGE}{eid}:0000000000000002", edge_v2.model_dump_json()),
+        ):
+            conn.execute("INSERT INTO app_settings(key, value, updated_at) VALUES(?, ?, CURRENT_TIMESTAMP)", (k, v))
+
+    # 执行启动自动增量升级 v6 -> v7
+    init_db()
+    assert validate_schema() is True
+    backups = list(db_path.parent.glob("*_migrate_v6_to_v7_*.bak"))
+    assert len(backups) == 1
+
+    assert job_store.get_job("legacy-job-001") == legacy_job
+    with get_session() as db:
+        # 确认大 JSON 键值已从 app_settings 彻底迁出，而 performance_profile 配置完好保留
+        remaining_keys = set(db.exec(select(AppSetting.key)).all())
+        assert "performance_profile" in remaining_keys
+        assert not any(k.startswith("web_job:") or k.startswith("interaction:v1:") for k in remaining_keys)
+
+        assert db.get(WebJobRecord, "legacy-job-001") is not None
+        assert db.get(InteractionIndexStateRow, 1) is not None
+        assert len(db.exec(select(InteractionEventRow)).all()) == 2
+        members = {m.event_id: m.active for m in db.exec(select(InteractionMemberRow)).all()}
+        assert members == {ev1.id: True, ev2.id: False}
+        edges = db.exec(select(InteractionEdgeRow).order_by(InteractionEdgeRow.version)).all()
+        assert [(e.version, e.state, e.is_latest) for e in edges] == [
+            (1, "pending", False),
+            (2, "confirmed", True),
+        ]
+
+        # 验证 FTS5 对既有转写、弹幕、互动事件与知识库的全文检索回填
+        hits = fts_search_documents(db, "五杀")
+        assert {h.doc_type for h in hits} >= {"transcript", "danmaku", "interaction_event", "knowledge"}
+
+
+def test_incremental_migration_fault_atomically_rolls_back_to_v6_snapshot(temp_db: None) -> None:
+    with get_session() as db:
+        db.add(AppSetting(key="performance_profile", value="turbo"))
+
+    db_path = _db_path()
+    _downgrade_current_db_to_v6_fixture(db_path)
+
+    with closing(sqlite3.connect(db_path)) as conn:
+        before_dump = tuple(conn.iterdump())
+
+    def boom(_conn: sqlite3.Connection) -> None:
+        raise RuntimeError("simulated disk full mid-migration")
+
+    with pytest.raises(RuntimeError, match="已原子回滚"):
+        migrate_schema_incremental(db_path, inject_fault=boom)
+
+    with closing(sqlite3.connect(db_path)) as conn:
+        after_dump = tuple(conn.iterdump())
+        ver_row = conn.execute("SELECT schema_version, schema_fingerprint FROM schema_meta WHERE id=1").fetchone()
+    assert ver_row == (6, SCHEMA_V6_FINGERPRINT)
+    assert after_dump == before_dump
+
+
+def test_fts5_triggers_keep_realtime_writes_and_deletes_synchronized(temp_db: None) -> None:
+    with get_session() as db:
+        room = LiveRoom(id=2, room_id=2002, input_url="2002")
+        sess = RecordingSession(id=2, room_id=2)
+        seg = RawSegment(id=2, session_id=2, seq=0, file_path="raw/2.ts")
+        db.add_all([room, sess, seg])
+        db.flush()
+        tr = Transcript(segment_id=2, final_text="初回限定特典开箱直播")
+        dm = Danmaku(session_id=2, room_id=2002, user="欧皇观众", content="恭喜抽到隐藏款特典")
+        db.add_all([tr, dm])
+        db.flush()
+        tr_id = tr.id
+
+        assert len(fts_search_documents(db, "限定特典", doc_type="transcript")) == 1
+        assert len(fts_search_documents(db, "隐藏款特典", doc_type="danmaku")) == 1
+
+        # 更新转写正文后旧词消失、新词立即可检
+        tr.final_text = "最终决战无伤通关实录"
+        db.add(tr)
+        db.flush()
+        assert fts_search_documents(db, "限定特典", doc_type="transcript") == []
+        assert len(fts_search_documents(db, "无伤通关", doc_type="transcript")) == 1
+
+        # 删除后索引同步移除
+        assert tr_id is not None
+        db.delete(tr)
+        db.flush()
+        assert fts_search_documents(db, "无伤通关", doc_type="transcript") == []
+
+
+def test_unified_file_locks_reject_concurrent_handle_contention(tmp_path: Path) -> None:
+    lock_file = tmp_path / "shared.lock"
+    release = acquire_file_lock(lock_file, timeout=0.0)
+    try:
+        with pytest.raises(TimeoutError):
+            with exclusive_file_lock(lock_file, timeout=0.02):
+                pass
+    finally:
+        release()
+        release()  # 幂等释放
+
+    with exclusive_file_lock(lock_file, timeout=0.1):
+        assert lock_file.is_file()
+    assert CURRENT_SCHEMA_VERSION == 7

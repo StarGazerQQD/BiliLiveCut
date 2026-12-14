@@ -29,6 +29,13 @@ from app.db.entities.settings import (
     ThresholdFeedback,
     TrendItem,
 )
+from app.db.entities.state_tables import (
+    InteractionEdgeRow,
+    InteractionEventRow,
+    InteractionIndexStateRow,
+    InteractionMemberRow,
+    WebJobRecord,
+)
 from app.db.entities.task import SegmentTask
 from app.db.entities.topic import Topic
 from app.db.entities.transcript import Transcript
@@ -47,6 +54,10 @@ __all__ = [
     "HighlightTopic",
     "HotspotEvent",
     "HotspotStatus",
+    "InteractionEdgeRow",
+    "InteractionEventRow",
+    "InteractionIndexStateRow",
+    "InteractionMemberRow",
     "IntroTemplate",
     "LiveRoom",
     "RawSegment",
@@ -68,5 +79,6 @@ __all__ = [
     "UploadAttempt",
     "UploadStatus",
     "UploadTask",
+    "WebJobRecord",
     "utcnow",
 ]

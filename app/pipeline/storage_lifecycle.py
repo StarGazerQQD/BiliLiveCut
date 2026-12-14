@@ -246,7 +246,6 @@ def cleanup_old_raw_files(retention_days: int | None = None) -> int:
 
 def _cleanup_old_raw_files(retention_days: int | None) -> int:
     """按数据库引用清理已结束且无活动任务的原始分段，保留未知文件。"""
-    import json
     from datetime import UTC, datetime, timedelta
 
     from sqlmodel import select
@@ -278,17 +277,11 @@ def _cleanup_old_raw_files(retention_days: int | None) -> int:
     cleaned = 0
     targets: list[tuple[str, int, bool, list[str]]] = []
     with get_session(operation="raw_cleanup_snapshot") as db:
+        from app.db.job_store import has_blocking_active_jobs
+
         # Web 作业可跨场次引用媒体，活动期间保守地停止自动原始文件清理。
-        for row in db.exec(
-            select(AppSetting).where(AppSetting.key_prefix("web_job:")).execution_options(yield_per=128)
-        ):
-            try:
-                payload = json.loads(row.value)
-            except json.JSONDecodeError:
-                logger.warning("原片清理暂停：Web 作业记录损坏 key={}。", row.key)
-                return 0
-            if not isinstance(payload, dict) or payload.get("status") in {"queued", "running", "cancelling"}:
-                return 0
+        if has_blocking_active_jobs(db):
+            return 0
         protected_values = {
             value for value in db.exec(select(FinalClip.file_path).execution_options(yield_per=512)) if value
         }

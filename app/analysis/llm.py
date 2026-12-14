@@ -39,7 +39,6 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
-from filelock import FileLock, Timeout
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -63,6 +62,7 @@ from app.analysis.model_outputs import ModelOutput, OutputIssue, OutputTarget
 from app.analysis.model_search import SearchFailure, search_context
 from app.core.cancellation import OperationCancelledError, check_cancellation, shutdown_event
 from app.core.config import settings
+from app.core.file_locks import exclusive_file_lock
 from app.core.http_transport import (
     CancellableHTTPTransport,
     HTTPRequestDeadline,
@@ -173,9 +173,9 @@ def _today_spend() -> float:
     """
     path = _budget_file()
     try:
-        with FileLock(str(path) + ".lock", timeout=10):
+        with exclusive_file_lock(str(path) + ".lock", timeout=10):
             return _read_spend(path, date.today())
-    except (OSError, Timeout, UnicodeError) as exc:
+    except (OSError, TimeoutError, UnicodeError) as exc:
         raise BudgetAccountingError("预算记录不可读，停止模型调用") from exc
 
 
@@ -208,11 +208,11 @@ def _add_spend(usd: float) -> None:
         raise BudgetAccountingError("预算记录增量必须为有限非负数")
     path = _budget_file()
     try:
-        with FileLock(str(path) + ".lock", timeout=10):
+        with exclusive_file_lock(str(path) + ".lock", timeout=10):
             today = date.today()
             record = _BudgetRecord(date=today, spend_usd=_read_spend(path, today) + usd)
             _persist_budget(path, record)
-    except (OSError, Timeout, UnicodeError, ValidationError) as exc:
+    except (OSError, TimeoutError, UnicodeError, ValidationError) as exc:
         raise BudgetAccountingError("预算记录写入失败，停止模型调用") from exc
 
 

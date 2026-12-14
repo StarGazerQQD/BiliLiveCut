@@ -1,7 +1,7 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
-from sqlmodel import Session, col, or_, select
+from sqlmodel import Session, or_, select
 
 from app.clipping.approved_sources import ApprovalHistory, approval_key
 from app.db.entities import (
@@ -17,7 +17,6 @@ from app.db.entities import (
     TaskStatus,
     ThresholdFeedback,
 )
-from app.jobs.contracts import ACTIVE, decode_job
 from app.web.services.review_workflow import claim_state, has_review_draft, workflow
 
 
@@ -84,9 +83,10 @@ def event_protection_reason(db: Session, event: HighlightEvent, own_task_id: int
     ).all():
         if task.id != own_task_id and (reason := task_protection_reason(task)):
             return reason
-    for row in db.exec(select(AppSetting).where(col(AppSetting.key).startswith("web_job:", autoescape=True))).all():
-        job = decode_job(row.value)
-        if job["status"] not in ACTIVE or job["type"] == "editorial_reanalysis":
+    from app.db.job_store import iter_active_jobs_in_session
+
+    for job in iter_active_jobs_in_session(db):
+        if job["type"] == "editorial_reanalysis":
             continue
         payload = job["payload"]
         event_ids = payload.get("event_ids")

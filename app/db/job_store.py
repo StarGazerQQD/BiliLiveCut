@@ -4,27 +4,27 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
 from heapq import nlargest
 from pathlib import Path
 from threading import Lock
 from urllib.parse import unquote
 from weakref import WeakKeyDictionary
 
-from filelock import FileLock, Timeout
+from loguru import logger
 from pydantic import JsonValue
 from sqlalchemy import Integer, literal_column
 from sqlalchemy.engine import Engine
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
+from app.core.file_locks import acquire_file_lock
 from app.core.media_usage import media_reference_scope
 from app.core.sanitize import sanitize_diagnostic
-from app.db.entities import AppSetting
+from app.db.entities import AppSetting, WebJobRecord
 from app.db.session import get_session
 from app.jobs.contracts import ACTIVE, TERMINAL, JobAttempt, JobData, JobSuperseded, decode_job, now_iso, validate_job
 
 _PREFIX = "web_job:"
-
+_ACTIVE_TUPLE = tuple(sorted(ACTIVE))
 
 _memory_owners: WeakKeyDictionary[Engine, Lock] = WeakKeyDictionary()
 _memory_owners_lock = Lock()
@@ -48,41 +48,108 @@ def acquire_execution() -> Callable[[], None]:
         if not owner.acquire(blocking=False):
             raise RuntimeError("当前数据库已有 Web 作业执行实例，不能重复启动或恢复作业")
         return owner.release
-    # resolve 使相对路径和符号链接指向同一所有权，操作系统在进程退出时释放锁。
     path = Path(database).resolve()
-    owner = FileLock(str(path) + ".web-jobs.lock", thread_local=False)
     try:
-        owner.acquire(timeout=0)
-    except Timeout:
+        return acquire_file_lock(str(path) + ".web-jobs.lock", timeout=0.0)
+    except TimeoutError:
         raise RuntimeError("当前数据库已有 Web 作业执行实例，不能重复启动或恢复作业") from None
-    return owner.release
 
 
 def _lock(db: Session) -> None:
-    # 在首次读取前取得 SQLite 写锁，跨线程和连接共同遵守取消与提交顺序。
     db.connection().exec_driver_sql("BEGIN IMMEDIATE")
 
 
 def _read(db: Session, job_id: str) -> JobData:
-    row = db.get(AppSetting, f"{_PREFIX}{job_id}")
-    if row is None:
-        raise ValueError("作业不存在")
-    return decode_job(row.value)
+    record = db.get(WebJobRecord, job_id)
+    if record is not None:
+        return decode_job(record.payload_json)
+    legacy = db.get(AppSetting, f"{_PREFIX}{job_id}")
+    if legacy is not None:
+        return decode_job(legacy.value)
+    raise ValueError("作业不存在")
 
 
 def _write(db: Session, job: JobData) -> None:
     job["updated_at"] = now_iso()
     validate_job(job)
-    key = f"{_PREFIX}{job['id']}"
-    row = db.get(AppSetting, key)
     encoded = json.dumps(job, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-    if row is None:
-        row = AppSetting(key=key, value=encoded)
+    job_id = job["id"]
+    record = db.get(WebJobRecord, job_id)
+    if record is None:
+        record = WebJobRecord(
+            job_id=job_id,
+            owner=job["owner"],
+            job_type=job["type"],
+            status=job["status"],
+            dedup_key=job["dedup_key"] or "",
+            attempt=job["attempt"],
+            updated_at=job["updated_at"],
+            payload_json=encoded,
+        )
     else:
-        row.value = encoded
-        row.updated_at = datetime.now(UTC)
-    db.add(row)
+        record.owner = job["owner"]
+        record.job_type = job["type"]
+        record.status = job["status"]
+        record.dedup_key = job["dedup_key"] or ""
+        record.attempt = job["attempt"]
+        record.updated_at = job["updated_at"]
+        record.payload_json = encoded
+    db.add(record)
+    legacy = db.get(AppSetting, f"{_PREFIX}{job_id}")
+    if legacy is not None:
+        db.delete(legacy)
     db.flush()
+
+
+def delete_job_record(db: Session, job_id: str | None) -> None:
+    """在同一事务内清理独立关系表及可能残留的旧键值记录。"""
+    if not job_id:
+        return
+    record = db.get(WebJobRecord, job_id)
+    if record is not None:
+        db.delete(record)
+    legacy = db.get(AppSetting, f"{_PREFIX}{job_id}")
+    if legacy is not None:
+        db.delete(legacy)
+
+
+def iter_active_jobs_in_session(db: Session) -> Iterator[JobData]:
+    """在当前数据库会话中按状态索引读取全部活动作业。"""
+    seen: set[str] = set()
+    for payload_json in db.exec(
+        select(WebJobRecord.payload_json).where(col(WebJobRecord.status).in_(_ACTIVE_TUPLE))
+    ).all():
+        job = decode_job(payload_json)
+        seen.add(job["id"])
+        if job["status"] in ACTIVE:
+            yield job
+    for row in db.exec(select(AppSetting).where(AppSetting.key_prefix(_PREFIX))).all():
+        job = decode_job(row.value)
+        if job["id"] not in seen and job["status"] in ACTIVE:
+            yield job
+
+
+def has_blocking_active_jobs(db: Session) -> bool:
+    """检查是否存在活动或损坏的 Web 作业（供原片自动清理快照安全拦截使用）。"""
+    for job_id, payload_json in db.exec(
+        select(WebJobRecord.job_id, WebJobRecord.payload_json).execution_options(yield_per=128)
+    ):
+        try:
+            payload = json.loads(payload_json)
+        except json.JSONDecodeError:
+            logger.warning("原片清理暂停：Web 作业记录损坏 job_id={}。", job_id)
+            return True
+        if not isinstance(payload, dict) or payload.get("status") in ACTIVE:
+            return True
+    for row in db.exec(select(AppSetting).where(AppSetting.key_prefix(_PREFIX)).execution_options(yield_per=128)):
+        try:
+            payload = json.loads(row.value)
+        except json.JSONDecodeError:
+            logger.warning("原片清理暂停：Web 作业记录损坏 key={}。", row.key)
+            return True
+        if not isinstance(payload, dict) or payload.get("status") in ACTIVE:
+            return True
+    return False
 
 
 def _require(db: Session, attempt: JobAttempt, states: frozenset[str]) -> JobData:
@@ -105,75 +172,128 @@ def require_running(db: Session, attempt: JobAttempt) -> JobData:
 def get_job(job_id: str) -> JobData | None:
     """读取一个已经提交的作业快照。"""
     with get_session() as db:
-        row = db.get(AppSetting, f"{_PREFIX}{job_id}")
-        return decode_job(row.value) if row else None
+        record = db.get(WebJobRecord, job_id)
+        if record is not None:
+            return decode_job(record.payload_json)
+        legacy = db.get(AppSetting, f"{_PREFIX}{job_id}")
+        return decode_job(legacy.value) if legacy is not None else None
 
 
 def iter_active_jobs() -> Iterator[JobData]:
-    """分页扫描活动记录，不受界面显示上限影响。"""
+    """按 status 索引分页扫描活动记录，不受界面显示上限或历史完成记录数量影响。"""
+    seen: set[str] = set()
     after = ""
     while True:
         with get_session() as db:
             rows = db.exec(
-                select(AppSetting)
-                .where(AppSetting.key_prefix(_PREFIX), AppSetting.key > after)
-                .order_by(AppSetting.key)
+                select(WebJobRecord)
+                .where(col(WebJobRecord.status).in_(_ACTIVE_TUPLE), WebJobRecord.job_id > after)
+                .order_by(WebJobRecord.job_id)
                 .limit(128)
             ).all()
         if not rows:
-            return
-        after = rows[-1].key
+            break
+        after = rows[-1].job_id
         for row in rows:
-            job = decode_job(row.value)
+            job = decode_job(row.payload_json)
+            seen.add(job["id"])
             if job["status"] in ACTIVE:
+                yield job
+
+    legacy_after = ""
+    while True:
+        with get_session() as db:
+            legacy_rows = db.exec(
+                select(AppSetting)
+                .where(AppSetting.key_prefix(_PREFIX), AppSetting.key > legacy_after)
+                .order_by(AppSetting.key)
+                .limit(128)
+            ).all()
+        if not legacy_rows:
+            return
+        legacy_after = legacy_rows[-1].key
+        for legacy in legacy_rows:
+            job = decode_job(legacy.value)
+            if job["id"] not in seen and job["status"] in ACTIVE:
                 yield job
 
 
 def list_jobs(limit: int = 100, *, owner: str | None = None) -> list[JobData]:
-    """按当前权限范围返回最新持久状态。"""
+    """按当前权限范围返回最新持久状态，同时间戳保持插入顺序并拒绝损坏记录。"""
     with get_session() as db:
-        # 前缀索引按键名返回，时间相同的记录仍按 SQLite 原表顺序展示。
-        position = (
-            literal_column("rowid", type_=Integer)
-            if db.get_bind().dialect.name == "sqlite"
-            else literal_column("0", type_=Integer)
-        )
-        rows = db.exec(select(AppSetting.value, position).where(AppSetting.key_prefix(_PREFIX))).yield_per(128)
+        is_sqlite = db.get_bind().dialect.name == "sqlite"
+        position = literal_column("rowid", type_=Integer) if is_sqlite else literal_column("0", type_=Integer)
+        candidates: list[tuple[JobData, int]] = []
+        seen_ids: set[str] = set()
+        seq_base = 0
+
+        rel_rows = db.exec(select(WebJobRecord.payload_json, position)).yield_per(128)
         try:
-            # 全部记录先解码校验，保留其他用户或旧作业损坏时的明确报错。
-            decoded = ((decode_job(value), index) for value, index in rows)
-            visible = ((job, index) for job, index in decoded if owner is None or job["owner"] == owner)
-            latest = nlargest(max(1, min(limit, 500)), visible, key=lambda pair: (pair[0]["updated_at"], -pair[1]))
-            return [job for job, _ in latest]
+            for payload_json, row_pos in rel_rows:
+                decoded = decode_job(payload_json)
+                seen_ids.add(decoded["id"])
+                seq_base = max(seq_base, int(row_pos) + 1)
+                if owner is None or decoded["owner"] == owner:
+                    candidates.append((decoded, int(row_pos)))
         finally:
-            rows.close()
+            rel_rows.close()
+
+        leg_rows = db.exec(select(AppSetting.value, position).where(AppSetting.key_prefix(_PREFIX))).yield_per(128)
+        try:
+            for raw_value, row_pos in leg_rows:
+                decoded = decode_job(raw_value)
+                if decoded["id"] in seen_ids:
+                    continue
+                if owner is None or decoded["owner"] == owner:
+                    candidates.append((decoded, seq_base + int(row_pos)))
+        finally:
+            leg_rows.close()
+
+        latest = nlargest(max(1, min(limit, 500)), candidates, key=lambda pair: (pair[0]["updated_at"], -pair[1]))
+        return [job for job, _ in latest]
 
 
 @media_reference_scope()
 def register(job: JobData) -> JobData:
-    """在同一事务内登记并去重，用户和操作类型隔离幂等键。"""
+    """在同一事务内通过复合去重索引登记并幂等去重。"""
     validate_job(job)
     if job["status"] != "queued" or job["attempt"] != 1 or job["result"] is not None:
         raise ValueError("新作业必须从首个排队代次登记")
     with get_session() as db:
         _lock(db)
-        if job["dedup_key"]:
-            rows = db.exec(select(AppSetting.value).where(AppSetting.key_prefix(_PREFIX))).yield_per(128)
+        dedup_key = job["dedup_key"]
+        if dedup_key:
+            matched = db.exec(
+                select(WebJobRecord.payload_json).where(
+                    WebJobRecord.owner == job["owner"],
+                    WebJobRecord.job_type == job["type"],
+                    WebJobRecord.dedup_key == dedup_key,
+                    col(WebJobRecord.status).in_(_ACTIVE_TUPLE),
+                )
+            ).all()
+            for payload_json in matched:
+                existing = decode_job(payload_json)
+                if existing["payload"] != job["payload"]:
+                    raise ValueError("相同作业去重键对应不同请求，请等待原操作结束")
+                return existing
+
+            leg_rows = db.exec(select(AppSetting.value).where(AppSetting.key_prefix(_PREFIX))).yield_per(128)
             try:
-                for value in rows:
+                for value in leg_rows:
                     existing = decode_job(value)
                     if (
                         existing["status"] in ACTIVE
                         and existing["owner"] == job["owner"]
                         and existing["type"] == job["type"]
-                        and existing["dedup_key"] == job["dedup_key"]
+                        and existing["dedup_key"] == dedup_key
                     ):
                         if existing["payload"] != job["payload"]:
                             raise ValueError("相同作业去重键对应不同请求，请等待原操作结束")
                         return existing
             finally:
-                rows.close()
-        if db.get(AppSetting, f"{_PREFIX}{job['id']}") is not None:
+                leg_rows.close()
+
+        if db.get(WebJobRecord, job["id"]) is not None or db.get(AppSetting, f"{_PREFIX}{job['id']}") is not None:
             raise ValueError("作业标识已经登记")
         _write(db, job)
     return job

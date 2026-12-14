@@ -7,7 +7,7 @@ from loguru import logger
 from sqlalchemy import event
 
 from app.core.notifications import Change, notifications
-from app.db.entities import AppSetting
+from app.db.entities import AppSetting, WebJobRecord
 from app.jobs.contracts import decode_job
 
 if TYPE_CHECKING:
@@ -42,7 +42,14 @@ def observe_commits(session: Session) -> None:
             if item in db.dirty and not db.is_modified(item, include_collections=False):
                 continue
             changes.add(Change("state"))
-            if isinstance(item, AppSetting) and item.key.startswith("web_job:"):
+            if isinstance(item, WebJobRecord):
+                try:
+                    owner = decode_job(item.payload_json)["owner"]
+                except ValueError:
+                    logger.warning("作业通知缺少有效身份，需通过 HTTP 核查持久记录")
+                else:
+                    changes.add(Change("jobs", owner))
+            elif isinstance(item, AppSetting) and item.key.startswith("web_job:"):
                 try:
                     owner = decode_job(item.value)["owner"]
                 except ValueError:

@@ -16,7 +16,7 @@ from sqlmodel import Session, create_engine, select
 
 from app.analysis.history_search import search_archive
 from app.analysis.interaction_graph import connected, suggest
-from app.analysis.interaction_index import MEMBERS, EventPage, copies, list_events, refresh
+from app.analysis.interaction_index import EventPage, copies, list_events, refresh
 from app.db.entities import AppSetting, Danmaku, LiveRoom, RawSegment, RecordingSession, Transcript
 from app.db.session import get_session
 from app.plugins.live_source import SourceRoom
@@ -551,7 +551,7 @@ def test_foreign_archive_hidden_stage_and_offline_history(temp_db: None, tmp_pat
     writer.append([_sc(i, i, "后续互动") for i in range(2, 145)], event_format="raw")
     with get_session() as db:
         db.connection().exec_driver_sql(
-            f"CREATE TRIGGER stop_publication BEFORE UPDATE ON app_settings WHEN new.key='{MEMBERS}{sid}' "
+            f"CREATE TRIGGER stop_publication BEFORE UPDATE ON interaction_index_states WHEN new.session_id={sid} "
             "BEGIN SELECT RAISE(ABORT,'storage unavailable'); END"
         )
     with pytest.raises(IntegrityError, match="storage unavailable"):

@@ -202,12 +202,13 @@ def discard_import(import_id: str, request: Request) -> dict[str, str]:
             if directory.exists():
                 shutil.rmtree(directory)
         from app.db.entities import AppSetting
+        from app.db.job_store import delete_job_record
 
         with get_session() as db:
-            for key in (f"recording_import:{import_id}", f"web_job:{record.job_id}"):
-                row = db.get(AppSetting, key)
-                if row:
-                    db.delete(row)
+            row = db.get(AppSetting, f"recording_import:{import_id}")
+            if row:
+                db.delete(row)
+            delete_job_record(db, record.job_id)
         return {"status": "deleted"}
     finally:
         lock.release()

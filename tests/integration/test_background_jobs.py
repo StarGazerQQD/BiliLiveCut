@@ -260,7 +260,7 @@ async def test_cancel_at_claim_commit_never_enters_handler(temp_db: None) -> Non
     from sqlalchemy import event
     from sqlmodel import Session
 
-    from app.db.entities import AppSetting
+    from app.db.entities import AppSetting, WebJobRecord
 
     manager = WebJobManager(max_concurrency=1)
     await manager.start()
@@ -274,10 +274,17 @@ async def test_cancel_at_claim_commit_never_enters_handler(temp_db: None) -> Non
 
     def observe(db: Session, _context: object) -> None:
         if any(
-            isinstance(row, AppSetting)
-            and row.key == f"web_job:{job['id']}"
-            and decode_job(row.value)["status"] == "running"
-            for row in db.dirty
+            (
+                isinstance(row, WebJobRecord)
+                and row.job_id == job["id"]
+                and decode_job(row.payload_json)["status"] == "running"
+            )
+            or (
+                isinstance(row, AppSetting)
+                and row.key == f"web_job:{job['id']}"
+                and decode_job(row.value)["status"] == "running"
+            )
+            for row in (*db.dirty, *db.new)
         ):
             db.info["claim"] = True
 
