@@ -5,13 +5,21 @@
 [![License](https://img.shields.io/github/license/StarGazerQQD/BiliLiveCut)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-online-00AEEC?logo=readthedocs&logoColor=white)](https://stargazerqqd.github.io/BiliLiveCut/)
 
-**源码版本 `v0.2.0.2-Alpha`** · [更新记录](CHANGELOG.md) · [已发布安装包](https://github.com/StarGazerQQD/BiliLiveCut/releases)
+**源码版本 `v0.2.0.3-Alpha`** · [更新记录](CHANGELOG.md) · [已发布安装包](https://github.com/StarGazerQQD/BiliLiveCut/releases)
 
 面向 Bilibili 直播的自动切片工具：**录制 → 转写 → 识别高光 → 人工审核 → 生成切片与文案 → 可选上传**。通过 Web 控制台管理直播间、录制场次、转写、候选和成品。
 
-## v0.2.0.2-Alpha 更新要点
+## v0.2.0.3-Alpha 更新要点
 
-本分支的包版本为 `0.2.0.2-alpha`。未打标签的构建显示 `dev` 和提交号。可下载的安装包以 Releases 页面为准。
+本分支的包版本为 `0.2.0.3-alpha`。未打标签的构建显示 `dev` 和提交号。可下载的安装包以 Releases 页面为准。
+
+- 投稿转入后台处理。修正配置后可以手动重试已明确失败的上传。若平台未返回明确结果，请先在投稿平台核实，确认已投稿后使用“已手动投稿”，避免重复上传。
+- 远程转写配置失效时，其他任务仍可继续调度。请检查转写路由，修正配置后再重试受影响的转写任务。
+- 清理候选时可以一并移除关联的审核事件。正在审片、处理中或已有成品的候选仍会受到保护。
+- 标题卡支持无音轨和奇数画幅素材。合集可自动填入章节标题。审片波形跟随当前播放文件，点击跳转时会计入片头和片尾的时长。
+- 数字设置会检查空值和整数，插件可选数值可以清空。便携版从启动命令所在目录解析相对模型包路径。
+
+### [v0.2.0.2-Alpha 更新回顾](CHANGELOG.md#v0202-alpha)
 
 - 录制页按数据库中的房间编号停止录制。房间页可继续录制，预约页可切换启用状态，录播导入页可重试失败或取消的预处理。知识库支持直接访问和刷新。
 - 批量发布按候选关联查找唯一成品。删除仍被引用的候选时会说明原因，批次中的其他候选可继续处理。正在渲染、发布或已经发布的内容受到撤销保护。
