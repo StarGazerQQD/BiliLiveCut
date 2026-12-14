@@ -165,6 +165,11 @@ export function CollectionPage() {
   const [copy, setCopy] = useState<unknown>(null);
   const events = draft.value ?? rows(query.data?.events);
   const eventId = (entry: Row) => number(entry.id || entry.event_id);
+  const chapterTitle = (entry: Row) =>
+    text(entry.chapter_title, "").trim() ||
+    text(obj(entry.clip).title, "").trim() ||
+    text(entry.reason, "").trim() ||
+    `事件 #${eventId(entry)}`;
   function move(index: number, direction: number) {
     const next = [...events];
     [next[index], next[index + direction]] = [
@@ -181,7 +186,7 @@ export function CollectionPage() {
         chapter_titles: Object.fromEntries(
           events.map((entry) => [
             String(eventId(entry)),
-            text(entry.chapter_title || entry.title, ""),
+            text(entry.chapter_title, ""),
           ]),
         ),
       },
@@ -229,9 +234,7 @@ export function CollectionPage() {
                 path: `${path}/render`,
                 body: {
                   event_ids: events.map(eventId),
-                  chapter_titles: events.map((entry) =>
-                    text(entry.chapter_title || entry.title, ""),
-                  ),
+                  chapter_titles: events.map(chapterTitle),
                   include_chapter_cards: cards,
                 },
               });
@@ -298,10 +301,7 @@ export function CollectionPage() {
                   </span>
                   <div className="flex-1">
                     <h2 className="text-sm font-semibold">
-                      {text(
-                        entry.title || entry.reason,
-                        `事件 #${eventId(entry)}`,
-                      )}
+                      {chapterTitle(entry)}
                     </h2>
                     <p className="mt-2 text-xs text-muted-foreground">
                       {duration(entry.duration_s)}

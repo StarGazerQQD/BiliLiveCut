@@ -432,6 +432,10 @@ async def test_web_render_publishes_real_media_copy_and_task_together(
     ("publication_state", "titles"),
     [
         ("current", None),
+        ("silent_first", None),
+        ("auto_cards", None),
+        ("auto_cards", ["", "  "]),
+        ("renamed", None),
         ("cancelled", None),
         ("changed", None),
         ("current", ["100% %{foo}", ""]),
@@ -474,6 +478,13 @@ def test_collection_real_media_publication_checks_cancellation_and_inputs(
         capture_output=True,
         timeout=30,
     )
+    silent = tmp_path / "silent.mp4"
+    if publication_state == "silent_first":
+        subprocess.run(
+            [settings.ffmpeg_path, "-v", "error", "-i", str(source), "-c:v", "copy", "-an", str(silent)],
+            check=True,
+            timeout=30,
+        )
     event_ids, candidate_ids = [], []
     base = datetime.now(UTC)
     with get_session() as db:
@@ -504,13 +515,23 @@ def test_collection_real_media_publication_checks_cancellation_and_inputs(
             db.flush()
             event_ids.append(event.id)
             db.add(HighlightTopic(event_id=event.id, topic_id=topic_id, sort_order=index))
-            db.add(FinalClip(candidate_id=candidate.id, file_path=str(source), duration_s=2, status="generated"))
+            media = silent if publication_state == "silent_first" and index == 0 else source
+            db.add(
+                FinalClip(
+                    candidate_id=candidate.id, file_path=str(media), title="Chapter", duration_s=2, status="generated"
+                )
+            )
     context = _context()
 
     def report(progress: int, message: str) -> None:
         if progress == 90:
             if publication_state == "cancelled":
                 job_store.cancel(context.job_id, "alice")
+            elif publication_state == "renamed":
+                with get_session() as db:
+                    link = db.exec(select(HighlightTopic).where(HighlightTopic.event_id == event_ids[0])).one()
+                    link.chapter_title = "已更新章节"
+                    db.add(link)
             elif publication_state == "changed":
                 with get_session() as db:
                     candidate = db.get(HighlightCandidate, candidate_ids[0])
@@ -523,20 +544,47 @@ def test_collection_real_media_publication_checks_cancellation_and_inputs(
             topic_id,
             event_ids,
             chapter_titles=titles,
-            include_chapter_cards=titles is not None,
+            include_chapter_cards=titles is not None or publication_state in {"auto_cards", "renamed"},
             progress_callback=report,
             job_context=context,
         )
 
-    if publication_state == "current":
+    published = publication_state in {"current", "silent_first", "auto_cards"}
+    if published:
         result = render()
         assert result is not None and resolve_storage_path(result.file_path).stat().st_size > 0
-        assert result.duration_s == pytest.approx(6 if titles else 4, abs=0.3)
+        assert result.duration_s == pytest.approx(
+            8 if publication_state == "auto_cards" else 6 if titles else 4, abs=0.3
+        )
         assert result.resolution == "160x90"
         output = resolve_storage_path(result.file_path)
+        if publication_state == "silent_first":
+            audio = subprocess.run(
+                [
+                    settings.ffmpeg_path,
+                    "-v",
+                    "error",
+                    "-i",
+                    str(output),
+                    "-map",
+                    "0:a:0",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    "8000",
+                    "-f",
+                    "u8",
+                    "-",
+                ],
+                capture_output=True,
+                check=True,
+                timeout=30,
+            ).stdout
+            assert max(audio[4000:12000]) <= 129
+            assert max(audio[20000:28000]) > 132
         with output.open("rb") as stream:
             assert result.file_hash == hashlib.file_digest(stream, "sha256").hexdigest()[:16]
-        if titles:
+        if titles and publication_state == "current":
             assert not list(output.parent.glob("chapter*"))
             samples = subprocess.run(
                 [
@@ -569,13 +617,15 @@ def test_collection_real_media_publication_checks_cancellation_and_inputs(
             render()
         assert not list(clips_dir().rglob("collection_*.mp4"))
     state = job_store.get_job(context.job_id)
-    assert (
-        state["status"] == {"current": "succeeded", "cancelled": "cancelling", "changed": "running"}[publication_state]
+    assert state["status"] == (
+        "succeeded"
+        if published
+        else {"cancelled": "cancelling", "changed": "running", "renamed": "running"}[publication_state]
     )
     with get_session() as db:
         variants = db.exec(select(ClipVariant)).all()
-        assert len(variants) == int(publication_state == "current")
-        assert db.get(Topic, topic_id).is_collection == (publication_state == "current")
+        assert len(variants) == int(published)
+        assert db.get(Topic, topic_id).is_collection == published
         if variants:
             assert state["result"]["variant_id"] == variants[0].id
         for candidate_id in candidate_ids:

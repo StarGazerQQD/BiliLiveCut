@@ -14,8 +14,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
-import math
 import subprocess
 import tempfile
 from collections.abc import Callable, Sequence
@@ -27,7 +25,7 @@ from uuid import uuid4
 from loguru import logger
 from sqlmodel import select
 
-from app.clipping.core import _escape_filter_value, _windows_font_file
+from app.clipping.core import _escape_filter_value, _windows_font_file, probe_concat_media
 from app.clipping.drafts import input_fingerprint, publication
 from app.core.config import settings
 from app.core.media_usage import media_reference_scope
@@ -222,11 +220,18 @@ def _render_collection(
         clip_snapshots: dict[int, dict[str, object]] = {}
 
         # 收集 clip 文件。
-        linked_ids = set(db.exec(select(HighlightTopic.event_id).where(HighlightTopic.topic_id == topic_id)).all())
-        if not set(event_ids).issubset(linked_ids):
+        links = {
+            link.event_id: link for link in db.exec(select(HighlightTopic).where(HighlightTopic.topic_id == topic_id))
+        }
+        if not set(event_ids).issubset(links):
             logger.error("合集请求包含不属于主题 {} 的事件", topic_id)
             return None
         clip_files = []
+        titles = list(chapter_titles or [])[: len(event_ids)] if include_chapter_cards else []
+        use_defaults = include_chapter_cards and not any(title.strip() for title in titles)
+        if use_defaults:
+            titles.clear()
+        saved_titles = {eid: links[eid].chapter_title for eid in event_ids} if use_defaults else {}
         for eid in event_ids:
             event = db.get(HighlightEvent, eid)
             cand = db.get(HighlightCandidate, event.candidate_id) if event else None
@@ -248,6 +253,13 @@ def _render_collection(
                 logger.warning("事件 {} 没有可用成品文件。", eid)
                 return None
             assert clips.id is not None and cand.id is not None
+            if use_defaults:
+                titles.append(
+                    (saved_titles[eid] or "").strip()
+                    or (clips.title or "").strip()
+                    or (cand.reason or "").strip()
+                    or f"事件 #{eid}"
+                )
             input_snapshots[cand.id] = input_fingerprint(db, cand.id)
             clip_snapshots[clips.id] = clips.model_dump(mode="json")
             clip_files.append(
@@ -266,7 +278,6 @@ def _render_collection(
     out_dir.mkdir(parents=True, exist_ok=True)
     out_file = output
 
-    titles = (chapter_titles or [])[: len(clip_files)] if include_chapter_cards else []
     normalized_paths: list[str] = []
     with tempfile.TemporaryDirectory(prefix="blc_collection_") as tmp:
         tmp_path = Path(tmp)
@@ -347,7 +358,7 @@ def _render_collection(
         except ProcessCancelledError:
             out_file.unlink(missing_ok=True)
             raise
-        except (OSError, subprocess.SubprocessError) as exc:
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
             logger.error("合集渲染失败: {}", safe_exception_summary(exc))
             return None
 
@@ -369,7 +380,7 @@ def _render_collection(
     file_hash = digest.hexdigest()[:16]
     # 使用实际成片的时长和分辨率。
     try:
-        duration_s, width, height, _ = _probe_collection_media(str(out_file), cancel_check)
+        duration_s, width, height, _ = probe_concat_media(str(out_file), cancel_check)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         logger.error("合集时长探测失败 file={}: {}", out_file, safe_exception_summary(exc))
         out_file.unlink(missing_ok=True)
@@ -384,9 +395,15 @@ def _render_collection(
         topic = db.get(Topic, topic_id)
         if topic is None or topic.model_dump(mode="json") != topic_snapshot:
             raise ValueError("主题已改变，拒绝发布旧输入生成的合集")
-        linked_ids = set(db.exec(select(HighlightTopic.event_id).where(HighlightTopic.topic_id == topic_id)).all())
-        if not set(event_ids).issubset(linked_ids):
+        current_titles = dict(
+            db.exec(
+                select(HighlightTopic.event_id, HighlightTopic.chapter_title).where(HighlightTopic.topic_id == topic_id)
+            ).all()
+        )
+        if not set(event_ids).issubset(current_titles):
             raise ValueError("合集事件关联已改变，拒绝发布")
+        if any(current_titles[eid] != title for eid, title in saved_titles.items()):
+            raise ValueError("章节标题已改变，拒绝发布旧输入生成的合集")
         for candidate_id, fingerprint in input_snapshots.items():
             if input_fingerprint(db, candidate_id) != fingerprint:
                 raise ValueError("合集候选或审核内容已改变，拒绝发布")
@@ -460,46 +477,10 @@ def _check_collection_cancel(cancel_check: Callable[[], bool] | None) -> None:
         raise ProcessCancelledError("用户取消了合集渲染")
 
 
-def _probe_collection_media(path: str, cancel_check: Callable[[], bool] | None) -> tuple[float, int, int, bool]:
-    """取得拼接所需的时间、画幅和音轨信息。"""
-    result = run_cancellable(
-        [
-            settings.ffprobe_path,
-            "-v",
-            "error",
-            "-of",
-            "json",
-            "-show_entries",
-            "stream=codec_type,width,height:format=duration",
-            path,
-        ],
-        capture_output=True,
-        check=True,
-        timeout=10,
-        cancel_check=cancel_check,
-    )
-    info = json.loads(result.stdout)
-    streams = info.get("streams", [])
-    video = next((item for item in streams if item.get("codec_type") == "video"), {})
-    width, height = int(video.get("width") or 0), int(video.get("height") or 0)
-    duration = float(info.get("format", {}).get("duration") or 0)
-    if not math.isfinite(duration) or duration <= 0 or min(width, height) <= 0:
-        raise ValueError("合集媒体时长或画幅无效")
-    return duration, width, height, any(item.get("codec_type") == "audio" for item in streams)
-
-
 def _collection_inputs(
     paths: list[str], titles: list[str], directory: Path, cancel_check: Callable[[], bool] | None
 ) -> list[str]:
-    """无章节时保留文件列表，有章节时按原片位置配对视频和音频。"""
-    if not any(title.strip() for title in titles):
-        listing = directory / "concat.txt"
-        with listing.open("w", encoding="utf-8") as stream:
-            for path in paths:
-                escaped = Path(path).as_posix().replace("'", "'\\''")
-                stream.write(f"file '{escaped}'\n")
-        return ["-f", "concat", "-safe", "0", "-i", str(listing)]
-
+    """逐段统一画幅和采样率，无音轨的片段补足等长静音。"""
     font_file = _windows_font_file("Microsoft YaHei") or _windows_font_file("Arial")
     font = f"fontfile={_escape_filter_value(font_file.as_posix())}" if font_file else "font=sans"
     command: list[str] = []
@@ -508,7 +489,7 @@ def _collection_inputs(
     width = height = 0
     for i, path in enumerate(paths):
         _check_collection_cancel(cancel_check)
-        duration, source_width, source_height, audio = _probe_collection_media(path, cancel_check)
+        duration, source_width, source_height, audio = probe_concat_media(path, cancel_check)
         if i == 0:
             width, height = source_width, source_height
         command.extend(["-i", path])

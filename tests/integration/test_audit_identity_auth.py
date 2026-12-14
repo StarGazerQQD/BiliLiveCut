@@ -222,6 +222,7 @@ def test_collection_copy_uses_adjusted_duration_and_rejects_invalid_response(
 
 
 def test_collection_reads_and_renders_correct_candidates(topic_media: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.clipping import core
     from app.pipeline import collection
 
     events = collection.get_collection_events(1)
@@ -238,6 +239,7 @@ def test_collection_reads_and_renders_correct_candidates(topic_media: Path, monk
         return subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(collection, "run_cancellable", ffmpeg)
+    monkeypatch.setattr(core, "run_cancellable", ffmpeg)
     from app.core import paths
 
     monkeypatch.setattr(paths, "clips_dir", lambda: topic_media)
