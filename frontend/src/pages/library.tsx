@@ -546,7 +546,7 @@ export function SchedulesPage() {
                     <div className="flex-1">
                       <h2 className="text-sm font-semibold">
                         {text(
-                          schedule.room_name || schedule.uploader_name,
+                          schedule.room_title || schedule.uploader_name,
                           `房间 #${schedule.room_id}`,
                         )}
                       </h2>
