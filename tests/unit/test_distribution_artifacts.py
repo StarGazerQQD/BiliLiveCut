@@ -56,7 +56,6 @@ def test_sdist_manifest_contains_runtime_and_audit_inputs() -> None:
         "recursive-include tools",
         "include packaging/docker/Dockerfile",
         "include packaging/docker/uv.toml",
-        "exclude tools/native/cython/_cython_speedups.c",
     ):
         assert rule in manifest
     for prune in (

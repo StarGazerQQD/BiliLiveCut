@@ -140,7 +140,7 @@ jobs:
       - name: Install Python dev deps
         shell: bash
         run: |
-          python -m pip install --upgrade pip "setuptools>=84.2.1" "Cython==3.3.2"
+          python -m pip install --upgrade pip "setuptools>=84.2.1"
           pip install -e ".[dev,web]"
           python setup.py build_ext --inplace
 
@@ -265,11 +265,11 @@ jobs:
         run: uv run --locked python tools/native/build_rust.py
       - name: Require native extensions
         if: matrix.mode == 'native'
-        run: uv run --locked python -c "from app.accelerators import _cython_speedups, _rust_speedups; from app.accelerators.dispatcher import get_backend, get_repeat_backend; assert get_backend() == 'Rust'; assert get_repeat_backend() == 'Rust'; assert _rust_speedups.consecutive_repeat_details('abc' * 100) == (0, 3, 100)"
+        run: uv run --locked python -c "from app.accelerators import _rust_speedups; from app.accelerators.dispatcher import get_backend, get_cython_backend, get_repeat_backend; assert get_backend() == 'Rust'; assert get_cython_backend() == 'Rust'; assert get_repeat_backend() == 'Rust'; assert _rust_speedups.consecutive_repeat_details('abc' * 100) == (0, 3, 100)"
       - name: Verify Python fallback installation
         if: matrix.mode == 'python'
         run: |
-          uv run --locked python -c "import importlib.util; from app.accelerators.dispatcher import get_backend, get_repeat_backend; assert importlib.util.find_spec('app.accelerators._cython_speedups') is None; assert importlib.util.find_spec('app.accelerators._rust_speedups') is None; assert get_repeat_backend() == 'python'; assert get_backend() == 'python'"
+          uv run --locked python -c "import importlib.util; from app.accelerators.dispatcher import get_backend, get_cython_backend, get_repeat_backend; assert importlib.util.find_spec('app.accelerators._cython_speedups') is None; assert importlib.util.find_spec('app.accelerators._rust_speedups') is None; assert get_cython_backend() == 'python'; assert get_repeat_backend() == 'python'; assert get_backend() == 'python'"
       - name: Run focused tests
         shell: bash
         run: |
@@ -340,8 +340,7 @@ jobs:
         shell: bash
         run: |
           python tools/native/build_rust.py
-          python -c "from app.accelerators import _rust_speedups"
-          python -c "from app.accelerators import _cython_speedups, _rust_speedups; from app.accelerators.dispatcher import get_backend, get_repeat_backend; assert get_backend() == 'Rust'; assert get_repeat_backend() == 'Rust'; assert _rust_speedups.consecutive_repeat_details('abc' * 100) == (0, 3, 100)"
+          python -c "from app.accelerators import _rust_speedups; from app.accelerators.dispatcher import get_backend, get_cython_backend, get_repeat_backend; assert get_backend() == 'Rust'; assert get_cython_backend() == 'Rust'; assert get_repeat_backend() == 'Rust'; assert _rust_speedups.consecutive_repeat_details('abc' * 100) == (0, 3, 100)"
 
       - name: Prepare explicit loopback address for frontend tests
         shell: bash

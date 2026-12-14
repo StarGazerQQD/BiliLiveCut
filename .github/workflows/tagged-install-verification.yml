@@ -110,7 +110,7 @@ jobs:
           $pythonRoot = Split-Path -Parent (Get-Command python).Source
           New-Item -ItemType Directory portable-python | Out-Null
           Get-ChildItem -LiteralPath $pythonRoot -Force | Copy-Item -Destination portable-python -Recurse -Force
-          python -m pip install pyinstaller setuptools==84.2.1 wheel==0.48.0 Cython==3.3.2
+          python -m pip install pyinstaller setuptools==84.2.1 wheel==0.48.0
           python -m pip install -e ".[dev,web]"
       - name: Build the Payload and frozen Lite launcher
         run: |

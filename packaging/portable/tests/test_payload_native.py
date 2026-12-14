@@ -29,7 +29,6 @@ def _prepare_builder(monkeypatch: MonkeyPatch, tmp_path: Path) -> tuple[ModuleTy
     monkeypatch.setattr(builder, "PORTABLE_ROOT", portable_root)
     monkeypatch.setattr(builder.sys, "platform", "win32")
     monkeypatch.setattr(builder, "_windows_extension_suffix", lambda: ".cp312-win_amd64.pyd")
-    monkeypatch.setattr(builder.importlib.util, "find_spec", lambda _name: object())
     staging = tmp_path / "staging"
     (staging / "app/accelerators").mkdir(parents=True)
     for name in ("setup.py", "pyproject.toml", "README.md"):
@@ -91,21 +90,17 @@ def test_payload_native_build_rejects_false_success(monkeypatch: MonkeyPatch, tm
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    with pytest.raises(RuntimeError, match="缺少必需原生模块：cython, rust"):
+    with pytest.raises(RuntimeError, match="缺少必需原生模块：rust"):
         builder._compile_and_copy_native_modules(tmp_path / "staging")
     assert not (tmp_path / "native_snapshot").exists()
 
 
 def test_payload_native_build_requires_rust(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
     """Release 契约要求 Rust 时，构建器不得把 Rust 编译失败当作成功。"""
-    builder, accelerator_dir = _prepare_builder(monkeypatch, tmp_path)
+    builder, _accelerator_dir = _prepare_builder(monkeypatch, tmp_path)
 
-    def fake_run(command: list[str], *, cwd: str, **_kwargs: object) -> SimpleNamespace:
-        accelerator_dir = Path(cwd) / "app/accelerators"
-        script_name = Path(command[1]).name
-        if script_name == "setup.py":
-            (accelerator_dir / "_cython_speedups.cp312-win_amd64.pyd").write_bytes(b"cython")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    def fake_run(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        return SimpleNamespace(returncode=1, stdout="cargo build failed", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     with pytest.raises(RuntimeError, match="缺少必需原生模块：rust"):
@@ -116,10 +111,8 @@ def test_payload_native_build_copies_only_current_windows_abi(monkeypatch: Monke
     """只复制当前 ABI 的 Windows 模块，排除旧 ABI 与 Linux 产物。"""
     builder, accelerator_dir = _prepare_builder(monkeypatch, tmp_path)
     expected = {
-        "setup.py": accelerator_dir / "_cython_speedups.cp312-win_amd64.pyd",
         "build_rust.py": accelerator_dir / "_rust_speedups.cp312-win_amd64.pyd",
     }
-    (accelerator_dir / "_cython_speedups.cp314-win_amd64.pyd").write_bytes(b"old")
     (accelerator_dir / "_rust_speedups.cp314-win_amd64.pyd").write_bytes(b"old")
     (accelerator_dir / "_rust_speedups.cpython-312-x86_64-linux-gnu.so").write_bytes(b"foreign")
 
@@ -129,24 +122,21 @@ def test_payload_native_build_copies_only_current_windows_abi(monkeypatch: Monke
         assert Path(command[1]).read_bytes() == b"snapshot"
         output = Path(cwd) / "app/accelerators"
         script_name = Path(command[1]).name
-        if script_name == "setup.py":
-            assert command[-2:] == ["--inplace", "--force"]
         (output / expected[script_name].name).write_bytes(script_name.encode("ascii"))
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     staging_dir = tmp_path / "staging"
-    expected["setup.py"].write_bytes(b"local")
+    expected["build_rust.py"].write_bytes(b"local")
     result = builder._compile_and_copy_native_modules(staging_dir)
-    assert expected["setup.py"].read_bytes() == b"local"
-    assert (staging_dir / "app/accelerators" / expected["setup.py"].name).read_bytes() == b"setup.py"
+    assert expected["build_rust.py"].read_bytes() == b"local"
+    assert (staging_dir / "app/accelerators" / expected["build_rust.py"].name).read_bytes() == b"build_rust.py"
 
     assert (staging_dir / "app/accelerators/licenses/libsais-LICENSE.txt").read_bytes() == b"Apache License 2.0 fixture"
     assert "app/accelerators/licenses/libsais-LICENSE.txt" in builder._collect_included_files(staging_dir)
-    assert result == {"cython": True, "rust": True}
+    assert result == {"rust": True}
     copied = {path.name for path in (staging_dir / "app" / "accelerators").iterdir() if path.is_file()}
     assert copied == {
-        "_cython_speedups.cp312-win_amd64.pyd",
         "_rust_speedups.cp312-win_amd64.pyd",
     }
 
@@ -157,13 +147,12 @@ def test_payload_native_build_rejects_embedded_private_source_path(
 ) -> None:
     builder, accelerator_dir = _prepare_builder(monkeypatch, tmp_path)
     expected = {
-        "setup.py": accelerator_dir / "_cython_speedups.cp312-win_amd64.pyd",
         "build_rust.py": accelerator_dir / "_rust_speedups.cp312-win_amd64.pyd",
     }
 
     def fake_run(command: list[str], *, cwd: str, **_kwargs: object) -> SimpleNamespace:
         name = Path(command[1]).name
-        content = str(tmp_path / "private-source.rs").encode(encoding) if name == "build_rust.py" else b"native"
+        content = str(tmp_path / "private-source.rs").encode(encoding)
         output = Path(cwd) / "app/accelerators"
         (output / expected[name].name).write_bytes(content)
         return SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -182,9 +171,7 @@ def test_payload_native_build_requires_fresh_rust_module(monkeypatch: MonkeyPatc
     if stale:
         (accelerator_dir / "_rust_speedups.cp312-win_amd64.pyd").write_bytes(b"stale")
 
-    def fake_run(command: list[str], *, cwd: str, **_kwargs: object) -> SimpleNamespace:
-        if Path(command[1]).name == "setup.py":
-            (Path(cwd) / "app/accelerators/_cython_speedups.cp312-win_amd64.pyd").write_bytes(b"native")
+    def fake_run(*_args: object, **_kwargs: object) -> SimpleNamespace:
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)

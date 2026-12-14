@@ -187,7 +187,7 @@ def test_review_risk_matches_original_decisions_and_reason_order() -> None:
 
 
 def test_asr_statistics_python_only_backend(monkeypatch: MonkeyPatch) -> None:
-    monkeypatch.setattr(native, "_cython_backend", None)
+    monkeypatch.setattr(native, "_rust_backend", None)
     monkeypatch.setattr(native, "_repeat_backend", None)
     assert native.consecutive_repeat_details("abc" * 4) == (0, 3, 4)
     unit = "".join(chr(0x4E00 + index) for index in range(64))

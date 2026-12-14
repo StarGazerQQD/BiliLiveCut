@@ -26,7 +26,7 @@ import pytest
 # ── Helpers ─────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("name", ["_cython_speedups", "_rust_speedups"])
+@pytest.mark.parametrize("name", ["_rust_speedups"])
 def test_missing_extension_can_fall_back_but_invalid_binary_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
@@ -371,20 +371,20 @@ class TestBackendReporting:
         assert isinstance(cbid, str)
 
     def test_current_native_namespace_is_reported(self) -> None:
-        """Cython 与 Rust 后端均应有独立诊断结果。"""
+        """统一 Rust 加速后端应完整报告各项诊断结果。"""
         from app.accelerators.dispatcher import get_cython_backend, get_repeat_backend, get_rust_backend
 
-        assert get_cython_backend() in ("Cython", "python")
+        assert get_cython_backend() in ("Rust", "python")
         assert get_repeat_backend() in ("Rust", "python")
         assert get_rust_backend() in ("Rust+rayon", "python")
         if os.environ.get("BLC_REQUIRE_NATIVE") == "1":
             assert _get_backend_id() == "Rust"
-            assert get_cython_backend() == "Cython"
+            assert get_cython_backend() == "Rust"
             assert get_repeat_backend() == "Rust"
             assert get_rust_backend() == "Rust+rayon"
             suffix = sysconfig.get_config_var("EXT_SUFFIX")
             assert suffix
-            for name in ("_cython_speedups", "_rust_speedups"):
+            for name in ("_rust_speedups",):
                 spec = importlib.util.find_spec(f"app.accelerators.{name}")
                 assert spec and spec.origin
                 assert Path(spec.origin).name == name + suffix
@@ -393,6 +393,7 @@ class TestBackendReporting:
         "module_name",
         (
             "app.accelerators._c_speedups",
+            "app.accelerators._cython_speedups",
             "app.accelerators._repeat_speedups",
             "app.analysis._c_speedups",
             "app.analysis._speedups_round2",

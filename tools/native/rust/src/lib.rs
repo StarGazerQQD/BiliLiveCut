@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 mod numeric_audio;
 mod repeat;
 mod text_match;
+mod text_stats;
 
 // ── 有界并行线程池控制 (主机资源避让与动态节流接口) ──────────────────
 
@@ -535,6 +536,16 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(numeric_audio::robust_relative_uplift, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::danmaku_baseline_rate, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::group_srt_blocks, m)?)?;
+    m.add_function(wrap_pyfunction!(text_stats::normalize_asr_text, m)?)?;
+    m.add_function(wrap_pyfunction!(text_stats::normalize_asr_with_indexes, m)?)?;
+    m.add_function(wrap_pyfunction!(text_stats::novelty_features, m)?)?;
+    m.add_function(wrap_pyfunction!(text_stats::novelty_from_features, m)?)?;
+    m.add_function(wrap_pyfunction!(text_stats::text_novelty, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        text_stats::representative_danmaku_statistics,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(text_stats::review_text_statistics, m)?)?;
     m.add_function(wrap_pyfunction!(cluster_similarity_matrix, m)?)?;
     m.add_function(wrap_pyfunction!(danmaku_text_features, m)?)?;
     m.add_function(wrap_pyfunction!(cluster_groups, m)?)?;

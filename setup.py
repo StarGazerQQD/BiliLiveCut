@@ -5,7 +5,6 @@ import os
 import runpy
 import shutil
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -145,23 +144,7 @@ class NativeBuildExt(build_ext):
 
 
 _skip_extensions = os.environ.get("BLC_SKIP_C_EXTENSIONS", "").strip().lower() in ("1", "true", "yes")
-_extensions = []
-
-if not _skip_extensions:
-    # Cython: 聚类、音频数值热点、滚动基线、弹幕基线与 SRT。
-    try:
-        from Cython.Build import cythonize  # noqa: F401
-
-        _r2 = Extension(
-            "app.accelerators._cython_speedups",
-            sources=["tools/native/cython/_cython_speedups.pyx"],
-            extra_compile_args=(["/O2", "/utf-8"] if sys.platform == "win32" else ["-O3", "-ffp-contract=off"]),
-            extra_link_args=(["/Brepro"] if sys.platform == "win32" else []),
-        )
-        _extensions.append(_r2)
-    except ImportError:
-        # Cython 未安装：跳过编译，由加速分派层使用 Python 参考实现。
-        pass
+_extensions: list[Extension] = []
 
 setup(
     distclass=NativeDistribution,

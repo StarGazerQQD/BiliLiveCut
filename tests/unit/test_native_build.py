@@ -59,7 +59,7 @@ def test_macos_requires_compiled_native_extensions_before_full_tests() -> None:
     assert job["env"]["BLC_SKIP_C_EXTENSIONS"] == "0"
     assert job["env"]["CC"] == "clang" and job["env"]["CXX"] == "clang++"
     commands = [step.get("run", "") for step in job["steps"]]
-    native = next(index for index, text in enumerate(commands) if "import _cython_speedups, _rust_speedups" in text)
+    native = next(index for index, text in enumerate(commands) if "from app.accelerators import _rust_speedups" in text)
     assert native < commands.index('python scripts/run_coverage.py 2>&1 | tee "$RUNNER_TEMP/pytest-output-suite.log"')
 
 

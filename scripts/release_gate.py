@@ -146,7 +146,6 @@ def main() -> int:  # noqa: D103
 
         abi = m["python_abi"]
         required_native = {
-            f"app/accelerators/_cython_speedups.{abi}-win_amd64.pyd",
             f"app/accelerators/_rust_speedups.{abi}-win_amd64.pyd",
             "app/accelerators/licenses/libsais-LICENSE.txt",
         }

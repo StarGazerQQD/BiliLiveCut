@@ -33,18 +33,8 @@ class ClusterItem(TypedDict, total=False):
 _logger = logging.getLogger(__name__)
 
 
-# Cython: PCM、文本新颖度、音频峰值/静音、稳健滚动基线、弹幕基线和 SRT 组装。
-try:
-    import app.accelerators._cython_speedups as _cython_backend  # type: ignore[import]
-
-    _CYTHON_BACKEND = "Cython"
-    _logger.info("加速模块(Cython): 已加载 app.accelerators._cython_speedups")
-except ModuleNotFoundError as exc:
-    if exc.name != "app.accelerators._cython_speedups":
-        raise
-    _cython_backend = None
-    _CYTHON_BACKEND = "python"
-    _logger.info("加速模块(Cython): 使用 Python 参考实现")
+# Cython 加速层已于 T1.5 完整迁移至单一 Rust 扩展并下线；T1.6 完成分派层最终收口前保留过渡空句柄。
+_cython_backend = None
 
 
 # Rust: Aho-Corasick、字符 bigram、余弦相似度、精确重复检测、弹幕情绪/文本特征与 rayon 聚类矩阵。
@@ -155,23 +145,23 @@ def representative_danmaku_statistics(
     messages: Sequence[str | None], reaction_words: set[str], humor_words: tuple[str, ...]
 ) -> list[tuple[str, str, int, int, float, float, float]]:
     """一次生成代表弹幕排序所需的全部稳定统计。"""
-    if _cython_backend is None:
+    if _rust_backend is None:
         return _fallback_round2.representative_danmaku_statistics(messages, reaction_words, humor_words)
-    return _cython_backend.representative_danmaku_statistics(messages, reaction_words, humor_words)
+    return _rust_backend.representative_danmaku_statistics(messages, reaction_words, humor_words)
 
 
 def normalize_asr_text(text: str) -> str:
     """执行保留 Unicode 语义的 ASR 规范化。"""
-    if _cython_backend is None:
+    if _rust_backend is None:
         return _fallback_round2.normalize_asr_text(text)
-    return _cython_backend.normalize_asr_text(text)
+    return _rust_backend.normalize_asr_text(text)
 
 
 def normalize_asr_with_indexes(text: str) -> tuple[str, list[int]]:
     """规范化 ASR 文本并返回精确原文位置。"""
-    if _cython_backend is None:
+    if _rust_backend is None:
         return _fallback_round2.normalize_asr_with_indexes(text)
-    return _cython_backend.normalize_asr_with_indexes(text)
+    return _rust_backend.normalize_asr_with_indexes(text)
 
 
 def interval_conflicts(
@@ -185,8 +175,6 @@ def interval_conflicts(
     """检查候选与已选区间，时间对象和业务排序由调用方处理。"""
     if _rust_backend is not None:
         return bool(_rust_backend.interval_conflicts(peak, start, end, selected, cooldown_s, iou_threshold))
-    if _cython_backend is not None:
-        return _cython_backend.interval_conflicts(peak, start, end, selected, cooldown_s, iou_threshold)
     return _fallback_round2.interval_conflicts(peak, start, end, selected, cooldown_s, iou_threshold)
 
 
@@ -194,8 +182,6 @@ def audio_bucket_indices(times: Sequence[float], duration_s: float, bucket_s: fl
     """为主机端 RMS 数组构建稳定分桶索引。"""
     if _rust_backend is not None:
         return _rust_backend.audio_bucket_indices(_float64_contiguous(times), duration_s, bucket_s, count)
-    if _cython_backend is not None:
-        return _cython_backend.audio_bucket_indices(_float64_contiguous(times), duration_s, bucket_s, count)
     return _fallback_round2.audio_bucket_indices(times, duration_s, bucket_s, count)
 
 
@@ -212,17 +198,15 @@ def consecutive_repeat_details(text: str) -> tuple[int, int, int]:
 
 def review_text_statistics(text: str, hotwords: list[str] | None = None) -> tuple[int, int, str | None]:
     """返回复核所需的字符计数及首个热词冲突。"""
-    if _cython_backend is None:
+    if _rust_backend is None:
         return _fallback_round2.review_text_statistics(text, hotwords)
-    return _cython_backend.review_text_statistics(text, hotwords)
+    return _rust_backend.review_text_statistics(text, hotwords)
 
 
 def pcm16_statistics(raw: bytes) -> tuple[int, int, int]:
     """在独立 CPU 内核中汇总 PCM16，不接收设备张量或执行文件 I/O。"""
     if _rust_backend is not None:
         return _rust_backend.pcm16_statistics(raw)
-    if _cython_backend is not None:
-        return _cython_backend.pcm16_statistics(raw)
     return _fallback_round2.pcm16_statistics(raw)
 
 
@@ -237,14 +221,6 @@ def audio_peak_offsets(
     """选择按能量排序且彼此分离的局部峰值。"""
     if _rust_backend is not None:
         return _rust_backend.audio_peak_offsets(
-            _float64_contiguous(times),
-            _float64_contiguous(rms),
-            limit,
-            min_distance_s,
-            min_prominence,
-        )
-    if _cython_backend is not None:
-        return _cython_backend.audio_peak_offsets(
             _float64_contiguous(times),
             _float64_contiguous(rms),
             limit,
@@ -269,13 +245,6 @@ def find_silence_ranges(
             threshold_ratio,
             min_silence_s,
         )
-    if _cython_backend is not None:
-        return _cython_backend.find_silence_ranges(
-            _float64_contiguous(times),
-            _float64_contiguous(rms),
-            threshold_ratio,
-            min_silence_s,
-        )
     return _fallback_round2.find_silence_ranges(times, rms, threshold_ratio, min_silence_s)
 
 
@@ -284,8 +253,6 @@ def robust_relative_uplift(current: float, history: Sequence[float]) -> float:
     values = history if isinstance(history, (list, tuple)) else _float64_contiguous(history)
     if _rust_backend is not None:
         return float(_rust_backend.robust_relative_uplift(current, values))
-    if _cython_backend is not None:
-        return _cython_backend.robust_relative_uplift(current, values)
     return _fallback_round2.robust_relative_uplift(current, history)
 
 
@@ -315,8 +282,6 @@ def danmaku_baseline_rate(ts_seconds: list[float], bucket_s: float = 10.0) -> tu
         return 0.0, 0
     if _rust_backend is not None:
         return _rust_backend.danmaku_baseline_rate(ts_seconds, bucket_s)
-    if _cython_backend is not None:
-        return _cython_backend.danmaku_baseline_rate(ts_seconds, bucket_s)
     return _fallback_round2.danmaku_baseline_rate(ts_seconds, bucket_s)
 
 
@@ -333,17 +298,6 @@ def group_srt_blocks(
     if _rust_backend is not None:
         return str(
             _rust_backend.group_srt_blocks(
-                words,
-                max_chars,
-                min_display_ms,
-                max_display_ms,
-                line_gap_ms,
-                duration_s=duration_s,
-            )
-        )
-    if _cython_backend is not None:
-        return str(
-            _cython_backend.group_srt_blocks(
                 words,
                 max_chars,
                 min_display_ms,
@@ -406,8 +360,6 @@ def cluster_similarity_matrix(items: list[ClusterItem]) -> list[list[float]]:
         except UnicodeEncodeError:
             return _fallback_round2.cluster_similarity_matrix(items)
 
-    if _cython_backend is not None:
-        return _cython_backend.cluster_similarity_matrix(items)
     return _fallback_round2.cluster_similarity_matrix(items)
 
 
@@ -438,25 +390,25 @@ def cluster_groups(matrix: list[list[float]], threshold: float) -> list[tuple[in
 
 def novelty_features(text: str) -> tuple[set[str], set[str]]:
     """抽取滚动检测可复用的词项和实体，不保留全局文本缓存。"""
-    if _cython_backend is None:
+    if _rust_backend is None:
         return _fallback_round2.novelty_features(text)
-    return _cython_backend.novelty_features(text)
+    return _rust_backend.novelty_features(text)
 
 
 def novelty_from_features(
     left: set[str], right: set[str], entities: set[str], baseline_entities: set[str]
 ) -> tuple[float, float, float]:
     """计算已提取集合之间的新颖度。"""
-    if _cython_backend is None:
+    if _rust_backend is None:
         return _fallback_round2.novelty_from_features(left, right, entities, baseline_entities)
-    return _cython_backend.novelty_from_features(left, right, entities, baseline_entities)
+    return _rust_backend.novelty_from_features(left, right, entities, baseline_entities)
 
 
 def text_novelty(current: str, baseline: str, *, include_entities: bool = True) -> tuple[float, float, float | None]:
     """提取文本词项并计算新颖度；证据生成可明确跳过不需要的实体统计。"""
-    if _cython_backend is None:
+    if _rust_backend is None:
         return _fallback_round2.text_novelty(current, baseline, include_entities=include_entities)
-    return _cython_backend.text_novelty(current, baseline, include_entities=include_entities)
+    return _rust_backend.text_novelty(current, baseline, include_entities=include_entities)
 
 
 def _host_parallelism() -> int:
@@ -505,8 +457,8 @@ def get_backend() -> str:
 
 
 def get_cython_backend() -> str:
-    """返回数值与字幕热点后端：``Cython`` 或 ``python``。"""
-    return _CYTHON_BACKEND
+    """返回数值、文本与字幕热点后端：``Rust`` 或 ``python``。"""
+    return "Rust" if _rust_backend is not None else "python"
 
 
 def get_repeat_backend() -> str:
@@ -523,8 +475,6 @@ def get_cluster_backend() -> str:
     """返回聚类矩阵实际后端。"""
     if _rust_backend is not None:
         return "Rust+rayon"
-    if _cython_backend is not None:
-        return "Cython"
     return "python"
 
 

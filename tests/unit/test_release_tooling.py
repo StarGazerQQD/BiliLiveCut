@@ -438,15 +438,16 @@ def test_release_gate_audits_portable_runtime_locks() -> None:
     assert '"scripts/audit_portable_runtime_locks.py"' in source
 
 
-def test_source_manifest_job_installs_pinned_cython() -> None:
-    """禁用构建隔离的 source manifest 校验必须预装固定版本 Cython。"""
+def test_source_manifest_job_installs_declared_backend() -> None:
+    """禁用构建隔离的 source manifest 校验必须显式预装声明的 setuptools 构建后端。"""
     release_workflow = yaml.safe_load(
         (run_ruff.REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
     )
     steps = release_workflow["jobs"]["build-sdist"]["steps"]
     install_step = next(step for step in steps if step.get("name") == "Install build tools")
 
-    assert "Cython==3.3.2" in install_step["run"]
+    assert '"setuptools>=84.2.1"' in install_step["run"]
+    assert "Cython" not in install_step["run"]
     assert "--no-build-isolation" in next(
         step["run"] for step in steps if step.get("name") == "Validate source manifest"
     )
@@ -465,18 +466,18 @@ def test_direct_setup_builds_install_declared_backend_requirements() -> None:
                 if "python setup.py build_ext --inplace" in command:
                     matched_commands.append(command)
                     assert '"setuptools>=84.2.1"' in command
-                    assert '"Cython==3.3.2"' in command
+                    assert "Cython" not in command
 
     assert len(matched_commands) == 2
 
 
-def test_windows_c_extension_compiles_utf8_source() -> None:
-    """Windows 扩展必须按 UTF-8 编译并启用确定性链接。"""
-    source = (run_ruff.REPO_ROOT / "setup.py").read_text(encoding="utf-8")
-    assert '"/utf-8"' in source
-    assert 'extra_link_args=(["/Brepro"] if sys.platform == "win32" else [])' in source
+def test_windows_native_extension_compiles_utf8_and_deterministic_link() -> None:
+    """Windows 原生扩展与静态链接的 libsais 必须按 UTF-8 编译并启用确定性链接。"""
     rust_build_rs = (run_ruff.REPO_ROOT / "tools" / "native" / "rust" / "build.rs").read_text(encoding="utf-8")
-    assert "/Brepro" in rust_build_rs
+    build_rust_py = (run_ruff.REPO_ROOT / "tools" / "native" / "build_rust.py").read_text(encoding="utf-8")
+    assert '"/utf-8"' in rust_build_rs
+    assert "cargo:rustc-cdylib-link-arg=/Brepro" in rust_build_rs
+    assert "--remap-path-prefix=" in build_rust_py
 
 
 def test_release_gate_rejects_stale_payload_after_build_failure(

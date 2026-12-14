@@ -21,12 +21,11 @@ recursive-include packaging *.py *.json *.yaml *.ini *.lock *.in *.spec *.md *.e
 recursive-include packaging/portable/licenses *.txt *.md
 recursive-include scripts *.py *.json *.mjs *.sh *.bat
 recursive-include tests *.py *.json
-recursive-include tools *.py *.pyx *.c *.cpp *.hpp *.h *.json *.rs *.toml *.lock
+recursive-include tools *.py *.c *.cpp *.hpp *.h *.json *.rs *.toml *.lock
 include tools/native/repeat/vendor/libsais/LICENSE
 
 global-exclude __pycache__ *.py[cod] *.pyd *.so
 prune .local
-exclude tools/native/cython/_cython_speedups.c
 prune packaging/portable/.model_cache
 prune packaging/portable/build
 prune packaging/portable/dist
