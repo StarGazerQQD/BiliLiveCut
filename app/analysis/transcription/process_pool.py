@@ -315,6 +315,7 @@ class ASRProcessPool:
         self._cleanup_deadline: float | None = None
         self._operations: dict[str, dict[str, object]] = {}
         self._starting: dict[BaseProcess, Connection] = {}
+        self._invalid_idle_config = False
         self._device_failures: dict[str, dict[tuple[str, str, str], DeviceFailure]] = {}
 
     @contextmanager
@@ -668,8 +669,14 @@ class ASRProcessPool:
         # 不继承调用方的旧任务快照，也不在持有进程池锁时解析模型连接。
         with settings_scope(fresh=True, refresh=False):
             config = effective_settings()
-            latest_settings = _worker_snapshot(Settings.model_validate(asr_worker_settings()))
+            try:
+                latest_settings = _worker_snapshot(Settings.model_validate(asr_worker_settings()))
+            except ValueError:
+                latest_settings = None
         with self._condition:
+            if latest_settings is None and not self._invalid_idle_config:
+                logger.warning("转写配置无效，仅回收空闲进程，请检查模型和远程路由设置")
+            self._invalid_idle_config = latest_settings is None
             for process in tuple(self._starting):
                 self._reap_starting(process)
             for slot in list(self._slots):

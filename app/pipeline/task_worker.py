@@ -17,11 +17,13 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 from sqlalchemy import func
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import select
 
 from app.core.config import settings
@@ -465,6 +467,15 @@ class TaskWorker:
         )
         return (*tasks, *(task for task in (self._main_task, self._preload_task, self._stop_task) if task is not None))
 
+    @staticmethod
+    async def _maintain(operation: Callable[[], object]) -> None:
+        """单个维护步骤失败时记录诊断，下一轮重试，其他阶段仍可推进。"""
+        try:
+            await _thread_io(operation)
+        except (OSError, ValueError, RuntimeError, SQLAlchemyError) as exc:
+            name = getattr(operation, "__name__", type(operation).__name__)
+            _logger.warning("后台维护失败 step={} error={}", name, safe_exception_summary(exc))
+
     async def _loop(self) -> None:
         """主调度循环 — 每个 tick 执行阶段推进、stale 恢复、任务分发。"""
         while self._running and not shutdown_event.is_set():
@@ -475,14 +486,14 @@ class TaskWorker:
                 from app.pipeline.publish_recovery import recover_publish_state
 
                 await _thread_io(reload_configuration)
-                await _thread_io(get_process_pool().cleanup_idle)
+                await self._maintain(get_process_pool().cleanup_idle)
                 if time.monotonic() >= self._next_maintenance:
                     from app.core.settings_store import get_bool
                     from app.pipeline.storage_lifecycle import run_disk_maintenance
 
                     self._next_maintenance = time.monotonic() + 3600
                     cleanup = await _thread_io(partial(get_bool, "storage_cleanup_enabled"))
-                    await _thread_io(partial(run_disk_maintenance, cleanup=cleanup))
+                    await self._maintain(partial(run_disk_maintenance, cleanup=cleanup))
                 for maintenance in (
                     recover_publish_state,
                     process_pending_session_reanalyses,
@@ -495,7 +506,7 @@ class TaskWorker:
                     advance_approved,
                     advance_rendered,
                 ):
-                    await _thread_io(maintenance)
+                    await self._maintain(maintenance)
                 if time.monotonic() >= self._next_summary_scan:
                     from app.analysis.session_summary import compensate_session_summaries
 

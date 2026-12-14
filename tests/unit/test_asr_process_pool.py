@@ -742,6 +742,28 @@ def test_idle_cleanup_reuses_worker_with_unrelated_remote_settings(monkeypatch: 
         pool.shutdown(0)
 
 
+def test_idle_cleanup_retires_worker_when_remote_route_disappears(
+    temp_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.models.configuration import asr_worker_settings
+
+    pool = ASRProcessPool(sdk_process)
+    try:
+        first = pool.execute(request(), timeout_s=15, check_cancelled=no_cancel)
+        monkeypatch.setattr(settings, "asr_primary", "openai_compatible")
+        monkeypatch.setattr(settings, "asr_remote_route_id", "absent")
+        with pytest.raises(ValueError):
+            asr_worker_settings()
+        pool.cleanup_idle()
+        pool.cleanup_idle()
+        assert not psutil.pid_exists(first["pid"])
+        monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
+        pool.cleanup_idle()
+        assert not pool._invalid_idle_config
+    finally:
+        pool.shutdown(0)
+
+
 def test_idle_configuration_change_discards_old_process(monkeypatch: pytest.MonkeyPatch) -> None:
     pool = ASRProcessPool(sdk_process)
     try:
