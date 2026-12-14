@@ -88,54 +88,54 @@ def confirm_manual_upload(
     )
     from app.db.entities import TaskStatus as _Ts
     from app.db.session import get_session
+    from app.pipeline.stale_recovery import complete_confirmed_publication
+    from app.web.services.review_workflow import begin_review_write
 
     with get_session() as db:
+        begin_review_write(db)
         clip = db.get(FinalClip, clip_id)
         if clip is None:
             raise HTTPException(status_code=404, detail="切片不存在")
-        clip.status = ClipStatus.PUBLISHED
-        db.add(clip)
-
-        # 如果有关联的 SegmentTask, 推进到 COMPLETED
+        if clip.status == ClipStatus.REJECTED:
+            raise HTTPException(status_code=409, detail="已拒绝的成片不能确认投稿")
         from sqlmodel import select as _sel
 
-        for upload in db.exec(_sel(UploadTask).where(UploadTask.clip_id == clip_id)).all():
-            if upload.status in {UploadStatus.RECONCILIATION_REQUIRED, UploadStatus.MANUAL_EXPORT_READY}:
-                upload.status = UploadStatus.SUCCESS
-                upload.remote_id = submission_id or upload.remote_id
-                upload.last_error = None
-                upload.claimed_by = None
-                upload.updated_at = utcnow()
-                db.add(upload)
-        for attempt in db.exec(_sel(UploadAttempt).where(UploadAttempt.clip_id == clip_id)).all():
+        tasks = db.exec(_sel(SegmentTask).where(SegmentTask.clip_id == clip_id)).all()
+        uploads = db.exec(_sel(UploadTask).where(UploadTask.clip_id == clip_id)).all()
+        attempts = db.exec(_sel(UploadAttempt).where(UploadAttempt.clip_id == clip_id)).all()
+        if (
+            any(t.stage == _Ts.PUBLISHING or t.claimed_by or t.lease_token for t in tasks)
+            or any(u.claimed_by or u.status in {"preparing", UploadStatus.UPLOADING} for u in uploads)
+            or any(a.status in {"prepared", "in_progress"} for a in attempts)
+        ):
+            raise HTTPException(status_code=409, detail="成片正在处理，不能确认手动投稿")
+        submission_id = (submission_id or "").strip() or None
+        clip.status = ClipStatus.PUBLISHED
+        db.add(clip)
+        generations = {u.id: u.publish_generation for u in uploads}
+        for upload in uploads:
+            if upload.status == UploadStatus.SUCCESS and (upload.remote_id or not submission_id):
+                continue
+            upload.status = UploadStatus.SUCCESS
+            upload.remote_id = submission_id or upload.remote_id
+            upload.last_error = None
+            upload.updated_at = utcnow()
+            db.add(upload)
+        for attempt in attempts:
+            # 保留历次明确失败的事实，只结算当前代次尚待人工核对的请求。
+            if generations.get(attempt.upload_task_id) != attempt.publish_generation:
+                continue
             if attempt.status in {UploadStatus.RECONCILIATION_REQUIRED, "remote_result_unknown"}:
                 attempt.status = UploadStatus.SUCCESS
                 attempt.remote_id = submission_id or attempt.remote_id
                 attempt.remote_url = published_url or attempt.remote_url
+                attempt.error_message = None
+                attempt.error_type = None
                 attempt.finished_at = utcnow()
                 db.add(attempt)
-
-        task = db.exec(
-            _sel(SegmentTask)
-            .where(
-                SegmentTask.clip_id == clip_id,
-            )
-            .order_by(SegmentTask.created_at.desc())
-        ).first()
-        if task and task.stage in (
-            _Ts.AWAITING_PUBLISH_CONFIRMATION,
-            _Ts.PUBLISHING,
-            _Ts.QUEUED_FOR_PUBLISH,
-            _Ts.RENDERED,
-        ):
-            task.stage = _Ts.COMPLETED
-            from datetime import UTC
-            from datetime import datetime as _dt_now
-
-            task.completed_at = _dt_now.now(UTC)
-            task.claimed_by = None
-            task.lease_token = None
-            db.add(task)
+        for task in tasks:
+            if complete_confirmed_publication(task):
+                db.add(task)
 
         # 日志记录
         db.add(
