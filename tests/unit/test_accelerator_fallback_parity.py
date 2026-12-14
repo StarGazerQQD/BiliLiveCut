@@ -22,13 +22,10 @@ from app.accelerators.python_fallback import speedups_round2 as fb2
 
 
 def _has_native() -> bool:
-    """Check if native C extension is available for parity tests."""
-    try:
-        import app.accelerators._c_speedups  # noqa: F401
+    """Check if unified native Rust extension is available for parity tests."""
+    from app.accelerators import dispatcher
 
-        return True
-    except ImportError:
-        return False
+    return dispatcher.get_backend() == "Rust"
 
 
 _NATIVE_AVAILABLE = _has_native()
@@ -687,12 +684,12 @@ class TestNativeFallbackParity:
     """
 
     def _native_match_keywords(self, text, patterns):
-        import app.accelerators._c_speedups as nc
+        import app.accelerators._rust_speedups as nc
 
         return nc.fast_match_keywords(text, tuple(patterns))
 
     def _native_meme_count(self, texts, memes):
-        import app.accelerators._c_speedups as nc
+        import app.accelerators._rust_speedups as nc
 
         return nc.fast_meme_count(texts, tuple(memes))
 
@@ -745,7 +742,7 @@ class TestNativeFallbackParity:
         """Cosine similarity parity (native vs fallback)."""
         if not _NATIVE_AVAILABLE:
             return
-        import app.accelerators._c_speedups as nc
+        import app.accelerators._rust_speedups as nc
 
         v = {"a": 1.0, "b": 2.0, "c": 3.0}
         n_result = nc.fast_cosine_similarity(v, v)
@@ -756,7 +753,7 @@ class TestNativeFallbackParity:
         """Char bigrams parity."""
         if not _NATIVE_AVAILABLE:
             return
-        import app.accelerators._c_speedups as nc
+        import app.accelerators._rust_speedups as nc
 
         n_result = nc.fast_char_bigrams("hello")
         f_result = fb.fast_char_bigrams("hello")
@@ -768,7 +765,7 @@ class TestNativeFallbackParity:
         """Has match parity."""
         if not _NATIVE_AVAILABLE:
             return
-        import app.accelerators._c_speedups as nc
+        import app.accelerators._rust_speedups as nc
 
         n_am = nc.fast_ahocorasick_build(("test",))
         f_am = fb.fast_ahocorasick_build(("test",))

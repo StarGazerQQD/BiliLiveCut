@@ -23,6 +23,8 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+mod text_match;
+
 // ── 有界并行线程池控制 (主机资源避让与动态节流接口) ──────────────────
 
 /// 0 表示跟随宿主可用逻辑核数；>=1 表示显式限制并行工作线程上限。
@@ -513,6 +515,15 @@ fn group_matrix(matrix: &[Vec<f64>], threshold: f64) -> Vec<(usize, Vec<usize>, 
 
 #[pymodule(gil_used = true)]
 fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<text_match::ACAutomaton>()?;
+    m.add_function(wrap_pyfunction!(text_match::fast_ahocorasick_build, m)?)?;
+    m.add_function(wrap_pyfunction!(text_match::fast_ahocorasick_search, m)?)?;
+    m.add_function(wrap_pyfunction!(text_match::fast_aho_has_match, m)?)?;
+    m.add_function(wrap_pyfunction!(text_match::fast_match_keywords, m)?)?;
+    m.add_function(wrap_pyfunction!(text_match::fast_meme_count, m)?)?;
+    m.add_function(wrap_pyfunction!(text_match::fast_char_bigrams, m)?)?;
+    m.add_function(wrap_pyfunction!(text_match::fast_cosine_similarity, m)?)?;
+    m.add_function(wrap_pyfunction!(text_match::danmaku_sentiment_statistics, m)?)?;
     m.add_function(wrap_pyfunction!(cluster_similarity_matrix, m)?)?;
     m.add_function(wrap_pyfunction!(danmaku_text_features, m)?)?;
     m.add_function(wrap_pyfunction!(cluster_groups, m)?)?;

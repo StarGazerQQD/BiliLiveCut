@@ -103,7 +103,6 @@ cache-keys = [
     { file = "frontend/index.html" },
     { file = "frontend/src/**/*" },
     { file = "frontend/public/**/*" },
-    { file = "tools/native/c/*.c" },
     { file = "tools/native/cython/*.pyx" },
     { file = "tools/native/repeat/**/*.cpp" },
     { file = "tools/native/repeat/**/*.hpp" },

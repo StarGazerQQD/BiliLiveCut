@@ -33,44 +33,6 @@ class ClusterItem(TypedDict, total=False):
 _logger = logging.getLogger(__name__)
 
 
-# C: Aho-Corasick、字符 bigram、余弦相似度和梗词计数。
-try:
-    from app.accelerators._c_speedups import (
-        danmaku_sentiment_statistics as _native_sentiment_statistics,
-    )
-    from app.accelerators._c_speedups import (  # type: ignore[import]
-        fast_aho_has_match,
-        fast_ahocorasick_build,
-        fast_ahocorasick_search,
-        fast_char_bigrams,
-        fast_cosine_similarity,
-        fast_meme_count,
-    )
-    from app.accelerators._c_speedups import (
-        fast_match_keywords as _uncached_match_keywords,
-    )
-
-    _BACKEND = "C"
-    _logger.info("加速模块(C): 已加载 app.accelerators._c_speedups")
-except ModuleNotFoundError as exc:
-    if exc.name != "app.accelerators._c_speedups":
-        raise
-    from app.accelerators.python_fallback.speedups import (  # type: ignore[no-redef]
-        fast_aho_has_match,
-        fast_ahocorasick_build,
-        fast_ahocorasick_search,
-        fast_char_bigrams,
-        fast_cosine_similarity,
-        fast_meme_count,
-    )
-    from app.accelerators.python_fallback.speedups import (
-        fast_match_keywords as _uncached_match_keywords,
-    )
-
-    _BACKEND = "python"
-    _logger.info("加速模块(C): 使用 Python 参考实现")
-
-
 # Cython: PCM、文本新颖度、音频峰值/静音、稳健滚动基线、弹幕基线和 SRT 组装。
 try:
     import app.accelerators._cython_speedups as _cython_backend  # type: ignore[import]
@@ -97,21 +59,46 @@ except ModuleNotFoundError as exc:
     _logger.info("加速模块(C++): 使用 Python 重复检测参考实现")
 
 
-# Rust: rayon 聚类矩阵、并查集/簇内统计与弹幕文本特征。
+# Rust: Aho-Corasick、字符 bigram、余弦相似度、弹幕情绪/文本特征与 rayon 聚类矩阵。
 _rust_spec = find_spec("app.accelerators._rust_speedups")
 if _rust_spec is None:
     _rust_backend = None
     _RUST_BACKEND = "python"
+    _BACKEND = "python"
     _logger.info("加速模块(Rust): 使用 Python 参考实现")
 elif Path(_rust_spec.origin or "").name.lower() in {"_rust_speedups.pyd", "_rust_speedups.so"}:
     _rust_backend = None
     _RUST_BACKEND = "python"
+    _BACKEND = "python"
     _logger.warning("忽略缺少 Python ABI 标识的旧 Rust 扩展，请用当前解释器重新构建")
 else:
     import app.accelerators._rust_speedups as _rust_backend  # type: ignore[import]
 
     _RUST_BACKEND = "Rust+rayon"
+    _BACKEND = "Rust"
     _logger.info("加速模块(Rust): 已加载 app.accelerators._rust_speedups")
+
+if _rust_backend is not None:
+    _native_sentiment_statistics = _rust_backend.danmaku_sentiment_statistics
+    fast_aho_has_match = _rust_backend.fast_aho_has_match
+    fast_ahocorasick_build = _rust_backend.fast_ahocorasick_build
+    fast_ahocorasick_search = _rust_backend.fast_ahocorasick_search
+    fast_char_bigrams = _rust_backend.fast_char_bigrams
+    fast_cosine_similarity = _rust_backend.fast_cosine_similarity
+    fast_meme_count = _rust_backend.fast_meme_count
+    _uncached_match_keywords = _rust_backend.fast_match_keywords
+else:
+    from app.accelerators.python_fallback.speedups import (  # type: ignore[no-redef]
+        fast_aho_has_match,
+        fast_ahocorasick_build,
+        fast_ahocorasick_search,
+        fast_char_bigrams,
+        fast_cosine_similarity,
+        fast_meme_count,
+    )
+    from app.accelerators.python_fallback.speedups import (
+        fast_match_keywords as _uncached_match_keywords,
+    )
 
 
 @lru_cache(maxsize=8)
@@ -136,7 +123,7 @@ def danmaku_sentiment_statistics(texts: list[str], memes: Sequence[str]) -> tupl
     if not texts:
         return 0, 0, 0
     memes = tuple(memes)
-    if _BACKEND == "C":
+    if _rust_backend is not None:
         automaton = (
             _keyword_automaton(memes)
             if len(memes) <= 64 and sum(map(len, memes)) <= 512
@@ -480,7 +467,7 @@ def get_native_max_threads() -> int:
 
 
 def get_backend() -> str:
-    """返回文本匹配后端：``C`` 或 ``python``。"""
+    """返回文本匹配后端：``Rust`` 或 ``python``。"""
     return _BACKEND
 
 

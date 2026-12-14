@@ -26,7 +26,7 @@ import pytest
 # ── Helpers ─────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("name", ["_c_speedups", "_cython_speedups", "_repeat_speedups", "_rust_speedups"])
+@pytest.mark.parametrize("name", ["_cython_speedups", "_repeat_speedups", "_rust_speedups"])
 def test_missing_extension_can_fall_back_but_invalid_binary_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
@@ -36,12 +36,16 @@ def test_missing_extension_can_fall_back_but_invalid_binary_fails(
     monkeypatch.setattr(app.accelerators, "__path__", [str(tmp_path)])
     monkeypatch.delitem(sys.modules, f"app.accelerators.{name}", raising=False)
     monkeypatch.delattr(app.accelerators, name, raising=False)
-    accessor = "get_backend" if name == "_c_speedups" else f"get{name.removesuffix('_speedups')}_backend"
-    assert runpy.run_path(dispatcher.__file__)[accessor]() == "python"
+    accessor = f"get{name.removesuffix('_speedups')}_backend"
+    namespace = runpy.run_path(dispatcher.__file__)
+    assert namespace[accessor]() == "python"
     if name == "_rust_speedups":
+        assert namespace["get_backend"]() == "python"
         (tmp_path / (name + importlib.machinery.EXTENSION_SUFFIXES[-1])).touch()
         importlib.invalidate_caches()
-        assert runpy.run_path(dispatcher.__file__)[accessor]() == "python"
+        namespace = runpy.run_path(dispatcher.__file__)
+        assert namespace[accessor]() == "python"
+        assert namespace["get_backend"]() == "python"
     (tmp_path / (name + importlib.machinery.EXTENSION_SUFFIXES[0])).touch()
     importlib.invalidate_caches()
     with pytest.raises(ImportError) as failure:
@@ -50,20 +54,22 @@ def test_missing_extension_can_fall_back_but_invalid_binary_fails(
 
 
 def test_native_automaton_releases_input_collection() -> None:
-    if importlib.util.find_spec("app.accelerators._c_speedups") is None:
+    from app.accelerators import dispatcher
+
+    if dispatcher.get_backend() != "Rust":
         return
-    from app.accelerators import _c_speedups
+    from app.accelerators import _rust_speedups
 
     class Patterns(list[str]):
         pass
 
     patterns = Patterns(["星星"])
     ref = weakref.ref(patterns)
-    automaton = _c_speedups.fast_ahocorasick_build(patterns)
+    automaton = _rust_speedups.fast_ahocorasick_build(patterns)
     patterns.append(automaton)
     del patterns
     assert ref() is None
-    assert _c_speedups.fast_aho_has_match(automaton, "星星")
+    assert _rust_speedups.fast_aho_has_match(automaton, "星星")
 
 
 def test_sentiment_uses_an_immutable_snapshot_of_meme_lists() -> None:
@@ -241,9 +247,11 @@ class TestCosineSimilarity:
             assert backend.fast_cosine_similarity(left, {"b": -scale}) == pytest.approx(-(0.5**0.5))
 
     def test_native_conversion_uses_stable_snapshots(self) -> None:
-        if importlib.util.find_spec("app.accelerators._c_speedups") is None:
+        from app.accelerators import dispatcher
+
+        if dispatcher.get_backend() != "Rust":
             return
-        from app.accelerators import _c_speedups
+        from app.accelerators import _rust_speedups
 
         class Value:
             def __float__(self) -> float:
@@ -253,7 +261,7 @@ class TestCosineSimilarity:
 
         left = {"a": Value()}
         right = {"a": 1.0}
-        assert _c_speedups.fast_cosine_similarity(left, right) == 1.0
+        assert _rust_speedups.fast_cosine_similarity(left, right) == 1.0
         assert not left and not right
 
     def test_lookup_errors_propagate(self) -> None:
@@ -351,7 +359,7 @@ class TestBackendReporting:
         """Backend is a string."""
         bid = _get_backend_id()
         assert isinstance(bid, str)
-        assert bid in ("C", "python", "unknown")
+        assert bid in ("Rust", "python", "unknown")
 
     def test_get_cluster_backend_returns_string(self) -> None:
         """Cluster backend is a string."""
@@ -368,13 +376,13 @@ class TestBackendReporting:
         assert get_repeat_backend() in ("C++", "python")
         assert get_rust_backend() in ("Rust+rayon", "python")
         if os.environ.get("BLC_REQUIRE_NATIVE") == "1":
-            assert _get_backend_id() == "C"
+            assert _get_backend_id() == "Rust"
             assert get_cython_backend() == "Cython"
             assert get_repeat_backend() == "C++"
             assert get_rust_backend() == "Rust+rayon"
             suffix = sysconfig.get_config_var("EXT_SUFFIX")
             assert suffix
-            for name in ("_c_speedups", "_cython_speedups", "_repeat_speedups", "_rust_speedups"):
+            for name in ("_cython_speedups", "_repeat_speedups", "_rust_speedups"):
                 spec = importlib.util.find_spec(f"app.accelerators.{name}")
                 assert spec and spec.origin
                 assert Path(spec.origin).name == name + suffix
@@ -382,6 +390,7 @@ class TestBackendReporting:
     @pytest.mark.parametrize(
         "module_name",
         (
+            "app.accelerators._c_speedups",
             "app.analysis._c_speedups",
             "app.analysis._speedups_round2",
             "app.analysis._rust_cluster",
@@ -689,7 +698,7 @@ def test_short_and_unicode_bigrams_and_matrix_match_python(text: str) -> None:
 def test_c_bigram_rejects_malformed_utf8_without_partial_result() -> None:
     from app.accelerators import dispatcher
 
-    if dispatcher.get_backend() == "C":
+    if dispatcher.get_backend() == "Rust":
         for raw in [b"\xff", b"\xf0\x80", b"valid\xed\xa0\x80"]:
             with pytest.raises(UnicodeDecodeError):
                 dispatcher.fast_char_bigrams(raw)

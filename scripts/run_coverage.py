@@ -62,10 +62,10 @@ def check_native_extension() -> tuple[bool, str]:
     try:
         import importlib
 
-        importlib.import_module("app.accelerators._c_speedups")
-        return True, "loaded (app.accelerators._c_speedups)"
+        importlib.import_module("app.accelerators._rust_speedups")
+        return True, "loaded (app.accelerators._rust_speedups)"
     except ImportError:
-        return False, "NOT FOUND - C extension not compiled; coverage may differ from CI"
+        return False, "NOT FOUND - Rust extension not compiled; coverage may differ from CI"
 
 
 def parse_coverage_xml() -> dict | None:

@@ -148,17 +148,6 @@ _skip_extensions = os.environ.get("BLC_SKIP_C_EXTENSIONS", "").strip().lower() i
 _extensions = []
 
 if not _skip_extensions:
-    # 第一轮: C 直接编译 (Aho-Corasick + 余弦相似度 + bigram)。
-    _c_speedups = Extension(
-        "app.accelerators._c_speedups",
-        sources=["tools/native/c/_c_speedups.c"],
-        extra_compile_args=(
-            ["/O2", "/fp:precise", "/utf-8"] if sys.platform == "win32" else ["-O3", "-ffp-contract=off"]
-        ),
-        extra_link_args=(["/Brepro"] if sys.platform == "win32" else []),
-    )
-    _extensions.append(_c_speedups)
-
     # Cython: 聚类、音频数值热点、滚动基线、弹幕基线与 SRT。
     try:
         from Cython.Build import cythonize  # noqa: F401

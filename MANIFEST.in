@@ -8,7 +8,6 @@ include LICENSE
 include README.md
 include pyproject.toml
 include setup.py
-include setup_c.py
 include tools/native/rust/THIRD_PARTY_NOTICES.md
 include packaging/docker/Dockerfile
 include packaging/docker/uv.toml

@@ -472,10 +472,11 @@ def test_direct_setup_builds_install_declared_backend_requirements() -> None:
 
 def test_windows_c_extension_compiles_utf8_source() -> None:
     """Windows 扩展必须按 UTF-8 编译并启用确定性链接。"""
-    for build_script in ("setup.py", "setup_c.py"):
-        source = (run_ruff.REPO_ROOT / build_script).read_text(encoding="utf-8")
-        assert '"/utf-8"' in source
-        assert 'extra_link_args=(["/Brepro"] if sys.platform == "win32" else [])' in source
+    source = (run_ruff.REPO_ROOT / "setup.py").read_text(encoding="utf-8")
+    assert '"/utf-8"' in source
+    assert 'extra_link_args=(["/Brepro"] if sys.platform == "win32" else [])' in source
+    rust_build_rs = (run_ruff.REPO_ROOT / "tools" / "native" / "rust" / "build.rs").read_text(encoding="utf-8")
+    assert "/Brepro" in rust_build_rs
 
 
 def test_release_gate_rejects_stale_payload_after_build_failure(

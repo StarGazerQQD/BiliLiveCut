@@ -16,7 +16,6 @@ PAYLOAD_ITEMS = [
     "config/",
     "pyproject.toml",
     "setup.py",
-    "setup_c.py",
     ".env.example",
     "LICENSE",
     "tools/native/rust/THIRD_PARTY_NOTICES.md",
