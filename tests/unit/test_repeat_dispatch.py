@@ -62,7 +62,7 @@ class BlockModels(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
         if fullname.split('.')[0] in blocked:
             raise AssertionError('unexpected model import: ' + fullname)
-        if sys.argv[1] == '1' and fullname == 'app.accelerators._repeat_speedups':
+        if sys.argv[1] == '1' and fullname == 'app.accelerators._rust_speedups':
             raise ModuleNotFoundError('simulate installation without native module', name=fullname)
 sys.meta_path.insert(0, BlockModels())
 from app.accelerators.dispatcher import consecutive_repeat_details, get_repeat_backend

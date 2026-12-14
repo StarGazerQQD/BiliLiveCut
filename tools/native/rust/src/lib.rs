@@ -23,6 +23,7 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+mod repeat;
 mod text_match;
 
 // ── 有界并行线程池控制 (主机资源避让与动态节流接口) ──────────────────
@@ -524,6 +525,7 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(text_match::fast_char_bigrams, m)?)?;
     m.add_function(wrap_pyfunction!(text_match::fast_cosine_similarity, m)?)?;
     m.add_function(wrap_pyfunction!(text_match::danmaku_sentiment_statistics, m)?)?;
+    m.add_function(wrap_pyfunction!(repeat::consecutive_repeat_details, m)?)?;
     m.add_function(wrap_pyfunction!(cluster_similarity_matrix, m)?)?;
     m.add_function(wrap_pyfunction!(danmaku_text_features, m)?)?;
     m.add_function(wrap_pyfunction!(cluster_groups, m)?)?;

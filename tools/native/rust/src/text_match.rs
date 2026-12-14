@@ -286,7 +286,7 @@ impl ACAutomaton {
 }
 
 /// 提取 Python `str` 的 UTF-8 字节；孤立代理码点使用 `surrogatepass` 编码无损保留。
-fn pystring_utf8_bytes<'a>(s: &'a Bound<'a, PyString>) -> PyResult<(Cow<'a, [u8]>, bool)> {
+pub(crate) fn pystring_utf8_bytes<'a>(s: &'a Bound<'a, PyString>) -> PyResult<(Cow<'a, [u8]>, bool)> {
     match s.to_str() {
         Ok(valid) => Ok((Cow::Borrowed(valid.as_bytes()), true)),
         Err(_) => {
@@ -485,7 +485,7 @@ pub fn danmaku_sentiment_statistics(
 
 // ── 字符级 Bigram 提取（兼容孤立代理码点与严格 UTF-8 bytes 校验） ──
 
-fn decode_surrogatepass_codepoints(bytes: &[u8]) -> Vec<u32> {
+pub(crate) fn decode_surrogatepass_codepoints(bytes: &[u8]) -> Vec<u32> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0usize;
     while i < bytes.len() {

@@ -26,7 +26,7 @@ import pytest
 # ── Helpers ─────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("name", ["_cython_speedups", "_repeat_speedups", "_rust_speedups"])
+@pytest.mark.parametrize("name", ["_cython_speedups", "_rust_speedups"])
 def test_missing_extension_can_fall_back_but_invalid_binary_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
@@ -41,11 +41,13 @@ def test_missing_extension_can_fall_back_but_invalid_binary_fails(
     assert namespace[accessor]() == "python"
     if name == "_rust_speedups":
         assert namespace["get_backend"]() == "python"
+        assert namespace["get_repeat_backend"]() == "python"
         (tmp_path / (name + importlib.machinery.EXTENSION_SUFFIXES[-1])).touch()
         importlib.invalidate_caches()
         namespace = runpy.run_path(dispatcher.__file__)
         assert namespace[accessor]() == "python"
         assert namespace["get_backend"]() == "python"
+        assert namespace["get_repeat_backend"]() == "python"
     (tmp_path / (name + importlib.machinery.EXTENSION_SUFFIXES[0])).touch()
     importlib.invalidate_caches()
     with pytest.raises(ImportError) as failure:
@@ -373,16 +375,16 @@ class TestBackendReporting:
         from app.accelerators.dispatcher import get_cython_backend, get_repeat_backend, get_rust_backend
 
         assert get_cython_backend() in ("Cython", "python")
-        assert get_repeat_backend() in ("C++", "python")
+        assert get_repeat_backend() in ("Rust", "python")
         assert get_rust_backend() in ("Rust+rayon", "python")
         if os.environ.get("BLC_REQUIRE_NATIVE") == "1":
             assert _get_backend_id() == "Rust"
             assert get_cython_backend() == "Cython"
-            assert get_repeat_backend() == "C++"
+            assert get_repeat_backend() == "Rust"
             assert get_rust_backend() == "Rust+rayon"
             suffix = sysconfig.get_config_var("EXT_SUFFIX")
             assert suffix
-            for name in ("_cython_speedups", "_repeat_speedups", "_rust_speedups"):
+            for name in ("_cython_speedups", "_rust_speedups"):
                 spec = importlib.util.find_spec(f"app.accelerators.{name}")
                 assert spec and spec.origin
                 assert Path(spec.origin).name == name + suffix
@@ -391,6 +393,7 @@ class TestBackendReporting:
         "module_name",
         (
             "app.accelerators._c_speedups",
+            "app.accelerators._repeat_speedups",
             "app.analysis._c_speedups",
             "app.analysis._speedups_round2",
             "app.analysis._rust_cluster",

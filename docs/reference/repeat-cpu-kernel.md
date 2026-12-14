@@ -1,6 +1,6 @@
 # 任意周期重复检测 CPU 内核
 
-独立接口 `app.accelerators._repeat_speedups.consecutive_repeat_details(text)` 接收 Python 字符串，
+独立接口 `app.accelerators._rust_speedups.consecutive_repeat_details(text)` 接收 Python 字符串，
 返回 `(start, unit, repeats)`。只有连续三次以上完全相同的重复才参与选择；先最大化覆盖字符数，
 再选择最短周期、最早起点。没有符合项返回 `(0, 0, 0)`。
 位置使用 Unicode 码点，NUL、非 BMP 字符和孤立代理码点均按 Python 字符串语义处理。
@@ -8,7 +8,7 @@
 
 ## 算法与边界
 
-- C++17 实现位于 `tools/native/repeat/repeat.cpp`。薄 Cython 绑定只复制码点与转换结果；
+- Rust 实现位于 `tools/native/rust/src/repeat.rs`，在 `build.rs` 中静态链接 `libsais`。绑定只复制码点与转换结果；
   最多 96 码点使用栈缓冲区，在有界短调用内保留 GIL，避免分配和交接开销；更长输入在拥有
   独立副本后释放 GIL，不借用可变 Python 内存。
 - 96 码点以内扫描全部周期，最多 32N 次比较。97～512 码点直接比较后缀并延伸 Lyndon 候选，
@@ -78,7 +78,7 @@ Windows/Linux 的检出统一使用 LF，单元测试核对纳入仓库的全部
 
 ## ASR 接入与分发
 
-重复检测现在由 `app.accelerators.dispatcher.consecutive_repeat_details` 调用独立 C++17 内核，`get_repeat_backend()` 返回 `C++` 或 `python`。此入口只接收字符串，返回起点、最小周期、重复次数；覆盖长度优先、周期较短优先、起点较早优先。周期不限制为 32 字符。
+重复检测现在由 `app.accelerators.dispatcher.consecutive_repeat_details` 调用统一 Rust 内核，`get_repeat_backend()` 返回 `Rust` 或 `python`。此入口只接收字符串，返回起点、最小周期、重复次数；覆盖长度优先、周期较短优先、起点较早优先。周期不限制为 32 字符。
 
 现有 ASR 质量阈值、局部循环保留两次的修复行为、原文索引、备用 ASR 和 CUDA 配置不变。内核不导入模型或张量库，不分配 GPU 内存，不设置设备，不启动线程；超过 96 码点时在持有独立输入副本后释放 GIL；更短的有界调用使用栈缓冲区，避免分配及 GIL 交接。原 Cython 模块中的重复算法已移除，其他数值热点继续使用该模块。
 

@@ -45,8 +45,7 @@ Cython 弹幕基线、SRT 组装继续保留在同一命名空间。
 ## 当前模块边界
 
 - `app.accelerators._cython_speedups`：PCM16 统计、文本新颖度、ASR 复核统计、音频包络后处理、稳健滚动基线、弹幕基线、SRT、聚类后备。
-- `app.accelerators._repeat_speedups`：任意周期连续重复检测的 C++17 内核。
-- `app.accelerators._rust_speedups`：Aho-Corasick 平铺 DFA 多模式匹配、字符 bigram、余弦相似度、弹幕情绪/文本特征、rayon 聚类矩阵、并查集/簇内统计与有界线程池调节。
+- `app.accelerators._rust_speedups`：Aho-Corasick 平铺 DFA 多模式匹配、字符 bigram、余弦相似度、任意周期连续重复检测（静态链接 `libsais`）、弹幕情绪/文本特征、rayon 聚类矩阵、并查集/簇内统计与有界线程池调节。
 - `app.accelerators.python_fallback`：与每个原生函数逐项等价的可测试参考实现。
 
 以下链路没有改写为 Rust/Cython：RMS 包络本身已由 NumPy 向量化；FFmpeg

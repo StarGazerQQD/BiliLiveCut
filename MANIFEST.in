@@ -27,7 +27,6 @@ include tools/native/repeat/vendor/libsais/LICENSE
 global-exclude __pycache__ *.py[cod] *.pyd *.so
 prune .local
 exclude tools/native/cython/_cython_speedups.c
-exclude tools/native/cython/_repeat_speedups.cpp
 prune packaging/portable/.model_cache
 prune packaging/portable/build
 prune packaging/portable/dist

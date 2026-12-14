@@ -74,7 +74,7 @@ RUN uv sync --locked --no-dev --extra asr-all --extra docker-media --extra llm -
     --inexact \
     && uv pip check --python /app/.venv/bin/python \
     && /app/.venv/bin/python -I -c "import app.accelerators, pathlib, shutil, sysconfig; name = '_rust_speedups' + sysconfig.get_config_var('EXT_SUFFIX'); shutil.copy2(pathlib.Path('/app/app/accelerators') / name, pathlib.Path(app.accelerators.__file__).parent / name)" \
-    && PATH="/opt/ffmpeg/bin:$PATH" /app/.venv/bin/python -I -c "from app.accelerators import _cython_speedups, _repeat_speedups, _rust_speedups; import torch, torchaudio; from funasr import AutoModel; import av; assert torch.version.cuda is None; assert av.ffmpeg_version_info == '9.1'"
+    && PATH="/opt/ffmpeg/bin:$PATH" /app/.venv/bin/python -I -c "from app.accelerators import _cython_speedups, _rust_speedups; import torch, torchaudio; from funasr import AutoModel; import av; assert torch.version.cuda is None; assert av.ffmpeg_version_info == '9.1'"
 
 FROM python-base AS runtime
 # 运行容器通过重建镜像更新依赖，不保留系统安装工具及其可重新安装的旧引导 wheel。

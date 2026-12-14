@@ -47,33 +47,30 @@ except ModuleNotFoundError as exc:
     _logger.info("加速模块(Cython): 使用 Python 参考实现")
 
 
-# C++17: 独立的精确重复检测内核；只接收 Unicode 文本，不接触设备。
+# Rust: Aho-Corasick、字符 bigram、余弦相似度、精确重复检测、弹幕情绪/文本特征与 rayon 聚类矩阵。
 try:
-    import app.accelerators._repeat_speedups as _repeat_backend  # type: ignore[import]
-
-    _logger.info("加速模块(C++): 已加载 app.accelerators._repeat_speedups")
+    _rust_spec = find_spec("app.accelerators._rust_speedups")
 except ModuleNotFoundError as exc:
-    if exc.name != "app.accelerators._repeat_speedups":
+    if exc.name != "app.accelerators._rust_speedups":
         raise
-    _repeat_backend = None
-    _logger.info("加速模块(C++): 使用 Python 重复检测参考实现")
+    _rust_spec = None
 
-
-# Rust: Aho-Corasick、字符 bigram、余弦相似度、弹幕情绪/文本特征与 rayon 聚类矩阵。
-_rust_spec = find_spec("app.accelerators._rust_speedups")
 if _rust_spec is None:
     _rust_backend = None
+    _repeat_backend = None
     _RUST_BACKEND = "python"
     _BACKEND = "python"
     _logger.info("加速模块(Rust): 使用 Python 参考实现")
 elif Path(_rust_spec.origin or "").name.lower() in {"_rust_speedups.pyd", "_rust_speedups.so"}:
     _rust_backend = None
+    _repeat_backend = None
     _RUST_BACKEND = "python"
     _BACKEND = "python"
     _logger.warning("忽略缺少 Python ABI 标识的旧 Rust 扩展，请用当前解释器重新构建")
 else:
     import app.accelerators._rust_speedups as _rust_backend  # type: ignore[import]
 
+    _repeat_backend = _rust_backend
     _RUST_BACKEND = "Rust+rayon"
     _BACKEND = "Rust"
     _logger.info("加速模块(Rust): 已加载 app.accelerators._rust_speedups")
@@ -477,8 +474,8 @@ def get_cython_backend() -> str:
 
 
 def get_repeat_backend() -> str:
-    """返回精确重复检测后端：``C++`` 或 ``python``。"""
-    return "C++" if _repeat_backend is not None else "python"
+    """返回精确重复检测后端：``Rust`` 或 ``python``。"""
+    return "Rust" if _repeat_backend is not None else "python"
 
 
 def get_rust_backend() -> str:
