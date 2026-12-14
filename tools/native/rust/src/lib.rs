@@ -23,6 +23,7 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+mod audio_stream;
 mod numeric_audio;
 mod repeat;
 mod text_match;
@@ -234,7 +235,7 @@ fn time_proximity(ta: Option<i64>, tb: Option<i64>) -> f64 {
 
 /// 将非负相似度精确舍入到四位小数，与 Python round 的二进制输入、偶数舍入一致。
 /// 使用 u128 保留乘 10000 后的全部位，避免浮点乘法先舍入改变半值判断。
-fn round_similarity(score: f64) -> f64 {
+pub(crate) fn round_similarity(score: f64) -> f64 {
     let bits = score.to_bits();
     let exponent = ((bits >> 52) & 0x7ff) as i32;
     let shift = 1075 - exponent;
@@ -519,6 +520,8 @@ fn group_matrix(matrix: &[Vec<f64>], threshold: f64) -> Vec<(usize, Vec<usize>, 
 #[pymodule(gil_used = true)]
 fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<text_match::ACAutomaton>()?;
+    m.add_class::<audio_stream::PcmStreamAccumulator>()?;
+    m.add_function(wrap_pyfunction!(audio_stream::pcm16_waveform_peaks, m)?)?;
     m.add_function(wrap_pyfunction!(text_match::fast_ahocorasick_build, m)?)?;
     m.add_function(wrap_pyfunction!(text_match::fast_ahocorasick_search, m)?)?;
     m.add_function(wrap_pyfunction!(text_match::fast_aho_has_match, m)?)?;

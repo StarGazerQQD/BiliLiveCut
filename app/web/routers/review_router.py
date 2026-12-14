@@ -1242,14 +1242,14 @@ def get_waveform(
 
 
 def _read_waveform(candidate_id: int, resolution: int, clip_id: int | None) -> dict:
-    """在候选锁内读取预览，直到 FFmpeg 不再需要该文件。"""
+    """在候选锁内读取预览，通过无临时文件管道 + 原生 SIMD 内核提取波形包络。"""
     import json as _json
-    import struct as _struct
     import subprocess as _sp
-    import tempfile as _tf
 
     from loguru import logger
 
+    from app.accelerators.dispatcher import pcm16_waveform_peaks
+    from app.core.resource_governor import ffmpeg_thread_args
     from app.db.entities import HighlightCandidate, HighlightEvent
     from app.db.session import get_session
 
@@ -1302,34 +1302,32 @@ def _read_waveform(candidate_id: int, resolution: int, clip_id: int | None) -> d
     if duration_s <= 0:
         return {"peaks": [0.0] * resolution, "duration_s": 0, "sample_rate": 0}
 
-    # 使用实际播放文件的完整单声道 PCM，保留标题卡前后的静音区间。
+    # 使用实际播放文件的完整单声道 PCM，直接经内存管道对接原生峰值分桶核，零临时文件落盘。
     sample_rate = 8000  # 低频足以表示波形包络
-    with _tf.NamedTemporaryFile(suffix=".pcm", delete=False) as tmp:
-        tmp_path = tmp.name
-
     try:
-        _sp.run(
+        proc = _sp.run(
             [
                 settings.ffmpeg_path,
-                "-y",
+                "-hide_banner",
                 "-v",
                 "error",
+                *ffmpeg_thread_args(),
                 "-i",
                 file_path,
+                "-vn",
                 "-ac",
                 "1",
                 "-ar",
                 str(sample_rate),
                 "-f",
                 "s16le",
-                tmp_path,
+                "pipe:1",
             ],
             check=True,
             timeout=30,
             capture_output=True,
         )
-        with open(tmp_path, "rb") as f:
-            raw = f.read()
+        raw = proc.stdout
     except (OSError, _sp.SubprocessError) as exc:
         logger.opt(exception=exc).error("波形生成失败 candidate_id={}", candidate_id)
         return {
@@ -1338,31 +1336,15 @@ def _read_waveform(candidate_id: int, resolution: int, clip_id: int | None) -> d
             "sample_rate": sample_rate,
             "error": "FFmpeg 波形生成失败",
         }
-    finally:
-        try:
-            Path(tmp_path).unlink()
-        except OSError:
-            pass
 
-    # 解析 16-bit signed PCM。
+    # 解析 16-bit signed PCM 并通过原生面向过程内核单遍分桶。
     sample_count = len(raw) // 2
     if sample_count and clip_id is None:
         duration_s = sample_count / sample_rate
     if sample_count < resolution:
         return {"peaks": [0.0] * resolution, "duration_s": duration_s, "sample_rate": sample_rate}
 
-    peaks = []
-    for i in range(resolution):
-        start = i * sample_count // resolution
-        end = (i + 1) * sample_count // resolution
-        chunk = raw[start * 2 : end * 2]
-        max_val = 0
-        for j in range(0, len(chunk), 2):
-            val = abs(_struct.unpack_from("<h", chunk, j)[0])
-            if val > max_val:
-                max_val = val
-        peaks.append(round(max_val / 32768.0, 4))
-
+    peaks = pcm16_waveform_peaks(raw, resolution)
     return {"peaks": peaks, "duration_s": round(duration_s, 2), "sample_rate": sample_rate}
 
 

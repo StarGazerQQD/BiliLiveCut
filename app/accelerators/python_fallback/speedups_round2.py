@@ -613,3 +613,86 @@ def review_text_statistics(text: str, hotwords: list[str] | None = None) -> tupl
         if conflict is not None:
             break
     return unique, garbled, conflict
+
+
+def pcm16_waveform_peaks(raw: bytes, resolution: int) -> list[float]:
+    """按指定分辨率分桶提取小端 PCM16 归一化波形峰值（4 位小数偶数舍入）。"""
+    if resolution <= 0:
+        return []
+    sample_count = len(raw) // 2
+    if sample_count < resolution:
+        return [0.0] * resolution
+    samples = array("h", raw[: sample_count * 2])
+    if sys.byteorder != "little":
+        samples.byteswap()
+    peaks: list[float] = []
+    for i in range(resolution):
+        start = i * sample_count // resolution
+        end = (i + 1) * sample_count // resolution
+        max_val = max((abs(v) for v in samples[start:end]), default=0)
+        peaks.append(round(max_val / 32768.0, 4))
+    return peaks
+
+
+class PcmStreamAccumulator:
+    """纯 Python 流式 PCM16 帧 RMS 累加参考实现，支持任意奇偶字节分块输入。"""
+
+    def __init__(self, hop_samples: int) -> None:
+        if hop_samples <= 0:
+            raise ValueError("hop_samples 必须大于 0")
+        self._hop = int(hop_samples)
+        self._pending: bytes = b""
+        self._cur_sq = 0
+        self._cur_cnt = 0
+        self._total = 0
+        self._rms_f32 = array("f")
+        self._finished = False
+
+    def feed(self, chunk: bytes) -> None:
+        """喂入一段原始 s16le 字节流并增量累加帧平方和。"""
+        if self._finished:
+            raise ValueError("PcmStreamAccumulator 已完成，不能继续写入")
+        if not chunk:
+            return
+        data = self._pending + chunk if self._pending else chunk
+        if len(data) % 2:
+            self._pending = data[-1:]
+            data = data[:-1]
+        else:
+            self._pending = b""
+        if not data:
+            return
+        samples = array("h", data)
+        if sys.byteorder != "little":
+            samples.byteswap()
+        idx = 0
+        n = len(samples)
+        hop = self._hop
+        while idx < n:
+            need = hop - self._cur_cnt
+            take = min(n - idx, need)
+            sub = samples[idx : idx + take]
+            self._cur_sq += sum(v * v for v in sub)
+            self._cur_cnt += take
+            self._total += take
+            idx += take
+            if self._cur_cnt == hop:
+                mean_sq = self._cur_sq / (hop * 1073741824.0)
+                self._rms_f32.append(math.sqrt(float(array("f", [mean_sq])[0]) + 1e-12))
+                self._cur_sq = 0
+                self._cur_cnt = 0
+
+    def finish(self) -> tuple[int, bytes]:
+        """结束流式输入并返回总采样数及紧凑小端 float32 帧 RMS 字节。"""
+        if self._finished:
+            raise ValueError("PcmStreamAccumulator.finish() 不可重复调用")
+        self._finished = True
+        if self._pending:
+            raise ValueError("解码得到不完整的 PCM16 采样")
+        if 0 < self._total < self._hop and len(self._rms_f32) == 0:
+            mean_sq = self._cur_sq / (self._cur_cnt * 1073741824.0)
+            self._rms_f32.append(math.sqrt(float(array("f", [mean_sq])[0]) + 1e-12))
+        out = array("f", self._rms_f32)
+        if sys.byteorder != "little":
+            out.byteswap()
+        return self._total, out.tobytes()

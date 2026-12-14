@@ -198,6 +198,20 @@ def pcm16_statistics(raw: bytes) -> tuple[int, int, int]:
     return _fallback_round2.pcm16_statistics(raw)
 
 
+def pcm16_waveform_peaks(raw: bytes, resolution: int) -> list[float]:
+    """单遍扫描内存 PCM16 缓冲区并按分辨率提取归一化波形峰值。"""
+    if _rust_backend is not None:
+        return _rust_backend.pcm16_waveform_peaks(raw, resolution)
+    return _fallback_round2.pcm16_waveform_peaks(raw, resolution)
+
+
+def create_pcm_stream_accumulator(hop_samples: int) -> Any:
+    """创建支持任意分块输入的面向过程流式 PCM16 帧能量累加器。"""
+    if _rust_backend is not None:
+        return _rust_backend.PcmStreamAccumulator(hop_samples)
+    return _fallback_round2.PcmStreamAccumulator(hop_samples)
+
+
 def audio_peak_offsets(
     times: Sequence[float],
     rms: Sequence[float],
@@ -476,8 +490,10 @@ __all__ = [
     "cluster_candidate_groups",
     "levenshtein_distance",
     "cluster_groups",
+    "create_pcm_stream_accumulator",
     "text_novelty",
     "pcm16_statistics",
+    "pcm16_waveform_peaks",
     "consecutive_repeat_details",
     "review_text_statistics",
     "audio_peak_offsets",

@@ -133,3 +133,47 @@ def test_wav_truncation_still_rejected(tmp_path: Path, remove: int) -> None:
 def test_pcm_rejects_nonimmutable_bytes(kernel: Kernel, raw: object) -> None:
     with pytest.raises(TypeError):
         kernel(raw)  # type: ignore[arg-type]
+
+
+def test_waveform_peaks_exact_rounding_across_all_int16_values() -> None:
+    from app.accelerators.python_fallback.speedups_round2 import pcm16_waveform_peaks as py_peaks
+
+    all_i16 = list(range(-32768, 32768))
+    raw = struct.pack(f"<{len(all_i16)}h", *all_i16)
+    expected = [round(abs(v) / 32768.0, 4) for v in all_i16]
+    assert dispatcher.pcm16_waveform_peaks(raw, len(all_i16)) == expected
+    assert py_peaks(raw, len(all_i16)) == expected
+    assert dispatcher.pcm16_waveform_peaks(raw, 400) == py_peaks(raw, 400)
+    assert dispatcher.pcm16_waveform_peaks(b"\x00\x00", 8) == [0.0] * 8
+    assert dispatcher.pcm16_waveform_peaks(b"", 0) == []
+
+
+@pytest.mark.parametrize("chunk_step", [1, 3, 17, 1601, 65536])
+def test_pcm_stream_accumulator_arbitrary_odd_byte_chunk_boundaries(chunk_step: int) -> None:
+    import numpy as np
+
+    from app.accelerators.python_fallback.speedups_round2 import PcmStreamAccumulator as PyAcc
+
+    rng = random.Random(202612 + chunk_step)
+    samples = [rng.randrange(-32768, 32768) for _ in range(1600 * 5 + 37)]
+    raw = struct.pack(f"<{len(samples)}h", *samples)
+
+    native_acc = dispatcher.create_pcm_stream_accumulator(1600)
+    py_acc = PyAcc(1600)
+    for pos in range(0, len(raw), chunk_step):
+        piece = raw[pos : pos + chunk_step]
+        native_acc.feed(piece)
+        py_acc.feed(piece)
+
+    n_count, n_bytes = native_acc.finish()
+    p_count, p_bytes = py_acc.finish()
+    assert n_count == p_count == len(samples)
+    np.testing.assert_array_equal(
+        np.frombuffer(n_bytes, dtype="<f4"),
+        np.frombuffer(p_bytes, dtype="<f4"),
+    )
+
+    broken_acc = dispatcher.create_pcm_stream_accumulator(1600)
+    broken_acc.feed(b"\x01\x02\x03")
+    with pytest.raises(ValueError, match="不完整"):
+        broken_acc.finish()
