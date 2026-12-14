@@ -810,9 +810,13 @@ def test_real_child_returns_silence_with_cpu_vad_without_model_download(
         assert result.metadata["primary_invoked"] is False and not result.fallback_backend
         assert result.metadata["audio_evidence"]["duration_s"] == 8.336
         assert result.metadata["audio_evidence"]["sample_count"] == 133376
+        assert result.metadata["audio_transport"] == "pcm16"
         process = pool._slots[0].process
         assert result.metadata["worker_budget"]["profile"] == "turbo"
         pipeline = IsolatedPipeline(pool=pool, context={"task_id": 160})
+        window = pipeline.transcribe_window(str(pcm_wav), 1, 3)
+        assert window.result_type == "no_speech" and window.metadata["audio_transport"] == "pcm16"
+        assert window.metadata["audio_evidence"]["sample_count"] == 32000
         with recording_activity_scope():
             eco = pipeline.transcribe(str(pcm_wav)).metadata["worker_budget"]
             assert eco["recording_active"] and eco["profile"] == "eco" and eco["batch_size"] == 1

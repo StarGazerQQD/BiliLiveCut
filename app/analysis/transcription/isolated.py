@@ -8,6 +8,8 @@ from dataclasses import asdict
 from typing import Protocol
 
 from app.analysis.transcription.audio_normalization import (
+    AudioEvidence,
+    decode_asr_pcm16,
     inspect_pcm_audio,
     normalized_asr_audio,
     normalized_asr_audio_window,
@@ -80,37 +82,52 @@ class IsolatedPipeline:
         self._last_check = time.monotonic()
 
     def transcribe(self, audio_path: str, initial_prompt: str | None = None) -> ASRTranscriptResult:
-        """标准化整个媒体；临时 WAV 在模型进程确认完成或退出后才清理。"""
+        """本地推理复用内存 PCM，远程上传仍使用标准 WAV。"""
         self.check_cancelled()
-        with (
-            self._pool.operation(self._context),
-            normalized_asr_audio(audio_path, check_cancelled=self.check_cancelled) as normalized,
-        ):
-            return self._infer(normalized, initial_prompt)
+        with self._pool.operation(self._context):
+            return self._prepare(audio_path, initial_prompt, None)
 
     def transcribe_window(
         self, audio_path: str, start_s: float, end_s: float, initial_prompt: str | None = None
     ) -> ASRTranscriptResult:
         """热点窗口与后台转写共用同一个父进程资源配额。"""
         self.check_cancelled()
-        with (
-            self._pool.operation(self._context),
-            normalized_asr_audio_window(audio_path, start_s, end_s, check_cancelled=self.check_cancelled) as normalized,
-        ):
-            return self._infer(normalized, initial_prompt, window=(start_s, end_s))
+        with self._pool.operation(self._context):
+            return self._prepare(audio_path, initial_prompt, (start_s, end_s))
+
+    def _prepare(
+        self, audio_path: str, initial_prompt: str | None, window: tuple[float, float] | None
+    ) -> ASRTranscriptResult:
+        payload = _settings_payload()
+        if payload["asr_primary"] in ("funasr_nano", "qwen3_asr"):
+            start, end = window if window is not None else (None, None)
+            pcm, evidence = decode_asr_pcm16(audio_path, start_s=start, end_s=end, check_cancelled=self.check_cancelled)
+            return self._infer(audio_path, initial_prompt, window, payload, evidence, pcm)
+        audio = (
+            normalized_asr_audio(audio_path, check_cancelled=self.check_cancelled)
+            if window is None
+            else normalized_asr_audio_window(audio_path, *window, check_cancelled=self.check_cancelled)
+        )
+        with audio as normalized:
+            evidence = inspect_pcm_audio(normalized, check_cancelled=self.check_cancelled)
+            return self._infer(normalized, initial_prompt, window, payload, evidence, None)
 
     def _infer(
-        self, audio_path: str, initial_prompt: str | None, *, window: tuple[float, float] | None = None
+        self,
+        audio_path: str,
+        initial_prompt: str | None,
+        window: tuple[float, float] | None,
+        payload: dict[str, object],
+        evidence: AudioEvidence,
+        pcm: bytes | None,
     ) -> ASRTranscriptResult:
         from app.pipeline.asr_checkpoint import ASRCheckpoint
 
-        evidence = inspect_pcm_audio(audio_path, check_cancelled=self.check_cancelled)
         config = effective_settings()
         budget = min(
             config.asr_inference_max_timeout_s,
             config.asr_inference_base_timeout_s + evidence.duration_s * config.asr_inference_timeout_rtf,
         )
-        payload = _settings_payload()
         checkpoint = (
             ASRCheckpoint(
                 self._lease,
@@ -120,6 +137,7 @@ class IsolatedPipeline:
                 window,
                 self.check_cancelled,
                 vocabulary=self._vocabulary,
+                pcm=pcm,
             )
             if self._lease is not None
             else None
@@ -134,6 +152,7 @@ class IsolatedPipeline:
                 "settings": payload,
                 "context": self._context,
                 "audio_evidence": asdict(evidence),
+                "pcm16": pcm,
                 "remote_chunks": checkpoint.chunks() if checkpoint is not None else [],
                 "checkpoint_enabled": checkpoint is not None,
             },

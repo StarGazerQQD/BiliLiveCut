@@ -48,20 +48,28 @@ class NormalizedAudioBuffer:
     source_path: str
 
 
-def _pcm16_bytes_to_buffer(raw: bytes, *, source_path: str) -> NormalizedAudioBuffer:
+def _pcm16_evidence(raw: bytes) -> AudioEvidence:
     if not raw:
         raise ValueError("ASR 音频解码为空")
     count, square_sum, peak = pcm16_statistics(raw)
     if count <= 0:
         raise ValueError("ASR 音频无有效采样")
-    samples = np.frombuffer(raw, dtype="<i2").astype(np.float32) * np.float32(1.0 / 32768.0)
-    evidence = AudioEvidence(
+    return AudioEvidence(
         sample_count=count,
         sample_rate=_ASR_SAMPLE_RATE,
         duration_s=count / _ASR_SAMPLE_RATE,
         rms=math.sqrt(square_sum / count) / 32768.0,
         peak=peak / 32768.0,
     )
+
+
+def pcm16_buffer(raw: bytes | bytearray, evidence: AudioEvidence, source_path: str) -> NormalizedAudioBuffer:
+    """将已校验的单声道 PCM 转为各本地引擎共用的只读样本。"""
+    if evidence.sample_rate != _ASR_SAMPLE_RATE or not raw or len(raw) != evidence.sample_count * 2:
+        raise ValueError("ASR PCM 长度或采样率与音频信息不符")
+    samples = np.frombuffer(raw, dtype="<i2").astype(np.float32)
+    samples *= np.float32(1.0 / 32768.0)
+    samples.flags.writeable = False
     return NormalizedAudioBuffer(samples=samples, evidence=evidence, source_path=source_path)
 
 
@@ -73,6 +81,18 @@ def decode_asr_audio_in_memory(
     check_cancelled: Callable[[], None] | None = None,
 ) -> NormalizedAudioBuffer:
     """将源媒体或局部时间窗直接标准化为内存只读 ``float32`` 缓冲区，消除临时 WAV 与二次 memmap 落盘。"""
+    raw, evidence = decode_asr_pcm16(source_path, start_s=start_s, end_s=end_s, check_cancelled=check_cancelled)
+    return pcm16_buffer(raw, evidence, source_path)
+
+
+def decode_asr_pcm16(
+    source_path: str,
+    *,
+    start_s: float | None = None,
+    end_s: float | None = None,
+    check_cancelled: Callable[[], None] | None = None,
+) -> tuple[bytes, AudioEvidence]:
+    """保留原始 PCM16，供断点摘要和进程间传输复用。"""
     window_mode = start_s is not None or end_s is not None
     start = 0.0
     end = 0.0
@@ -112,17 +132,12 @@ def decode_asr_audio_in_memory(
                     if count == 0 or count != expected:
                         raise ValueError(f"ASR WAV 帧数无效: declared={expected} decoded={count}")
                     joined = b"".join(chunks) if len(chunks) != 1 else chunks[0]
-                    samples = np.frombuffer(joined, dtype="<i2").astype(np.float32) * np.float32(1.0 / 32768.0)
-                    return NormalizedAudioBuffer(
-                        samples=samples,
-                        evidence=AudioEvidence(
-                            count,
-                            _ASR_SAMPLE_RATE,
-                            count / _ASR_SAMPLE_RATE,
-                            math.sqrt(square_sum / count) / 32768.0,
-                            peak / 32768.0,
-                        ),
-                        source_path=str(source),
+                    return joined, AudioEvidence(
+                        count,
+                        _ASR_SAMPLE_RATE,
+                        count / _ASR_SAMPLE_RATE,
+                        math.sqrt(square_sum / count) / 32768.0,
+                        peak / 32768.0,
                     )
         except (wave.Error, EOFError):
             pass
@@ -183,7 +198,7 @@ def decode_asr_audio_in_memory(
         raise RuntimeError(f"{label}失败: {err_text[:500]}")
 
     cancelled()
-    return _pcm16_bytes_to_buffer(raw_out, source_path=str(source))
+    return raw_out, _pcm16_evidence(raw_out)
 
 
 def inspect_pcm_audio(path: str, *, check_cancelled: Callable[[], None] | None = None) -> AudioEvidence:

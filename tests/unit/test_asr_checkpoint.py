@@ -62,8 +62,13 @@ def test_settings_key_prefix_is_literal_and_case_sensitive(temp_db: None) -> Non
 
 
 def test_raw_checkpoint_preserves_fields_and_rejects_old_lease(temp_db: None, pcm_wav: Path) -> None:
+    from app.analysis.transcription.audio_normalization import decode_asr_pcm16
+
     lease = seed()
     first = ASRCheckpoint(lease, str(pcm_wav), asr_worker_settings(), "prompt", None, no_cancel)
+    pcm, _ = decode_asr_pcm16(str(pcm_wav))
+    memory = ASRCheckpoint(lease, "original.ts", asr_worker_settings(), "prompt", None, no_cancel, pcm=pcm)
+    assert memory.prefix == first.prefix
     result = ASRTranscriptResult(
         text="原始语音内容",
         backend="fixture",

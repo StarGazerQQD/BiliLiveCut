@@ -36,7 +36,10 @@ from app.core.supervisor import remaining_shutdown, shutdown_deadline, shutdown_
 if TYPE_CHECKING:
     from loguru import Message
 
+    from app.analysis.transcription.audio_normalization import NormalizedAudioBuffer
     from app.core.config import Settings
+
+_PCM_FRAME_BYTES = 256 * 1024
 
 
 class ASRTimeoutError(TimeoutError):
@@ -60,8 +63,37 @@ class RemoteASRError(RuntimeError):
 
 
 def _send(connection: Connection, payload: dict[str, Any]) -> None:
-    """IPC 仅传 JSON，不反序列化来自 SDK 的 pickle 或 stdout。"""
+    """控制消息仅传 JSON，不反序列化来自 SDK 的 pickle 或 stdout。"""
     connection.send_bytes(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+
+def _send_request(connection: Connection, request: dict[str, Any]) -> None:
+    pcm = request.pop("pcm16", None)
+    if pcm is None:
+        _send(connection, request)
+        return
+    if not isinstance(pcm, bytes) or len(pcm) != request["audio_evidence"]["sample_count"] * 2:
+        raise ValueError("ASR PCM 请求与样本数不符")
+    _send(connection, {**request, "pcm16_frames": True})
+    view = memoryview(pcm)
+    for offset in range(0, len(view), _PCM_FRAME_BYTES):
+        connection.send_bytes(view[offset : offset + _PCM_FRAME_BYTES])
+
+
+def _read_pcm(connection: Connection, request: dict[str, Any]) -> NormalizedAudioBuffer:
+    from app.analysis.transcription.audio_normalization import AudioEvidence, pcm16_buffer
+
+    evidence = AudioEvidence(**request["audio_evidence"])
+    remaining = evidence.sample_count * 2
+    raw = bytearray()
+    while remaining > 0:
+        size = min(remaining, _PCM_FRAME_BYTES)
+        frame = connection.recv_bytes(maxlength=size)
+        if len(frame) != size:
+            raise ValueError("ASR PCM 帧不完整")
+        raw.extend(frame)
+        remaining -= size
+    return pcm16_buffer(raw, evidence, request["audio_path"])
 
 
 def _receive(connection: Connection) -> dict[str, Any]:
@@ -212,9 +244,14 @@ def _asr_child(connection: Connection) -> None:
                         if len({chunk.index for chunk in chunks}) != len(chunks):
                             raise ValueError("ASR checkpoint contains duplicate chunk indices")
                         checkpoint = RemoteCheckpoint({chunk.index: chunk for chunk in chunks}, save_chunk)
+                    in_memory = request.get("pcm16_frames") is True
                     result = get_default_pipeline()._transcribe_normalized(
-                        request["audio_path"], request.get("initial_prompt"), checkpoint=checkpoint
+                        request["audio_path"],
+                        request.get("initial_prompt"),
+                        checkpoint=checkpoint,
+                        memory_audio=_read_pcm(connection, request) if in_memory else None,
                     )
+                    result.metadata["audio_transport"] = "pcm16" if in_memory else "wav"
                     result.metadata.setdefault("audio_evidence", request["audio_evidence"])
                     result.metadata["worker_budget"] = {
                         "profile": budget.effective_profile,
@@ -279,7 +316,7 @@ def _slot_io(slot: _Slot) -> None:
             except queue.Empty:
                 pass
             else:
-                _send(slot.connection, request)
+                _send_request(slot.connection, request)
             if slot.connection.poll(0.05):
                 slot.incoming.put(_receive(slot.connection))
     except (OSError, EOFError, ValueError, RuntimeError) as exc:
