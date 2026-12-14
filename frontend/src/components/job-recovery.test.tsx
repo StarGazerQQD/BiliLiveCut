@@ -1,16 +1,77 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, Routes, Route } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { refreshAuth } from "@/api/auth";
 import { StorageRebuild } from "./storage-rebuild";
 import { EditorialReanalysis } from "./editorial-reanalysis";
 import { TrendsPage } from "@/pages/operations";
+import { CollectionPage } from "@/pages/topics";
 import { toast } from "sonner";
 
 afterEach(() => vi.unstubAllGlobals());
 afterEach(() => vi.restoreAllMocks());
+
+it("合集文案查询失败后可重新读取结果，提交中不可重复点击", async () => {
+  let submitted = 0;
+  let reads = 0;
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  vi.stubGlobal("fetch", async (path: string) => {
+    if (path === "/auth/status")
+      return Response.json({
+        enabled: true,
+        authenticated: true,
+        role: "admin",
+        username: "admin",
+      });
+    if (path === "/collection/api/9/copywriter") {
+      submitted++;
+      await pending;
+      return Response.json(
+        { status: "accepted", job: { id: "copy" } },
+        { status: 202 },
+      );
+    }
+    if (path === "/api/jobs/copy")
+      return ++reads === 1
+        ? Response.json({ detail: "文案暂不可见" }, { status: 403 })
+        : Response.json({
+            status: "succeeded",
+            result: { title: "合集测试结果" },
+          });
+    return Response.json({ topic: { title: "示例合集" }, events: [] });
+  });
+  await refreshAuth();
+  const client = new QueryClient();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/collection/9"]}>
+        <Routes>
+          <Route path="/collection/:id" element={<CollectionPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: "生成合集文案" }),
+  );
+  expect(
+    await screen.findByRole("button", { name: "正在生成文案…" }),
+  ).toBeDisabled();
+  release();
+  const retry = await screen.findByRole("button", { name: "重新读取状态" });
+  expect(screen.getByRole("button", { name: "生成合集文案" })).toBeEnabled();
+  await userEvent.click(retry);
+  expect(await screen.findByText(/合集测试结果/)).toBeVisible();
+  expect(submitted).toBe(1);
+  expect(reads).toBe(2);
+  view.unmount();
+  client.clear();
+});
 
 it("区分采集受理和执行失败，查询重试不重复提交", async () => {
   const success = vi.spyOn(toast, "success");
