@@ -5,6 +5,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { obj } from "@/lib/data";
 import { authHeaders, expireAuth, refreshAuth, useAuth } from "./auth";
 import {
   endpoint,
@@ -234,6 +235,18 @@ export function useTypedApi<P extends PathsForMethod<"get">>(
   return useApi<ResponseOf<P, "get">>(built.path, interval, enabled);
 }
 
+export function acceptedJobId(value: unknown): string | undefined {
+  const data = obj(value);
+  const job = obj(data.job);
+  const id = job.id ?? data.job_id;
+  return typeof id === "string" &&
+    (data.status === "accepted" ||
+      data.status === "queued" ||
+      job.status === "queued")
+    ? id
+    : undefined;
+}
+
 export function useAction() {
   const query = useQueryClient();
   return useMutation({
@@ -248,8 +261,15 @@ export function useAction() {
       success?: string;
     }) => send(path, method, body),
     retry: false,
-    onSuccess: (_result, variables) => {
-      toast.success(variables.success || "操作已完成");
+    onSuccess: (result, variables) => {
+      const data = obj(result);
+      if (data.status === "accepted" || acceptedJobId(result))
+        toast.info("后台作业已受理");
+      else if (typeof data.requested === "boolean" && "session_id" in data)
+        toast.info(
+          data.requested ? "场次处理请求已登记" : "本次未新增场次处理请求",
+        );
+      else toast.success(variables.success || "操作已完成");
       void query.invalidateQueries({ queryKey: ["api"] });
     },
     onError: (error) => toast.error(error.message),

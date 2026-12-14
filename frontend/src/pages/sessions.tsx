@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router";
 import { Clock3, Sparkles } from "lucide-react";
 import { useAction, useApi } from "@/api/client";
+import { useBackgroundJob } from "@/components/background-job";
 import { EditorialResult } from "@/components/editorial-result";
 import { EditorialSelection } from "@/components/editorial-selection";
 import { EditorialReanalysis } from "@/components/editorial-reanalysis";
@@ -56,6 +57,10 @@ export function SessionsPage() {
   );
   const titles = useApi(`/api/sessions/${session}/titles`, false, !!session);
   const action = useAction();
+  const cluster = useBackgroundJob(
+    `/api/sessions/${session}/cluster`,
+    "主题聚类",
+  );
   const data = obj(detail.data);
   const info = obj(data.session);
   function selectSession(value: string) {
@@ -232,14 +237,12 @@ export function SessionsPage() {
                   <ConfirmButton
                     title="按主题聚类候选？"
                     description="后端将为本场候选生成主题分组。"
-                    onConfirm={() =>
-                      action.mutateAsync({
-                        path: `/api/sessions/${session}/cluster`,
-                      })
-                    }
+                    disabled={cluster.busy}
+                    onConfirm={() => cluster.submit()}
                   >
                     主题聚类
                   </ConfirmButton>
+                  {cluster.feedback}
                   <Button variant="ghost" asChild>
                     <Link
                       state={{ editorialOrigin: "场次时间线" }}

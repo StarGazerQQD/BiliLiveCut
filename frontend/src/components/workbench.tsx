@@ -41,7 +41,7 @@ import { useDraft } from "@/lib/drafts";
 import { parseBoundedNumber } from "@/lib/form-validation";
 import { cn } from "@/lib/utils";
 import { text } from "@/lib/data";
-import type { Row } from "@/api/client";
+import { acceptedJobId, type Row } from "@/api/client";
 
 export function Page({
   eyebrow,
@@ -508,9 +508,13 @@ export function FormDialog({
     setBusy(true);
     setError("");
     try {
-      await onSubmit(serializeFields(draft.value, fields), draft.value);
+      const result = await onSubmit(
+        serializeFields(draft.value, fields),
+        draft.value,
+      );
       draft.reset();
-      toast.success(submit === "保存修改" ? "修改已保存" : "请求已提交");
+      if (!acceptedJobId(result))
+        toast.success(submit === "保存修改" ? "修改已保存" : "请求已提交");
       setOpen(false);
       onSaved?.();
     } catch (reason) {
