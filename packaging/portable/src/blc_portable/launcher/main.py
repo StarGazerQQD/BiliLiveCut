@@ -1388,7 +1388,11 @@ def _run_launcher(args: argparse.Namespace) -> int:
     :param args: 解析后的命令行参数。
     :returns: 退出码 (0 成功, 非零失败)。
     """
-    user_engine_pack_path = args.engine_pack
+    try:
+        ep_path = Path(args.engine_pack).expanduser().resolve() if args.engine_pack else None
+    except (OSError, RuntimeError) as exc:
+        print(f"[ERROR] Cannot resolve --engine-pack path: {exception_summary(exc)}")
+        return 1
 
     app_root = get_app_root()
     os.chdir(str(app_root))
@@ -1408,8 +1412,7 @@ def _run_launcher(args: argparse.Namespace) -> int:
             print("[ERROR] --fallback-online requires --engine-pack PATH")
             return 1
 
-        if args.engine_pack:
-            ep_path = Path(args.engine_pack)
+        if ep_path is not None:
             if not ep_path.exists():
                 print(f"[ERROR] Engine Pack not found: {ep_path}")
                 return 1
@@ -1489,7 +1492,7 @@ def _run_launcher(args: argparse.Namespace) -> int:
         model_result = prepare_models(
             venv_python,
             app_root,
-            user_engine_pack_path,
+            str(ep_path) if ep_path is not None else None,
             offline=args.offline,
             fallback_online=args.fallback_online,
             repair=args.repair,
