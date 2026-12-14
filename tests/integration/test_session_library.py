@@ -117,6 +117,21 @@ def test_search_filters_actual_refined_text_and_status_before_paging(temp_db: No
         assert len(clips) == 1 and clips[0]["id"] == clip_id and clips[0]["display_number"] == 1
 
 
+def test_recording_and_history_keep_sessions_without_room(temp_db: None) -> None:
+    from app.web.main import app
+
+    with get_session() as db:
+        known = add_session(db, 1)
+        db.add(RecordingSession(id=99, room_id=9999))
+    with TestClient(app) as client:
+        for route, key in (("/api/recording", "id"), ("/api/sessions/history", "session_id")):
+            response = client.get(route)
+            assert response.status_code == 200
+            rows = {row[key]: row for row in response.json()}
+            assert rows[known]["platform"] == "local"
+            assert rows[99]["platform"] is None
+
+
 def test_session_cards_paginate_and_preserve_all_orphan_cases(temp_db: None) -> None:
     from app.web.main import app
 

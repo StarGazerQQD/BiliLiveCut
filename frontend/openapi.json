@@ -6612,9 +6612,15 @@
             "type": "integer"
           },
           "platform": {
-            "default": "bilibili",
-            "title": "Platform",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform"
           },
           "reconnect_count": {
             "default": 0,
@@ -7836,9 +7842,15 @@
             "title": "Matching Count"
           },
           "platform": {
-            "default": "bilibili",
-            "title": "Platform",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform"
           },
           "session_id": {
             "anyOf": [

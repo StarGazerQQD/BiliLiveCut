@@ -102,7 +102,7 @@ export function RecordingPage() {
                     <span className="text-muted-foreground">
                       来源{" "}
                       <b className="ml-2 font-medium text-foreground">
-                        {text(session.platform, "bilibili")}
+                        {text(session.platform, "平台未知")}
                       </b>
                     </span>
                     <span className="text-muted-foreground">

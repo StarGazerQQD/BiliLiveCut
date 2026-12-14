@@ -320,7 +320,7 @@ class RecordingSessionItem(ApiContractModel):
     id: int
     room_id: int | None = None
     room_db_id: int | None = None
-    platform: str = "bilibili"
+    platform: str | None = None
     status: str
     session_title: str | None = None
     uploader_name: str | None = None
@@ -336,7 +336,7 @@ class SessionHistoryItem(ApiContractModel):
     session_id: int | None = None
     session_title: str | None = None
     uploader_name: str | None = None
-    platform: str = "bilibili"
+    platform: str | None = None
     started_at: TimestampValue = None
     ended_at: TimestampValue = None
     matching_count: int | None = None

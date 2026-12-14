@@ -5923,11 +5923,8 @@ export interface components {
             error_message?: string | null;
             /** Id */
             id: number;
-            /**
-             * Platform
-             * @default bilibili
-             */
-            platform: string;
+            /** Platform */
+            platform?: string | null;
             /**
              * Reconnect Count
              * @default 0
@@ -6409,11 +6406,8 @@ export interface components {
             ended_at?: string | null;
             /** Matching Count */
             matching_count?: number | null;
-            /**
-             * Platform
-             * @default bilibili
-             */
-            platform: string;
+            /** Platform */
+            platform?: string | null;
             /** Session Id */
             session_id?: number | null;
             /** Session Title */
