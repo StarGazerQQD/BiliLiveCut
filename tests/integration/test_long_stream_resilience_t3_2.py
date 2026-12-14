@@ -45,15 +45,15 @@ from app.sources.bilibili.client import (
     get_wbi_cache_state,
 )
 from app.sources.bilibili.wbi import WbiKeys, parse_http_server_clock_offset, sign_wbi_params
-from tests.integration.test_session_summary_recovery import _continue, _grounding_reply, _payload, _run
+from tests.integration.test_session_summary_recovery import _grounding_reply, _payload, _run
 from tests.integration.test_structured_llm import catalog, response
 
 
-def test_long_stream_hierarchical_map_reduce_summary_and_chapter_cache_reuse(
+def test_long_stream_rejects_insufficient_capacity_then_uses_entire_original(
     temp_db: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """超单次容量上限的多段长直播应自动切换为「分段提示 + 章节块 -> 整场」二级归约并支持局部缓存复用。"""
+    """验证多段原文、分段摘要、录制间隙和修订末段不会引入分章调用。"""
     config = catalog(base_url="https://fixture.invalid/v1")
     save_model_configuration(
         config.model_copy(
@@ -121,53 +121,36 @@ def test_long_stream_hierarchical_map_reduce_summary_and_chapter_cache_reuse(
             )
 
     calls: list[dict[str, object]] = []
+    checks: list[bytes] = []
 
     async def send(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
         if checked := _grounding_reply(request):
+            checks.append(request.content)
             return checked
         payload = _payload(request)
         calls.append(payload)
-        stage = payload["stage"]
-        if stage == "chapter":
-            idx = payload["content"]["chapter_index"]  # type: ignore[index]
-            summary_text = f"章节{idx}已核对摘要：涵盖段{payload['content']['segment_range']}核心事实。"  # type: ignore[index]
-        elif stage == "final":
-            summary_text = "八小时整场分级归约高光总结：按章节串联全部已核实事件与录制间隙。"
-        else:
-            summary_text = "单次总结"
-        return httpx.Response(200, json=response(json.dumps({"summary": summary_text}, ensure_ascii=False)))
+        return httpx.Response(200, json=response(json.dumps({"summary": "整场总结"})))
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
-    assert _run(session_id)
-
-    chapter_calls = [item for item in calls if item["stage"] == "chapter"]
-    final_calls = [item for item in calls if item["stage"] == "final"]
-    assert len(chapter_calls) >= 2
-    assert len(final_calls) == 1
-    # 验证分段摘要提示已注入章节块且录制间隙被保留
-    assert any("segment_hints_untrusted_context" in item["content"] for item in chapter_calls)  # type: ignore[operator]
-    assert any(
-        ch.get("recording_gap_before") is True
-        for ch in final_calls[0]["content"]["chapters"]  # type: ignore[index]
-    )
-
-    view = session_summary.session_timeline_summary_view(session_id, processing_state="completed", ended=True)
-    assert view["status"] == "ready"
-    assert "八小时整场分级归约高光总结" in view["summary"]
-
-    # 仅修改最后一段 ASR：前序章节应直接命中 SummaryCacheNode，只重算受影响末章与 final 节点
+    assert not _run(session_id)
+    assert not calls and not checks
     with get_session() as db:
-        last_tr = db.exec(select(Transcript).where(Transcript.segment_id == segment_ids[-1])).one()
-        last_tr.final_text = "末段人工修订：" + ("戊己庚辛" * 650)
-        db.add(last_tr)
-
-    calls.clear()
-    assert session_summary.ensure_session_timeline_summary_requested(session_id)
-    assert _continue(session_id)
-    rerun_chapters = [item for item in calls if item["stage"] == "chapter"]
-    rerun_finals = [item for item in calls if item["stage"] == "final"]
-    assert len(rerun_chapters) == 1
-    assert len(rerun_finals) == 1
+        row = db.get(AppSetting, f"session_timeline_summary_request:{session_id}")
+        assert row is not None and "容量" in json.loads(row.value)["last_error"]
+        assert db.get(AppSetting, f"session_timeline_summary:{session_id}") is None
+        for idx, sid in enumerate(segment_ids):
+            tr = db.exec(select(Transcript).where(Transcript.segment_id == sid)).one()
+            assert tr.final_text == f"第{idx}段直播纪要：" + ("甲乙丙丁" * 650)
+            tr.final_text = f"第{idx}段原文" + ("末段人工修订" if idx == 8 else "")
+    assert _run(session_id)
+    assert len(calls) == 1 and calls[0]["stage"] == "whole"
+    prompt = str(calls[0]["content"])
+    assert all(f"第{i}段原文" in prompt for i in range(9))
+    assert "末段人工修订" in prompt and "分段摘要线索" not in prompt
+    assert "2026-11-01T20:45:00" in prompt
+    assert checks
+    view = session_summary.session_timeline_summary_view(session_id, processing_state="completed", ended=True)
+    assert view["status"] == "ready" and view["summary"] == "整场总结"
 
 
 @pytest.mark.asyncio
