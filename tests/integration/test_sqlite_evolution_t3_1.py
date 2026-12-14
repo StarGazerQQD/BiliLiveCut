@@ -93,6 +93,9 @@ def _downgrade_current_db_to_v6_fixture(db_path: Path) -> None:
             "trg_fts_transcripts_ai",
             "trg_fts_transcripts_au",
             "trg_fts_transcripts_ad",
+            "trg_fts_segments_ai",
+            "trg_fts_segments_au",
+            "trg_fts_segments_ad",
             "trg_fts_danmaku_ai",
             "trg_fts_danmaku_ad",
             "trg_fts_knowledge_ai",
@@ -289,6 +292,39 @@ def test_incremental_migration_fault_atomically_rolls_back_to_v6_snapshot(
         ver_row = conn.execute("SELECT schema_version, schema_fingerprint FROM schema_meta WHERE id=1").fetchone()
     assert ver_row == (6, SCHEMA_V6_FINGERPRINT)
     assert after_dump == before_dump
+
+
+@pytest.mark.parametrize("version", [6, 7])
+def test_transcript_index_uses_real_session_after_upgrade_and_reassignment(temp_db: None, version: int) -> None:
+    with get_session() as db:
+        db.add(LiveRoom(id=2, room_id=2002, input_url="2002"))
+        db.add_all([RecordingSession(id=i, room_id=2) for i in (2, 3)])
+        db.add(RawSegment(id=19, session_id=2, seq=0, file_path="raw/2.ts"))
+        db.add(RawSegment(id=20, session_id=3, seq=1, file_path="raw/3.ts"))
+        db.flush()
+        db.add(Transcript(id=5, segment_id=19, final_text="synthetictranscript"))
+        db.flush()
+        assert len(fts_search_documents(db, "synthetictranscript", session_id=2)) == 1
+    if version == 6:
+        _downgrade_current_db_to_v6_fixture(_db_path())
+    else:
+        with closing(sqlite3.connect(_db_path())) as conn, conn:
+            conn.execute("DROP TRIGGER trg_fts_segments_au")
+            conn.execute(f"UPDATE {FTS5_VIRTUAL_TABLE} SET session_id='19' WHERE doc_type='transcript'")
+    init_db()
+    init_db()
+    with get_session() as db:
+        assert [h.session_id for h in fts_search_documents(db, "synthetictranscript")] == ["2"]
+        tr = db.get(Transcript, 5)
+        assert tr is not None
+        tr.segment_id = 20
+        db.flush()
+        assert [h.session_id for h in fts_search_documents(db, "synthetictranscript")] == ["3"]
+        segment = db.get(RawSegment, 20)
+        assert segment is not None
+        segment.session_id = 2
+        db.flush()
+        assert [h.session_id for h in fts_search_documents(db, "synthetictranscript")] == ["2"]
 
 
 def test_fts5_triggers_keep_realtime_writes_and_deletes_synchronized(temp_db: None) -> None:

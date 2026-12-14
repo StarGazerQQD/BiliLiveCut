@@ -68,6 +68,47 @@ def _exec_raw_sql(conn: object, sql: str) -> None:
         conn.execute(sql)  # type: ignore[attr-defined]
 
 
+_INDEX_TRANSCRIPTS = f"""INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
+    SELECT 'transcript', CAST(t.id AS TEXT), CAST(s.session_id AS TEXT), t.final_text, ''
+    FROM transcripts t JOIN raw_segments s ON s.id = t.segment_id WHERE coalesce(t.final_text, '') != ''"""
+
+
+def _upgrade_fts_triggers() -> None:
+    """只对已经通过版本校验的旧 v7 库重建受影响的索引分区。"""
+    revisions = {
+        "transcript": (
+            (
+                "trg_fts_transcripts_ai",
+                "trg_fts_transcripts_au",
+                "trg_fts_transcripts_ad",
+                "trg_fts_segments_ai",
+                "trg_fts_segments_au",
+                "trg_fts_segments_ad",
+            ),
+            _INDEX_TRANSCRIPTS,
+        ),
+    }
+
+    def installed(conn: Connection) -> set[str]:
+        return set(conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='trigger'").scalars())
+
+    with _get_engine().connect() as conn:
+        names = installed(conn)
+        if all(names.issuperset(required) for required, _ in revisions.values()):
+            return
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        names = installed(conn)
+        for kind, (required, insert) in revisions.items():
+            if names.issuperset(required):
+                continue
+            for trigger in required:
+                conn.exec_driver_sql(f"DROP TRIGGER IF EXISTS {trigger}")
+            conn.exec_driver_sql(f"DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = ?", (kind,))
+            conn.exec_driver_sql(insert)
+        ensure_fts5_schema(conn)
+        conn.commit()
+
+
 def ensure_fts5_schema(conn: object) -> None:
     """创建持久化 FTS5 trigram 全文索引与实时同步触发器（覆盖转写、弹幕、互动事件与知识库）。"""
     statements = (
@@ -104,21 +145,28 @@ def ensure_fts5_schema(conn: object) -> None:
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_transcripts_ai
             AFTER INSERT ON transcripts BEGIN
-                INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
-                VALUES(
-                    'transcript', CAST(new.id AS TEXT),
-                    CAST(new.segment_id AS TEXT), coalesce(new.final_text, ''), ''
-                );
+                {_INDEX_TRANSCRIPTS} AND t.id = new.id;
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_transcripts_au
-            AFTER UPDATE OF final_text ON transcripts BEGIN
+            AFTER UPDATE OF final_text, segment_id, id ON transcripts BEGIN
                 DELETE FROM {FTS5_VIRTUAL_TABLE}
                  WHERE doc_type = 'transcript' AND source_key = CAST(old.id AS TEXT);
-                INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
-                VALUES(
-                    'transcript', CAST(new.id AS TEXT),
-                    CAST(new.segment_id AS TEXT), coalesce(new.final_text, ''), ''
-                );
+                {_INDEX_TRANSCRIPTS} AND t.id = new.id;
+            END""",
+        f"""CREATE TRIGGER IF NOT EXISTS trg_fts_segments_ai
+            AFTER INSERT ON raw_segments BEGIN
+                {_INDEX_TRANSCRIPTS} AND t.segment_id = new.id;
+            END""",
+        f"""CREATE TRIGGER IF NOT EXISTS trg_fts_segments_au
+            AFTER UPDATE OF session_id, id ON raw_segments BEGIN
+                DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = 'transcript'
+                 AND source_key IN (SELECT CAST(id AS TEXT) FROM transcripts WHERE segment_id = old.id);
+                {_INDEX_TRANSCRIPTS} AND t.segment_id = new.id;
+            END""",
+        f"""CREATE TRIGGER IF NOT EXISTS trg_fts_segments_ad
+            AFTER DELETE ON raw_segments WHEN EXISTS(SELECT 1 FROM transcripts WHERE segment_id = old.id) BEGIN
+                DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = 'transcript'
+                 AND source_key IN (SELECT CAST(id AS TEXT) FROM transcripts WHERE segment_id = old.id);
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_transcripts_ad
             AFTER DELETE ON transcripts BEGIN
@@ -533,6 +581,7 @@ def assure_schema() -> None:
     if validate_schema():
         from app.db.library_identity import media_library_id
 
+        _upgrade_fts_triggers()
         with Session(_get_engine()) as db:
             media_library_id(db, create=True)
             db.commit()
@@ -993,11 +1042,7 @@ def _migrate_v6_to_v7_data(conn: sqlite3.Connection) -> None:
         conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
 
     # 6. 回填既有转写、弹幕与知识库修订至 FTS5 全文索引
-    conn.execute(
-        f"""INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
-            SELECT 'transcript', CAST(id AS TEXT), CAST(segment_id AS TEXT), coalesce(final_text, ''), ''
-              FROM transcripts WHERE coalesce(final_text, '') != ''"""
-    )
+    conn.execute(_INDEX_TRANSCRIPTS)
     conn.execute(
         f"""INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
             SELECT 'danmaku', CAST(id AS TEXT), CAST(session_id AS TEXT), coalesce(content, ''), coalesce(user, '')
