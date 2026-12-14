@@ -286,7 +286,17 @@ def delete_candidate(candidate_id: int) -> None:
 
     :param candidate_id: 候选 id。
     """
-    from app.db.entities import FinalClip, HighlightEvent, HotspotEvent, SegmentTask, ThresholdFeedback
+    from app.analysis.reanalysis import detach_hotspot_candidate
+    from app.db.entities import (
+        ClipVariant,
+        FinalClip,
+        HighlightEvent,
+        HighlightTopic,
+        SegmentTask,
+        TaskStatus,
+        ThresholdFeedback,
+    )
+    from app.web.services.review_workflow import claim_state
 
     with get_session() as db:
         if db.get_bind().dialect.name == "sqlite":
@@ -294,15 +304,41 @@ def delete_candidate(candidate_id: int) -> None:
         cand = db.get(HighlightCandidate, candidate_id)
         if cand is None:
             return
-        for model, label in (
-            (HighlightEvent, "高光事件"),
-            (HotspotEvent, "热点事件"),
-            (FinalClip, "成品"),
-            (SegmentTask, "分段任务"),
-            (ThresholdFeedback, "阈值反馈"),
-        ):
-            if db.exec(select(model.id).where(model.candidate_id == candidate_id).limit(1)).first() is not None:
-                raise CandidateInUseError(f"候选仍关联{label}，无法删除")
+        if db.exec(select(FinalClip.id).where(FinalClip.candidate_id == candidate_id)).first() is not None:
+            raise CandidateInUseError("候选仍关联成品，无法删除")
+        event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate_id)).first()
+        related = SegmentTask.candidate_id == candidate_id
+        if event is not None:
+            if event.session_id != cand.session_id or claim_state(event)["active"]:
+                raise CandidateInUseError("高光事件正在审核或场次不一致，无法删除")
+            if db.exec(select(ClipVariant.id).where(ClipVariant.event_id == event.id)).first() is not None:
+                raise CandidateInUseError("高光事件仍关联渲染版本，无法删除")
+            related = related | (SegmentTask.event_id == event.id)
+        tasks = db.exec(select(SegmentTask).where(related)).all()
+        for task in tasks:
+            if (
+                task.stage not in {TaskStatus.COMPLETED, TaskStatus.CANCELLED, TaskStatus.FAILED}
+                or task.claimed_by
+                or task.lease_token
+                or task.clip_id is not None
+                or task.session_id != cand.session_id
+                or task.candidate_id not in {None, candidate_id}
+                or task.event_id not in {None, event.id if event else None}
+            ):
+                raise CandidateInUseError("分段任务未结束或关联不一致，无法删除")
+        # 保留终态任务的分段占位，避免孤立分段恢复逻辑重新创建刚删除的候选。
+        for task in tasks:
+            task.candidate_id = task.event_id = None
+            db.add(task)
+        if event is not None:
+            for membership in db.exec(select(HighlightTopic).where(HighlightTopic.event_id == event.id)).all():
+                db.delete(membership)
+            db.flush()
+            db.delete(event)
+        for feedback in db.exec(select(ThresholdFeedback).where(ThresholdFeedback.candidate_id == candidate_id)).all():
+            db.delete(feedback)
+        detach_hotspot_candidate(db, candidate_id)
+        db.flush()
         db.delete(cand)
 
 
