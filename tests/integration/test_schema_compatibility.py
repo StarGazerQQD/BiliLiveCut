@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
 
@@ -116,24 +115,6 @@ def test_cli_reset_decline_or_active_connection_keeps_database(
         assert CliRunner().invoke(app, ["db-reset", "--yes"]).exit_code == 1
     logger.complete()
     assert _dump(path) == before and not list(tmp_path.glob("*.bak"))
-
-
-@pytest.fixture
-def database_log_sink(temp_db: None) -> Iterator[None]:
-    from app.core import logging as app_logging
-
-    logger.complete()
-    handler = (
-        None
-        if app_logging._CONFIGURED
-        else logger.add(app_logging._db_sink, level="WARNING", enqueue=True, filter=app_logging._filter_db_sink)
-    )
-    try:
-        yield
-    finally:
-        logger.complete()
-        if handler is not None:
-            logger.remove(handler)
 
 
 def _dump(path: Path) -> tuple[str, ...]:

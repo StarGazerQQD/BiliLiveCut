@@ -983,7 +983,8 @@ def migrate_schema_incremental(
     snapshot_path = target_path.with_name(
         f"{target_path.stem}_migrate_v6_to_v{CURRENT_SCHEMA_VERSION}_{uuid4().hex[:8]}.bak"
     )
-    with _get_engine().connect() as conn:
+    # 迁移及校验的诊断照常发往文件和控制台，避免异步写回尚未通过校验的库。
+    with logger.contextualize(_skip_db=True), _get_engine().connect() as conn:
         # 在第一条 DDL 前显式开启写事务，读者仍可使用原库，无需替换打开的文件。
         conn.exec_driver_sql("BEGIN IMMEDIATE")
         if not _can_incrementally_migrate_v6(target_path, conn):

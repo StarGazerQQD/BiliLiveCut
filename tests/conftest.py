@@ -105,3 +105,24 @@ def temp_db(tmp_path: Path, monkeypatch: MonkeyPatch) -> Iterator[None]:
     session_module.init_db()
 
     yield
+
+
+@pytest.fixture
+def database_log_sink(temp_db: None) -> Iterator[None]:
+    """即使单独运行数据库用例也启用真实的异步诊断写入。"""
+    from loguru import logger
+
+    from app.core import logging as app_logging
+
+    logger.complete()
+    handler = (
+        None
+        if app_logging._CONFIGURED
+        else logger.add(app_logging._db_sink, level="WARNING", enqueue=True, filter=app_logging._filter_db_sink)
+    )
+    try:
+        yield
+    finally:
+        logger.complete()
+        if handler is not None:
+            logger.remove(handler)

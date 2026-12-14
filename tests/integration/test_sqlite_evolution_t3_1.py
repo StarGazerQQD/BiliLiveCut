@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from loguru import logger
 from sqlmodel import select
 
 from app.analysis.history_search import fts_search_documents
@@ -226,7 +227,9 @@ def test_incremental_migration_v6_to_v7_migrates_blobs_backfills_fts_and_preserv
 
 
 @pytest.mark.parametrize("fail_validation", [False, True])
-def test_incremental_migration_fault_atomically_rolls_back_to_v6_snapshot(temp_db: None, fail_validation: bool) -> None:
+def test_incremental_migration_fault_atomically_rolls_back_to_v6_snapshot(
+    database_log_sink: None, fail_validation: bool
+) -> None:
     with get_session() as db:
         db.add(AppSetting(key="performance_profile", value="turbo"))
 
@@ -251,6 +254,7 @@ def test_incremental_migration_fault_atomically_rolls_back_to_v6_snapshot(temp_d
         assert expected in str(error.value.__cause__)
         assert tuple(reader.iterdump()) == before_dump
 
+    logger.complete()
     snapshots = list(db_path.parent.glob(f"{db_path.stem}_migrate_v6_to_v7_*.bak"))
     assert len(snapshots) == 1
     with closing(sqlite3.connect(snapshots[0])) as backup:
