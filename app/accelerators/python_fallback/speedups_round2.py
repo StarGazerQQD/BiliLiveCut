@@ -696,3 +696,45 @@ class PcmStreamAccumulator:
         if sys.byteorder != "little":
             out.byteswap()
         return self._total, out.tobytes()
+
+
+def grayscale_frame_metrics(pixels: bytes, width: int, height: int) -> tuple[float, float]:
+    """计算单帧 8-bit 灰度裸图的平均亮度与 3×3 拉普拉斯方差（Reflect-101 边界）。"""
+    import numpy as np
+
+    if width <= 0 or height <= 0:
+        raise ValueError("width 与 height 必须大于 0")
+    expected = width * height
+    if len(pixels) != expected:
+        raise ValueError(f"灰度帧字节长度不匹配：期望 {expected}，实际 {len(pixels)}")
+    arr = np.frombuffer(pixels, dtype=np.uint8).reshape(height, width).astype(np.int64)
+    y_idx = [1 if height > 1 else 0, *range(height), height - 2 if height > 1 else 0]
+    x_idx = [1 if width > 1 else 0, *range(width), width - 2 if width > 1 else 0]
+    p = arr[y_idx, :][:, x_idx]
+    lap = (
+        p[0:height, 1 : width + 1]
+        + p[2 : height + 2, 1 : width + 1]
+        + p[1 : height + 1, 0:width]
+        + p[1 : height + 1, 2 : width + 2]
+        - 4 * p[1 : height + 1, 1 : width + 1]
+    )
+    total = float(expected)
+    brightness = float(arr.sum()) / total
+    mean_lap = float(lap.sum()) / total
+    variance = max(0.0, float((lap * lap).sum()) / total - mean_lap * mean_lap)
+    return brightness, variance
+
+
+def batch_grayscale_frame_metrics(raw_stream: bytes, width: int, height: int) -> list[tuple[float, float]]:
+    """批量计算连续 8-bit 灰度裸帧流的亮度与 3×3 拉普拉斯方差。"""
+    if width <= 0 or height <= 0:
+        raise ValueError("width 与 height 必须大于 0")
+    frame_bytes = width * height
+    if len(raw_stream) % frame_bytes != 0:
+        raise ValueError(f"裸帧流总字节 {len(raw_stream)} 不是单帧大小 {frame_bytes} 的整数倍")
+    if not raw_stream:
+        return []
+    return [
+        grayscale_frame_metrics(raw_stream[offset : offset + frame_bytes], width, height)
+        for offset in range(0, len(raw_stream), frame_bytes)
+    ]

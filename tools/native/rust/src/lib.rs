@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 mod audio_stream;
+mod image_metrics;
 mod numeric_audio;
 mod repeat;
 mod text_match;
@@ -58,7 +59,7 @@ fn ensure_env_threads_loaded() {
     });
 }
 
-fn effective_native_threads() -> usize {
+pub(crate) fn effective_native_threads() -> usize {
     ensure_env_threads_loaded();
     let configured = MAX_NATIVE_THREADS.load(Ordering::Acquire);
     let host = host_parallelism();
@@ -93,7 +94,7 @@ fn bounded_pool_for(threads: usize) -> PyResult<Option<Arc<rayon::ThreadPool>>> 
     Ok(Some(pool))
 }
 
-fn run_in_native_pool<R: Send>(op: impl FnOnce() -> R + Send) -> R {
+pub(crate) fn run_in_native_pool<R: Send>(op: impl FnOnce() -> R + Send) -> R {
     let threads = effective_native_threads();
     if threads <= 1 {
         return op();
@@ -522,6 +523,11 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<text_match::ACAutomaton>()?;
     m.add_class::<audio_stream::PcmStreamAccumulator>()?;
     m.add_function(wrap_pyfunction!(audio_stream::pcm16_waveform_peaks, m)?)?;
+    m.add_function(wrap_pyfunction!(image_metrics::grayscale_frame_metrics, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        image_metrics::batch_grayscale_frame_metrics,
+        m
+    )?)?;
     m.add_function(wrap_pyfunction!(text_match::fast_ahocorasick_build, m)?)?;
     m.add_function(wrap_pyfunction!(text_match::fast_ahocorasick_search, m)?)?;
     m.add_function(wrap_pyfunction!(text_match::fast_aho_has_match, m)?)?;

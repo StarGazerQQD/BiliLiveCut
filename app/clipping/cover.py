@@ -1,26 +1,236 @@
-"""P3 封面候选优化。
+"""P3 / T2.3 封面候选提取与面向过程裸帧评分管线。
 
-从成品视频抽取多帧封面,并按质量评分排序:
-- 亮度适中的帧优先;
-- 拉普拉斯方差检测模糊;
-- 可选 OpenCV 人脸检测(需要 cv2 可用);
-- 返回 Top N 封面路径及质量分数。
+通过单进程批量 FFmpeg 灰度裸帧管道（`-pix_fmt gray -f rawvideo pipe:1`）提取全部候选时刻缩略帧，
+直接交由统一 Rust 扩展面向过程 SIMD 内核单遍计算平均亮度与 3×3 拉普拉斯清晰度方差，配合进程级缓存
+人脸分类器完成综合排序，最终仅对胜出的 Top N 帧导出高质量 JPEG 封面：
+- 消除原本 `3 * count` 次临时 JPEG 全量编码落盘与每帧 3 次重复 `cv2.imread` 解码；
+- 无 OpenCV / Pillow 的精简运行时环境同样具备完整的亮度与清晰度评估能力；
+- 统一接入 `T2.0` `Performance Governor` 线程预算与后台进程低调度优先级。
 """
 
 from __future__ import annotations
 
+import json
 import math
-import shutil
 import subprocess
-import tempfile
-from contextlib import ExitStack
+from functools import lru_cache
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 from loguru import logger
 
+from app.accelerators.dispatcher import batch_grayscale_frame_metrics
 from app.core.config import settings
+from app.core.process_control import run_cancellable
+from app.core.resource_governor import ffmpeg_thread_args
 from app.core.sanitize import safe_exception_summary
+
+_RAW_BATCH_SIZE = 12
+
+
+@lru_cache(maxsize=1)
+def _cached_face_cascade() -> Any | None:
+    """进程级缓存 OpenCV Haar 人脸分类器，避免逐帧重读 930KB XML。"""
+    try:
+        import cv2
+
+        cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+        return None if cascade.empty() else cascade
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _detect_face_score_gray(gray_bytes: bytes, width: int, height: int) -> float:
+    """直接在内存灰度裸帧切片上检测人脸（0=无，1=有，无 cv2 时返回 0.5 中性分）。"""
+    cascade = _cached_face_cascade()
+    if cascade is None:
+        return 0.5
+    try:
+        import numpy as np
+
+        gray = np.frombuffer(gray_bytes, dtype=np.uint8).reshape(height, width)
+        faces = cascade.detectMultiScale(gray, 1.1, 4)
+        return 1.0 if len(faces) > 0 else 0.0
+    except Exception:  # noqa: BLE001
+        return 0.5
+
+
+def _probe_video_meta(video_path: Path) -> tuple[float, int, int]:
+    """单次 ffprobe 同时读取视频总时长与首路视频流宽高。"""
+    try:
+        result = run_cancellable(
+            [
+                settings.ffprobe_path,
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height:format=duration",
+                "-print_format",
+                "json",
+                str(video_path),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        )
+        info = json.loads(result.stdout)
+        duration = float(info.get("format", {}).get("duration", 0) or 0)
+        streams = info.get("streams") or [{}]
+        width = int(streams[0].get("width", 0) or 0)
+        height = int(streams[0].get("height", 0) or 0)
+        return duration, width, height
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
+        logger.warning("封面媒体探测失败 file={}: {}", video_path, safe_exception_summary(exc))
+        return 0.0, 0, 0
+
+
+def _analysis_dimensions(src_w: int, src_h: int) -> tuple[int, int]:
+    """计算保持宽高比的轻量偶数灰度分析分辨率（上限宽 320）。"""
+    if src_w <= 0 or src_h <= 0:
+        return 320, 180
+    target_w = max(16, min(320, src_w - (src_w % 2)))
+    target_h = max(16, int(round(src_h * target_w / max(src_w, 1))))
+    if target_h % 2:
+        target_h += 1
+    return target_w, target_h
+
+
+def _extract_single_raw_gray(
+    video_path: Path,
+    ts: float,
+    width: int,
+    height: int,
+) -> bytes | None:
+    """单帧灰度裸流回退提取（仅当批量定位遇到容器末尾不足帧时使用）。"""
+    frame_bytes = width * height
+    cmd = [
+        settings.ffmpeg_path,
+        "-hide_banner",
+        "-v",
+        "error",
+        *ffmpeg_thread_args(),
+        "-ss",
+        f"{ts:.3f}",
+        "-i",
+        str(video_path),
+        "-frames:v",
+        "1",
+        "-vf",
+        f"scale={width}:{height}:flags=fast_bilinear,format=gray",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "gray",
+        "pipe:1",
+    ]
+    completed = run_cancellable(cmd, capture_output=True, check=True, timeout=10)
+    raw = bytes(completed.stdout or b"")
+    return raw[:frame_bytes] if len(raw) >= frame_bytes else None
+
+
+def _extract_raw_grayscale_candidates(
+    video_path: Path,
+    timestamps: list[tuple[int, float]],
+    width: int,
+    height: int,
+) -> list[tuple[int, float, bytes]]:
+    """批量通过单进程 FFmpeg 多输入关键帧定位提取全部候选时刻的灰度裸帧。"""
+    frame_bytes = width * height
+    extracted: list[tuple[int, float, bytes]] = []
+
+    for offset in range(0, len(timestamps), _RAW_BATCH_SIZE):
+        batch = timestamps[offset : offset + _RAW_BATCH_SIZE]
+        m = len(batch)
+        cmd = [
+            settings.ffmpeg_path,
+            "-hide_banner",
+            "-v",
+            "error",
+        ]
+        filter_parts: list[str] = []
+        for idx, (_orig_idx, ts) in enumerate(batch):
+            cmd += ["-ss", f"{ts:.3f}", "-i", str(video_path)]
+            filter_parts.append(
+                f"[{idx}:v:0]trim=start=0,setpts=PTS-STARTPTS,trim=end_frame=1,"
+                f"scale={width}:{height}:flags=fast_bilinear,format=gray[v{idx}]"
+            )
+        if m > 1:
+            concat_inputs = "".join(f"[v{idx}]" for idx in range(m))
+            filter_parts.append(f"{concat_inputs}concat=n={m}:v=1:a=0[vout]")
+            out_label = "[vout]"
+        else:
+            out_label = "[v0]"
+        cmd += [
+            "-filter_complex",
+            ";".join(filter_parts),
+            "-map",
+            out_label,
+            *ffmpeg_thread_args(),
+            "-fps_mode",
+            "passthrough",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "gray",
+            "pipe:1",
+        ]
+        try:
+            completed = run_cancellable(cmd, capture_output=True, check=True, timeout=30)
+            raw = bytes(completed.stdout or b"")
+            if len(raw) == m * frame_bytes:
+                for idx, (orig_idx, ts) in enumerate(batch):
+                    start = idx * frame_bytes
+                    extracted.append((orig_idx, ts, raw[start : start + frame_bytes]))
+                continue
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.debug("批量灰度抽帧回退逐帧定位 file={}: {}", video_path, safe_exception_summary(exc))
+
+        # 末尾时间戳可能触及容器 EOF 导致合并帧数不足，逐帧定位兜底且遇工具故障立即中止刷屏。
+        for orig_idx, ts in batch:
+            try:
+                single = _extract_single_raw_gray(video_path, ts, width, height)
+                if single is not None:
+                    extracted.append((orig_idx, ts, single))
+            except (OSError, subprocess.SubprocessError) as exc:
+                logger.warning("封面抽帧失败 file={} offset={}: {}", video_path, ts, safe_exception_summary(exc))
+                return extracted
+
+    return extracted
+
+
+def _export_selected_jpeg(video_path: Path, ts: float, cover_path: Path) -> bool:
+    """仅为最终入选的 Top 候选帧导出高质量原尺寸 JPEG。"""
+    try:
+        run_cancellable(
+            [
+                settings.ffmpeg_path,
+                "-hide_banner",
+                "-y",
+                "-v",
+                "error",
+                *ffmpeg_thread_args(),
+                "-ss",
+                f"{ts:.3f}",
+                "-i",
+                str(video_path),
+                "-frames:v",
+                "1",
+                "-q:v",
+                "2",
+                str(cover_path),
+            ],
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+        return cover_path.is_file() and cover_path.stat().st_size > 1000
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("封面导出失败 file={} offset={}: {}", video_path, ts, safe_exception_summary(exc))
+        return False
 
 
 def extract_cover_candidates(
@@ -34,8 +244,8 @@ def extract_cover_candidates(
 
     :param video_path: 视频文件路径。
     :param count: 返回的封面数。
-    :param out_dir: 输出目录(默认临时目录)。
-    :returns: ``[{file_path, score, blur_score, brightness}]`` 列表(按 score 降序)。
+    :param out_dir: 输出目录(默认持久化至场次封面目录)。
+    :returns: ``[{file_path, score, blur_score, brightness, timestamp_s}]`` 列表(按 score 降序)。
     """
     if count <= 0:
         return []
@@ -44,170 +254,74 @@ def extract_cover_candidates(
         logger.warning("视频文件不存在: {}", video_path)
         return []
 
-    # 获取视频时长。
-    duration_s = _probe_duration(vp)
+    duration_s, src_w, src_h = _probe_video_meta(vp)
     if not math.isfinite(duration_s) or duration_s <= 0:
         return []
 
-    margin = 1.0 if duration_s > 2 else 0.0
-    usable = duration_s - 2 * margin
-    step = usable / (count * 3)  # 抽取 3x 候选帧再筛选
-    timestamps = [margin + i * step for i in range(count * 3)]
+    margin = 1.0 if duration_s > 2.0 else 0.0
+    usable = duration_s - 2.0 * margin
+    total_probes = count * 3
+    step = usable / total_probes
+    max_safe_ts = max(0.0, duration_s - 0.05)
+    indexed_timestamps = [(i, min(max_safe_ts, margin + i * step)) for i in range(total_probes)]
 
-    with ExitStack() as stack:
-        out = Path(out_dir) if out_dir else None
-        if out is not None:
-            try:
-                out.mkdir(parents=True, exist_ok=True)
-            except OSError as exc:
-                logger.warning("无法创建封面输出目录，改用场次封面目录: {}", safe_exception_summary(exc))
-                out = None
-        own_tmp = out is None
-        if out is None:
-            out = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="blc_covers_")))
-        candidates = []
-        for i, ts in enumerate(timestamps):
-            cover_path = out / f"cover_{i:03d}.jpg"
-            try:
-                subprocess.run(
-                    [
-                        settings.ffmpeg_path,
-                        "-y",
-                        "-v",
-                        "error",
-                        "-ss",
-                        f"{ts:.3f}",
-                        "-i",
-                        str(vp),
-                        "-vframes",
-                        "1",
-                        "-q:v",
-                        "2",
-                        str(cover_path),
-                    ],
-                    check=True,
-                    capture_output=True,
-                    timeout=10,
-                )
-                if cover_path.exists() and cover_path.stat().st_size > 1000:
-                    blur = _detect_blur(cover_path)
-                    brightness = _detect_brightness(cover_path)
-                    face_score = _detect_face_score(cover_path)
-                    blur_norm = max(0, min(1, blur / 500))
-                    bright_dist = abs(brightness - 128) / 128
-                    score = blur_norm * 0.5 + (1 - bright_dist) * 0.3 + face_score * 0.2
-                    candidates.append(
-                        {
-                            "file_path": str(cover_path),
-                            "score": round(score, 3),
-                            "blur_score": round(blur, 1),
-                            "brightness": round(brightness, 1),
-                            "timestamp_s": round(ts, 1),
-                        }
-                    )
-            except (OSError, subprocess.SubprocessError) as exc:
-                logger.warning("封面抽帧失败 file={} offset={}: {}", vp, ts, safe_exception_summary(exc))
-                break  # 同一媒体/工具故障不对剩余候选重复刷屏。
+    analysis_w, analysis_h = _analysis_dimensions(src_w, src_h)
+    raw_frames = _extract_raw_grayscale_candidates(vp, indexed_timestamps, analysis_w, analysis_h)
+    if not raw_frames:
+        return []
 
-        # 按综合分降序,取 Top N。
-        candidates.sort(key=lambda c: -c["score"])
-        result = candidates[:count]
+    packed_stream = b"".join(frame for _, _, frame in raw_frames)
+    metrics = batch_grayscale_frame_metrics(packed_stream, analysis_w, analysis_h)
 
-        # 若是自动创建的临时目录,将 Top 候选复制到持久化位置并清理临时目录。
-        if own_tmp and result:
-            from app.core.paths import session_clips_dir
+    scored_candidates: list[tuple[float, int, float, float, float]] = []
+    for (orig_idx, ts, gray_bytes), (brightness, blur) in zip(raw_frames, metrics, strict=True):
+        face_score = _detect_face_score_gray(gray_bytes, analysis_w, analysis_h)
+        blur_norm = max(0.0, min(1.0, blur / 500.0))
+        bright_dist = abs(brightness - 128.0) / 128.0
+        score = blur_norm * 0.5 + (1.0 - bright_dist) * 0.3 + face_score * 0.2
+        scored_candidates.append((round(score, 3), orig_idx, ts, round(blur, 1), round(brightness, 1)))
 
-            persistent = session_clips_dir(session_id) / "covers" / uuid4().hex
-            persistent.mkdir(parents=True, exist_ok=True)
-            for c in result:
-                src = Path(c["file_path"])
-                dst = persistent / src.name
-                shutil.copy2(src, dst)
-                c["file_path"] = str(dst)
+    # 按综合分降序，平局保持更早采样时刻。
+    scored_candidates.sort(key=lambda item: (-item[0], item[1]))
 
-        return result
-
-
-def _probe_duration(video_path: Path) -> float:
-    """用 ffprobe 获取时长。"""
-    import json
-
-    try:
-        result = subprocess.run(
-            [settings.ffprobe_path, "-v", "error", "-print_format", "json", "-show_format", str(video_path)],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=10,
-        )
-        info = json.loads(result.stdout)
-        return float(info.get("format", {}).get("duration", 0))
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
-        logger.warning("封面时长探测失败 file={}: {}", video_path, safe_exception_summary(exc))
-        return 0
-
-
-def _detect_blur(image_path: Path) -> float:
-    """用拉普拉斯方差检测模糊(值越大越清晰)。"""
-    try:
-        import cv2
-        import numpy as np
-
-        img = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
-        if img is None:
-            return 0
-        return float(cv2.Laplacian(img, cv2.CV_64F).var())
-    except ImportError:
-        # 无 cv2 时,用 PIL(NumPy 回退)。
+    target_dir = Path(out_dir) if out_dir else None
+    if target_dir is not None:
         try:
-            import numpy as np
-            from PIL import Image
+            target_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            logger.warning("无法创建封面输出目录，改用场次封面目录: {}", safe_exception_summary(exc))
+            target_dir = None
 
-            img = Image.open(image_path).convert("L")
-            arr = np.array(img, dtype=np.float64)
-            # 简单的边缘检测:用 sobel-like 差分。
-            dx = np.diff(arr, axis=1)
-            dy = np.diff(arr, axis=0)
-            return float(np.var(np.abs(dx)) + np.var(np.abs(dy)))
-        except ImportError:
-            return 100  # 无图像库,返回中等值
-        except Exception:
-            return 0  # 文件损坏或不存在
+    created_persistent = False
+    if target_dir is None:
+        from app.core.paths import session_clips_dir
 
+        target_dir = session_clips_dir(session_id) / "covers" / uuid4().hex
+        target_dir.mkdir(parents=True, exist_ok=True)
+        created_persistent = True
 
-def _detect_brightness(image_path: Path) -> float:
-    """检测平均亮度(0-255)。"""
-    try:
-        import cv2
+    results: list[dict] = []
+    for score_val, orig_idx, ts, blur_val, bright_val in scored_candidates:
+        if len(results) >= count:
+            break
+        cover_path = target_dir / f"cover_{orig_idx:03d}.jpg"
+        if _export_selected_jpeg(vp, ts, cover_path):
+            results.append(
+                {
+                    "file_path": str(cover_path),
+                    "score": score_val,
+                    "blur_score": blur_val,
+                    "brightness": bright_val,
+                    "timestamp_s": round(ts, 1),
+                }
+            )
+        else:
+            cover_path.unlink(missing_ok=True)
 
-        img = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
-        if img is None:
-            return 128
-        return float(img.mean())
-    except ImportError:
+    if created_persistent and not results:
         try:
-            import numpy as np
-            from PIL import Image
+            target_dir.rmdir()
+        except OSError:
+            pass
 
-            img = Image.open(image_path).convert("L")
-            return float(np.array(img).mean())
-        except ImportError:
-            return 128
-        except Exception:
-            return 128
-
-
-def _detect_face_score(image_path: Path) -> float:
-    """检测是否有人脸(0=无,1=有)。"""
-    try:
-        import cv2
-
-        face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-        img = cv2.imread(str(image_path))
-        if img is None:
-            return 0
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        faces = face_cascade.detectMultiScale(gray, 1.1, 4)
-        return 1.0 if len(faces) > 0 else 0.0
-    except Exception:
-        return 0.5  # 无法检测时返回中性值
+    return results

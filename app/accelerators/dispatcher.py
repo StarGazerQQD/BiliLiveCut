@@ -212,6 +212,20 @@ def create_pcm_stream_accumulator(hop_samples: int) -> Any:
     return _fallback_round2.PcmStreamAccumulator(hop_samples)
 
 
+def grayscale_frame_metrics(pixels: bytes, width: int, height: int) -> tuple[float, float]:
+    """单遍计算 8-bit 灰度裸帧的平均亮度与 3×3 拉普拉斯清晰度方差。"""
+    if _rust_backend is not None:
+        return _rust_backend.grayscale_frame_metrics(pixels, width, height)
+    return _fallback_round2.grayscale_frame_metrics(pixels, width, height)
+
+
+def batch_grayscale_frame_metrics(raw_stream: bytes, width: int, height: int) -> list[tuple[float, float]]:
+    """批量计算连续 8-bit 灰度裸帧流的平均亮度与 3×3 拉普拉斯清晰度方差。"""
+    if _rust_backend is not None:
+        return _rust_backend.batch_grayscale_frame_metrics(raw_stream, width, height)
+    return _fallback_round2.batch_grayscale_frame_metrics(raw_stream, width, height)
+
+
 def audio_peak_offsets(
     times: Sequence[float],
     rms: Sequence[float],
@@ -485,6 +499,7 @@ __all__ = [
     "novelty_features",
     "novelty_from_features",
     "audio_bucket_indices",
+    "batch_grayscale_frame_metrics",
     "normalize_asr_text",
     "normalize_asr_with_indexes",
     "cluster_candidate_groups",
@@ -514,6 +529,7 @@ __all__ = [
     "get_native_max_threads",
     "get_rust_backend",
     "get_repeat_backend",
+    "grayscale_frame_metrics",
     "group_srt_blocks",
     "robust_relative_uplift",
     "set_native_max_threads",
