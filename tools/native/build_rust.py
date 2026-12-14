@@ -110,6 +110,15 @@ def _library_filename(platform: str | None = None) -> str:
     return "lib_rust_speedups.so"
 
 
+def _report(message: str) -> None:
+    """兼容 setuptools 直接调用，保留宿主的输出编码和真实构建错误。"""
+    line = f"  [build_rust] {message}"
+    try:
+        print(line)
+    except UnicodeEncodeError:
+        print(line.encode("ascii", errors="backslashreplace").decode("ascii"))
+
+
 def check_rust() -> bool:
     """检查 Rust/cargo 是否可用。
 
@@ -124,17 +133,17 @@ def check_rust() -> bool:
             errors="replace",
             timeout=15,
         )
-        if r.returncode == 0:
-            print(f"  [build_rust] Rust 环境: {r.stdout.strip()}")
-            return True
-        print(f"  [build_rust] cargo 返回码非零: {r.stderr.strip()}")
-        return False
     except FileNotFoundError:
-        print("  [build_rust] 未检测到 cargo 命令。安装 Rust: https://rustup.rs")
+        _report("未检测到 cargo 命令。安装 Rust: https://rustup.rs")
         return False
-    except Exception as exc:
-        print(f"  [build_rust] 检测 cargo 异常: {exc}")
+    except (OSError, subprocess.SubprocessError) as exc:
+        _report(f"检测 cargo 异常: {exc}")
         return False
+    if r.returncode:
+        _report(f"cargo 返回码非零 ({r.returncode}): {r.stderr.strip()}")
+        return False
+    _report(f"Rust 环境: {r.stdout.strip()}")
+    return True
 
 
 def _cargo_home(env: dict[str, str]) -> Path:
@@ -208,14 +217,14 @@ def build(
     """
     destination_dir = TARGET_DIR if target_dir is None else Path(target_dir)
     if not RUST_SRC.is_dir():
-        print(f"  [build_rust] 错误: 源码目录不存在 {RUST_SRC}")
+        _report(f"错误: 源码目录不存在 {RUST_SRC}")
         return False
 
     if not (RUST_SRC / "Cargo.toml").exists():
-        print("  [build_rust] 错误: 缺少 Cargo.toml")
+        _report("错误: 缺少 Cargo.toml")
         return False
 
-    print(f"  [build_rust] 编译 Rust 扩展 ({RUST_SRC})…")
+    _report(f"编译 Rust 扩展 ({RUST_SRC})…")
 
     # 仅按当前受支持解释器编译，不绕过 PyO3 的版本检查。
     env = _build_environment()
@@ -228,17 +237,17 @@ def build(
         env=env,
     )
     if result.returncode != 0:
-        print(f"  [build_rust] 编译失败 (cargo exit={result.returncode})")
+        _report(f"编译失败 (cargo exit={result.returncode})")
         return False
 
-    print("  [build_rust] 编译成功")
+    _report("编译成功")
 
     # 使用精确文件名，不接受旧平台产物或 Cargo 生成的 .d 文本清单。
     ext = abi3_extension_suffix() if abi3 else _extension_suffix()
     target = RUST_SRC / (env.get("CARGO_TARGET_DIR") or "target")
     src = target / "release" / _library_filename()
     if not src.is_file():
-        print(f"  [build_rust] 错误: 未找到编译产物 {src.name}")
+        _report(f"错误: 未找到编译产物 {src.name}")
         return False
 
     dst = destination_dir / f"_rust_speedups{ext}"
@@ -248,8 +257,8 @@ def build(
         (destination_dir / legacy).unlink(missing_ok=True)
     if prune_stale:
         prune_stale_native_artifacts(destination_dir, keep_names={dst.name})
-    print(f"  [build_rust] 复制: {src.name} → {dst}")
-    print("  [build_rust] Rust 扩展已就绪 [OK]")
+    _report(f"复制: {src.name} → {dst}")
+    _report("Rust 扩展已就绪 [OK]")
     return True
 
 

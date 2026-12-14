@@ -304,6 +304,25 @@ def test_rust_build_reconfigures_console_to_utf8() -> None:
     assert output.getvalue().decode("utf-8") == "Rust 加速模块编译"
 
 
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_setuptools_rust_probe_preserves_host_encoding_and_cargo_result(
+    monkeypatch: MonkeyPatch, exit_code: int
+) -> None:
+    from tools.native import build_rust
+
+    def cargo_version(command: list[str], **kwargs: object) -> SimpleNamespace:
+        assert command == ["cargo", "--version"]
+        return SimpleNamespace(returncode=exit_code, stdout="cargo 1.90", stderr="工具链错误 E42")
+
+    output = io.BytesIO()
+    stream = io.TextIOWrapper(output, encoding="cp1252", errors="strict", write_through=True)
+    monkeypatch.setattr(sys, "stdout", stream)
+    monkeypatch.setattr(build_rust.subprocess, "run", cargo_version)
+    assert build_rust.check_rust() is (exit_code == 0)
+    assert stream.encoding == "cp1252"
+    assert (b"cargo 1.90" if not exit_code else b"E42") in output.getvalue()
+
+
 @pytest.mark.parametrize("location", ["default", "relative", "absolute"])
 def test_rust_build_streams_cargo_output(monkeypatch: MonkeyPatch, tmp_path: Path, location: str) -> None:
     """Cargo 构建继承控制台输出，不再缓存到进程结束。"""
@@ -339,7 +358,12 @@ def test_rust_build_streams_cargo_output(monkeypatch: MonkeyPatch, tmp_path: Pat
     monkeypatch.setattr(build_rust, "TARGET_DIR", target_dir)
     monkeypatch.setattr(build_rust.subprocess, "run", fake_run)
 
+    output = io.BytesIO()
+    stream = io.TextIOWrapper(output, encoding="cp1252", errors="strict", write_through=True)
+    monkeypatch.setattr(sys, "stdout", stream)
     assert build_rust.build() is True
+    assert stream.encoding == "cp1252"
+    assert b"[OK]" in output.getvalue()
     assert "capture_output" not in observed_kwargs
     assert observed_kwargs["env"]["PYO3_PYTHON"] == sys.executable  # type: ignore[index]
     assert "PYO3_USE_ABI3_FORWARD_COMPATIBILITY" not in observed_kwargs["env"]  # type: ignore[operator]
