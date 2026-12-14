@@ -22,6 +22,7 @@ import { Badge } from "@/components/ui/badge";
 import {
   ConfirmButton,
   FormField,
+  numericValue,
   Page,
   QueryState,
 } from "@/components/workbench";
@@ -159,9 +160,11 @@ export default function ConfigurationPage() {
           const field = rows(view.fields).find((item) => item.key === key);
           const value = entry.value;
           if (field && (field.type === "integer" || field.type === "number")) {
-            if (value === "" || !Number.isFinite(Number(value)))
-              throw new Error(`${field.label}必须是有效数字`);
-            values[key] = Number(value);
+            values[key] = numericValue(
+              value,
+              text(field.label, key),
+              field.type === "integer",
+            );
           } else if (field?.secret && value === "") continue;
           else
             values[key] = field?.schema

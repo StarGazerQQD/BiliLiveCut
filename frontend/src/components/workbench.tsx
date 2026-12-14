@@ -315,6 +315,7 @@ export interface FieldSpec {
   min?: number;
   max?: number;
   step?: number;
+  clearOnEmpty?: boolean;
   placeholder?: string;
   description?: string;
   options?: { label: string; value: string | number }[];
@@ -424,6 +425,19 @@ export function FormField({
   );
 }
 
+export function numericValue(value: unknown, label: string, integer: boolean) {
+  if (
+    (typeof value !== "string" && typeof value !== "number") ||
+    (typeof value === "string" && !value.trim()) ||
+    !Number.isFinite(Number(value))
+  )
+    throw new Error(`${label}必须是有效数字`);
+  const parsed = Number(value);
+  if (integer && !Number.isInteger(parsed))
+    throw new Error(`${label}必须是整数`);
+  return parsed;
+}
+
 export function serializeFields(value: Row, fields: FieldSpec[]) {
   const output: Row = {};
   for (const field of fields) {
@@ -431,14 +445,13 @@ export function serializeFields(value: Row, fields: FieldSpec[]) {
     const item = value[field.name];
     if (field.type === "number") {
       if (
-        (item === "" || item === null || item === undefined) &&
+        (item == null || (typeof item === "string" && !item.trim())) &&
         !field.required
-      )
+      ) {
+        if (field.clearOnEmpty && item !== undefined) output[field.name] = null;
         continue;
-      const numeric = Number(item);
-      if (!Number.isFinite(numeric))
-        throw new Error(`${field.label}必须是有效数字`);
-      output[field.name] = numeric;
+      }
+      output[field.name] = numericValue(item, field.label, field.step === 1);
     } else if (field.type === "json") {
       try {
         output[field.name] =

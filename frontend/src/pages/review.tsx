@@ -478,7 +478,9 @@ function ReviewEditor() {
   const [adjust, setAdjust] = useState("3");
   const adjustment = Number(adjust);
   const validAdjustment =
-    adjust !== "" && Number.isFinite(adjustment) && Math.abs(adjustment) <= 900;
+    adjust.trim() !== "" &&
+    Number.isFinite(adjustment) &&
+    Math.abs(adjustment) <= 900;
   const owned = claim.active && claim.claimed_by === obj(data.viewer).actor;
   const disabled = action.isPending || !owned || !auth.authenticated;
   async function write(suffix: string, body?: unknown, method = "POST") {

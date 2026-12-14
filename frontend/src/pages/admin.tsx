@@ -205,6 +205,7 @@ export function AutomationPage() {
                   name: "web_port",
                   label: "启动端口",
                   type: "number",
+                  step: 1,
                   min: 1,
                   max: 65535,
                   required: true,
@@ -263,6 +264,7 @@ const routeFields: FieldSpec[] = [
     name: "priority",
     label: "优先级（较小的优先）",
     type: "number",
+    step: 1,
     required: true,
   },
   { name: "web_search_param", label: "联网搜索参数" },
@@ -284,6 +286,7 @@ const routeFields: FieldSpec[] = [
     name: "context_window_tokens",
     label: "路由上下文 Token 上限",
     type: "number",
+    step: 1,
     min: 1024,
     max: 2097152,
     description:
@@ -293,6 +296,7 @@ const routeFields: FieldSpec[] = [
     name: "max_input_tokens",
     label: "路由输入 Token 上限",
     type: "number",
+    step: 1,
     min: 128,
     max: 2097152,
     description: "包含系统说明、素材、模式与修复消息；与共享上下文分别约束。",
@@ -301,6 +305,7 @@ const routeFields: FieldSpec[] = [
     name: "max_output_tokens",
     label: "路由输出 Token 上限",
     type: "number",
+    step: 1,
     min: 16,
     max: 2097152,
     description:
@@ -1267,6 +1272,9 @@ export function PluginSettingsPage() {
         : text(field.description, ""),
     required:
       !!field.required && !(field.kind === "password" && field.configured),
+    step: field.kind === "integer" ? 1 : undefined,
+    clearOnEmpty:
+      !field.required && (field.kind === "number" || field.kind === "integer"),
     min: typeof field.minimum === "number" ? field.minimum : undefined,
     max: typeof field.maximum === "number" ? field.maximum : undefined,
     options:
@@ -1322,6 +1330,14 @@ export function PluginSettingsPage() {
   );
 }
 
+const fractionalTemplateFields = new Set([
+  "angle",
+  "outline",
+  "shadow",
+  "intro_duration_s",
+  "outro_duration_s",
+]);
+
 export function TemplatesPage({ intro = false }: { intro?: boolean }) {
   const path = intro ? "/api/intro-templates" : "/api/templates";
   const query = useApi(path, false);
@@ -1334,6 +1350,10 @@ export function TemplatesPage({ intro = false }: { intro?: boolean }) {
     .map(([key, value]) => ({
       name: key,
       label: labelFor(key),
+      step:
+        typeof value === "number" && !fractionalTemplateFields.has(key)
+          ? 1
+          : undefined,
       type:
         typeof value === "boolean"
           ? "boolean"

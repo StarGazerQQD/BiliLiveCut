@@ -2,6 +2,39 @@ import { useState } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { SchemaFields, normalizeSchema } from "./schema-fields";
+import { serializeFields } from "./workbench";
+
+it("preserves nullable numbers and rejects empty or fractional integer values", () => {
+  const integer = { type: "integer" };
+  const field = {
+    name: "n",
+    type: "number" as const,
+    label: "数量",
+    required: true,
+    step: 1,
+  };
+  for (const n of ["  ", null, undefined, "1.2", false, Infinity]) {
+    expect(() => normalizeSchema(integer, n)).toThrow();
+    expect(() => serializeFields({ n }, [field])).toThrow();
+  }
+  expect(
+    normalizeSchema({ anyOf: [integer, { type: "null" }] }, null),
+  ).toBeNull();
+  expect(serializeFields({ n: "0" }, [field])).toEqual({ n: 0 });
+  expect(
+    serializeFields({ n: "1.2" }, [{ ...field, step: undefined }]),
+  ).toEqual({ n: 1.2 });
+});
+
+it("only clears optional numbers explicitly marked as clearable", () => {
+  const field = { name: "n", type: "number" as const, label: "数量" };
+  const plugin = { ...field, clearOnEmpty: true };
+  for (const n of ["", "  ", null]) {
+    expect(serializeFields({ n }, [field])).toEqual({});
+    expect(serializeFields({ n }, [plugin])).toEqual({ n: null });
+  }
+  expect(serializeFields({}, [plugin])).toEqual({});
+});
 
 it("keeps line breaks and fractional drafts until serialization", () => {
   const schema = {
