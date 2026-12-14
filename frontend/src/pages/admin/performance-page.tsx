@@ -39,7 +39,7 @@ const profileCards: {
     label: "均衡模式（Balanced）",
     tagline: "日常录制与后台切片兼顾（推荐）",
     detail:
-      "约 50% CPU 线程预算、硬件编码最多 2 路、ASR 适中批大小与 80% GPU 占空比，活动直播期间默认自动退避至省电档。",
+      "约 50% CPU 线程预算，默认硬件编码 1 路、ASR 批大小 4、GPU 占空比 85%，录制期间默认切换至省电档。",
   },
   {
     id: "turbo",
@@ -97,7 +97,7 @@ const fineFields: FieldSpec[] = [
     type: "number",
     step: 1,
     min: 0,
-    max: 16,
+    max: 8,
     description:
       "约束 NVENC / QSV / AMF 同时编码路数，防止消费级显卡会话溢出。",
   },
@@ -107,7 +107,7 @@ const fineFields: FieldSpec[] = [
     type: "number",
     step: 1,
     min: 0,
-    max: 64,
+    max: 32,
   },
   {
     name: "performance_gpu_duty_cycle_pct",
@@ -203,11 +203,11 @@ export function PerformancePage() {
         ),
         performance_hw_encode_concurrency: parseBoundedNumber(
           currentValues.performance_hw_encode_concurrency ?? 0,
-          { label: "硬件编码并发上限", integer: true, min: 0, max: 16 },
+          { label: "硬件编码并发上限", integer: true, min: 0, max: 8 },
         ),
         performance_asr_batch_size: parseBoundedNumber(
           currentValues.performance_asr_batch_size ?? 0,
-          { label: "ASR 批大小", integer: true, min: 0, max: 64 },
+          { label: "ASR 批大小", integer: true, min: 0, max: 32 },
         ),
         performance_gpu_duty_cycle_pct: duty,
       };

@@ -124,6 +124,15 @@ it.each([false, true])(
       await screen.findByText(/检测到活动直播录制正在进行/),
     ).toBeInTheDocument();
     expect(screen.getByText("4 / 16")).toBeInTheDocument();
+    expect(screen.getByLabelText(/硬件编码器并发上限/)).toHaveAttribute(
+      "max",
+      "8",
+    );
+    expect(screen.getByLabelText(/本地 ASR 推理批大小/)).toHaveAttribute(
+      "max",
+      "32",
+    );
+    expect(screen.getByText(/默认硬件编码 1 路.*85%/)).toBeInTheDocument();
 
     await userEvent.click(
       await screen.findByRole("button", { name: /自定义细调（Custom）/ }),
