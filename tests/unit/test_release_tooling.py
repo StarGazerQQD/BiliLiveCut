@@ -324,6 +324,9 @@ def test_rust_build_streams_cargo_output(monkeypatch: MonkeyPatch, tmp_path: Pat
     (release_dir / "lib_rust_speedups.d").write_text("dependency-list", encoding="utf-8")
     (release_dir / build_rust._library_filename()).write_bytes(b"native")
     target_dir = tmp_path / "accelerators"
+    target_dir.mkdir()
+    for suffix in (".pyd", ".so", ".another-abi.so"):
+        (target_dir / f"_rust_speedups{suffix}").touch()
 
     observed_kwargs: dict[str, object] = {}
 
@@ -341,6 +344,9 @@ def test_rust_build_streams_cargo_output(monkeypatch: MonkeyPatch, tmp_path: Pat
     assert observed_kwargs["env"]["PYO3_PYTHON"] == sys.executable  # type: ignore[index]
     assert "PYO3_USE_ABI3_FORWARD_COMPATIBILITY" not in observed_kwargs["env"]  # type: ignore[operator]
     assert (target_dir / f"_rust_speedups{destination_suffix}").read_bytes() == b"native"
+    assert not (target_dir / "_rust_speedups.pyd").exists()
+    assert not (target_dir / "_rust_speedups.so").exists()
+    assert (target_dir / "_rust_speedups.another-abi.so").exists()
 
 
 def test_payload_checksum_gate_requires_exact_files_and_hashes(tmp_path: Path) -> None:

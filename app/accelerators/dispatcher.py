@@ -11,7 +11,9 @@ import logging
 from collections.abc import Sequence
 from datetime import datetime as _dt
 from functools import lru_cache
+from importlib.util import find_spec
 from math import isfinite
+from pathlib import Path
 from typing import Any, TypedDict
 
 from rapidfuzz.distance import Levenshtein
@@ -95,17 +97,20 @@ except ModuleNotFoundError as exc:
 
 
 # Rust: rayon 聚类矩阵、并查集/簇内统计与弹幕文本特征。
-try:
+_rust_spec = find_spec("app.accelerators._rust_speedups")
+if _rust_spec is None:
+    _rust_backend = None
+    _RUST_BACKEND = "python"
+    _logger.info("加速模块(Rust): 使用 Python 参考实现")
+elif Path(_rust_spec.origin or "").name.lower() in {"_rust_speedups.pyd", "_rust_speedups.so"}:
+    _rust_backend = None
+    _RUST_BACKEND = "python"
+    _logger.warning("忽略缺少 Python ABI 标识的旧 Rust 扩展，请用当前解释器重新构建")
+else:
     import app.accelerators._rust_speedups as _rust_backend  # type: ignore[import]
 
     _RUST_BACKEND = "Rust+rayon"
     _logger.info("加速模块(Rust): 已加载 app.accelerators._rust_speedups")
-except ModuleNotFoundError as exc:
-    if exc.name != "app.accelerators._rust_speedups":
-        raise
-    _rust_backend = None
-    _RUST_BACKEND = "python"
-    _logger.info("加速模块(Rust): 使用 Python 参考实现")
 
 
 @lru_cache(maxsize=8)

@@ -38,7 +38,12 @@ def test_missing_extension_can_fall_back_but_invalid_binary_fails(
     monkeypatch.delattr(app.accelerators, name, raising=False)
     accessor = "get_backend" if name == "_c_speedups" else f"get{name.removesuffix('_speedups')}_backend"
     assert runpy.run_path(dispatcher.__file__)[accessor]() == "python"
+    if name == "_rust_speedups":
+        (tmp_path / (name + importlib.machinery.EXTENSION_SUFFIXES[-1])).touch()
+        importlib.invalidate_caches()
+        assert runpy.run_path(dispatcher.__file__)[accessor]() == "python"
     (tmp_path / (name + importlib.machinery.EXTENSION_SUFFIXES[0])).touch()
+    importlib.invalidate_caches()
     with pytest.raises(ImportError) as failure:
         runpy.run_path(dispatcher.__file__)
     assert not isinstance(failure.value, ModuleNotFoundError)

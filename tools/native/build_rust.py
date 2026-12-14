@@ -194,6 +194,8 @@ def build() -> bool:
     dst = TARGET_DIR / f"_rust_speedups{ext}"
     TARGET_DIR.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dst)
+    for legacy in ("_rust_speedups.pyd", "_rust_speedups.so"):
+        (TARGET_DIR / legacy).unlink(missing_ok=True)
     print(f"  [build_rust] 复制: {src.name} → {dst}")
     print("  [build_rust] Rust 扩展已就绪 [OK]")
     return True
