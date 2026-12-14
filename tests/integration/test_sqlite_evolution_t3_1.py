@@ -45,6 +45,7 @@ from app.db.schema import (
     CURRENT_SCHEMA_VERSION,
     FTS5_VIRTUAL_TABLE,
     SCHEMA_V6_FINGERPRINT,
+    _can_incrementally_migrate_v6,
     _db_path,
     migrate_schema_incremental,
     validate_schema,
@@ -110,6 +111,30 @@ def _downgrade_current_db_to_v6_fixture(db_path: Path) -> None:
             "UPDATE schema_meta SET schema_version = 6, schema_fingerprint = ? WHERE id = 1",
             (SCHEMA_V6_FINGERPRINT,),
         )
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "DROP TABLE threshold_feedback",
+        "ALTER TABLE transcripts DROP COLUMN language",
+        "DROP INDEX ix_transcripts_segment_id",
+        "CREATE TABLE interaction_members (id INTEGER PRIMARY KEY)",
+    ],
+)
+def test_damaged_v6_is_rejected_before_backup_or_ddl(temp_db: None, damage: str) -> None:
+    path = _db_path()
+    _downgrade_current_db_to_v6_fixture(path)
+    assert _can_incrementally_migrate_v6(path)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute(damage)
+        before = list(conn.iterdump())
+    assert not _can_incrementally_migrate_v6(path)
+    with pytest.raises(RuntimeError, match="前置校验"):
+        migrate_schema_incremental(path)
+    with closing(sqlite3.connect(path)) as conn:
+        assert list(conn.iterdump()) == before
+    assert not list(path.parent.glob("*_migrate_v6_to_v7_*.bak"))
 
 
 def test_incremental_migration_v6_to_v7_migrates_blobs_backfills_fts_and_preserves_settings(

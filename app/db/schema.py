@@ -24,7 +24,7 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from loguru import logger
-from sqlalchemy import DateTime
+from sqlalchemy import DateTime, inspect
 from sqlalchemy.engine import URL, Connection, make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Field, Session, SQLModel, create_engine
@@ -784,6 +784,57 @@ def _verify_foreign_keys(connection: Connection | None = None) -> bool:
 # ── 版本化增量迁移器（带自动备份快照与失败原子回滚） ────────────────
 
 
+_V7_NEW_TABLES = {
+    "web_jobs",
+    "interaction_index_states",
+    "interaction_events",
+    "interaction_members",
+    "interaction_edges",
+}
+
+
+def _unique_keys(conn: Connection, name: str) -> set[tuple[str, ...]]:
+    return {
+        tuple(col[0] for col in conn.exec_driver_sql("SELECT name FROM pragma_index_info(?) ORDER BY seqno", (idx,)))
+        for (idx,) in conn.exec_driver_sql(
+            'SELECT name FROM pragma_index_list(?) WHERE "unique" AND NOT partial', (name,)
+        )
+    }
+
+
+def _v6_structure_error(conn: Connection) -> str | None:
+    """对照 v6 沿用的实体定义校验源库，不能让 create_all 补建缺失的业务表。"""
+    from app.db import entities  # noqa: F401
+
+    expected = [t for t in SQLModel.metadata.sorted_tables if t.name not in _V7_NEW_TABLES]
+    drift = {t.name for t in expected} ^ set(inspect(conn).get_table_names())
+    if drift:
+        return f"表集合不符 {sorted(drift)}"
+    # 使用同一方言生成参考结构，忽略不同安装环境可能增加的普通查询索引。
+    reference = create_engine("sqlite://")
+    try:
+        with reference.begin() as ref:
+            SQLModel.metadata.create_all(ref, tables=expected)
+            actual_schema, ref_schema = inspect(conn), inspect(ref)
+            for table in expected:
+                name = table.name
+                for pragma in ("table_xinfo", "foreign_key_list"):
+                    query = f"SELECT * FROM pragma_{pragma}(?)"
+                    actual = set(conn.exec_driver_sql(query, (name,)))
+                    wanted = set(ref.exec_driver_sql(query, (name,)))
+                    if actual != wanted:
+                        return f"{name} 的 {pragma} 不符，缺失或变更 {wanted - actual}"
+                if _unique_keys(conn, name) != _unique_keys(ref, name):
+                    return f"{name} 的唯一约束不符"
+                if actual_schema.get_check_constraints(name) != ref_schema.get_check_constraints(name):
+                    return f"{name} 的检查约束不符"
+    finally:
+        reference.dispose()
+    if conn.exec_driver_sql("PRAGMA foreign_key_check").fetchone():
+        return "存在外键完整性错误"
+    return None
+
+
 def _can_incrementally_migrate_v6(db_path: Path, connection: Connection | None = None) -> bool:
     """检查本地文件身份、v6 元数据、迁移目标表和 SQLite 完整性。"""
     url = _get_engine().url
@@ -803,13 +854,9 @@ def _can_incrementally_migrate_v6(db_path: Path, connection: Connection | None =
             ).fetchone()
             if row is None or row[0] != 6 or row[1] != SCHEMA_V6_FINGERPRINT:
                 return False
-            tables = {
-                r[0]
-                for r in conn.exec_driver_sql(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-                ).fetchall()
-            }
-            if "web_jobs" in tables or "interaction_events" in tables:
+            error = _v6_structure_error(conn)
+            if error:
+                logger.bind(_skip_db=True).error("拒绝升级 Schema 6，{}", error)
                 return False
             integrity = conn.exec_driver_sql("PRAGMA integrity_check").fetchone()
             return bool(integrity and integrity[0] == "ok")
