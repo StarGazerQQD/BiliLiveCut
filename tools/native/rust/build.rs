@@ -29,7 +29,10 @@ fn compile_libsais_msvc(src: &Path, include_dir: &Path, out_dir: &Path) {
             .arg(&obj)
             .status()
             .expect("failed to invoke lib.exe for blc_libsais.lib");
-        assert!(ar_status.success(), "lib.exe failed archiving blc_libsais.lib");
+        assert!(
+            ar_status.success(),
+            "lib.exe failed archiving blc_libsais.lib"
+        );
         return;
     }
 
@@ -51,7 +54,10 @@ fn compile_libsais_msvc(src: &Path, include_dir: &Path, out_dir: &Path) {
         ])
         .output()
         .unwrap_or_else(|err| panic!("failed to run vswhere.exe ({}): {err}", vswhere.display()));
-    assert!(output.status.success(), "vswhere.exe returned non-zero status");
+    assert!(
+        output.status.success(),
+        "vswhere.exe returned non-zero status"
+    );
     let install_root = String::from_utf8(output.stdout)
         .expect("vswhere output was not valid UTF-8")
         .lines()
@@ -115,7 +121,11 @@ fn compile_libsais_unix(src: &Path, include_dir: &Path, out_dir: &Path, repo_roo
 
     let status = Command::new(&cc)
         .args(["-O3", "-fPIC", "-std=c11"])
-        .arg(format!("-ffile-prefix-map={}={}", repo_root.display(), "/blc-source"))
+        .arg(format!(
+            "-ffile-prefix-map={}={}",
+            repo_root.display(),
+            "/blc-source"
+        ))
         .arg("-I")
         .arg(include_dir)
         .arg("-c")
@@ -124,7 +134,10 @@ fn compile_libsais_unix(src: &Path, include_dir: &Path, out_dir: &Path, repo_roo
         .arg(&obj)
         .status()
         .unwrap_or_else(|err| panic!("failed to invoke C compiler '{cc}': {err}"));
-    assert!(status.success(), "C compiler '{cc}' failed compiling libsais.c");
+    assert!(
+        status.success(),
+        "C compiler '{cc}' failed compiling libsais.c"
+    );
 
     let _ = std::fs::remove_file(&lib);
     let ar_status = Command::new(&ar)
@@ -133,7 +146,10 @@ fn compile_libsais_unix(src: &Path, include_dir: &Path, out_dir: &Path, repo_roo
         .arg(&obj)
         .status()
         .unwrap_or_else(|err| panic!("failed to invoke archiver '{ar}': {err}"));
-    assert!(ar_status.success(), "archiver '{ar}' failed creating libblc_libsais.a");
+    assert!(
+        ar_status.success(),
+        "archiver '{ar}' failed creating libblc_libsais.a"
+    );
 }
 
 fn main() {

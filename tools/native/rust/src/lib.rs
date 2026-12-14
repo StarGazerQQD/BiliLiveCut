@@ -77,9 +77,9 @@ fn bounded_pool_for(threads: usize) -> PyResult<Option<Arc<rayon::ThreadPool>>> 
     if threads <= 1 || threads >= host {
         return Ok(None);
     }
-    let mut guard = BOUNDED_POOL
-        .lock()
-        .map_err(|_| pyo3::exceptions::PyRuntimeError::new_err("native thread pool lock poisoned"))?;
+    let mut guard = BOUNDED_POOL.lock().map_err(|_| {
+        pyo3::exceptions::PyRuntimeError::new_err("native thread pool lock poisoned")
+    })?;
     if let Some((cached_threads, ref pool)) = *guard {
         if cached_threads == threads {
             return Ok(Some(Arc::clone(pool)));
@@ -552,7 +552,10 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(text_match::fast_meme_count, m)?)?;
     m.add_function(wrap_pyfunction!(text_match::fast_char_bigrams, m)?)?;
     m.add_function(wrap_pyfunction!(text_match::fast_cosine_similarity, m)?)?;
-    m.add_function(wrap_pyfunction!(text_match::danmaku_sentiment_statistics, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        text_match::danmaku_sentiment_statistics,
+        m
+    )?)?;
     m.add_function(wrap_pyfunction!(repeat::consecutive_repeat_details, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::pcm16_statistics, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::interval_conflicts, m)?)?;

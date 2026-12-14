@@ -15,12 +15,20 @@ const SRT_FAST_UPPER_BOUND_S: f64 = 2_000_000_000.0 * 3600.0;
 
 #[inline]
 fn py_min(a: f64, b: f64) -> f64 {
-    if b < a { b } else { a }
+    if b < a {
+        b
+    } else {
+        a
+    }
 }
 
 #[inline]
 fn py_max(a: f64, b: f64) -> f64 {
-    if b > a { b } else { a }
+    if b > a {
+        b
+    } else {
+        a
+    }
 }
 
 /// 优先走 Buffer Protocol 零拷贝读取 `f64`，非缓冲区序列退化为逐元素提取。
@@ -234,11 +242,7 @@ pub fn audio_peak_offsets(
                 }
             }
         }
-        candidates.sort_by(|&a, &b| {
-            (-r_vec[a])
-                .total_cmp(&(-r_vec[b]))
-                .then_with(|| a.cmp(&b))
-        });
+        candidates.sort_by(|&a, &b| (-r_vec[a]).total_cmp(&(-r_vec[b])).then_with(|| a.cmp(&b)));
 
         let minimum_distance = py_max(0.0, min_distance_s);
         let mut selected: Vec<usize> = Vec::with_capacity(lim.min(candidates.len()));
@@ -278,11 +282,7 @@ pub fn find_silence_ranges(
         return Ok(Vec::new());
     }
     Ok(py.detach(move || {
-        let hop_s = if size > 1 {
-            t_vec[1] - t_vec[0]
-        } else {
-            0.1
-        };
+        let hop_s = if size > 1 { t_vec[1] - t_vec[0] } else { 0.1 };
         let mut silences = Vec::new();
         let mut start_index: Option<usize> = None;
         for idx in 0..size {
@@ -497,7 +497,13 @@ pub fn group_srt_blocks(
             return fb
                 .call_method(
                     "group_srt_blocks",
-                    (words, max_chars, min_display_ms, max_display_ms, line_gap_ms),
+                    (
+                        words,
+                        max_chars,
+                        min_display_ms,
+                        max_display_ms,
+                        line_gap_ms,
+                    ),
                     Some(&kwargs),
                 )?
                 .extract::<String>();
@@ -515,7 +521,13 @@ pub fn group_srt_blocks(
         return fb
             .call_method(
                 "group_srt_blocks",
-                (words, max_chars, min_display_ms, max_display_ms, line_gap_ms),
+                (
+                    words,
+                    max_chars,
+                    min_display_ms,
+                    max_display_ms,
+                    line_gap_ms,
+                ),
                 Some(&kwargs),
             )?
             .extract::<String>();

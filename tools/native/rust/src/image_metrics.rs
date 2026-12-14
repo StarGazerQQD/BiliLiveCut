@@ -47,7 +47,8 @@ pub(crate) fn compute_grayscale_metrics(pixels: &[u8], width: usize, height: usi
             // 左边界像素 x = 0（x_left = 1）
             {
                 let c = row[0] as i64;
-                let lap = (top[0] as i64) + (bot[0] as i64) + (row[1] as i64) + (row[1] as i64) - 4 * c;
+                let lap =
+                    (top[0] as i64) + (bot[0] as i64) + (row[1] as i64) + (row[1] as i64) - 4 * c;
                 brightness_sum += c as u64;
                 lap_sum += lap;
                 lap_sq_sum += (lap * lap) as u128;
@@ -59,11 +60,9 @@ pub(crate) fn compute_grayscale_metrics(pixels: &[u8], width: usize, height: usi
             let mut row_lap_sq: u128 = 0;
             for x in 1..(width - 1) {
                 let c = row[x] as i64;
-                let lap = (top[x] as i64)
-                    + (bot[x] as i64)
-                    + (row[x - 1] as i64)
-                    + (row[x + 1] as i64)
-                    - 4 * c;
+                let lap =
+                    (top[x] as i64) + (bot[x] as i64) + (row[x - 1] as i64) + (row[x + 1] as i64)
+                        - 4 * c;
                 row_bright += c as u64;
                 row_lap += lap;
                 row_lap_sq += (lap * lap) as u128;
@@ -90,7 +89,8 @@ pub(crate) fn compute_grayscale_metrics(pixels: &[u8], width: usize, height: usi
                 let xl = reflect_101((x as isize) - 1, width);
                 let xr = reflect_101((x as isize) + 1, width);
                 let c = row[x] as i64;
-                let lap = (top[x] as i64) + (bot[x] as i64) + (row[xl] as i64) + (row[xr] as i64) - 4 * c;
+                let lap =
+                    (top[x] as i64) + (bot[x] as i64) + (row[xl] as i64) + (row[xr] as i64) - 4 * c;
                 brightness_sum += c as u64;
                 lap_sum += lap;
                 lap_sq_sum += (lap * lap) as u128;

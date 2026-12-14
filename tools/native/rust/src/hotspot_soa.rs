@@ -182,7 +182,13 @@ impl TokenStampTable {
 
 pub type TriggeredTickRow = (
     (usize, usize),
-    (Option<f64>, Option<f64>, Option<f64>, Option<f64>, Option<f64>),
+    (
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+    ),
     (f64, f64, f64, f64, f64),
     (f64, f64, f64),
 );
@@ -264,7 +270,9 @@ pub fn detect_hotspot_ticks_soa(
             continue;
         }
         let py_s = item.extract::<Bound<'_, PyString>>()?;
-        let stripped = py_s.call_method0("strip")?.extract::<Bound<'_, PyString>>()?;
+        let stripped = py_s
+            .call_method0("strip")?
+            .extract::<Bound<'_, PyString>>()?;
         let is_nonempty = stripped.len()? > 0;
         asr_nonempty.push(is_nonempty);
         if !is_nonempty {
@@ -376,8 +384,8 @@ pub fn detect_hotspot_ticks_soa(
 
                     let vel_score = if base_len >= cur_len {
                         let prev_start = index - cur_len;
-                        let all_dm_present = (prev_start..cur_end)
-                            .all(|k| valid_mask[k] & BIT_DM_COUNT != 0);
+                        let all_dm_present =
+                            (prev_start..cur_end).all(|k| valid_mask[k] & BIT_DM_COUNT != 0);
                         if all_dm_present {
                             let prior: f64 = (prev_start..index).map(|k| dm_count[k]).sum();
                             let delta = cur_dm_sum - prior;
@@ -390,9 +398,12 @@ pub fn detect_hotspot_ticks_soa(
                     };
                     burst = c_uplift.max(u_uplift).max(vel_score);
                 }
-                let rep = weighted_dm_avg(&observed_cur, &valid_mask, BIT_DM_REP, &dm_rep, &dm_count);
-                let inten = weighted_dm_avg(&observed_cur, &valid_mask, BIT_DM_INT, &dm_int, &dm_count);
-                let emo = weighted_dm_avg(&observed_cur, &valid_mask, BIT_DM_EMO, &dm_emo, &dm_count);
+                let rep =
+                    weighted_dm_avg(&observed_cur, &valid_mask, BIT_DM_REP, &dm_rep, &dm_count);
+                let inten =
+                    weighted_dm_avg(&observed_cur, &valid_mask, BIT_DM_INT, &dm_int, &dm_count);
+                let emo =
+                    weighted_dm_avg(&observed_cur, &valid_mask, BIT_DM_EMO, &dm_emo, &dm_count);
                 let intrinsic = (rep + inten + emo) / 3.0;
                 Some(clamp01(burst * 0.70 + intrinsic * 0.30))
             };
@@ -422,7 +433,13 @@ pub fn detect_hotspot_ticks_soa(
                     let u_mean = robust_uplift_buf(current_mean, &hist_buf_1, &mut scratch);
 
                     let current_peak = (index..cur_end)
-                        .map(|i| if valid_mask[i] & BIT_AUD_PEAK != 0 { aud_peak[i] } else { 0.0 })
+                        .map(|i| {
+                            if valid_mask[i] & BIT_AUD_PEAK != 0 {
+                                aud_peak[i]
+                            } else {
+                                0.0
+                            }
+                        })
                         .reduce(|a, b| if b > a { b } else { a })
                         .unwrap_or(0.0);
                     hist_buf_1.clear();
@@ -434,7 +451,13 @@ pub fn detect_hotspot_ticks_soa(
                     let u_peak = robust_uplift_buf(current_peak, &hist_buf_1, &mut scratch);
 
                     let current_chg = (index..cur_end)
-                        .map(|i| if valid_mask[i] & BIT_AUD_CHG != 0 { aud_chg[i] } else { 0.0 })
+                        .map(|i| {
+                            if valid_mask[i] & BIT_AUD_CHG != 0 {
+                                aud_chg[i]
+                            } else {
+                                0.0
+                            }
+                        })
                         .reduce(|a, b| if b > a { b } else { a })
                         .unwrap_or(0.0);
                     hist_buf_1.clear();
@@ -446,7 +469,13 @@ pub fn detect_hotspot_ticks_soa(
                     let u_chg = robust_uplift_buf(current_chg, &hist_buf_1, &mut scratch);
 
                     let current_loc = (index..cur_end)
-                        .map(|i| if valid_mask[i] & BIT_AUD_LOC != 0 { aud_loc[i] } else { 0.0 })
+                        .map(|i| {
+                            if valid_mask[i] & BIT_AUD_LOC != 0 {
+                                aud_loc[i]
+                            } else {
+                                0.0
+                            }
+                        })
                         .reduce(|a, b| if b > a { b } else { a })
                         .unwrap_or(0.0);
                     hist_buf_1.clear();
@@ -479,7 +508,11 @@ pub fn detect_hotspot_ticks_soa(
                     };
 
                     Some(clamp01(
-                        u_mean * 0.25 + u_peak * 0.30 + u_chg * 0.20 + u_loc * 0.15 + sil_change * 0.10,
+                        u_mean * 0.25
+                            + u_peak * 0.30
+                            + u_chg * 0.20
+                            + u_loc * 0.15
+                            + sil_change * 0.10,
                     ))
                 }
             };
@@ -504,8 +537,11 @@ pub fn detect_hotspot_ticks_soa(
                 None
             } else {
                 let any_text = (index..cur_end).any(|i| asr_nonempty[i]);
-                let (cur_l, base_l, com_l) =
-                    lex_stamps.count_window_overlap(&bucket_lex_ids, index..cur_end, base_start..index);
+                let (cur_l, base_l, com_l) = lex_stamps.count_window_overlap(
+                    &bucket_lex_ids,
+                    index..cur_end,
+                    base_start..index,
+                );
                 let union_l = cur_l + base_l - com_l;
                 sem_novelty = if cur_l > 0 {
                     ((cur_l - com_l) as f64) / (cur_l as f64)
@@ -517,8 +553,11 @@ pub fn detect_hotspot_ticks_soa(
                 } else {
                     0.0
                 };
-                let (cur_e, _base_e, com_e) =
-                    ent_stamps.count_window_overlap(&bucket_ent_ids, index..cur_end, base_start..index);
+                let (cur_e, _base_e, com_e) = ent_stamps.count_window_overlap(
+                    &bucket_ent_ids,
+                    index..cur_end,
+                    base_start..index,
+                );
                 ent_chg = if cur_e > 0 {
                     ((cur_e - com_e) as f64) / (cur_e as f64)
                 } else {
@@ -529,11 +568,23 @@ pub fn detect_hotspot_ticks_soa(
                     Some(0.0)
                 } else {
                     let kw_score = (index..cur_end)
-                        .map(|i| if valid_mask[i] & BIT_ASR_KW != 0 { asr_kw[i] } else { 0.0 })
+                        .map(|i| {
+                            if valid_mask[i] & BIT_ASR_KW != 0 {
+                                asr_kw[i]
+                            } else {
+                                0.0
+                            }
+                        })
                         .reduce(|a, b| if b > a { b } else { a })
                         .unwrap_or(0.0);
                     let rate_sum: f64 = (index..cur_end)
-                        .map(|i| if valid_mask[i] & BIT_ASR_RATE != 0 { asr_rate[i] } else { 0.0 })
+                        .map(|i| {
+                            if valid_mask[i] & BIT_ASR_RATE != 0 {
+                                asr_rate[i]
+                            } else {
+                                0.0
+                            }
+                        })
                         .sum();
                     let cur_rate = rate_sum / (cur_len as f64);
                     hist_buf_1.clear();
@@ -595,7 +646,8 @@ pub fn detect_hotspot_ticks_soa(
                     None
                 } else {
                     let uniq_ratio = (unique_msgs as f64) / (total_msgs as f64);
-                    let inten = weighted_dm_avg(&observed_cur, &valid_mask, BIT_DM_INT, &dm_int, &dm_count);
+                    let inten =
+                        weighted_dm_avg(&observed_cur, &valid_mask, BIT_DM_INT, &dm_int, &dm_count);
                     Some(clamp01(uniq_ratio * 0.40 + inten * 0.60))
                 }
             };
@@ -603,10 +655,11 @@ pub fn detect_hotspot_ticks_soa(
             let sem_modalities = [asr_score, tr_score, dm_sem_score];
             let (semantic_confidence, _) = dynamic_weighted(&sem_modalities, &SEMANTIC_WEIGHTS);
 
-            let strongest = modalities
-                .iter()
-                .filter_map(|&s| s)
-                .fold(0.0_f64, |a, b| if b > a { b } else { a });
+            let strongest =
+                modalities
+                    .iter()
+                    .filter_map(|&s| s)
+                    .fold(0.0_f64, |a, b| if b > a { b } else { a });
             let trigger_score = heat_score.max(clip_score).max(strongest * 0.70);
 
             if trigger_score >= detection_threshold {

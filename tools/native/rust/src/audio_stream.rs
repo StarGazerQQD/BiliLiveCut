@@ -11,11 +11,7 @@ use pyo3::types::PyBytes;
 
 /// 审片波形单遍峰值分桶核：替代 Python `struct.unpack_from("<h", ...)` 双层循环。
 #[pyfunction]
-pub fn pcm16_waveform_peaks(
-    py: Python<'_>,
-    raw: &[u8],
-    resolution: usize,
-) -> PyResult<Vec<f64>> {
+pub fn pcm16_waveform_peaks(py: Python<'_>, raw: &[u8], resolution: usize) -> PyResult<Vec<f64>> {
     if resolution == 0 {
         return Ok(Vec::new());
     }
@@ -133,7 +129,9 @@ impl PcmStreamAccumulator {
     /// 喂入一段原始 `s16le` 字节流；在消费期间释放 GIL。
     pub fn feed(&mut self, py: Python<'_>, chunk: &[u8]) -> PyResult<()> {
         if self.finished {
-            return Err(PyValueError::new_err("PcmStreamAccumulator 已完成，不能继续写入"));
+            return Err(PyValueError::new_err(
+                "PcmStreamAccumulator 已完成，不能继续写入",
+            ));
         }
         if chunk.is_empty() {
             return Ok(());
@@ -198,15 +196,21 @@ impl PcmStreamAccumulator {
     /// 结束流式输入，校验采样完整性并返回 `(total_samples, packed_float32_le_rms_bytes)`。
     pub fn finish<'py>(&mut self, py: Python<'py>) -> PyResult<(usize, Bound<'py, PyBytes>)> {
         if self.finished {
-            return Err(PyValueError::new_err("PcmStreamAccumulator.finish() 不可重复调用"));
+            return Err(PyValueError::new_err(
+                "PcmStreamAccumulator.finish() 不可重复调用",
+            ));
         }
         self.finished = true;
         if self.pending_byte.is_some() {
             return Err(PyValueError::new_err("解码得到不完整的 PCM16 采样"));
         }
-        if self.total_samples > 0 && self.total_samples < self.hop_samples && self.frame_rms_le_bytes.is_empty() {
+        if self.total_samples > 0
+            && self.total_samples < self.hop_samples
+            && self.frame_rms_le_bytes.is_empty()
+        {
             let rms = frame_rms_from_sq_sum(self.cur_frame_sq, self.cur_frame_samples);
-            self.frame_rms_le_bytes.extend_from_slice(&rms.to_le_bytes());
+            self.frame_rms_le_bytes
+                .extend_from_slice(&rms.to_le_bytes());
         }
         let packed = PyBytes::new(py, &self.frame_rms_le_bytes);
         Ok((self.total_samples, packed))

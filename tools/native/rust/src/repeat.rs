@@ -276,7 +276,15 @@ impl Lce {
         let status = if alphabet <= 256 {
             let bytes: Vec<u8> = text.iter().map(|&v| v as u8).collect();
             // SAFETY: bytes 长度为 size (>0)，suffixes 容量为 size，fs=0，freq=null 符合 libsais 契约。
-            unsafe { libsais(bytes.as_ptr(), suffixes.as_mut_ptr(), n_i32, 0, std::ptr::null_mut()) }
+            unsafe {
+                libsais(
+                    bytes.as_ptr(),
+                    suffixes.as_mut_ptr(),
+                    n_i32,
+                    0,
+                    std::ptr::null_mut(),
+                )
+            }
         } else {
             // SAFETY: text 是调用方私有的可变 i32 切片（绝非 Python 内存），libsais_int 结束时恢复原值。
             unsafe { libsais_int(text.as_mut_ptr(), suffixes.as_mut_ptr(), n_i32, alphabet, 0) }

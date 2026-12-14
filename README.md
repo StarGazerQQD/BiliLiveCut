@@ -79,7 +79,9 @@ npm --prefix frontend run build
 uv run --no-sync blc start
 ```
 
-仅录制和使用 Web 后台时可以省略 `--extra asr-all --extra llm`，后续 `uv run` 也使用同样的 extras。开发环境直接执行 `uv sync --locked`，详见[开发说明](https://stargazerqqd.github.io/BiliLiveCut/development/environment.html)。
+仅录制和使用 Web 后台时可以省略 `--extra asr-all --extra llm`，后续 `uv run` 也使用同样的 extras。
+
+开发环境使用 `uv sync --locked`，详见[开发说明](https://stargazerqqd.github.io/BiliLiveCut/development/environment.html)。修改 Rust 源码后，可在项目根目录运行 `cargo fmt --manifest-path tools/native/rust/Cargo.toml --check` 检查格式，再按[原生加速说明](docs/reference/native-acceleration.md)重新构建和验证扩展。
 
 使用传统 venv + pip（Python 3.11/3.12），安装方式继续保留：
 

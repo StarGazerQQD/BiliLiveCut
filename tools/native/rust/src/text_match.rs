@@ -286,7 +286,9 @@ impl ACAutomaton {
 }
 
 /// 提取 Python `str` 的 UTF-8 字节；孤立代理码点使用 `surrogatepass` 编码无损保留。
-pub(crate) fn pystring_utf8_bytes<'a>(s: &'a Bound<'a, PyString>) -> PyResult<(Cow<'a, [u8]>, bool)> {
+pub(crate) fn pystring_utf8_bytes<'a>(
+    s: &'a Bound<'a, PyString>,
+) -> PyResult<(Cow<'a, [u8]>, bool)> {
     match s.to_str() {
         Ok(valid) => Ok((Cow::Borrowed(valid.as_bytes()), true)),
         Err(_) => {
@@ -322,7 +324,9 @@ fn collect_pattern_item(
 #[pyfunction]
 pub fn fast_ahocorasick_build(patterns: &Bound<'_, PyAny>) -> PyResult<ACAutomaton> {
     if patterns.is_instance_of::<PyDict>() {
-        return Err(PyTypeError::new_err("patterns must be a sequence of strings"));
+        return Err(PyTypeError::new_err(
+            "patterns must be a sequence of strings",
+        ));
     }
     let seq = patterns
         .extract::<Bound<'_, PySequence>>()
@@ -357,10 +361,7 @@ pub fn fast_ahocorasick_search(
 }
 
 #[pyfunction]
-pub fn fast_aho_has_match(
-    automaton: &Bound<'_, PyAny>,
-    text: &Bound<'_, PyAny>,
-) -> PyResult<bool> {
+pub fn fast_aho_has_match(automaton: &Bound<'_, PyAny>, text: &Bound<'_, PyAny>) -> PyResult<bool> {
     let am_cell = automaton
         .extract::<Bound<'_, ACAutomaton>>()
         .map_err(|_| PyTypeError::new_err("first arg must be ACAutomaton"))?;

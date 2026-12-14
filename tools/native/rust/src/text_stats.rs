@@ -251,7 +251,9 @@ pub(crate) fn extract_novelty_sets(
                 .chars()
                 .any(|c| !c.is_ascii() && !is_cjk_ideograph(c as u32));
             let lexical = if has_non_ascii_non_cjk {
-                let lowered = py_str.call_method0("lower")?.extract::<Bound<'_, PyString>>()?;
+                let lowered = py_str
+                    .call_method0("lower")?
+                    .extract::<Bound<'_, PyString>>()?;
                 if let Ok(low_str) = lowered.to_str() {
                     scan_novelty_tokens_utf8(low_str, false)
                 } else {
@@ -272,7 +274,9 @@ pub(crate) fn extract_novelty_sets(
         Err(_) => {
             let (raw_bytes, _) = pystring_utf8_bytes(py_str)?;
             let cps = decode_surrogatepass_codepoints(&raw_bytes);
-            let lowered = py_str.call_method0("lower")?.extract::<Bound<'_, PyString>>()?;
+            let lowered = py_str
+                .call_method0("lower")?
+                .extract::<Bound<'_, PyString>>()?;
             let (low_bytes, _) = pystring_utf8_bytes(&lowered)?;
             let low_cps = decode_surrogatepass_codepoints(&low_bytes);
             let lexical = scan_novelty_tokens_cps(&low_cps, false);
@@ -564,7 +568,18 @@ pub fn representative_danmaku_statistics<'py>(
             && normalized.chars().all(|c| {
                 matches!(
                     c,
-                    '?' | '？' | '!' | '！' | '6' | 'w' | 'W' | '哈' | '啊' | '哦' | '草' | '艹' | '绷'
+                    '?' | '？'
+                        | '!'
+                        | '！'
+                        | '6'
+                        | 'w'
+                        | 'W'
+                        | '哈'
+                        | '啊'
+                        | '哦'
+                        | '草'
+                        | '艹'
+                        | '绷'
                 )
             })
         {
@@ -603,15 +618,7 @@ pub fn representative_danmaku_statistics<'py>(
         } else {
             0.0
         };
-        result.push((
-            key,
-            text,
-            count,
-            first_index,
-            reaction,
-            information,
-            humor,
-        ));
+        result.push((key, text, count, first_index, reaction, information, humor));
     }
     Ok(PyList::new(py, result)?.into_any())
 }
