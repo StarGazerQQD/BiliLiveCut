@@ -434,29 +434,12 @@ class FunASRBackend:
         with model_pool.use("primary", self.nano_identity, self._load_funasr) as model:
             with measure_time("funasr_nano_generate"):
                 raw_result = model.generate(**generate_kwargs)
-            if isinstance(raw_result, list) and len(raw_result) == 1:
-                # 兼容固定返回单元素的测试替身：在同一模型租约内补齐剩余切片调用
-                expanded = [raw_result[0]]
-                for extra_tensor in tensors[1:]:
-                    single_kw: dict[str, object] = {
-                        "input": [extra_tensor],
-                        "cache": {},
-                        "batch_size_s": 0,
-                        "sentence_timestamp": True,
-                    }
-                    if hotwords_list:
-                        single_kw["hotwords"] = hotwords_list
-                    sub_res = model.generate(**single_kw)
-                    if not isinstance(sub_res, list) or len(sub_res) != 1:
-                        raise ValueError("Nano 每个识别区间应返回一条结果")
-                    expanded.append(sub_res[0])
-                raw_result = expanded
         elapsed = time.time() - t0
-        logger.info("Fun-ASR-Nano 批量转写完成 (batch={}), 耗时 {:.1f}s", len(items), elapsed)
 
         if not isinstance(raw_result, list) or len(raw_result) != len(items):
             raise ValueError("Nano 批量识别返回条数与输入不一致")
 
+        logger.info("Fun-ASR-Nano 批量转写完成 (batch={}), 耗时 {:.1f}s", len(items), elapsed)
         per_item_elapsed = elapsed / len(items)
         return [
             self._parse_nano_output(

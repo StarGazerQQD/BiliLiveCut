@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pytest
 import torch
 
 from app.analysis import model_pool as model_pool_mod
@@ -45,6 +46,29 @@ def test_duration_bucketed_batches_group_similar_lengths_and_keep_eco_sequential
     bucketed = build_duration_bucketed_batches(specs, batch_size=2)
     # 短句 (index 1: 3s, index 3: 4s) 同批，长句 (index 2: 24s, index 0: 25s) 同批
     assert [[item.index for item in b] for b in bucketed] == [[1, 3], [2, 0]]
+
+
+def test_funasr_incomplete_batch_is_not_assigned_to_first_chunk(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    wav_path = tmp_path / "two-spans.wav"
+    _write_wav(wav_path, 16000 * 45)
+    monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
+    monkeypatch.setattr(settings, "asr_vad_enabled", False)
+    monkeypatch.setattr(settings, "asr_vad_max_segment_s", 30)
+    monkeypatch.setattr(settings, "performance_profile", "custom")
+    monkeypatch.setattr(settings, "performance_asr_batch_size", 2)
+    calls: list[int] = []
+
+    class IncompleteNano:
+        def generate(self, **kwargs: object) -> list[dict[str, str]]:
+            inputs = kwargs["input"]
+            assert isinstance(inputs, list)
+            calls.append(len(inputs))
+            return [{"text": "无法确定这条结果属于哪一段。"}]
+
+    monkeypatch.setitem(sys.modules, "funasr", SimpleNamespace(AutoModel=lambda **_kw: IncompleteNano()))
+    with pytest.raises(ValueError, match="批量识别返回条数与输入不一致"):
+        ASRPipeline().transcribe(str(wav_path))
+    assert calls == [2]
 
 
 def test_funasr_turbo_batched_order_vs_eco_duty_cycle_throttling(

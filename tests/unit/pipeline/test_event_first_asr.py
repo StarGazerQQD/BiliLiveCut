@@ -592,7 +592,9 @@ def test_persisted_rounded_attention_end_recovers_before_real_asr(
     source = tmp_path / "legacy-window.wav"
     with wave.open(str(source), "wb") as audio:
         audio.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
-        audio.writeframes(b"\x01\x00" * 1920010)
+        # 每片的采样值标识原始次序，时长分桶后仍能验证回写顺序。
+        for marker, count in enumerate([480000, 480000, 480000, 480000, 10], start=1):
+            audio.writeframes(marker.to_bytes(2, "little") * count)
     context = json.dumps(
         {
             "event_first": {
@@ -617,6 +619,7 @@ def test_persisted_rounded_attention_end_recovers_before_real_asr(
         db.add(segment)
         db.add(HotspotEvent(**_hotspot_payload(session_id)))
     observed_durations: list[float] = []
+    batch_sizes: list[int] = []
     words = [
         "片尾仍有一段完整讲话，需要保留原文。",
         "开场正在介绍今天的节目。",
@@ -629,17 +632,23 @@ def test_persisted_rounded_attention_end_recovers_before_real_asr(
     class ModelBoundary:
         def generate(self, **kwargs: object) -> list[dict[str, str]]:
             inputs = kwargs["input"]
-            assert isinstance(inputs, list) and len(inputs) == 1
-            assert isinstance(inputs[0], torch.Tensor) and inputs[0].ndim == 1
-            text = words[len(observed_durations)]
-            observed_durations.append(inputs[0].numel() / 16000)
-            return [{"text": text}]
+            assert isinstance(inputs, list) and len(inputs) == kwargs.get("batch_size", 1)
+            batch_sizes.append(len(inputs))
+            outputs = []
+            for samples in inputs:
+                assert isinstance(samples, torch.Tensor) and samples.ndim == 1
+                observed_durations.append(samples.numel() / 16000)
+                marker = round(samples[0].item() * 32768)
+                outputs.append({"text": words[0 if len(batch_sizes) == 1 else marker]})
+            return outputs
 
     monkeypatch.setitem(sys.modules, "funasr", SimpleNamespace(AutoModel=lambda **kwargs: ModelBoundary()))
     monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
     monkeypatch.setattr(settings, "asr_vad_enabled", False)
     monkeypatch.setattr(settings, "asr_sensevoice_enabled", False)
     monkeypatch.setattr(settings, "asr_vad_max_segment_s", 30)
+    monkeypatch.setattr(settings, "performance_profile", "custom")
+    monkeypatch.setattr(settings, "performance_asr_batch_size", 4)
     pipeline = ASRPipeline()
     if stored_end != round(duration, 3):
         with pytest.raises(ValueError, match="超出执行片段"):
@@ -667,7 +676,8 @@ def test_persisted_rounded_attention_end_recovers_before_real_asr(
     assert claimed.claimed_by is not None and claimed.lease_token is not None
     background = transcribe_compute(task_id, pipeline=pipeline)
     assert background["transcribed"] is True
-    assert observed_durations == pytest.approx([duration - 110, 30, 30, 30, 30, duration - 120], abs=1 / 16000)
+    assert batch_sizes == [1, 4, 1]
+    assert observed_durations == pytest.approx([duration - 110, duration - 120, 30, 30, 30, 30], abs=1 / 16000)
     commit_transcript(TaskLease(task_id, claimed.claimed_by, claimed.lease_token, claimed.stage), background, 1)
     with get_session() as db:
         task = db.get(SegmentTask, task_id)
