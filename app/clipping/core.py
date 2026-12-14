@@ -36,6 +36,7 @@ from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.timing import stored_sentences
 from app.clipping.approved_sources import ApprovedSources, for_render, subtitle_rows
+from app.clipping.cover import export_clip_cover
 from app.clipping.danmaku import write_danmaku_ass
 from app.clipping.drafts import ClipDraft, input_fingerprint, publication, publish_draft
 from app.clipping.models import ClipOptions, validate_card_color
@@ -880,17 +881,14 @@ def render_clip_to_file(
 
     # 封面 (best-effort)
     cover_path = output_path.parent / f"{output_path.stem}.jpg"
-    try:
-        _grab_cover(output_path, cover_path, min(peak_rel, max(0.5, real_duration / 2)))
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("封面抽帧异常(不影响切片): {}", exc)
+    cover_ready = _grab_cover(output_path, cover_path, peak_rel, real_duration, width, height, cancellation_requested)
 
     content_hash = _file_sha1(output_path)
     size_bytes = output_path.stat().st_size
 
     return {
         "file_path": str(output_path),
-        "cover_path": str(cover_path) if cover_path.exists() else None,
+        "cover_path": str(cover_path) if cover_ready else None,
         "duration_s": real_duration,
         "width": width,
         "height": height,
@@ -1064,15 +1062,16 @@ def _prepare_clip(
             raise
         real_duration, width, height = probe_media(str(out_path))
         try:
-            _grab_cover(out_path, cover_path, min(peak_rel, max(0.5, real_duration / 2)))
-        except Exception as exc:  # noqa: BLE001 — 封面抽取失败不影响切片主体
-            logger.warning("封面抽帧异常(不影响切片): {}", exc)
+            cover_ready = _grab_cover(out_path, cover_path, peak_rel, real_duration, width, height, cancel_check)
+        except ProcessCancelledError:
+            out_path.unlink(missing_ok=True)
+            raise
         content_hash = _file_sha1(out_path)
 
         clip = FinalClip(
             candidate_id=candidate_id,
             file_path=to_storage_relative(out_path),
-            cover_path=to_storage_relative(cover_path) if cover_path.exists() else None,
+            cover_path=to_storage_relative(cover_path) if cover_ready else None,
             duration_s=real_duration,
             width=width or (_VERT_W if options.vertical else None),
             height=height or (_VERT_H if options.vertical else None),
@@ -1267,34 +1266,21 @@ def _run_ffmpeg_clip(
         raise RuntimeError(f"FFmpeg 切片失败 [encoder={options.video_encoder} {error_type.name}]: {stderr}")
 
 
-def _grab_cover(video_path: Path, cover_path: Path, at_s: float) -> None:
-    """从成品视频抽取一帧作为封面建议。
-
-    :param video_path: 视频路径。
-    :param cover_path: 输出封面路径。
-    :param at_s: 抽帧时间点(秒)。
-    """
-    cmd = [
-        settings.ffmpeg_path,
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-ss",
-        f"{at_s:.3f}",
-        "-i",
-        str(video_path),
-        "-frames:v",
-        "1",
-        "-q:v",
-        "2",
-        "-y",
-        str(cover_path),
-    ]
-    result = subprocess.run(cmd, capture_output=True, timeout=30)
-    if result.returncode != 0:
-        stderr = result.stderr.decode("utf-8", errors="ignore")
-        error_type = classify_ffmpeg_error(result.returncode, stderr)
-        logger.warning("封面抽帧失败 [{}]: {}", error_type.name, stderr)
+def _grab_cover(
+    video_path: Path,
+    cover_path: Path,
+    at_s: float,
+    duration: float,
+    width: int,
+    height: int,
+    cancel_check: Callable[[], bool] | None,
+) -> bool:
+    """封面生成失败时保留成片，取消仍由调用方处理。"""
+    try:
+        return export_clip_cover(video_path, cover_path, at_s, duration, width, height, cancel_check)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        logger.warning("封面抽帧异常(不影响切片): {}", exc)
+        return False
 
 
 @dataclass(frozen=True)

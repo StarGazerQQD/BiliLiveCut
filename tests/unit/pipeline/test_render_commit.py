@@ -576,9 +576,12 @@ def test_real_render_compute_and_recovery_keep_media_checks_outside_write_transa
         write_transactions.discard(connection)
 
     popen = subprocess.Popen
+    batches: list[list[str]] = []
 
     def observe_process(*args: Any, **kwargs: Any) -> subprocess.Popen:
         assert not write_transactions
+        if args and "rawvideo" in args[0] and "gray" in args[0]:
+            batches.append(list(args[0]))
         return popen(*args, **kwargs)
 
     # 只在 OS 边界观察，仍启动真实 FFmpeg/ffprobe。
@@ -589,6 +592,8 @@ def test_real_render_compute_and_recovery_keep_media_checks_outside_write_transa
     try:
         result = render.render_compute(lease)
         assert "error" not in result and result["width"] == 96 and result["height"] == 64
+        assert any(cmd.count("-ss") > 1 for cmd in batches)
+        assert result["cover_path"] and Path(result["cover_path"]).is_file()
         render.commit_render(lease, result, 1)
         with get_session() as db:
             task = db.get(SegmentTask, lease.task_id)

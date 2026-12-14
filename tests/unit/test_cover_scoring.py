@@ -103,3 +103,13 @@ def test_extract_cover_candidates_uses_batched_raw_pipe_and_exports_only_top_k(
     assert len(jpg_files) == 3
     # 1 次 ffprobe + 1 次批量 9 帧灰度裸流管道 + 3 次 Top JPEG 导出 = 5 次调用（旧实现为 1 + 9 = 10 次 + 27 次重读解码）
     assert len(invocations) == 5
+
+    from app.core.process_control import ProcessCancelledError
+
+    target = tmp_path / "sample.jpg"
+    assert cover_mod.export_clip_cover(video, target, 5, 6, 320, 180, None)
+    previous = target.read_bytes()
+    assert previous and list(tmp_path.glob("*.jpg")) == [target]
+    with pytest.raises(ProcessCancelledError):
+        cover_mod.export_clip_cover(video, target, 5, 6, 320, 180, lambda: True)
+    assert target.read_bytes() == previous and list(tmp_path.glob("*.jpg")) == [target]

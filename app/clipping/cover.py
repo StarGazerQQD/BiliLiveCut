@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import math
 import subprocess
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -56,7 +57,7 @@ def _detect_face_score_gray(gray_bytes: bytes, width: int, height: int) -> float
         return 0.5
 
 
-def _probe_video_meta(video_path: Path) -> tuple[float, int, int]:
+def _probe_video_meta(video_path: Path, cancel_check: Callable[[], bool] | None = None) -> tuple[float, int, int]:
     """单次 ffprobe 同时读取视频总时长与首路视频流宽高。"""
     try:
         result = run_cancellable(
@@ -74,6 +75,7 @@ def _probe_video_meta(video_path: Path) -> tuple[float, int, int]:
             ],
             capture_output=True,
             text=True,
+            cancel_check=cancel_check,
             check=True,
             timeout=10,
         )
@@ -104,6 +106,7 @@ def _extract_single_raw_gray(
     ts: float,
     width: int,
     height: int,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> bytes | None:
     """单帧灰度裸流回退提取（仅当批量定位遇到容器末尾不足帧时使用）。"""
     frame_bytes = width * height
@@ -127,7 +130,7 @@ def _extract_single_raw_gray(
         "gray",
         "pipe:1",
     ]
-    completed = run_cancellable(cmd, capture_output=True, check=True, timeout=10)
+    completed = run_cancellable(cmd, capture_output=True, check=True, timeout=10, cancel_check=cancel_check)
     raw = bytes(completed.stdout or b"")
     return raw[:frame_bytes] if len(raw) >= frame_bytes else None
 
@@ -137,6 +140,7 @@ def _extract_raw_grayscale_candidates(
     timestamps: list[tuple[int, float]],
     width: int,
     height: int,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> list[tuple[int, float, bytes]]:
     """批量通过单进程 FFmpeg 多输入关键帧定位提取全部候选时刻的灰度裸帧。"""
     frame_bytes = width * height
@@ -179,7 +183,7 @@ def _extract_raw_grayscale_candidates(
             "pipe:1",
         ]
         try:
-            completed = run_cancellable(cmd, capture_output=True, check=True, timeout=30)
+            completed = run_cancellable(cmd, capture_output=True, check=True, timeout=30, cancel_check=cancel_check)
             raw = bytes(completed.stdout or b"")
             if len(raw) == m * frame_bytes:
                 for idx, (orig_idx, ts) in enumerate(batch):
@@ -192,7 +196,7 @@ def _extract_raw_grayscale_candidates(
         # 末尾时间戳可能触及容器 EOF 导致合并帧数不足，逐帧定位兜底且遇工具故障立即中止刷屏。
         for orig_idx, ts in batch:
             try:
-                single = _extract_single_raw_gray(video_path, ts, width, height)
+                single = _extract_single_raw_gray(video_path, ts, width, height, cancel_check)
                 if single is not None:
                     extracted.append((orig_idx, ts, single))
             except (OSError, subprocess.SubprocessError) as exc:
@@ -202,7 +206,9 @@ def _extract_raw_grayscale_candidates(
     return extracted
 
 
-def _export_selected_jpeg(video_path: Path, ts: float, cover_path: Path) -> bool:
+def _export_selected_jpeg(
+    video_path: Path, ts: float, cover_path: Path, cancel_check: Callable[[], bool] | None = None
+) -> bool:
     """仅为最终入选的 Top 候选帧导出高质量原尺寸 JPEG。"""
     try:
         run_cancellable(
@@ -223,11 +229,18 @@ def _export_selected_jpeg(video_path: Path, ts: float, cover_path: Path) -> bool
                 "2",
                 str(cover_path),
             ],
+            cancel_check=cancel_check,
             capture_output=True,
             check=True,
             timeout=10,
         )
-        return cover_path.is_file() and cover_path.stat().st_size > 1000
+        if not cover_path.is_file():
+            return False
+        if cover_path.stat().st_size > 1000:
+            return True
+        # 低分辨率纯色 JPEG 可能不足 1 KB，此时核对图像尺寸。
+        _, width, height = _probe_video_meta(cover_path, cancel_check)
+        return width > 0 and height > 0
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning("封面导出失败 file={} offset={}: {}", video_path, ts, safe_exception_summary(exc))
         return False
@@ -301,6 +314,55 @@ def _detect_face_score(image_path: str | Path) -> float:
     return _detect_face_score_gray(raw, width, height)
 
 
+def _score_frames(
+    vp: Path,
+    indexed_timestamps: list[tuple[int, float]],
+    src_w: int,
+    src_h: int,
+    cancel_check: Callable[[], bool] | None = None,
+) -> list[tuple[float, int, float, float, float]]:
+    analysis_w, analysis_h = _analysis_dimensions(src_w, src_h)
+    raw_frames = _extract_raw_grayscale_candidates(vp, indexed_timestamps, analysis_w, analysis_h, cancel_check)
+    if not raw_frames:
+        return []
+    packed_stream = b"".join(frame for _, _, frame in raw_frames)
+    metrics = batch_grayscale_frame_metrics(packed_stream, analysis_w, analysis_h)
+    scored_candidates: list[tuple[float, int, float, float, float]] = []
+    for (orig_idx, ts, gray_bytes), (brightness, blur) in zip(raw_frames, metrics, strict=True):
+        face_score = _detect_face_score_gray(gray_bytes, analysis_w, analysis_h)
+        blur_norm = max(0.0, min(1.0, blur / 500.0))
+        bright_dist = abs(brightness - 128.0) / 128.0
+        score = blur_norm * 0.5 + (1.0 - bright_dist) * 0.3 + face_score * 0.2
+        scored_candidates.append((round(score, 3), orig_idx, ts, round(blur, 1), round(brightness, 1)))
+    return sorted(scored_candidates, key=lambda item: (-item[0], item[1]))
+
+
+def export_clip_cover(
+    video: Path,
+    destination: Path,
+    peak: float,
+    duration: float,
+    width: int,
+    height: int,
+    cancel_check: Callable[[], bool] | None,
+) -> bool:
+    """灰度批量评分，平分时优先高光时刻，只发布一张与成片同名的封面。"""
+    last = max(0.0, duration - 0.05)
+    times = dict.fromkeys(round(min(last, max(0.0, t)), 3) for t in (peak, duration / 4, duration / 2, duration * 0.75))
+    scores = _score_frames(video, list(enumerate(times)), width, height, cancel_check)
+    temporary = destination.with_name(f".{uuid4().hex}.jpg")
+    try:
+        for _, _, ts, _, _ in scores:
+            if _export_selected_jpeg(video, ts, temporary, cancel_check):
+                temporary.replace(destination)
+                return True
+            temporary.unlink(missing_ok=True)
+        logger.warning("未能导出成片封面 file={}", video)
+        return False
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def extract_cover_candidates(
     video_path: str | Path,
     count: int = 5,
@@ -333,24 +395,9 @@ def extract_cover_candidates(
     max_safe_ts = max(0.0, duration_s - 0.05)
     indexed_timestamps = [(i, min(max_safe_ts, margin + i * step)) for i in range(total_probes)]
 
-    analysis_w, analysis_h = _analysis_dimensions(src_w, src_h)
-    raw_frames = _extract_raw_grayscale_candidates(vp, indexed_timestamps, analysis_w, analysis_h)
-    if not raw_frames:
+    scored_candidates = _score_frames(vp, indexed_timestamps, src_w, src_h)
+    if not scored_candidates:
         return []
-
-    packed_stream = b"".join(frame for _, _, frame in raw_frames)
-    metrics = batch_grayscale_frame_metrics(packed_stream, analysis_w, analysis_h)
-
-    scored_candidates: list[tuple[float, int, float, float, float]] = []
-    for (orig_idx, ts, gray_bytes), (brightness, blur) in zip(raw_frames, metrics, strict=True):
-        face_score = _detect_face_score_gray(gray_bytes, analysis_w, analysis_h)
-        blur_norm = max(0.0, min(1.0, blur / 500.0))
-        bright_dist = abs(brightness - 128.0) / 128.0
-        score = blur_norm * 0.5 + (1.0 - bright_dist) * 0.3 + face_score * 0.2
-        scored_candidates.append((round(score, 3), orig_idx, ts, round(blur, 1), round(brightness, 1)))
-
-    # 按综合分降序，平局保持更早采样时刻。
-    scored_candidates.sort(key=lambda item: (-item[0], item[1]))
 
     target_dir = Path(out_dir) if out_dir else None
     if target_dir is not None:
