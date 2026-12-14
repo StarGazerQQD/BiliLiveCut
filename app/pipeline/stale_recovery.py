@@ -24,6 +24,17 @@ from app.db.session import get_session
 from app.pipeline.lifecycle import now_utc
 from app.pipeline.recovery_budget import consume_recovery, has_saved_asr
 from app.pipeline.stage_result import enqueue_next, make_stage_key, record_queue_entry, release_lease
+from app.publishing.state_machine import (
+    PUBLISH_TASK_STAGES as _PUBLISH_STAGES,
+)
+from app.publishing.state_machine import (
+    begin_publish_write_transaction,
+    can_transition_clip,
+    can_transition_publish_segment,
+    can_transition_upload_task,
+    transition_clip_published,
+    transition_upload_task,
+)
 
 
 def resume_stage(failed_stage: str | None) -> str:
@@ -388,26 +399,22 @@ def recover_stale_upload_attempts() -> int:
     return recovered
 
 
-_PUBLISH_STAGES = (
-    TaskStatus.PUBLISHING,
-    TaskStatus.QUEUED_FOR_PUBLISH,
-    TaskStatus.RENDERED,
-    TaskStatus.AWAITING_PUBLISH_CONFIRMATION,
-)
-
-
 def complete_confirmed_publication(task: SegmentTask) -> bool:
     """只结算当前成片的发布阶段，保留其他阶段失败和已取消的任务。"""
     from app.pipeline.stage_result import mark_completed
 
-    if task.stage in {TaskStatus.FAILED, TaskStatus.TRANSIENT_FAILED}:
-        if task.failed_stage not in _PUBLISH_STAGES or task.claimed_by or task.lease_token:
-            return False
+    if not can_transition_publish_segment(
+        task.stage,
+        TaskStatus.COMPLETED,
+        failed_stage=task.failed_stage,
+        claimed_by=task.claimed_by,
+        lease_token=task.lease_token,
+    ):
+        return False
+    if task.stage in {TaskStatus.FAILED, TaskStatus.TRANSIENT_FAILED} and task.failed_stage is not None:
         # 已有成功证据，在同一事务内恢复发布阶段并完成，不再触发外部请求。
         task.stage = resume_stage(task.failed_stage)
         task.failed_stage = None
-    if task.stage not in _PUBLISH_STAGES:
-        return False
     mark_completed(task)
     enqueue_next(task, TaskStatus.COMPLETED)
     return True
@@ -422,8 +429,7 @@ def sync_segment_task_from_attempt() -> int:
     synced = 0
     with get_session() as db:
         # 与手动确认和领取上传使用同一写入边界，防止读取旧状态后覆盖新结果。
-        if db.get_bind().dialect.name == "sqlite":
-            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        begin_publish_write_transaction(db)
         publishing = SegmentTask.stage.in_(_PUBLISH_STAGES)
         failed_publication = SegmentTask.stage.in_(
             [TaskStatus.FAILED, TaskStatus.TRANSIENT_FAILED]
@@ -479,20 +485,29 @@ def sync_segment_task_from_attempt() -> int:
             if upload is not None and upload.publish_generation != attempt.publish_generation:
                 if attempt.status != UploadStatus.SUCCESS:
                     continue
-            elif upload is not None and (
-                upload.status != attempt.status
-                or (attempt.remote_id and upload.remote_id != attempt.remote_id)
-                or upload.claimed_by
-                or (attempt.status == UploadStatus.SUCCESS and upload.last_error)
-            ):
-                upload.status = attempt.status
-                upload.remote_id = attempt.remote_id or upload.remote_id
-                upload.last_error = None if attempt.status == UploadStatus.SUCCESS else attempt.error_message
-                upload.claimed_by = None
-                db.add(upload)
             if attempt.status == UploadStatus.SUCCESS and clip is not None and clip.status != ClipStatus.PUBLISHED:
-                clip.status = ClipStatus.PUBLISHED
-                db.add(clip)
+                if can_transition_clip(clip.status, ClipStatus.PUBLISHED):
+                    transition_clip_published(clip)
+                    db.add(clip)
+            if (
+                upload is not None
+                and upload.publish_generation == attempt.publish_generation
+                and (
+                    upload.status != attempt.status
+                    or (attempt.remote_id and upload.remote_id != attempt.remote_id)
+                    or upload.claimed_by
+                    or (attempt.status == UploadStatus.SUCCESS and upload.last_error)
+                )
+            ):
+                if can_transition_upload_task(upload.status, attempt.status):
+                    transition_upload_task(
+                        upload,
+                        attempt.status,
+                        remote_id=attempt.remote_id or upload.remote_id,
+                        last_error=attempt.error_message,
+                        clear_claim=True,
+                    )
+                    db.add(upload)
             tasks = db.exec(
                 select(SegmentTask).where(
                     SegmentTask.clip_id == attempt.clip_id,

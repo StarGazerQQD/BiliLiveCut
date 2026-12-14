@@ -90,9 +90,14 @@ def confirm_manual_upload(
         UploadTask,
         utcnow,
     )
-    from app.db.entities import TaskStatus as _Ts
     from app.db.session import get_session
     from app.pipeline.stale_recovery import complete_confirmed_publication
+    from app.publishing.state_machine import (
+        can_transition_attempt,
+        is_publish_chain_busy,
+        transition_clip_published,
+        transition_upload_task,
+    )
     from app.web.services.review_workflow import begin_review_write
 
     with get_session() as db:
@@ -107,29 +112,30 @@ def confirm_manual_upload(
         tasks = db.exec(_sel(SegmentTask).where(SegmentTask.clip_id == clip_id)).all()
         uploads = db.exec(_sel(UploadTask).where(UploadTask.clip_id == clip_id)).all()
         attempts = db.exec(_sel(UploadAttempt).where(UploadAttempt.clip_id == clip_id)).all()
-        if (
-            any(t.stage == _Ts.PUBLISHING or t.claimed_by or t.lease_token for t in tasks)
-            or any(u.claimed_by or u.status in {"preparing", UploadStatus.UPLOADING} for u in uploads)
-            or any(a.status in {"prepared", "in_progress"} for a in attempts)
-        ):
+        if is_publish_chain_busy(tasks, uploads, attempts):
             raise HTTPException(status_code=409, detail="成片正在处理，不能确认手动投稿")
         submission_id = (submission_id or "").strip() or None
-        clip.status = ClipStatus.PUBLISHED
+        transition_clip_published(clip)
         db.add(clip)
         generations = {u.id: u.publish_generation for u in uploads}
         for upload in uploads:
             if upload.status == UploadStatus.SUCCESS and (upload.remote_id or not submission_id):
                 continue
-            upload.status = UploadStatus.SUCCESS
-            upload.remote_id = submission_id or upload.remote_id
-            upload.last_error = None
-            upload.updated_at = utcnow()
+            transition_upload_task(
+                upload,
+                UploadStatus.SUCCESS,
+                remote_id=submission_id or upload.remote_id,
+                clear_claim=True,
+                updated_at=utcnow(),
+            )
             db.add(upload)
         for attempt in attempts:
             # 保留历次明确失败的事实，只结算当前代次尚待人工核对的请求。
             if generations.get(attempt.upload_task_id) != attempt.publish_generation:
                 continue
-            if attempt.status in {UploadStatus.RECONCILIATION_REQUIRED, "remote_result_unknown"}:
+            if attempt.status in {UploadStatus.RECONCILIATION_REQUIRED, "remote_result_unknown"} and (
+                can_transition_attempt(attempt.status, UploadStatus.SUCCESS)
+            ):
                 attempt.status = UploadStatus.SUCCESS
                 attempt.remote_id = submission_id or attempt.remote_id
                 attempt.remote_url = published_url or attempt.remote_url

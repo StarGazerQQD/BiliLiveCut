@@ -31,6 +31,14 @@ BOUNDARIES = {
         "starlette",
     ),
     "app/db/job_store.py": ("app.web", "app.recording", "app.clipping", "app.pipeline", "app.publishing", "fastapi"),
+    "app/publishing/state_machine.py": (
+        "app.web",
+        "app.pipeline",
+        "app.recording",
+        "app.clipping",
+        "fastapi",
+        "starlette",
+    ),
 }
 
 

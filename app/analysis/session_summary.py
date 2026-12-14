@@ -385,6 +385,7 @@ def build_session_timeline_summary(session_id: int, *, claim: SessionSummaryClai
             and bool(previous)
             and (previous["coverage"]["mode"] == "degraded" or previous.get("summary_mode") == "recovered")
         )
+        segment_hints = _ready_segment_summary_hints(db, session_id, blocks)
 
     if not blocks:
         generated = "本场没有可供分析的最终 ASR 文本。"
@@ -558,6 +559,7 @@ def build_session_timeline_summary(session_id: int, *, claim: SessionSummaryClai
             source_label=source_label,
             coverage=coverage,
             generation=generation,
+            segment_hints=segment_hints,
         )
         source = "llm"
 
@@ -731,6 +733,29 @@ def _require_summary_claim(db: Session, claim: SessionSummaryClaim) -> dict[str,
     if payload.get("request_id") != claim.request_id or payload.get("status") != "running":
         raise OperationCancelledError("整场总结执行已失去当前请求身份")
     return payload
+
+
+def _ready_segment_summary_hints(db: Session, session_id: int, blocks: list[SessionTranscriptBlock]) -> dict[int, str]:
+    """读取本场已就绪的分段连续摘要，供 8h+ 二级章节归约作非权威上下文索引提示。"""
+    if len(blocks) <= 1:
+        return {}
+    valid_ids = {block.segment_id for block in blocks}
+    prefix = f"segment_summary_step:v1:{session_id}:"
+    rows = db.exec(select(AppSetting).where(AppSetting.key_prefix(prefix))).all()
+    hints: dict[int, str] = {}
+    for row in rows:
+        data = _decode_object(row.value)
+        seg_id = data.get("segment_id")
+        summary = data.get("summary")
+        if (
+            data.get("status") == "ready"
+            and isinstance(seg_id, int)
+            and seg_id in valid_ids
+            and isinstance(summary, str)
+            and summary.strip()
+        ):
+            hints[seg_id] = summary.strip()
+    return hints
 
 
 def _summary_prompt(source_label: str, blocks: list[SessionTranscriptBlock]) -> str:

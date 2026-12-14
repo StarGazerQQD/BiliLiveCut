@@ -397,10 +397,13 @@ def _resume_skipped_upload(task_id: int) -> UploadTask:
     from sqlalchemy import text
 
     from app.db.entities import UploadAttempt
+    from app.publishing.state_machine import (
+        BLOCKING_ATTEMPT_STATUSES,
+        begin_publish_write_transaction,
+    )
 
     with get_session() as db:
-        if db.get_bind().dialect.name == "sqlite":
-            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        begin_publish_write_transaction(db)
         task = db.get(UploadTask, task_id)
         if task is None:
             raise ValueError(f"上传任务不存在: id={task_id}")
@@ -409,7 +412,7 @@ def _resume_skipped_upload(task_id: int) -> UploadTask:
         blocked = db.exec(
             select(UploadAttempt.id).where(
                 UploadAttempt.clip_id == task.clip_id,
-                UploadAttempt.status.notin_(["cancelled", "failed_retryable"]),
+                UploadAttempt.status.in_(sorted(BLOCKING_ATTEMPT_STATUSES)),
             )
         ).first()
         if blocked is not None:
@@ -443,11 +446,15 @@ def process_upload_task(
         execute_remote_upload,
         prepare_upload_attempt,
     )
+    from app.publishing.state_machine import (
+        begin_publish_write_transaction,
+        is_claimable_upload_task,
+    )
 
     _resume_skipped_upload(task_id)
     with get_session() as db:
-        if job_attempt is not None and db.get_bind().dialect.name == "sqlite":
-            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        if job_attempt is not None:
+            begin_publish_write_transaction(db)
         task = db.get(UploadTask, task_id)
         if task is None:
             raise ValueError(f"上传任务不存在: id={task_id}")
@@ -456,7 +463,7 @@ def process_upload_task(
             if explicit_retry and task.status == "failed_permanent" and not task.remote_id
             else None
         )
-        if task.status not in {"queued", "failed", "failed_retryable"} and retry_generation is None:
+        if not is_claimable_upload_task(task, retry_generation=retry_generation):
             if job_attempt is not None and task.status == UploadStatus.SUCCESS:
                 from app.publishing.job_recovery import bind_upload_job
 

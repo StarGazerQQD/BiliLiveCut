@@ -36,29 +36,29 @@ from app.jobs.contracts import JobAttempt
 from app.pipeline.lease import TaskLease, approved_task_candidate, still_owns_lease
 from app.pipeline.stage_result import enqueue_next, mark_completed, mark_failed
 from app.publishing.execution import UploadFile, bind_execution, read_execution
+from app.publishing.state_machine import (
+    BLOCKING_ATTEMPT_STATUSES,
+    UPLOAD_ATTEMPT_TRANSITIONS,
+    begin_publish_write_transaction,
+    can_transition_attempt,
+    can_transition_clip,
+    can_transition_upload_task,
+    is_claimable_upload_task,
+    normalize_attempt_outcome,
+    transition_clip_published,
+    transition_upload_task,
+)
 
 _logger = logging.getLogger(__name__)
 
-# ── Status transition validation ────────────────────────────
+# ── Status transition validation (delegates to centralized state_machine) ──
 
-_VALID_TRANSITIONS: dict[str, set[str]] = {
-    "prepared": {"in_progress", "cancelled", "failed_retryable", "failed_permanent"},
-    "in_progress": {"success", "failed_retryable", "failed_permanent", "remote_result_unknown"},
-    "remote_result_unknown": {"reconciliation_required"},
-    "reconciliation_required": {"success", "failed_permanent"},
-    "failed_retryable": {"prepared"},  # can be retried as new attempt
-}
+_VALID_TRANSITIONS: dict[str, set[str]] = {k: set(v) for k, v in UPLOAD_ATTEMPT_TRANSITIONS.items()}
 
 
 def _validate_transition(current: str, target: str) -> bool:
-    """验证状态转换是否合法。
-
-    :param current: 当前状态。
-    :param target: 目标状态。
-    :returns: True 表示合法。
-    """
-    allowed = _VALID_TRANSITIONS.get(current, set())
-    return target in allowed
+    """验证状态转换是否合法（委托给 app.publishing.state_machine）。"""
+    return can_transition_attempt(current, target)
 
 
 def _generate_attempt_token() -> str:
@@ -198,8 +198,7 @@ def prepare_upload_attempt(
     prepared_fingerprint = file_proof.fingerprint(clip_snapshot) if file_proof is not None else None
     validation = media_validation_scope(task_id=task_lease.task_id) if task_lease else nullcontext()
     with validation, get_session() as db:
-        if db.get_bind().dialect.name == "sqlite":
-            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        begin_publish_write_transaction(db)
         upload_task = db.get(UploadTask, upload_task_id)
         if upload_task is None:
             return {"error": "上传任务不存在", "permanent": True}
@@ -214,9 +213,7 @@ def prepare_upload_attempt(
         blocked = db.exec(
             select(UploadAttempt).where(
                 UploadAttempt.clip_id == clip_id,
-                UploadAttempt.status.in_(
-                    ["prepared", "in_progress", "remote_result_unknown", "reconciliation_required", "success"]
-                ),
+                UploadAttempt.status.in_(sorted(BLOCKING_ATTEMPT_STATUSES)),
             )
         ).first()
         if blocked is not None:
@@ -226,7 +223,7 @@ def prepare_upload_attempt(
             and upload_task.publish_generation == retry_generation
             and not upload_task.remote_id
         )
-        if upload_task.status not in {"queued", "failed", "failed_retryable"} and not retry_permanent:
+        if not is_claimable_upload_task(upload_task, retry_generation=retry_generation):
             return {"error": f"上传任务不能领取: {upload_task.status}", "permanent": True}
         clip = db.get(FinalClip, clip_id)
         if clip is None:
@@ -465,8 +462,7 @@ def commit_publish_result(attempt_token: str, publish_generation: int, compute_r
     if outcome is None or compute_result.get("publish_generation", publish_generation) != publish_generation:
         return
     with get_session() as db:
-        if db.get_bind().dialect.name == "sqlite":
-            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        begin_publish_write_transaction(db)
         attempt = db.exec(
             select(UploadAttempt).where(
                 UploadAttempt.attempt_token == attempt_token,
@@ -488,12 +484,17 @@ def commit_publish_result(attempt_token: str, publish_generation: int, compute_r
                 _logger.error("publish_receipt_conflict: attempt=%s gen=%s", attempt_token, publish_generation)
                 return
             outcome = "success"
-        elif not _validate_transition(attempt.status, outcome):
-            return
-        if outcome == "failed_retryable" and compute_result.get("request_may_have_been_sent", False):
-            outcome = "remote_result_unknown"
-        target = UploadStatus.RECONCILIATION_REQUIRED if outcome == "remote_result_unknown" else outcome
+            target = UploadStatus.SUCCESS
+        else:
+            if not _validate_transition(attempt.status, outcome):
+                return
+            outcome, target = normalize_attempt_outcome(
+                outcome,
+                request_may_have_been_sent=bool(compute_result.get("request_may_have_been_sent", False)),
+            )
         now = datetime.now(UTC)
+        clip = db.get(FinalClip, attempt.clip_id) if outcome == "success" else None
+        upload_task = db.get(UploadTask, attempt.upload_task_id)
         attempt.status = target
         attempt.finished_at = attempt.finished_at if already_success else now
         if not already_success or compute_result.get("outcome") == "success":
@@ -503,25 +504,24 @@ def commit_publish_result(attempt_token: str, publish_generation: int, compute_r
             attempt.error_type = compute_result.get("error_type")
             error = compute_result.get("error_message")
             attempt.error_message = sanitize_diagnostic(str(error)) if error is not None else None
-        db.add(attempt)
-        upload_task = db.get(UploadTask, attempt.upload_task_id)
-        if upload_task is not None and upload_task.publish_generation == publish_generation:
-            if (
-                target != UploadStatus.SUCCESS
-                or upload_task.status != UploadStatus.SUCCESS
-                or upload_task.remote_id != attempt.remote_id
-            ):
-                upload_task.updated_at = attempt.finished_at or now
-            upload_task.status = target
-            upload_task.remote_id = attempt.remote_id
-            upload_task.last_error = attempt.error_message
-            upload_task.claimed_by = None
+        if outcome == "success" and clip is not None and can_transition_clip(clip.status, ClipStatus.PUBLISHED):
+            transition_clip_published(clip)
+            db.add(clip)
+        if (
+            upload_task is not None
+            and upload_task.publish_generation == publish_generation
+            and can_transition_upload_task(upload_task.status, target)
+        ):
+            transition_upload_task(
+                upload_task,
+                target,
+                remote_id=attempt.remote_id,
+                last_error=attempt.error_message,
+                clear_claim=True,
+                updated_at=attempt.finished_at or now,
+            )
             db.add(upload_task)
-        if outcome == "success":
-            clip = db.get(FinalClip, attempt.clip_id)
-            if clip is not None:
-                clip.status = ClipStatus.PUBLISHED
-                db.add(clip)
+        db.add(attempt)
         journal_data = {
             "attempt_token": attempt_token,
             "publish_generation": publish_generation,
