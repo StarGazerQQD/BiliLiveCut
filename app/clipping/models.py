@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import re
+import sys
 from dataclasses import dataclass
 from typing import Literal
 
@@ -71,6 +72,7 @@ class ClipOptions:
     video_encoder: Literal["cpu", "nvidia", "intel", "amd"] = "cpu"
     hardware_quality: int = 23
     hardware_preset: Literal["speed", "balanced", "quality"] = "balanced"
+    hardware_decode: bool = False
     danmaku: bool = False
     danmaku_mode: Literal["scroll", "top", "bottom"] = "scroll"
     danmaku_font_size: int = 36
@@ -122,6 +124,18 @@ class ClipOptions:
             ]
         raise ValueError(f"不支持的视频编码设备: {self.video_encoder}")
 
+    def hardware_decode_args(self) -> list[str]:
+        """在显式启用硬件解码且选择对应硬件编码设备时返回输入前置 `-hwaccel` 参数。"""
+        if not self.hardware_decode or self.video_encoder == "cpu":
+            return []
+        if self.video_encoder == "nvidia":
+            return ["-hwaccel", "cuda"]
+        if self.video_encoder == "intel":
+            return ["-hwaccel", "qsv"]
+        if self.video_encoder == "amd":
+            return ["-hwaccel", "d3d11va" if sys.platform == "win32" else "vaapi"]
+        raise ValueError(f"不支持的视频编码设备: {self.video_encoder}")
+
     @classmethod
     def from_settings(cls) -> ClipOptions:
         """从全局配置构造默认选项。
@@ -146,4 +160,5 @@ class ClipOptions:
             video_encoder=settings.clip_video_encoder,
             hardware_quality=settings.clip_hardware_quality,
             hardware_preset=settings.clip_hardware_preset,
+            hardware_decode=settings.clip_hardware_decode,
         )

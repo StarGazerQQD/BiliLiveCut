@@ -302,6 +302,10 @@ class Settings(BaseSettings):
     clip_hardware_preset: Literal["speed", "balanced", "quality"] = Field(
         default="balanced", description="硬件编码速度档：speed 优先速度、balanced 均衡、quality 优先质量。"
     )
+    clip_hardware_decode: bool = Field(
+        default=False,
+        description="启用硬件视频解码器（CUDA / QSV / D3D11VA / VAAPI）加速原片解码，仅在选择硬件编码设备时生效。",
+    )
     clip_preset: Literal[
         "ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"
     ] = "veryfast"  # x264 编码速度档

@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -43,6 +44,7 @@ from app.core.config import settings
 from app.core.ffmpeg_errors import classify_ffmpeg_error
 from app.core.paths import resolve_storage_path, session_clips_dir, to_storage_relative
 from app.core.process_control import ProcessCancelledError, run_cancellable
+from app.core.resource_governor import acquire_hw_encoder, current_budget, ffmpeg_thread_args
 from app.core.runtime_settings import configured_task
 from app.db.entities import (
     ClipStatus,
@@ -511,6 +513,7 @@ def _render_text_card(
                 "-hide_banner",
                 "-loglevel",
                 "error",
+                *ffmpeg_thread_args(),
                 "-f",
                 "lavfi",
                 "-i",
@@ -530,7 +533,14 @@ def _render_text_card(
                 "-y",
                 str(out_path),
             ]
-            run_cancellable(cmd, capture_output=True, check=True, timeout=60, cancel_check=cancel_check)
+            _run_governed_ffmpeg(
+                cmd,
+                options=options or ClipOptions.from_settings(),
+                capture_output=True,
+                check=True,
+                timeout=60,
+                cancel_check=cancel_check,
+            )
         logger.info("标题卡已生成: {} ({}s)", out_path.name, duration_s)
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError("标题卡渲染超时（60秒）") from exc
@@ -579,7 +589,7 @@ def _attach_title_cards(
             raise RuntimeError("标题卡拼接媒体探测失败") from exc
         parts = [path for path in (intro, output_path, outro) if path is not None]
         durations[output_path] = duration
-        command = [settings.ffmpeg_path, "-hide_banner", "-loglevel", "error", "-y"]
+        command = [settings.ffmpeg_path, "-hide_banner", "-loglevel", "error", *ffmpeg_thread_args(), "-y"]
         for path in parts:
             command += ["-i", str(path)]
         filters = []
@@ -614,7 +624,13 @@ def _attach_title_cards(
             "+faststart",
             str(destination),
         ]
-        result = run_cancellable(command, capture_output=True, timeout=1800, cancel_check=cancel_check)
+        result = _run_governed_ffmpeg(
+            command,
+            options=options,
+            capture_output=True,
+            timeout=1800,
+            cancel_check=cancel_check,
+        )
         if result.returncode != 0:
             raise RuntimeError(f"标题卡拼接失败: {result.stderr.decode('utf-8', errors='replace')}")
         destination.replace(output_path)
@@ -1169,6 +1185,34 @@ def _prepare_clip_variants(
     ]
 
 
+def _run_governed_ffmpeg(
+    cmd: list[str],
+    *,
+    options: ClipOptions,
+    capture_output: bool = True,
+    check: bool = False,
+    timeout: float = 600,
+    cancel_check: Callable[[], bool] | None = None,
+) -> subprocess.CompletedProcess[bytes] | subprocess.CompletedProcess[str]:
+    """在主机性能预算（T2.0）下执行 FFmpeg；硬件编码时持有并发槽位门控。"""
+    if options.video_encoder != "cpu":
+        with acquire_hw_encoder(cancel_check=cancel_check):
+            return run_cancellable(
+                cmd,
+                capture_output=capture_output,
+                check=check,
+                timeout=timeout,
+                cancel_check=cancel_check,
+            )
+    return run_cancellable(
+        cmd,
+        capture_output=capture_output,
+        check=check,
+        timeout=timeout,
+        cancel_check=cancel_check,
+    )
+
+
 def _run_ffmpeg_clip(
     concat_list: Path,
     out_path: Path,
@@ -1209,6 +1253,8 @@ def _run_ffmpeg_clip(
         "-hide_banner",
         "-loglevel",
         "error",
+        *ffmpeg_thread_args(),
+        *options.hardware_decode_args(),
         "-f",
         "concat",
         "-safe",
@@ -1235,7 +1281,7 @@ def _run_ffmpeg_clip(
     ]
 
     logger.debug("切片 FFmpeg 命令: {}", " ".join(cmd))
-    result = run_cancellable(cmd, capture_output=True, timeout=600, cancel_check=cancel_check)
+    result = _run_governed_ffmpeg(cmd, options=options, capture_output=True, timeout=600, cancel_check=cancel_check)
     if result.returncode != 0:
         stderr = result.stderr.decode("utf-8", errors="ignore")
         error_type = classify_ffmpeg_error(result.returncode, stderr)
@@ -1272,6 +1318,221 @@ def _grab_cover(video_path: Path, cover_path: Path, at_s: float) -> None:
         logger.warning("封面抽帧失败 [{}]: {}", error_type.name, stderr)
 
 
+@dataclass(frozen=True)
+class _VariantSpec:
+    """单个派生版本的编码与字幕规格。"""
+
+    out_path: Path
+    crf: int
+    hardware_quality: int | None
+    preset: str
+    audio_bitrate: str
+    subtitle: bool
+    srt_path: Path | None
+    variant_type: str
+
+
+def _media_has_audio_stream(path: Path, cancel_check: Callable[[], bool] | None) -> bool:
+    """检测已生成的媒体文件是否包含音轨，供单遍 `-filter_complex` 构建音视频分流图。"""
+    if not path.is_file():
+        return True
+    try:
+        return probe_concat_media(str(path), cancel_check)[3]
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _build_single_pass_variants_filtergraph(
+    specs: list[_VariantSpec],
+    options: ClipOptions,
+    cut_offset: float,
+    duration: float,
+    srt_path: Path | None,
+    danmaku_path: Path | None,
+    *,
+    has_audio: bool,
+) -> str:
+    """构建单遍解码、单遍响度标准化与前处理的多变体 `split`/`asplit` 滤镜图。"""
+    n = len(specs)
+    bounds = f"start={cut_offset:.6f}:duration={duration:.6f}"
+    chains: list[str] = []
+
+    if has_audio:
+        audio_chain = f"[0:a]asetpts=PTS-STARTPTS,atrim={bounds},{_build_audio_filter(options)}"
+        if n > 1:
+            audio_chain += f",asplit={n}" + "".join(f"[a{i}]" for i in range(n))
+        else:
+            audio_chain += "[a0]"
+        chains.append(audio_chain)
+
+    v_common: list[str] = [f"[0:v]setpts=PTS-STARTPTS,trim={bounds},setpts=PTS-STARTPTS"]
+    if options.vertical:
+        v_common.append(
+            f"scale={_VERT_W}:{_VERT_H}:force_original_aspect_ratio=decrease,"
+            f"pad={_VERT_W}:{_VERT_H}:(ow-iw)/2:(oh-ih)/2:black"
+        )
+    if options.danmaku and danmaku_path is not None:
+        escaped_ass = _escape_filter_value(danmaku_path.resolve().as_posix())
+        v_common.append(f"ass=filename={escaped_ass}")
+
+    with_sub = [i for i, spec in enumerate(specs) if spec.subtitle and spec.srt_path is not None]
+    without_sub = [i for i, spec in enumerate(specs) if not (spec.subtitle and spec.srt_path is not None)]
+
+    if with_sub and without_sub:
+        assert srt_path is not None
+        escaped_srt = _escape_filter_value(srt_path.resolve().as_posix())
+        chains.append(",".join(v_common) + ",split=2[vpre_sub][vpre_nosub]")
+
+        sub_tail = f"[vpre_sub]subtitles=filename={escaped_srt}:charenc=UTF-8,pad=ceil(iw/2)*2:ceil(ih/2)*2"
+        if len(with_sub) > 1:
+            sub_tail += f",split={len(with_sub)}"
+        sub_tail += "".join(f"[v{i}]" for i in with_sub)
+        chains.append(sub_tail)
+
+        nosub_tail = "[vpre_nosub]pad=ceil(iw/2)*2:ceil(ih/2)*2"
+        if len(without_sub) > 1:
+            nosub_tail += f",split={len(without_sub)}"
+        nosub_tail += "".join(f"[v{i}]" for i in without_sub)
+        chains.append(nosub_tail)
+    elif with_sub:
+        assert srt_path is not None
+        escaped_srt = _escape_filter_value(srt_path.resolve().as_posix())
+        v_common.append(f"subtitles=filename={escaped_srt}:charenc=UTF-8")
+        v_common.append("pad=ceil(iw/2)*2:ceil(ih/2)*2")
+        full = ",".join(v_common)
+        if len(with_sub) > 1:
+            full += f",split={len(with_sub)}"
+        full += "".join(f"[v{i}]" for i in with_sub)
+        chains.append(full)
+    else:
+        v_common.append("pad=ceil(iw/2)*2:ceil(ih/2)*2")
+        full = ",".join(v_common)
+        if len(without_sub) > 1:
+            full += f",split={len(without_sub)}"
+        full += "".join(f"[v{i}]" for i in without_sub)
+        chains.append(full)
+
+    return ";".join(chains)
+
+
+def _render_variants_single_pass(
+    specs: list[_VariantSpec],
+    clip: FinalClip,
+    options: ClipOptions,
+    concat_list: Path,
+    cut_offset: float,
+    duration: float,
+    srt_path: Path | None,
+    *,
+    danmaku_path: Path | None,
+    cancel_check: Callable[[], bool] | None,
+) -> list[ClipVariant]:
+    """在单次 FFmpeg 解码与前处理流水线中同时编码全部派生变体。"""
+    main_file = resolve_storage_path(clip.file_path)
+    has_audio = _media_has_audio_stream(main_file, cancel_check)
+    filtergraph = _build_single_pass_variants_filtergraph(
+        specs,
+        options,
+        cut_offset,
+        duration,
+        srt_path,
+        danmaku_path,
+        has_audio=has_audio,
+    )
+    cmd = [
+        settings.ffmpeg_path,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        *ffmpeg_thread_args(),
+        *options.hardware_decode_args(),
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+        str(concat_list),
+        "-filter_complex",
+        filtergraph,
+    ]
+    var_options_list: list[ClipOptions] = []
+    for idx, spec in enumerate(specs):
+        var_opts = replace(
+            options,
+            crf=spec.crf,
+            preset=spec.preset,
+            subtitle=spec.subtitle,
+            hardware_quality=options.hardware_quality if spec.hardware_quality is None else spec.hardware_quality,
+        )
+        var_options_list.append(var_opts)
+        cmd += ["-map", f"[v{idx}]"]
+        if has_audio:
+            cmd += ["-map", f"[a{idx}]", "-c:a", "aac", "-b:a", spec.audio_bitrate]
+        else:
+            cmd += ["-an"]
+        cmd += [
+            "-t",
+            f"{duration:.3f}",
+            *var_opts.video_encoding_args(),
+            "-movflags",
+            "+faststart",
+            "-y",
+            str(spec.out_path),
+        ]
+
+    logger.info(
+        "单遍分流渲染 {} 个派生变体 candidate={} -> {}",
+        len(specs),
+        clip.candidate_id,
+        [spec.out_path.name for spec in specs],
+    )
+    try:
+        result = _run_governed_ffmpeg(
+            cmd, options=options, capture_output=True, timeout=1800, cancel_check=cancel_check
+        )
+        if result.returncode == 0:
+            for spec, var_opts in zip(specs, var_options_list, strict=True):
+                _attach_title_cards(
+                    clip.candidate_id,
+                    spec.out_path,
+                    var_opts,
+                    audio_bitrate=spec.audio_bitrate,
+                    cancel_check=cancel_check,
+                )
+    except ProcessCancelledError:
+        for spec in specs:
+            spec.out_path.unlink(missing_ok=True)
+        raise
+
+    if result.returncode != 0:
+        for spec in specs:
+            spec.out_path.unlink(missing_ok=True)
+        stderr = result.stderr.decode("utf-8", errors="replace")
+        error_type = classify_ffmpeg_error(result.returncode, stderr)
+        raise RuntimeError(f"单遍派生变体渲染失败 [{error_type.name}]: {stderr}")
+
+    with get_session() as db:
+        event_id = _resolve_event_id(db, clip.candidate_id)
+
+    rendered: list[ClipVariant] = []
+    for spec in specs:
+        real_dur, width, height = probe_media(str(spec.out_path))
+        if real_dur <= 0 or width <= 0 or height <= 0:
+            raise ValueError(f"变体 {spec.variant_type} 没有通过媒体校验")
+        rendered.append(
+            ClipVariant(
+                event_id=event_id,
+                variant_type=spec.variant_type,
+                file_path=to_storage_relative(spec.out_path),
+                duration_s=real_dur,
+                resolution=f"{width}x{height}",
+                has_subtitles=spec.subtitle and spec.srt_path is not None,
+                render_status=RenderStatus.DONE,
+            )
+        )
+    return rendered
+
+
 def _render_variants(
     clip: FinalClip,
     options: ClipOptions,
@@ -1285,127 +1546,112 @@ def _render_variants(
     danmaku_path: Path | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> None:
-    """渲染多版本出片(V0.1.8 P1.1)。
+    """渲染多版本出片(V0.1.8 P1.1 / T2.2 单遍分流与主机避让)。
 
-    在主干视频生成后,依次渲染:
-    - ARCHIVE:高质量归档版(CPU CRF/硬件质量值 14,256k 音频)
-    - COMPRESSED:投稿压制版(CPU CRF/硬件质量值 26,128k 音频)
-    - 互补字幕版:与主干相反(主干有字幕→无 ASR 字幕版,主干无字幕→带 ASR 字幕版；弹幕始终独立保留)
-
-    变体仅加入调用方草稿，正式记录由最终事务统一发布。
-
-    :param clip: 主干 FinalClip。
-    :param options: 主干渲染选项。
-    :param concat_list: concat 清单文件。
-    :param cut_offset: 裁剪偏移(秒)。
-    :param duration: 时长(秒)。
-    :param srt_path: 字幕文件(可空)。
-    :param danmaku_path: 独立于 ASR 字幕的 ASS 弹幕路径(可空)。
-    :param progress_callback: 可选的进度回调。
-    :param cancel_check: 可选的取消检查。
-    :param variants: 接收已经计算完成的派生草稿。
+    在 balanced/turbo 档位且编码器并发配额允许时，通过单进程 FFmpeg `split`/`asplit`
+    一次解码与一次响度标准化同时产出全部派生变体；在 eco 前台避让档位或单路硬件编码限流下，
+    自动退化为温和串行渲染以避让游戏/OBS 推流。
     """
     variants_dir = resolve_storage_path(clip.file_path).parent
+    stem = Path(clip.file_path).stem
 
-    _report_progress(progress_callback, 70, "正在生成高码率版本")
-    _raise_if_cancelled(cancel_check)
-    # --- ARCHIVE:高码率归档 ---
-    archive_path = variants_dir / f"{Path(clip.file_path).stem}_archive.mp4"
-    variants.append(
-        _render_single_variant(
-            concat_list,
-            archive_path,
-            cut_offset,
-            duration,
+    specs: list[_VariantSpec] = [
+        _VariantSpec(
+            out_path=variants_dir / f"{stem}_archive.mp4",
             crf=14,
             hardware_quality=14,
-            options=options,
             preset="medium",
             audio_bitrate="256k",
             subtitle=options.subtitle,
             srt_path=srt_path,
             variant_type=ClipVariantType.ARCHIVE,
-            clip=clip,
-            danmaku_path=danmaku_path,
-            cancel_check=cancel_check,
-        )
-    )
-
-    _report_progress(progress_callback, 77, "正在生成压制版本")
-    _raise_if_cancelled(cancel_check)
-    # --- COMPRESSED:投稿压制 ---
-    compressed_path = variants_dir / f"{Path(clip.file_path).stem}_compressed.mp4"
-    variants.append(
-        _render_single_variant(
-            concat_list,
-            compressed_path,
-            cut_offset,
-            duration,
+        ),
+        _VariantSpec(
+            out_path=variants_dir / f"{stem}_compressed.mp4",
             crf=26,
             hardware_quality=26,
-            options=options,
             preset="veryfast",
             audio_bitrate="128k",
             subtitle=options.subtitle,
             srt_path=srt_path,
             variant_type=ClipVariantType.COMPRESSED,
-            clip=clip,
-            danmaku_path=danmaku_path,
-            cancel_check=cancel_check,
+        ),
+    ]
+    if srt_path is not None:
+        counterpart_subtitle = not options.subtitle
+        specs.append(
+            _VariantSpec(
+                out_path=variants_dir / (f"{stem}_subtitled.mp4" if counterpart_subtitle else f"{stem}_clean.mp4"),
+                crf=options.crf,
+                hardware_quality=None,
+                preset=options.preset,
+                audio_bitrate="160k",
+                subtitle=counterpart_subtitle,
+                srt_path=srt_path if counterpart_subtitle else None,
+                variant_type=ClipVariantType.SUBTITLED if counterpart_subtitle else ClipVariantType.NO_SUBTITLES,
+            )
         )
-    )
 
-    if srt_path is None:
-        # 无 ASR 字幕证据时不生成字幕互补版，弹幕仍独立保留。
-        _report_progress(progress_callback, 90, "派生版本已完成（本窗口无字幕）")
+    budget = current_budget()
+    can_single_pass = budget.prefer_single_pass_variants and (
+        options.video_encoder == "cpu" or budget.hw_encode_concurrency >= len(specs)
+    )
+    if can_single_pass:
+        _report_progress(progress_callback, 70, "正在单遍分流生成派生版本")
+        _raise_if_cancelled(cancel_check)
+        variants.extend(
+            _render_variants_single_pass(
+                specs,
+                clip,
+                options,
+                concat_list,
+                cut_offset,
+                duration,
+                srt_path,
+                danmaku_path=danmaku_path,
+                cancel_check=cancel_check,
+            )
+        )
+        _report_progress(
+            progress_callback,
+            90,
+            "派生版本已完成（本窗口无字幕）" if srt_path is None else "派生版本已完成",
+        )
         return
-    _report_progress(progress_callback, 84, "正在生成字幕互补版本")
-    _raise_if_cancelled(cancel_check)
-    # --- 互补字幕版 ---
-    counterpart_subtitle = not options.subtitle
-    if counterpart_subtitle:
-        # 使用主流程按相同覆盖分段生成的字幕，不能把整场起点混入剪辑偏移。
-        sub_path = variants_dir / f"{Path(clip.file_path).stem}_subtitled.mp4"
+
+    progress_steps = (
+        (70, "正在生成高码率版本"),
+        (77, "正在生成压制版本"),
+        (84, "正在生成字幕互补版本"),
+    )
+    for idx, spec in enumerate(specs):
+        pct, msg = progress_steps[min(idx, len(progress_steps) - 1)]
+        _report_progress(progress_callback, pct, msg)
+        _raise_if_cancelled(cancel_check)
         variants.append(
             _render_single_variant(
                 concat_list,
-                sub_path,
+                spec.out_path,
                 cut_offset,
                 duration,
-                crf=options.crf,
+                crf=spec.crf,
+                hardware_quality=spec.hardware_quality,
                 options=options,
-                preset=options.preset,
-                audio_bitrate="160k",
-                subtitle=True,
-                srt_path=srt_path,
-                variant_type=ClipVariantType.SUBTITLED,
+                preset=spec.preset,
+                audio_bitrate=spec.audio_bitrate,
+                subtitle=spec.subtitle,
+                srt_path=spec.srt_path,
+                variant_type=spec.variant_type,
                 clip=clip,
                 danmaku_path=danmaku_path,
                 cancel_check=cancel_check,
             )
         )
-    else:
-        # 主干有 ASR 字幕 → 渲染无 ASR 字幕版，弹幕仍沿用主片设置
-        clean_path = variants_dir / f"{Path(clip.file_path).stem}_clean.mp4"
-        variants.append(
-            _render_single_variant(
-                concat_list,
-                clean_path,
-                cut_offset,
-                duration,
-                crf=options.crf,
-                options=options,
-                preset=options.preset,
-                audio_bitrate="160k",
-                subtitle=False,
-                srt_path=None,
-                variant_type=ClipVariantType.NO_SUBTITLES,
-                clip=clip,
-                danmaku_path=danmaku_path,
-                cancel_check=cancel_check,
-            )
-        )
-    _report_progress(progress_callback, 90, "派生版本已完成")
+    _report_progress(
+        progress_callback,
+        90,
+        "派生版本已完成（本窗口无字幕）" if srt_path is None else "派生版本已完成",
+    )
 
 
 def _render_single_variant(
@@ -1445,8 +1691,6 @@ def _render_single_variant(
     :param cancel_check: 可选的取消检查。
     """
     # 沿用主片快照，仅覆盖当前变体的质量和字幕参数。
-    from dataclasses import replace
-
     base_options = options or ClipOptions.from_settings()
     var_opts = replace(
         base_options,
@@ -1463,6 +1707,8 @@ def _render_single_variant(
         "-hide_banner",
         "-loglevel",
         "error",
+        *ffmpeg_thread_args(),
+        *var_opts.hardware_decode_args(),
         "-f",
         "concat",
         "-safe",
@@ -1498,7 +1744,9 @@ def _render_single_variant(
         var_opts.preset if var_opts.video_encoder == "cpu" else var_opts.hardware_preset,
     )
     try:
-        result = run_cancellable(cmd, capture_output=True, timeout=1800, cancel_check=cancel_check)
+        result = _run_governed_ffmpeg(
+            cmd, options=var_opts, capture_output=True, timeout=1800, cancel_check=cancel_check
+        )
         if result.returncode == 0:
             _attach_title_cards(
                 clip.candidate_id,

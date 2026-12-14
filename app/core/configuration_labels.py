@@ -147,6 +147,7 @@ LABELS: dict[str, str] = {
     "clip_video_encoder": "视频编码设备（CPU 关闭硬件加速）",
     "clip_hardware_quality": "硬件编码质量值",
     "clip_hardware_preset": "硬件编码速度档",
+    "clip_hardware_decode": "启用硬件视频解码加速",
     "clip_preset": "视频编码速度档",
     "threshold_learning_min_samples": "阈值学习最少反馈",
     "threshold_learning_max_delta": "阈值学习单次调整上限",
