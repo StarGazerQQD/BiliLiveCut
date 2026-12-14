@@ -3122,6 +3122,7 @@ export interface paths {
          *
          *     :param candidate_id: 候选 id。
          *     :param resolution: 采样点数(默认 400,前端 Canvas 宽度)。
+         *     :param clip_id: 当前播放的成品 ID，缺省时读取候选预览。
          *     :returns: ``{peaks, duration_s, sample_rate}``。
          */
         get: operations["get_waveform_review_api__candidate_id__waveform_get"];
@@ -11209,6 +11210,7 @@ export interface operations {
         parameters: {
             query?: {
                 resolution?: number;
+                clip_id?: number | null;
             };
             header?: never;
             path: {

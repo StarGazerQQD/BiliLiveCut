@@ -1033,6 +1033,32 @@ def test_review_preview_render_uses_server_generated_temporary_path(
     assert "987654" not in rendered_paths[0].name
 
 
+def test_waveform_uses_selected_clip_and_rejects_other_candidates(review_client: TestClient, pcm_wav: Path) -> None:
+    import shutil
+
+    from app.core.paths import clips_dir
+    from app.db.entities import FinalClip
+    from app.db.session import get_session
+
+    cid = _seed_candidate()
+    target = clips_dir() / "rendered.wav"
+    shutil.copyfile(pcm_wav, target)
+    with get_session() as db:
+        clip = FinalClip(candidate_id=cid, file_path=str(target))
+        other = FinalClip(candidate_id=cid + 1, file_path=str(target))
+        db.add_all([clip, other])
+        db.flush()
+        path = f"/review/api/{cid}/waveform?clip_id="
+        own_url, other_url = path + str(clip.id), path + str(other.id)
+    with review_client as client:
+        auth = ("alice", "alice-pass")
+        result = client.get(own_url, auth=auth)
+        assert result.status_code == 200
+        assert result.json()["duration_s"] == pytest.approx(8.336, abs=0.01)
+        assert len(result.json()["peaks"]) == 400
+        assert client.get(other_url, auth=auth).status_code == 404
+
+
 def test_waveform_holds_media_reference_and_preview_lock_for_cached_video(
     temp_db: None, pcm_wav: Path, monkeypatch: MonkeyPatch
 ) -> None:

@@ -1225,18 +1225,23 @@ def get_review_preview(candidate_id: int) -> MediaFileResponse:
 
 @review_router.get("/api/{candidate_id}/waveform")
 @media_reference_scope()
-def get_waveform(candidate_id: int, resolution: Annotated[int, Query(ge=16, le=4000)] = 400) -> dict:
+def get_waveform(
+    candidate_id: int,
+    resolution: Annotated[int, Query(ge=16, le=4000)] = 400,
+    clip_id: Annotated[int | None, Query(gt=0)] = None,
+) -> dict:
     """生成音频波形采样数据(FFmpeg→PCM→RMS峰值数组)。
 
     :param candidate_id: 候选 id。
     :param resolution: 采样点数(默认 400,前端 Canvas 宽度)。
+    :param clip_id: 当前播放的成品 ID，缺省时读取候选预览。
     :returns: ``{peaks, duration_s, sample_rate}``。
     """
     with _preview_lock(candidate_id):
-        return _read_waveform(candidate_id, resolution)
+        return _read_waveform(candidate_id, resolution, clip_id)
 
 
-def _read_waveform(candidate_id: int, resolution: int) -> dict:
+def _read_waveform(candidate_id: int, resolution: int, clip_id: int | None) -> dict:
     """在候选锁内读取预览，直到 FFmpeg 不再需要该文件。"""
     import json as _json
     import struct as _struct
@@ -1259,8 +1264,14 @@ def _read_waveform(candidate_id: int, resolution: int) -> dict:
         end_ts = event.adjusted_end_ts or c.end_ts
 
     try:
-        file_path = str(_ensure_review_preview(candidate_id, start_ts, end_ts))
-        duration_s = (end_ts - start_ts).total_seconds()
+        if clip_id is None:
+            file_path = str(_ensure_review_preview(candidate_id, start_ts, end_ts))
+            duration_s = (end_ts - start_ts).total_seconds()
+        else:
+            from app.web.routers.media import clip_video_path
+
+            file_path = str(clip_video_path(clip_id, candidate_id=candidate_id))
+            duration_s = 0.0
     except (OSError, RuntimeError, ValueError):
         logger.exception("候选波形预览渲染失败 candidate_id={}", candidate_id)
         return {
@@ -1291,9 +1302,8 @@ def _read_waveform(candidate_id: int, resolution: int) -> dict:
     if duration_s <= 0:
         return {"peaks": [0.0] * resolution, "duration_s": 0, "sample_rate": 0}
 
-    # FFmpeg 提取单声道 16-bit PCM,并降采样到约 resolution*2 个样本。
+    # 使用实际播放文件的完整单声道 PCM，保留标题卡前后的静音区间。
     sample_rate = 8000  # 低频足以表示波形包络
-    _total_samples = resolution * 2  # 每点 2 个样本取 max
     with _tf.NamedTemporaryFile(suffix=".pcm", delete=False) as tmp:
         tmp_path = tmp.name
 
@@ -1336,14 +1346,15 @@ def _read_waveform(candidate_id: int, resolution: int) -> dict:
 
     # 解析 16-bit signed PCM。
     sample_count = len(raw) // 2
+    if sample_count and clip_id is None:
+        duration_s = sample_count / sample_rate
     if sample_count < resolution:
         return {"peaks": [0.0] * resolution, "duration_s": duration_s, "sample_rate": sample_rate}
 
-    samples_per_bucket = max(1, sample_count // resolution)
     peaks = []
     for i in range(resolution):
-        start = i * samples_per_bucket
-        end = min(sample_count, start + samples_per_bucket * 2)
+        start = i * sample_count // resolution
+        end = (i + 1) * sample_count // resolution
         chunk = raw[start * 2 : end * 2]
         max_val = 0
         for j in range(0, len(chunk), 2):

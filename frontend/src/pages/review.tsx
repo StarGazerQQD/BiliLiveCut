@@ -460,8 +460,11 @@ function ReviewEditor() {
   const preview = text(data.preview_url, `${path}/preview`);
   const media = adjusted ? preview : text(data.media_url, preview);
   const suffix = revision ? `?${revision}` : "";
+  const waveformParams = new URLSearchParams(revision);
+  const clipId = media.match(/^\/api\/clips\/(\d+)\/video$/)?.[1];
+  if (clipId) waveformParams.set("clip_id", clipId);
   const waveform = useApi<Row>(
-    `${path}/waveform${suffix}`,
+    `${path}/waveform${waveformParams.size ? `?${waveformParams}` : ""}`,
     false,
     !!query.data,
   );
@@ -631,6 +634,7 @@ function ReviewEditor() {
                   {peaks.length ? (
                     <svg
                       viewBox={`0 0 ${peaks.length} 64`}
+                      preserveAspectRatio="none"
                       className="h-20 w-full cursor-crosshair text-primary"
                       role="img"
                       aria-label="音频波形，点击跳转播放"
@@ -638,9 +642,20 @@ function ReviewEditor() {
                         if (video.current) {
                           const rect =
                             event.currentTarget.getBoundingClientRect();
+                          if (!rect.width) return;
+                          const duration = video.current.duration;
+                          const length =
+                            Number.isFinite(duration) && duration > 0
+                              ? duration
+                              : number(waveform.data?.duration_s);
                           video.current.currentTime =
-                            ((event.clientX - rect.left) / rect.width) *
-                            number(waveform.data?.duration_s);
+                            Math.min(
+                              1,
+                              Math.max(
+                                0,
+                                (event.clientX - rect.left) / rect.width,
+                              ),
+                            ) * length;
                         }
                       }}
                     >

@@ -15384,7 +15384,7 @@
     },
     "/review/api/{candidate_id}/waveform": {
       "get": {
-        "description": "生成音频波形采样数据(FFmpeg→PCM→RMS峰值数组)。\n\n:param candidate_id: 候选 id。\n:param resolution: 采样点数(默认 400,前端 Canvas 宽度)。\n:returns: ``{peaks, duration_s, sample_rate}``。",
+        "description": "生成音频波形采样数据(FFmpeg→PCM→RMS峰值数组)。\n\n:param candidate_id: 候选 id。\n:param resolution: 采样点数(默认 400,前端 Canvas 宽度)。\n:param clip_id: 当前播放的成品 ID，缺省时读取候选预览。\n:returns: ``{peaks, duration_s, sample_rate}``。",
         "operationId": "get_waveform_review_api__candidate_id__waveform_get",
         "parameters": [
           {
@@ -15406,6 +15406,23 @@
               "minimum": 16,
               "title": "Resolution",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "clip_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Clip Id"
             }
           }
         ],
