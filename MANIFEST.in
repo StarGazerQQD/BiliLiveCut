@@ -30,6 +30,7 @@ prune packaging/portable/.model_cache
 prune packaging/portable/build
 prune packaging/portable/dist
 prune tools/native/rust/target
+prune tools/native/cython
 
 # Documentation dependencies and compiled site do not belong in Python packages.
 prune docs/node_modules
