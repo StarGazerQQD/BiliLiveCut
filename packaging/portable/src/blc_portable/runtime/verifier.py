@@ -86,9 +86,13 @@ def checked_release(app_root: Path) -> tuple[Path, dict[str, Any]]:
     ):
         if manifest[key] != info[field]:
             raise ValueError(f"Runtime 清单 {key} 不匹配")
-    embedded = _find_embedded_manifest()
-    if embedded is None or json.loads(embedded.read_bytes()) != manifest:
-        raise ValueError("Runtime 嵌入清单缺失或不匹配")
+    if manifest["file_count"] != len(manifest["files"]) or "app/cli.py" not in manifest["files"]:
+        raise ValueError("Runtime 清单文件数量不匹配或缺少 app/cli.py")
+    # 仅冻结启动器有随程序分发的可信清单。源码目录的 dist 可能来自其他构建。
+    if getattr(sys, "frozen", False):
+        embedded = _find_embedded_manifest()
+        if embedded is None or json.loads(embedded.read_bytes()) != manifest:
+            raise ValueError("Runtime 嵌入清单缺失或不匹配")
     return release_dir, manifest
 
 
