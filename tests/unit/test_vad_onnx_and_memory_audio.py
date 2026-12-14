@@ -1,0 +1,226 @@
+"""本地 VAD ONNX Runtime 线程配额 / DirectML 适配与零落盘内存音频共享测试（T2.6）。"""
+
+from __future__ import annotations
+
+import struct
+import subprocess
+import sys
+import tempfile
+import wave
+from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
+
+import numpy as np
+import pytest
+
+from app.analysis.transcription import audio_normalization, vad
+from app.analysis.transcription.onnx_runtime import (
+    build_onnx_session_options,
+    create_governed_onnx_session,
+    select_onnx_providers,
+)
+from app.analysis.transcription.pipeline import ASRPipeline
+from app.core.asr_devices import device_report
+from app.core.config import settings
+
+if TYPE_CHECKING:
+    from _pytest.monkeypatch import MonkeyPatch
+
+
+def _write_pcm16_wav(path: Path, samples: np.ndarray) -> None:
+    with wave.open(str(path), "wb") as stream:
+        stream.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        stream.writeframes(samples.astype("<i2").tobytes())
+
+
+def test_select_onnx_providers_handles_directml_cuda_and_cpu() -> None:
+    win_dml = ["DmlExecutionProvider", "CPUExecutionProvider"]
+    assert select_onnx_providers("cpu", available_providers=win_dml, platform_name="nt") == ["CPUExecutionProvider"]
+    assert select_onnx_providers("dml", available_providers=win_dml, platform_name="nt") == [
+        "DmlExecutionProvider",
+        "CPUExecutionProvider",
+    ]
+    assert select_onnx_providers("directml", available_providers=win_dml, platform_name="nt") == [
+        "DmlExecutionProvider",
+        "CPUExecutionProvider",
+    ]
+    assert select_onnx_providers("auto", available_providers=win_dml, platform_name="nt") == [
+        "DmlExecutionProvider",
+        "CPUExecutionProvider",
+    ]
+    # POSIX 下即使传入 dml 也优雅回退至 CPUExecutionProvider
+    assert select_onnx_providers("dml", available_providers=win_dml, platform_name="posix") == ["CPUExecutionProvider"]
+    cuda_and_dml = ["CUDAExecutionProvider", "DmlExecutionProvider", "CPUExecutionProvider"]
+    assert select_onnx_providers("cuda:0", available_providers=cuda_and_dml, platform_name="nt") == [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider",
+    ]
+
+
+def test_onnx_session_options_disables_mem_pattern_for_directml_and_sets_threads() -> None:
+    dml_opts = build_onnx_session_options(
+        cpu_threads=2,
+        providers=["DmlExecutionProvider", "CPUExecutionProvider"],
+    )
+    assert dml_opts.intra_op_num_threads == 2
+    assert dml_opts.inter_op_num_threads == 1
+    assert dml_opts.enable_mem_pattern is False
+
+    cpu_opts = build_onnx_session_options(
+        cpu_threads=3,
+        providers=["CPUExecutionProvider"],
+    )
+    assert cpu_opts.intra_op_num_threads == 3
+    assert cpu_opts.enable_mem_pattern is True
+
+
+def test_governed_onnx_session_falls_back_to_cpu_when_hw_provider_fails(monkeypatch: MonkeyPatch) -> None:
+    import onnxruntime as ort
+
+    attempts: list[list[str]] = []
+    real_session = ort.InferenceSession
+
+    def fake_session(model_path: str, sess_options: object = None, providers: list[str] | None = None):
+        prov = list(providers or [])
+        attempts.append(prov)
+        if "DmlExecutionProvider" in prov:
+            raise RuntimeError("DirectML adapter unavailable")
+        return real_session(model_path, sess_options=sess_options, providers=prov)
+
+    monkeypatch.setattr(
+        "app.analysis.transcription.onnx_runtime.select_onnx_providers",
+        lambda _dev: ["DmlExecutionProvider", "CPUExecutionProvider"],
+    )
+    monkeypatch.setattr(ort, "InferenceSession", fake_session)
+
+    session, active = create_governed_onnx_session(
+        vad._silero_sequence_onnx_path(),
+        preferred_device="dml",
+        explicit_threads=1,
+    )
+    assert active == "CPUExecutionProvider"
+    assert attempts == [["DmlExecutionProvider", "CPUExecutionProvider"], ["CPUExecutionProvider"]]
+    assert "CPUExecutionProvider" in session.get_providers()
+
+
+def test_vad_respects_performance_governor_threads_and_runs_without_torch(monkeypatch: MonkeyPatch) -> None:
+    from app.core import resource_governor
+
+    vad._session_cache.clear()
+    monkeypatch.setattr(settings, "performance_profile", "eco")
+    eco_budget = resource_governor.current_budget()
+    eco_model = vad._load_model()
+    assert eco_model.session.get_session_options().intra_op_num_threads == min(4, eco_budget.cpu_threads)
+
+    monkeypatch.setattr(settings, "performance_profile", "custom")
+    monkeypatch.setattr(settings, "performance_max_cpu_threads", 1)
+    custom_1 = vad._load_model()
+    assert custom_1.session.get_session_options().intra_op_num_threads == 1
+
+    monkeypatch.setattr(settings, "performance_max_cpu_threads", 3)
+    custom_3 = vad._load_model()
+    expected_threads = min(3, max(1, (subprocess.os.cpu_count() or 1)))
+    assert custom_3.session.get_session_options().intra_op_num_threads == min(4, expected_threads)
+
+    silence = np.zeros(16000 * 2, dtype=np.float32)
+    assert vad.speech_spans(silence) == []
+
+    report = device_report("onnx", "dml")
+    assert report["ok"] is True
+    assert report["active_provider"] in {"DmlExecutionProvider", "CPUExecutionProvider"}
+
+
+def test_local_asr_pipeline_shares_memory_audio_with_zero_temp_files_or_memmap(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    # 构造 70 秒（> 60s _BLOCK_FRAMES 阈值）的标准 16kHz 单声道 WAV，旧路径会触发两次 16k WAV 扫描 + 两次 memmap 临时文件写入
+    sample_count = 16000 * 70
+    pcm = np.zeros(sample_count, dtype="<i2")
+    pcm[16000:32000] = 4000
+    wav_path = tmp_path / "long_segment.wav"
+    _write_pcm16_wav(wav_path, pcm)
+
+    monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
+    monkeypatch.setattr(settings, "asr_vad_enabled", False)
+    monkeypatch.setattr(settings, "asr_sensevoice", True)
+    monkeypatch.setattr(settings, "asr_sensevoice_enabled", True)
+
+    def fail_temp_disk(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("本地内存音频共享路径不应创建临时 WAV 目录或临时 memmap 文件")
+
+    monkeypatch.setattr(audio_normalization, "TemporaryDirectory", fail_temp_disk)
+    monkeypatch.setattr(vad, "read_pcm", fail_temp_disk)
+    monkeypatch.setattr(tempfile, "TemporaryFile", fail_temp_disk)
+
+    chunk_seq = 0
+
+    def fake_nano_generate(**_kw: object) -> list[dict[str, str]]:
+        nonlocal chunk_seq
+        chunk_seq += 1
+        return [{"text": f"第{chunk_seq}段零落盘内存共享转写完成，主播正在演示第{chunk_seq}关卡战术细节。"}]
+
+    def fake_auto_model(**kwargs: object) -> object:
+        model_name = str(kwargs.get("model", ""))
+        if "SenseVoice" in model_name or "sensevoice" in model_name:
+            return SimpleNamespace(generate=lambda **_kw: [{"text": "<|Laughter|>"}])
+        return SimpleNamespace(generate=fake_nano_generate)
+
+    monkeypatch.setitem(sys.modules, "funasr", SimpleNamespace(AutoModel=fake_auto_model))
+
+    result = ASRPipeline().transcribe(str(wav_path))
+    assert "零落盘内存共享" in result.text
+    assert result.metadata["sensevoice_status"] == "available"
+    assert any(ev.event_type == "laughter" for ev in result.emotions)
+    assert result.metadata["audio_evidence"]["sample_count"] == sample_count
+
+
+def test_decode_asr_audio_in_memory_streams_mpegts_and_window_via_pipe(tmp_path: Path) -> None:
+    ts_path = tmp_path / "clip.ts"
+    subprocess.run(
+        [
+            settings.ffmpeg_path,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000",
+            "-t",
+            "4",
+            "-ac",
+            "2",
+            "-c:a",
+            "aac",
+            "-f",
+            "mpegts",
+            str(ts_path),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+
+    full_buf = audio_normalization.decode_asr_audio_in_memory(str(ts_path))
+    assert full_buf.samples.flags.c_contiguous
+    assert full_buf.samples.dtype == np.float32
+    assert 3.8 <= full_buf.evidence.duration_s <= 4.2
+    assert full_buf.evidence.rms > 0.03
+
+    win_buf = audio_normalization.decode_asr_audio_in_memory(str(ts_path), start_s=1.0, end_s=2.5)
+    assert win_buf.evidence.sample_count == int(1.5 * 16000)
+    assert win_buf.evidence.rms > 0.03
+
+    with pytest.raises(ValueError, match="窗口无效"):
+        audio_normalization.decode_asr_audio_in_memory(str(ts_path), start_s=3.0, end_s=2.0)
+
+    # 非 16kHz WAV 也会自动走管道重采样为 16kHz 内存缓冲区
+    wav_8k = tmp_path / "8k.wav"
+    with wave.open(str(wav_8k), "wb") as w:
+        w.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        w.writeframes(struct.pack("<8000h", *([6000] * 8000)))
+    resampled = audio_normalization.decode_asr_audio_in_memory(str(wav_8k))
+    assert resampled.evidence.sample_count == 16000

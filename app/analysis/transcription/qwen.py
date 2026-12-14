@@ -17,6 +17,8 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from transformers import PreTrainedModel, ProcessorMixin
 
+    from app.analysis.transcription.audio_normalization import NormalizedAudioBuffer
+
 
 class QwenASRBackend:
     """通过原生 Transformers 在用户选择的设备上执行 Qwen3-ASR。"""
@@ -48,7 +50,13 @@ class QwenASRBackend:
         model = AutoModelForMultimodalLM.from_pretrained(source, dtype=dtype, **options).to(device).eval()
         return processor, model
 
-    def transcribe(self, audio_path: str, initial_prompt: str | None = None) -> ASRTranscriptResult:
+    def transcribe(
+        self,
+        audio_path: str,
+        initial_prompt: str | None = None,
+        *,
+        memory_audio: NormalizedAudioBuffer | None = None,
+    ) -> ASRTranscriptResult:
         """识别完整分段或已截取窗口，只报告引擎实际提供的语言与区间。"""
         import torch
 
@@ -73,7 +81,12 @@ class QwenASRBackend:
             return ASRTranscriptResult(text=text, language=language, segments=[segment])
 
         result = transcribe_local_audio(
-            audio_path, backend="qwen3_asr", model_id=self.model_id, revision=self.revision, decode=decode
+            audio_path,
+            backend="qwen3_asr",
+            model_id=self.model_id,
+            revision=self.revision,
+            decode=decode,
+            memory_audio=memory_audio,
         )
         if result.metadata["primary_invoked"]:
             result.model_source = "local" if self.directory else "online"

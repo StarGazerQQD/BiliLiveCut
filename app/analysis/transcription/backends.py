@@ -27,6 +27,8 @@ if TYPE_CHECKING:
     import numpy as np
     from numpy.typing import NDArray
 
+    from app.analysis.transcription.audio_normalization import NormalizedAudioBuffer
+
 # ═══════════════════════════════════════════════════════════
 # 工具函数
 # ═══════════════════════════════════════════════════════════
@@ -111,8 +113,19 @@ class FunASRBackend:
         return self._REVISION_NANO or "master"
 
     def _load_sensevoice(self) -> object:
-        """加载 SenseVoice-Small (情感/笑声/音乐/事件检测)。 Uses per-engine revision."""
-        device = settings.asr_auxiliary_device
+        """加载 SenseVoice-Small (情感/笑声/音乐/事件检测)，支持本地 ONNX / DirectML 与 ModelScope。"""
+        raw_device = settings.asr_auxiliary_device
+        if self._use_local_models:
+            sensevoice_dir = Path(self._models_dir) / "sensevoice"
+            if not sensevoice_dir.is_dir():
+                raise FileNotFoundError(f"请先安装可选的 SenseVoice-Small 模型：{sensevoice_dir}")
+            from app.analysis.transcription.onnx_runtime import try_load_onnx_sensevoice
+
+            onnx_loaded = try_load_onnx_sensevoice(sensevoice_dir, raw_device)
+            if onnx_loaded is not None:
+                return onnx_loaded
+
+        device = "cpu" if raw_device.strip().lower() in {"dml", "directml"} else raw_device
         require_torch_device(device, role="auxiliary")
         try:
             from funasr import AutoModel
@@ -120,8 +133,6 @@ class FunASRBackend:
             raise RuntimeError("需要安装 funasr。请执行: pip install funasr modelscope") from exc
         if self._use_local_models:
             sensevoice_path = str(Path(self._models_dir) / "sensevoice")
-            if not Path(sensevoice_path).is_dir():
-                raise FileNotFoundError(f"请先安装可选的 SenseVoice-Small 模型：{sensevoice_path}")
             logger.info("Loading SenseVoice-Small from local path: {}", sensevoice_path)
             model = AutoModel(
                 model=sensevoice_path,
@@ -173,19 +184,25 @@ class FunASRBackend:
         return model
 
     def transcribe(self, audio_path: str, initial_prompt: str | None = None) -> ASRTranscriptResult:
-        """识别任意支持的媒体文件。内部管线可直接传入已标准化的 PCM。"""
-        from app.analysis.transcription.audio_normalization import normalized_asr_audio
+        """识别任意支持的媒体文件；零落盘解码为内存只读 PCM 缓冲区并共享给 VAD、主模型与辅助模型。"""
+        from app.analysis.transcription.audio_normalization import decode_asr_audio_in_memory
 
-        with normalized_asr_audio(audio_path) as normalized:
-            return self.transcribe_funasr(normalized, initial_prompt)
+        memory_audio = decode_asr_audio_in_memory(audio_path)
+        return self.transcribe_funasr(audio_path, initial_prompt, memory_audio=memory_audio)
 
-    def add_auxiliary(self, result: ASRTranscriptResult, audio_path: str) -> None:
+    def add_auxiliary(
+        self,
+        result: ASRTranscriptResult,
+        audio_path: str,
+        *,
+        memory_audio: NormalizedAudioBuffer | None = None,
+    ) -> None:
         """为主转写附加选装信号，并分别记录关闭、失败及可用状态。"""
         if not self._use_sensevoice:
             result.metadata["sensevoice_status"] = "disabled"
             return
         try:
-            result.emotions = self._detect_auxiliary(audio_path)
+            result.emotions = self._detect_auxiliary(audio_path, memory_audio=memory_audio)
         except (OSError, RuntimeError, ValueError, ImportError) as exc:
             result.metadata["sensevoice_status"] = "unavailable"
             result.metadata["sensevoice_error_type"] = type(exc).__name__
@@ -193,11 +210,19 @@ class FunASRBackend:
         else:
             result.metadata["sensevoice_status"] = "available"
 
-    def _detect_auxiliary(self, audio_path: str) -> list[EmotionEvent]:
-        """从识别窗口的原生标签提取事件，保留实际窗口并允许置信度未知。"""
-        from app.analysis.transcription.vad import read_pcm
+    def _detect_auxiliary(
+        self,
+        audio_path: str,
+        *,
+        memory_audio: NormalizedAudioBuffer | None = None,
+    ) -> list[EmotionEvent]:
+        """从识别窗口的原生标签提取事件，优先复用零落盘内存音频缓冲区。"""
+        if memory_audio is not None:
+            samples = memory_audio.samples
+        else:
+            from app.analysis.transcription.vad import read_pcm
 
-        samples = read_pcm(audio_path)
+            samples = read_pcm(audio_path)
         window = settings.asr_vad_max_segment_s * 16000
         events: list[EmotionEvent] = []
         tags = {
@@ -363,11 +388,14 @@ class FunASRBackend:
         self,
         audio_path: str,
         initial_prompt: str | None = None,
+        *,
+        memory_audio: NormalizedAudioBuffer | None = None,
     ) -> ASRTranscriptResult:
         """使用 Fun-ASR-Nano 作为整段音频的主识别引擎。
 
         :param audio_path: 音频文件路径。
         :param initial_prompt: 逗号分隔的房间级热词，传给 Nano 的 ``hotwords`` 参数。
+        :param memory_audio: 可选的零落盘内存音频缓冲区，避免重复磁盘读取与临时 memmap。
         :returns: 带主引擎 provenance 与可选 SenseVoice 特征的统一结果。
         """
         from app.analysis.transcription.local_audio import transcribe_local_audio
@@ -380,6 +408,7 @@ class FunASRBackend:
             decode=lambda samples, start, end: self._transcribe_funasr_audio(
                 samples, start, end, audio_duration=end - start, hotword=initial_prompt
             ),
+            memory_audio=memory_audio,
         )
         if result.metadata["primary_invoked"]:
             result.model_catalog_id = "funasr_nano"
@@ -388,7 +417,7 @@ class FunASRBackend:
                 str(Path(self._models_dir) / "funasr_nano") if self._use_local_models else self.MODEL_ID_NANO
             )
 
-        self.add_auxiliary(result, audio_path)
+        self.add_auxiliary(result, audio_path, memory_audio=memory_audio)
         return result
 
     def transcribe_segment(self, audio_path: str, start: float, end: float) -> ASRTranscriptResult:

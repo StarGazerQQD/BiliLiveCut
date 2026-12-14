@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from app.analysis.transcription.audio_normalization import (
+    NormalizedAudioBuffer,
+    decode_asr_audio_in_memory,
     normalized_asr_audio,
     normalized_asr_audio_window,
 )
@@ -53,12 +55,15 @@ class ASRPipeline:
         audio_path: str,
         initial_prompt: str | None = None,
     ) -> ASRTranscriptResult:
-        """标准化媒体并通过所选主引擎转写。
+        """标准化媒体并通过所选主引擎转写；本地引擎直接走零落盘内存 PCM 共享。
 
         :param audio_path: 音频文件路径。
         :param initial_prompt: 热词引导。
         :returns: :class:`ASRTranscriptResult`。
         """
+        if settings.asr_primary in ("funasr_nano", "qwen3_asr"):
+            memory_audio = decode_asr_audio_in_memory(audio_path)
+            return self._transcribe_normalized(audio_path, initial_prompt, memory_audio=memory_audio)
         with normalized_asr_audio(audio_path) as normalized_path:
             return self._transcribe_normalized(normalized_path, initial_prompt)
 
@@ -69,11 +74,10 @@ class ASRPipeline:
         end_s: float,
         initial_prompt: str | None = None,
     ) -> ASRTranscriptResult:
-        """优先识别源媒体中的一个热点局部窗口。
-
-        本方法复用完整 production ASR 管线，只改变输入窗口；调用方负责将
-        结果绑定到 HotspotEvent，后台完整转写仍由后续独立任务继续。
-        """
+        """优先识别源媒体中的一个热点局部窗口；本地引擎直接走零落盘内存窗口解码。"""
+        if settings.asr_primary in ("funasr_nano", "qwen3_asr"):
+            memory_audio = decode_asr_audio_in_memory(audio_path, start_s=start_s, end_s=end_s)
+            return self._transcribe_normalized(audio_path, initial_prompt, memory_audio=memory_audio)
         with normalized_asr_audio_window(audio_path, start_s, end_s) as normalized_path:
             return self._transcribe_normalized(normalized_path, initial_prompt)
 
@@ -83,6 +87,7 @@ class ASRPipeline:
         initial_prompt: str | None = None,
         *,
         checkpoint: RemoteCheckpoint | None = None,
+        memory_audio: NormalizedAudioBuffer | None = None,
     ) -> ASRTranscriptResult:
         """识别失败时保留当前引擎的异常，明确区分设备与内容问题。"""
         from app.analysis.transcription.remote import OpenAICompatibleBackend
@@ -93,10 +98,18 @@ class ASRPipeline:
         elif name in ("funasr_nano", "qwen3_asr"):
             try:
                 if name == "funasr_nano":
-                    result = self._primary.transcribe_funasr(audio_path, initial_prompt)
+                    result = self._primary.transcribe_funasr(
+                        audio_path,
+                        initial_prompt,
+                        memory_audio=memory_audio,
+                    )
                 else:
-                    result = QwenASRBackend().transcribe(audio_path, initial_prompt)
-                    self._primary.add_auxiliary(result, audio_path)
+                    result = QwenASRBackend().transcribe(
+                        audio_path,
+                        initial_prompt,
+                        memory_audio=memory_audio,
+                    )
+                    self._primary.add_auxiliary(result, audio_path, memory_audio=memory_audio)
             except ASRDeviceError as exc:
                 if permanent_device_error(exc):
                     raise ASRUnavailableError(str(exc)) from exc

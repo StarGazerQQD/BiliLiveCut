@@ -1,20 +1,27 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
+import importlib.resources
 import tempfile
 import wave
-from functools import cache
+from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, BinaryIO
 
 import numpy as np
 
+from app.analysis.transcription.onnx_runtime import create_governed_onnx_session, governed_onnx_threads
+from app.core.config import settings
+
 if TYPE_CHECKING:
+    import onnxruntime as ort
     from numpy.typing import NDArray
     from silero_vad.sequence_vad import SileroVADSequence
 
 _load_lock = Lock()
 _BLOCK_FRAMES = 16_000 * 60
+_MAX_CACHED_SESSIONS = 4
+_session_cache: dict[tuple[int, str], SileroVADSequence] = {}
 
 
 def _read_block(stream: wave.Wave_read, frames: int) -> NDArray[np.float32]:
@@ -48,24 +55,57 @@ def read_pcm(source: str | BinaryIO) -> NDArray[np.float32]:
             return np.memmap(target, dtype=np.float32, mode="c", shape=(count,))
 
 
-@cache
-def _load_model() -> SileroVADSequence:
-    import torch
-
-    # Silero 在首次导入时改动 Torch 的全局线程数；主转写沿用用户的设置。
-    thread_count = torch.get_num_threads()
-    try:
-        from silero_vad import load_silero_vad
-    finally:
-        if torch.get_num_threads() != thread_count:
-            torch.set_num_threads(thread_count)
-    return load_silero_vad(sequence=True, sampling_rate=16000)
+def _silero_sequence_onnx_path() -> Path:
+    resource = importlib.resources.files("silero_vad.data").joinpath("silero_vad_16k_sequence.onnx")
+    return Path(str(resource))
 
 
-def speech_spans(samples: NDArray[np.float32], *, max_seconds: float = float("inf")) -> list[tuple[int, int]]:
-    """用随包的 CPU Silero 模型返回本次音频内的人声采样范围。"""
+def _build_governed_silero_sequence(session: ort.InferenceSession) -> SileroVADSequence:
+    from silero_vad.sequence_vad import DEFAULT_MAX_FRAMES, SileroVADSequence
+
+    instance = SileroVADSequence.__new__(SileroVADSequence)
+    instance.session = session
+    instance.sampling_rate = 16000
+    instance.max_frames = DEFAULT_MAX_FRAMES
+    return instance
+
+
+def _effective_vad_device(device: str | None = None) -> str:
+    if device is not None:
+        return device.strip().lower() or "cpu"
+    aux = (settings.asr_auxiliary_device or "cpu").strip().lower()
+    return aux if aux in {"dml", "directml"} else "cpu"
+
+
+def _load_model(*, threads: int | None = None, device: str | None = None) -> SileroVADSequence:
+    """加载免 PyTorch 依赖、受 ``Performance Governor`` 线程与 DirectML 策略管控的 ONNX VAD 会话。"""
+    effective_threads = governed_onnx_threads(max_threads=4) if threads is None else max(1, int(threads))
+    effective_device = _effective_vad_device(device)
+    key = (effective_threads, effective_device)
+    cached = _session_cache.get(key)
+    if cached is not None:
+        return cached
+    session, _provider = create_governed_onnx_session(
+        _silero_sequence_onnx_path(),
+        preferred_device=effective_device,
+        explicit_threads=effective_threads,
+    )
+    model = _build_governed_silero_sequence(session)
+    if len(_session_cache) >= _MAX_CACHED_SESSIONS:
+        _session_cache.pop(next(iter(_session_cache)))
+    _session_cache[key] = model
+    return model
+
+
+def speech_spans(
+    samples: NDArray[np.float32],
+    *,
+    max_seconds: float = float("inf"),
+    device: str | None = None,
+) -> list[tuple[int, int]]:
+    """使用免 Torch 的受控 ONNX Runtime Silero 序列模型返回音频内的人声采样区间。"""
     with _load_lock:
-        model = _load_model()
+        model = _load_model(device=device)
     from silero_vad.sequence_vad import get_speech_timestamps_sequence
 
     spans = get_speech_timestamps_sequence(

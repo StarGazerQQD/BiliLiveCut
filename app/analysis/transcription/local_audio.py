@@ -7,7 +7,7 @@ from dataclasses import asdict
 from typing import TYPE_CHECKING
 
 from app.analysis import asr_metrics
-from app.analysis.transcription.audio_normalization import inspect_pcm_audio
+from app.analysis.transcription.audio_normalization import NormalizedAudioBuffer, inspect_pcm_audio
 from app.analysis.transcription.models import ASRTranscriptResult
 from app.analysis.transcription.progress import report_progress
 from app.analysis.transcription.speech_evidence import confirmed_no_speech
@@ -26,10 +26,15 @@ def transcribe_local_audio(
     model_id: str,
     revision: str,
     decode: Callable[[NDArray[np.float32], float, float], ASRTranscriptResult],
+    memory_audio: NormalizedAudioBuffer | None = None,
 ) -> ASRTranscriptResult:
-    """按源文件采样点识别所有人声区间，关闭检测时按时长处理整段。"""
-    evidence = inspect_pcm_audio(path)
-    samples = read_pcm(path)
+    """按源文件采样点识别所有人声区间，优先零拷贝共享内存音频缓冲区以避免临时文件与二次 memmap。"""
+    if memory_audio is not None:
+        evidence = memory_audio.evidence
+        samples = memory_audio.samples
+    else:
+        evidence = inspect_pcm_audio(path)
+        samples = read_pcm(path)
     if len(samples) != evidence.sample_count:
         raise ValueError("读取音频期间 PCM 样本数发生变化")
     started = time.monotonic()
