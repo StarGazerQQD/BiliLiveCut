@@ -25,7 +25,7 @@ from app.analysis.interaction_index import (
     IndexState,
     edge_id,
 )
-from app.analysis.knowledge import stable_id
+from app.analysis.knowledge import Scope, Statement, create_entry, stable_id
 from app.core.file_locks import acquire_file_lock, exclusive_file_lock
 from app.db import job_store
 from app.db.entities import (
@@ -99,6 +99,8 @@ def _downgrade_current_db_to_v6_fixture(db_path: Path) -> None:
             "trg_fts_danmaku_ai",
             "trg_fts_danmaku_ad",
             "trg_fts_knowledge_ai",
+            "trg_fts_knowledge_au",
+            "trg_fts_knowledge_ad",
         ):
             conn.execute(f"DROP TRIGGER IF EXISTS {trig}")
         conn.execute(f"DROP TABLE IF EXISTS {FTS5_VIRTUAL_TABLE}")
@@ -355,6 +357,39 @@ def test_fts5_triggers_keep_realtime_writes_and_deletes_synchronized(temp_db: No
         db.delete(tr)
         db.flush()
         assert fts_search_documents(db, "无伤通关", doc_type="transcript") == []
+
+
+@pytest.mark.parametrize("version", [6, 7])
+def test_knowledge_revision_fts_round_trip(temp_db: None, version: int) -> None:
+    with get_session() as db:
+        create_entry(
+            db,
+            Scope(kind="global", key="global"),
+            Statement(topic="exampletopic", body="examplebody"),
+            [],
+            actor="test",
+        )
+        hits = fts_search_documents(db, "examplebody", doc_type="knowledge")
+        assert len(hits) == 1 and "exampletopic" in hits[0].body
+        key = hits[0].source_key
+    if version == 6:
+        _downgrade_current_db_to_v6_fixture(_db_path())
+    else:
+        with closing(sqlite3.connect(_db_path())) as conn, conn:
+            conn.execute("DROP TRIGGER trg_fts_knowledge_ad")
+            conn.execute(f"UPDATE {FTS5_VIRTUAL_TABLE} SET body='' WHERE doc_type='knowledge'")
+    init_db()
+    init_db()
+    with get_session() as db:
+        assert len(fts_search_documents(db, "exampletopic")) == 1
+        row = db.exec(select(AppSetting).where(AppSetting.key == key)).one()
+        row.value = json.dumps({"body": "legacybody"})
+        db.flush()
+        assert not fts_search_documents(db, "examplebody")
+        assert len(fts_search_documents(db, "legacybody")) == 1
+        db.delete(row)
+        db.flush()
+        assert not fts_search_documents(db, "legacybody")
 
 
 def test_unified_file_locks_reject_concurrent_handle_contention(tmp_path: Path) -> None:

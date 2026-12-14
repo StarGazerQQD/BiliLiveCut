@@ -71,11 +71,22 @@ def _exec_raw_sql(conn: object, sql: str) -> None:
 _INDEX_TRANSCRIPTS = f"""INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
     SELECT 'transcript', CAST(t.id AS TEXT), CAST(s.session_id AS TEXT), t.final_text, ''
     FROM transcripts t JOIN raw_segments s ON s.id = t.segment_id WHERE coalesce(t.final_text, '') != ''"""
+_INDEX_KNOWLEDGE = f"""INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
+    SELECT 'knowledge', key, '',
+           coalesce(json_extract(value, '$.statement.topic'), json_extract(value, '$.title'), '') || ' ' ||
+           coalesce(json_extract(value, '$.summary'), '') || ' ' ||
+           coalesce(json_extract(value, '$.statement.body'), json_extract(value, '$.body'), ''),
+           coalesce(json_extract(value, '$.actor'), '')
+      FROM app_settings WHERE key GLOB 'knowledge:v1:revision:*'"""
 
 
 def _upgrade_fts_triggers() -> None:
     """只对已经通过版本校验的旧 v7 库重建受影响的索引分区。"""
     revisions = {
+        "knowledge": (
+            ("trg_fts_knowledge_ai", "trg_fts_knowledge_au", "trg_fts_knowledge_ad"),
+            _INDEX_KNOWLEDGE,
+        ),
         "transcript": (
             (
                 "trg_fts_transcripts_ai",
@@ -188,16 +199,17 @@ def ensure_fts5_schema(conn: object) -> None:
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_knowledge_ai
             AFTER INSERT ON app_settings WHEN new.key GLOB 'knowledge:v1:revision:*' BEGIN
-                INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
-                VALUES(
-                    'knowledge',
-                    new.key,
-                    '',
-                    coalesce(json_extract(new.value, '$.title'), '') || ' ' ||
-                    coalesce(json_extract(new.value, '$.summary'), '') || ' ' ||
-                    coalesce(json_extract(new.value, '$.body'), ''),
-                    coalesce(json_extract(new.value, '$.actor'), '')
-                );
+                {_INDEX_KNOWLEDGE} AND key = new.key;
+            END""",
+        f"""CREATE TRIGGER IF NOT EXISTS trg_fts_knowledge_au
+            AFTER UPDATE OF key, value ON app_settings
+            WHEN old.key GLOB 'knowledge:v1:revision:*' OR new.key GLOB 'knowledge:v1:revision:*' BEGIN
+                DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = 'knowledge' AND source_key = old.key;
+                {_INDEX_KNOWLEDGE} AND key = new.key;
+            END""",
+        f"""CREATE TRIGGER IF NOT EXISTS trg_fts_knowledge_ad
+            AFTER DELETE ON app_settings WHEN old.key GLOB 'knowledge:v1:revision:*' BEGIN
+                DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = 'knowledge' AND source_key = old.key;
             END""",
     )
     for sql in statements:
@@ -1048,15 +1060,7 @@ def _migrate_v6_to_v7_data(conn: sqlite3.Connection) -> None:
             SELECT 'danmaku', CAST(id AS TEXT), CAST(session_id AS TEXT), coalesce(content, ''), coalesce(user, '')
               FROM danmaku WHERE coalesce(content, '') != ''"""
     )
-    conn.execute(
-        f"""INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
-            SELECT 'knowledge', key, '',
-                   coalesce(json_extract(value, '$.title'), '') || ' ' ||
-                   coalesce(json_extract(value, '$.summary'), '') || ' ' ||
-                   coalesce(json_extract(value, '$.body'), ''),
-                   coalesce(json_extract(value, '$.actor'), '')
-              FROM app_settings WHERE key GLOB 'knowledge:v1:revision:*'"""
-    )
+    conn.execute(_INDEX_KNOWLEDGE)
 
 
 def migrate_schema_incremental(
