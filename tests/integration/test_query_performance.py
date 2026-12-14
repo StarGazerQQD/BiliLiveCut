@@ -316,6 +316,32 @@ def test_streamed_jobs_preserve_owner_stable_ties_and_limit(temp_db: None, limit
     assert job_store.list_jobs(limit, owner=owner) == expected[: max(1, min(limit, 500))]
 
 
+def test_small_job_page_bounds_memory_and_ignores_migrated_duplicate(temp_db: None) -> None:
+    import tracemalloc
+
+    current = _job(9)
+    job_store.register(current)
+    with get_session() as db:
+        for i in range(600):
+            legacy = _job(i)
+            legacy["message"] = "x" * 16384
+            db.add(AppSetting(key=f"web_job:{legacy['id']}", value=json.dumps(legacy)))
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        tracemalloc.reset_peak()
+        page = job_store.list_jobs(5)
+        peak = tracemalloc.get_traced_memory()[1] - before
+    finally:
+        if not tracing:
+            tracemalloc.stop()
+    assert page[0] == current
+    assert [item["id"] for item in page] == ["job-9", "job-4", "job-14", "job-19", "job-24"]
+    assert peak < 6 * 1024 * 1024
+
+
 def test_same_timestamp_limit_keeps_insertion_order_across_index_keys(temp_db: None) -> None:
     with get_session() as db:
         for index in (99, 19, 49):

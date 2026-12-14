@@ -12,7 +12,7 @@ from weakref import WeakKeyDictionary
 
 from loguru import logger
 from pydantic import JsonValue
-from sqlalchemy import Integer, literal_column
+from sqlalchemy import Integer, exists, func, literal_column
 from sqlalchemy.engine import Engine
 from sqlmodel import Session, col, select
 
@@ -239,33 +239,32 @@ def list_jobs(limit: int = 100, *, owner: str | None = None) -> list[JobData]:
     with get_session() as db:
         is_sqlite = db.get_bind().dialect.name == "sqlite"
         position = literal_column("rowid", type_=Integer) if is_sqlite else literal_column("0", type_=Integer)
-        candidates: list[tuple[JobData, int]] = []
-        seen_ids: set[str] = set()
-        seq_base = 0
 
-        rel_rows = db.exec(select(WebJobRecord.payload_json, position)).yield_per(128)
-        try:
-            for payload_json, row_pos in rel_rows:
-                decoded = decode_job(payload_json)
-                seen_ids.add(decoded["id"])
-                seq_base = max(seq_base, int(row_pos) + 1)
-                if owner is None or decoded["owner"] == owner:
-                    candidates.append((decoded, int(row_pos)))
-        finally:
-            rel_rows.close()
+        def candidates() -> Iterator[tuple[JobData, int]]:
+            seq_base = 0
+            with db.exec(
+                select(WebJobRecord.job_id, WebJobRecord.payload_json, position).execution_options(yield_per=64)
+            ) as rows:
+                for key, raw, row_pos in rows:
+                    decoded = decode_job(raw)
+                    if key != decoded["id"]:
+                        raise ValueError("Web 作业记录编号不一致")
+                    seq_base = max(seq_base, int(row_pos) + 1)
+                    if owner is None or decoded["owner"] == owner:
+                        yield decoded, int(row_pos)
 
-        leg_rows = db.exec(select(AppSetting.value, position).where(AppSetting.key_prefix(_PREFIX))).yield_per(128)
-        try:
-            for raw_value, row_pos in leg_rows:
-                decoded = decode_job(raw_value)
-                if decoded["id"] in seen_ids:
-                    continue
-                if owner is None or decoded["owner"] == owner:
-                    candidates.append((decoded, seq_base + int(row_pos)))
-        finally:
-            leg_rows.close()
+            # 按主键查询是否已迁移，仍校验每一条历史记录，包括不可见和重复项。
+            migrated = exists().where(WebJobRecord.job_id == func.substr(AppSetting.key, len(_PREFIX) + 1))
+            legacy = select(AppSetting.key, AppSetting.value, position, migrated).where(AppSetting.key_prefix(_PREFIX))
+            with db.exec(legacy.execution_options(yield_per=64)) as rows:
+                for key, raw, row_pos, shadowed in rows:
+                    decoded = decode_job(raw)
+                    if key != _PREFIX + decoded["id"]:
+                        raise ValueError("Web 作业历史记录编号不一致")
+                    if not shadowed and (owner is None or decoded["owner"] == owner):
+                        yield decoded, seq_base + int(row_pos)
 
-        latest = nlargest(max(1, min(limit, 500)), candidates, key=lambda pair: (pair[0]["updated_at"], -pair[1]))
+        latest = nlargest(max(1, min(limit, 500)), candidates(), key=lambda pair: (pair[0]["updated_at"], -pair[1]))
         return [job for job, _ in latest]
 
 
