@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import gc
 import json
 import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -28,6 +29,7 @@ from app.sources.bilibili.client import (
     BilibiliTransportError,
     DanmakuServer,
     HttpErrorType,
+    get_wbi_cache_state,
 )
 from app.sources.registry import SourceRegistry
 from tests.integration.test_bilibili_client import _WBI_RESPONSE
@@ -45,6 +47,31 @@ def http_boundary(
 
     monkeypatch.setattr(source, "BilibiliLiveClient", Client)
     monkeypatch.setattr(danmaku, "BilibiliLiveClient", Client)
+
+
+async def test_wbi_cache_expires_with_custom_transport(monkeypatch: pytest.MonkeyPatch) -> None:
+    requests = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        assert request.url.path.endswith("/nav")
+        requests += 1
+        return httpx.Response(200, json=_WBI_RESPONSE)
+
+    http_boundary(monkeypatch, respond)
+    async with source.BilibiliLiveClient() as client:
+        scope = client._wbi_cache_scope()
+        await client._get_wbi_keys()
+        await client._get_wbi_keys()
+        assert requests == 1
+        assert get_wbi_cache_state(scope) is not None
+
+    del client
+    gc.collect()
+    assert get_wbi_cache_state(scope) is None
+    async with source.BilibiliLiveClient() as other:
+        await other._get_wbi_keys()
+        assert requests == 2
 
 
 def anonymous_socket_boundary(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:

@@ -22,6 +22,8 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 from enum import Enum
+from uuid import uuid4
+from weakref import WeakKeyDictionary, finalize
 
 import httpx
 from loguru import logger
@@ -265,8 +267,9 @@ class WbiDailyCacheState:
     updated_at: float = 0.0
 
 
-_WBI_CACHE_LOCK = threading.Lock()
+_WBI_CACHE_LOCK = threading.RLock()
 _WBI_DAILY_CACHES: dict[str, WbiDailyCacheState] = {}
+_WBI_TRANSPORT_SCOPES: WeakKeyDictionary[object, str] = WeakKeyDictionary()
 _WBI_INVALIDATION_ERRORS = frozenset(
     {
         HttpErrorType.RISK_CONTROL,
@@ -280,6 +283,11 @@ def clear_wbi_cache() -> None:
     """清空进程内全部 WBI 日内密钥与时钟偏差缓存。"""
     with _WBI_CACHE_LOCK:
         _WBI_DAILY_CACHES.clear()
+
+
+def _discard_wbi_scope(scope: str) -> None:
+    with _WBI_CACHE_LOCK:
+        _WBI_DAILY_CACHES.pop(scope, None)
 
 
 def get_wbi_cache_state(scope: str = "network") -> WbiDailyCacheState | None:
@@ -320,7 +328,15 @@ class BilibiliLiveClient:
         transport = getattr(self._client, "_transport", None)
         if isinstance(transport, httpx.AsyncHTTPTransport):
             return "network"
-        return f"transport:{id(transport)}"
+        # 自定义传输释放时同时清除缓存，防止后续传输复用同一对象地址。
+        owner = transport if transport is not None else self
+        with _WBI_CACHE_LOCK:
+            scope = _WBI_TRANSPORT_SCOPES.get(owner)
+            if scope is None:
+                scope = f"transport:{uuid4().hex}"
+                _WBI_TRANSPORT_SCOPES[owner] = scope
+                finalize(owner, _discard_wbi_scope, scope)
+            return scope
 
     @property
     def server_clock_offset_s(self) -> float:
