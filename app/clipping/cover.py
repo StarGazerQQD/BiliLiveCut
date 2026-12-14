@@ -233,6 +233,74 @@ def _export_selected_jpeg(video_path: Path, ts: float, cover_path: Path) -> bool
         return False
 
 
+def _probe_duration(video_path: str | Path) -> float:
+    """兼容单文件时长探测辅助入口，直接复用 ``_probe_video_meta``。"""
+    vp = Path(video_path)
+    if not vp.is_file():
+        return 0.0
+    duration_s, _w, _h = _probe_video_meta(vp)
+    return duration_s if math.isfinite(duration_s) and duration_s > 0 else 0.0
+
+
+def _decode_image_to_gray(image_path: str | Path) -> tuple[bytes, int, int] | None:
+    """将本地单张图片解码为 8-bit 灰度裸流，供文件级单测与诊断复用同一套 SIMD 指标核。"""
+    p = Path(image_path)
+    if not p.is_file():
+        return None
+    try:
+        from PIL import Image as PILImage
+
+        with PILImage.open(p) as img:
+            gray = img.convert("L")
+            width, height = gray.size
+            if width <= 0 or height <= 0:
+                return None
+            return gray.tobytes(), width, height
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import cv2
+
+        arr = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
+        if arr is None or arr.ndim != 2:
+            return None
+        height, width = arr.shape
+        return arr.tobytes(), int(width), int(height)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _detect_blur(image_path: str | Path) -> float:
+    """单张图片模糊度评分兼容辅助函数（复用 Rust ``batch_grayscale_frame_metrics``）。"""
+    decoded = _decode_image_to_gray(image_path)
+    if decoded is None:
+        return 0.0
+    raw, width, height = decoded
+    if width < 3 or height < 3:
+        return 0.0
+    metrics = batch_grayscale_frame_metrics(raw, width, height)
+    return float(metrics[0][1]) if metrics else 0.0
+
+
+def _detect_brightness(image_path: str | Path) -> float:
+    """单张图片平均亮度兼容辅助函数（复用 Rust ``batch_grayscale_frame_metrics``）。"""
+    decoded = _decode_image_to_gray(image_path)
+    if decoded is None:
+        return 0.0
+    raw, width, height = decoded
+    metrics = batch_grayscale_frame_metrics(raw, width, height)
+    return float(metrics[0][0]) if metrics else 0.0
+
+
+def _detect_face_score(image_path: str | Path) -> float:
+    """单张图片人脸评分兼容辅助函数（无 cv2 或文件缺失时返回中性/零分）。"""
+    decoded = _decode_image_to_gray(image_path)
+    if decoded is None:
+        return 0.5 if _cached_face_cascade() is None else 0.0
+    raw, width, height = decoded
+    return _detect_face_score_gray(raw, width, height)
+
+
 def extract_cover_candidates(
     video_path: str | Path,
     count: int = 5,

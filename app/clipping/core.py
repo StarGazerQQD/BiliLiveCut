@@ -1247,6 +1247,7 @@ def _run_ffmpeg_clip(
     :raises RuntimeError: FFmpeg 失败时。
     """
     af, vf = _clip_filters(options, srt_path, cut_offset, duration, danmaku_path)
+    has_audio = _concat_has_audio_stream(concat_list, None, cancel_check)
 
     cmd = [
         settings.ffmpeg_path,
@@ -1264,16 +1265,13 @@ def _run_ffmpeg_clip(
         "-t",
         f"{duration:.3f}",
     ]
-    if af:
+    if af and has_audio:
         cmd += ["-af", af]
     if vf:
         cmd += ["-vf", vf]
     cmd += [
         *options.video_encoding_args(),
-        "-c:a",
-        "aac",
-        "-b:a",
-        "160k",
+        *(["-c:a", "aac", "-b:a", "160k"] if has_audio else ["-an"]),
         "-movflags",
         "+faststart",
         "-y",
@@ -1340,6 +1338,28 @@ def _media_has_audio_stream(path: Path, cancel_check: Callable[[], bool] | None)
         return probe_concat_media(str(path), cancel_check)[3]
     except Exception:  # noqa: BLE001
         return True
+
+
+def _concat_has_audio_stream(
+    concat_list: Path,
+    fallback_main_file: Path | None,
+    cancel_check: Callable[[], bool] | None,
+) -> bool:
+    """直接探测 concat 清单引用的原始录制分段是否具备连续音轨（避免被标题卡合成静音误导）。"""
+    if concat_list.is_file():
+        segment_paths: list[Path] = []
+        for raw_line in concat_list.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if line.startswith("file '") and line.endswith("'"):
+                unescaped = line[6:-1].replace("'\\''", "'")
+                candidate = Path(unescaped)
+                if candidate.is_file():
+                    segment_paths.append(candidate)
+        if segment_paths:
+            return all(_media_has_audio_stream(seg, cancel_check) for seg in segment_paths)
+    if fallback_main_file is not None:
+        return _media_has_audio_stream(fallback_main_file, cancel_check)
+    return True
 
 
 def _build_single_pass_variants_filtergraph(
@@ -1429,7 +1449,7 @@ def _render_variants_single_pass(
 ) -> list[ClipVariant]:
     """在单次 FFmpeg 解码与前处理流水线中同时编码全部派生变体。"""
     main_file = resolve_storage_path(clip.file_path)
-    has_audio = _media_has_audio_stream(main_file, cancel_check)
+    has_audio = _concat_has_audio_stream(concat_list, main_file, cancel_check)
     filtergraph = _build_single_pass_variants_filtergraph(
         specs,
         options,

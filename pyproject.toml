@@ -183,6 +183,9 @@ addopts = "--tb=short -q"
 markers = [
     "unit: Unit tests (fast, no IO)",
     "integration: Integration tests (moderate speed, some IO)",
+    "matrix: Cross-module state combination matrix tests (media, upgrade, governor)",
+    "native_abi: Native Rust abi3-py311 binary and stale ABI governance tests",
+    "resource_governor: Tunable host performance governor coexistence tests",
     "artifact: Artifact tests (requires built EXE/ZIP)",
     "windows: Windows-only tests",
     "offline: Offline / no-network tests",

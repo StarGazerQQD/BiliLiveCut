@@ -7,12 +7,14 @@
 
 from __future__ import annotations
 
+import importlib.machinery
 import logging
 import os
+import sys
 from collections.abc import Sequence
 from datetime import datetime as _dt
 from functools import lru_cache
-from importlib.util import find_spec
+from importlib.util import find_spec, module_from_spec, spec_from_loader
 from math import isfinite
 from pathlib import Path
 from typing import Any, TypedDict
@@ -33,8 +35,42 @@ class ClusterItem(TypedDict, total=False):
 _logger = logging.getLogger(__name__)
 
 
-# 统一 Rust 原生扩展：承载全部文本匹配、精确重复检测（静态链接 libsais）、音频数值/基线/SRT、
-# Unicode ASR 规范化、词项新颖度、代表弹幕统计以及有界 rayon 并行聚类矩阵。
+def _find_windows_abi3_pyd() -> Path | None:
+    """在 Windows Python 3.11+ 下定位 ``_rust_speedups.abi3.pyd`` 单二进制跨版本产物。"""
+    if sys.platform != "win32" or sys.version_info < (3, 11):
+        return None
+    pkg = sys.modules.get("app.accelerators")
+    search_paths = getattr(pkg, "__path__", None) or [str(Path(__file__).resolve().parent)]
+    for entry in search_paths:
+        candidate = Path(entry) / "_rust_speedups.abi3.pyd"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _load_windows_abi3_module(binary_path: Path) -> Any:
+    """使用标准扩展加载器载入 ``_rust_speedups.abi3.pyd`` 并注册至 ``sys.modules``。"""
+    fullname = "app.accelerators._rust_speedups"
+    loader = importlib.machinery.ExtensionFileLoader(fullname, str(binary_path))
+    spec = spec_from_loader(fullname, loader)
+    if spec is None:
+        raise ImportError(f"无法为 {binary_path} 创建扩展模块规范")
+    module = module_from_spec(spec)
+    sys.modules[fullname] = module
+    try:
+        loader.exec_module(module)
+    except Exception:
+        sys.modules.pop(fullname, None)
+        raise
+    pkg = sys.modules.get("app.accelerators")
+    if pkg is not None:
+        pkg._rust_speedups = module
+    return module
+
+
+# 统一 Rust 原生扩展（PyO3 abi3-py311 稳定 ABI）：承载全部文本匹配、精确重复检测（静态链接 libsais）、
+# 音频数值/基线/SRT、Unicode ASR 规范化、词项新颖度、代表弹幕统计、灰度图像指标、弹幕 ASS 排版与有界 rayon 并行核。
+_rust_origin: str | None = None
 try:
     _rust_spec = find_spec("app.accelerators._rust_speedups")
 except ModuleNotFoundError as exc:
@@ -42,16 +78,40 @@ except ModuleNotFoundError as exc:
         raise
     _rust_spec = None
 
-if _rust_spec is None:
-    _rust_backend = None
-    _logger.info("加速模块(Rust): 使用 Python 参考实现")
-elif Path(_rust_spec.origin or "").name.lower() in {"_rust_speedups.pyd", "_rust_speedups.so"}:
-    _rust_backend = None
-    _logger.warning("忽略缺少 Python ABI 标识的旧 Rust 扩展，请用当前解释器重新构建")
-else:
+if _rust_spec is not None and Path(_rust_spec.origin or "").name.lower() not in {
+    "_rust_speedups.pyd",
+    "_rust_speedups.so",
+}:
     import app.accelerators._rust_speedups as _rust_backend  # type: ignore[import]
 
-    _logger.info("加速模块(Rust): 已加载 app.accelerators._rust_speedups")
+    _rust_origin = str(_rust_spec.origin or "")
+    _logger.info("加速模块(Rust): 已加载 app.accelerators._rust_speedups (%s)", Path(_rust_origin).name)
+else:
+    _win_abi3 = _find_windows_abi3_pyd()
+    if _win_abi3 is not None:
+        _rust_backend = _load_windows_abi3_module(_win_abi3)
+        _rust_origin = str(_win_abi3)
+        _logger.info("加速模块(Rust/abi3): 已加载 %s", _win_abi3.name)
+    else:
+        _rust_backend = None
+        if _rust_spec is not None:
+            _logger.warning("忽略缺少 Python ABI 标识的旧 Rust 扩展，请用当前解释器重新构建")
+        else:
+            _logger.info("加速模块(Rust): 使用 Python 参考实现")
+
+
+def get_native_abi_info() -> dict[str, Any]:
+    """返回当前加载的原生加速后端 ABI 与产物诊断信息。"""
+    origin_name = Path(_rust_origin).name if _rust_origin else None
+    is_abi3_named = bool(origin_name and (".abi3." in origin_name.lower()))
+    return {
+        "backend": "Rust" if _rust_backend is not None else "python",
+        "origin": _rust_origin,
+        "artifact_name": origin_name,
+        "abi3_named": is_abi3_named,
+        "python_version": f"{sys.version_info.major}.{sys.version_info.minor}",
+    }
+
 
 if _rust_backend is not None:
     _native_sentiment_statistics = _rust_backend.danmaku_sentiment_statistics

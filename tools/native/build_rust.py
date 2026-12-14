@@ -51,12 +51,53 @@ def _configure_console_encoding() -> None:
 
 
 def _extension_suffix() -> str:
-    """未启用 abi3 的扩展必须使用构建解释器的完整 ABI 后缀。"""
+    """返回构建解释器的完整 ABI 扩展后缀。"""
     suffix = sysconfig.get_config_var("EXT_SUFFIX")
     ending = ".pyd" if sys.platform == "win32" else ".so"
     if not isinstance(suffix, str) or not suffix.endswith(ending) or suffix == ending:
         raise RuntimeError(f"无法确定 Rust 扩展 ABI 后缀，EXT_SUFFIX={suffix!r}")
     return suffix
+
+
+def abi3_extension_suffix(platform: str | None = None) -> str:
+    """返回 Python 3.11+ Stable ABI (``abi3-py311``) 单二进制跨版本扩展后缀。"""
+    current_platform = sys.platform if platform is None else platform
+    return ".abi3.pyd" if current_platform == "win32" else ".abi3.so"
+
+
+_LEGACY_NATIVE_PREFIXES = (
+    "_speedups.",
+    "_repeat_speedups.",
+    "_cython_speedups.",
+)
+
+
+def prune_stale_native_artifacts(
+    destination_dir: Path,
+    *,
+    keep_names: set[str] | None = None,
+) -> list[Path]:
+    """清理升级目录中遗留的旧多构建链扩展与过时 ABI 二进制，根除升级残留错配。"""
+    if not destination_dir.is_dir():
+        return []
+    keep = set(keep_names or ())
+    removed: list[Path] = []
+    for entry in sorted(destination_dir.iterdir()):
+        if not entry.is_file():
+            continue
+        name = entry.name
+        lower = name.lower()
+        if not (lower.endswith(".pyd") or lower.endswith(".so")):
+            continue
+        if name in keep:
+            continue
+        if lower in {"_rust_speedups.pyd", "_rust_speedups.so"} or lower.startswith(_LEGACY_NATIVE_PREFIXES):
+            entry.unlink(missing_ok=True)
+            removed.append(entry)
+        elif keep and lower.startswith("_rust_speedups."):
+            entry.unlink(missing_ok=True)
+            removed.append(entry)
+    return removed
 
 
 def _library_filename(platform: str | None = None) -> str:
@@ -152,10 +193,17 @@ def _build_environment() -> dict[str, str]:
     return env
 
 
-def build(target_dir: Path | None = None) -> bool:
+def build(
+    target_dir: Path | None = None,
+    *,
+    abi3: bool = False,
+    prune_stale: bool = False,
+) -> bool:
     """编译 Rust 扩展并复制到目标目录。
 
     :param target_dir: 可选输出目录；省略时写入默认 ``app/accelerators``。
+    :param abi3: 为 True 时输出跨 Python 3.11+ 通用的 ``.abi3.pyd`` / ``.abi3.so`` 文件名。
+    :param prune_stale: 为 True 时一并清理目标目录中旧多语言扩展与不匹配的旧 ABI 产物。
     :returns: True 如果编译成功。
     """
     destination_dir = TARGET_DIR if target_dir is None else Path(target_dir)
@@ -186,7 +234,7 @@ def build(target_dir: Path | None = None) -> bool:
     print("  [build_rust] 编译成功")
 
     # 使用精确文件名，不接受旧平台产物或 Cargo 生成的 .d 文本清单。
-    ext = _extension_suffix()
+    ext = abi3_extension_suffix() if abi3 else _extension_suffix()
     target = RUST_SRC / (env.get("CARGO_TARGET_DIR") or "target")
     src = target / "release" / _library_filename()
     if not src.is_file():
@@ -198,6 +246,8 @@ def build(target_dir: Path | None = None) -> bool:
     shutil.copy2(src, dst)
     for legacy in ("_rust_speedups.pyd", "_rust_speedups.so"):
         (destination_dir / legacy).unlink(missing_ok=True)
+    if prune_stale:
+        prune_stale_native_artifacts(destination_dir, keep_names={dst.name})
     print(f"  [build_rust] 复制: {src.name} → {dst}")
     print("  [build_rust] Rust 扩展已就绪 [OK]")
     return True
@@ -223,6 +273,8 @@ def main() -> int:
         return 1
 
     target_override: Path | None = None
+    use_abi3 = "--abi3" in sys.argv
+    prune_stale = "--prune-stale" in sys.argv
     for idx, arg in enumerate(sys.argv[1:], start=1):
         if arg == "--target-dir":
             if idx + 1 >= len(sys.argv):
@@ -232,7 +284,7 @@ def main() -> int:
         elif arg.startswith("--target-dir="):
             target_override = Path(arg.split("=", 1)[1])
 
-    if not build(target_override):
+    if not build(target_override, abi3=use_abi3, prune_stale=prune_stale):
         return 1
 
     print("\n  [build_rust] 完成。启动项目即可享受 Rust 加速。")
