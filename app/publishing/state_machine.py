@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import UTC, datetime
 
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from app.db.entities import (
     ClipStatus,
@@ -22,8 +22,8 @@ from app.db.entities import (
 )
 
 # ── 标准跨表写锁与实体获取顺序 ──────────────────────────────────────────
-# 所有发布写事务在 SQLite 上先获取 BEGIN IMMEDIATE 写锁，再按以下固定顺序读取/修改聚合实体，
-# 消除准备、提交、对账恢复与页面人工确认之间的锁序反转风险。
+# SQLite 先获取 BEGIN IMMEDIATE 写锁，同一发布聚合按以下顺序装载实体。
+# 标量定位、事务外只读快照和 ORM 刷新语句不代表额外的行锁。
 PUBLISH_LOCK_ORDER: tuple[str, ...] = (
     "sqlite_immediate_write",
     "final_clips",
@@ -151,6 +151,36 @@ def begin_publish_write_transaction(db: Session) -> None:
     """按统一锁序起点在 SQLite 连接上开启 BEGIN IMMEDIATE 写事务。"""
     if db.get_bind().dialect.name == "sqlite":
         db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+
+
+def load_publish_upload(db: Session, task_id: int) -> tuple[FinalClip | None, UploadTask | None]:
+    """保留缺失成片时登记任务错误的能力。"""
+    row = db.exec(
+        select(FinalClip, UploadTask)
+        .select_from(UploadTask)
+        .outerjoin(FinalClip, FinalClip.id == UploadTask.clip_id)
+        .where(UploadTask.id == task_id)
+    ).one_or_none()
+    return (row[0], row[1]) if row is not None else (None, None)
+
+
+def load_publish_attempt(
+    db: Session,
+    token: str,
+    generation: int | None = None,
+) -> tuple[FinalClip | None, UploadTask | None, UploadAttempt | None]:
+    """按尝试归属读取回执，旧代次仍可核对，歧义记录禁止任取一条。"""
+    query = (
+        select(FinalClip, UploadTask, UploadAttempt)
+        .select_from(UploadAttempt)
+        .outerjoin(FinalClip, FinalClip.id == UploadAttempt.clip_id)
+        .outerjoin(UploadTask, UploadTask.id == UploadAttempt.upload_task_id)
+        .where(UploadAttempt.attempt_token == token)
+    )
+    if generation is not None:
+        query = query.where(UploadAttempt.publish_generation == generation)
+    row = db.exec(query).one_or_none()
+    return (row[0], row[1], row[2]) if row is not None else (None, None, None)
 
 
 def can_transition_clip(current: str, target: str) -> bool:

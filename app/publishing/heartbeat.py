@@ -6,11 +6,12 @@ from threading import Event, Thread
 
 from loguru import logger
 from sqlalchemy.exc import SQLAlchemyError
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 from app.db import session as database
-from app.db.entities import AppSetting, UploadAttempt, UploadTask
+from app.db.entities import AppSetting, UploadAttempt
 from app.publishing.execution import UploadExecution, read_execution
+from app.publishing.state_machine import begin_publish_write_transaction, load_publish_attempt
 
 _POLL_S = 5.0
 
@@ -55,15 +56,8 @@ class UploadHeartbeat:
 
     def _renew(self) -> bool:
         with Session(self.engine) as db:
-            if db.get_bind().dialect.name == "sqlite":
-                db.connection().exec_driver_sql("BEGIN IMMEDIATE")
-            attempt = db.exec(
-                select(UploadAttempt).where(
-                    UploadAttempt.attempt_token == self.token,
-                    UploadAttempt.publish_generation == self.generation,
-                )
-            ).first()
-            upload = db.get(UploadTask, attempt.upload_task_id) if attempt is not None else None
+            begin_publish_write_transaction(db)
+            _, upload, attempt = load_publish_attempt(db, self.token, self.generation)
             if (
                 attempt is None
                 or attempt.status != "in_progress"

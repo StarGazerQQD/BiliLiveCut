@@ -18,6 +18,7 @@ from app.db.entities import (
     TaskStatus,
     UploadAttempt,
     UploadStatus,
+    UploadTask,
 )
 from app.db.entities import SegmentStatus as OldStatus
 from app.db.session import get_session
@@ -124,7 +125,7 @@ def recover_stale() -> None:
             # 发布任务特殊处理: 检查 UploadAttempt
             if task.stage == TaskStatus.PUBLISHING and task.clip_id is not None:
                 last_attempt = db.exec(
-                    select(UploadAttempt)
+                    select(UploadAttempt.attempt_token, UploadAttempt.status)
                     .where(
                         UploadAttempt.clip_id == task.clip_id,
                     )
@@ -352,16 +353,18 @@ def recover_stale_upload_attempts() -> int:
     threshold = datetime.now(UTC) - timedelta(seconds=settings.upload_attempt_stale_s)
 
     with get_session() as db:
-        if db.get_bind().dialect.name == "sqlite":
-            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        begin_publish_write_transaction(db)
         stale_attempts = db.exec(
-            select(UploadAttempt).where(
+            select(UploadTask, UploadAttempt)
+            .select_from(UploadAttempt)
+            .outerjoin(UploadTask, UploadTask.id == UploadAttempt.upload_task_id)
+            .where(
                 UploadAttempt.status.in_(["prepared", "in_progress"]),
             )
         ).all()
 
         recovered = 0
-        for attempt in stale_attempts:
+        for upload_task, attempt in stale_attempts:
             activity = last_activity(db, attempt)
             if (
                 activity is None
@@ -375,9 +378,6 @@ def recover_stale_upload_attempts() -> int:
             attempt.error_type = "stale_timeout"
             attempt.error_message = f"Attempt stale after {settings.upload_attempt_stale_s}s"
             db.add(attempt)
-            from app.db.entities import UploadTask
-
-            upload_task = db.get(UploadTask, attempt.upload_task_id)
             if upload_task is not None and upload_task.publish_generation == attempt.publish_generation:
                 upload_task.status = attempt.status
                 upload_task.claimed_by = None
@@ -423,7 +423,7 @@ def complete_confirmed_publication(task: SegmentTask) -> bool:
 @media_reference_scope()
 def sync_segment_task_from_attempt() -> int:
     """使用最新尝试或已确认成功的证据，同步上传、成片及全部相关发布任务。"""
-    from app.db.entities import ClipStatus, FinalClip, UploadTask
+    from app.db.entities import ClipStatus, FinalClip
     from app.pipeline.stage_result import mark_failed
 
     synced = 0
@@ -470,18 +470,20 @@ def sync_segment_task_from_attempt() -> int:
             .scalar_subquery()
         )
         attempts = db.exec(
-            select(UploadAttempt).where(
+            select(FinalClip, UploadTask, UploadAttempt)
+            .select_from(UploadAttempt)
+            .outerjoin(FinalClip, FinalClip.id == UploadAttempt.clip_id)
+            .outerjoin(UploadTask, UploadTask.id == UploadAttempt.upload_task_id)
+            .where(
                 UploadAttempt.id.in_(select(latest).select_from(targets)),
                 UploadAttempt.status.in_(
                     [UploadStatus.SUCCESS, UploadStatus.RECONCILIATION_REQUIRED, "failed_permanent"]
                 ),
             )
         ).all()
-        for attempt in attempts:
-            clip = db.get(FinalClip, attempt.clip_id)
+        for clip, upload, attempt in attempts:
             if clip is not None and clip.status == ClipStatus.PUBLISHED and attempt.status != UploadStatus.SUCCESS:
                 continue
-            upload = db.get(UploadTask, attempt.upload_task_id)
             if upload is not None and upload.publish_generation != attempt.publish_generation:
                 if attempt.status != UploadStatus.SUCCESS:
                     continue

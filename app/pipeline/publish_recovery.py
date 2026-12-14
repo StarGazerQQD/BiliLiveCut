@@ -9,10 +9,9 @@ import logging
 from datetime import UTC, datetime
 
 from sqlalchemy.exc import SQLAlchemyError
-from sqlmodel import select
 
 from app.core.media_usage import media_reference_scope
-from app.db.entities import ClipStatus, FinalClip, UploadAttempt, UploadStatus, UploadTask
+from app.db.entities import ClipStatus, UploadStatus
 from app.db.session import get_session
 from app.publishing.journal import mark_replayed, read_pending_entries
 from app.publishing.state_machine import (
@@ -20,6 +19,7 @@ from app.publishing.state_machine import (
     can_transition_attempt,
     can_transition_clip,
     can_transition_upload_task,
+    load_publish_attempt,
     transition_clip_published,
     transition_upload_task,
 )
@@ -68,12 +68,7 @@ def recover_publish_results() -> int:
         try:
             with get_session() as db:
                 begin_publish_write_transaction(db)
-                attempt = db.exec(
-                    select(UploadAttempt).where(
-                        UploadAttempt.attempt_token == attempt_token,
-                        UploadAttempt.publish_generation == generation,
-                    )
-                ).first()
+                clip, upload_task, attempt = load_publish_attempt(db, attempt_token, generation)
 
                 if attempt is None:
                     _logger.warning("journal_attempt_not_found: token=%s gen=%s", attempt_token, generation)
@@ -105,8 +100,6 @@ def recover_publish_results() -> int:
                 newly_recovered = attempt.status != UploadStatus.SUCCESS
 
                 # 按 FinalClip -> UploadTask -> UploadAttempt 标准锁序更新
-                clip = db.get(FinalClip, attempt.clip_id)
-                upload_task = db.get(UploadTask, attempt.upload_task_id)
                 if clip is not None and can_transition_clip(clip.status, ClipStatus.PUBLISHED):
                     transition_clip_published(clip)
                     db.add(clip)

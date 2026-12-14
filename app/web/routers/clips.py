@@ -99,15 +99,15 @@ def confirm_manual_upload(
     from app.db.session import get_session
     from app.pipeline.stale_recovery import complete_confirmed_publication
     from app.publishing.state_machine import (
+        begin_publish_write_transaction,
         can_transition_attempt,
         is_publish_chain_busy,
         transition_clip_published,
         transition_upload_task,
     )
-    from app.web.services.review_workflow import begin_review_write
 
     with get_session() as db:
-        begin_review_write(db)
+        begin_publish_write_transaction(db)
         clip = db.get(FinalClip, clip_id)
         if clip is None:
             raise HTTPException(status_code=404, detail="切片不存在")
@@ -115,9 +115,9 @@ def confirm_manual_upload(
             raise HTTPException(status_code=409, detail="已拒绝的成片不能确认投稿")
         from sqlmodel import select as _sel
 
-        tasks = db.exec(_sel(SegmentTask).where(SegmentTask.clip_id == clip_id)).all()
         uploads = db.exec(_sel(UploadTask).where(UploadTask.clip_id == clip_id)).all()
         attempts = db.exec(_sel(UploadAttempt).where(UploadAttempt.clip_id == clip_id)).all()
+        tasks = db.exec(_sel(SegmentTask).where(SegmentTask.clip_id == clip_id)).all()
         if is_publish_chain_busy(tasks, uploads, attempts):
             raise HTTPException(status_code=409, detail="成片正在处理，不能确认手动投稿")
         submission_id = (submission_id or "").strip() or None

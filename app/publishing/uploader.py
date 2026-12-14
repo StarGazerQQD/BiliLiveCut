@@ -449,13 +449,13 @@ def process_upload_task(
     from app.publishing.state_machine import (
         begin_publish_write_transaction,
         is_claimable_upload_task,
+        load_publish_upload,
     )
 
     _resume_skipped_upload(task_id)
     with get_session() as db:
-        if job_attempt is not None:
-            begin_publish_write_transaction(db)
-        task = db.get(UploadTask, task_id)
+        begin_publish_write_transaction(db)
+        clip, task = load_publish_upload(db, task_id)
         if task is None:
             raise ValueError(f"上传任务不存在: id={task_id}")
         retry_generation = (
@@ -476,7 +476,6 @@ def process_upload_task(
                 ).first()
                 bind_upload_job(db, job_attempt, task, previous)
             return task
-        clip = db.get(FinalClip, task.clip_id)
         if clip is None:
             if job_attempt is not None:
                 from app.db.job_store import require_running
@@ -496,8 +495,7 @@ def process_upload_task(
 
         # 本地清单写入很短且可幂等重做；同事务领取和完成，进程退出自动回滚。
         with get_session() as db:
-            if db.get_bind().dialect.name == "sqlite":
-                db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            begin_publish_write_transaction(db)
             claimed = _atomic_claim_upload_task(db, task_id, f"manual-{uuid4().hex}", retry_generation=retry_generation)
             current = db.get(UploadTask, task_id)
             assert current is not None

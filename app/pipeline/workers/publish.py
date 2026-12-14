@@ -44,6 +44,8 @@ from app.publishing.state_machine import (
     can_transition_clip,
     can_transition_upload_task,
     is_claimable_upload_task,
+    load_publish_attempt,
+    load_publish_upload,
     normalize_attempt_outcome,
     transition_clip_published,
     transition_upload_task,
@@ -136,8 +138,9 @@ def _completed_upload(
     job_attempt: JobAttempt | None = None,
 ) -> dict[str, object] | None:
     """恢复实际成功回执，仅核对归属及租约，不重新要求发送资格。"""
-    success = db.exec(
-        select(UploadAttempt)
+    receipt = db.exec(
+        select(UploadTask, UploadAttempt)
+        .select_from(UploadAttempt)
         .join(UploadTask, UploadTask.id == UploadAttempt.upload_task_id)
         .where(
             UploadAttempt.clip_id == clip_id,
@@ -147,8 +150,9 @@ def _completed_upload(
             UploadAttempt.remote_id != "",
         )
     ).first()
-    if success is None:
+    if receipt is None:
         return None
+    upload_task, success = receipt
     if task_lease is not None:
         if not still_owns_lease(db, task_lease):
             return {"error": "lease lost before receipt recovery", "permanent": False}
@@ -159,8 +163,6 @@ def _completed_upload(
     if job_attempt is not None:
         from app.publishing.job_recovery import bind_upload_job
 
-        upload_task = db.get(UploadTask, success.upload_task_id)
-        assert upload_task is not None
         bind_upload_job(db, job_attempt, upload_task, success)
     return {
         "attempt_id": success.id,
@@ -187,19 +189,20 @@ def prepare_upload_attempt(
     from app.publishing.uploader import precheck_clip
 
     with get_session() as db:
-        snapshot = db.get(UploadTask, upload_task_id)
+        if job_attempt is not None:
+            begin_publish_write_transaction(db)
+        clip_snapshot, snapshot = load_publish_upload(db, upload_task_id)
         if snapshot is not None:
             completed = _completed_upload(db, snapshot.clip_id, task_lease=task_lease, job_attempt=job_attempt)
             if completed is not None:
                 return completed
-        clip_snapshot = db.get(FinalClip, snapshot.clip_id) if snapshot else None
     precheck = precheck_clip(clip_snapshot.id) if clip_snapshot is not None else None
     file_proof = UploadFile.inspect(clip_snapshot.file_path) if precheck is not None and precheck.ok else None
     prepared_fingerprint = file_proof.fingerprint(clip_snapshot) if file_proof is not None else None
     validation = media_validation_scope(task_id=task_lease.task_id) if task_lease else nullcontext()
     with validation, get_session() as db:
         begin_publish_write_transaction(db)
-        upload_task = db.get(UploadTask, upload_task_id)
+        clip, upload_task = load_publish_upload(db, upload_task_id)
         if upload_task is None:
             return {"error": "上传任务不存在", "permanent": True}
         clip_id = upload_task.clip_id
@@ -211,7 +214,7 @@ def prepare_upload_attempt(
             if error:
                 return {"error": error, "permanent": True}
         blocked = db.exec(
-            select(UploadAttempt).where(
+            select(UploadAttempt.id).where(
                 UploadAttempt.clip_id == clip_id,
                 UploadAttempt.status.in_(sorted(BLOCKING_ATTEMPT_STATUSES)),
             )
@@ -225,7 +228,6 @@ def prepare_upload_attempt(
         )
         if not is_claimable_upload_task(upload_task, retry_generation=retry_generation):
             return {"error": f"上传任务不能领取: {upload_task.status}", "permanent": True}
-        clip = db.get(FinalClip, clip_id)
         if clip is None:
             upload_task.status = "failed_permanent"
             upload_task.last_error = "切片不存在"
@@ -305,25 +307,28 @@ def prepare_publish_attempt(lease: TaskLease) -> dict[str, Any]:
             if completed is not None:
                 return completed
     with media_validation_scope(task_id=lease.task_id), get_session() as db:
-        if db.get_bind().dialect.name == "sqlite":
-            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        if not still_owns_lease(db, lease):
-            return {"error": "lease lost before prepare", "permanent": False}
-        task = db.get(SegmentTask, lease.task_id)
-        if task is None or task.clip_id is None:
+        begin_publish_write_transaction(db)
+        clip_id = db.exec(select(SegmentTask.clip_id).where(SegmentTask.id == lease.task_id)).first()
+        if clip_id is None:
+            if not still_owns_lease(db, lease):
+                return {"error": "lease lost before prepare", "permanent": False}
             return {"error": "任务不存在或缺少 clip_id", "permanent": True}
-        completed = _completed_upload(db, task.clip_id, task_lease=lease)
+        clip = db.get(FinalClip, clip_id)
+        completed = _completed_upload(db, clip_id, task_lease=lease)
         if completed is not None:
             return completed
-        error = _publish_source_error(db, lease, task.clip_id)
-        if error:
-            return {"error": error, "permanent": True}
-        clip_id = task.clip_id
         upload_task = db.exec(
             select(UploadTask)
             .where(UploadTask.clip_id == clip_id, UploadTask.uploader == get_uploader().name)
             .order_by(UploadTask.id)
         ).first()
+        if not still_owns_lease(db, lease):
+            return {"error": "lease lost before prepare", "permanent": False}
+        if clip is None:
+            return {"error": "成片与发布任务来源不一致", "permanent": True}
+        error = _publish_source_error(db, lease, clip_id)
+        if error:
+            return {"error": error, "permanent": True}
     if upload_task is None:
         upload_task = enqueue_upload(clip_id)
     if upload_task.id is None:
@@ -356,9 +361,8 @@ def execute_remote_upload(
             preflight_error = safe_exception_summary(exc)
     validation = media_validation_scope(task_id=task_lease.task_id) if task_lease else nullcontext()
     with validation, get_session() as db:
-        if db.get_bind().dialect.name == "sqlite":
-            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        attempt = db.exec(select(UploadAttempt).where(UploadAttempt.attempt_token == attempt_token)).first()
+        begin_publish_write_transaction(db)
+        clip, upload_task, attempt = load_publish_attempt(db, attempt_token)
         if attempt is None:
             return {"error": "attempt not found", "permanent": True}
         base = {
@@ -371,8 +375,6 @@ def execute_remote_upload(
             return {**base, "outcome": "success", "remote_id": attempt.remote_id, "already_completed": True}
         if attempt.status != "prepared":
             return {**base, "error": f"attempt cannot execute: {attempt.status}", "permanent": False}
-        clip = db.get(FinalClip, attempt.clip_id)
-        upload_task = db.get(UploadTask, attempt.upload_task_id)
         error = preflight_error
         try:
             binding = read_execution(db, attempt)
@@ -463,12 +465,7 @@ def commit_publish_result(attempt_token: str, publish_generation: int, compute_r
         return
     with get_session() as db:
         begin_publish_write_transaction(db)
-        attempt = db.exec(
-            select(UploadAttempt).where(
-                UploadAttempt.attempt_token == attempt_token,
-                UploadAttempt.publish_generation == publish_generation,
-            )
-        ).first()
+        clip, upload_task, attempt = load_publish_attempt(db, attempt_token, publish_generation)
         if attempt is None:
             return
         already_success = attempt.status == "success"
@@ -493,8 +490,6 @@ def commit_publish_result(attempt_token: str, publish_generation: int, compute_r
                 request_may_have_been_sent=bool(compute_result.get("request_may_have_been_sent", False)),
             )
         now = datetime.now(UTC)
-        clip = db.get(FinalClip, attempt.clip_id) if outcome == "success" else None
-        upload_task = db.get(UploadTask, attempt.upload_task_id)
         attempt.status = target
         attempt.finished_at = attempt.finished_at if already_success else now
         if not already_success or compute_result.get("outcome") == "success":
@@ -562,18 +557,14 @@ def commit_publish_and_advance(
 ) -> None:
     """仅根据已持久化的尝试结果推进仍由本租约拥有的任务。"""
     with get_session() as db:
-        if db.get_bind().dialect.name == "sqlite":
-            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        begin_publish_write_transaction(db)
+        clip, _upload_task, attempt = load_publish_attempt(db, attempt_token, publish_generation)
+        if clip is None or attempt is None:
+            return
         if not still_owns_lease(db, lease):
             return
         task = db.get(SegmentTask, lease.task_id)
-        attempt = db.exec(
-            select(UploadAttempt).where(
-                UploadAttempt.attempt_token == attempt_token,
-                UploadAttempt.publish_generation == publish_generation,
-            )
-        ).first()
-        if task is None or attempt is None or not _receipt_matches_task(db, task, attempt.clip_id):
+        if task is None or not _receipt_matches_task(db, task, attempt.clip_id):
             return
         if attempt.status == "success":
             mark_completed(task, 0)
