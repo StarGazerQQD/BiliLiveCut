@@ -328,6 +328,49 @@ class Settings(BaseSettings):
     worker_gpu_slots: int = Field(default=1, ge=0, le=16)
     worker_memory_budget_mb: int = Field(default=12288, ge=1)
     worker_vram_budget_mb: int = Field(default=4096, ge=0)
+    # 主机性能档位与可调节资源避让控制面（T2.0 Performance Governor）。
+    performance_profile: Literal["eco", "balanced", "turbo", "custom"] = Field(
+        default="balanced",
+        description="主机性能与资源档位：eco 前台避让(游戏/推流共存)、balanced 均衡、turbo 满载、custom 自定义。",
+    )
+    performance_auto_eco_on_recording: bool = Field(
+        default=True,
+        description="直播录制进行中时，非 custom 档位自动切换为 eco 前台避让预算，下播后自动恢复。",
+    )
+    performance_max_cpu_threads: int = Field(
+        default=0,
+        ge=0,
+        le=256,
+        description="原生并行计算最大工作线程数（0 表示按当前性能档位自动分配）。",
+    )
+    performance_ffmpeg_threads: int = Field(
+        default=0,
+        ge=0,
+        le=128,
+        description="后台 FFmpeg 编解码与音频提取线程上限（0 表示按当前性能档位自动分配）。",
+    )
+    performance_hw_encode_concurrency: int = Field(
+        default=0,
+        ge=0,
+        le=8,
+        description="硬件视频编码器最大并发路数（0 表示按当前性能档位自动分配）。",
+    )
+    performance_asr_batch_size: int = Field(
+        default=0,
+        ge=0,
+        le=32,
+        description="本地 ASR 分段批推理大小上限（0 表示按当前性能档位自动分配）。",
+    )
+    performance_gpu_duty_cycle_pct: int = Field(
+        default=0,
+        ge=0,
+        le=100,
+        description="本地 GPU/NPU 推理目标占空比百分比（0 按档位分配；10~99 在分段间插入微休眠避让前台帧率）。",
+    )
+    performance_process_priority: Literal["auto", "idle", "below_normal", "normal"] = Field(
+        default="auto",
+        description="后台媒体与推理子进程 OS 调度优先级（auto 按当前性能档位自动选择）。",
+    )
     worker_shutdown_timeout_seconds: int = Field(default=30, ge=1, le=3600)
     stale_timeout_s: int = Field(default=120, ge=60, le=86400)
     upload_attempt_stale_s: int = Field(default=600, ge=60, le=86400)

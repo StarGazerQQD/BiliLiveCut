@@ -38,6 +38,13 @@ from app.core.configuration import (  # noqa: E402
     configuration_view,
     save_configuration,
 )
+from app.core.resource_governor import PerformanceGovernorView, governor_status_view  # noqa: E402
+
+
+@router.get("/settings/performance", response_model=PerformanceGovernorView)
+def get_performance_governor_status() -> PerformanceGovernorView:
+    """返回实时生效的主机性能档位、线程配额、硬件编码并发与 GPU 占空比预算。"""
+    return governor_status_view()
 
 
 @router.get("/settings/configuration")
