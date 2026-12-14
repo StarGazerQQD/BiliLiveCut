@@ -3,7 +3,13 @@ import { Link } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { Cpu, Gauge, ShieldAlert, Zap } from "lucide-react";
 import { toast } from "sonner";
-import { typedRequest, useApi, type Row, type Schemas } from "@/api/client";
+import {
+  ApiError,
+  typedRequest,
+  useApi,
+  type Row,
+  type Schemas,
+} from "@/api/client";
 import { useDraft } from "@/lib/drafts";
 import { parseBoundedNumber } from "@/lib/form-validation";
 import {
@@ -159,7 +165,7 @@ export function PerformancePage() {
     values: serverDefaults,
   });
   const currentValues = draft.value.values;
-  const canEdit = !busy && draft.value.revision != null;
+  const canEdit = !busy && !configQuery.isError && draft.value.revision != null;
   function update(values: Row) {
     draft.update({ ...draft.value, values });
   }
@@ -236,6 +242,9 @@ export function PerformancePage() {
       ]);
       toast.success("性能与硬件资源预算已实时生效");
     } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 409) {
+        await configQuery.refetch();
+      }
       setError(reason instanceof Error ? reason.message : "保存失败");
     } finally {
       setBusy(false);

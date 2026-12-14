@@ -56,9 +56,12 @@ it("creates a service and associated route without requiring randomUUID", async 
   client.clear();
 });
 
-it.each([false, true])(
+it.each(["none", "refreshed", "stale", "failed-refresh"])(
   "keeps performance revision and edits across refresh, conflict=%s",
-  async (conflict) => {
+  async (mode) => {
+    const conflict = mode !== "none";
+    let revision = 1;
+    let failRefresh = mode === "failed-refresh";
     const fetcher = vi.fn(async (path: string, init?: RequestInit) => {
       if (path === "/api/settings/performance") {
         return Response.json({
@@ -80,12 +83,19 @@ it.each([false, true])(
         });
       }
       if (path === "/api/settings/configuration" && init?.method === "PATCH") {
-        if (conflict)
+        if (conflict && revision === 1) {
+          revision = 2;
           return Response.json({ detail: "配置已变更" }, { status: 409 });
-        return Response.json({ ok: true, revision: 2 });
+        }
+        revision += 1;
+        return Response.json({ ok: true, revision });
+      }
+      if (revision === 2 && failRefresh) {
+        failRefresh = false;
+        return Response.json({ detail: "配置暂不可读" }, { status: 403 });
       }
       return Response.json({
-        revision: 1,
+        revision,
         fields: [
           {
             key: "performance_profile",
@@ -103,7 +113,11 @@ it.each([false, true])(
             default: "auto",
           },
           { key: "performance_max_cpu_threads", value: 0, default: 0 },
-          { key: "performance_ffmpeg_threads", value: 0, default: 0 },
+          {
+            key: "performance_ffmpeg_threads",
+            value: conflict && revision > 1 ? 6 : 0,
+            default: 0,
+          },
           { key: "performance_hw_encode_concurrency", value: 0, default: 0 },
           { key: "performance_asr_batch_size", value: 0, default: 0 },
           { key: "performance_gpu_duty_cycle_pct", value: 0, default: 0 },
@@ -148,7 +162,7 @@ it.each([false, true])(
 
     await userEvent.clear(dutyInput);
     await userEvent.type(dutyInput, "75");
-    if (conflict) {
+    if (mode === "refreshed") {
       act(() => {
         client.setQueryData(["api", "/api/settings/configuration"], {
           revision: 2,
@@ -182,10 +196,40 @@ it.each([false, true])(
         await screen.findByText(/未保存的修改草稿已保留/),
       ).toBeInTheDocument();
       expect(dutyInput).toHaveValue(75);
+      if (mode === "failed-refresh") {
+        expect(await screen.findByText(/配置读取失败/)).toBeInTheDocument();
+        expect(
+          screen.getByRole("button", { name: "保存性能设置" }),
+        ).toBeDisabled();
+        await userEvent.click(screen.getByRole("button", { name: "刷新" }));
+      }
+      expect(await screen.findByText(/其他页面已更新配置/)).toBeInTheDocument();
+      expect(dutyInput).toHaveValue(75);
       await userEvent.click(
         screen.getByRole("button", { name: "放弃未保存修改" }),
       );
       expect(screen.getByLabelText(/单任务 FFmpeg/)).toHaveValue(6);
+      await userEvent.click(
+        screen.getByRole("button", { name: /自定义细调（Custom）/ }),
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: "保存性能设置" }),
+      );
+      const patches = fetcher.mock.calls.filter(
+        ([, init]) => init?.method === "PATCH",
+      );
+      expect(patches).toHaveLength(2);
+      expect(JSON.parse(String(patches[1][1]?.body))).toEqual({
+        revision: 2,
+        values: { performance_profile: "custom" },
+        clear: [],
+        reset: [],
+      });
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("button", { name: "放弃未保存修改" }),
+        ).not.toBeInTheDocument(),
+      );
     }
 
     view.unmount();
