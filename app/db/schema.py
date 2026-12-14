@@ -691,7 +691,8 @@ def _replace_database(path: Path, *, backup: bool) -> None:
         with ExitStack() as restore:
             for item in sidecars:
                 if item.exists():
-                    saved = item.with_name(backup_path.name + item.name[len(path.name) :])
+                    destination = path.parent if backup else Path(directory)
+                    saved = destination / (backup_path.name + item.name[len(path.name) :])
                     item.replace(saved)
                     restore.callback(saved.replace, item)
             staged.replace(path)

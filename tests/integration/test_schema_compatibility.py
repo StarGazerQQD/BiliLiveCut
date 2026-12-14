@@ -23,6 +23,18 @@ def test_sqlite_directory_handling_respects_driver_and_uri(tmp_path: Path, monke
     assert not list((tmp_path / "nested").iterdir())
 
 
+def test_reset_without_backup_discards_orphan_sidecars(tmp_path: Path) -> None:
+    from app.db.schema import _replace_database
+
+    path = tmp_path / "orphan.db"
+    for suffix in ("-wal", "-shm", "-journal"):
+        Path(f"{path}{suffix}").write_bytes(b"orphan")
+    _replace_database(path, backup=False)
+    assert list(tmp_path.iterdir()) == [path]
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+
+
 def test_foreign_key_inspection_failure_rejects_schema(temp_db: None) -> None:
     from sqlalchemy import event
     from sqlalchemy.exc import SQLAlchemyError
