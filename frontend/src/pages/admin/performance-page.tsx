@@ -153,14 +153,23 @@ export function PerformancePage() {
     return map;
   }, [configQuery.data]);
 
-  const draft = useDraft<Row>("performance-governor", serverDefaults);
-  const currentValues = draft.dirty ? draft.value : serverDefaults;
+  const draft = useDraft("performance-governor", {
+    revision: configQuery.data?.revision,
+    original: serverDefaults,
+    values: serverDefaults,
+  });
+  const currentValues = draft.value.values;
+  const canEdit = !busy && draft.value.revision != null;
+  function update(values: Row) {
+    draft.update({ ...draft.value, values });
+  }
   const selectedProfile = String(
     currentValues.performance_profile || "balanced",
   ) as ProfileId;
   const governor = statusQuery.data;
 
   async function save() {
+    if (!canEdit || draft.value.revision == null) return;
     setBusy(true);
     setError("");
     try {
@@ -202,10 +211,19 @@ export function PerformancePage() {
         ),
         performance_gpu_duty_cycle_pct: duty,
       };
+      const changes = Object.fromEntries(
+        Object.entries(values).filter(
+          ([key, value]) => value !== draft.value.original[key],
+        ),
+      );
+      if (!Object.keys(changes).length) {
+        draft.reset();
+        return;
+      }
       await typedRequest("/api/settings/configuration", "patch", {
         body: {
-          revision: configQuery.data?.revision ?? null,
-          values,
+          revision: draft.value.revision,
+          values: changes,
           clear: [],
           reset: [],
         },
@@ -304,9 +322,9 @@ export function PerformancePage() {
                   type="button"
                   key={item.id}
                   aria-pressed={active}
-                  disabled={busy}
+                  disabled={!canEdit}
                   onClick={() =>
-                    draft.update({
+                    update({
                       ...currentValues,
                       performance_profile: item.id,
                     })
@@ -342,14 +360,17 @@ export function PerformancePage() {
                   表示跟随上方所选档位自动计算；在「自定义细调」或任意档位下填写正整数均可精确封顶对应硬件资源。保存后热更新生效，无需重启服务。
                 </p>
               </div>
-              <fieldset disabled={busy} className="grid gap-4 md:grid-cols-2">
+              <fieldset
+                disabled={!canEdit}
+                className="grid gap-4 md:grid-cols-2"
+              >
                 {fineFields.map((field) => (
                   <FormField
                     key={field.name}
                     field={field}
                     value={currentValues[field.name]}
                     onChange={(next) =>
-                      draft.update({
+                      update({
                         ...currentValues,
                         [field.name]: next,
                       })
@@ -357,6 +378,15 @@ export function PerformancePage() {
                   />
                 ))}
               </fieldset>
+              {configQuery.isError && (
+                <p role="alert">配置读取失败，请刷新后再试。</p>
+              )}
+              {draft.dirty &&
+                draft.value.revision !== configQuery.data?.revision && (
+                  <p role="status">
+                    其他页面已更新配置。请核对草稿，放弃修改后按新配置重新编辑。
+                  </p>
+                )}
               {error && (
                 <p role="alert" className="error-panel text-sm">
                   {error}；未保存的修改草稿已保留。
@@ -364,7 +394,7 @@ export function PerformancePage() {
               )}
               <div className="flex flex-wrap items-center gap-3 border-t pt-4">
                 <Button
-                  disabled={busy || !draft.dirty}
+                  disabled={!canEdit || !draft.dirty}
                   onClick={() => void save()}
                 >
                   保存性能设置
