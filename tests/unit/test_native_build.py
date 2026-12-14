@@ -63,3 +63,51 @@ def test_macos_requires_compiled_native_extensions_before_full_tests() -> None:
         index for index, text in enumerate(commands) if "import _c_speedups, _cython_speedups, _repeat_speedups" in text
     )
     assert native < commands.index('python scripts/run_coverage.py 2>&1 | tee "$RUNNER_TEMP/pytest-output-suite.log"')
+
+
+def test_native_build_ext_invokes_rust_builder_for_wheel_and_inplace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("BLC_SKIP_C_EXTENSIONS", raising=False)
+    monkeypatch.delenv("BLC_SKIP_RUST_EXTENSION", raising=False)
+    monkeypatch.setattr(setuptools, "setup", lambda **kwargs: None)
+    setup_ns = runpy.run_path(str(ROOT / "setup.py"))
+    native_dist = setup_ns["NativeDistribution"]
+    native_build = setup_ns["NativeBuildExt"]
+
+    dist = native_dist({})
+    assert dist.has_ext_modules() is True
+
+    targets: list[Path] = []
+    fake_script = tmp_path / "tools" / "native" / "build_rust.py"
+    fake_script.parent.mkdir(parents=True)
+    fake_script.write_text(
+        "def check_rust():\n    return True\n"
+        "def build(target_dir=None):\n    RECORDER.append(target_dir)\n    return True\n",
+        encoding="utf-8",
+    )
+
+    real_run_path = runpy.run_path
+
+    def fake_run_path(path_name: str, init_globals: dict | None = None) -> dict:
+        if Path(path_name).name == "build_rust.py":
+            return real_run_path(str(fake_script), init_globals={"RECORDER": targets})
+        return real_run_path(path_name, init_globals=init_globals)
+
+    monkeypatch.setattr(runpy, "run_path", fake_run_path)
+
+    cmd_wheel = native_build(dist)
+    cmd_wheel.ensure_finalized()
+    cmd_wheel.build_lib = str(tmp_path / "wheel_lib")
+    cmd_wheel.inplace = False
+    cmd_wheel.extensions = []
+    cmd_wheel.run()
+    assert targets[-1] == tmp_path / "wheel_lib" / "app" / "accelerators"
+
+    cmd_inplace = native_build(dist)
+    cmd_inplace.ensure_finalized()
+    cmd_inplace.build_lib = str(tmp_path / "wheel_lib")
+    cmd_inplace.inplace = True
+    cmd_inplace.extensions = []
+    cmd_inplace.run()
+    assert targets[-1] == ROOT / "app" / "accelerators"

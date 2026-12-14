@@ -693,3 +693,33 @@ def test_c_bigram_rejects_malformed_utf8_without_partial_result() -> None:
         for raw in [b"\xff", b"\xf0\x80", b"valid\xed\xa0\x80"]:
             with pytest.raises(UnicodeDecodeError):
                 dispatcher.fast_char_bigrams(raw)
+
+
+def test_native_max_threads_governor_bounds_and_parity() -> None:
+    from app.accelerators import dispatcher
+
+    host = max(1, os.cpu_count() or 1)
+    original = dispatcher.get_native_max_threads()
+    try:
+        for invalid in (-1, True, False, "2"):  # type: ignore[list-item]
+            with pytest.raises(ValueError):
+                dispatcher.set_native_max_threads(invalid)  # type: ignore[arg-type]
+
+        assert dispatcher.set_native_max_threads(1) == 1
+        assert dispatcher.get_native_max_threads() == 1
+        items = [{"asr_text": f"候选事件文本 {i} 高能名场面", "keywords": [f"k{i % 7}"]} for i in range(140)]
+        single_thread_groups = dispatcher.cluster_candidate_groups(items, 0.35)
+
+        bounded = min(2, host)
+        assert dispatcher.set_native_max_threads(2) == bounded
+        assert dispatcher.get_native_max_threads() == bounded
+        bounded_groups = dispatcher.cluster_candidate_groups(items, 0.35)
+        assert bounded_groups == single_thread_groups
+
+        assert dispatcher.set_native_max_threads(host + 64) == host
+        assert dispatcher.set_native_max_threads(0) == host
+        assert dispatcher.get_native_max_threads() == host
+        auto_groups = dispatcher.cluster_candidate_groups(items, 0.35)
+        assert auto_groups == single_thread_groups
+    finally:
+        dispatcher.set_native_max_threads(0 if original >= host else original)

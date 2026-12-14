@@ -109,7 +109,13 @@ cache-keys = [
     { file = "tools/native/repeat/**/*.hpp" },
     { file = "tools/native/repeat/vendor/libsais/src/*.c" },
     { file = "tools/native/repeat/vendor/libsais/include/*.h" },
+    { file = "tools/native/build_rust.py" },
+    { file = "tools/native/rust/Cargo.toml" },
+    { file = "tools/native/rust/Cargo.lock" },
+    { file = "tools/native/rust/build.rs" },
+    { file = "tools/native/rust/src/**/*.rs" },
     { env = "BLC_SKIP_C_EXTENSIONS" },
+    { env = "BLC_SKIP_RUST_EXTENSION" },
 ]
 
 [[tool.uv.index]]

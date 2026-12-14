@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Sequence
 from datetime import datetime as _dt
 from functools import lru_cache
@@ -438,6 +439,46 @@ def text_novelty(current: str, baseline: str, *, include_entities: bool = True) 
     return _cython_backend.text_novelty(current, baseline, include_entities=include_entities)
 
 
+def _host_parallelism() -> int:
+    return max(1, os.cpu_count() or 1)
+
+
+def _initial_fallback_threads() -> int:
+    raw = os.environ.get("BLC_NATIVE_THREADS", "").strip()
+    if not raw:
+        return 0
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return 0
+    if parsed <= 0:
+        return 0
+    return max(1, min(parsed, _host_parallelism()))
+
+
+_fallback_max_threads: int = _initial_fallback_threads()
+
+
+def set_native_max_threads(threads: int) -> int:
+    """设置原生并行计算的最大工作线程数（``0`` 表示恢复跟随宿主可用核数）。"""
+    global _fallback_max_threads
+    if isinstance(threads, bool) or not isinstance(threads, int) or threads < 0:
+        raise ValueError("threads 必须是非负整数")
+    host = _host_parallelism()
+    _fallback_max_threads = 0 if threads == 0 else max(1, min(threads, host))
+    if _rust_backend is not None and hasattr(_rust_backend, "set_native_max_threads"):
+        return int(_rust_backend.set_native_max_threads(threads))
+    return host if _fallback_max_threads == 0 else _fallback_max_threads
+
+
+def get_native_max_threads() -> int:
+    """返回当前生效的原生并行计算线程上限。"""
+    if _rust_backend is not None and hasattr(_rust_backend, "get_native_max_threads"):
+        return int(_rust_backend.get_native_max_threads())
+    host = _host_parallelism()
+    return host if _fallback_max_threads == 0 else max(1, min(_fallback_max_threads, host))
+
+
 def get_backend() -> str:
     """返回文本匹配后端：``C`` 或 ``python``。"""
     return _BACKEND
@@ -498,8 +539,10 @@ __all__ = [
     "get_backend",
     "get_cluster_backend",
     "get_cython_backend",
+    "get_native_max_threads",
     "get_rust_backend",
     "get_repeat_backend",
     "group_srt_blocks",
     "robust_relative_uplift",
+    "set_native_max_threads",
 ]

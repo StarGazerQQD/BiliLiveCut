@@ -152,11 +152,13 @@ def _build_environment() -> dict[str, str]:
     return env
 
 
-def build() -> bool:
+def build(target_dir: Path | None = None) -> bool:
     """编译 Rust 扩展并复制到目标目录。
 
+    :param target_dir: 可选输出目录；省略时写入默认 ``app/accelerators``。
     :returns: True 如果编译成功。
     """
+    destination_dir = TARGET_DIR if target_dir is None else Path(target_dir)
     if not RUST_SRC.is_dir():
         print(f"  [build_rust] 错误: 源码目录不存在 {RUST_SRC}")
         return False
@@ -191,11 +193,11 @@ def build() -> bool:
         print(f"  [build_rust] 错误: 未找到编译产物 {src.name}")
         return False
 
-    dst = TARGET_DIR / f"_rust_speedups{ext}"
-    TARGET_DIR.mkdir(parents=True, exist_ok=True)
+    dst = destination_dir / f"_rust_speedups{ext}"
+    destination_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dst)
     for legacy in ("_rust_speedups.pyd", "_rust_speedups.so"):
-        (TARGET_DIR / legacy).unlink(missing_ok=True)
+        (destination_dir / legacy).unlink(missing_ok=True)
     print(f"  [build_rust] 复制: {src.name} → {dst}")
     print("  [build_rust] Rust 扩展已就绪 [OK]")
     return True
@@ -220,7 +222,17 @@ def main() -> int:
         print("  项目将自动使用 app.accelerators.python_fallback 的纯 Python 实现。")
         return 1
 
-    if not build():
+    target_override: Path | None = None
+    for idx, arg in enumerate(sys.argv[1:], start=1):
+        if arg == "--target-dir":
+            if idx + 1 >= len(sys.argv):
+                print("  [build_rust] 错误: --target-dir 需要路径参数")
+                return 1
+            target_override = Path(sys.argv[idx + 1])
+        elif arg.startswith("--target-dir="):
+            target_override = Path(arg.split("=", 1)[1])
+
+    if not build(target_override):
         return 1
 
     print("\n  [build_rust] 完成。启动项目即可享受 Rust 加速。")

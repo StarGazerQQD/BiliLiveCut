@@ -19,6 +19,132 @@
 use pyo3::prelude::*;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+// ── 有界并行线程池控制 (主机资源避让与动态节流接口) ──────────────────
+
+/// 0 表示跟随宿主可用逻辑核数；>=1 表示显式限制并行工作线程上限。
+static MAX_NATIVE_THREADS: AtomicUsize = AtomicUsize::new(0);
+static ENV_THREADS_INIT: OnceLock<()> = OnceLock::new();
+static BOUNDED_POOL: Mutex<Option<(usize, Arc<rayon::ThreadPool>)>> = Mutex::new(None);
+
+fn host_parallelism() -> usize {
+    std::thread::available_parallelism()
+        .map(NonZeroUsize::get)
+        .unwrap_or(1)
+        .max(1)
+}
+
+fn ensure_env_threads_loaded() {
+    ENV_THREADS_INIT.get_or_init(|| {
+        if let Ok(raw) = std::env::var("BLC_NATIVE_THREADS") {
+            if let Ok(parsed) = raw.trim().parse::<usize>() {
+                let capped = if parsed == 0 {
+                    0
+                } else {
+                    parsed.min(host_parallelism()).max(1)
+                };
+                MAX_NATIVE_THREADS.store(capped, Ordering::Release);
+            }
+        }
+    });
+}
+
+fn effective_native_threads() -> usize {
+    ensure_env_threads_loaded();
+    let configured = MAX_NATIVE_THREADS.load(Ordering::Acquire);
+    let host = host_parallelism();
+    if configured == 0 {
+        host
+    } else {
+        configured.min(host).max(1)
+    }
+}
+
+fn bounded_pool_for(threads: usize) -> PyResult<Option<Arc<rayon::ThreadPool>>> {
+    let host = host_parallelism();
+    if threads <= 1 || threads >= host {
+        return Ok(None);
+    }
+    let mut guard = BOUNDED_POOL
+        .lock()
+        .map_err(|_| pyo3::exceptions::PyRuntimeError::new_err("native thread pool lock poisoned"))?;
+    if let Some((cached_threads, ref pool)) = *guard {
+        if cached_threads == threads {
+            return Ok(Some(Arc::clone(pool)));
+        }
+    }
+    let pool = Arc::new(
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|index| format!("blc-native-{index}"))
+            .build()
+            .map_err(|err| pyo3::exceptions::PyRuntimeError::new_err(err.to_string()))?,
+    );
+    *guard = Some((threads, Arc::clone(&pool)));
+    Ok(Some(pool))
+}
+
+fn run_in_native_pool<R: Send>(op: impl FnOnce() -> R + Send) -> R {
+    let threads = effective_native_threads();
+    if threads <= 1 {
+        return op();
+    }
+    if threads < host_parallelism() {
+        if let Ok(guard) = BOUNDED_POOL.lock() {
+            if let Some((cached_threads, ref pool)) = *guard {
+                if cached_threads == threads {
+                    let pool = Arc::clone(pool);
+                    drop(guard);
+                    return pool.install(op);
+                }
+            }
+        }
+        if let Ok(built) = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|index| format!("blc-native-{index}"))
+            .build()
+        {
+            let pool = Arc::new(built);
+            if let Ok(mut guard) = BOUNDED_POOL.lock() {
+                *guard = Some((threads, Arc::clone(&pool)));
+            }
+            return pool.install(op);
+        }
+    }
+    op()
+}
+
+/// 动态调节 Rust 原生并行核的最大工作线程数（0 恢复跟随宿主并发，>=1 按宿主核数封顶）。
+#[pyfunction]
+fn set_native_max_threads(threads: usize) -> PyResult<usize> {
+    ensure_env_threads_loaded();
+    let host = host_parallelism();
+    if threads == 0 {
+        MAX_NATIVE_THREADS.store(0, Ordering::Release);
+        if let Ok(mut guard) = BOUNDED_POOL.lock() {
+            *guard = None;
+        }
+        return Ok(host);
+    }
+    let effective = threads.min(host).max(1);
+    let _ = bounded_pool_for(effective)?;
+    if effective <= 1 || effective >= host {
+        if let Ok(mut guard) = BOUNDED_POOL.lock() {
+            *guard = None;
+        }
+    }
+    MAX_NATIVE_THREADS.store(effective, Ordering::Release);
+    Ok(effective)
+}
+
+/// 查询当前生效的 Rust 原生并行线程数上限。
+#[pyfunction]
+fn get_native_max_threads() -> usize {
+    effective_native_threads()
+}
 
 // ── 字符 bigram 提取 ────────────────────────────────────────────
 
@@ -210,11 +336,13 @@ fn similarity_matrix(
             );
         }
     };
-    // 更轻的成对运算提高并行分界，避免小矩阵线程调度回退。
-    if n < 128 {
+    // 更轻的成对运算提高并行分界，单线程限流或小矩阵直接串行执行避免线程唤醒开销。
+    if n < 128 || effective_native_threads() <= 1 {
         matrix.iter_mut().enumerate().for_each(compute);
     } else {
-        matrix.par_iter_mut().enumerate().for_each(compute);
+        run_in_native_pool(|| {
+            matrix.par_iter_mut().enumerate().for_each(compute);
+        });
     }
     for i in 0..n {
         for j in (i + 1)..n {
@@ -389,5 +517,7 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(danmaku_text_features, m)?)?;
     m.add_function(wrap_pyfunction!(cluster_groups, m)?)?;
     m.add_function(wrap_pyfunction!(cluster_candidate_groups, m)?)?;
+    m.add_function(wrap_pyfunction!(set_native_max_threads, m)?)?;
+    m.add_function(wrap_pyfunction!(get_native_max_threads, m)?)?;
     Ok(())
 }

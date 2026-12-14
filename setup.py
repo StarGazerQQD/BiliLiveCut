@@ -9,7 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from setuptools import Extension, find_packages, setup
+from setuptools import Distribution, Extension, find_packages, setup
 from setuptools.command.build_ext import build_ext
 from setuptools.command.build_py import build_py
 from setuptools.command.egg_info import egg_info
@@ -78,8 +78,44 @@ class FrontendBuildPy(build_py):
             shutil.copytree(output, destination)
 
 
+class NativeDistribution(Distribution):
+    """启用原生扩展时始终保持平台专用构建流程，兼容单一 Rust 扩展阶段。"""
+
+    def has_ext_modules(self) -> bool:
+        """未显式跳过原生扩展时标记为含平台原生模块。"""
+        return not _skip_extensions or super().has_ext_modules()
+
+
 class NativeBuildExt(build_ext):
-    """按各源文件语言编译混合扩展，避免把 C++ 标准参数传给 C 编译器。"""
+    """按各源文件语言编译混合扩展，并统一驱动 Rust 原生加速扩展构建。"""
+
+    def run(self) -> None:
+        """执行 setuptools 扩展构建，并在启用原生扩展时同步构建 Rust 模块。"""
+        super().run()
+        if not _skip_extensions:
+            self._build_rust_extension()
+
+    def _build_rust_extension(self) -> None:
+        """在 PEP 517 / build_ext 入口同步编译当前解释器 ABI 的 Rust 扩展。"""
+        if os.environ.get("BLC_SKIP_RUST_EXTENSION", "").strip().lower() in ("1", "true", "yes"):
+            return
+        repo_root = Path(__file__).resolve().parent
+        rust_script = repo_root / "tools" / "native" / "build_rust.py"
+        if not rust_script.is_file():
+            return
+        namespace = runpy.run_path(str(rust_script))
+        check_rust = namespace["check_rust"]
+        build_rust_fn = namespace["build"]
+        require_native = os.environ.get("BLC_REQUIRE_NATIVE", "").strip().lower() in ("1", "true", "yes")
+        if not check_rust():
+            if require_native:
+                raise RuntimeError("BLC_REQUIRE_NATIVE=1 但当前环境未检测到可用的 Rust/cargo 工具链")
+            return
+        destination = (
+            repo_root / "app" / "accelerators" if self.inplace else Path(self.build_lib) / "app" / "accelerators"
+        )
+        if not build_rust_fn(destination):
+            raise RuntimeError("Rust 原生加速扩展构建失败")
 
     def build_extension(self, ext: Extension) -> None:
         """单独生成混合扩展中的 C 对象，再交给原构建流程链接 C++ 扩展。"""
@@ -154,6 +190,7 @@ if not _skip_extensions:
         pass
 
 setup(
+    distclass=NativeDistribution,
     packages=find_packages(include=["app", "app.*", "config"]),
     ext_modules=_extensions,
     cmdclass={
