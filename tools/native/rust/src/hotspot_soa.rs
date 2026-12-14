@@ -1,0 +1,671 @@
+//! 面向过程 SoA（Struct-of-Arrays）列式热点检测核与高光窗口中心加权弹幕速率核。
+//!
+//! - `detect_hotspot_ticks_soa`：将长直播数千个 `SignalBucket` 表示为连续 `f64` 列与 `u16` 有效位掩码，
+//!   ASR 词项与实体映射为紧凑整数 `u32` Token ID 并通过 O(1) 时间戳计数表（Stamp Table）完成滑窗去重与交集，
+//!   在一次 GIL 释放内完成整场全部 tick 的五模态滚动基线、动态权重重归一化与阈值筛选，仅向 Python 返回触发 tick。
+//! - `danmaku_center_weighted_rate`：零拷贝计算高光候选窗口中心分段线性加权弹幕速率。
+
+use crate::numeric_audio::{extract_f64_vec, finite_median_in_place};
+use crate::text_stats::extract_novelty_sets;
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::{PySequence, PyString};
+use std::collections::HashMap;
+
+pub const BIT_DM_COUNT: u16 = 1 << 0;
+pub const BIT_DM_USERS: u16 = 1 << 1;
+pub const BIT_DM_REP: u16 = 1 << 2;
+pub const BIT_DM_INT: u16 = 1 << 3;
+pub const BIT_DM_EMO: u16 = 1 << 4;
+pub const BIT_AUD_MEAN: u16 = 1 << 5;
+pub const BIT_AUD_PEAK: u16 = 1 << 6;
+pub const BIT_AUD_CHG: u16 = 1 << 7;
+pub const BIT_AUD_SIL: u16 = 1 << 8;
+pub const BIT_AUD_LOC: u16 = 1 << 9;
+pub const BIT_SV_INT: u16 = 1 << 10;
+pub const BIT_ASR_TEXT: u16 = 1 << 11;
+pub const BIT_ASR_KW: u16 = 1 << 12;
+pub const BIT_ASR_RATE: u16 = 1 << 13;
+pub const BIT_TREND: u16 = 1 << 14;
+
+const HEAT_WEIGHTS: [f64; 5] = [0.38, 0.32, 0.15, 0.10, 0.05];
+const CLIP_WEIGHTS: [f64; 5] = [0.25, 0.20, 0.15, 0.30, 0.10];
+const SEMANTIC_WEIGHTS: [f64; 3] = [0.70, 0.15, 0.15];
+
+#[inline]
+fn clamp01(v: f64) -> f64 {
+    if v < 0.0 {
+        0.0
+    } else if v > 1.0 {
+        1.0
+    } else {
+        v
+    }
+}
+
+fn robust_uplift_buf(current: f64, values: &[f64], scratch: &mut Vec<f64>) -> f64 {
+    if !current.is_finite() || values.is_empty() {
+        return 0.0;
+    }
+    scratch.clear();
+    scratch.extend(values.iter().copied().filter(|v| v.is_finite()));
+    if scratch.is_empty() {
+        return 0.0;
+    }
+    let baseline = finite_median_in_place(scratch);
+    if current <= baseline {
+        return 0.0;
+    }
+    for v in scratch.iter_mut() {
+        *v = (*v - baseline).abs();
+    }
+    let mad = finite_median_in_place(scratch);
+    let scale = (baseline.abs() * 0.10).max(1e-3);
+    let ratio_score = ((current + scale) / (baseline + scale)).log2() / 3.0;
+    let relative_score = ((current - baseline) / (baseline.abs() + scale)) / 2.0;
+    let robust_score = if mad <= 1e-9 {
+        0.0
+    } else {
+        ((current - baseline) / (1.4826 * mad)) / 6.0
+    };
+    clamp01(ratio_score.max(relative_score).max(robust_score))
+}
+
+#[inline]
+fn dynamic_weighted(scores: &[Option<f64>], weights: &[f64]) -> (f64, f64) {
+    let mut total_weight = 0.0;
+    let mut avail_weight = 0.0;
+    let mut weighted_sum = 0.0;
+    for (&opt_s, &w_raw) in scores.iter().zip(weights.iter()) {
+        let w = w_raw.max(0.0);
+        total_weight += w;
+        if let Some(s) = opt_s {
+            if s.is_finite() && w > 0.0 {
+                let cs = clamp01(s);
+                avail_weight += w;
+                weighted_sum += cs * w;
+            }
+        }
+    }
+    if total_weight <= 0.0 || avail_weight <= 0.0 {
+        return (0.0, 0.0);
+    }
+    (
+        clamp01(weighted_sum / avail_weight),
+        clamp01(avail_weight / total_weight),
+    )
+}
+
+#[inline]
+fn weighted_dm_avg(
+    indices: &[usize],
+    valid_mask: &[u16],
+    bit: u16,
+    values: &[f64],
+    counts: &[f64],
+) -> f64 {
+    let mut weighted = 0.0;
+    let mut total = 0.0;
+    for &idx in indices {
+        if valid_mask[idx] & bit == 0 {
+            continue;
+        }
+        let w = counts[idx].max(1.0);
+        weighted += values[idx] * w;
+        total += w;
+    }
+    if total > 0.0 {
+        weighted / total
+    } else {
+        0.0
+    }
+}
+
+struct TokenStampTable {
+    cur_stamp: Vec<u32>,
+    base_stamp: Vec<u32>,
+    generation: u32,
+}
+
+impl TokenStampTable {
+    fn new(vocab_size: usize) -> Self {
+        Self {
+            cur_stamp: vec![0; vocab_size],
+            base_stamp: vec![0; vocab_size],
+            generation: 0,
+        }
+    }
+
+    fn count_window_overlap(
+        &mut self,
+        buckets: &[Vec<u32>],
+        cur_range: std::ops::Range<usize>,
+        base_range: std::ops::Range<usize>,
+    ) -> (usize, usize, usize) {
+        if self.cur_stamp.is_empty() {
+            return (0, 0, 0);
+        }
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            self.cur_stamp.fill(0);
+            self.base_stamp.fill(0);
+            self.generation = 1;
+        }
+        let g = self.generation;
+        let mut cur_len = 0usize;
+        for idx in cur_range {
+            for &tok in &buckets[idx] {
+                let slot = &mut self.cur_stamp[tok as usize];
+                if *slot != g {
+                    *slot = g;
+                    cur_len += 1;
+                }
+            }
+        }
+        let mut base_len = 0usize;
+        let mut common = 0usize;
+        for idx in base_range {
+            for &tok in &buckets[idx] {
+                let t = tok as usize;
+                if self.base_stamp[t] != g {
+                    self.base_stamp[t] = g;
+                    base_len += 1;
+                    if self.cur_stamp[t] == g {
+                        common += 1;
+                    }
+                }
+            }
+        }
+        (cur_len, base_len, common)
+    }
+}
+
+pub type TriggeredTickRow = (
+    (usize, usize),
+    (Option<f64>, Option<f64>, Option<f64>, Option<f64>, Option<f64>),
+    (f64, f64, f64, f64, f64),
+    (f64, f64, f64),
+);
+
+/// 面向过程 SoA 列式热点 tick 扫描内核。
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn detect_hotspot_ticks_soa(
+    py: Python<'_>,
+    valid_mask: Vec<u16>,
+    dm_count: Vec<f64>,
+    dm_users: Vec<f64>,
+    dm_rep: Vec<f64>,
+    dm_int: Vec<f64>,
+    dm_emo: Vec<f64>,
+    rep_msg_ids: Vec<Vec<u32>>,
+    msg_vocab_size: usize,
+    aud_mean: Vec<f64>,
+    aud_peak: Vec<f64>,
+    aud_chg: Vec<f64>,
+    aud_sil: Vec<f64>,
+    aud_loc: Vec<f64>,
+    sv_int: Vec<f64>,
+    asr_texts: &Bound<'_, PySequence>,
+    asr_kw: Vec<f64>,
+    asr_rate: Vec<f64>,
+    trend: Vec<f64>,
+    baseline_count: usize,
+    tick_count: usize,
+    min_baseline_buckets: usize,
+    detection_threshold: f64,
+) -> PyResult<Vec<TriggeredTickRow>> {
+    let n = valid_mask.len();
+    if tick_count == 0 {
+        return Err(PyValueError::new_err("tick_count 必须大于 0"));
+    }
+    if dm_count.len() != n
+        || dm_users.len() != n
+        || dm_rep.len() != n
+        || dm_int.len() != n
+        || dm_emo.len() != n
+        || rep_msg_ids.len() != n
+        || aud_mean.len() != n
+        || aud_peak.len() != n
+        || aud_chg.len() != n
+        || aud_sil.len() != n
+        || aud_loc.len() != n
+        || sv_int.len() != n
+        || asr_texts.len()? != n
+        || asr_kw.len() != n
+        || asr_rate.len() != n
+        || trend.len() != n
+    {
+        return Err(PyValueError::new_err("SoA 列长度不一致"));
+    }
+    if n <= min_baseline_buckets {
+        return Ok(Vec::new());
+    }
+
+    // 在进入无 GIL 数值扫描前，一次性将每桶 ASR 文本分词并映射为紧凑 u32 Token ID。
+    let mut lex_intern: HashMap<String, u32> = HashMap::new();
+    let mut ent_intern: HashMap<String, u32> = HashMap::new();
+    let mut bucket_lex_ids: Vec<Vec<u32>> = Vec::with_capacity(n);
+    let mut bucket_ent_ids: Vec<Vec<u32>> = Vec::with_capacity(n);
+    let mut asr_nonempty: Vec<bool> = Vec::with_capacity(n);
+
+    for i in 0..n {
+        if valid_mask[i] & BIT_ASR_TEXT == 0 {
+            bucket_lex_ids.push(Vec::new());
+            bucket_ent_ids.push(Vec::new());
+            asr_nonempty.push(false);
+            continue;
+        }
+        let item = asr_texts.get_item(i)?;
+        if item.is_none() {
+            bucket_lex_ids.push(Vec::new());
+            bucket_ent_ids.push(Vec::new());
+            asr_nonempty.push(false);
+            continue;
+        }
+        let py_s = item.extract::<Bound<'_, PyString>>()?;
+        let stripped = py_s.call_method0("strip")?.extract::<Bound<'_, PyString>>()?;
+        let is_nonempty = stripped.len()? > 0;
+        asr_nonempty.push(is_nonempty);
+        if !is_nonempty {
+            bucket_lex_ids.push(Vec::new());
+            bucket_ent_ids.push(Vec::new());
+            continue;
+        }
+        let (lex_set, ent_opt) = extract_novelty_sets(&stripped, true)?;
+        let ent_set = ent_opt.unwrap();
+
+        let mut l_ids = Vec::with_capacity(lex_set.len());
+        for tok in lex_set {
+            let next_id = lex_intern.len() as u32;
+            let id = *lex_intern.entry(tok).or_insert(next_id);
+            l_ids.push(id);
+        }
+        let mut e_ids = Vec::with_capacity(ent_set.len());
+        for tok in ent_set {
+            let next_id = ent_intern.len() as u32;
+            let id = *ent_intern.entry(tok).or_insert(next_id);
+            e_ids.push(id);
+        }
+        bucket_lex_ids.push(l_ids);
+        bucket_ent_ids.push(e_ids);
+    }
+
+    let lex_vocab_len = lex_intern.len();
+    let ent_vocab_len = ent_intern.len();
+    drop(lex_intern);
+    drop(ent_intern);
+
+    let triggered = py.detach(move || {
+        let mut out: Vec<TriggeredTickRow> = Vec::new();
+        let mut lex_stamps = TokenStampTable::new(lex_vocab_len);
+        let mut ent_stamps = TokenStampTable::new(ent_vocab_len);
+        let mut msg_stamps = vec![0u32; msg_vocab_size];
+        let mut msg_gen: u32 = 0;
+
+        let mut observed_cur: Vec<usize> = Vec::with_capacity(tick_count);
+        let mut history_base: Vec<usize> = Vec::with_capacity(baseline_count);
+        let mut hist_buf_1: Vec<f64> = Vec::with_capacity(baseline_count);
+        let mut hist_buf_2: Vec<f64> = Vec::with_capacity(baseline_count);
+        let mut scratch: Vec<f64> = Vec::with_capacity(baseline_count);
+
+        let mut index = min_baseline_buckets;
+        while index < n {
+            let cur_end = (index + tick_count).min(n);
+            if cur_end <= index {
+                break;
+            }
+            let base_start = index.saturating_sub(baseline_count);
+            let base_len = index - base_start;
+            if base_len < min_baseline_buckets {
+                index += tick_count;
+                continue;
+            }
+            let cur_len = cur_end - index;
+
+            // 1. Danmaku 模态分
+            observed_cur.clear();
+            for i in index..cur_end {
+                if valid_mask[i] & BIT_DM_COUNT != 0 {
+                    observed_cur.push(i);
+                }
+            }
+            let dm_score = if observed_cur.is_empty() {
+                None
+            } else {
+                let scale = observed_cur.len() as f64;
+                history_base.clear();
+                for j in base_start..index {
+                    if valid_mask[j] & BIT_DM_COUNT != 0 {
+                        history_base.push(j);
+                    }
+                }
+                let mut user_cur_cnt = 0usize;
+                let mut user_cur_sum = 0.0;
+                for &i in &observed_cur {
+                    if valid_mask[i] & BIT_DM_USERS != 0 {
+                        user_cur_cnt += 1;
+                        user_cur_sum += dm_users[i];
+                    }
+                }
+                let mut burst = 0.0;
+                if history_base.len() >= min_baseline_buckets {
+                    let cur_dm_sum: f64 = observed_cur.iter().map(|&i| dm_count[i]).sum();
+                    hist_buf_1.clear();
+                    for &j in &history_base {
+                        hist_buf_1.push(dm_count[j] * scale);
+                    }
+                    let c_uplift = robust_uplift_buf(cur_dm_sum, &hist_buf_1, &mut scratch);
+
+                    let u_uplift = if user_cur_cnt > 0 {
+                        hist_buf_2.clear();
+                        let u_scale = user_cur_cnt as f64;
+                        for &j in &history_base {
+                            if valid_mask[j] & BIT_DM_USERS != 0 {
+                                hist_buf_2.push(dm_users[j] * u_scale);
+                            }
+                        }
+                        if hist_buf_2.len() >= min_baseline_buckets {
+                            robust_uplift_buf(user_cur_sum, &hist_buf_2, &mut scratch)
+                        } else {
+                            0.0
+                        }
+                    } else {
+                        0.0
+                    };
+
+                    let vel_score = if base_len >= cur_len {
+                        let prev_start = index - cur_len;
+                        let all_dm_present = (prev_start..cur_end)
+                            .all(|k| valid_mask[k] & BIT_DM_COUNT != 0);
+                        if all_dm_present {
+                            let prior: f64 = (prev_start..index).map(|k| dm_count[k]).sum();
+                            let delta = cur_dm_sum - prior;
+                            clamp01((delta.max(0.0) / prior.max(1.0)) / 2.0)
+                        } else {
+                            0.0
+                        }
+                    } else {
+                        0.0
+                    };
+                    burst = c_uplift.max(u_uplift).max(vel_score);
+                }
+                let rep = weighted_dm_avg(&observed_cur, &valid_mask, BIT_DM_REP, &dm_rep, &dm_count);
+                let inten = weighted_dm_avg(&observed_cur, &valid_mask, BIT_DM_INT, &dm_int, &dm_count);
+                let emo = weighted_dm_avg(&observed_cur, &valid_mask, BIT_DM_EMO, &dm_emo, &dm_count);
+                let intrinsic = (rep + inten + emo) / 3.0;
+                Some(clamp01(burst * 0.70 + intrinsic * 0.30))
+            };
+
+            // 2. Audio 模态分
+            let mut cur_aud_mean_sum = 0.0;
+            let mut cur_aud_mean_cnt = 0usize;
+            for i in index..cur_end {
+                if valid_mask[i] & BIT_AUD_MEAN != 0 {
+                    cur_aud_mean_sum += aud_mean[i];
+                    cur_aud_mean_cnt += 1;
+                }
+            }
+            let audio_score = if cur_aud_mean_cnt == 0 {
+                None
+            } else {
+                hist_buf_1.clear();
+                for j in base_start..index {
+                    if valid_mask[j] & BIT_AUD_MEAN != 0 {
+                        hist_buf_1.push(aud_mean[j]);
+                    }
+                }
+                if hist_buf_1.is_empty() {
+                    Some(0.0)
+                } else {
+                    let current_mean = cur_aud_mean_sum / (cur_aud_mean_cnt as f64);
+                    let u_mean = robust_uplift_buf(current_mean, &hist_buf_1, &mut scratch);
+
+                    let current_peak = (index..cur_end)
+                        .map(|i| if valid_mask[i] & BIT_AUD_PEAK != 0 { aud_peak[i] } else { 0.0 })
+                        .reduce(|a, b| if b > a { b } else { a })
+                        .unwrap_or(0.0);
+                    hist_buf_1.clear();
+                    for j in base_start..index {
+                        if valid_mask[j] & BIT_AUD_PEAK != 0 {
+                            hist_buf_1.push(aud_peak[j]);
+                        }
+                    }
+                    let u_peak = robust_uplift_buf(current_peak, &hist_buf_1, &mut scratch);
+
+                    let current_chg = (index..cur_end)
+                        .map(|i| if valid_mask[i] & BIT_AUD_CHG != 0 { aud_chg[i] } else { 0.0 })
+                        .reduce(|a, b| if b > a { b } else { a })
+                        .unwrap_or(0.0);
+                    hist_buf_1.clear();
+                    for j in base_start..index {
+                        if valid_mask[j] & BIT_AUD_CHG != 0 {
+                            hist_buf_1.push(aud_chg[j]);
+                        }
+                    }
+                    let u_chg = robust_uplift_buf(current_chg, &hist_buf_1, &mut scratch);
+
+                    let current_loc = (index..cur_end)
+                        .map(|i| if valid_mask[i] & BIT_AUD_LOC != 0 { aud_loc[i] } else { 0.0 })
+                        .reduce(|a, b| if b > a { b } else { a })
+                        .unwrap_or(0.0);
+                    hist_buf_1.clear();
+                    for j in base_start..index {
+                        if valid_mask[j] & BIT_AUD_LOC != 0 {
+                            hist_buf_1.push(aud_loc[j]);
+                        }
+                    }
+                    let u_loc = robust_uplift_buf(current_loc, &hist_buf_1, &mut scratch);
+
+                    let mut sil_sum = 0.0;
+                    let mut sil_cnt = 0usize;
+                    for i in index..cur_end {
+                        if valid_mask[i] & BIT_AUD_SIL != 0 {
+                            sil_sum += aud_sil[i];
+                            sil_cnt += 1;
+                        }
+                    }
+                    hist_buf_1.clear();
+                    for j in base_start..index {
+                        if valid_mask[j] & BIT_AUD_SIL != 0 && aud_sil[j].is_finite() {
+                            hist_buf_1.push(aud_sil[j]);
+                        }
+                    }
+                    let sil_change = if sil_cnt > 0 && !hist_buf_1.is_empty() {
+                        let base_med = finite_median_in_place(&mut hist_buf_1);
+                        clamp01(((sil_sum / (sil_cnt as f64)) - base_med).abs() * 2.0)
+                    } else {
+                        0.0
+                    };
+
+                    Some(clamp01(
+                        u_mean * 0.25 + u_peak * 0.30 + u_chg * 0.20 + u_loc * 0.15 + sil_change * 0.10,
+                    ))
+                }
+            };
+
+            // 3. SenseVoice 模态分
+            let mut sv_score: Option<f64> = None;
+            for i in index..cur_end {
+                if valid_mask[i] & BIT_SV_INT != 0 {
+                    sv_score = Some(match sv_score {
+                        Some(prev) if prev >= sv_int[i] => prev,
+                        _ => sv_int[i],
+                    });
+                }
+            }
+
+            // 4. ASR 模态分 + O(1) Token-ID 滑窗新颖度
+            let has_cur_asr = (index..cur_end).any(|i| valid_mask[i] & BIT_ASR_TEXT != 0);
+            let mut sem_novelty = 0.0;
+            let mut topic_chg = 0.0;
+            let mut ent_chg = 0.0;
+            let asr_score = if !has_cur_asr {
+                None
+            } else {
+                let any_text = (index..cur_end).any(|i| asr_nonempty[i]);
+                let (cur_l, base_l, com_l) =
+                    lex_stamps.count_window_overlap(&bucket_lex_ids, index..cur_end, base_start..index);
+                let union_l = cur_l + base_l - com_l;
+                sem_novelty = if cur_l > 0 {
+                    ((cur_l - com_l) as f64) / (cur_l as f64)
+                } else {
+                    0.0
+                };
+                topic_chg = if union_l > 0 {
+                    1.0 - (com_l as f64) / (union_l as f64)
+                } else {
+                    0.0
+                };
+                let (cur_e, _base_e, com_e) =
+                    ent_stamps.count_window_overlap(&bucket_ent_ids, index..cur_end, base_start..index);
+                ent_chg = if cur_e > 0 {
+                    ((cur_e - com_e) as f64) / (cur_e as f64)
+                } else {
+                    0.0
+                };
+
+                if !any_text {
+                    Some(0.0)
+                } else {
+                    let kw_score = (index..cur_end)
+                        .map(|i| if valid_mask[i] & BIT_ASR_KW != 0 { asr_kw[i] } else { 0.0 })
+                        .reduce(|a, b| if b > a { b } else { a })
+                        .unwrap_or(0.0);
+                    let rate_sum: f64 = (index..cur_end)
+                        .map(|i| if valid_mask[i] & BIT_ASR_RATE != 0 { asr_rate[i] } else { 0.0 })
+                        .sum();
+                    let cur_rate = rate_sum / (cur_len as f64);
+                    hist_buf_1.clear();
+                    for j in base_start..index {
+                        if valid_mask[j] & BIT_ASR_RATE != 0 {
+                            hist_buf_1.push(asr_rate[j]);
+                        }
+                    }
+                    let rate_uplift = robust_uplift_buf(cur_rate, &hist_buf_1, &mut scratch);
+                    Some(clamp01(
+                        sem_novelty * 0.25
+                            + kw_score * 0.25
+                            + ent_chg * 0.15
+                            + topic_chg * 0.20
+                            + rate_uplift * 0.15,
+                    ))
+                }
+            };
+
+            // 5. Trend 模态分
+            let mut tr_score: Option<f64> = None;
+            for i in index..cur_end {
+                if valid_mask[i] & BIT_TREND != 0 {
+                    tr_score = Some(match tr_score {
+                        Some(prev) if prev >= trend[i] => prev,
+                        _ => trend[i],
+                    });
+                }
+            }
+
+            // 6. 动态归一化综合评分与阈值判定
+            let modalities = [dm_score, audio_score, sv_score, asr_score, tr_score];
+            let (heat_score, evidence_coverage) = dynamic_weighted(&modalities, &HEAT_WEIGHTS);
+            let (clip_score, _) = dynamic_weighted(&modalities, &CLIP_WEIGHTS);
+
+            let dm_sem_score = if observed_cur.is_empty() {
+                None
+            } else {
+                let mut total_msgs = 0usize;
+                let mut unique_msgs = 0usize;
+                if !msg_stamps.is_empty() {
+                    msg_gen = msg_gen.wrapping_add(1);
+                    if msg_gen == 0 {
+                        msg_stamps.fill(0);
+                        msg_gen = 1;
+                    }
+                    for &i in &observed_cur {
+                        for &mid in &rep_msg_ids[i] {
+                            total_msgs += 1;
+                            let slot = &mut msg_stamps[mid as usize];
+                            if *slot != msg_gen {
+                                *slot = msg_gen;
+                                unique_msgs += 1;
+                            }
+                        }
+                    }
+                }
+                if total_msgs == 0 {
+                    None
+                } else {
+                    let uniq_ratio = (unique_msgs as f64) / (total_msgs as f64);
+                    let inten = weighted_dm_avg(&observed_cur, &valid_mask, BIT_DM_INT, &dm_int, &dm_count);
+                    Some(clamp01(uniq_ratio * 0.40 + inten * 0.60))
+                }
+            };
+
+            let sem_modalities = [asr_score, tr_score, dm_sem_score];
+            let (semantic_confidence, _) = dynamic_weighted(&sem_modalities, &SEMANTIC_WEIGHTS);
+
+            let strongest = modalities
+                .iter()
+                .filter_map(|&s| s)
+                .fold(0.0_f64, |a, b| if b > a { b } else { a });
+            let trigger_score = heat_score.max(clip_score).max(strongest * 0.70);
+
+            if trigger_score >= detection_threshold {
+                out.push((
+                    (index, cur_end),
+                    (dm_score, audio_score, sv_score, asr_score, tr_score),
+                    (
+                        heat_score,
+                        clip_score,
+                        semantic_confidence,
+                        evidence_coverage,
+                        trigger_score,
+                    ),
+                    (sem_novelty, topic_chg, ent_chg),
+                ));
+            }
+
+            index += tick_count;
+        }
+        out
+    });
+
+    Ok(triggered)
+}
+
+/// 计算高光候选窗口中心分段线性加权弹幕速率。
+#[pyfunction]
+#[pyo3(signature = (offsets_s, values, center_s, window_seconds, radius_s=30.0, peak_weight=3.0))]
+pub fn danmaku_center_weighted_rate(
+    py: Python<'_>,
+    offsets_s: &Bound<'_, PyAny>,
+    values: &Bound<'_, PyAny>,
+    center_s: f64,
+    window_seconds: f64,
+    radius_s: f64,
+    peak_weight: f64,
+) -> PyResult<f64> {
+    if window_seconds <= 0.0 || !window_seconds.is_finite() {
+        return Ok(0.0);
+    }
+    let off_vec = extract_f64_vec(py, offsets_s)?;
+    let val_vec = extract_f64_vec(py, values)?;
+    let size = off_vec.len().min(val_vec.len());
+    if size == 0 {
+        return Ok(0.0);
+    }
+    let rate = py.detach(move || {
+        let mut weighted_sum = 0.0;
+        let span = peak_weight - 1.0;
+        for i in 0..size {
+            let dist = (off_vec[i] - center_s).abs();
+            let w = if radius_s > 0.0 && dist <= radius_s {
+                1.0 + span * (1.0 - dist / radius_s)
+            } else {
+                1.0
+            };
+            weighted_sum += val_vec[i] * w;
+        }
+        weighted_sum / window_seconds
+    });
+    Ok(rate)
+}

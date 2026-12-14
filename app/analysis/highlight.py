@@ -13,14 +13,18 @@
 from __future__ import annotations
 
 import json
+from array import array
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
-from statistics import median
 
 from loguru import logger
 from sqlmodel import select
 
-from app.accelerators.dispatcher import danmaku_sentiment_statistics
+from app.accelerators.dispatcher import (
+    danmaku_baseline_rate,
+    danmaku_center_weighted_rate,
+    danmaku_sentiment_statistics,
+)
 from app.analysis import audio as audio_mod
 from app.core.config import settings
 from app.core.runtime_settings import configured_task
@@ -542,21 +546,91 @@ def _danmaku_baseline(
         elif window_start is not None and window_end is not None:
             query = query.where((Danmaku.ts < window_start) | (Danmaku.ts > window_end))
         base = None
-        buckets: dict[int, int] = {}
-        count = 0
+        offsets_s = array("d")
         with get_session() as db:
             for ts in db.exec(query.order_by(Danmaku.ts).execution_options(yield_per=512)):
                 if base is None:
                     base = ts
-                index = int((ts - base).total_seconds() / _DANMAKU_BUCKET_S)
-                buckets[index] = buckets.get(index, 0) + 1
-                count += 1
-        if count < _DANMAKU_MIN_SAMPLES:
+                offsets_s.append((ts - base).total_seconds())
+        if len(offsets_s) < _DANMAKU_MIN_SAMPLES:
             return 0.0, 0
-        return float(median(value / _DANMAKU_BUCKET_S for value in buckets.values())), count
+        return danmaku_baseline_rate(offsets_s, float(_DANMAKU_BUCKET_S))
 
     recent = measure(whole_session=False)
     return recent if recent[1] else measure(whole_session=True)
+
+
+def _danmaku_score_internal(
+    session_id: int,
+    start_ts: object,
+    end_ts: object,
+    *,
+    precomputed_baseline: tuple[float, int] | None = None,
+    window_rows: list[tuple[datetime, float]] | None = None,
+) -> float:
+    """使用零拷贝 Rust 中心加权核与滚动基线核计算窗口弹幕热度分。"""
+    from datetime import datetime as _datetime
+
+    from app.db.entities import Danmaku
+
+    if start_ts is None or end_ts is None:
+        return 0.0
+
+    def _n(dt: _datetime) -> _datetime:
+        return dt.replace(tzinfo=None) if getattr(dt, "tzinfo", None) else dt
+
+    start_n = _n(start_ts)  # type: ignore[arg-type]
+    end_n = _n(end_ts)  # type: ignore[arg-type]
+
+    if window_rows is None:
+        with get_session() as db:
+            window_rows = list(
+                db.exec(
+                    select(Danmaku.ts, Danmaku.value).where(
+                        Danmaku.session_id == session_id,
+                        Danmaku.ts >= start_n,
+                        Danmaku.ts <= end_n,
+                        Danmaku.msg_type == "danmaku",
+                    )
+                ).all()
+            )
+
+    if not window_rows or len(window_rows) < _DANMAKU_MIN_SAMPLES:
+        return 0.0
+
+    window_seconds = (end_n - start_n).total_seconds()  # type: ignore[operator]
+    if window_seconds <= 0:
+        return 0.0
+
+    center_s = window_seconds / 2.0
+    offsets_s = array("d")
+    values = array("d")
+    for ts_dt, value in window_rows:
+        t = _n(ts_dt)  # type: ignore[arg-type]
+        offsets_s.append((t - start_n).total_seconds())  # type: ignore[operator]
+        values.append(float(value))
+
+    window_rate = danmaku_center_weighted_rate(
+        offsets_s,
+        values,
+        center_s,
+        window_seconds,
+        _DANMAKU_CENTER_WEIGHT_WINDOW,
+        _DANMAKU_CENTER_WEIGHT_PEAK,
+    )
+
+    baseline_rate, _baseline_count = (
+        precomputed_baseline
+        if precomputed_baseline is not None
+        else _danmaku_baseline(session_id, start_ts, start_ts, end_ts)
+    )
+
+    return danmaku_rate_score(
+        window_rate=window_rate,
+        baseline_rate=baseline_rate,
+        window_count=len(window_rows),
+        min_samples=_DANMAKU_MIN_SAMPLES,
+    )
 
 
 def _danmaku_score(session_id: int, start_ts: object, end_ts: object) -> float:
@@ -571,67 +645,10 @@ def _danmaku_score(session_id: int, start_ts: object, end_ts: object) -> float:
     :param end_ts: 窗口结束时间(datetime)。
     :returns: 0-1 的弹幕热度分;无足够弹幕数据时返回 0。
     """
-    from datetime import datetime as _datetime
+    return _danmaku_score_internal(session_id, start_ts, end_ts)
 
-    from app.db.entities import Danmaku
 
-    if start_ts is None or end_ts is None:
-        return 0.0
-
-    def _n(dt: _datetime) -> _datetime:
-        return dt.replace(tzinfo=None) if getattr(dt, "tzinfo", None) else dt
-
-    start_n = _n(start_ts)  # type: ignore[arg-type]
-    end_n = _n(end_ts)  # type: ignore[arg-type]
-
-    # 1) 窗口弹幕:带中心加权。
-    with get_session() as db:
-        window_rows = db.exec(
-            select(Danmaku.ts, Danmaku.value).where(
-                Danmaku.session_id == session_id,
-                Danmaku.ts >= start_n,
-                Danmaku.ts <= end_n,
-                Danmaku.msg_type == "danmaku",
-            )
-        ).all()
-
-    if not window_rows or len(window_rows) < _DANMAKU_MIN_SAMPLES:
-        return 0.0
-
-    center = start_n + (end_n - start_n) / 2  # type: ignore[operator]
-    window_seconds = (end_n - start_n).total_seconds()  # type: ignore[operator]
-    if window_seconds <= 0:
-        return 0.0
-
-    # 中心加权:距 center 越近权重越高(分段线性,最大 _DANMAKU_CENTER_WEIGHT_PEAK 倍)。
-    weighted_count = 0.0
-    for ts_dt, value in window_rows:
-        t = _n(ts_dt)  # type: ignore[arg-type]
-        dist = abs((t - center).total_seconds())  # type: ignore[operator]
-        if dist <= _DANMAKU_CENTER_WEIGHT_WINDOW:
-            w = 1.0 + (_DANMAKU_CENTER_WEIGHT_PEAK - 1.0) * (1.0 - dist / _DANMAKU_CENTER_WEIGHT_WINDOW)
-        else:
-            w = 1.0
-        weighted_count += float(value) * w
-
-    window_rate = weighted_count / window_seconds
-
-    # 2) 基线速率(排除当前窗口)。
-    baseline_rate, baseline_count = _danmaku_baseline(
-        session_id,
-        start_ts,
-        start_ts,
-        end_ts,
-    )
-
-    # 3) 最终评分。
-    score = danmaku_rate_score(
-        window_rate=window_rate,
-        baseline_rate=baseline_rate,
-        window_count=len(window_rows),
-        min_samples=_DANMAKU_MIN_SAMPLES,
-    )
-    return score
+_DEFAULT_DANMAKU_SCORE = _danmaku_score
 
 
 def danmaku_score_explain(session_id: int, start_ts: object, end_ts: object) -> dict:
@@ -654,14 +671,16 @@ def danmaku_score_explain(session_id: int, start_ts: object, end_ts: object) -> 
     end_n = _n(end_ts)  # type: ignore[arg-type]
 
     with get_session() as db:
-        window_rows = db.exec(
-            select(Danmaku.ts).where(
-                Danmaku.session_id == session_id,
-                Danmaku.ts >= start_n,
-                Danmaku.ts <= end_n,
-                Danmaku.msg_type == "danmaku",
-            )
-        ).all()
+        window_rows = list(
+            db.exec(
+                select(Danmaku.ts, Danmaku.value).where(
+                    Danmaku.session_id == session_id,
+                    Danmaku.ts >= start_n,
+                    Danmaku.ts <= end_n,
+                    Danmaku.msg_type == "danmaku",
+                )
+            ).all()
+        )
 
     window_count = len(window_rows)
     window_seconds = (end_n - start_n).total_seconds()  # type: ignore[operator]
@@ -674,7 +693,16 @@ def danmaku_score_explain(session_id: int, start_ts: object, end_ts: object) -> 
         end_ts,
     )
 
-    score = _danmaku_score(session_id, start_ts, end_ts)
+    if _danmaku_score is _DEFAULT_DANMAKU_SCORE:
+        score = _danmaku_score_internal(
+            session_id,
+            start_ts,
+            end_ts,
+            precomputed_baseline=(baseline_rate, baseline_count),
+            window_rows=window_rows,  # type: ignore[arg-type]
+        )
+    else:
+        score = _danmaku_score(session_id, start_ts, end_ts)
     ratio = (window_rate / baseline_rate) if baseline_rate > 0 else float("inf")
 
     return {

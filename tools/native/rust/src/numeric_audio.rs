@@ -24,7 +24,7 @@ fn py_max(a: f64, b: f64) -> f64 {
 }
 
 /// 优先走 Buffer Protocol 零拷贝读取 `f64`，非缓冲区序列退化为逐元素提取。
-fn extract_f64_vec(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
+pub(crate) fn extract_f64_vec(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
     if let Ok(buffer) = PyBuffer::<f64>::get(obj) {
         return buffer.to_vec(py);
     }
@@ -38,7 +38,7 @@ fn extract_f64_vec(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Vec<f64>>
 }
 
 /// 原地计算全有限 `f64` 缓冲区的中位数（小输入走插入排序，长输入走 `sort_unstable_by`）。
-fn finite_median_in_place(values: &mut [f64]) -> f64 {
+pub(crate) fn finite_median_in_place(values: &mut [f64]) -> f64 {
     debug_assert!(!values.is_empty());
     let size = values.len();
     if size == 1 {
@@ -336,7 +336,11 @@ pub fn robust_relative_uplift(
     }
     let mad = finite_median_in_place(&mut clean);
     let scale = py_max(1e-3, baseline.abs() * 0.10);
-    let argument = (current + scale) / (baseline + scale);
+    let denom = baseline + scale;
+    if denom == 0.0 {
+        return Err(PyZeroDivisionError::new_err("float division by zero"));
+    }
+    let argument = (current + scale) / denom;
     if !(argument > 0.0) {
         return Err(PyValueError::new_err("math domain error"));
     }

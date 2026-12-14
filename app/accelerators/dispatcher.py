@@ -292,13 +292,126 @@ def danmaku_text_features(
     return repetition, intensity, high_emotion, tuple(representatives)
 
 
-def danmaku_baseline_rate(ts_seconds: list[float], bucket_s: float = 10.0) -> tuple[float, int]:
+def danmaku_baseline_rate(ts_seconds: Sequence[float], bucket_s: float = 10.0) -> tuple[float, int]:
     """按固定秒数分桶并返回弹幕速率中位数和样本总数。"""
     if len(ts_seconds) < 10:
         return 0.0, 0
     if _rust_backend is not None:
         return _rust_backend.danmaku_baseline_rate(ts_seconds, bucket_s)
-    return _fallback_round2.danmaku_baseline_rate(ts_seconds, bucket_s)
+    return _fallback_round2.danmaku_baseline_rate(list(ts_seconds), bucket_s)
+
+
+def danmaku_center_weighted_rate(
+    offsets_s: Sequence[float],
+    values: Sequence[float],
+    center_s: float,
+    window_seconds: float,
+    radius_s: float = 30.0,
+    peak_weight: float = 3.0,
+) -> float:
+    """计算高光候选窗口中心分段线性加权弹幕速率。"""
+    if _rust_backend is not None:
+        return float(
+            _rust_backend.danmaku_center_weighted_rate(
+                offsets_s,
+                values,
+                center_s,
+                window_seconds,
+                radius_s,
+                peak_weight,
+            )
+        )
+    return _fallback_round2.danmaku_center_weighted_rate(
+        offsets_s,
+        values,
+        center_s,
+        window_seconds,
+        radius_s,
+        peak_weight,
+    )
+
+
+def detect_hotspot_ticks_soa(
+    valid_mask: Sequence[int],
+    dm_count: Sequence[float],
+    dm_users: Sequence[float],
+    dm_rep: Sequence[float],
+    dm_int: Sequence[float],
+    dm_emo: Sequence[float],
+    rep_msg_ids: Sequence[Sequence[int]],
+    msg_vocab_size: int,
+    aud_mean: Sequence[float],
+    aud_peak: Sequence[float],
+    aud_chg: Sequence[float],
+    aud_sil: Sequence[float],
+    aud_loc: Sequence[float],
+    sv_int: Sequence[float],
+    asr_texts: Sequence[str | None],
+    asr_kw: Sequence[float],
+    asr_rate: Sequence[float],
+    trend: Sequence[float],
+    baseline_count: int,
+    tick_count: int,
+    min_baseline_buckets: int,
+    detection_threshold: float,
+) -> list[
+    tuple[
+        tuple[int, int],
+        tuple[float | None, float | None, float | None, float | None, float | None],
+        tuple[float, float, float, float, float],
+        tuple[float, float, float],
+    ]
+]:
+    """执行面向过程 SoA 列式热点 tick 扫描，仅返回超过触发阈值的 tick 特征行。"""
+    if _rust_backend is not None:
+        return _rust_backend.detect_hotspot_ticks_soa(
+            valid_mask,
+            dm_count,
+            dm_users,
+            dm_rep,
+            dm_int,
+            dm_emo,
+            rep_msg_ids,
+            msg_vocab_size,
+            aud_mean,
+            aud_peak,
+            aud_chg,
+            aud_sil,
+            aud_loc,
+            sv_int,
+            asr_texts,
+            asr_kw,
+            asr_rate,
+            trend,
+            baseline_count,
+            tick_count,
+            min_baseline_buckets,
+            detection_threshold,
+        )
+    return _fallback_round2.detect_hotspot_ticks_soa(
+        valid_mask,
+        dm_count,
+        dm_users,
+        dm_rep,
+        dm_int,
+        dm_emo,
+        rep_msg_ids,
+        msg_vocab_size,
+        aud_mean,
+        aud_peak,
+        aud_chg,
+        aud_sil,
+        aud_loc,
+        sv_int,
+        asr_texts,
+        asr_kw,
+        asr_rate,
+        trend,
+        baseline_count,
+        tick_count,
+        min_baseline_buckets,
+        detection_threshold,
+    )
 
 
 def group_srt_blocks(
@@ -514,7 +627,9 @@ __all__ = [
     "audio_peak_offsets",
     "cluster_similarity_matrix",
     "danmaku_baseline_rate",
+    "danmaku_center_weighted_rate",
     "danmaku_text_features",
+    "detect_hotspot_ticks_soa",
     "fast_aho_has_match",
     "fast_ahocorasick_build",
     "fast_ahocorasick_search",

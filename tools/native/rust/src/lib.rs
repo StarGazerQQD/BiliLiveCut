@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 mod audio_stream;
+mod hotspot_soa;
 mod image_metrics;
 mod numeric_audio;
 mod repeat;
@@ -526,6 +527,11 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(image_metrics::grayscale_frame_metrics, m)?)?;
     m.add_function(wrap_pyfunction!(
         image_metrics::batch_grayscale_frame_metrics,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(hotspot_soa::detect_hotspot_ticks_soa, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        hotspot_soa::danmaku_center_weighted_rate,
         m
     )?)?;
     m.add_function(wrap_pyfunction!(text_match::fast_ahocorasick_build, m)?)?;

@@ -241,7 +241,7 @@ fn scan_novelty_tokens_utf8(source: &str, entities: bool) -> HashSet<String> {
     scan_novelty_tokens_cps(&cps, entities)
 }
 
-fn extract_novelty_sets(
+pub(crate) fn extract_novelty_sets(
     py_str: &Bound<'_, PyString>,
     include_entities: bool,
 ) -> PyResult<(HashSet<String>, Option<HashSet<String>>)> {

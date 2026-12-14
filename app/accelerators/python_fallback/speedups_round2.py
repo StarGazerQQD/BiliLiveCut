@@ -738,3 +738,305 @@ def batch_grayscale_frame_metrics(raw_stream: bytes, width: int, height: int) ->
         grayscale_frame_metrics(raw_stream[offset : offset + frame_bytes], width, height)
         for offset in range(0, len(raw_stream), frame_bytes)
     ]
+
+
+def danmaku_center_weighted_rate(
+    offsets_s: Sequence[float],
+    values: Sequence[float],
+    center_s: float,
+    window_seconds: float,
+    radius_s: float = 30.0,
+    peak_weight: float = 3.0,
+) -> float:
+    """计算高光候选窗口中心分段线性加权弹幕速率。"""
+    if window_seconds <= 0.0 or not math.isfinite(window_seconds):
+        return 0.0
+    size = min(len(offsets_s), len(values))
+    if size == 0:
+        return 0.0
+    weighted_sum = 0.0
+    span = peak_weight - 1.0
+    for i in range(size):
+        dist = abs(float(offsets_s[i]) - center_s)
+        w = 1.0 + span * (1.0 - dist / radius_s) if radius_s > 0.0 and dist <= radius_s else 1.0
+        weighted_sum += float(values[i]) * w
+    return weighted_sum / window_seconds
+
+
+_SOA_BIT_DM_COUNT = 1 << 0
+_SOA_BIT_DM_USERS = 1 << 1
+_SOA_BIT_DM_REP = 1 << 2
+_SOA_BIT_DM_INT = 1 << 3
+_SOA_BIT_DM_EMO = 1 << 4
+_SOA_BIT_AUD_MEAN = 1 << 5
+_SOA_BIT_AUD_PEAK = 1 << 6
+_SOA_BIT_AUD_CHG = 1 << 7
+_SOA_BIT_AUD_SIL = 1 << 8
+_SOA_BIT_AUD_LOC = 1 << 9
+_SOA_BIT_SV_INT = 1 << 10
+_SOA_BIT_ASR_TEXT = 1 << 11
+_SOA_BIT_ASR_KW = 1 << 12
+_SOA_BIT_ASR_RATE = 1 << 13
+_SOA_BIT_TREND = 1 << 14
+
+_SOA_HEAT_WEIGHTS = (0.38, 0.32, 0.15, 0.10, 0.05)
+_SOA_CLIP_WEIGHTS = (0.25, 0.20, 0.15, 0.30, 0.10)
+_SOA_SEM_WEIGHTS = (0.70, 0.15, 0.15)
+
+
+def _clamp01(value: float) -> float:
+    return 0.0 if value < 0.0 else (1.0 if value > 1.0 else value)
+
+
+def _soa_dynamic_weighted(scores: Sequence[float | None], weights: Sequence[float]) -> tuple[float, float]:
+    total_w = 0.0
+    avail_w = 0.0
+    weighted = 0.0
+    for opt_s, raw_w in zip(scores, weights, strict=True):
+        w = max(0.0, raw_w)
+        total_w += w
+        if opt_s is not None and math.isfinite(opt_s) and w > 0.0:
+            avail_w += w
+            weighted += _clamp01(opt_s) * w
+    if total_w <= 0.0 or avail_w <= 0.0:
+        return 0.0, 0.0
+    return _clamp01(weighted / avail_w), _clamp01(avail_w / total_w)
+
+
+def _soa_weighted_dm_avg(
+    indices: Sequence[int],
+    valid_mask: Sequence[int],
+    bit: int,
+    values: Sequence[float],
+    counts: Sequence[float],
+) -> float:
+    weighted = 0.0
+    total = 0.0
+    for idx in indices:
+        if not (valid_mask[idx] & bit):
+            continue
+        w = max(1.0, counts[idx])
+        weighted += values[idx] * w
+        total += w
+    return weighted / total if total > 0.0 else 0.0
+
+
+def detect_hotspot_ticks_soa(
+    valid_mask: Sequence[int],
+    dm_count: Sequence[float],
+    dm_users: Sequence[float],
+    dm_rep: Sequence[float],
+    dm_int: Sequence[float],
+    dm_emo: Sequence[float],
+    rep_msg_ids: Sequence[Sequence[int]],
+    msg_vocab_size: int,
+    aud_mean: Sequence[float],
+    aud_peak: Sequence[float],
+    aud_chg: Sequence[float],
+    aud_sil: Sequence[float],
+    aud_loc: Sequence[float],
+    sv_int: Sequence[float],
+    asr_texts: Sequence[str | None],
+    asr_kw: Sequence[float],
+    asr_rate: Sequence[float],
+    trend: Sequence[float],
+    baseline_count: int,
+    tick_count: int,
+    min_baseline_buckets: int,
+    detection_threshold: float,
+) -> list[
+    tuple[
+        tuple[int, int],
+        tuple[float | None, float | None, float | None, float | None, float | None],
+        tuple[float, float, float, float, float],
+        tuple[float, float, float],
+    ]
+]:
+    """面向过程 SoA 列式热点扫描参考实现（与 Rust `hotspot_soa.rs` 严格同语义）。"""
+    _ = msg_vocab_size
+    n = len(valid_mask)
+    if tick_count <= 0:
+        raise ValueError("tick_count 必须大于 0")
+    columns = (
+        dm_count,
+        dm_users,
+        dm_rep,
+        dm_int,
+        dm_emo,
+        rep_msg_ids,
+        aud_mean,
+        aud_peak,
+        aud_chg,
+        aud_sil,
+        aud_loc,
+        sv_int,
+        asr_texts,
+        asr_kw,
+        asr_rate,
+        trend,
+    )
+    if any(len(col) != n for col in columns):
+        raise ValueError("SoA 列长度不一致")
+    if n <= min_baseline_buckets:
+        return []
+
+    bucket_lex: list[set[str]] = []
+    bucket_ent: list[set[str]] = []
+    asr_nonempty: list[bool] = []
+    for i in range(n):
+        if not (valid_mask[i] & _SOA_BIT_ASR_TEXT) or asr_texts[i] is None:
+            bucket_lex.append(set())
+            bucket_ent.append(set())
+            asr_nonempty.append(False)
+            continue
+        stripped = (asr_texts[i] or "").strip()
+        if not stripped:
+            bucket_lex.append(set())
+            bucket_ent.append(set())
+            asr_nonempty.append(False)
+            continue
+        lex, ent = novelty_features(stripped)
+        bucket_lex.append(lex)
+        bucket_ent.append(ent)
+        asr_nonempty.append(True)
+
+    out: list[
+        tuple[
+            tuple[int, int],
+            tuple[float | None, float | None, float | None, float | None, float | None],
+            tuple[float, float, float, float, float],
+            tuple[float, float, float],
+        ]
+    ] = []
+    for index in range(min_baseline_buckets, n, tick_count):
+        cur_end = min(index + tick_count, n)
+        if cur_end <= index:
+            break
+        base_start = max(0, index - baseline_count)
+        base_len = index - base_start
+        if base_len < min_baseline_buckets:
+            continue
+        cur_len = cur_end - index
+
+        observed_cur = [i for i in range(index, cur_end) if valid_mask[i] & _SOA_BIT_DM_COUNT]
+        if not observed_cur:
+            dm_score: float | None = None
+        else:
+            scale = float(len(observed_cur))
+            history_base = [j for j in range(base_start, index) if valid_mask[j] & _SOA_BIT_DM_COUNT]
+            users_cur = [dm_users[i] for i in observed_cur if valid_mask[i] & _SOA_BIT_DM_USERS]
+            burst = 0.0
+            if len(history_base) >= min_baseline_buckets:
+                cur_dm_sum = sum(dm_count[i] for i in observed_cur)
+                count_hist = [dm_count[j] * scale for j in history_base]
+                user_hist = [dm_users[j] * len(users_cur) for j in history_base if valid_mask[j] & _SOA_BIT_DM_USERS]
+                vel_score = 0.0
+                if base_len >= cur_len and all(
+                    valid_mask[k] & _SOA_BIT_DM_COUNT for k in range(index - cur_len, cur_end)
+                ):
+                    prior = sum(dm_count[k] for k in range(index - cur_len, index))
+                    delta = cur_dm_sum - prior
+                    vel_score = _clamp01((max(0.0, delta) / max(1.0, prior)) / 2.0)
+                burst = max(
+                    robust_relative_uplift(cur_dm_sum, count_hist),
+                    robust_relative_uplift(sum(users_cur), user_hist)
+                    if users_cur and len(user_hist) >= min_baseline_buckets
+                    else 0.0,
+                    vel_score,
+                )
+            rep = _soa_weighted_dm_avg(observed_cur, valid_mask, _SOA_BIT_DM_REP, dm_rep, dm_count)
+            inten = _soa_weighted_dm_avg(observed_cur, valid_mask, _SOA_BIT_DM_INT, dm_int, dm_count)
+            emo = _soa_weighted_dm_avg(observed_cur, valid_mask, _SOA_BIT_DM_EMO, dm_emo, dm_count)
+            dm_score = _clamp01(burst * 0.70 + ((rep + inten + emo) / 3.0) * 0.30)
+
+        cur_aud_means = [aud_mean[i] for i in range(index, cur_end) if valid_mask[i] & _SOA_BIT_AUD_MEAN]
+        if not cur_aud_means:
+            audio_score: float | None = None
+        else:
+            base_means = [aud_mean[j] for j in range(base_start, index) if valid_mask[j] & _SOA_BIT_AUD_MEAN]
+            if not base_means:
+                audio_score = 0.0
+            else:
+                cur_mean = sum(cur_aud_means) / len(cur_aud_means)
+                cur_peak = max(aud_peak[i] if valid_mask[i] & _SOA_BIT_AUD_PEAK else 0.0 for i in range(index, cur_end))
+                cur_chg = max(aud_chg[i] if valid_mask[i] & _SOA_BIT_AUD_CHG else 0.0 for i in range(index, cur_end))
+                cur_loc = max(aud_loc[i] if valid_mask[i] & _SOA_BIT_AUD_LOC else 0.0 for i in range(index, cur_end))
+                base_peaks = [aud_peak[j] for j in range(base_start, index) if valid_mask[j] & _SOA_BIT_AUD_PEAK]
+                base_chgs = [aud_chg[j] for j in range(base_start, index) if valid_mask[j] & _SOA_BIT_AUD_CHG]
+                base_locs = [aud_loc[j] for j in range(base_start, index) if valid_mask[j] & _SOA_BIT_AUD_LOC]
+                cur_sil = [aud_sil[i] for i in range(index, cur_end) if valid_mask[i] & _SOA_BIT_AUD_SIL]
+                base_sil = [
+                    aud_sil[j]
+                    for j in range(base_start, index)
+                    if (valid_mask[j] & _SOA_BIT_AUD_SIL) and math.isfinite(aud_sil[j])
+                ]
+                sil_change = (
+                    _clamp01(abs((sum(cur_sil) / len(cur_sil)) - float(median(base_sil))) * 2.0)
+                    if cur_sil and base_sil
+                    else 0.0
+                )
+                audio_score = _clamp01(
+                    robust_relative_uplift(cur_mean, base_means) * 0.25
+                    + robust_relative_uplift(cur_peak, base_peaks) * 0.30
+                    + robust_relative_uplift(cur_chg, base_chgs) * 0.20
+                    + robust_relative_uplift(cur_loc, base_locs) * 0.15
+                    + sil_change * 0.10
+                )
+
+        sv_vals = [sv_int[i] for i in range(index, cur_end) if valid_mask[i] & _SOA_BIT_SV_INT]
+        sv_score: float | None = max(sv_vals) if sv_vals else None
+
+        sem_novelty = 0.0
+        topic_chg = 0.0
+        ent_chg = 0.0
+        if not any(valid_mask[i] & _SOA_BIT_ASR_TEXT for i in range(index, cur_end)):
+            asr_score: float | None = None
+        else:
+            sem_novelty, topic_chg, ent_chg = novelty_from_features(
+                set().union(*(bucket_lex[i] for i in range(index, cur_end))),
+                set().union(*(bucket_lex[j] for j in range(base_start, index))),
+                set().union(*(bucket_ent[i] for i in range(index, cur_end))),
+                set().union(*(bucket_ent[j] for j in range(base_start, index))),
+            )
+            if not any(asr_nonempty[i] for i in range(index, cur_end)):
+                asr_score = 0.0
+            else:
+                kw_score = max(asr_kw[i] if valid_mask[i] & _SOA_BIT_ASR_KW else 0.0 for i in range(index, cur_end))
+                cur_rate = (
+                    sum(asr_rate[i] if valid_mask[i] & _SOA_BIT_ASR_RATE else 0.0 for i in range(index, cur_end))
+                    / cur_len
+                )
+                base_rates = [asr_rate[j] for j in range(base_start, index) if valid_mask[j] & _SOA_BIT_ASR_RATE]
+                rate_uplift = robust_relative_uplift(cur_rate, base_rates)
+                asr_score = _clamp01(
+                    sem_novelty * 0.25 + kw_score * 0.25 + ent_chg * 0.15 + topic_chg * 0.20 + rate_uplift * 0.15
+                )
+
+        tr_vals = [trend[i] for i in range(index, cur_end) if valid_mask[i] & _SOA_BIT_TREND]
+        tr_score: float | None = max(tr_vals) if tr_vals else None
+
+        modalities = (dm_score, audio_score, sv_score, asr_score, tr_score)
+        heat_score, evidence_coverage = _soa_dynamic_weighted(modalities, _SOA_HEAT_WEIGHTS)
+        clip_score, _ = _soa_dynamic_weighted(modalities, _SOA_CLIP_WEIGHTS)
+
+        dm_sem_score: float | None = None
+        if observed_cur:
+            msgs = [mid for i in observed_cur for mid in rep_msg_ids[i]]
+            if msgs:
+                uniq_ratio = len(set(msgs)) / len(msgs)
+                inten = _soa_weighted_dm_avg(observed_cur, valid_mask, _SOA_BIT_DM_INT, dm_int, dm_count)
+                dm_sem_score = _clamp01(uniq_ratio * 0.40 + inten * 0.60)
+
+        semantic_confidence, _ = _soa_dynamic_weighted((asr_score, tr_score, dm_sem_score), _SOA_SEM_WEIGHTS)
+        strongest = max((s for s in modalities if s is not None), default=0.0)
+        trigger_score = max(heat_score, clip_score, strongest * 0.70)
+        if trigger_score >= detection_threshold:
+            out.append(
+                (
+                    (index, cur_end),
+                    modalities,
+                    (heat_score, clip_score, semantic_confidence, evidence_coverage, trigger_score),
+                    (sem_novelty, topic_chg, ent_chg),
+                )
+            )
+    return out
