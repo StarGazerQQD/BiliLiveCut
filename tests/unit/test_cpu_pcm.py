@@ -5,6 +5,10 @@ from __future__ import annotations
 import math
 import random
 import struct
+import subprocess
+import sys
+import threading
+import time
 import wave
 from collections.abc import Callable
 from pathlib import Path
@@ -72,6 +76,26 @@ def test_streamed_audio_matches_whole_signal(tmp_path: Path, count: int) -> None
     np.testing.assert_array_equal(result.rms, expected_value)
     assert result.duration_s == count / 16000
     assert result.silences == find_silences(expected_time, expected_value)
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_stalled_pcm_pipe_is_interrupted_and_joined(monkeypatch: pytest.MonkeyPatch, cancel: bool) -> None:
+    from app.analysis import audio
+    from app.core.cancellation import OperationCancelledError, cancellation_scope
+    from app.pipeline import lifecycle
+
+    command = [sys.executable, "-c", "import time; time.sleep(30)"]
+    monkeypatch.setattr(audio, "_ffmpeg_pcm_command", lambda _path: command)
+    before = set(lifecycle._subprocesses)
+    start = time.monotonic()
+    with cancellation_scope(lambda: cancel and time.monotonic() - start > 0.15):
+        with pytest.raises(OperationCancelledError if cancel else RuntimeError) as exc:
+            audio._stream_pcm_frames("silent-pipe", 1600, timeout=10 if cancel else 0.3)
+    if not cancel:
+        assert isinstance(exc.value.__cause__, subprocess.TimeoutExpired)
+    assert time.monotonic() - start < 8
+    assert set(lifecycle._subprocesses) == before
+    assert not any(t.name.startswith("blc-pcm") for t in threading.enumerate())
 
 
 def test_long_vad_input_retains_one_contiguous_timeline(tmp_path: Path) -> None:

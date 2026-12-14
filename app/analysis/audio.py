@@ -11,8 +11,8 @@
 from __future__ import annotations
 
 import subprocess
-import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
@@ -25,6 +25,7 @@ from app.accelerators.dispatcher import (
     create_pcm_stream_accumulator,
     find_silence_ranges,
 )
+from app.core.cancellation import check_cancellation
 from app.core.config import settings
 from app.core.process_control import (
     ProcessShutdownError,
@@ -198,7 +199,7 @@ def _decode_pcm_bytes(path: str) -> bytes:
     return raw
 
 
-def _stream_pcm_frames(path: str, hop_samples: int) -> tuple[int, np.ndarray]:
+def _stream_pcm_frames(path: str, hop_samples: int, *, timeout: float = 600.0) -> tuple[int, np.ndarray]:
     """以固定 64KB 管道块流式消费 FFmpeg `s16le` 输出，单遍生成每帧原始 RMS 数组。"""
     from app.pipeline.lifecycle import shutdown_event, track_subprocess, untrack_subprocess
 
@@ -214,52 +215,55 @@ def _stream_pcm_frames(path: str, hop_samples: int) -> tuple[int, np.ndarray]:
     except (subprocess.SubprocessError, OSError) as exc:
         raise RuntimeError(f"FFmpeg 解码音频失败: {safe_exception_summary(exc)}") from exc
 
-    apply_subprocess_priority(process.pid)
     track_subprocess(process, tree)
 
     def _drain_stderr() -> None:
         err_pipe = process.stderr
         if err_pipe is None:
             return
-        try:
-            while True:
-                piece = err_pipe.read(4096)
-                if not piece:
-                    break
+        with err_pipe:
+            while piece := err_pipe.read(4096):
                 if len(stderr_chunks) < 65536:
                     stderr_chunks.extend(piece[: 65536 - len(stderr_chunks)])
-        except OSError:
-            pass
 
-    stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
-    stderr_thread.start()
-    started = time.monotonic()
-
-    try:
+    def _drain_stdout() -> None:
         out_pipe = process.stdout
         assert out_pipe is not None
-        while True:
-            if shutdown_event.is_set():
-                terminate_owned_process(process, tree, drain_output=False)
-                raise ProcessShutdownError("服务关闭，中止音频流式解码")
-            if time.monotonic() - started > 600.0:
-                terminate_owned_process(process, tree, drain_output=False)
-                raise subprocess.TimeoutExpired(cmd, 600, stderr=bytes(stderr_chunks))
-            chunk = out_pipe.read(65536)
-            if not chunk:
-                break
-            accumulator.feed(chunk)
+        with out_pipe:
+            while chunk := out_pipe.read(65536):
+                accumulator.feed(chunk)
 
-        returncode = process.wait(timeout=15)
-        stderr_thread.join(timeout=2)
-        if returncode != 0:
-            raise subprocess.CalledProcessError(returncode, cmd, stderr=bytes(stderr_chunks))
+    deadline = time.monotonic() + timeout
+    try:
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="blc-pcm") as readers:
+            try:
+                apply_subprocess_priority(process.pid)
+                streams = (readers.submit(_drain_stdout), readers.submit(_drain_stderr))
+                while True:
+                    if shutdown_event.is_set():
+                        raise ProcessShutdownError("服务关闭，中止音频流式解码")
+                    check_cancellation(force=False)
+                    for reader in streams:
+                        if reader.done():
+                            reader.result()
+                    if process.poll() is not None and all(reader.done() for reader in streams):
+                        for reader in streams:
+                            reader.result()
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(cmd, timeout, stderr=bytes(stderr_chunks))
+                    shutdown_event.wait(min(0.05, remaining))
+            finally:
+                # 管道可能没有任何输出，必须先终止进程树再等待读取线程退出。
+                terminate_owned_process(process, tree, drain_output=False)
+            if process.returncode != 0:
+                raise subprocess.CalledProcessError(process.returncode, cmd, stderr=bytes(stderr_chunks))
     except ProcessShutdownError:
         raise
     except (subprocess.SubprocessError, OSError) as exc:
         raise RuntimeError(f"FFmpeg 解码音频失败: {safe_exception_summary(exc)}") from exc
     finally:
-        tree.terminate()
         if process.poll() is not None:
             untrack_subprocess(process)
 
