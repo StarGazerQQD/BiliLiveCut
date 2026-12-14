@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.core.media_usage import media_reference_scope
 from app.web.services import clips as clips_service
@@ -44,13 +44,17 @@ def get_clips(
 
 
 @router.post("/clips/{clip_id}/publish")
-def publish_clip(clip_id: int) -> dict[str, Any]:
+async def publish_clip(clip_id: int, request: Request) -> dict[str, Any]:
     """人工发布:置 ready 并导出待上传清单;上传模块开启时入队上传。"""
+    from app.web.services.review_workflow import review_actor
+
+    actor, _ = review_actor(request)
     try:
-        result = clips_service.publish_clip(clip_id)
+        return await clips_service.submit_publication(clip_id, actor)
+    except clips_service.ClipConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return {"status": "ready", **result}
 
 
 @router.post("/clips/{clip_id}/confirm-manual-upload")
@@ -164,5 +168,10 @@ def confirm_manual_upload(
 @router.post("/clips/{clip_id}/reject")
 def reject_clip(clip_id: int) -> dict[str, str]:
     """拒绝成品切片。"""
-    clips_service.reject_clip(clip_id)
+    try:
+        clips_service.reject_clip(clip_id)
+    except clips_service.ClipConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"status": "rejected"}

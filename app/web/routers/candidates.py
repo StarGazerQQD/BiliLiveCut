@@ -165,8 +165,11 @@ async def batch_candidates(request: BatchRequest, http_request: Request) -> dict
                 )
                 results.append({"candidate_id": cid, "status": "rejected"})
             elif request.action == "publish":
-                result = await run_sync(partial(clips_service.publish_candidate, cid))
-                results.append({"candidate_id": cid, "status": "ready", **result})
+                from app.web.services.review_workflow import review_actor
+
+                actor, _ = review_actor(http_request)
+                result = await clips_service.submit_publication(cid, actor, candidate=True)
+                results.append({"candidate_id": cid, **result})
             elif request.action == "delete":
                 await run_sync(partial(candidates_service.delete_candidate, cid))
                 results.append({"candidate_id": cid, "status": "deleted"})

@@ -1222,33 +1222,39 @@ export function ClipsPage() {
                         : `本场成品 #${clip.display_number}`}
                     </p>
                     <div className="flex flex-wrap gap-2 border-t pt-4">
-                      <ConfirmButton
-                        title="发布这个切片？"
-                        description="上传关闭时标记就绪并导出清单；已启用上传时会执行投稿。请先核对成品与当前上传设置。"
-                        disabled={action.isPending}
-                        onConfirm={() =>
-                          action.mutateAsync({
-                            path: `/api/clips/${clip.id}/publish`,
-                            success: "发布请求已处理，请到上传页面核对结果",
-                          })
-                        }
-                      >
-                        <Check className="size-3" />
-                        发布 / 标记就绪
-                      </ConfirmButton>
-                      <ConfirmButton
-                        title="将切片加入上传队列？"
-                        description="服务端将按上传开关、频率及素材校验决定是否执行。平台结果未知时请先核对投稿记录。"
-                        onConfirm={() =>
-                          action.mutateAsync({
-                            path: `/api/clips/${clip.id}/enqueue`,
-                            success: "上传作业已提交",
-                          })
-                        }
-                      >
-                        <Send className="size-3" />
-                        上传
-                      </ConfirmButton>
+                      {clip.status !== "published" &&
+                        clip.status !== "rejected" && (
+                          <>
+                            <ConfirmButton
+                              title="发布这个切片？"
+                              description="上传关闭时标记就绪并导出清单；已启用上传时会执行投稿。请先核对成品与当前上传设置。"
+                              disabled={action.isPending}
+                              onConfirm={() =>
+                                action.mutateAsync({
+                                  path: `/api/clips/${clip.id}/publish`,
+                                  success:
+                                    "发布请求已处理，请到上传页面核对结果",
+                                })
+                              }
+                            >
+                              <Check className="size-3" />
+                              发布 / 标记就绪
+                            </ConfirmButton>
+                            <ConfirmButton
+                              title="将切片加入上传队列？"
+                              description="服务端将按上传开关、频率及素材校验决定是否执行。平台结果未知时请先核对投稿记录。"
+                              onConfirm={() =>
+                                action.mutateAsync({
+                                  path: `/api/clips/${clip.id}/enqueue`,
+                                  success: "上传作业已提交",
+                                })
+                              }
+                            >
+                              <Send className="size-3" />
+                              上传
+                            </ConfirmButton>
+                          </>
+                        )}
                       <Button
                         size="sm"
                         variant="outline"
@@ -1262,42 +1268,47 @@ export function ClipsPage() {
                         <Download className="size-3" />
                         下载
                       </Button>
-                      <ConfirmButton
-                        destructive
-                        title="拒绝这个成品？"
-                        description="将成品标记为拒绝。"
-                        onConfirm={() =>
-                          action.mutateAsync({
-                            path: `/api/clips/${clip.id}/reject`,
-                          })
-                        }
-                      >
-                        拒绝
-                      </ConfirmButton>
-                      <FormDialog
-                        id={`manual-upload-${clip.id}`}
-                        title="确认手动投稿结果"
-                        description="仅在已完成平台投稿并核对结果后确认。"
-                        trigger={
-                          <Button size="sm" variant="ghost">
-                            已手动投稿
-                          </Button>
-                        }
-                        fields={[
-                          { name: "platform", label: "投稿平台" },
-                          {
-                            name: "submission_id",
-                            label: "稿件号（如 BV 号）",
-                          },
-                          { name: "published_url", label: "已发布链接" },
-                        ]}
-                        onSubmit={(body) =>
-                          action.mutateAsync({
-                            path: `/api/clips/${clip.id}/confirm-manual-upload?${new URLSearchParams(Object.entries(body).map(([key, value]) => [key, String(value)]))}`,
-                          })
-                        }
-                        submit="确认投稿结果"
-                      />
+                      {clip.status !== "published" &&
+                        clip.status !== "rejected" && (
+                          <>
+                            <ConfirmButton
+                              destructive
+                              title="拒绝这个成品？"
+                              description="将成品标记为拒绝。"
+                              onConfirm={() =>
+                                action.mutateAsync({
+                                  path: `/api/clips/${clip.id}/reject`,
+                                })
+                              }
+                            >
+                              拒绝
+                            </ConfirmButton>
+                            <FormDialog
+                              id={`manual-upload-${clip.id}`}
+                              title="确认手动投稿结果"
+                              description="仅在已完成平台投稿并核对结果后确认。"
+                              trigger={
+                                <Button size="sm" variant="ghost">
+                                  已手动投稿
+                                </Button>
+                              }
+                              fields={[
+                                { name: "platform", label: "投稿平台" },
+                                {
+                                  name: "submission_id",
+                                  label: "稿件号（如 BV 号）",
+                                },
+                                { name: "published_url", label: "已发布链接" },
+                              ]}
+                              onSubmit={(body) =>
+                                action.mutateAsync({
+                                  path: `/api/clips/${clip.id}/confirm-manual-upload?${new URLSearchParams(Object.entries(body).map(([key, value]) => [key, String(value)]))}`,
+                                })
+                              }
+                              submit="确认投稿结果"
+                            />
+                          </>
+                        )}
                     </div>
                   </CardContent>
                 </Card>

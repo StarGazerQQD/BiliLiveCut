@@ -15,8 +15,39 @@ from app.db.entities import (
     HighlightEvent,
     ReviewStatus,
     SegmentTask,
+    TaskStatus,
+    UploadAttempt,
+    UploadStatus,
+    UploadTask,
 )
 from app.pipeline.stage_result import request_cancellation
+
+
+def publication_protected(db: Session, clip: FinalClip) -> bool:
+    """发布中、已有回执或平台结果未核实的成片不能重复投稿或拒绝。"""
+    active = db.exec(
+        select(SegmentTask.id).where(SegmentTask.clip_id == clip.id, SegmentTask.stage == TaskStatus.PUBLISHING)
+    ).first()
+    if active is not None:
+        return True
+    attempt = db.exec(
+        select(UploadAttempt.id).where(
+            UploadAttempt.clip_id == clip.id,
+            UploadAttempt.status.in_(
+                ["prepared", "in_progress", "remote_result_unknown", UploadStatus.RECONCILIATION_REQUIRED, "success"]
+            ),
+        )
+    ).first()
+    if attempt is not None:
+        return True
+    upload = db.exec(
+        select(UploadTask.id).where(
+            UploadTask.clip_id == clip.id,
+            UploadTask.uploader != "manual",
+            UploadTask.status.in_(["preparing", "uploading", "success", UploadStatus.RECONCILIATION_REQUIRED]),
+        )
+    ).first()
+    return upload is not None
 
 
 def reject_candidate_and_outputs(
@@ -29,8 +60,8 @@ def reject_candidate_and_outputs(
 ) -> None:
     """在同一事务中拒绝候选并停止其未终结工作流。
 
-    已发布成片代表真实的外部发布结果，不能因事后的候选决策而改写；
-    其余关联成片会标记为拒绝，排队任务直接取消，活跃计算等待收尾；已开始发布须核对结果。
+    已发布、正在发布及等待核对结果的成片保留投稿状态。
+    其余关联成片标记为拒绝，排队任务直接取消，活跃计算等待收尾。
 
     :param db: 调用方持有的数据库会话。
     :param candidate_id: 被拒绝的候选 ID。
@@ -68,7 +99,7 @@ def reject_candidate_and_outputs(
     rejected_clips = 0
     clips = db.exec(select(FinalClip).where(FinalClip.candidate_id == candidate_id)).all()
     for clip in clips:
-        if clip.status in {ClipStatus.PUBLISHED, ClipStatus.REJECTED}:
+        if clip.status in {ClipStatus.PUBLISHED, ClipStatus.REJECTED} or publication_protected(db, clip):
             continue
         clip.status = ClipStatus.REJECTED
         db.add(clip)
@@ -84,4 +115,4 @@ def reject_candidate_and_outputs(
     )
 
 
-__all__ = ["reject_candidate_and_outputs"]
+__all__ = ["publication_protected", "reject_candidate_and_outputs"]

@@ -98,24 +98,15 @@ def get_uploads(limit: int = 50) -> list[dict[str, Any]]:
 @router.post("/clips/{clip_id}/enqueue")
 async def enqueue_upload(clip_id: int, request: Request) -> dict[str, Any]:
     """把成品上传提交到后台作业。"""
-    from app.db.entities import FinalClip
-    from app.db.session import get_session
-    from app.web.services.background_jobs import web_job_manager
     from app.web.services.review_workflow import review_actor
 
-    with get_session() as db:
-        if db.get(FinalClip, clip_id) is None:
-            raise HTTPException(status_code=404, detail="成片不存在")
     actor, _ = review_actor(request)
-    job = await web_job_manager.enqueue(
-        "clip_upload",
-        {"clip_id": clip_id},
-        label=f"成片 #{clip_id} 上传",
-        owner=actor,
-        dedup_key=f"clip-upload:{clip_id}",
-        cancellable_while_running=False,
-    )
-    return {"status": "accepted", "job": job}
+    try:
+        return await clips_service.submit_clip_upload(clip_id, actor)
+    except clips_service.ClipConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.post("/uploads/{task_id}/retry")
