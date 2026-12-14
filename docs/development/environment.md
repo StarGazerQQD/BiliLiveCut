@@ -50,7 +50,7 @@ python -m pre_commit install
 
 Ruff 与 pre-commit 的版本固定在项目配置中，外部 hook 和新增 Action 使用经核对的完整 Git 提交；更新 Ruff 时同步修改 `pyproject.toml`、hook 提交与 `additional_dependencies`。更新 pre-commit 时同步修改开发依赖、配置最低版本和 CI 安装版本。新增超过上限且确需入库的文件应明确调整 hook 配置；录像、模型及发行产物应继续放在存储或构建目录中。
 
-源码要求 SQLModel 0.0.50 或更新的兼容版本，Portable 锁定为 0.0.50。Schema 6 的时间列显式使用无时区 UTC，保留既有 SQLite 文件的字段指纹及 API 时间格式。数据库兼容测试同时核对发行版指纹、旧库打开与跨库重建。
+源码要求 SQLModel 0.0.50 或更新的兼容版本，Portable 锁定为 0.0.50。当前数据库格式为 Schema 7。符合条件的 Schema 6 本地文件会在启动时自动生成快照并升级。请先停机备份，在副本上验证。数据库兼容测试覆盖发行版指纹、旧库打开与跨库重建。
 
 Portable 依赖锁固定 `hydra-core==1.3.8`、`msgpack==1.2.4` 和 `urllib3==2.8.0`，对应 [Hydra 安全修复](https://github.com/hydra-ecosystem/hydra/releases/tag/v1.3.8)、[MessagePack 解码修复](https://github.com/msgpack/msgpack-python/blob/v1.2.4/CHANGELOG.md)与 [urllib3 安全修复](https://github.com/urllib3/urllib3/releases/tag/2.8.0)。源码 ASR 依赖同步要求 Hydra 和 MessagePack 的修复版本。Hydra 拒绝不安全的 YAML 配置目标，MessagePack 修复解码内存安全问题并限制容器预分配，urllib3 更严格地隔离 HTTPS 代理和目标站点 TLS 配置；自定义第三方配置不能依赖旧的不安全行为。更新 `requirements-runtime.in` 后使用 `scripts/generate_portable_runtime_locks.py` 生成两个 Windows ABI 的完整锁，核对实际 wheel 的 SHA-256、传递依赖变更及审计结果；MessagePack 分别使用 CPython 3.11/3.12 的 Windows wheel。
 

@@ -1,6 +1,6 @@
 {
   "runtime_schema": 5,
-  "core_schema": 6,
+  "core_schema": 7,
   "engine_pack_schema": 5,
   "payload_schema": 7,
   "model_lock_schema": 5,
