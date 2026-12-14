@@ -1246,29 +1246,9 @@ def _run_ffmpeg_clip(
     :param cancel_check: 可选的取消检查。
     :raises RuntimeError: FFmpeg 失败时。
     """
-    af, vf = _clip_filters(options, srt_path, cut_offset, duration, danmaku_path)
-    has_audio = _concat_has_audio_stream(concat_list, None, cancel_check)
-
-    cmd = [
-        settings.ffmpeg_path,
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        *ffmpeg_thread_args(),
-        *options.hardware_decode_args(),
-        "-f",
-        "concat",
-        "-safe",
-        "0",
-        "-i",
-        str(concat_list),
-        "-t",
-        f"{duration:.3f}",
-    ]
-    if af and has_audio:
-        cmd += ["-af", af]
-    if vf:
-        cmd += ["-vf", vf]
+    cmd, has_audio = _single_clip_input(
+        concat_list, options, srt_path, cut_offset, duration, danmaku_path, cancel_check
+    )
     cmd += [
         *options.video_encoding_args(),
         *(["-c:a", "aac", "-b:a", "160k"] if has_audio else ["-an"]),
@@ -1334,20 +1314,19 @@ def _media_has_audio_stream(path: Path, cancel_check: Callable[[], bool] | None)
     """检测已生成的媒体文件是否包含音轨，供单遍 `-filter_complex` 构建音视频分流图。"""
     if not path.is_file():
         return True
-    try:
-        return probe_concat_media(str(path), cancel_check)[3]
-    except Exception:  # noqa: BLE001
-        return True
+    return probe_concat_media(str(path), cancel_check)[3]
 
 
-def _concat_has_audio_stream(
+def _clip_input(
     concat_list: Path,
+    options: ClipOptions,
     fallback_main_file: Path | None,
     cancel_check: Callable[[], bool] | None,
-) -> bool:
-    """直接探测 concat 清单引用的原始录制分段是否具备连续音轨（避免被标题卡合成静音误导）。"""
+) -> tuple[list[str], bool, str]:
+    """同构素材走清单，混合音轨逐段归零并按原时长补静音。"""
+    cmd = [settings.ffmpeg_path, "-hide_banner", "-loglevel", "error", *ffmpeg_thread_args()]
+    segment_paths: list[Path] = []
     if concat_list.is_file():
-        segment_paths: list[Path] = []
         for raw_line in concat_list.read_text(encoding="utf-8", errors="replace").splitlines():
             line = raw_line.strip()
             if line.startswith("file '") and line.endswith("'"):
@@ -1355,11 +1334,54 @@ def _concat_has_audio_stream(
                 candidate = Path(unescaped)
                 if candidate.is_file():
                     segment_paths.append(candidate)
-        if segment_paths:
-            return all(_media_has_audio_stream(seg, cancel_check) for seg in segment_paths)
-    if fallback_main_file is not None:
-        return _media_has_audio_stream(fallback_main_file, cancel_check)
-    return True
+    media = [probe_concat_media(str(seg), cancel_check) for seg in segment_paths]
+    audio = {item[3] for item in media}
+    if len(audio) <= 1:
+        cmd += [*options.hardware_decode_args(), "-f", "concat", "-safe", "0", "-i", str(concat_list)]
+        if media:
+            return cmd, media[0][3], ""
+        return cmd, fallback_main_file is None or _media_has_audio_stream(fallback_main_file, cancel_check), ""
+
+    _, w, h, _ = media[0]
+    chains: list[str] = []
+    for i, (path, (seconds, _, _, sound)) in enumerate(zip(segment_paths, media, strict=True)):
+        cmd += [*options.hardware_decode_args(), "-i", str(path)]
+        chains.append(
+            f"[{i}:v:0]scale={w}:{h}:force_original_aspect_ratio=decrease,"
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS[segv{i}]"
+        )
+        source = (
+            f"[{i}:a:0]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS,apad"
+            if sound
+            else "anullsrc=r=48000:cl=stereo"
+        )
+        chains.append(f"{source},atrim=duration={seconds:.6f}[sega{i}]")
+    streams = "".join(f"[segv{i}][sega{i}]" for i in range(len(media)))
+    chains.append(f"{streams}concat=n={len(media)}:v=1:a=1[jv][ja]")
+    return cmd, True, ";".join(chains)
+
+
+def _single_clip_input(
+    concat_list: Path,
+    options: ClipOptions,
+    srt_path: Path | None,
+    cut_offset: float,
+    duration: float,
+    danmaku_path: Path | None,
+    cancel_check: Callable[[], bool] | None,
+) -> tuple[list[str], bool]:
+    cmd, sound, graph = _clip_input(concat_list, options, None, cancel_check)
+    # 补出的静音对应真实画面，不能单独裁掉音轨首尾。
+    effective = replace(options, remove_silence=False) if graph else options
+    af, vf = _clip_filters(effective, srt_path, cut_offset, duration, danmaku_path)
+    cmd += ["-t", f"{duration:.3f}"]
+    if graph:
+        cmd += ["-filter_complex", f"{graph};[jv]{vf}[v];[ja]{af}[a]", "-map", "[v]", "-map", "[a]"]
+    else:
+        if sound:
+            cmd += ["-af", af]
+        cmd += ["-vf", vf]
+    return cmd, sound
 
 
 def _build_single_pass_variants_filtergraph(
@@ -1371,21 +1393,24 @@ def _build_single_pass_variants_filtergraph(
     danmaku_path: Path | None,
     *,
     has_audio: bool,
+    input_graph: str = "",
 ) -> str:
     """构建单遍解码、单遍响度标准化与前处理的多变体 `split`/`asplit` 滤镜图。"""
     n = len(specs)
     bounds = f"start={cut_offset:.6f}:duration={duration:.6f}"
-    chains: list[str] = []
+    chains = [input_graph] if input_graph else []
+    video, audio = ("[jv]", "[ja]") if input_graph else ("[0:v]", "[0:a]")
 
     if has_audio:
-        audio_chain = f"[0:a]asetpts=PTS-STARTPTS,atrim={bounds},{_build_audio_filter(options)}"
+        effective = replace(options, remove_silence=False) if input_graph else options
+        audio_chain = f"{audio}asetpts=PTS-STARTPTS,atrim={bounds},{_build_audio_filter(effective)}"
         if n > 1:
             audio_chain += f",asplit={n}" + "".join(f"[a{i}]" for i in range(n))
         else:
             audio_chain += "[a0]"
         chains.append(audio_chain)
 
-    v_common: list[str] = [f"[0:v]setpts=PTS-STARTPTS,trim={bounds},setpts=PTS-STARTPTS"]
+    v_common: list[str] = [f"{video}setpts=PTS-STARTPTS,trim={bounds},setpts=PTS-STARTPTS"]
     if options.vertical:
         v_common.append(
             f"scale={_VERT_W}:{_VERT_H}:force_original_aspect_ratio=decrease,"
@@ -1449,7 +1474,7 @@ def _render_variants_single_pass(
 ) -> list[ClipVariant]:
     """在单次 FFmpeg 解码与前处理流水线中同时编码全部派生变体。"""
     main_file = resolve_storage_path(clip.file_path)
-    has_audio = _concat_has_audio_stream(concat_list, main_file, cancel_check)
+    cmd, has_audio, graph = _clip_input(concat_list, options, main_file, cancel_check)
     filtergraph = _build_single_pass_variants_filtergraph(
         specs,
         options,
@@ -1458,23 +1483,9 @@ def _render_variants_single_pass(
         srt_path,
         danmaku_path,
         has_audio=has_audio,
+        input_graph=graph,
     )
-    cmd = [
-        settings.ffmpeg_path,
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        *ffmpeg_thread_args(),
-        *options.hardware_decode_args(),
-        "-f",
-        "concat",
-        "-safe",
-        "0",
-        "-i",
-        str(concat_list),
-        "-filter_complex",
-        filtergraph,
-    ]
+    cmd += ["-filter_complex", filtergraph]
     var_options_list: list[ClipOptions] = []
     for idx, spec in enumerate(specs):
         var_opts = replace(
@@ -1720,34 +1731,12 @@ def _render_single_variant(
         hardware_quality=base_options.hardware_quality if hardware_quality is None else hardware_quality,
     )
 
-    af, vf = _clip_filters(var_opts, srt_path, cut_offset, duration, danmaku_path)
-
-    cmd = [
-        settings.ffmpeg_path,
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        *ffmpeg_thread_args(),
-        *var_opts.hardware_decode_args(),
-        "-f",
-        "concat",
-        "-safe",
-        "0",
-        "-i",
-        str(concat_list),
-        "-t",
-        f"{duration:.3f}",
-    ]
-    if af:
-        cmd += ["-af", af]
-    if vf:
-        cmd += ["-vf", vf]
+    cmd, has_audio = _single_clip_input(
+        concat_list, var_opts, srt_path, cut_offset, duration, danmaku_path, cancel_check
+    )
     cmd += [
         *var_opts.video_encoding_args(),
-        "-c:a",
-        "aac",
-        "-b:a",
-        audio_bitrate,
+        *(["-c:a", "aac", "-b:a", audio_bitrate] if has_audio else ["-an"]),
         "-movflags",
         "+faststart",
         "-y",

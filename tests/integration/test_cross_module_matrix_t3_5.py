@@ -17,10 +17,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from sqlmodel import select
 
 from app.accelerators import dispatcher
+from app.clipping import core
 from app.clipping.core import ClipOptions, probe_concat_media, produce_clip
 from app.clipping.cover import _detect_blur, _detect_brightness, extract_cover_candidates
 from app.core import resource_governor
@@ -33,6 +35,7 @@ from app.db.entities import (
     CandidateStatus,
     ClipVariant,
     ClipVariantType,
+    FinalClip,
     HighlightCandidate,
     HighlightEvent,
     HighlightTopic,
@@ -242,6 +245,66 @@ def test_rust_abi3_py311_stable_abi_binary_and_stale_artifact_cleanup(
         (accel_dir / abi3_name).write_bytes(b"placeholder")
         removed = build_rust.prune_stale_native_artifacts(accel_dir, keep_names={abi3_name})
         assert {p.name for p in removed} == set(stale_names)
+
+
+@pytest.mark.integration
+@pytest.mark.matrix
+@pytest.mark.parametrize("first_audio", [True, False])
+@pytest.mark.parametrize("profile", ["balanced", "eco"])
+def test_mixed_audio_preserves_timeline_in_main_and_variants(
+    temp_db: None, tmp_path: Path, first_audio: bool, profile: str
+) -> None:
+    save_configuration(ConfigurationChange(values={"performance_profile": profile}))
+    segments = []
+    for seq, sound in enumerate((first_audio, not first_audio)):
+        video = tmp_path / "storage" / "raw" / f"sample{seq}.ts"
+        _synthesize_video(video, width=160, height=120, duration_s=1.5, with_audio=sound)
+        assert probe_concat_media(str(video), None)[3] == sound
+        segments.append(RawSegment(session_id=8, seq=seq, file_path=to_storage_relative(video)))
+    now = datetime(2026, 11, 1)
+    with get_session() as db:
+        candidate = HighlightCandidate(session_id=8, peak_ts=now, start_ts=now, end_ts=now, dedup_hash="mixed")
+        db.add(candidate)
+        db.flush()
+        assert candidate.id is not None
+        cid = candidate.id
+        db.add(HighlightEvent(candidate_id=cid, session_id=8))
+    main = tmp_path / "storage" / "main.mp4"
+    concat = core._write_concat_list(segments, tmp_path)
+    opts = ClipOptions(video_encoder="cpu", loudnorm=False, remove_silence=True)
+    core._run_ffmpeg_clip(concat, main, 0.1, 2.7, opts, None)
+    clip = FinalClip(candidate_id=cid, file_path=to_storage_relative(main))
+    variants: list[ClipVariant] = []
+    core._render_variants(clip, opts, concat, 0.1, 2.7, None, variants=variants)
+    assert len(variants) == 2
+    for path in [main, *(resolve_storage_path(v.file_path) for v in variants)]:
+        streams = json.loads(
+            subprocess.check_output(
+                [
+                    settings.ffprobe_path,
+                    "-v",
+                    "error",
+                    "-of",
+                    "json",
+                    "-show_entries",
+                    "stream=codec_type,start_time,duration",
+                    str(path),
+                ],
+                timeout=15,
+            )
+        )["streams"]
+        assert {s["codec_type"] for s in streams} == {"video", "audio"}
+        for stream in streams:
+            assert abs(float(stream["start_time"])) < 0.06
+            assert float(stream["duration"]) == pytest.approx(2.7, abs=0.09)
+        samples = subprocess.check_output(
+            [settings.ffmpeg_path, "-v", "error", "-i", str(path), "-f", "f32le", "-ac", "1", "-ar", "8000", "-"],
+            timeout=15,
+        )
+        pcm = np.frombuffer(samples, dtype="<f4")
+        for window, sound in ((pcm[2400:8000], first_audio), (pcm[13600:19200], not first_audio)):
+            rms = float(np.sqrt(np.mean(window**2)))
+            assert rms > 0.02 if sound else rms < 0.001
 
 
 @pytest.mark.integration
