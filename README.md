@@ -58,7 +58,7 @@
 
 ### 源码运行
 
-准备 FFmpeg 和 Node.js 24，在已下载的项目根目录选择一种 Python 安装方式。C/Cython 扩展需要编译器与 Python 开发头文件，准备方法见[开发说明](https://stargazerqqd.github.io/BiliLiveCut/development/environment.html#原生扩展构建与安装排错)。
+准备 FFmpeg 和 Node.js 24，在已下载的项目根目录选择一种 Python 安装方式。统一 Rust 原生加速扩展需要 Rust 工具链与 C 编译器（无编译环境时可回退纯 Python 实现），准备方法见[开发说明](https://stargazerqqd.github.io/BiliLiveCut/development/environment.html#原生扩展构建与安装排错)。
 
 使用 [uv](https://docs.astral.sh/uv/getting-started/installation/)（默认 Python 3.12），以下 PowerShell 命令安装运行依赖和全部 ASR、LLM 后端：
 

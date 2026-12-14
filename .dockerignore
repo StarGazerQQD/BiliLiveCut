@@ -40,7 +40,7 @@ htmlcov/
 # Rust 编译产物
 tools/native/rust/target/
 
-# C 扩展编译产物
+# 原生扩展编译产物
 *.pyd
 *.so
 *.dll
@@ -48,7 +48,6 @@ tools/native/rust/target/
 **/*.so
 **/*.dll
 **/__pycache__/
-tools/native/cython/*.c
 *.exp
 *.lib
 *.obj
@@ -86,9 +85,6 @@ logs_*.zip
 
 # 临时测试列表快照
 /tests-*.txt
-
-# Rebuild the Cython C++ binding from its reviewed .pyx source.
-tools/native/cython/_repeat_speedups.cpp
 
 # Documentation dependencies and output are deployed separately.
 docs/node_modules/

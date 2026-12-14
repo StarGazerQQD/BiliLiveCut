@@ -1,56 +1,57 @@
 from __future__ import annotations
 
 import runpy
-import subprocess
-from distutils.ccompiler import new_compiler
 from pathlib import Path
 
 import pytest
 import setuptools
 import yaml
-from setuptools import Distribution, Extension
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-@pytest.mark.parametrize("standard", ["-std=c++17", "/std:c++17"])
-def test_mixed_extension_uses_language_specific_compiler_arguments(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, standard: str
-) -> None:
-    # 在编译器进程边界记录真实 setuptools 调用，不模拟扩展构建逻辑。
+def test_native_distribution_respects_skip_extensions_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(setuptools, "setup", lambda **kwargs: None)
-    native_build = runpy.run_path(str(ROOT / "setup.py"))["NativeBuildExt"]
-    c_source, cpp_source = tmp_path / "helper.c", tmp_path / "module.cpp"
-    c_source.write_text("int helper(void) { return 42; }", encoding="utf-8")
-    cpp_source.write_text('extern "C" int helper(void);', encoding="utf-8")
-    extension = Extension("fixture", sources=[str(c_source), str(cpp_source)], language="c++")
-    extension.extra_compile_args = ["-O3", standard]
-    sources, objects, depends = extension.sources, extension.extra_objects, extension.depends
-    command = native_build(Distribution({"ext_modules": [extension]}))
-    command.ensure_finalized()
-    command.build_temp = str(tmp_path / "objects")
-    command.build_lib = str(tmp_path / "output")
-    command.compiler = new_compiler(compiler="unix", force=True)
-    command.compiler.set_executables(
-        compiler_so="clang", compiler_cxx="clang++", linker_so_cxx="clang++ -shared", linker_exe_cxx="clang++"
+    monkeypatch.setenv("BLC_SKIP_C_EXTENSIONS", "1")
+    skipped_dist = runpy.run_path(str(ROOT / "setup.py"))["NativeDistribution"]({})
+    assert skipped_dist.has_ext_modules() is False
+
+    monkeypatch.setenv("BLC_SKIP_C_EXTENSIONS", "0")
+    active_dist = runpy.run_path(str(ROOT / "setup.py"))["NativeDistribution"]({})
+    assert active_dist.has_ext_modules() is True
+
+
+def test_native_build_ext_fails_closed_when_rust_required_but_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("BLC_SKIP_C_EXTENSIONS", raising=False)
+    monkeypatch.delenv("BLC_SKIP_RUST_EXTENSION", raising=False)
+    monkeypatch.setenv("BLC_REQUIRE_NATIVE", "1")
+    monkeypatch.setattr(setuptools, "setup", lambda **kwargs: None)
+    setup_ns = runpy.run_path(str(ROOT / "setup.py"))
+    dist = setup_ns["NativeDistribution"]({})
+    native_build = setup_ns["NativeBuildExt"]
+
+    fake_script = tmp_path / "tools" / "native" / "build_rust.py"
+    fake_script.parent.mkdir(parents=True)
+    fake_script.write_text(
+        "def check_rust():\n    return False\ndef build(target_dir=None):\n    return False\n",
+        encoding="utf-8",
     )
-    invocations: list[list[str]] = []
+    real_run_path = runpy.run_path
 
-    def check_call(arguments: list[str], **kwargs: object) -> int:
-        invocations.append(arguments)
-        return 0
+    def fake_run_path(path_name: str, init_globals: dict | None = None) -> dict:
+        if Path(path_name).name == "build_rust.py":
+            return real_run_path(str(fake_script), init_globals=init_globals)
+        return real_run_path(path_name, init_globals=init_globals)
 
-    monkeypatch.setattr(subprocess, "check_call", check_call)
-    command.build_extension(extension)
-    c_call = next(call for call in invocations if "-c" in call and str(c_source) in call)
-    cpp_call = next(call for call in invocations if "-c" in call and str(cpp_source) in call)
-    assert any("-shared" in call for call in invocations), invocations
-    link_call = next(call for call in invocations if "-shared" in call)
-    assert "-O3" in c_call and standard not in c_call
-    assert standard in cpp_call
-    assert any(argument.endswith("helper.o") for argument in link_call)
-    assert any(argument.endswith("module.o") for argument in link_call)
-    assert extension.sources is sources and extension.extra_objects is objects and extension.depends is depends
+    monkeypatch.setattr(runpy, "run_path", fake_run_path)
+    cmd = native_build(dist)
+    cmd.ensure_finalized()
+    cmd.build_lib = str(tmp_path / "wheel_lib")
+    cmd.extensions = []
+    with pytest.raises(RuntimeError, match="BLC_REQUIRE_NATIVE=1"):
+        cmd.run()
 
 
 def test_macos_requires_compiled_native_extensions_before_full_tests() -> None:

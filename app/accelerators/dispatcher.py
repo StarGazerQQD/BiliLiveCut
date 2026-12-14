@@ -33,11 +33,8 @@ class ClusterItem(TypedDict, total=False):
 _logger = logging.getLogger(__name__)
 
 
-# Cython 加速层已于 T1.5 完整迁移至单一 Rust 扩展并下线；T1.6 完成分派层最终收口前保留过渡空句柄。
-_cython_backend = None
-
-
-# Rust: Aho-Corasick、字符 bigram、余弦相似度、精确重复检测、弹幕情绪/文本特征与 rayon 聚类矩阵。
+# 统一 Rust 原生扩展：承载全部文本匹配、精确重复检测（静态链接 libsais）、音频数值/基线/SRT、
+# Unicode ASR 规范化、词项新颖度、代表弹幕统计以及有界 rayon 并行聚类矩阵。
 try:
     _rust_spec = find_spec("app.accelerators._rust_speedups")
 except ModuleNotFoundError as exc:
@@ -47,22 +44,13 @@ except ModuleNotFoundError as exc:
 
 if _rust_spec is None:
     _rust_backend = None
-    _repeat_backend = None
-    _RUST_BACKEND = "python"
-    _BACKEND = "python"
     _logger.info("加速模块(Rust): 使用 Python 参考实现")
 elif Path(_rust_spec.origin or "").name.lower() in {"_rust_speedups.pyd", "_rust_speedups.so"}:
     _rust_backend = None
-    _repeat_backend = None
-    _RUST_BACKEND = "python"
-    _BACKEND = "python"
     _logger.warning("忽略缺少 Python ABI 标识的旧 Rust 扩展，请用当前解释器重新构建")
 else:
     import app.accelerators._rust_speedups as _rust_backend  # type: ignore[import]
 
-    _repeat_backend = _rust_backend
-    _RUST_BACKEND = "Rust+rayon"
-    _BACKEND = "Rust"
     _logger.info("加速模块(Rust): 已加载 app.accelerators._rust_speedups")
 
 if _rust_backend is not None:
@@ -135,7 +123,7 @@ def levenshtein_distance(a: str, b: str) -> int:
 
 
 def _float64_contiguous(values: Sequence[float]) -> Any:
-    """把数值序列转换为 Cython ``double[::1]`` 所需的连续缓冲区。"""
+    """把数值序列转换为原生 Buffer Protocol 所需的连续 float64 缓冲区。"""
     import numpy as np
 
     return np.ascontiguousarray(values, dtype=np.float64)
@@ -191,9 +179,9 @@ def consecutive_repeat_details(text: str) -> tuple[int, int, int]:
         raise TypeError("text 必须是 str")
     if len(text) < 3:
         return 0, 0, 0
-    if _repeat_backend is None:
+    if _rust_backend is None:
         return _fallback_round2.consecutive_repeat_details(text)
-    return _repeat_backend.consecutive_repeat_details(text)
+    return _rust_backend.consecutive_repeat_details(text)
 
 
 def review_text_statistics(text: str, hotwords: list[str] | None = None) -> tuple[int, int, str | None]:
@@ -453,7 +441,7 @@ def get_native_max_threads() -> int:
 
 def get_backend() -> str:
     """返回文本匹配后端：``Rust`` 或 ``python``。"""
-    return _BACKEND
+    return "Rust" if _rust_backend is not None else "python"
 
 
 def get_cython_backend() -> str:
@@ -463,19 +451,17 @@ def get_cython_backend() -> str:
 
 def get_repeat_backend() -> str:
     """返回精确重复检测后端：``Rust`` 或 ``python``。"""
-    return "Rust" if _repeat_backend is not None else "python"
+    return "Rust" if _rust_backend is not None else "python"
 
 
 def get_rust_backend() -> str:
     """返回并行聚类与弹幕文本后端：``Rust+rayon`` 或 ``python``。"""
-    return _RUST_BACKEND
+    return "Rust+rayon" if _rust_backend is not None else "python"
 
 
 def get_cluster_backend() -> str:
     """返回聚类矩阵实际后端。"""
-    if _rust_backend is not None:
-        return "Rust+rayon"
-    return "python"
+    return "Rust+rayon" if _rust_backend is not None else "python"
 
 
 __all__ = [

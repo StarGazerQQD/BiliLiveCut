@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from setuptools import Distribution, Extension, find_packages, setup
+from setuptools import Distribution, find_packages, setup
 from setuptools.command.build_ext import build_ext
 from setuptools.command.build_py import build_py
 from setuptools.command.egg_info import egg_info
@@ -86,10 +86,10 @@ class NativeDistribution(Distribution):
 
 
 class NativeBuildExt(build_ext):
-    """按各源文件语言编译混合扩展，并统一驱动 Rust 原生加速扩展构建。"""
+    """统一驱动单一 Rust 原生加速扩展（静态链接 libsais）的 PEP 517 / build_ext 构建。"""
 
     def run(self) -> None:
-        """执行 setuptools 扩展构建，并在启用原生扩展时同步构建 Rust 模块。"""
+        """执行 setuptools 扩展构建，并在启用原生扩展时同步构建统一 Rust 模块。"""
         super().run()
         if not _skip_extensions:
             self._build_rust_extension()
@@ -116,40 +116,12 @@ class NativeBuildExt(build_ext):
         if not build_rust_fn(destination):
             raise RuntimeError("Rust 原生加速扩展构建失败")
 
-    def build_extension(self, ext: Extension) -> None:
-        """单独生成混合扩展中的 C 对象，再交给原构建流程链接 C++ 扩展。"""
-        c_sources = [source for source in ext.sources if source.endswith(".c")] if ext.language == "c++" else []
-        if not c_sources:
-            super().build_extension(ext)
-            return
-        sources, objects, depends = ext.sources, ext.extra_objects, ext.depends
-        c_args = [arg for arg in ext.extra_compile_args if not arg.startswith(("-std=c++", "/std:c++"))]
-        macros = ext.define_macros + [(name,) for name in ext.undef_macros]
-        c_objects = self.compiler.compile(
-            c_sources,
-            output_dir=self.build_temp,
-            macros=macros,
-            include_dirs=ext.include_dirs,
-            debug=self.debug,
-            extra_postargs=c_args,
-            depends=ext.depends,
-        )
-        try:
-            ext.sources = [source for source in sources if source not in c_sources]
-            ext.extra_objects = list(objects or []) + c_objects
-            ext.depends = list(depends or []) + c_sources + c_objects
-            super().build_extension(ext)
-        finally:
-            ext.sources, ext.extra_objects, ext.depends = sources, objects, depends
-
 
 _skip_extensions = os.environ.get("BLC_SKIP_C_EXTENSIONS", "").strip().lower() in ("1", "true", "yes")
-_extensions: list[Extension] = []
 
 setup(
     distclass=NativeDistribution,
     packages=find_packages(include=["app", "app.*", "config"]),
-    ext_modules=_extensions,
     cmdclass={
         "build_ext": NativeBuildExt,
         "build_py": FrontendBuildPy,

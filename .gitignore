@@ -59,10 +59,7 @@ app/accelerators/_rust_speedups.pyd
 app/accelerators/_rust_speedups.so
 app/accelerators/_rust_speedups.dll
 
-# Cython 生成的中间 C 文件 (不入库)
-tools/native/cython/*.c
-
-# C 扩展编译产物 (V0.1.9)
+# 原生编译产物
 *.pyd
 *.so
 *.dll
@@ -103,9 +100,6 @@ logs_*.zip
 # Portable 构建产物
 /packaging/portable/build/
 /packaging/portable/dist/
-
-# Cython C++ binding generated during builds.
-tools/native/cython/_repeat_speedups.cpp
 
 # VuePress documentation build and caches.
 node_modules/
