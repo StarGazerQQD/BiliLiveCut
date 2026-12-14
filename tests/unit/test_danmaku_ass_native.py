@@ -1,0 +1,136 @@
+"""弹幕协议有界批解包核与 ASS 烧录轨道排版核等价性测试（T2.5）。"""
+
+from __future__ import annotations
+
+import json
+import random
+import zlib
+from array import array
+
+import brotli
+import pytest
+
+from app.accelerators import dispatcher
+from app.accelerators.python_fallback import speedups_round2 as reference
+from app.sources.bilibili import danmaku
+
+
+def test_render_danmaku_ass_content_parity_across_modes_and_unicode_controls() -> None:
+    rng = random.Random(202605)
+    offsets = array("d")
+    texts: list[str | None] = []
+    samples = [
+        "高能666！！！",
+        "{\\p1}m 0 0 l 99 99\\N\nDialogue: 9,ATTACK\x00\u202e",
+        "A \x00 B \t \u3000 C",
+        "\x00 B",
+        "A \x00",
+        "孤立代理\ud800测试😀",
+        "长文本" * 60,
+        None,
+        "   \x00\u200b   ",
+    ]
+    t = -3.5
+    for idx in range(500):
+        t += rng.uniform(0.0, 0.35)
+        offsets.append(t)
+        texts.append(samples[idx % len(samples)])
+
+    for mode in ("scroll", "top", "bottom"):
+        for width, height in ((1920, 1080), (1080, 1920), (320, 240)):
+            rust_ass = dispatcher.render_danmaku_ass_content(
+                offsets,
+                texts,
+                120.0,
+                width,
+                height,
+                mode,
+                38,
+                12,
+                "fF8800",
+                0.75,
+                6.0,
+                120,
+            )
+            py_ass = reference.render_danmaku_ass_content(
+                offsets,
+                texts,
+                120.0,
+                width,
+                height,
+                mode,
+                38,
+                12,
+                "fF8800",
+                0.75,
+                6.0,
+                120,
+            )
+            assert rust_ass == py_ass
+            assert rust_ass is not None
+            assert "\\p1" not in rust_ass
+            assert "\x00" not in rust_ass
+            assert "\u202e" not in rust_ass
+
+
+def test_unpack_bilibili_danmaku_frames_parity_and_persistable_filter() -> None:
+    sub_packets = [
+        danmaku.encode_packet(danmaku.OP_HEARTBEAT_REPLY, (123456).to_bytes(4, "big")),
+        danmaku.encode_packet(danmaku.OP_MESSAGE, json.dumps({"cmd": "WATCHED_CHANGE", "data": {"num": 99}}).encode()),
+        danmaku.encode_packet(
+            danmaku.OP_MESSAGE,
+            json.dumps({"cmd": "DANMU_MSG:4:0", "info": [[], "测试弹幕", [1, "观众"]]}).encode(),
+        ),
+        danmaku.encode_packet(
+            danmaku.OP_MESSAGE,
+            json.dumps({"cmd": "ONLINE_RANK_COUNT", "data": {"count": 500}}).encode(),
+        ),
+        danmaku.encode_packet(
+            danmaku.OP_MESSAGE,
+            json.dumps({"cmd": "INTERACT_WORD", "data": {"uname": "进场观众", "msg_type": 1}}).encode(),
+        ),
+    ]
+    raw_stream = b"".join(sub_packets)
+    brotli_frame = danmaku.encode_packet(danmaku.OP_MESSAGE, brotli.compress(raw_stream), protover=3)
+    zlib_frame = danmaku.encode_packet(danmaku.OP_MESSAGE, zlib.compress(raw_stream), protover=2)
+    combined = brotli_frame + zlib_frame
+
+    for filt in (False, True):
+        rust_out = dispatcher.unpack_bilibili_danmaku_frames(
+            combined,
+            danmaku._safe_expand_packet,
+            filter_persistable=filt,
+        )
+        py_out = reference.unpack_bilibili_danmaku_frames(
+            combined,
+            danmaku._safe_expand_packet,
+            filter_persistable=filt,
+        )
+        assert rust_out == py_out
+        if filt:
+            # 2 个容器 × (1 个心跳 + 2 条可持久化消息)，无关广播在字节层已被预筛跳过
+            assert len(rust_out) == 6
+        else:
+            assert len(rust_out) == 10
+
+
+def test_render_danmaku_ass_returns_none_when_all_events_empty_or_invisible() -> None:
+    assert (
+        dispatcher.render_danmaku_ass_content(
+            [0.0, 1.0],
+            ["   ", "\x00\u200b"],
+            10.0,
+            1920,
+            1080,
+            "scroll",
+            36,
+            10,
+            "FFFFFF",
+            0.8,
+            5.0,
+            120,
+        )
+        is None
+    )
+    with pytest.raises(ValueError, match="弹幕模式无效"):
+        dispatcher.render_danmaku_ass_content([0.0], ["ok"], 10.0, 1920, 1080, "bad", 36, 10, "FFFFFF", 0.8, 5.0, 120)

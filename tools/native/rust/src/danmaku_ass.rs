@@ -1,0 +1,466 @@
+//! Bilibili 直播弹幕协议有界批解包核与 ASS 弹幕烧录轨道排版面向过程核（T2.5）。
+//!
+//! 1. `unpack_bilibili_danmaku_frames`：在原生层按 16 字节大端帧头单遍拆解复合协议流，
+//!    严格执行 `max_depth`、`max_decode_bytes`、`max_decode_packets` 防炸弹预算控制；
+//!    在无归档采样场景下可开启 `filter_persistable` 字节级预筛，跳过直播间无关广播帧的
+//!    Python 字符串构造、JSON 反序列化与 Pydantic 校验。
+//! 2. `render_danmaku_ass_content`：单遍完成最多 20,000 条弹幕的空白折叠、Unicode 控制字符剥离、
+//!    防注入全角转义、轨道碰撞分配与 ASS `Dialogue:` 连续文本缓冲生成。
+
+use crate::numeric_audio::extract_f64_vec;
+use crate::text_match::{decode_surrogatepass_codepoints, pystring_utf8_bytes};
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyList, PySequence, PyString, PyTuple};
+use std::collections::HashMap;
+use std::fmt::Write;
+use std::sync::{OnceLock, RwLock};
+
+const HEADER_LEN: usize = 16;
+const OP_HEARTBEAT_REPLY: u32 = 3;
+const OP_MESSAGE: u32 = 5;
+const OP_AUTH_REPLY: u32 = 8;
+
+const PERSISTABLE_MARKERS: [&[u8]; 4] = [
+    b"DANMU_MSG",
+    b"SEND_GIFT",
+    b"SUPER_CHAT_MESSAGE",
+    b"INTERACT_WORD",
+];
+
+const PROP_IS_SPACE: u8 = 1 << 0;
+const PROP_IS_CAT_C: u8 = 1 << 1;
+
+static UNICODE_ASS_CACHE: OnceLock<RwLock<HashMap<u32, u8>>> = OnceLock::new();
+
+#[inline]
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if haystack.len() < needle.len() {
+        return false;
+    }
+    let first = needle[0];
+    let end = haystack.len() - needle.len();
+    let mut pos = 0usize;
+    while pos <= end {
+        if haystack[pos] == first && &haystack[pos..pos + needle.len()] == needle {
+            return true;
+        }
+        pos += 1;
+    }
+    false
+}
+
+#[inline]
+fn may_contain_persistable_cmd(body: &[u8]) -> bool {
+    PERSISTABLE_MARKERS
+        .iter()
+        .any(|marker| contains_subslice(body, marker))
+}
+
+struct DecodeState {
+    remaining_bytes: usize,
+    packets: usize,
+    max_depth: usize,
+    max_packets: usize,
+    filter_persistable: bool,
+}
+
+fn decode_packet_buffer<'py>(
+    py: Python<'py>,
+    data: &[u8],
+    depth: usize,
+    state: &mut DecodeState,
+    expand_fn: &Bound<'py, PyAny>,
+    out: &mut Vec<Bound<'py, PyTuple>>,
+) -> PyResult<()> {
+    if depth > state.max_depth {
+        return Ok(());
+    }
+    if data.len() > state.remaining_bytes {
+        return Err(PyValueError::new_err("弹幕解码数据超过累计大小限制"));
+    }
+    state.remaining_bytes -= data.len();
+
+    let mut offset = 0usize;
+    let n = data.len();
+    while offset + HEADER_LEN <= n {
+        let plen = u32::from_be_bytes([
+            data[offset],
+            data[offset + 1],
+            data[offset + 2],
+            data[offset + 3],
+        ]) as usize;
+        let hlen = u16::from_be_bytes([data[offset + 4], data[offset + 5]]) as usize;
+        let ver = u16::from_be_bytes([data[offset + 6], data[offset + 7]]);
+        let op = u32::from_be_bytes([
+            data[offset + 8],
+            data[offset + 9],
+            data[offset + 10],
+            data[offset + 11],
+        ]);
+        if plen < HEADER_LEN || hlen < HEADER_LEN || hlen > plen || offset + plen > n {
+            break;
+        }
+        state.packets += 1;
+        if state.packets > state.max_packets {
+            return Err(PyValueError::new_err("弹幕帧包含过多协议消息"));
+        }
+        let body = &data[offset + hlen..offset + plen];
+        offset += plen;
+
+        if op == OP_HEARTBEAT_REPLY {
+            let popularity = if body.len() >= 4 {
+                u32::from_be_bytes([body[0], body[1], body[2], body[3]])
+            } else {
+                0
+            };
+            out.push((op, popularity).into_pyobject(py)?);
+        } else if op == OP_AUTH_REPLY {
+            let text_obj = match std::str::from_utf8(body) {
+                Ok(s) => Some(PyString::new(py, s)),
+                Err(_) => None,
+            };
+            out.push((op, text_obj).into_pyobject(py)?);
+        } else if op == OP_MESSAGE {
+            if ver == 2 || ver == 3 {
+                if depth >= state.max_depth {
+                    continue;
+                }
+                let py_body = PyBytes::new(py, body);
+                let expanded_any = expand_fn.call1((py_body, ver, state.remaining_bytes))?;
+                if expanded_any.is_none() {
+                    continue;
+                }
+                let expanded_bytes = expanded_any.extract::<Bound<'py, PyBytes>>()?;
+                decode_packet_buffer(
+                    py,
+                    expanded_bytes.as_bytes(),
+                    depth + 1,
+                    state,
+                    expand_fn,
+                    out,
+                )?;
+            } else {
+                if state.filter_persistable && !may_contain_persistable_cmd(body) {
+                    continue;
+                }
+                if let Ok(s) = std::str::from_utf8(body) {
+                    out.push((op, PyString::new(py, s)).into_pyobject(py)?);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 按 B 站 WebSocket 协议头有界拆解复合帧，返回 `(op, payload)` 列表：
+/// - `op == 3`: `(3, popularity_u32)`
+/// - `op == 8`: `(8, utf8_str | None)`
+/// - `op == 5`: `(5, utf8_json_str)`
+#[pyfunction]
+#[pyo3(signature = (data, expand_fn, *, depth=0, max_frame_bytes=8388608, max_decode_bytes=16777216, max_decode_packets=10000, max_decode_depth=8, filter_persistable=false))]
+#[allow(clippy::too_many_arguments)]
+pub fn unpack_bilibili_danmaku_frames<'py>(
+    py: Python<'py>,
+    data: &[u8],
+    expand_fn: &Bound<'py, PyAny>,
+    depth: usize,
+    max_frame_bytes: usize,
+    max_decode_bytes: usize,
+    max_decode_packets: usize,
+    max_decode_depth: usize,
+    filter_persistable: bool,
+) -> PyResult<Bound<'py, PyList>> {
+    if data.len() > max_frame_bytes {
+        return Err(PyValueError::new_err("弹幕帧超过大小限制"));
+    }
+    let mut state = DecodeState {
+        remaining_bytes: max_decode_bytes,
+        packets: 0,
+        max_depth: max_decode_depth,
+        max_packets: max_decode_packets,
+        filter_persistable,
+    };
+    let mut out: Vec<Bound<'py, PyTuple>> = Vec::new();
+    decode_packet_buffer(py, data, depth, &mut state, expand_fn, &mut out)?;
+    PyList::new(py, out)
+}
+
+#[inline]
+fn fast_ascii_or_cjk_props(cp: u32) -> Option<u8> {
+    if cp <= 0x7F {
+        let is_space = matches!(cp, 0x09..=0x0D | 0x1C..=0x20);
+        let is_cat_c = cp <= 0x1F || cp == 0x7F;
+        let mut flags = 0u8;
+        if is_space {
+            flags |= PROP_IS_SPACE;
+        }
+        if is_cat_c {
+            flags |= PROP_IS_CAT_C;
+        }
+        return Some(flags);
+    }
+    if (0x4E00..=0x9FFF).contains(&cp) {
+        return Some(0);
+    }
+    if (0xD800..=0xDFFF).contains(&cp) {
+        // UTF-16 孤立代理码点属于 Cs 类别（category.startswith("C") == True，isspace() == False）
+        return Some(PROP_IS_CAT_C);
+    }
+    None
+}
+
+fn ensure_rare_ass_props_cached(
+    py: Python<'_>,
+    unicodedata_cat: &Bound<'_, PyAny>,
+    cp: u32,
+) -> PyResult<u8> {
+    let cache_lock = UNICODE_ASS_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Some(&flags) = cache_lock.read().unwrap().get(&cp) {
+        return Ok(flags);
+    }
+    let ch = char::from_u32(cp).unwrap();
+    let mut buf = [0u8; 4];
+    let s = ch.encode_utf8(&mut buf);
+    let py_s = PyString::new(py, s);
+    let is_space = py_s.call_method0("isspace")?.extract::<bool>()?;
+    let cat = unicodedata_cat.call1((&py_s,))?.extract::<String>()?;
+    let mut flags = 0u8;
+    if is_space {
+        flags |= PROP_IS_SPACE;
+    }
+    if cat.starts_with('C') {
+        flags |= PROP_IS_CAT_C;
+    }
+    cache_lock.write().unwrap().insert(cp, flags);
+    Ok(flags)
+}
+
+#[inline]
+fn lookup_ass_props(cp: u32, rare_map: &HashMap<u32, u8>) -> u8 {
+    if let Some(flags) = fast_ascii_or_cjk_props(cp) {
+        flags
+    } else {
+        *rare_map.get(&cp).unwrap_or(&0)
+    }
+}
+
+#[inline]
+fn sanitize_ass_plain_text(
+    cps: &[u32],
+    max_text: usize,
+    rare_map: &HashMap<u32, u8>,
+    out_chars: &mut Vec<char>,
+) {
+    out_chars.clear();
+    let mut seen_token = false;
+    let mut pending_space = false;
+
+    for &cp in cps {
+        let props = lookup_ass_props(cp, rare_map);
+        if props & PROP_IS_SPACE != 0 {
+            if seen_token {
+                pending_space = true;
+            }
+            continue;
+        }
+        seen_token = true;
+        if pending_space {
+            out_chars.push(' ');
+            pending_space = false;
+        }
+        if props & PROP_IS_CAT_C != 0 {
+            continue;
+        }
+        let mapped = match cp {
+            0x5C => '＼',
+            0x7B => '｛',
+            0x7D => '｝',
+            _ => match char::from_u32(cp) {
+                Some(c) => c,
+                None => continue,
+            },
+        };
+        out_chars.push(mapped);
+    }
+
+    if max_text > 0 && out_chars.len() > max_text {
+        out_chars.truncate(max_text - 1);
+        out_chars.push('…');
+    }
+}
+
+#[inline]
+fn write_ass_timestamp(out: &mut String, seconds: f64) {
+    let ticks = ((seconds * 100.0).round_ties_even() as i64).max(0);
+    let hours = ticks / 360_000;
+    let rem1 = ticks % 360_000;
+    let minutes = rem1 / 6_000;
+    let rem2 = rem1 % 6_000;
+    let secs = rem2 / 100;
+    let centis = rem2 % 100;
+    let _ = write!(out, "{hours}:{minutes:02}:{secs:02}.{centis:02}");
+}
+
+/// 面向过程单遍渲染弹幕 ASS 完整文件内容；无可见事件时返回 `None`。
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn render_danmaku_ass_content(
+    py: Python<'_>,
+    offsets_s: &Bound<'_, PyAny>,
+    texts: &Bound<'_, PySequence>,
+    duration: f64,
+    width: usize,
+    height: usize,
+    mode: &str,
+    font_size_opt: usize,
+    max_lines: usize,
+    color_hex: &str,
+    opacity: f64,
+    lifetime: f64,
+    max_text: usize,
+) -> PyResult<Option<String>> {
+    let mode_code: u8 = match mode {
+        "scroll" => 0,
+        "top" => 1,
+        "bottom" => 2,
+        _ => return Err(PyValueError::new_err("弹幕模式无效")),
+    };
+    if color_hex.len() != 6 || !color_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(PyValueError::new_err("弹幕颜色必须是六位 RGB 十六进制值"));
+    }
+
+    let off_vec = extract_f64_vec(py, offsets_s)?;
+    let n = off_vec.len().min(texts.len()?);
+    if n == 0 {
+        return Ok(None);
+    }
+
+    let mut unicodedata_cat: Option<Bound<'_, PyAny>> = None;
+    let mut rows_cps: Vec<Vec<u32>> = Vec::with_capacity(n);
+    for i in 0..n {
+        let item = texts.get_item(i)?;
+        if item.is_none() {
+            rows_cps.push(Vec::new());
+            continue;
+        }
+        let py_s = item.extract::<Bound<'_, PyString>>()?;
+        let cps: Vec<u32> = match py_s.to_str() {
+            Ok(s) => s.chars().map(|c| c as u32).collect(),
+            Err(_) => {
+                let (raw, _) = pystring_utf8_bytes(&py_s)?;
+                decode_surrogatepass_codepoints(&raw)
+            }
+        };
+        for &cp in &cps {
+            if fast_ascii_or_cjk_props(cp).is_none() {
+                if unicodedata_cat.is_none() {
+                    unicodedata_cat = Some(py.import("unicodedata")?.getattr("category")?);
+                }
+                ensure_rare_ass_props_cached(py, unicodedata_cat.as_ref().unwrap(), cp)?;
+            }
+        }
+        rows_cps.push(cps);
+    }
+
+    let rare_snapshot: HashMap<u32, u8> = UNICODE_ASS_CACHE
+        .get()
+        .map(|lock| lock.read().unwrap().clone())
+        .unwrap_or_default();
+    let color_upper = color_hex.to_ascii_uppercase();
+
+    let rendered = py.detach(move || {
+        let w_f = width as f64;
+        let h_f = height as f64;
+        let font_size = (font_size_opt as f64) * h_f / 1080.0;
+        let line_height = font_size * 1.4;
+        let margin = h_f * 0.03;
+        let raw_lines = ((h_f * 0.8 - margin) / line_height).trunc() as isize;
+        let lines = (max_lines as isize).min(raw_lines.max(1)) as usize;
+        let mut available = vec![f64::NEG_INFINITY; lines];
+
+        let alpha = ((1.0 - opacity) * 255.0).round_ties_even() as i64;
+        let b_hex = &color_upper[4..6];
+        let g_hex = &color_upper[2..4];
+        let r_hex = &color_upper[0..2];
+
+        let mut buf = String::with_capacity(512 + n.min(4096) * 96);
+        let _ = write!(
+            buf,
+            "[Script Info]\nScriptType: v4.00+\nPlayResX: {width}\nPlayResY: {height}\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n\
+             [V4+ Styles]\n\
+             Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, \
+             Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, \
+             Alignment, MarginL, MarginR, MarginV, Encoding\n\
+             Style: Danmaku,Microsoft YaHei,{font_size:.2},&H{alpha:02X}{b_hex}{g_hex}{r_hex},&H{alpha:02X}{b_hex}{g_hex}{r_hex},&H{alpha:02X}000000,&H{alpha:02X}000000,\
+             0,0,0,0,100,100,0,0,1,1,0,7,0,0,0,1\n\n\
+             [Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        );
+        let header_end = buf.len();
+
+        let fixed_capacity = ((w_f * 0.94 / font_size).trunc() as isize).max(1) as usize;
+        let mut clean_chars: Vec<char> = Vec::with_capacity(128);
+
+        for i in 0..n {
+            if rows_cps[i].is_empty() {
+                continue;
+            }
+            sanitize_ass_plain_text(&rows_cps[i], max_text, &rare_snapshot, &mut clean_chars);
+            if clean_chars.is_empty() {
+                continue;
+            }
+            let at = off_vec[i];
+            let Some(lane) = available.iter().position(|&free_at| free_at <= at) else {
+                continue;
+            };
+            let end = duration.min(at + lifetime);
+            let begin = at.max(0.0);
+            if (begin * 100.0).round_ties_even() >= (end * 100.0).round_ties_even() {
+                continue;
+            }
+            available[lane] = at + lifetime;
+
+            buf.push_str("Dialogue: 0,");
+            write_ass_timestamp(&mut buf, begin);
+            buf.push(',');
+            write_ass_timestamp(&mut buf, end);
+            buf.push_str(",Danmaku,,0,0,0,,{");
+
+            if mode_code == 0 {
+                let y = margin + (lane as f64) * line_height;
+                let text_width = font_size * ((clean_chars.len() + 1) as f64);
+                let velocity = (w_f + text_width) / lifetime;
+                let x1 = w_f - (begin - at) * velocity;
+                let x2 = w_f - (end - at) * velocity;
+                let _ = write!(buf, "\\an7\\move({x1:.2},{y:.2},{x2:.2},{y:.2})\\q2}}");
+            } else {
+                if clean_chars.len() > fixed_capacity {
+                    clean_chars.truncate(fixed_capacity - 1);
+                    clean_chars.push('…');
+                }
+                let y = if mode_code == 2 {
+                    h_f * 0.8 - ((lane + 1) as f64) * line_height
+                } else {
+                    margin + (lane as f64) * line_height
+                };
+                let cx = w_f / 2.0;
+                let _ = write!(buf, "\\an8\\pos({cx:.2},{y:.2})\\q2}}");
+            }
+            for &ch in &clean_chars {
+                buf.push(ch);
+            }
+            buf.push('\n');
+        }
+
+        if buf.len() == header_end {
+            None
+        } else {
+            Some(buf)
+        }
+    });
+
+    Ok(rendered)
+}

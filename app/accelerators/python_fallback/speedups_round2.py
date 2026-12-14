@@ -1040,3 +1040,178 @@ def detect_hotspot_ticks_soa(
                 )
             )
     return out
+
+
+_BILI_PERSISTABLE_MARKERS = (
+    b"DANMU_MSG",
+    b"SEND_GIFT",
+    b"SUPER_CHAT_MESSAGE",
+    b"INTERACT_WORD",
+)
+
+
+def unpack_bilibili_danmaku_frames(
+    data: bytes,
+    expand_fn,
+    *,
+    depth: int = 0,
+    max_frame_bytes: int = 8 * 1024 * 1024,
+    max_decode_bytes: int = 16 * 1024 * 1024,
+    max_decode_packets: int = 10_000,
+    max_decode_depth: int = 8,
+    filter_persistable: bool = False,
+) -> list[tuple[int, int | str | None]]:
+    """面向过程拆解 B 站直播弹幕协议复合帧（Python 参考实现，严格保留防炸弹预算）。"""
+    import struct
+
+    if len(data) > max_frame_bytes:
+        raise ValueError("弹幕帧超过大小限制")
+    header_struct = struct.Struct(">IHHII")
+    remaining_bytes = max_decode_bytes
+    packets = 0
+    out: list[tuple[int, int | str | None]] = []
+
+    def walk(buf: bytes, cur_depth: int) -> None:
+        nonlocal remaining_bytes, packets
+        if cur_depth > max_decode_depth:
+            return
+        if len(buf) > remaining_bytes:
+            raise ValueError("弹幕解码数据超过累计大小限制")
+        remaining_bytes -= len(buf)
+        offset = 0
+        n = len(buf)
+        while offset + 16 <= n:
+            plen, hlen, ver, op, _seq = header_struct.unpack_from(buf, offset)
+            if plen < 16 or hlen < 16 or hlen > plen or offset + plen > n:
+                break
+            packets += 1
+            if packets > max_decode_packets:
+                raise ValueError("弹幕帧包含过多协议消息")
+            body = buf[offset + hlen : offset + plen]
+            offset += plen
+            if op == 3:
+                popularity = int.from_bytes(body[:4], "big") if len(body) >= 4 else 0
+                out.append((3, popularity))
+            elif op == 8:
+                try:
+                    out.append((8, body.decode("utf-8", errors="strict")))
+                except UnicodeDecodeError:
+                    out.append((8, None))
+            elif op == 5:
+                if ver in (2, 3):
+                    if cur_depth >= max_decode_depth:
+                        continue
+                    expanded = expand_fn(body, ver, remaining_bytes)
+                    if expanded is None:
+                        continue
+                    walk(expanded, cur_depth + 1)
+                else:
+                    if filter_persistable and not any(m in body for m in _BILI_PERSISTABLE_MARKERS):
+                        continue
+                    try:
+                        out.append((5, body.decode("utf-8", errors="strict")))
+                    except UnicodeDecodeError:
+                        pass
+
+    walk(data, depth)
+    return out
+
+
+_ASS_ESCAPE_TABLE = str.maketrans({"\\": "＼", "{": "｛", "}": "｝"})
+
+
+def _ass_plain_text_fallback(value: str | None, max_text: int) -> str:
+    import unicodedata
+
+    if not value:
+        return ""
+    collapsed = " ".join(value.split())
+    cleaned = "".join(ch for ch in collapsed if not unicodedata.category(ch).startswith("C"))
+    escaped = cleaned.translate(_ASS_ESCAPE_TABLE)
+    return escaped if max_text <= 0 or len(escaped) <= max_text else escaped[: max_text - 1] + "…"
+
+
+def _ass_timestamp_fallback(seconds: float) -> str:
+    ticks = max(0, round(seconds * 100))
+    hours, rem = divmod(ticks, 360000)
+    minutes, rem = divmod(rem, 6000)
+    secs, centis = divmod(rem, 100)
+    return f"{hours}:{minutes:02d}:{secs:02d}.{centis:02d}"
+
+
+def render_danmaku_ass_content(
+    offsets_s: Sequence[float],
+    texts: Sequence[str | None],
+    duration: float,
+    width: int,
+    height: int,
+    mode: str,
+    font_size_opt: int,
+    max_lines: int,
+    color_hex: str,
+    opacity: float,
+    lifetime: float,
+    max_text: int = 120,
+) -> str | None:
+    """面向过程单遍生成 ASS 弹幕文件内容（Python 参考实现）。"""
+    if mode not in {"scroll", "top", "bottom"}:
+        raise ValueError("弹幕模式无效")
+    if len(color_hex) != 6 or any(ch not in "0123456789abcdefABCDEF" for ch in color_hex):
+        raise ValueError("弹幕颜色必须是六位 RGB 十六进制值")
+    n = min(len(offsets_s), len(texts))
+    if n == 0:
+        return None
+    font_size = font_size_opt * height / 1080
+    line_height = font_size * 1.4
+    margin = height * 0.03
+    lines = min(max_lines, max(1, int((height * 0.8 - margin) / line_height)))
+    available = [-math.inf] * lines
+    color = color_hex.upper()
+    alpha = round((1 - opacity) * 255)
+    primary = f"&H{alpha:02X}{color[4:6]}{color[2:4]}{color[:2]}"
+    outline = f"&H{alpha:02X}000000"
+    header = (
+        "[Script Info]\nScriptType: v4.00+\n"
+        f"PlayResX: {width}\nPlayResY: {height}\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+        "Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        f"Style: Danmaku,Microsoft YaHei,{font_size:.2f},{primary},{primary},{outline},{outline},"
+        "0,0,0,0,100,100,0,0,1,1,0,7,0,0,0,1\n\n"
+        "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+    capacity = max(1, int(width * 0.94 / font_size))
+    events: list[str] = []
+    for i in range(n):
+        text = _ass_plain_text_fallback(texts[i], max_text)
+        if not text:
+            continue
+        at = float(offsets_s[i])
+        lane = next((idx for idx, free_at in enumerate(available) if free_at <= at), None)
+        if lane is None:
+            continue
+        end = min(duration, at + lifetime)
+        begin = max(0.0, at)
+        if round(begin * 100) >= round(end * 100):
+            continue
+        available[lane] = at + lifetime
+        y = margin + lane * line_height
+        if mode == "scroll":
+            text_width = font_size * (len(text) + 1)
+            velocity = (width + text_width) / lifetime
+            x1 = width - (begin - at) * velocity
+            x2 = width - (end - at) * velocity
+            tag = f"\\an7\\move({x1:.2f},{y:.2f},{x2:.2f},{y:.2f})"
+        else:
+            if len(text) > capacity:
+                text = text[: capacity - 1] + "…"
+            if mode == "bottom":
+                y = height * 0.8 - (lane + 1) * line_height
+            tag = f"\\an8\\pos({width / 2:.2f},{y:.2f})"
+        start_str = _ass_timestamp_fallback(begin)
+        end_str = _ass_timestamp_fallback(end)
+        events.append(f"Dialogue: 0,{start_str},{end_str},Danmaku,,0,0,0,,{{{tag}\\q2}}{text}\n")
+    if not events:
+        return None
+    return header + "".join(events)

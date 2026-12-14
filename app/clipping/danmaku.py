@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
+from array import array
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from loguru import logger
 from sqlalchemy import func
 from sqlmodel import Session, select
 
+from app.accelerators.dispatcher import render_danmaku_ass_content
 from app.analysis.source_policy import session_danmaku_lag_s
 from app.clipping.models import ClipOptions
 from app.db.entities import Danmaku, DanmakuType
@@ -111,60 +113,30 @@ def write_danmaku_ass(
     lifetime = options.danmaku_duration_s
     with get_session() as db:
         lag, rows = render_danmaku_rows(db, session_id, start_ts, duration, lifetime)
-
-    # 以 1080 高画面为字号基准，竖屏和其他分辨率同比缩放。
-    font_size = options.danmaku_font_size * height / 1080
-    line_height = font_size * 1.4
-    margin = height * 0.03
-    lines = min(options.danmaku_max_lines, max(1, int((height * 0.8 - margin) / line_height)))
-    available = [-math.inf] * lines
-    color = options.danmaku_color.upper()
-    alpha = round((1 - options.danmaku_opacity) * 255)
-    primary = f"&H{alpha:02X}{color[4:6]}{color[2:4]}{color[:2]}"
-    outline = f"&H{alpha:02X}000000"
-    header = (
-        "[Script Info]\nScriptType: v4.00+\n"
-        f"PlayResX: {width}\nPlayResY: {height}\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n"
-        "[V4+ Styles]\n"
-        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
-        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
-        "Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        f"Style: Danmaku,Microsoft YaHei,{font_size:.2f},{primary},{primary},{outline},{outline},"
-        "0,0,0,0,100,100,0,0,1,1,0,7,0,0,0,1\n\n"
-        "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
-    )
-    events: list[str] = []
-    for received_at, content in rows:
-        text = _plain_text(content)
-        if not text:
-            continue
-        at = (received_at - start).total_seconds() - lag
-        lane = next((index for index, free_at in enumerate(available) if free_at <= at), None)
-        if lane is None:
-            continue
-        end = min(duration, at + lifetime)
-        begin = max(0.0, at)
-        if round(begin * 100) >= round(end * 100):
-            continue
-        available[lane] = at + lifetime
-        y = margin + lane * line_height
-        if options.danmaku_mode == "scroll":
-            # 每字符一个全宽字的保守估计，保证离场前不会在同一行安排下一条。
-            text_width = font_size * (len(text) + 1)
-            velocity = (width + text_width) / lifetime
-            x1 = width - (begin - at) * velocity
-            x2 = width - (end - at) * velocity
-            tag = f"\\an7\\move({x1:.2f},{y:.2f},{x2:.2f},{y:.2f})"
-        else:
-            # 固定弹幕保持一行；长文本截断，不遮盖相邻行或 ASR 字幕。
-            capacity = max(1, int(width * 0.94 / font_size))
-            if len(text) > capacity:
-                text = text[: capacity - 1] + "…"
-            if options.danmaku_mode == "bottom":
-                y = height * 0.8 - (lane + 1) * line_height
-            tag = f"\\an8\\pos({width / 2:.2f},{y:.2f})"
-        events.append(f"Dialogue: 0,{_timestamp(begin)},{_timestamp(end)},Danmaku,,0,0,0,,{{{tag}\\q2}}{text}\n")
-    if not events:
+    if not rows:
         return None
-    output.write_text(header + "".join(events), encoding="utf-8")
+
+    offsets_s = array("d")
+    texts: list[str | None] = []
+    for received_at, content in rows:
+        offsets_s.append((received_at - start).total_seconds() - lag)
+        texts.append(content)
+
+    rendered = render_danmaku_ass_content(
+        offsets_s,
+        texts,
+        duration,
+        width,
+        height,
+        options.danmaku_mode,
+        options.danmaku_font_size,
+        options.danmaku_max_lines,
+        options.danmaku_color,
+        options.danmaku_opacity,
+        lifetime,
+        _MAX_TEXT,
+    )
+    if rendered is None:
+        return None
+    output.write_text(rendered, encoding="utf-8")
     return output

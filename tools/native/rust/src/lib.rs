@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 mod audio_stream;
+mod danmaku_ass;
 mod hotspot_soa;
 mod image_metrics;
 mod numeric_audio;
@@ -532,6 +533,14 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(hotspot_soa::detect_hotspot_ticks_soa, m)?)?;
     m.add_function(wrap_pyfunction!(
         hotspot_soa::danmaku_center_weighted_rate,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
+        danmaku_ass::unpack_bilibili_danmaku_frames,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
+        danmaku_ass::render_danmaku_ass_content,
         m
     )?)?;
     m.add_function(wrap_pyfunction!(text_match::fast_ahocorasick_build, m)?)?;

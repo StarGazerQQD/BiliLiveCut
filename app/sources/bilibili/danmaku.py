@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import json
+import math
 import struct
 import time
 import zlib
@@ -30,6 +31,7 @@ from loguru import logger
 from sqlalchemy.exc import SQLAlchemyError
 from websockets.exceptions import WebSocketException
 
+from app.accelerators.dispatcher import unpack_bilibili_danmaku_frames
 from app.core.async_cleanup import complete_cleanup
 from app.core.config import settings
 from app.core.execution import run_sync
@@ -223,6 +225,56 @@ def _expand_packet(body: bytes, version: int, limit: int) -> bytes:
         chunk = decoder.process(b"", output_buffer_limit=limit - size + 1)
 
 
+def _safe_expand_packet(body: bytes, version: int, limit: int) -> bytes | None:
+    try:
+        return _expand_packet(body, version, limit)
+    except (zlib.error, brotli.error):
+        return None
+
+
+def _decode_frame(
+    data: bytes,
+    *,
+    depth: int = 0,
+    filter_persistable: bool = False,
+) -> list[tuple[int, object]]:
+    try:
+        unpacked = unpack_bilibili_danmaku_frames(
+            data,
+            _safe_expand_packet,
+            depth=depth,
+            max_frame_bytes=_MAX_FRAME_BYTES,
+            max_decode_bytes=_MAX_DECODE_BYTES,
+            max_decode_packets=_MAX_DECODE_PACKETS,
+            max_decode_depth=_MAX_DECODE_DEPTH,
+            filter_persistable=filter_persistable,
+        )
+    except ValueError as exc:
+        raise DanmakuProtocolError(str(exc)) from exc
+
+    results: list[tuple[int, object]] = []
+    for op, payload in unpacked:
+        if op == OP_HEARTBEAT_REPLY:
+            results.append((op, int(payload)))
+        elif op == OP_AUTH_REPLY:
+            if not isinstance(payload, str):
+                results.append((op, None))
+                continue
+            try:
+                auth_reply = json.loads(payload)
+            except json.JSONDecodeError:
+                auth_reply = None
+            results.append((op, auth_reply if isinstance(auth_reply, dict) else None))
+        elif op == OP_MESSAGE and isinstance(payload, str):
+            try:
+                parsed = json.loads(payload)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict):
+                results.append((op, parsed))
+    return results
+
+
 def decode(data: bytes, *, _depth: int = 0) -> list[tuple[int, object]]:
     """解码一个(可能压缩、可能聚合)的弹幕数据帧。
 
@@ -236,49 +288,7 @@ def decode(data: bytes, *, _depth: int = 0) -> list[tuple[int, object]]:
     :param data: 收到的二进制帧。
     :returns: ``(operation, parsed)`` 列表。
     """
-    if len(data) > _MAX_FRAME_BYTES:
-        raise DanmakuProtocolError("弹幕帧超过大小限制")
-    return _decode(data, _depth, _DecodeBudget(_MAX_DECODE_BYTES))
-
-
-def _decode(data: bytes, depth: int, budget: _DecodeBudget) -> list[tuple[int, object]]:
-    if depth > _MAX_DECODE_DEPTH:
-        return []
-    if len(data) > budget.remaining_bytes:
-        raise DanmakuProtocolError("弹幕解码数据超过累计大小限制")
-    budget.remaining_bytes -= len(data)
-    results: list[tuple[int, object]] = []
-    for ver, op, body in _iter_raw(data):
-        budget.packets += 1
-        if budget.packets > _MAX_DECODE_PACKETS:
-            raise DanmakuProtocolError("弹幕帧包含过多协议消息")
-        if op == OP_HEARTBEAT_REPLY:
-            popularity = int.from_bytes(body[:4], "big") if len(body) >= 4 else 0
-            results.append((op, popularity))
-        elif op == OP_AUTH_REPLY:
-            try:
-                auth_reply = json.loads(body.decode("utf-8", errors="strict"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                auth_reply = None
-            results.append((op, auth_reply if isinstance(auth_reply, dict) else None))
-        elif op == OP_MESSAGE:
-            if ver in {2, 3}:
-                if depth >= _MAX_DECODE_DEPTH:
-                    # 超深分支在解压前丢弃，保留同帧合法消息且不重复消耗展开预算。
-                    continue
-                try:
-                    expanded = _expand_packet(body, ver, budget.remaining_bytes)
-                except (zlib.error, brotli.error):
-                    continue
-                results.extend(_decode(expanded, depth + 1, budget))
-            else:
-                try:
-                    parsed = json.loads(body.decode("utf-8"))
-                    if isinstance(parsed, dict):
-                        results.append((op, parsed))
-                except (json.JSONDecodeError, UnicodeDecodeError):
-                    pass
-    return results
+    return _decode_frame(data, depth=_depth, filter_persistable=False)
 
 
 def server_endpoints(hosts: list[dict]) -> list[tuple[str, int]]:
@@ -305,6 +315,25 @@ def server_endpoints(hosts: list[dict]) -> list[tuple[str, int]]:
 
 def parse_message(msg: dict) -> tuple[str, str | None, str | None, float] | None:
     """结构化解析后映射到原有入库类型和权重，不扩展保留范围。"""
+    if not isinstance(msg, dict):
+        return None
+    target = msg["data"] if ("cmd" not in msg and isinstance(msg.get("data"), dict)) else msg
+    raw_cmd = target.get("cmd")
+    if isinstance(raw_cmd, str) and raw_cmd.split(":", 1)[0] == "DANMU_MSG":
+        info = target.get("info")
+        if not isinstance(info, (list, tuple)) or len(info) <= 1 or type(info[1]) is not str:
+            return None
+        if len(info) > 9 and isinstance(info[9], dict):
+            sent_ts = info[9].get("ts")
+            if isinstance(sent_ts, float) and not math.isfinite(sent_ts):
+                return None
+        user_entry = info[2] if len(info) > 2 else None
+        user_name = (
+            user_entry[1]
+            if isinstance(user_entry, (list, tuple)) and len(user_entry) > 1 and isinstance(user_entry[1], str)
+            else None
+        )
+        return DanmakuType.DANMAKU, user_name, info[1], 1.0
     parsed = parse_stream_message(msg)
     if isinstance(parsed, DanmakuMessage):
         return DanmakuType.DANMAKU, parsed.user.name, parsed.content, 1.0
@@ -920,7 +949,7 @@ class DanmakuClient(DanmakuConnection):
         ):
             self._sampler.policy = self._sampling_policy()
             self._sampling_policy_updated_at = time.monotonic()
-        decoded = decode(frame)
+        decoded = _decode_frame(frame, filter_persistable=self._archive is None)
         if self._archive is not None:
             self._archive.append(
                 [parsed for op, parsed in decoded if op == OP_MESSAGE and isinstance(parsed, dict)],

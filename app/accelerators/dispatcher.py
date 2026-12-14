@@ -226,6 +226,87 @@ def batch_grayscale_frame_metrics(raw_stream: bytes, width: int, height: int) ->
     return _fallback_round2.batch_grayscale_frame_metrics(raw_stream, width, height)
 
 
+def unpack_bilibili_danmaku_frames(
+    data: bytes,
+    expand_fn: Any,
+    *,
+    depth: int = 0,
+    max_frame_bytes: int = 8 * 1024 * 1024,
+    max_decode_bytes: int = 16 * 1024 * 1024,
+    max_decode_packets: int = 10_000,
+    max_decode_depth: int = 8,
+    filter_persistable: bool = False,
+) -> list[tuple[int, Any]]:
+    """按 B 站 WebSocket 协议头有界拆解复合帧，支持可选的可持久化命令字节预筛。"""
+    if _rust_backend is not None:
+        return _rust_backend.unpack_bilibili_danmaku_frames(
+            data,
+            expand_fn,
+            depth=depth,
+            max_frame_bytes=max_frame_bytes,
+            max_decode_bytes=max_decode_bytes,
+            max_decode_packets=max_decode_packets,
+            max_decode_depth=max_decode_depth,
+            filter_persistable=filter_persistable,
+        )
+    return _fallback_round2.unpack_bilibili_danmaku_frames(
+        data,
+        expand_fn,
+        depth=depth,
+        max_frame_bytes=max_frame_bytes,
+        max_decode_bytes=max_decode_bytes,
+        max_decode_packets=max_decode_packets,
+        max_decode_depth=max_decode_depth,
+        filter_persistable=filter_persistable,
+    )
+
+
+def render_danmaku_ass_content(
+    offsets_s: Sequence[float],
+    texts: Sequence[str | None],
+    duration: float,
+    width: int,
+    height: int,
+    mode: str,
+    font_size_opt: int,
+    max_lines: int,
+    color_hex: str,
+    opacity: float,
+    lifetime: float,
+    max_text: int = 120,
+) -> str | None:
+    """面向过程单遍生成完整 ASS 弹幕文件内容；无可见事件时返回 ``None``。"""
+    if _rust_backend is not None:
+        return _rust_backend.render_danmaku_ass_content(
+            offsets_s,
+            texts,
+            duration,
+            width,
+            height,
+            mode,
+            font_size_opt,
+            max_lines,
+            color_hex,
+            opacity,
+            lifetime,
+            max_text,
+        )
+    return _fallback_round2.render_danmaku_ass_content(
+        offsets_s,
+        texts,
+        duration,
+        width,
+        height,
+        mode,
+        font_size_opt,
+        max_lines,
+        color_hex,
+        opacity,
+        lifetime,
+        max_text,
+    )
+
+
 def audio_peak_offsets(
     times: Sequence[float],
     rms: Sequence[float],
@@ -646,6 +727,8 @@ __all__ = [
     "get_repeat_backend",
     "grayscale_frame_metrics",
     "group_srt_blocks",
+    "render_danmaku_ass_content",
     "robust_relative_uplift",
     "set_native_max_threads",
+    "unpack_bilibili_danmaku_frames",
 ]
