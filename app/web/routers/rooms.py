@@ -10,6 +10,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.plugins.live_source import SourceError, SourceRateLimited, SourceUnavailable
 from app.sources.registry import source_registry
 from app.sources.rooms import room_source_view
+from app.web.contracts import (
+    LiveSourceDescriptorView,
+    ManualMarkerResponse,
+    RoomCreatedResponse,
+    RoomLifecycleResponse,
+    RoomUpdatedResponse,
+    StatusResponse,
+)
 from app.web.services import rooms as rooms_service
 from app.web.services.rooms import RoomNotFoundError, RoomUpdateConflictError
 
@@ -78,13 +86,13 @@ class MarkerRequest(BaseModel):
 router = APIRouter()
 
 
-@router.get("/live-sources")
+@router.get("/live-sources", response_model=list[LiveSourceDescriptorView])
 def live_sources() -> list[dict[str, object]]:
     """列出已注册来源及输入域名，供外部调用方识别平台能力。"""
     return [descriptor.model_dump(mode="json") for descriptor in source_registry.descriptors()]
 
 
-@router.post("/rooms")
+@router.post("/rooms", response_model=RoomCreatedResponse)
 async def create_room(req: AddRoomRequest) -> dict[str, Any]:
     """添加直播间。"""
     try:
@@ -105,7 +113,7 @@ async def create_room(req: AddRoomRequest) -> dict[str, Any]:
     }
 
 
-@router.delete("/rooms/{db_id}")
+@router.delete("/rooms/{db_id}", response_model=StatusResponse)
 async def delete_room(db_id: int) -> dict[str, str]:
     """从直播间列表移除房间及预约，保留录制历史和媒体文件。"""
     try:
@@ -119,7 +127,7 @@ async def delete_room(db_id: int) -> dict[str, str]:
     return {"status": "deleted"}
 
 
-@router.patch("/rooms/{db_id}")
+@router.patch("/rooms/{db_id}", response_model=RoomUpdatedResponse)
 def patch_room(db_id: int, req: UpdateRoomRequest) -> dict[str, Any]:
     """更新直播间阈值/模式等参数。"""
     try:
@@ -138,7 +146,7 @@ def patch_room(db_id: int, req: UpdateRoomRequest) -> dict[str, Any]:
     }
 
 
-@router.post("/rooms/{db_id}/start")
+@router.post("/rooms/{db_id}/start", response_model=StatusResponse)
 async def start_recording(db_id: int, req: StartRequest) -> dict[str, str]:
     """启动某直播间录制。"""
     try:
@@ -148,7 +156,7 @@ async def start_recording(db_id: int, req: StartRequest) -> dict[str, str]:
     return {"status": "started"}
 
 
-@router.post("/rooms/{db_id}/arm-auto")
+@router.post("/rooms/{db_id}/arm-auto", response_model=StatusResponse)
 async def arm_auto_recording(db_id: int) -> dict[str, str]:
     """组合开启录制与分析，显式解除暂停后守候开播。"""
     try:
@@ -158,7 +166,7 @@ async def arm_auto_recording(db_id: int) -> dict[str, str]:
     return {"status": "waiting_live"}
 
 
-@router.post("/rooms/{db_id}/stop")
+@router.post("/rooms/{db_id}/stop", response_model=RoomLifecycleResponse)
 async def stop_recording(db_id: int, req: StopRequest | None = None) -> dict[str, Any]:
     """停止某直播间录制。"""
     payload = req or StopRequest()
@@ -175,7 +183,7 @@ async def stop_recording(db_id: int, req: StopRequest | None = None) -> dict[str
     return {"status": result["state"], **result}
 
 
-@router.post("/rooms/{db_id}/pause")
+@router.post("/rooms/{db_id}/pause", response_model=RoomLifecycleResponse)
 async def pause_recording(db_id: int) -> dict[str, Any]:
     """优雅暂停录制;恢复时会创建新会话并明确形成时间缺口。"""
     result = await rooms_service.recorder_manager.stop(
@@ -187,7 +195,7 @@ async def pause_recording(db_id: int) -> dict[str, Any]:
     return {"status": result["state"], **result}
 
 
-@router.post("/rooms/{db_id}/resume")
+@router.post("/rooms/{db_id}/resume", response_model=RoomLifecycleResponse)
 async def resume_recording(db_id: int, req: StartRequest) -> dict[str, Any]:
     """恢复人工暂停的房间,并创建新的录制会话。"""
     try:
@@ -197,13 +205,13 @@ async def resume_recording(db_id: int, req: StartRequest) -> dict[str, Any]:
     return {"status": "starting", **rooms_service.recorder_manager.status(db_id)}
 
 
-@router.get("/rooms/{db_id}/recording-state")
+@router.get("/rooms/{db_id}/recording-state", response_model=RoomLifecycleResponse)
 def recording_state(db_id: int) -> dict[str, Any]:
     """返回可轮询的录制生命周期状态。"""
     return rooms_service.recorder_manager.status(db_id)
 
 
-@router.post("/rooms/{db_id}/markers")
+@router.post("/rooms/{db_id}/markers", response_model=ManualMarkerResponse)
 def create_manual_marker(db_id: int, req: MarkerRequest) -> dict[str, Any]:
     """在当前直播时刻创建带前后缓冲的人工高光候选。"""
     try:

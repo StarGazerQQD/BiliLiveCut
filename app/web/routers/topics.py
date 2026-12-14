@@ -7,6 +7,13 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, field_validator
 
+from app.web.contracts import (
+    StatusResponse,
+    TopicClusterResponse,
+    TopicItem,
+    TopicListResponse,
+    TopicSplitResponse,
+)
 from app.web.services.source_identity import attach_session_sources
 
 
@@ -57,7 +64,7 @@ class ReorderTopicRequest(BaseModel):
 router = APIRouter()
 
 
-@router.get("/topics")
+@router.get("/topics", response_model=TopicListResponse)
 def list_topics(session_id: int | None = None) -> dict[str, Any]:
     """获取主题列表。"""
     from app.analysis.topic_cluster import list_topics as _lt
@@ -67,7 +74,7 @@ def list_topics(session_id: int | None = None) -> dict[str, Any]:
     return {"topics": topics}
 
 
-@router.get("/topics/{topic_id}")
+@router.get("/topics/{topic_id}", response_model=TopicItem)
 def get_topic(topic_id: int) -> dict[str, Any]:
     """获取单个主题详情。"""
     from app.analysis.topic_cluster import get_topic as _gt
@@ -79,7 +86,7 @@ def get_topic(topic_id: int) -> dict[str, Any]:
     return t
 
 
-@router.patch("/topics/{topic_id}")
+@router.patch("/topics/{topic_id}", response_model=StatusResponse)
 def update_topic(topic_id: int, body: TopicUpdateRequest) -> dict[str, str]:
     """更新主题属性(title/summary/keywords/status/is_collection)。"""
     from app.analysis.topic_cluster import update_topic as _ut
@@ -90,7 +97,7 @@ def update_topic(topic_id: int, body: TopicUpdateRequest) -> dict[str, str]:
     return {"status": "updated"}
 
 
-@router.post("/topics/{topic_id}/events/{event_id}")
+@router.post("/topics/{topic_id}/events/{event_id}", response_model=StatusResponse)
 def add_event_to_topic(topic_id: int, event_id: int) -> dict[str, str]:
     """将事件加入主题。"""
     from app.analysis.topic_cluster import add_event_to_topic as _ae
@@ -100,7 +107,7 @@ def add_event_to_topic(topic_id: int, event_id: int) -> dict[str, str]:
     return {"status": "added"}
 
 
-@router.delete("/topics/{topic_id}/events/{event_id}")
+@router.delete("/topics/{topic_id}/events/{event_id}", response_model=StatusResponse)
 def remove_event_from_topic(topic_id: int, event_id: int) -> dict[str, str]:
     """从主题移除事件。"""
     from app.analysis.topic_cluster import remove_event_from_topic as _re
@@ -111,7 +118,7 @@ def remove_event_from_topic(topic_id: int, event_id: int) -> dict[str, str]:
     return {"status": "removed"}
 
 
-@router.post("/topics/merge")
+@router.post("/topics/merge", response_model=StatusResponse)
 def merge_topics(req: MergeTopicsRequest) -> dict[str, str]:
     """合并两个主题。"""
     from app.analysis.topic_cluster import merge_topics as _mt
@@ -122,7 +129,7 @@ def merge_topics(req: MergeTopicsRequest) -> dict[str, str]:
     return {"status": "merged"}
 
 
-@router.post("/topics/{topic_id}/split")
+@router.post("/topics/{topic_id}/split", response_model=TopicSplitResponse)
 def split_topic(topic_id: int, req: SplitTopicRequest) -> dict[str, Any]:
     """拆分主题:将指定事件移出并创建新主题。"""
     from app.analysis.topic_cluster import split_topic as _st
@@ -133,7 +140,7 @@ def split_topic(topic_id: int, req: SplitTopicRequest) -> dict[str, Any]:
     return {"status": "split", "new_topic_id": new_id}
 
 
-@router.post("/topics/{topic_id}/reorder")
+@router.post("/topics/{topic_id}/reorder", response_model=StatusResponse)
 def reorder_topic_events(topic_id: int, req: ReorderTopicRequest) -> dict[str, str]:
     """重排主题内事件顺序。"""
     from app.analysis.topic_cluster import reorder_topic_events as _ro
@@ -143,7 +150,7 @@ def reorder_topic_events(topic_id: int, req: ReorderTopicRequest) -> dict[str, s
     return {"status": "reordered"}
 
 
-@router.post("/sessions/{session_id}/cluster")
+@router.post("/sessions/{session_id}/cluster", response_model=TopicClusterResponse)
 def cluster_session_candidates(session_id: int) -> dict[str, Any]:
     """对一场直播的候选进行主题聚类。"""
     from app.analysis.topic_cluster import cluster_candidates

@@ -38,6 +38,7 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { useDraft } from "@/lib/drafts";
+import { parseBoundedNumber } from "@/lib/form-validation";
 import { cn } from "@/lib/utils";
 import { text } from "@/lib/data";
 import type { Row } from "@/api/client";
@@ -425,17 +426,14 @@ export function FormField({
   );
 }
 
-export function numericValue(value: unknown, label: string, integer: boolean) {
-  if (
-    (typeof value !== "string" && typeof value !== "number") ||
-    (typeof value === "string" && !value.trim()) ||
-    !Number.isFinite(Number(value))
-  )
-    throw new Error(`${label}必须是有效数字`);
-  const parsed = Number(value);
-  if (integer && !Number.isInteger(parsed))
-    throw new Error(`${label}必须是整数`);
-  return parsed;
+export function numericValue(
+  value: unknown,
+  label: string,
+  integer: boolean,
+  min?: number,
+  max?: number,
+) {
+  return parseBoundedNumber(value, { label, integer, min, max });
 }
 
 export function serializeFields(value: Row, fields: FieldSpec[]) {
@@ -451,7 +449,13 @@ export function serializeFields(value: Row, fields: FieldSpec[]) {
         if (field.clearOnEmpty && item !== undefined) output[field.name] = null;
         continue;
       }
-      output[field.name] = numericValue(item, field.label, field.step === 1);
+      output[field.name] = numericValue(
+        item,
+        field.label,
+        field.step === 1,
+        field.min,
+        field.max,
+      );
     } else if (field.type === "json") {
       try {
         output[field.name] =

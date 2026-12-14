@@ -15,6 +15,12 @@ from fastapi.responses import JSONResponse
 from app.core.docker_auth import AuthError
 from app.core.sanitize import safe_exception_summary
 from app.sources.bilibili.login import QrLoginError
+from app.web.contracts import (
+    BrowserLoginTaskResponse,
+    CookieStatusResponse,
+    QrCodeLoginResponse,
+    StatusResponse,
+)
 from app.web.login_handler import LoginBusy, LoginThrottled, browser_logins, get_cookie_info
 from app.web.qr_login import LoginTask, qr_logins
 
@@ -89,7 +95,7 @@ def _qr_set_browser(response: JSONResponse, browser: str, request: Request) -> N
     )
 
 
-@router.get("/login/qrcode")
+@router.get("/login/qrcode", response_model=QrCodeLoginResponse)
 async def qr_login_current(request: Request) -> JSONResponse:
     """恢复本浏览器任务；仅签发浏览器标识，不创建或重放登录操作。"""
     browser = _qr_browser(request, create=True)
@@ -103,7 +109,7 @@ async def qr_login_current(request: Request) -> JSONResponse:
     return response
 
 
-@router.post("/login/qrcode")
+@router.post("/login/qrcode", response_model=QrCodeLoginResponse)
 async def qr_login_start(request: Request) -> JSONResponse:
     """申请网页扫码任务，无需服务器桌面。"""
     from app.web import main
@@ -140,7 +146,7 @@ async def qr_login_start(request: Request) -> JSONResponse:
     return response
 
 
-@router.get("/login/qrcode/{task_id}")
+@router.get("/login/qrcode/{task_id}", response_model=QrCodeLoginResponse)
 async def qr_login_status(task_id: str, request: Request) -> JSONResponse:
     """返回二维码和四种平台状态，不返回 Cookie 或刷新口令。"""
     task = qr_logins.get(task_id, _qr_owner(request))
@@ -149,7 +155,7 @@ async def qr_login_status(task_id: str, request: Request) -> JSONResponse:
     return _qr_response(task_id, task)
 
 
-@router.post("/login/qrcode/{task_id}/cancel")
+@router.post("/login/qrcode/{task_id}/cancel", response_model=QrCodeLoginResponse)
 async def qr_login_cancel(task_id: str, request: Request) -> JSONResponse:
     """停止当前扫码任务，不清除已保存 Cookie。"""
     if not await qr_logins.cancel(task_id, _qr_owner(request)):
@@ -161,13 +167,13 @@ async def qr_login_cancel(task_id: str, request: Request) -> JSONResponse:
 
 
 # ----------------------------- 账号登录 / Cookie 管理 ----------------------------- #
-@router.get("/cookie-status")
+@router.get("/cookie-status", response_model=CookieStatusResponse, response_model_exclude_unset=True)
 def cookie_status() -> dict[str, Any]:
     """返回当前 Bilibili Cookie 存续状态。"""
     return get_cookie_info()
 
 
-@router.post("/login")
+@router.post("/login", response_model=BrowserLoginTaskResponse, response_model_exclude_unset=True)
 def login_start(request: Request) -> dict[str, Any]:
     """启动一次浏览器登录流程（Playwright）,返回任务 ID 供前端轮询。"""
     from app.web import main
@@ -194,7 +200,7 @@ def login_start(request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=safe_exception_summary(exc)) from exc
 
 
-@router.get("/login/status")
+@router.get("/login/status", response_model=BrowserLoginTaskResponse)
 def login_status(task_id: int) -> dict[str, Any]:
     """查询登录任务当前状态。
 
@@ -206,7 +212,7 @@ def login_status(task_id: int) -> dict[str, Any]:
     return browser_logins.status(task_id)
 
 
-@router.post("/login/clear")
+@router.post("/login/clear", response_model=StatusResponse)
 def login_clear() -> dict[str, str]:
     """清除已保存的 Bilibili Cookie。"""
     from app.core import settings_store

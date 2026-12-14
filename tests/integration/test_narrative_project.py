@@ -14,9 +14,14 @@ from fastapi.testclient import TestClient
 from sqlalchemy import URL
 from sqlmodel import Session, create_engine, select
 
-from app.analysis.interaction_index import INDEX
 from app.clipping.narrative import NarrativeView, compile_timeline, read_draft
-from app.db.entities import AppSetting, HighlightCandidate, HighlightEvent, RawSegment, Transcript
+from app.db.entities import (
+    HighlightCandidate,
+    HighlightEvent,
+    InteractionIndexStateRow,
+    RawSegment,
+    Transcript,
+)
 from app.db.session import get_session
 from app.recording.library_rebuild import LibraryRebuild, LibrarySource, rebuild_library
 from app.web.routers.interactions import router as interactions
@@ -108,8 +113,9 @@ def test_foreign_snapshot_omits_danmaku_and_keeps_source_available(temp_db: None
     with _client() as client:
         client.post(f"/sessions/{sid}/interactions/refresh").raise_for_status()
         with get_session() as db:
-            row = db.get_one(AppSetting, f"{INDEX}{sid}")
-            row.value = json.dumps({**json.loads(row.value), "origin": "different-source"})
+            row = db.get_one(InteractionIndexStateRow, sid)
+            row.origin = "different-source"
+            row.state_json = json.dumps({**json.loads(row.state_json), "origin": "different-source"})
             db.add(row)
         data = client.post(
             f"/sessions/{sid}/narrative/preview", json={"revision": 0, "ranges": [_range(sid, 0, 3, "原片")]}

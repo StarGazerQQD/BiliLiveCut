@@ -6,6 +6,7 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
 from app.core.sanitize import safe_exception_summary
+from app.web.contracts import DiskMaintenanceResponse, MonitorOverviewResponse
 
 monitor_router = APIRouter(prefix="/api/monitor", tags=["monitor"])
 
@@ -13,7 +14,7 @@ monitor_router = APIRouter(prefix="/api/monitor", tags=["monitor"])
 _last_disk_alert: float = 0.0
 
 
-@monitor_router.get("")
+@monitor_router.get("", response_model=MonitorOverviewResponse)
 def get_monitor_data() -> dict:
     """运维面板数据:磁盘/CPU/任务统计/录制状态。"""
     import time
@@ -81,7 +82,7 @@ def get_monitor_data() -> dict:
     }
 
 
-@monitor_router.post("/disk-maintenance")
+@monitor_router.post("/disk-maintenance", response_model=DiskMaintenanceResponse)
 def trigger_maintenance() -> dict:
     """手动触发磁盘维护。"""
     from app.pipeline.storage_lifecycle import run_disk_maintenance

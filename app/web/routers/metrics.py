@@ -6,10 +6,12 @@ from typing import Any
 
 from fastapi import APIRouter
 
+from app.web.contracts import MetricsOverviewResponse
+
 router = APIRouter()
 
 
-@router.get("/metrics")
+@router.get("/metrics", response_model=MetricsOverviewResponse)
 def get_metrics() -> dict[str, Any]:
     """返回实时运行指标 (V0.1.12.9)。
 

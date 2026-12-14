@@ -50,6 +50,72 @@
         "title": "AddRoomRequest",
         "type": "object"
       },
+      "AnalyticsOverviewResponse": {
+        "additionalProperties": true,
+        "description": "数据分析总览、得分分布、日趋势与房间排行。",
+        "properties": {
+          "daily_trend": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            ],
+            "title": "Daily Trend"
+          },
+          "overview": {
+            "additionalProperties": true,
+            "title": "Overview",
+            "type": "object"
+          },
+          "room_ranking": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Room Ranking",
+            "type": "array"
+          },
+          "score_distribution": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            ],
+            "title": "Score Distribution"
+          }
+        },
+        "required": [
+          "overview",
+          "score_distribution",
+          "daily_trend",
+          "room_ranking"
+        ],
+        "title": "AnalyticsOverviewResponse",
+        "type": "object"
+      },
+      "ApiContractModel": {
+        "additionalProperties": true,
+        "description": "允许附加扩展字段的基础响应契约，兼顾 OpenAPI 强类型导出与动态字段兼容。",
+        "properties": {},
+        "title": "ApiContractModel",
+        "type": "object"
+      },
       "ArchiveSession": {
         "description": "本机场次及来源平台确认过的主播身份。",
         "properties": {
@@ -96,6 +162,109 @@
           "indexed"
         ],
         "title": "ArchiveSession",
+        "type": "object"
+      },
+      "AssImportResponse": {
+        "additionalProperties": true,
+        "description": "导入 ASS 字幕模板文件响应。",
+        "properties": {
+          "imported": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "integer"
+              }
+            ],
+            "title": "Imported"
+          }
+        },
+        "required": [
+          "imported"
+        ],
+        "title": "AssImportResponse",
+        "type": "object"
+      },
+      "BatchCandidateFailureItem": {
+        "additionalProperties": true,
+        "description": "批量候选操作单项失败记录。",
+        "properties": {
+          "candidate_id": {
+            "title": "Candidate Id",
+            "type": "integer"
+          },
+          "error": {
+            "title": "Error",
+            "type": "string"
+          }
+        },
+        "required": [
+          "candidate_id",
+          "error"
+        ],
+        "title": "BatchCandidateFailureItem",
+        "type": "object"
+      },
+      "BatchCandidateSuccessItem": {
+        "additionalProperties": true,
+        "description": "批量候选操作单项成功记录。",
+        "properties": {
+          "candidate_id": {
+            "title": "Candidate Id",
+            "type": "integer"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "candidate_id",
+          "status"
+        ],
+        "title": "BatchCandidateSuccessItem",
+        "type": "object"
+      },
+      "BatchCandidatesResponse": {
+        "additionalProperties": true,
+        "description": "批量候选操作汇总响应。",
+        "properties": {
+          "failed": {
+            "items": {
+              "$ref": "#/components/schemas/BatchCandidateFailureItem"
+            },
+            "title": "Failed",
+            "type": "array"
+          },
+          "success": {
+            "items": {
+              "$ref": "#/components/schemas/BatchCandidateSuccessItem"
+            },
+            "title": "Success",
+            "type": "array"
+          }
+        },
+        "required": [
+          "success",
+          "failed"
+        ],
+        "title": "BatchCandidatesResponse",
         "type": "object"
       },
       "BatchRequest": {
@@ -215,6 +384,129 @@
           "side"
         ],
         "title": "BoundaryAdjustRequest",
+        "type": "object"
+      },
+      "BrowserLoginTaskResponse": {
+        "additionalProperties": true,
+        "description": "服务器桌面浏览器登录任务状态响应。",
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "status": {
+            "default": "",
+            "title": "Status",
+            "type": "string"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          }
+        },
+        "title": "BrowserLoginTaskResponse",
+        "type": "object"
+      },
+      "CandidateItem": {
+        "additionalProperties": true,
+        "description": "高光候选列表条目。",
+        "properties": {
+          "end_ts": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Ts"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "review_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Status"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "integer"
+          },
+          "start_ts": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Ts"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "session_id",
+          "status"
+        ],
+        "title": "CandidateItem",
         "type": "object"
       },
       "Chapter": {
@@ -359,6 +651,191 @@
         "title": "ClaimRequest",
         "type": "object"
       },
+      "ClipItem": {
+        "additionalProperties": true,
+        "description": "成品切片条目。",
+        "properties": {
+          "candidate_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Id"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "title": "Description"
+          },
+          "display_number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Number"
+          },
+          "duration_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": 0.0,
+            "title": "Duration S"
+          },
+          "file_size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": 0,
+            "title": "File Size"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "status": {
+            "default": "generated",
+            "title": "Status",
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tags",
+            "type": "array"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "title": "Title"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "ClipItem",
+        "type": "object"
+      },
+      "ClipSubmissionResponse": {
+        "additionalProperties": true,
+        "description": "成片发布或入队上传响应。",
+        "properties": {
+          "clip_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clip Id"
+          },
+          "job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WebJobItem"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "ClipSubmissionResponse",
+        "type": "object"
+      },
+      "ClipsDirResponse": {
+        "additionalProperties": true,
+        "description": "打开本机成品切片目录响应。",
+        "properties": {
+          "clips_dir": {
+            "title": "Clips Dir",
+            "type": "string"
+          }
+        },
+        "required": [
+          "clips_dir"
+        ],
+        "title": "ClipsDirResponse",
+        "type": "object"
+      },
       "CloudEvidenceReceipt": {
         "additionalProperties": false,
         "description": "逐请求记录发出的附加材料，估算上界与供应商实报 token 分开。",
@@ -480,6 +957,80 @@
         "title": "CloudKnowledgeVersion",
         "type": "object"
       },
+      "CollectionCopywriterResponse": {
+        "additionalProperties": true,
+        "description": "合集文案生成响应。",
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tags",
+            "type": "array"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "title": "CollectionCopywriterResponse",
+        "type": "object"
+      },
+      "CollectionDetailResponse": {
+        "additionalProperties": true,
+        "description": "合集编辑详情响应。",
+        "properties": {
+          "events": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "overlaps": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Overlaps",
+            "type": "array"
+          },
+          "topic": {
+            "$ref": "#/components/schemas/TopicItem"
+          },
+          "total_duration_s": {
+            "default": 0.0,
+            "title": "Total Duration S",
+            "type": "number"
+          }
+        },
+        "required": [
+          "topic",
+          "events",
+          "overlaps"
+        ],
+        "title": "CollectionDetailResponse",
+        "type": "object"
+      },
       "ComparedResult": {
         "description": "供界面比较的评分、决定、边界与说明。",
         "properties": {
@@ -592,6 +1143,302 @@
           }
         },
         "title": "ConfigurationChange",
+        "type": "object"
+      },
+      "ConfigurationFieldView": {
+        "additionalProperties": true,
+        "description": "配置中心单项参数元数据与当前值。",
+        "properties": {
+          "apply_mode": {
+            "default": "",
+            "title": "Apply Mode",
+            "type": "string"
+          },
+          "baseline": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "configured": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Configured"
+          },
+          "default": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "editable": {
+            "default": true,
+            "title": "Editable",
+            "type": "boolean"
+          },
+          "effect": {
+            "default": "",
+            "title": "Effect",
+            "type": "string"
+          },
+          "effect_description": {
+            "default": "",
+            "title": "Effect Description",
+            "type": "string"
+          },
+          "effective": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "effective_configured": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective Configured"
+          },
+          "enum": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enum"
+          },
+          "env": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Env"
+          },
+          "group": {
+            "default": "",
+            "title": "Group",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          },
+          "maximum": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maximum"
+          },
+          "minimum": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minimum"
+          },
+          "overridden": {
+            "default": false,
+            "title": "Overridden",
+            "type": "boolean"
+          },
+          "pending": {
+            "default": false,
+            "title": "Pending",
+            "type": "boolean"
+          },
+          "pending_restart": {
+            "default": false,
+            "title": "Pending Restart",
+            "type": "boolean"
+          },
+          "pending_service": {
+            "default": false,
+            "title": "Pending Service",
+            "type": "boolean"
+          },
+          "persistence": {
+            "default": "database",
+            "title": "Persistence",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "retained_snapshots": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Retained Snapshots",
+            "type": "object"
+          },
+          "saved": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "scope": {
+            "default": "global",
+            "title": "Scope",
+            "type": "string"
+          },
+          "secret": {
+            "default": false,
+            "title": "Secret",
+            "type": "boolean"
+          },
+          "source": {
+            "default": "default",
+            "enum": [
+              "web",
+              "environment",
+              "default"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "type": {
+            "default": "string",
+            "title": "Type",
+            "type": "string"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "value": {
+            "$ref": "#/components/schemas/JsonValue"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "ConfigurationFieldView",
+        "type": "object"
+      },
+      "ConfigurationScopeView": {
+        "additionalProperties": true,
+        "description": "配置中心外部作用域导航项。",
+        "properties": {
+          "effect": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effect"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "persistence": {
+            "title": "Persistence",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "url",
+          "persistence"
+        ],
+        "title": "ConfigurationScopeView",
+        "type": "object"
+      },
+      "ConfigurationViewResponse": {
+        "additionalProperties": true,
+        "description": "配置中心完整视图响应。",
+        "properties": {
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/ConfigurationFieldView"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "runtime_revision": {
+            "title": "Runtime Revision",
+            "type": "integer"
+          },
+          "scopes": {
+            "items": {
+              "$ref": "#/components/schemas/ConfigurationScopeView"
+            },
+            "title": "Scopes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "revision",
+          "runtime_revision",
+          "fields",
+          "scopes"
+        ],
+        "title": "ConfigurationViewResponse",
         "type": "object"
       },
       "Connection": {
@@ -757,6 +1604,44 @@
         "title": "ConsumedSource",
         "type": "object"
       },
+      "CookieStatusResponse": {
+        "additionalProperties": true,
+        "description": "Bilibili Cookie 状态响应。",
+        "properties": {
+          "has_cookie": {
+            "default": false,
+            "title": "Has Cookie",
+            "type": "boolean"
+          },
+          "hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hint"
+          },
+          "uid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uid"
+          }
+        },
+        "title": "CookieStatusResponse",
+        "type": "object"
+      },
       "CorrectionRequest": {
         "additionalProperties": false,
         "description": "核对旧关系版本后原子更正目标或关系类型。",
@@ -875,6 +1760,323 @@
         "title": "CutRange",
         "type": "object"
       },
+      "DanmakuOverviewResponse": {
+        "additionalProperties": true,
+        "description": "弹幕热度概览与最近弹幕事件。",
+        "properties": {
+          "available": {
+            "default": true,
+            "title": "Available",
+            "type": "boolean"
+          },
+          "recent": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Recent",
+            "type": "array"
+          },
+          "sessions": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Sessions",
+            "type": "array"
+          },
+          "total": {
+            "default": 0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "title": "DanmakuOverviewResponse",
+        "type": "object"
+      },
+      "DashboardCountsView": {
+        "additionalProperties": true,
+        "description": "仪表盘核心实体计数。",
+        "properties": {
+          "active_sessions": {
+            "title": "Active Sessions",
+            "type": "integer"
+          },
+          "candidates": {
+            "title": "Candidates",
+            "type": "integer"
+          },
+          "clips": {
+            "title": "Clips",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "candidates",
+          "clips",
+          "active_sessions"
+        ],
+        "title": "DashboardCountsView",
+        "type": "object"
+      },
+      "DashboardResponse": {
+        "additionalProperties": true,
+        "description": "仪表盘顶层概览响应。",
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/DashboardCountsView"
+          },
+          "live_sources": {
+            "items": {
+              "$ref": "#/components/schemas/LiveSourceDescriptorView"
+            },
+            "title": "Live Sources",
+            "type": "array"
+          },
+          "rooms": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardRoomView"
+            },
+            "title": "Rooms",
+            "type": "array"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "rooms",
+          "live_sources",
+          "counts"
+        ],
+        "title": "DashboardResponse",
+        "type": "object"
+      },
+      "DashboardRoomView": {
+        "additionalProperties": true,
+        "description": "仪表盘与直播间列表中的房间完整运行态。",
+        "properties": {
+          "active_session_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Session Id"
+          },
+          "authorized": {
+            "default": false,
+            "title": "Authorized",
+            "type": "boolean"
+          },
+          "auto_analyze": {
+            "default": true,
+            "title": "Auto Analyze",
+            "type": "boolean"
+          },
+          "auto_approve": {
+            "default": false,
+            "title": "Auto Approve",
+            "type": "boolean"
+          },
+          "auto_approve_threshold": {
+            "default": 0.0,
+            "title": "Auto Approve Threshold",
+            "type": "number"
+          },
+          "auto_publish_threshold": {
+            "default": 0.0,
+            "title": "Auto Publish Threshold",
+            "type": "number"
+          },
+          "auto_record": {
+            "default": false,
+            "title": "Auto Record",
+            "type": "boolean"
+          },
+          "auto_render": {
+            "default": false,
+            "title": "Auto Render",
+            "type": "boolean"
+          },
+          "auto_threshold_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": false,
+            "title": "Auto Threshold Enabled"
+          },
+          "auto_upload": {
+            "default": false,
+            "title": "Auto Upload",
+            "type": "boolean"
+          },
+          "danmaku_sentiment_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": true,
+            "title": "Danmaku Sentiment Enabled"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "highlight_threshold": {
+            "default": 0.0,
+            "title": "Highlight Threshold",
+            "type": "number"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "input_url": {
+            "default": "",
+            "title": "Input Url",
+            "type": "string"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "title": "Metadata",
+            "type": "object"
+          },
+          "monitor": {
+            "additionalProperties": true,
+            "title": "Monitor",
+            "type": "object"
+          },
+          "pipeline_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": true,
+            "title": "Pipeline Enabled"
+          },
+          "platform": {
+            "default": "bilibili",
+            "title": "Platform",
+            "type": "string"
+          },
+          "recording_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recording Message"
+          },
+          "recording_state": {
+            "default": "idle",
+            "title": "Recording State",
+            "type": "string"
+          },
+          "review_threshold": {
+            "default": 0.0,
+            "title": "Review Threshold",
+            "type": "number"
+          },
+          "room_config": {
+            "additionalProperties": true,
+            "title": "Room Config",
+            "type": "object"
+          },
+          "room_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Id"
+          },
+          "running": {
+            "default": false,
+            "title": "Running",
+            "type": "boolean"
+          },
+          "schedule_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": false,
+            "title": "Schedule Enabled"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "uploader_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploader Name"
+          }
+        },
+        "title": "DashboardRoomView",
+        "type": "object"
+      },
       "DecisionNote": {
         "additionalProperties": false,
         "description": "编辑可在快速或批量审核时说明同一目标与原因。",
@@ -938,6 +2140,36 @@
           "reason"
         ],
         "title": "DecisionRequest",
+        "type": "object"
+      },
+      "DiskMaintenanceResponse": {
+        "additionalProperties": true,
+        "description": "手动触发磁盘维护结果。",
+        "properties": {
+          "freed_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Freed Bytes"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "title": "DiskMaintenanceResponse",
         "type": "object"
       },
       "Edge": {
@@ -1965,6 +3197,51 @@
         "title": "EditorialTimelineResponse",
         "type": "object"
       },
+      "EditorialVersionRestoreResponse": {
+        "additionalProperties": true,
+        "description": "采用重评版本响应。",
+        "properties": {
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision"
+        ],
+        "title": "EditorialVersionRestoreResponse",
+        "type": "object"
+      },
+      "EmailNotificationStatusResponse": {
+        "additionalProperties": true,
+        "description": "邮箱通知与验证码状态响应。",
+        "properties": {
+          "challenge_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Challenge Id"
+          },
+          "verified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified"
+          }
+        },
+        "title": "EmailNotificationStatusResponse",
+        "type": "object"
+      },
       "Endpoint": {
         "description": "可回看的互动及其原片位置，原件不可用时保留历史文字。",
         "properties": {
@@ -2480,6 +3757,31 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "ImportJobAcceptedResponse": {
+        "additionalProperties": true,
+        "description": "启动本地录播导入预处理响应。",
+        "properties": {
+          "job": {
+            "$ref": "#/components/schemas/WebJobItem"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          }
+        },
+        "required": [
+          "job"
+        ],
+        "title": "ImportJobAcceptedResponse",
         "type": "object"
       },
       "ImportRecord": {
@@ -3051,7 +4353,55 @@
         "title": "IntroTemplateUpdate",
         "type": "object"
       },
+      "JobAcceptedResponse": {
+        "additionalProperties": true,
+        "description": "提交后台作业后的受理响应。",
+        "properties": {
+          "job": {
+            "$ref": "#/components/schemas/WebJobItem"
+          },
+          "status": {
+            "default": "accepted",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job"
+        ],
+        "title": "JobAcceptedResponse",
+        "type": "object"
+      },
+      "JobOnlyResponse": {
+        "additionalProperties": true,
+        "description": "仅包装单条后台作业的受理响应（如媒体库重建）。",
+        "properties": {
+          "job": {
+            "$ref": "#/components/schemas/WebJobItem"
+          }
+        },
+        "required": [
+          "job"
+        ],
+        "title": "JobOnlyResponse",
+        "type": "object"
+      },
       "JsonValue": {},
+      "KnowledgeRebuildResponse": {
+        "additionalProperties": true,
+        "description": "知识库全文索引重建响应。",
+        "properties": {
+          "revisions": {
+            "title": "Revisions",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revisions"
+        ],
+        "title": "KnowledgeRebuildResponse",
+        "type": "object"
+      },
       "LLMProviderIn": {
         "additionalProperties": false,
         "description": "大模型提供商配置项。",
@@ -3138,6 +4488,21 @@
           "providers"
         ],
         "title": "LLMProvidersRequest",
+        "type": "object"
+      },
+      "LarkTestResponse": {
+        "additionalProperties": true,
+        "description": "飞书通知测试响应。",
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "LarkTestResponse",
         "type": "object"
       },
       "LibraryRebuild": {
@@ -3270,6 +4635,76 @@
         "title": "LinkRequest",
         "type": "object"
       },
+      "LiveSourceDescriptorView": {
+        "additionalProperties": true,
+        "description": "已注册直播来源描述。",
+        "properties": {
+          "display_name": {
+            "default": "",
+            "title": "Display Name",
+            "type": "string"
+          },
+          "domains": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Domains",
+            "type": "array"
+          },
+          "platform": {
+            "title": "Platform",
+            "type": "string"
+          }
+        },
+        "required": [
+          "platform"
+        ],
+        "title": "LiveSourceDescriptorView",
+        "type": "object"
+      },
+      "LlmProvidersTestResponse": {
+        "additionalProperties": true,
+        "description": "旧版多大模型连通测试响应。",
+        "properties": {
+          "results": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Results",
+            "type": "array"
+          }
+        },
+        "required": [
+          "results"
+        ],
+        "title": "LlmProvidersTestResponse",
+        "type": "object"
+      },
+      "LlmProvidersViewResponse": {
+        "additionalProperties": true,
+        "description": "旧版多大模型服务商对外脱敏视图。",
+        "properties": {
+          "active_count": {
+            "title": "Active Count",
+            "type": "integer"
+          },
+          "providers": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Providers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "providers",
+          "active_count"
+        ],
+        "title": "LlmProvidersViewResponse",
+        "type": "object"
+      },
       "LocalSource": {
         "additionalProperties": false,
         "description": "本库内的素材编号，重建时只改写这组定位信息。",
@@ -3367,6 +4802,67 @@
         "title": "LocatedArchivePage",
         "type": "object"
       },
+      "ManualMarkerResponse": {
+        "additionalProperties": true,
+        "description": "直播中人工打点响应。",
+        "properties": {
+          "candidate_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Id"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "title": "ManualMarkerResponse",
+        "type": "object"
+      },
+      "ManualUploadConfirmResponse": {
+        "additionalProperties": true,
+        "description": "确认手动投稿完成响应。",
+        "properties": {
+          "clip_id": {
+            "title": "Clip Id",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "clip_id"
+        ],
+        "title": "ManualUploadConfirmResponse",
+        "type": "object"
+      },
       "MarkerRequest": {
         "additionalProperties": false,
         "description": "直播中人工高光打点请求体。",
@@ -3419,6 +4915,30 @@
           "target_id"
         ],
         "title": "MergeTopicsRequest",
+        "type": "object"
+      },
+      "MetricsOverviewResponse": {
+        "additionalProperties": true,
+        "description": "实时运行指标快照与最近 60 点历史。",
+        "properties": {
+          "current": {
+            "additionalProperties": true,
+            "title": "Current",
+            "type": "object"
+          },
+          "history": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "History",
+            "type": "array"
+          }
+        },
+        "required": [
+          "current"
+        ],
+        "title": "MetricsOverviewResponse",
         "type": "object"
       },
       "ModelAttempt": {
@@ -4327,6 +5847,98 @@
         "title": "ModelRoute",
         "type": "object"
       },
+      "MonitorOverviewResponse": {
+        "additionalProperties": true,
+        "description": "运行状态运维面板响应。",
+        "properties": {
+          "checked_at": {
+            "title": "Checked At",
+            "type": "number"
+          },
+          "clips_size_gb": {
+            "title": "Clips Size Gb",
+            "type": "number"
+          },
+          "cpu_percent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpu Percent"
+          },
+          "disk": {
+            "additionalProperties": true,
+            "title": "Disk",
+            "type": "object"
+          },
+          "disk_safe": {
+            "title": "Disk Safe",
+            "type": "boolean"
+          },
+          "disk_safe_message": {
+            "title": "Disk Safe Message",
+            "type": "string"
+          },
+          "memory": {
+            "additionalProperties": true,
+            "title": "Memory",
+            "type": "object"
+          },
+          "monitor": {
+            "additionalProperties": true,
+            "title": "Monitor",
+            "type": "object"
+          },
+          "raw_size_gb": {
+            "title": "Raw Size Gb",
+            "type": "number"
+          },
+          "recent_failures": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Recent Failures",
+            "type": "array"
+          },
+          "running_room_count": {
+            "title": "Running Room Count",
+            "type": "integer"
+          },
+          "running_rooms": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Running Rooms",
+            "type": "array"
+          },
+          "tasks": {
+            "additionalProperties": true,
+            "title": "Tasks",
+            "type": "object"
+          }
+        },
+        "required": [
+          "disk",
+          "raw_size_gb",
+          "clips_size_gb",
+          "disk_safe",
+          "disk_safe_message",
+          "memory",
+          "tasks",
+          "running_rooms",
+          "running_room_count",
+          "monitor",
+          "recent_failures",
+          "checked_at"
+        ],
+        "title": "MonitorOverviewResponse",
+        "type": "object"
+      },
       "NarrativeDraft": {
         "additionalProperties": false,
         "description": "保存的多段草稿使用原始场次身份，并保留用户选择的次序。",
@@ -4395,6 +6007,46 @@
         "title": "NarrativeView",
         "type": "object"
       },
+      "NotificationItem": {
+        "additionalProperties": true,
+        "description": "站内通知条目。",
+        "properties": {
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "kind": {
+            "default": "info",
+            "title": "Kind",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "message"
+        ],
+        "title": "NotificationItem",
+        "type": "object"
+      },
       "OutputIssue": {
         "description": "问题位置使用原始 JSON 字段名和从零开始的数组下标。",
         "properties": {
@@ -4432,6 +6084,217 @@
         "title": "OutputIssue",
         "type": "object"
       },
+      "PerformanceGovernorView": {
+        "additionalProperties": false,
+        "description": "对外公开的资源节流状态只读视图。",
+        "properties": {
+          "asr_batch_size": {
+            "title": "Asr Batch Size",
+            "type": "integer"
+          },
+          "configured_profile": {
+            "enum": [
+              "eco",
+              "balanced",
+              "turbo",
+              "custom"
+            ],
+            "title": "Configured Profile",
+            "type": "string"
+          },
+          "cpu_threads": {
+            "title": "Cpu Threads",
+            "type": "integer"
+          },
+          "effective_profile": {
+            "enum": [
+              "eco",
+              "balanced",
+              "turbo",
+              "custom"
+            ],
+            "title": "Effective Profile",
+            "type": "string"
+          },
+          "ffmpeg_threads": {
+            "title": "Ffmpeg Threads",
+            "type": "integer"
+          },
+          "gpu_duty_cycle_pct": {
+            "title": "Gpu Duty Cycle Pct",
+            "type": "integer"
+          },
+          "host_cpu_count": {
+            "title": "Host Cpu Count",
+            "type": "integer"
+          },
+          "hw_encode_concurrency": {
+            "title": "Hw Encode Concurrency",
+            "type": "integer"
+          },
+          "hw_encode_in_use": {
+            "title": "Hw Encode In Use",
+            "type": "integer"
+          },
+          "idle_model_unload_cap_s": {
+            "title": "Idle Model Unload Cap S",
+            "type": "integer"
+          },
+          "native_max_threads": {
+            "title": "Native Max Threads",
+            "type": "integer"
+          },
+          "prefer_single_pass_variants": {
+            "title": "Prefer Single Pass Variants",
+            "type": "boolean"
+          },
+          "process_priority": {
+            "enum": [
+              "idle",
+              "below_normal",
+              "normal"
+            ],
+            "title": "Process Priority",
+            "type": "string"
+          },
+          "recording_active": {
+            "title": "Recording Active",
+            "type": "boolean"
+          },
+          "recording_backoff_active": {
+            "title": "Recording Backoff Active",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "configured_profile",
+          "effective_profile",
+          "recording_active",
+          "recording_backoff_active",
+          "host_cpu_count",
+          "cpu_threads",
+          "native_max_threads",
+          "ffmpeg_threads",
+          "hw_encode_concurrency",
+          "hw_encode_in_use",
+          "asr_batch_size",
+          "gpu_duty_cycle_pct",
+          "process_priority",
+          "prefer_single_pass_variants",
+          "idle_model_unload_cap_s"
+        ],
+        "title": "PerformanceGovernorView",
+        "type": "object"
+      },
+      "PipelineProgressResponse": {
+        "additionalProperties": true,
+        "description": "分段处理流水线进度统计。",
+        "properties": {
+          "progress_pct": {
+            "default": 0.0,
+            "title": "Progress Pct",
+            "type": "number"
+          },
+          "recorded": {
+            "default": 0,
+            "title": "Recorded",
+            "type": "integer"
+          },
+          "scored": {
+            "default": 0,
+            "title": "Scored",
+            "type": "integer"
+          },
+          "total_segments": {
+            "default": 0,
+            "title": "Total Segments",
+            "type": "integer"
+          },
+          "transcribed": {
+            "default": 0,
+            "title": "Transcribed",
+            "type": "integer"
+          }
+        },
+        "title": "PipelineProgressResponse",
+        "type": "object"
+      },
+      "PluginItem": {
+        "additionalProperties": true,
+        "description": "插件条目。",
+        "properties": {
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Capabilities",
+            "type": "array"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "enabled": {
+            "default": false,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "default": "",
+            "title": "Name",
+            "type": "string"
+          },
+          "settings_page": {
+            "default": false,
+            "title": "Settings Page",
+            "type": "boolean"
+          },
+          "version": {
+            "default": "",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "PluginItem",
+        "type": "object"
+      },
+      "PluginListResponse": {
+        "additionalProperties": true,
+        "description": "插件中心列表响应。",
+        "properties": {
+          "plugins": {
+            "items": {
+              "$ref": "#/components/schemas/PluginItem"
+            },
+            "title": "Plugins",
+            "type": "array"
+          }
+        },
+        "required": [
+          "plugins"
+        ],
+        "title": "PluginListResponse",
+        "type": "object"
+      },
       "PluginSettingsBody": {
         "additionalProperties": false,
         "description": "插件设置保存请求。",
@@ -4463,6 +6326,34 @@
         "title": "PluginSettingsBody",
         "type": "object"
       },
+      "PluginSettingsResponse": {
+        "additionalProperties": true,
+        "description": "插件设置 Schema 与当前值响应。",
+        "properties": {
+          "fields": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "plugin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PluginItem"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            ],
+            "title": "Plugin"
+          }
+        },
+        "title": "PluginSettingsResponse",
+        "type": "object"
+      },
       "PluginToggleBody": {
         "additionalProperties": false,
         "description": "插件启停请求。",
@@ -4476,6 +6367,66 @@
           "enabled"
         ],
         "title": "PluginToggleBody",
+        "type": "object"
+      },
+      "QrCodeLoginResponse": {
+        "additionalProperties": true,
+        "description": "网页二维码登录状态响应。",
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "expires_in": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires In"
+          },
+          "qrcode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Qrcode"
+          },
+          "status": {
+            "default": "idle",
+            "title": "Status",
+            "type": "string"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          }
+        },
+        "title": "QrCodeLoginResponse",
         "type": "object"
       },
       "ReanalysisRequest": {
@@ -4660,6 +6611,152 @@
           "peak_ts"
         ],
         "title": "ReanalysisTarget",
+        "type": "object"
+      },
+      "RecordingImportsListResponse": {
+        "additionalProperties": true,
+        "description": "本地录播导入列表响应。",
+        "properties": {
+          "engine": {
+            "default": "",
+            "title": "Engine",
+            "type": "string"
+          },
+          "imports": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Imports",
+            "type": "array"
+          },
+          "max_comment_bytes": {
+            "default": 0,
+            "title": "Max Comment Bytes",
+            "type": "integer"
+          },
+          "max_video_bytes": {
+            "default": 0,
+            "title": "Max Video Bytes",
+            "type": "integer"
+          }
+        },
+        "title": "RecordingImportsListResponse",
+        "type": "object"
+      },
+      "RecordingSessionItem": {
+        "additionalProperties": true,
+        "description": "录制会话列表条目。",
+        "properties": {
+          "ended_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Message"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "platform": {
+            "default": "bilibili",
+            "title": "Platform",
+            "type": "string"
+          },
+          "reconnect_count": {
+            "default": 0,
+            "title": "Reconnect Count",
+            "type": "integer"
+          },
+          "room_db_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Db Id"
+          },
+          "room_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Id"
+          },
+          "session_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Title"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "uploader_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploader Name"
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "RecordingSessionItem",
         "type": "object"
       },
       "RecordingStorage": {
@@ -4912,6 +7009,118 @@
         "title": "RestoreEdition",
         "type": "object"
       },
+      "RetranscribeResponse": {
+        "additionalProperties": true,
+        "description": "分段重新转写受理响应。",
+        "properties": {
+          "segment_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Segment Id"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "transcript_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transcript Id"
+          }
+        },
+        "title": "RetranscribeResponse",
+        "type": "object"
+      },
+      "ReviewAuditResponse": {
+        "additionalProperties": true,
+        "description": "人工审片审计日志响应。",
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "title": "ReviewAuditResponse",
+        "type": "object"
+      },
+      "ReviewDetailResponse": {
+        "additionalProperties": true,
+        "description": "单条候选审片工作台完整上下文响应。",
+        "properties": {
+          "boundary": {
+            "additionalProperties": true,
+            "title": "Boundary",
+            "type": "object"
+          },
+          "candidate": {
+            "additionalProperties": true,
+            "title": "Candidate",
+            "type": "object"
+          },
+          "media_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Media Url"
+          },
+          "preview_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Url"
+          },
+          "viewer": {
+            "additionalProperties": true,
+            "title": "Viewer",
+            "type": "object"
+          },
+          "workflow": {
+            "additionalProperties": true,
+            "title": "Workflow",
+            "type": "object"
+          }
+        },
+        "required": [
+          "candidate",
+          "viewer",
+          "workflow"
+        ],
+        "title": "ReviewDetailResponse",
+        "type": "object"
+      },
       "ReviewDraftRequest": {
         "additionalProperties": false,
         "description": "审核草稿请求。",
@@ -4954,6 +7163,129 @@
           }
         },
         "title": "ReviewDraftRequest",
+        "type": "object"
+      },
+      "ReviewMutationResponse": {
+        "additionalProperties": true,
+        "description": "审片动作（领取、释放、草稿、边界调整、撤销、提交、重渲染）响应。",
+        "properties": {
+          "boundary": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Boundary"
+          },
+          "candidate_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Id"
+          },
+          "claim": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claim"
+          },
+          "draft": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draft"
+          },
+          "job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WebJobItem"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "released": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Released"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "title": "ReviewMutationResponse",
+        "type": "object"
+      },
+      "ReviewQueueResponse": {
+        "additionalProperties": true,
+        "description": "人工审片队列分页响应。",
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "has_more": {
+            "default": false,
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "ReviewQueueResponse",
         "type": "object"
       },
       "ReviewRequest": {
@@ -5031,6 +7363,248 @@
           "decision"
         ],
         "title": "ReviewSubmitRequest",
+        "type": "object"
+      },
+      "RoomCreatedResponse": {
+        "additionalProperties": true,
+        "description": "新增直播间成功响应。",
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "platform": {
+            "default": "bilibili",
+            "title": "Platform",
+            "type": "string"
+          },
+          "room_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Id"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "uploader_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploader Name"
+          }
+        },
+        "title": "RoomCreatedResponse",
+        "type": "object"
+      },
+      "RoomLifecycleResponse": {
+        "additionalProperties": true,
+        "description": "直播间录制生命周期状态响应。",
+        "properties": {
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "pipeline_enabled": {
+            "default": true,
+            "title": "Pipeline Enabled",
+            "type": "boolean"
+          },
+          "running": {
+            "default": false,
+            "title": "Running",
+            "type": "boolean"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "state": {
+            "default": "idle",
+            "title": "State",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "title": "RoomLifecycleResponse",
+        "type": "object"
+      },
+      "RoomUpdatedResponse": {
+        "additionalProperties": true,
+        "description": "更新直播间配置响应。",
+        "properties": {
+          "highlight_threshold": {
+            "title": "Highlight Threshold",
+            "type": "number"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "uploader_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploader Name"
+          }
+        },
+        "required": [
+          "highlight_threshold"
+        ],
+        "title": "RoomUpdatedResponse",
+        "type": "object"
+      },
+      "ScheduleItem": {
+        "additionalProperties": true,
+        "description": "录制预约条目。",
+        "properties": {
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "recurrent": {
+            "default": "",
+            "title": "Recurrent",
+            "type": "string"
+          },
+          "room_id": {
+            "title": "Room Id",
+            "type": "integer"
+          },
+          "room_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Title"
+          },
+          "scheduled_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              }
+            ],
+            "title": "Scheduled At"
+          },
+          "triggered": {
+            "default": false,
+            "title": "Triggered",
+            "type": "boolean"
+          },
+          "uploader_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploader Name"
+          }
+        },
+        "required": [
+          "id",
+          "room_id",
+          "scheduled_at"
+        ],
+        "title": "ScheduleItem",
         "type": "object"
       },
       "ScheduleRequest": {
@@ -5206,6 +7780,26 @@
         "title": "SelectionRequest",
         "type": "object"
       },
+      "SessionActionRequestedResponse": {
+        "additionalProperties": true,
+        "description": "场次级重分析或总结重生成登记响应。",
+        "properties": {
+          "requested": {
+            "title": "Requested",
+            "type": "boolean"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_id",
+          "requested"
+        ],
+        "title": "SessionActionRequestedResponse",
+        "type": "object"
+      },
       "SessionDirectories": {
         "description": "多个存储位置可分别选择，无桌面时仍提供路径。",
         "properties": {
@@ -5276,6 +7870,93 @@
           "available"
         ],
         "title": "SessionDirectory",
+        "type": "object"
+      },
+      "SessionHistoryItem": {
+        "additionalProperties": true,
+        "description": "历史场次聚合检索条目。",
+        "properties": {
+          "ended_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "matching_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matching Count"
+          },
+          "platform": {
+            "default": "bilibili",
+            "title": "Platform",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "session_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Title"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "uploader_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploader Name"
+          }
+        },
+        "title": "SessionHistoryItem",
         "type": "object"
       },
       "SessionSummaryPresentation": {
@@ -5409,6 +8090,134 @@
           "status"
         ],
         "title": "SessionSummaryPresentation",
+        "type": "object"
+      },
+      "SessionTitlesResponse": {
+        "additionalProperties": true,
+        "description": "场次标题快照与变更记录响应。",
+        "properties": {
+          "changes": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "snapshot": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot"
+          }
+        },
+        "title": "SessionTitlesResponse",
+        "type": "object"
+      },
+      "SettingsOverviewResponse": {
+        "additionalProperties": true,
+        "description": "运行时开关与启动端口设置概览。",
+        "properties": {
+          "asr_task_max_concurrency": {
+            "title": "Asr Task Max Concurrency",
+            "type": "integer"
+          },
+          "asr_task_max_concurrency_env_default": {
+            "title": "Asr Task Max Concurrency Env Default",
+            "type": "integer"
+          },
+          "asr_task_max_concurrency_overridden": {
+            "title": "Asr Task Max Concurrency Overridden",
+            "type": "boolean"
+          },
+          "auto_upload": {
+            "title": "Auto Upload",
+            "type": "boolean"
+          },
+          "biliup_cmd_configured": {
+            "title": "Biliup Cmd Configured",
+            "type": "boolean"
+          },
+          "biliup_enabled": {
+            "title": "Biliup Enabled",
+            "type": "boolean"
+          },
+          "clips_dir": {
+            "title": "Clips Dir",
+            "type": "string"
+          },
+          "current_web_port": {
+            "title": "Current Web Port",
+            "type": "integer"
+          },
+          "ready_dir": {
+            "title": "Ready Dir",
+            "type": "string"
+          },
+          "recording_pipeline_enabled": {
+            "title": "Recording Pipeline Enabled",
+            "type": "boolean"
+          },
+          "recording_pipeline_env_default": {
+            "title": "Recording Pipeline Env Default",
+            "type": "boolean"
+          },
+          "recording_pipeline_overridden": {
+            "title": "Recording Pipeline Overridden",
+            "type": "boolean"
+          },
+          "restart_required": {
+            "title": "Restart Required",
+            "type": "boolean"
+          },
+          "transcript_llm_refine_enabled": {
+            "title": "Transcript Llm Refine Enabled",
+            "type": "boolean"
+          },
+          "transcript_llm_refine_env_default": {
+            "title": "Transcript Llm Refine Env Default",
+            "type": "boolean"
+          },
+          "transcript_llm_refine_overridden": {
+            "title": "Transcript Llm Refine Overridden",
+            "type": "boolean"
+          },
+          "upload_active": {
+            "title": "Upload Active",
+            "type": "boolean"
+          },
+          "web_port": {
+            "title": "Web Port",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "recording_pipeline_enabled",
+          "recording_pipeline_env_default",
+          "recording_pipeline_overridden",
+          "transcript_llm_refine_enabled",
+          "transcript_llm_refine_env_default",
+          "transcript_llm_refine_overridden",
+          "asr_task_max_concurrency",
+          "asr_task_max_concurrency_env_default",
+          "asr_task_max_concurrency_overridden",
+          "web_port",
+          "current_web_port",
+          "restart_required",
+          "biliup_enabled",
+          "auto_upload",
+          "upload_active",
+          "biliup_cmd_configured",
+          "clips_dir",
+          "ready_dir"
+        ],
+        "title": "SettingsOverviewResponse",
         "type": "object"
       },
       "SourceAddress": {
@@ -6124,6 +8933,21 @@
         "title": "Statement",
         "type": "object"
       },
+      "StatusResponse": {
+        "additionalProperties": true,
+        "description": "标准状态确认响应。",
+        "properties": {
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "StatusResponse",
+        "type": "object"
+      },
       "StopRequest": {
         "additionalProperties": false,
         "description": "停止录制请求体。",
@@ -6387,6 +9211,219 @@
         "title": "SummaryVerificationPresentation",
         "type": "object"
       },
+      "TaskQueueItem": {
+        "additionalProperties": true,
+        "description": "持久化分段任务条目。",
+        "properties": {
+          "attempts": {
+            "default": 0,
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "candidate_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Id"
+          },
+          "claimed_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claimed By"
+          },
+          "clip_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clip Id"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "event_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event Id"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          },
+          "max_retries": {
+            "default": 3,
+            "title": "Max Retries",
+            "type": "integer"
+          },
+          "segment_id": {
+            "title": "Segment Id",
+            "type": "integer"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "integer"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          }
+        },
+        "required": [
+          "segment_id",
+          "session_id",
+          "stage"
+        ],
+        "title": "TaskQueueItem",
+        "type": "object"
+      },
+      "TaskQueueResponse": {
+        "additionalProperties": true,
+        "description": "任务队列列表及 Worker 实时状态。",
+        "properties": {
+          "stats": {
+            "additionalProperties": true,
+            "title": "Stats",
+            "type": "object"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/TaskQueueItem"
+            },
+            "title": "Tasks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "tasks",
+          "stats"
+        ],
+        "title": "TaskQueueResponse",
+        "type": "object"
+      },
+      "TemplateCreatedResponse": {
+        "additionalProperties": true,
+        "description": "新建字幕或片头片尾模板响应。",
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "TemplateCreatedResponse",
+        "type": "object"
+      },
+      "TemplateDetailResponse": {
+        "additionalProperties": true,
+        "description": "字幕或片头片尾模板详情响应。",
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "is_default": {
+            "default": false,
+            "title": "Is Default",
+            "type": "boolean"
+          },
+          "name": {
+            "default": "",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "title": "TemplateDetailResponse",
+        "type": "object"
+      },
       "TimeRange": {
         "additionalProperties": false,
         "description": "相对场次开始的有限秒数范围，不能表示未知时间。",
@@ -6591,6 +9628,133 @@
         "title": "TokenUsage",
         "type": "object"
       },
+      "TopicClusterResponse": {
+        "additionalProperties": true,
+        "description": "场次候选主题聚类响应。",
+        "properties": {
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "topics": {
+            "items": {
+              "$ref": "#/components/schemas/TopicItem"
+            },
+            "title": "Topics",
+            "type": "array"
+          }
+        },
+        "required": [
+          "status",
+          "topics"
+        ],
+        "title": "TopicClusterResponse",
+        "type": "object"
+      },
+      "TopicItem": {
+        "additionalProperties": true,
+        "description": "主题/合集条目。",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "is_collection": {
+            "default": false,
+            "title": "Is Collection",
+            "type": "boolean"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "active",
+            "title": "Status"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "title": "Title"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "TopicItem",
+        "type": "object"
+      },
+      "TopicListResponse": {
+        "additionalProperties": true,
+        "description": "主题列表响应。",
+        "properties": {
+          "topics": {
+            "items": {
+              "$ref": "#/components/schemas/TopicItem"
+            },
+            "title": "Topics",
+            "type": "array"
+          }
+        },
+        "required": [
+          "topics"
+        ],
+        "title": "TopicListResponse",
+        "type": "object"
+      },
+      "TopicSplitResponse": {
+        "additionalProperties": true,
+        "description": "拆分主题响应。",
+        "properties": {
+          "new_topic_id": {
+            "title": "New Topic Id",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "new_topic_id"
+        ],
+        "title": "TopicSplitResponse",
+        "type": "object"
+      },
       "TopicUpdateRequest": {
         "additionalProperties": false,
         "description": "主题信息更新请求体。",
@@ -6732,6 +9896,146 @@
         "title": "TranscriptCorrectionRequest",
         "type": "object"
       },
+      "TranscriptItem": {
+        "additionalProperties": true,
+        "description": "分段语音转写条目。",
+        "properties": {
+          "backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "manual_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Text"
+          },
+          "raw_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Text"
+          },
+          "refined_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refined Text"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "segment_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Segment Id"
+          },
+          "segment_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Segment Seq"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "TranscriptItem",
+        "type": "object"
+      },
       "TrendCollectRequest": {
         "additionalProperties": false,
         "description": "网感资料收集请求体。",
@@ -6743,6 +10047,52 @@
           }
         },
         "title": "TrendCollectRequest",
+        "type": "object"
+      },
+      "TrendCollectResponse": {
+        "additionalProperties": true,
+        "description": "立即采集网感资料响应。",
+        "properties": {
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Count"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "title": "TrendCollectResponse",
+        "type": "object"
+      },
+      "TrendsOverviewResponse": {
+        "additionalProperties": true,
+        "description": "网感资料库概览响应。",
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "title": "TrendsOverviewResponse",
         "type": "object"
       },
       "UpdateRoomRequest": {
@@ -6936,6 +10286,98 @@
           }
         },
         "title": "UpdateRoomRequest",
+        "type": "object"
+      },
+      "UploadTaskItem": {
+        "additionalProperties": true,
+        "description": "上传任务队列条目。",
+        "properties": {
+          "attempts": {
+            "default": 0,
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "clip_id": {
+            "title": "Clip Id",
+            "type": "integer"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          },
+          "publish_generation": {
+            "default": 0,
+            "title": "Publish Generation",
+            "type": "integer"
+          },
+          "remote_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remote Id"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "uploader": {
+            "title": "Uploader",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "clip_id",
+          "uploader",
+          "status"
+        ],
+        "title": "UploadTaskItem",
         "type": "object"
       },
       "ValidationError": {
@@ -7151,6 +10593,233 @@
         "title": "VocabularyUse",
         "type": "object"
       },
+      "WaveformResponse": {
+        "additionalProperties": true,
+        "description": "审片音频波形峰值响应。",
+        "properties": {
+          "duration_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": 0.0,
+            "title": "Duration S"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "peaks": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Peaks",
+            "type": "array"
+          },
+          "sample_rate": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Rate"
+          }
+        },
+        "title": "WaveformResponse",
+        "type": "object"
+      },
+      "WebJobItem": {
+        "additionalProperties": true,
+        "description": "持久化后台作业视图（与 ``app.jobs.contracts.JobData`` 一致）。",
+        "properties": {
+          "attempt": {
+            "default": 1,
+            "title": "Attempt",
+            "type": "integer"
+          },
+          "cancellable_while_running": {
+            "default": true,
+            "title": "Cancellable While Running",
+            "type": "boolean"
+          },
+          "created_at": {
+            "default": "",
+            "title": "Created At",
+            "type": "string"
+          },
+          "dedup_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dedup Key"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          },
+          "message": {
+            "default": "",
+            "title": "Message",
+            "type": "string"
+          },
+          "owner": {
+            "default": "",
+            "title": "Owner",
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Payload",
+            "type": "object"
+          },
+          "progress": {
+            "default": 0,
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Progress",
+            "type": "integer"
+          },
+          "recovered": {
+            "default": false,
+            "title": "Recovered",
+            "type": "boolean"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "cancelling",
+              "succeeded",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "type": {
+            "default": "",
+            "title": "Type",
+            "type": "string"
+          },
+          "updated_at": {
+            "default": "",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "version": {
+            "default": 1,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "WebJobItem",
+        "type": "object"
+      },
+      "WebJobListResponse": {
+        "additionalProperties": true,
+        "description": "后台作业列表及当前访问者身份。",
+        "properties": {
+          "actor": {
+            "title": "Actor",
+            "type": "string"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/WebJobItem"
+            },
+            "title": "Jobs",
+            "type": "array"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobs",
+          "actor",
+          "role"
+        ],
+        "title": "WebJobListResponse",
+        "type": "object"
+      },
       "WebPortRequest": {
         "additionalProperties": false,
         "description": "下次启动时生效的 Web 端口。",
@@ -7197,9 +10866,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Analytics Api Analytics Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/AnalyticsOverviewResponse"
                 }
               }
             },
@@ -7257,8 +10924,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": true,
-                    "type": "object"
+                    "$ref": "#/components/schemas/CandidateItem"
                   },
                   "title": "Response Get Candidates Api Candidates Get",
                   "type": "array"
@@ -7300,9 +10966,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Batch Candidates Api Candidates Batch Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/BatchCandidatesResponse"
                 }
               }
             },
@@ -7342,11 +11006,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Remove Candidate Api Candidates  Candidate Id  Delete",
-                  "type": "object"
+                  "$ref": "#/components/schemas/StatusResponse"
                 }
               }
             },
@@ -7403,9 +11063,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Approve Candidate Api Candidates  Candidate Id  Approve Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/JobAcceptedResponse"
                 }
               }
             },
@@ -7462,11 +11120,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Reject Candidate Api Candidates  Candidate Id  Reject Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/StatusResponse"
                 }
               }
             },
@@ -7573,8 +11227,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": true,
-                    "type": "object"
+                    "$ref": "#/components/schemas/ClipItem"
                   },
                   "title": "Response Get Clips Api Clips Get",
                   "type": "array"
@@ -7665,9 +11318,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Confirm Manual Upload Api Clips  Clip Id  Confirm Manual Upload Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ManualUploadConfirmResponse"
                 }
               }
             },
@@ -7745,9 +11396,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Enqueue Upload Api Clips  Clip Id  Enqueue Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClipSubmissionResponse"
                 }
               }
             },
@@ -7787,9 +11436,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Publish Clip Api Clips  Clip Id  Publish Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClipSubmissionResponse"
                 }
               }
             },
@@ -7829,11 +11476,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Reject Clip Api Clips  Clip Id  Reject Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/StatusResponse"
                 }
               }
             },
@@ -7900,9 +11543,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Cookie Status Api Cookie Status Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/CookieStatusResponse"
                 }
               }
             },
@@ -7972,9 +11613,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Danmaku Api Danmaku Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/DanmakuOverviewResponse"
                 }
               }
             },
@@ -8003,9 +11642,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Dashboard Api Dashboard Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/DashboardResponse"
                 }
               }
             },
@@ -8416,8 +12053,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": true,
-                    "type": "object"
+                    "$ref": "#/components/schemas/TemplateDetailResponse"
                   },
                   "title": "Response List Templates Api Intro Templates Get",
                   "type": "array"
@@ -8440,9 +12076,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Create Template Api Intro Templates Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/TemplateCreatedResponse"
                 }
               }
             },
@@ -8475,11 +12109,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Delete Template Api Intro Templates  Template Id  Delete",
-                  "type": "object"
+                  "$ref": "#/components/schemas/StatusResponse"
                 }
               }
             },
@@ -8520,9 +12150,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Template Api Intro Templates  Template Id  Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/TemplateDetailResponse"
                 }
               }
             },
@@ -8573,11 +12201,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Update Template Api Intro Templates  Template Id  Put",
-                  "type": "object"
+                  "$ref": "#/components/schemas/StatusResponse"
                 }
               }
             },
@@ -8631,9 +12255,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Jobs Api Jobs Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/WebJobListResponse"
                 }
               }
             },
@@ -8673,9 +12295,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Job Detail Api Jobs  Job Id  Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/WebJobItem"
                 }
               }
             },
@@ -8715,9 +12335,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Cancel Job Api Jobs  Job Id  Cancel Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/WebJobItem"
                 }
               }
             },
@@ -8757,9 +12375,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Retry Job Api Jobs  Job Id  Retry Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/WebJobItem"
                 }
               }
             },
@@ -9056,11 +12672,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "integer"
-                  },
-                  "title": "Response Regenerate Index Api Knowledge Rebuild Index Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/KnowledgeRebuildResponse"
                 }
               }
             },
@@ -9265,8 +12877,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": true,
-                    "type": "object"
+                    "$ref": "#/components/schemas/LiveSourceDescriptorView"
                   },
                   "title": "Response Live Sources Api Live Sources Get",
                   "type": "array"
@@ -9288,9 +12899,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Llm Providers Api Llm Providers Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/LlmProvidersViewResponse"
                 }
               }
             },
@@ -9317,9 +12926,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Put Llm Providers Api Llm Providers Put",
-                  "type": "object"
+                  "$ref": "#/components/schemas/LlmProvidersViewResponse"
                 }
               }
             },
@@ -9365,9 +12972,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Test Llm Providers Api Llm Providers Test Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/LlmProvidersTestResponse"
                 }
               }
             },
@@ -9396,9 +13001,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Login Start Api Login Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/BrowserLoginTaskResponse"
                 }
               }
             },
@@ -9417,11 +13020,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Login Clear Api Login Clear Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/StatusResponse"
                 }
               }
             },
@@ -9439,7 +13038,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/QrCodeLoginResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -9454,7 +13055,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/QrCodeLoginResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -9482,7 +13085,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/QrCodeLoginResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -9520,7 +13125,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/QrCodeLoginResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -9559,9 +13166,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Login Status Api Login Status Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/BrowserLoginTaskResponse"
                 }
               }
             },
@@ -9686,9 +13291,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Metrics Api Metrics Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/MetricsOverviewResponse"
                 }
               }
             },
@@ -9802,9 +13405,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Monitor Data Api Monitor Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/MonitorOverviewResponse"
                 }
               }
             },
@@ -9866,9 +13467,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Trigger Maintenance Api Monitor Disk Maintenance Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/DiskMaintenanceResponse"
                 }
               }
             },
@@ -9903,8 +13502,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": true,
-                    "type": "object"
+                    "$ref": "#/components/schemas/NotificationItem"
                   },
                   "title": "Response Get Notifications Api Notifications Get",
                   "type": "array"
@@ -9965,11 +13563,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Open Clips Dir Api Open Clips Dir Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClipsDirResponse"
                 }
               }
             },
@@ -9998,9 +13592,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response List Plugins Api Plugins Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/PluginListResponse"
                 }
               }
             },
@@ -10022,9 +13614,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Refresh Plugins Api Plugins Refresh Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/PluginListResponse"
                 }
               }
             },
@@ -10067,9 +13657,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Toggle Plugin Api Plugins  Plugin Id  Patch",
-                  "type": "object"
+                  "$ref": "#/components/schemas/PluginItem"
                 }
               }
             },
@@ -10112,9 +13700,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Plugin Settings Api Plugins  Plugin Id  Settings Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/PluginSettingsResponse"
                 }
               }
             },
@@ -10165,9 +13751,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Save Plugin Settings Api Plugins  Plugin Id  Settings Patch",
-                  "type": "object"
+                  "$ref": "#/components/schemas/PluginSettingsResponse"
                 }
               }
             },
@@ -10217,9 +13801,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Progress Api Progress Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/PipelineProgressResponse"
                 }
               }
             },
@@ -10249,8 +13831,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": true,
-                    "type": "object"
+                    "$ref": "#/components/schemas/RecordingSessionItem"
                   },
                   "title": "Response Get Recording Api Recording Get",
                   "type": "array"
@@ -10272,9 +13853,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Imports Api Recording Imports Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/RecordingImportsListResponse"
                 }
               }
             },
@@ -10341,11 +13920,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Discard Import Api Recording Imports  Import Id  Delete",
-                  "type": "object"
+                  "$ref": "#/components/schemas/StatusResponse"
                 }
               }
             },
@@ -10438,9 +14013,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Start Import Api Recording Imports  Import Id  Start Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ImportJobAcceptedResponse"
                 }
               }
             },
@@ -10479,9 +14052,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Create Room Api Rooms Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/RoomCreatedResponse"
                 }
               }
             },
@@ -10521,11 +14092,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Delete Room Api Rooms  Db Id  Delete",
-                  "type": "object"
+                  "$ref": "#/components/schemas/StatusResponse"
                 }
               }
             },
@@ -10573,9 +14140,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Patch Room Api Rooms  Db Id  Patch",
-                  "type": "object"
+                  "$ref": "#/components/schemas/RoomUpdatedResponse"
                 }
               }
             },
@@ -10615,11 +14180,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Arm Auto Recording Api Rooms  Db Id  Arm Auto Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/StatusResponse"
                 }
               }
             },
@@ -10669,9 +14230,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Create Manual Marker Api Rooms  Db Id  Markers Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ManualMarkerResponse"
                 }
               }
             },
@@ -10711,9 +14270,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Pause Recording Api Rooms  Db Id  Pause Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/RoomLifecycleResponse"
                 }
               }
             },
@@ -10753,9 +14310,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Recording State Api Rooms  Db Id  Recording State Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/RoomLifecycleResponse"
                 }
               }
             },
@@ -10805,9 +14360,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Resume Recording Api Rooms  Db Id  Resume Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/RoomLifecycleResponse"
                 }
               }
             },
@@ -10857,11 +14410,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Start Recording Api Rooms  Db Id  Start Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/StatusResponse"
                 }
               }
             },
@@ -10918,9 +14467,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Stop Recording Api Rooms  Db Id  Stop Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/RoomLifecycleResponse"
                 }
               }
             },
@@ -10960,9 +14507,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Threshold Learning Api Rooms  Db Id  Threshold Learning Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ApiContractModel"
                 }
               }
             },
@@ -10992,8 +14537,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": true,
-                    "type": "object"
+                    "$ref": "#/components/schemas/ScheduleItem"
                   },
                   "title": "Response Get Schedules Api Schedules Get",
                   "type": "array"
@@ -11023,9 +14567,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Create Schedule Api Schedules Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ScheduleItem"
                 }
               }
             },
@@ -11065,11 +14607,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Delete Schedule Api Schedules  Schedule Id  Delete",
-                  "type": "object"
+                  "$ref": "#/components/schemas/StatusResponse"
                 }
               }
             },
@@ -11116,9 +14654,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Patch Schedule Api Schedules  Schedule Id  Patch",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ScheduleItem"
                 }
               }
             },
@@ -11226,8 +14762,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": true,
-                    "type": "object"
+                    "$ref": "#/components/schemas/SessionHistoryItem"
                   },
                   "title": "Response Get Session History Api Sessions History Get",
                   "type": "array"
@@ -11304,8 +14839,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": true,
-                    "type": "object"
+                    "$ref": "#/components/schemas/ApiContractModel"
                   },
                   "title": "Response Get Session Timelines Api Sessions Timeline Get",
                   "type": "array"
@@ -11436,9 +14970,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Cluster Session Candidates Api Sessions  Session Id  Cluster Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/TopicClusterResponse"
                 }
               }
             },
@@ -11703,11 +15235,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "integer"
-                  },
-                  "title": "Response Restore Editorial Version Api Sessions  Session Id  Editorial Reanalysis Versions  Group  Restore Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/EditorialVersionRestoreResponse"
                 }
               }
             },
@@ -12335,18 +15863,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "anyOf": [
-                      {
-                        "type": "integer"
-                      },
-                      {
-                        "type": "boolean"
-                      }
-                    ]
-                  },
-                  "title": "Response Reanalyze Session Api Sessions  Session Id  Reanalyze Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/SessionActionRequestedResponse"
                 }
               }
             },
@@ -12564,18 +16081,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "anyOf": [
-                      {
-                        "type": "integer"
-                      },
-                      {
-                        "type": "boolean"
-                      }
-                    ]
-                  },
-                  "title": "Response Regenerate Session Timeline Summary Api Sessions  Session Id  Timeline Summary Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/SessionActionRequestedResponse"
                 }
               }
             },
@@ -12615,9 +16121,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Session Titles Api Sessions  Session Id  Titles Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/SessionTitlesResponse"
                 }
               }
             },
@@ -13033,9 +16537,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Settings Api Settings Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/SettingsOverviewResponse"
                 }
               }
             },
@@ -13054,9 +16556,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Configuration Api Settings Configuration Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ConfigurationViewResponse"
                 }
               }
             },
@@ -13083,9 +16583,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Patch Configuration Api Settings Configuration Patch",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ConfigurationViewResponse"
                 }
               }
             },
@@ -13114,9 +16612,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Email Status Api Settings Notifications Email Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/EmailNotificationStatusResponse"
                 }
               }
             },
@@ -13138,9 +16634,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Send Verification Code Api Settings Notifications Email Verification Code Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/EmailNotificationStatusResponse"
                 }
               }
             },
@@ -13172,9 +16666,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Verify Email Api Settings Notifications Email Verify Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/EmailNotificationStatusResponse"
                 }
               }
             },
@@ -13206,11 +16698,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "boolean"
-                  },
-                  "title": "Response Test Lark Notification Api Settings Notifications Lark Test Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/LarkTestResponse"
                 }
               }
             },
@@ -13221,6 +16709,25 @@
         "tags": [
           "lark_notifications"
         ]
+      }
+    },
+    "/api/settings/performance": {
+      "get": {
+        "description": "返回实时生效的主机性能档位、线程配额、硬件编码并发与 GPU 占空比预算。",
+        "operationId": "get_performance_governor_status_api_settings_performance_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PerformanceGovernorView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Performance Governor Status"
       }
     },
     "/api/settings/port": {
@@ -13242,9 +16749,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Patch Web Port Api Settings Port Patch",
-                  "type": "object"
+                  "$ref": "#/components/schemas/SettingsOverviewResponse"
                 }
               }
             },
@@ -13283,9 +16788,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Create Storage Rebuild Api Settings Storage Rebuild Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/JobOnlyResponse"
                 }
               }
             },
@@ -13342,9 +16845,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Tasks Api Tasks Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/TaskQueueResponse"
                 }
               }
             },
@@ -13384,11 +16885,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Cancel Task Api Tasks  Task Id  Cancel Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/StatusResponse"
                 }
               }
             },
@@ -13428,9 +16925,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Retry Task Api Tasks  Task Id  Retry Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/StatusResponse"
                 }
               }
             },
@@ -13460,8 +16955,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": true,
-                    "type": "object"
+                    "$ref": "#/components/schemas/TemplateDetailResponse"
                   },
                   "title": "Response List Templates Api Templates Get",
                   "type": "array"
@@ -13484,9 +16978,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Create Template Api Templates Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/TemplateCreatedResponse"
                 }
               }
             },
@@ -13518,9 +17010,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Import Ass File Api Templates Import Ass Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/AssImportResponse"
                 }
               }
             },
@@ -13563,11 +17053,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Delete Template Api Templates  Template Id  Delete",
-                  "type": "object"
+                  "$ref": "#/components/schemas/StatusResponse"
                 }
               }
             },
@@ -13608,9 +17094,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Template Api Templates  Template Id  Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/TemplateDetailResponse"
                 }
               }
             },
@@ -13661,11 +17145,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Update Template Api Templates  Template Id  Put",
-                  "type": "object"
+                  "$ref": "#/components/schemas/StatusResponse"
                 }
               }
             },
@@ -13756,9 +17236,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response List Topics Api Topics Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/TopicListResponse"
                 }
               }
             },
@@ -13797,11 +17275,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Merge Topics Api Topics Merge Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/StatusResponse"
                 }
               }
             },
@@ -13841,9 +17315,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Topic Api Topics  Topic Id  Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/TopicItem"
                 }
               }
             },
@@ -13891,11 +17363,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Update Topic Api Topics  Topic Id  Patch",
-                  "type": "object"
+                  "$ref": "#/components/schemas/StatusResponse"
                 }
               }
             },
@@ -13944,11 +17412,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Remove Event From Topic Api Topics  Topic Id  Events  Event Id  Delete",
-                  "type": "object"
+                  "$ref": "#/components/schemas/StatusResponse"
                 }
               }
             },
@@ -13995,11 +17459,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Add Event To Topic Api Topics  Topic Id  Events  Event Id  Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/StatusResponse"
                 }
               }
             },
@@ -14049,11 +17509,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Reorder Topic Events Api Topics  Topic Id  Reorder Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/StatusResponse"
                 }
               }
             },
@@ -14103,9 +17559,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Split Topic Api Topics  Topic Id  Split Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/TopicSplitResponse"
                 }
               }
             },
@@ -14196,8 +17650,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": true,
-                    "type": "object"
+                    "$ref": "#/components/schemas/TranscriptItem"
                   },
                   "title": "Response Get Transcripts Api Transcripts Get",
                   "type": "array"
@@ -14250,9 +17703,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Correct Transcript Api Transcripts  Transcript Id  Patch",
-                  "type": "object"
+                  "$ref": "#/components/schemas/TranscriptItem"
                 }
               }
             },
@@ -14292,11 +17743,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "integer"
-                  },
-                  "title": "Response Retranscribe Transcript Api Transcripts  Transcript Id  Retranscribe Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/RetranscribeResponse"
                 }
               }
             },
@@ -14385,9 +17832,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Trends Api Trends Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/TrendsOverviewResponse"
                 }
               }
             },
@@ -14433,9 +17878,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Collect Trends Api Trends Collect Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/TrendCollectResponse"
                 }
               }
             },
@@ -14477,8 +17920,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": true,
-                    "type": "object"
+                    "$ref": "#/components/schemas/UploadTaskItem"
                   },
                   "title": "Response Get Uploads Api Uploads Get",
                   "type": "array"
@@ -14521,9 +17963,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Retry Upload Api Uploads  Task Id  Retry Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/JobAcceptedResponse"
                 }
               }
             },
@@ -14563,9 +18003,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Collection Data Collection Api  Topic Id  Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/CollectionDetailResponse"
                 }
               }
             },
@@ -14608,9 +18046,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Generate Copywriter Collection Api  Topic Id  Copywriter Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/CollectionCopywriterResponse"
                 }
               }
             },
@@ -14663,9 +18099,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Render Collection Collection Api  Topic Id  Render Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/JobAcceptedResponse"
                 }
               }
             },
@@ -14718,9 +18152,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Reorder Events Collection Api  Topic Id  Reorder Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/StatusResponse"
                 }
               }
             },
@@ -14764,9 +18196,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Review Audit Review Api Audit Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ReviewAuditResponse"
                 }
               }
             },
@@ -14846,9 +18276,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Review Queue Review Api Queue Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ReviewQueueResponse"
                 }
               }
             },
@@ -14891,9 +18319,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Review Data Review Api  Candidate Id  Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ReviewDetailResponse"
                 }
               }
             },
@@ -14946,9 +18372,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Adjust Boundary Review Api  Candidate Id  Adjust Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ReviewMutationResponse"
                 }
               }
             },
@@ -15001,9 +18425,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Claim Review Review Api  Candidate Id  Claim Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ReviewMutationResponse"
                 }
               }
             },
@@ -15056,9 +18478,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Update Review Draft Review Api  Candidate Id  Draft Put",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ReviewMutationResponse"
                 }
               }
             },
@@ -15212,9 +18632,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Release Review Review Api  Candidate Id  Release Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ReviewMutationResponse"
                 }
               }
             },
@@ -15257,9 +18675,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Rerender Clip Review Api  Candidate Id  Rerender Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ReviewMutationResponse"
                 }
               }
             },
@@ -15312,9 +18728,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Submit Review Review Api  Candidate Id  Review Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ReviewMutationResponse"
                 }
               }
             },
@@ -15357,9 +18771,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Undo Review Action Review Api  Candidate Id  Undo Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ReviewMutationResponse"
                 }
               }
             },
@@ -15431,9 +18843,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Waveform Review Api  Candidate Id  Waveform Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/WaveformResponse"
                 }
               }
             },

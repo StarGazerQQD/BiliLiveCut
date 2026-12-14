@@ -113,7 +113,15 @@ def _model_to_ass_full(t: SubtitleTemplate) -> str:
 # --------------------------------------------------------------------------- #
 
 
-@router.get("")
+from app.web.contracts import (  # noqa: E402
+    AssImportResponse,
+    StatusResponse,
+    TemplateCreatedResponse,
+    TemplateDetailResponse,
+)
+
+
+@router.get("", response_model=list[TemplateDetailResponse])
 def list_templates(request: Request) -> list[dict[str, object]]:
     """列出所有字幕模板。
 
@@ -142,7 +150,7 @@ def list_templates(request: Request) -> list[dict[str, object]]:
         ]
 
 
-@router.post("")
+@router.post("", response_model=TemplateCreatedResponse)
 def create_template(request: Request) -> dict[str, object]:
     """创建默认字幕模板。
 
@@ -157,7 +165,7 @@ def create_template(request: Request) -> dict[str, object]:
         return {"id": t.id, "name": t.name}
 
 
-@router.get("/{template_id}")
+@router.get("/{template_id}", response_model=TemplateDetailResponse)
 def get_template(template_id: int, request: Request) -> dict[str, object]:
     """获取模板详情。
 
@@ -205,7 +213,7 @@ def get_template(template_id: int, request: Request) -> dict[str, object]:
         }
 
 
-@router.put("/{template_id}")
+@router.put("/{template_id}", response_model=StatusResponse)
 def update_template(template_id: int, body: SubtitleTemplateUpdate) -> dict[str, str]:
     """更新模板配置。
 
@@ -241,7 +249,7 @@ def update_template(template_id: int, body: SubtitleTemplateUpdate) -> dict[str,
     return {"status": "updated"}
 
 
-@router.delete("/{template_id}")
+@router.delete("/{template_id}", response_model=StatusResponse)
 def delete_template(template_id: int, request: Request) -> dict[str, str]:
     """删除模板。
 
@@ -258,7 +266,7 @@ def delete_template(template_id: int, request: Request) -> dict[str, str]:
     return {"status": "deleted"}
 
 
-@router.post("/import/ass")
+@router.post("/import/ass", response_model=AssImportResponse)
 def import_ass_file(
     file: UploadFile = File(...),  # noqa: B008
 ) -> dict[str, object]:

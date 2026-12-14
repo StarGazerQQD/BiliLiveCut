@@ -5,6 +5,13 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
+from app.web.contracts import (
+    CollectionCopywriterResponse,
+    CollectionDetailResponse,
+    JobAcceptedResponse,
+    StatusResponse,
+)
+
 collection_router = APIRouter(prefix="/collection", tags=["collection"])
 
 
@@ -27,7 +34,7 @@ class RenderCollectionRequest(BaseModel):
     include_chapter_cards: bool = True
 
 
-@collection_router.get("/api/{topic_id}")
+@collection_router.get("/api/{topic_id}", response_model=CollectionDetailResponse)
 def get_collection_data(topic_id: int) -> dict:
     """获取合集编辑所需数据:主题+事件列表+重叠检测。"""
     from app.analysis.topic_cluster import get_topic as _gt
@@ -48,7 +55,7 @@ def get_collection_data(topic_id: int) -> dict:
     }
 
 
-@collection_router.post("/api/{topic_id}/reorder")
+@collection_router.post("/api/{topic_id}/reorder", response_model=StatusResponse)
 def reorder_events(topic_id: int, req: ReorderEventsRequest) -> dict:
     """保存事件顺序及章节标题。"""
     from app.analysis.topic_cluster import reorder_topic_events
@@ -59,7 +66,7 @@ def reorder_events(topic_id: int, req: ReorderEventsRequest) -> dict:
     return {"status": "reordered"}
 
 
-@collection_router.post("/api/{topic_id}/render")
+@collection_router.post("/api/{topic_id}/render", response_model=JobAcceptedResponse)
 async def render_collection(
     topic_id: int,
     request: Request,
@@ -88,7 +95,7 @@ async def render_collection(
     return {"status": "accepted", "job": job}
 
 
-@collection_router.post("/api/{topic_id}/copywriter")
+@collection_router.post("/api/{topic_id}/copywriter", response_model=CollectionCopywriterResponse)
 def generate_copywriter(topic_id: int) -> dict:
     """为主题合集生成标题/简介/章节/标签等文案。"""
     from app.publishing.collection_copywriter import generate_copywriter_for_topic

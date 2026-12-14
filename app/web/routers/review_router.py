@@ -23,6 +23,13 @@ from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.timing import stored_sentences
 from app.core.execution import run_sync
 from app.core.media_usage import media_reference_scope
+from app.web.contracts import (
+    ReviewAuditResponse,
+    ReviewDetailResponse,
+    ReviewMutationResponse,
+    ReviewQueueResponse,
+    WaveformResponse,
+)
 from app.web.media_response import MediaFileResponse
 
 if TYPE_CHECKING:
@@ -285,7 +292,7 @@ def _ensure_review_preview(candidate_id: int, start_ts: datetime, end_ts: dateti
         return output_path
 
 
-@review_router.get("/api/queue")
+@review_router.get("/api/queue", response_model=ReviewQueueResponse)
 def get_review_queue(
     request: Request,
     status: Literal["pending", "claimed", "reviewed", "all"] = "pending",
@@ -366,7 +373,7 @@ def get_review_queue(
     }
 
 
-@review_router.get("/api/audit")
+@review_router.get("/api/audit", response_model=ReviewAuditResponse)
 def get_review_audit(request: Request, limit: int = 100) -> dict:
     """管理员查询人工审核审计日志。"""
     import json
@@ -399,7 +406,7 @@ def get_review_audit(request: Request, limit: int = 100) -> dict:
     }
 
 
-@review_router.get("/api/{candidate_id}")
+@review_router.get("/api/{candidate_id}", response_model=ReviewDetailResponse)
 def get_review_data(request: Request, candidate_id: int) -> dict:
     """获取审片所需的完整数据:候选详情+转写+弹幕解释+评分曲线+前后上下文。"""
     from app.db.entities import (
@@ -661,7 +668,9 @@ def review_model_outputs(
         return []
 
 
-@review_router.post("/api/{candidate_id}/claim")
+@review_router.post(
+    "/api/{candidate_id}/claim", response_model=ReviewMutationResponse, response_model_exclude_unset=True
+)
 @media_reference_scope()
 def claim_review(candidate_id: int, request: Request, payload: ClaimRequest) -> dict:
     """领取候选，防止多位审核员同时修改。"""
@@ -687,7 +696,9 @@ def claim_review(candidate_id: int, request: Request, payload: ClaimRequest) -> 
     return {"claim": claim}
 
 
-@review_router.post("/api/{candidate_id}/release")
+@review_router.post(
+    "/api/{candidate_id}/release", response_model=ReviewMutationResponse, response_model_exclude_unset=True
+)
 @media_reference_scope()
 def release_review(candidate_id: int, request: Request) -> dict:
     """释放候选领取。"""
@@ -713,7 +724,9 @@ def release_review(candidate_id: int, request: Request) -> dict:
     return {"released": True}
 
 
-@review_router.put("/api/{candidate_id}/draft")
+@review_router.put(
+    "/api/{candidate_id}/draft", response_model=ReviewMutationResponse, response_model_exclude_unset=True
+)
 @media_reference_scope()
 def update_review_draft(candidate_id: int, request: Request, payload: ReviewDraftRequest) -> dict:
     """持久化当前审核草稿。"""
@@ -743,7 +756,9 @@ def update_review_draft(candidate_id: int, request: Request, payload: ReviewDraf
     return {"draft": draft}
 
 
-@review_router.post("/api/{candidate_id}/undo")
+@review_router.post(
+    "/api/{candidate_id}/undo", response_model=ReviewMutationResponse, response_model_exclude_unset=True
+)
 @media_reference_scope()
 def undo_review_action(candidate_id: int, request: Request) -> dict:
     """撤销最近一次边界或审核决策修改。"""
@@ -816,7 +831,9 @@ def undo_review_action(candidate_id: int, request: Request) -> dict:
 # ---- 边界调整与重新渲染 ---- #
 
 
-@review_router.post("/api/{candidate_id}/adjust")
+@review_router.post(
+    "/api/{candidate_id}/adjust", response_model=ReviewMutationResponse, response_model_exclude_unset=True
+)
 @media_reference_scope()
 def adjust_boundary(
     candidate_id: int,
@@ -905,7 +922,9 @@ def adjust_boundary(
         }
 
 
-@review_router.post("/api/{candidate_id}/review")
+@review_router.post(
+    "/api/{candidate_id}/review", response_model=ReviewMutationResponse, response_model_exclude_unset=True
+)
 async def submit_review(
     candidate_id: int,
     request: Request,
@@ -1111,7 +1130,9 @@ def _submit_review_sync(
     return decision, reason, enqueue_unlinked_render, actor
 
 
-@review_router.post("/api/{candidate_id}/rerender")
+@review_router.post(
+    "/api/{candidate_id}/rerender", response_model=ReviewMutationResponse, response_model_exclude_unset=True
+)
 async def rerender_clip(candidate_id: int, request: Request) -> dict:
     """把调整边界后的切片提交到后台作业。
 
@@ -1223,7 +1244,7 @@ def get_review_preview(candidate_id: int) -> MediaFileResponse:
     return MediaFileResponse(preview_path, media_type="video/mp4")
 
 
-@review_router.get("/api/{candidate_id}/waveform")
+@review_router.get("/api/{candidate_id}/waveform", response_model=WaveformResponse)
 @media_reference_scope()
 def get_waveform(
     candidate_id: int,

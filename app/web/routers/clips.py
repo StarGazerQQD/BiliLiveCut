@@ -7,6 +7,12 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.core.media_usage import media_reference_scope
+from app.web.contracts import (
+    ClipItem,
+    ClipSubmissionResponse,
+    ManualUploadConfirmResponse,
+    StatusResponse,
+)
 from app.web.services import clips as clips_service
 
 _MAX_QUERY_LIMIT = 500
@@ -20,7 +26,7 @@ def _clamp(v, lo, hi):
 router = APIRouter()
 
 
-@router.get("/clips")
+@router.get("/clips", response_model=list[ClipItem])
 def get_clips(
     limit: int = 50,
     offset: int = Query(default=0, ge=0),
@@ -43,7 +49,7 @@ def get_clips(
     )
 
 
-@router.post("/clips/{clip_id}/publish")
+@router.post("/clips/{clip_id}/publish", response_model=ClipSubmissionResponse, response_model_exclude_unset=True)
 async def publish_clip(clip_id: int, request: Request) -> dict[str, Any]:
     """人工发布:置 ready 并导出待上传清单;上传模块开启时入队上传。"""
     from app.web.services.review_workflow import review_actor
@@ -57,7 +63,7 @@ async def publish_clip(clip_id: int, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.post("/clips/{clip_id}/confirm-manual-upload")
+@router.post("/clips/{clip_id}/confirm-manual-upload", response_model=ManualUploadConfirmResponse)
 @media_reference_scope()
 def confirm_manual_upload(
     clip_id: int,
@@ -171,7 +177,7 @@ def confirm_manual_upload(
     return {"status": "published", "clip_id": clip_id}
 
 
-@router.post("/clips/{clip_id}/reject")
+@router.post("/clips/{clip_id}/reject", response_model=StatusResponse)
 def reject_clip(clip_id: int) -> dict[str, str]:
     """拒绝成品切片。"""
     try:

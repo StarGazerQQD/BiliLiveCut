@@ -10,6 +10,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.execution import run_sync
 from app.db.entities import CandidateStatus
+from app.web.contracts import (
+    BatchCandidatesResponse,
+    CandidateItem,
+    JobAcceptedResponse,
+    StatusResponse,
+)
 from app.web.services import candidates as candidates_service
 from app.web.services import clips as clips_service
 
@@ -50,14 +56,14 @@ class BatchRequest(DecisionNote):
 router = APIRouter()
 
 
-@router.get("/candidates")
+@router.get("/candidates", response_model=list[CandidateItem])
 def get_candidates(limit: int = 50, status: str | None = None) -> list[dict[str, Any]]:
     """返回高光候选列表。"""
     limit = _clamp(limit, 1, _MAX_QUERY_LIMIT)
     return candidates_service.list_candidates(limit=limit, status=status)
 
 
-@router.post("/candidates/{candidate_id}/approve")
+@router.post("/candidates/{candidate_id}/approve", response_model=JobAcceptedResponse)
 async def approve_candidate(candidate_id: int, request: Request, note: DecisionNote | None = None) -> dict[str, Any]:
     """把候选批准出片提交到后台作业。"""
     from app.db.entities import HighlightCandidate
@@ -84,7 +90,7 @@ async def approve_candidate(candidate_id: int, request: Request, note: DecisionN
     return {"status": "accepted", "job": job}
 
 
-@router.post("/candidates/{candidate_id}/reject")
+@router.post("/candidates/{candidate_id}/reject", response_model=StatusResponse)
 def reject_candidate(candidate_id: int, request: Request, note: DecisionNote | None = None) -> dict[str, str]:
     """拒绝候选。"""
     from app.web.services.review_workflow import review_actor
@@ -102,7 +108,7 @@ def reject_candidate(candidate_id: int, request: Request, note: DecisionNote | N
     return {"status": "rejected"}
 
 
-@router.delete("/candidates/{candidate_id}")
+@router.delete("/candidates/{candidate_id}", response_model=StatusResponse)
 def remove_candidate(candidate_id: int) -> dict[str, str]:
     """删除候选。"""
     try:
@@ -112,7 +118,7 @@ def remove_candidate(candidate_id: int) -> dict[str, str]:
     return {"status": "deleted"}
 
 
-@router.post("/candidates/batch")
+@router.post("/candidates/batch", response_model=BatchCandidatesResponse, response_model_exclude_unset=True)
 async def batch_candidates(request: BatchRequest, http_request: Request) -> dict[str, Any]:
     """批量审核/发布/删除候选(V0.1.8 P0)。
 

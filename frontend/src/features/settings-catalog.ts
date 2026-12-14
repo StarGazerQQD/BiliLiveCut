@@ -4,6 +4,12 @@ export const settingsCatalog = [
     description: "先把直播或录播可靠地保存下来。",
     items: [
       {
+        to: "/settings/performance",
+        label: "性能与硬件占用调节",
+        description:
+          "切换省电共存、均衡、全速与自定义档位，调节 CPU/FFmpeg 线程、硬件编码并发、ASR 批大小与 GPU 占空比。",
+      },
+      {
         to: "/settings/automation",
         label: "房间自动化与启动",
         description: "设置各房间的自动录制、分析、渲染规则与服务端口。",

@@ -21,37 +21,23 @@ const Overview = lazy(() => import("./pages/overview")),
   Imports = lazy(() => import("./pages/imports")),
   Notifications = lazy(() => import("./pages/notifications")),
   Configuration = lazy(() => import("./pages/configuration"));
-const library = (
-  key:
-    | "RecordingPage"
-    | "SchedulesPage"
-    | "TranscriptsPage"
-    | "DanmakuPage"
-    | "ClipsPage",
-) => lazy(() => import("./pages/library").then((m) => ({ default: m[key] })));
-const Recording = library("RecordingPage"),
-  Schedules = library("SchedulesPage"),
-  Transcripts = library("TranscriptsPage"),
-  Danmaku = library("DanmakuPage"),
-  Clips = library("ClipsPage");
-const admin = (
-  key:
-    | "SettingsPage"
-    | "AutomationPage"
-    | "LlmPage"
-    | "BilibiliLoginPage"
-    | "PluginsPage"
-    | "PluginSettingsPage",
-) => lazy(() => import("./pages/admin").then((m) => ({ default: m[key] })));
-const Settings = admin("SettingsPage"),
-  Automation = admin("AutomationPage"),
-  Llm = admin("LlmPage"),
-  BiliLogin = admin("BilibiliLoginPage"),
-  Plugins = admin("PluginsPage"),
-  PluginSettings = admin("PluginSettingsPage"),
-  Templates = lazy(() =>
-    import("./pages/admin").then((m) => ({ default: m.TemplatesPage })),
-  );
+const Recording = lazy(() => import("./pages/library/recording-page")),
+  Schedules = lazy(() => import("./pages/library/schedules-page")),
+  Transcripts = lazy(() => import("./pages/library/transcripts-page")),
+  Danmaku = lazy(() => import("./pages/library/danmaku-page")),
+  Clips = lazy(() => import("./pages/library/clips-page"));
+const Settings = lazy(() => import("./pages/admin/settings-page")),
+  Performance = lazy(() => import("./pages/admin/performance-page")),
+  Automation = lazy(() => import("./pages/admin/automation-page")),
+  Llm = lazy(() => import("./pages/admin/llm-page")),
+  BiliLogin = lazy(() => import("./pages/admin/bilibili-login-page")),
+  Plugins = lazy(() => import("./pages/admin/plugins-page")),
+  PluginSettings = lazy(() =>
+    import("./pages/admin/plugins-page").then((m) => ({
+      default: m.PluginSettingsPage,
+    })),
+  ),
+  Templates = lazy(() => import("./pages/admin/templates-page"));
 const ops = (
   key:
     | "TasksPage"
@@ -71,13 +57,9 @@ const Tasks = ops("TasksPage"),
 const Sessions = lazy(() =>
   import("./pages/sessions").then((m) => ({ default: m.SessionsPage })),
 );
-const Knowledge = lazy(() => import("./pages/knowledge"));
-const ReviewQueue = lazy(() =>
-  import("./pages/review").then((m) => ({ default: m.ReviewQueuePage })),
-);
-const Review = lazy(() =>
-  import("./pages/review").then((m) => ({ default: m.ReviewPage })),
-);
+const Knowledge = lazy(() => import("./pages/knowledge/knowledge-page"));
+const ReviewQueue = lazy(() => import("./pages/review/review-queue-page"));
+const Review = lazy(() => import("./pages/review/review-editor-page"));
 const Topics = lazy(() =>
   import("./pages/topics").then((m) => ({ default: m.TopicsPage })),
 );
@@ -142,6 +124,7 @@ const pages: [string, ReactNode][] = [
   ["/monitor", <Monitor key="/monitor" />],
   ["/logs", <Logs key="/logs" />],
   ["/settings", <Settings key="/settings" />],
+  ["/settings/performance", <Performance key="/settings/performance" />],
   ["/settings/notifications", <Notifications key="/settings/notifications" />],
   ["/settings/configuration", <Configuration key="/settings/configuration" />],
   ["/settings/automation", <Automation key="/settings/automation" />],

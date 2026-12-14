@@ -2265,6 +2265,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/performance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Performance Governor Status
+         * @description 返回实时生效的主机性能档位、线程配额、硬件编码并发与 GPU 占空比预算。
+         */
+        get: operations["get_performance_governor_status_api_settings_performance_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/port": {
         parameters: {
             query?: never;
@@ -3162,6 +3182,41 @@ export interface components {
             url: string;
         };
         /**
+         * AnalyticsOverviewResponse
+         * @description 数据分析总览、得分分布、日趋势与房间排行。
+         */
+        AnalyticsOverviewResponse: {
+            /** Daily Trend */
+            daily_trend: {
+                [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
+            };
+            /** Overview */
+            overview: {
+                [key: string]: unknown;
+            };
+            /** Room Ranking */
+            room_ranking: {
+                [key: string]: unknown;
+            }[];
+            /** Score Distribution */
+            score_distribution: {
+                [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ApiContractModel
+         * @description 允许附加扩展字段的基础响应契约，兼顾 OpenAPI 强类型导出与动态字段兼容。
+         */
+        ApiContractModel: {
+            [key: string]: unknown;
+        };
+        /**
          * ArchiveSession
          * @description 本机场次及来源平台确认过的主播身份。
          */
@@ -3176,6 +3231,56 @@ export interface components {
             platform: string;
             /** Session Id */
             session_id: number;
+        };
+        /**
+         * AssImportResponse
+         * @description 导入 ASS 字幕模板文件响应。
+         */
+        AssImportResponse: {
+            /** Imported */
+            imported: {
+                [key: string]: unknown;
+            }[] | number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * BatchCandidateFailureItem
+         * @description 批量候选操作单项失败记录。
+         */
+        BatchCandidateFailureItem: {
+            /** Candidate Id */
+            candidate_id: number;
+            /** Error */
+            error: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * BatchCandidateSuccessItem
+         * @description 批量候选操作单项成功记录。
+         */
+        BatchCandidateSuccessItem: {
+            /** Candidate Id */
+            candidate_id: number;
+            /** Job Id */
+            job_id?: string | null;
+            /** Status */
+            status: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * BatchCandidatesResponse
+         * @description 批量候选操作汇总响应。
+         */
+        BatchCandidatesResponse: {
+            /** Failed */
+            failed: components["schemas"]["BatchCandidateFailureItem"][];
+            /** Success */
+            success: components["schemas"]["BatchCandidateSuccessItem"][];
+        } & {
+            [key: string]: unknown;
         };
         /**
          * BatchRequest
@@ -3218,6 +3323,47 @@ export interface components {
              * @enum {string}
              */
             side: "start" | "end" | "both";
+        };
+        /**
+         * BrowserLoginTaskResponse
+         * @description 服务器桌面浏览器登录任务状态响应。
+         */
+        BrowserLoginTaskResponse: {
+            /** Error */
+            error?: string | null;
+            /**
+             * Status
+             * @default
+             */
+            status: string;
+            /** Task Id */
+            task_id?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * CandidateItem
+         * @description 高光候选列表条目。
+         */
+        CandidateItem: {
+            /** End Ts */
+            end_ts?: string | null;
+            /** Id */
+            id: number;
+            /** Reason */
+            reason?: string | null;
+            /** Review Status */
+            review_status?: string | null;
+            /** Score */
+            score?: number | null;
+            /** Session Id */
+            session_id: number;
+            /** Start Ts */
+            start_ts?: string | null;
+            /** Status */
+            status: string;
+        } & {
+            [key: string]: unknown;
         };
         /**
          * Chapter
@@ -3286,6 +3432,76 @@ export interface components {
             force: boolean;
         };
         /**
+         * ClipItem
+         * @description 成品切片条目。
+         */
+        ClipItem: {
+            /** Candidate Id */
+            candidate_id?: number | null;
+            /** Created At */
+            created_at?: string | null;
+            /**
+             * Description
+             * @default
+             */
+            description: string | null;
+            /** Display Number */
+            display_number?: number | null;
+            /**
+             * Duration S
+             * @default 0
+             */
+            duration_s: number | null;
+            /**
+             * File Size
+             * @default 0
+             */
+            file_size: number | null;
+            /** Id */
+            id: number;
+            /** Session Id */
+            session_id?: number | null;
+            /**
+             * Status
+             * @default generated
+             */
+            status: string;
+            /** Tags */
+            tags?: string[];
+            /**
+             * Title
+             * @default
+             */
+            title: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ClipSubmissionResponse
+         * @description 成片发布或入队上传响应。
+         */
+        ClipSubmissionResponse: {
+            /** Clip Id */
+            clip_id?: number | null;
+            job?: components["schemas"]["WebJobItem"] | null;
+            /** Status */
+            status: string;
+            /** Task Id */
+            task_id?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ClipsDirResponse
+         * @description 打开本机成品切片目录响应。
+         */
+        ClipsDirResponse: {
+            /** Clips Dir */
+            clips_dir: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * CloudEvidenceReceipt
          * @description 逐请求记录发出的附加材料，估算上界与供应商实报 token 分开。
          */
@@ -3337,6 +3553,42 @@ export interface components {
             sequence: number;
         };
         /**
+         * CollectionCopywriterResponse
+         * @description 合集文案生成响应。
+         */
+        CollectionCopywriterResponse: {
+            /** Description */
+            description?: string | null;
+            /** Tags */
+            tags?: string[];
+            /** Title */
+            title?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * CollectionDetailResponse
+         * @description 合集编辑详情响应。
+         */
+        CollectionDetailResponse: {
+            /** Events */
+            events: {
+                [key: string]: unknown;
+            }[];
+            /** Overlaps */
+            overlaps: {
+                [key: string]: unknown;
+            }[];
+            topic: components["schemas"]["TopicItem"];
+            /**
+             * Total Duration S
+             * @default 0
+             */
+            total_duration_s: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * ComparedResult
          * @description 供界面比较的评分、决定、边界与说明。
          */
@@ -3369,6 +3621,156 @@ export interface components {
             values?: {
                 [key: string]: components["schemas"]["JsonValue"];
             };
+        };
+        /**
+         * ConfigurationFieldView
+         * @description 配置中心单项参数元数据与当前值。
+         */
+        ConfigurationFieldView: {
+            /**
+             * Apply Mode
+             * @default
+             */
+            apply_mode: string;
+            baseline?: components["schemas"]["JsonValue"];
+            /** Configured */
+            configured?: boolean | null;
+            default?: components["schemas"]["JsonValue"];
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Editable
+             * @default true
+             */
+            editable: boolean;
+            /**
+             * Effect
+             * @default
+             */
+            effect: string;
+            /**
+             * Effect Description
+             * @default
+             */
+            effect_description: string;
+            effective?: components["schemas"]["JsonValue"];
+            /** Effective Configured */
+            effective_configured?: boolean | null;
+            /** Enum */
+            enum?: components["schemas"]["JsonValue"][] | null;
+            /** Env */
+            env?: string | null;
+            /**
+             * Group
+             * @default
+             */
+            group: string;
+            /** Key */
+            key: string;
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+            /** Maximum */
+            maximum?: number | null;
+            /** Minimum */
+            minimum?: number | null;
+            /**
+             * Overridden
+             * @default false
+             */
+            overridden: boolean;
+            /**
+             * Pending
+             * @default false
+             */
+            pending: boolean;
+            /**
+             * Pending Restart
+             * @default false
+             */
+            pending_restart: boolean;
+            /**
+             * Pending Service
+             * @default false
+             */
+            pending_service: boolean;
+            /**
+             * Persistence
+             * @default database
+             */
+            persistence: string;
+            /** Reason */
+            reason?: string | null;
+            /** Retained Snapshots */
+            retained_snapshots?: {
+                [key: string]: number;
+            };
+            saved?: components["schemas"]["JsonValue"];
+            /**
+             * Scope
+             * @default global
+             */
+            scope: string;
+            /**
+             * Secret
+             * @default false
+             */
+            secret: boolean;
+            /**
+             * Source
+             * @default default
+             * @enum {string}
+             */
+            source: "web" | "environment" | "default";
+            /**
+             * Type
+             * @default string
+             */
+            type: string;
+            /** Unit */
+            unit?: string | null;
+            value?: components["schemas"]["JsonValue"];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ConfigurationScopeView
+         * @description 配置中心外部作用域导航项。
+         */
+        ConfigurationScopeView: {
+            /** Effect */
+            effect?: string | null;
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Persistence */
+            persistence: string;
+            /** Url */
+            url: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ConfigurationViewResponse
+         * @description 配置中心完整视图响应。
+         */
+        ConfigurationViewResponse: {
+            /** Fields */
+            fields: components["schemas"]["ConfigurationFieldView"][];
+            /** Revision */
+            revision: number;
+            /** Runtime Revision */
+            runtime_revision: number;
+            /** Scopes */
+            scopes: components["schemas"]["ConfigurationScopeView"][];
+        } & {
+            [key: string]: unknown;
         };
         /**
          * Connection
@@ -3440,6 +3842,23 @@ export interface components {
             segment_id: number;
         };
         /**
+         * CookieStatusResponse
+         * @description Bilibili Cookie 状态响应。
+         */
+        CookieStatusResponse: {
+            /**
+             * Has Cookie
+             * @default false
+             */
+            has_cookie: boolean;
+            /** Hint */
+            hint?: string | null;
+            /** Uid */
+            uid?: string | number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * CorrectionRequest
          * @description 核对旧关系版本后原子更正目标或关系类型。
          */
@@ -3479,6 +3898,190 @@ export interface components {
             start_us: number;
         };
         /**
+         * DanmakuOverviewResponse
+         * @description 弹幕热度概览与最近弹幕事件。
+         */
+        DanmakuOverviewResponse: {
+            /**
+             * Available
+             * @default true
+             */
+            available: boolean;
+            /** Recent */
+            recent?: {
+                [key: string]: unknown;
+            }[];
+            /** Sessions */
+            sessions?: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * DashboardCountsView
+         * @description 仪表盘核心实体计数。
+         */
+        DashboardCountsView: {
+            /** Active Sessions */
+            active_sessions: number;
+            /** Candidates */
+            candidates: number;
+            /** Clips */
+            clips: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * DashboardResponse
+         * @description 仪表盘顶层概览响应。
+         */
+        DashboardResponse: {
+            counts: components["schemas"]["DashboardCountsView"];
+            /** Live Sources */
+            live_sources: components["schemas"]["LiveSourceDescriptorView"][];
+            /** Rooms */
+            rooms: components["schemas"]["DashboardRoomView"][];
+            /** Version */
+            version: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * DashboardRoomView
+         * @description 仪表盘与直播间列表中的房间完整运行态。
+         */
+        DashboardRoomView: {
+            /** Active Session Id */
+            active_session_id?: number | null;
+            /**
+             * Authorized
+             * @default false
+             */
+            authorized: boolean;
+            /**
+             * Auto Analyze
+             * @default true
+             */
+            auto_analyze: boolean;
+            /**
+             * Auto Approve
+             * @default false
+             */
+            auto_approve: boolean;
+            /**
+             * Auto Approve Threshold
+             * @default 0
+             */
+            auto_approve_threshold: number;
+            /**
+             * Auto Publish Threshold
+             * @default 0
+             */
+            auto_publish_threshold: number;
+            /**
+             * Auto Record
+             * @default false
+             */
+            auto_record: boolean;
+            /**
+             * Auto Render
+             * @default false
+             */
+            auto_render: boolean;
+            /**
+             * Auto Threshold Enabled
+             * @default false
+             */
+            auto_threshold_enabled: boolean | null;
+            /**
+             * Auto Upload
+             * @default false
+             */
+            auto_upload: boolean;
+            /**
+             * Danmaku Sentiment Enabled
+             * @default true
+             */
+            danmaku_sentiment_enabled: boolean | null;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Highlight Threshold
+             * @default 0
+             */
+            highlight_threshold: number;
+            /** Id */
+            id?: number | null;
+            /**
+             * Input Url
+             * @default
+             */
+            input_url: string;
+            /** Metadata */
+            metadata?: {
+                [key: string]: unknown;
+            };
+            /** Monitor */
+            monitor?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Pipeline Enabled
+             * @default true
+             */
+            pipeline_enabled: boolean | null;
+            /**
+             * Platform
+             * @default bilibili
+             */
+            platform: string;
+            /** Recording Message */
+            recording_message?: string | null;
+            /**
+             * Recording State
+             * @default idle
+             */
+            recording_state: string;
+            /**
+             * Review Threshold
+             * @default 0
+             */
+            review_threshold: number;
+            /** Room Config */
+            room_config?: {
+                [key: string]: unknown;
+            };
+            /** Room Id */
+            room_id?: number | null;
+            /**
+             * Running
+             * @default false
+             */
+            running: boolean;
+            /**
+             * Schedule Enabled
+             * @default false
+             */
+            schedule_enabled: boolean | null;
+            /** Source Id */
+            source_id?: string | null;
+            /** Title */
+            title?: string | null;
+            /** Uploader Name */
+            uploader_name?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * DecisionNote
          * @description 编辑可在快速或批量审核时说明同一目标与原因。
          */
@@ -3502,6 +4105,18 @@ export interface components {
              * @enum {string}
              */
             state: "confirmed" | "rejected" | "withdrawn";
+        };
+        /**
+         * DiskMaintenanceResponse
+         * @description 手动触发磁盘维护结果。
+         */
+        DiskMaintenanceResponse: {
+            /** Freed Bytes */
+            freed_bytes?: number | null;
+            /** Status */
+            status?: string | null;
+        } & {
+            [key: string]: unknown;
         };
         /**
          * Edge
@@ -3844,6 +4459,28 @@ export interface components {
             whole_session_summary?: components["schemas"]["SessionSummaryPresentation"] | null;
         };
         /**
+         * EditorialVersionRestoreResponse
+         * @description 采用重评版本响应。
+         */
+        EditorialVersionRestoreResponse: {
+            /** Revision */
+            revision: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * EmailNotificationStatusResponse
+         * @description 邮箱通知与验证码状态响应。
+         */
+        EmailNotificationStatusResponse: {
+            /** Challenge Id */
+            challenge_id?: string | null;
+            /** Verified */
+            verified?: boolean | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * Endpoint
          * @description 可回看的互动及其原片位置，原件不可用时保留历史文字。
          */
@@ -4019,6 +4656,17 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /**
+         * ImportJobAcceptedResponse
+         * @description 启动本地录播导入预处理响应。
+         */
+        ImportJobAcceptedResponse: {
+            job: components["schemas"]["WebJobItem"];
+            /** Session Id */
+            session_id?: number | null;
+        } & {
+            [key: string]: unknown;
         };
         /**
          * ImportRecord
@@ -4237,7 +4885,40 @@ export interface components {
             /** Outro Text */
             outro_text?: string;
         };
+        /**
+         * JobAcceptedResponse
+         * @description 提交后台作业后的受理响应。
+         */
+        JobAcceptedResponse: {
+            job: components["schemas"]["WebJobItem"];
+            /**
+             * Status
+             * @default accepted
+             */
+            status: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * JobOnlyResponse
+         * @description 仅包装单条后台作业的受理响应（如媒体库重建）。
+         */
+        JobOnlyResponse: {
+            job: components["schemas"]["WebJobItem"];
+        } & {
+            [key: string]: unknown;
+        };
         JsonValue: unknown;
+        /**
+         * KnowledgeRebuildResponse
+         * @description 知识库全文索引重建响应。
+         */
+        KnowledgeRebuildResponse: {
+            /** Revisions */
+            revisions: number;
+        } & {
+            [key: string]: unknown;
+        };
         /**
          * LLMProviderIn
          * @description 大模型提供商配置项。
@@ -4307,6 +4988,16 @@ export interface components {
             providers: components["schemas"]["LLMProviderIn"][];
         };
         /**
+         * LarkTestResponse
+         * @description 飞书通知测试响应。
+         */
+        LarkTestResponse: {
+            /** Ok */
+            ok: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * LibraryRebuild
          * @description 命令行和设置页共用的重建清单。
          */
@@ -4355,6 +5046,49 @@ export interface components {
             target_session: number;
         };
         /**
+         * LiveSourceDescriptorView
+         * @description 已注册直播来源描述。
+         */
+        LiveSourceDescriptorView: {
+            /**
+             * Display Name
+             * @default
+             */
+            display_name: string;
+            /** Domains */
+            domains?: string[];
+            /** Platform */
+            platform: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * LlmProvidersTestResponse
+         * @description 旧版多大模型连通测试响应。
+         */
+        LlmProvidersTestResponse: {
+            /** Results */
+            results: {
+                [key: string]: unknown;
+            }[];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * LlmProvidersViewResponse
+         * @description 旧版多大模型服务商对外脱敏视图。
+         */
+        LlmProvidersViewResponse: {
+            /** Active Count */
+            active_count: number;
+            /** Providers */
+            providers: {
+                [key: string]: unknown;
+            }[];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * LocalSource
          * @description 本库内的素材编号，重建时只改写这组定位信息。
          */
@@ -4394,6 +5128,32 @@ export interface components {
             total: number;
         };
         /**
+         * ManualMarkerResponse
+         * @description 直播中人工打点响应。
+         */
+        ManualMarkerResponse: {
+            /** Candidate Id */
+            candidate_id?: number | null;
+            /** Session Id */
+            session_id?: number | null;
+            /** Status */
+            status?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ManualUploadConfirmResponse
+         * @description 确认手动投稿完成响应。
+         */
+        ManualUploadConfirmResponse: {
+            /** Clip Id */
+            clip_id: number;
+            /** Status */
+            status: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * MarkerRequest
          * @description 直播中人工高光打点请求体。
          */
@@ -4420,6 +5180,22 @@ export interface components {
             source_id: number;
             /** Target Id */
             target_id: number;
+        };
+        /**
+         * MetricsOverviewResponse
+         * @description 实时运行指标快照与最近 60 点历史。
+         */
+        MetricsOverviewResponse: {
+            /** Current */
+            current: {
+                [key: string]: unknown;
+            };
+            /** History */
+            history?: {
+                [key: string]: unknown;
+            }[];
+        } & {
+            [key: string]: unknown;
         };
         /**
          * ModelAttempt
@@ -4753,6 +5529,50 @@ export interface components {
             web_search_param: string;
         };
         /**
+         * MonitorOverviewResponse
+         * @description 运行状态运维面板响应。
+         */
+        MonitorOverviewResponse: {
+            /** Checked At */
+            checked_at: number;
+            /** Clips Size Gb */
+            clips_size_gb: number;
+            /** Cpu Percent */
+            cpu_percent?: number | null;
+            /** Disk */
+            disk: {
+                [key: string]: unknown;
+            };
+            /** Disk Safe */
+            disk_safe: boolean;
+            /** Disk Safe Message */
+            disk_safe_message: string;
+            /** Memory */
+            memory: {
+                [key: string]: unknown;
+            };
+            /** Monitor */
+            monitor: {
+                [key: string]: unknown;
+            };
+            /** Raw Size Gb */
+            raw_size_gb: number;
+            /** Recent Failures */
+            recent_failures: {
+                [key: string]: unknown;
+            }[];
+            /** Running Room Count */
+            running_room_count: number;
+            /** Running Rooms */
+            running_rooms: number[];
+            /** Tasks */
+            tasks: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * NarrativeDraft
          * @description 保存的多段草稿使用原始场次身份，并保留用户选择的次序。
          */
@@ -4786,6 +5606,25 @@ export interface components {
             unindexed_sessions?: number[];
         };
         /**
+         * NotificationItem
+         * @description 站内通知条目。
+         */
+        NotificationItem: {
+            /** Created At */
+            created_at?: string | null;
+            /** Id */
+            id: number;
+            /**
+             * Kind
+             * @default info
+             */
+            kind: string;
+            /** Message */
+            message: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * OutputIssue
          * @description 问题位置使用原始 JSON 字段名和从零开始的数组下标。
          */
@@ -4802,6 +5641,133 @@ export interface components {
             status: "resolved" | "needs_review";
         };
         /**
+         * PerformanceGovernorView
+         * @description 对外公开的资源节流状态只读视图。
+         */
+        PerformanceGovernorView: {
+            /** Asr Batch Size */
+            asr_batch_size: number;
+            /**
+             * Configured Profile
+             * @enum {string}
+             */
+            configured_profile: "eco" | "balanced" | "turbo" | "custom";
+            /** Cpu Threads */
+            cpu_threads: number;
+            /**
+             * Effective Profile
+             * @enum {string}
+             */
+            effective_profile: "eco" | "balanced" | "turbo" | "custom";
+            /** Ffmpeg Threads */
+            ffmpeg_threads: number;
+            /** Gpu Duty Cycle Pct */
+            gpu_duty_cycle_pct: number;
+            /** Host Cpu Count */
+            host_cpu_count: number;
+            /** Hw Encode Concurrency */
+            hw_encode_concurrency: number;
+            /** Hw Encode In Use */
+            hw_encode_in_use: number;
+            /** Idle Model Unload Cap S */
+            idle_model_unload_cap_s: number;
+            /** Native Max Threads */
+            native_max_threads: number;
+            /** Prefer Single Pass Variants */
+            prefer_single_pass_variants: boolean;
+            /**
+             * Process Priority
+             * @enum {string}
+             */
+            process_priority: "idle" | "below_normal" | "normal";
+            /** Recording Active */
+            recording_active: boolean;
+            /** Recording Backoff Active */
+            recording_backoff_active: boolean;
+        };
+        /**
+         * PipelineProgressResponse
+         * @description 分段处理流水线进度统计。
+         */
+        PipelineProgressResponse: {
+            /**
+             * Progress Pct
+             * @default 0
+             */
+            progress_pct: number;
+            /**
+             * Recorded
+             * @default 0
+             */
+            recorded: number;
+            /**
+             * Scored
+             * @default 0
+             */
+            scored: number;
+            /**
+             * Total Segments
+             * @default 0
+             */
+            total_segments: number;
+            /**
+             * Transcribed
+             * @default 0
+             */
+            transcribed: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * PluginItem
+         * @description 插件条目。
+         */
+        PluginItem: {
+            /** Capabilities */
+            capabilities?: string[];
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled: boolean;
+            /** Error */
+            error?: string | null;
+            /** Id */
+            id: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Settings Page
+             * @default false
+             */
+            settings_page: boolean;
+            /**
+             * Version
+             * @default
+             */
+            version: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * PluginListResponse
+         * @description 插件中心列表响应。
+         */
+        PluginListResponse: {
+            /** Plugins */
+            plugins: components["schemas"]["PluginItem"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * PluginSettingsBody
          * @description 插件设置保存请求。
          */
@@ -4812,12 +5778,49 @@ export interface components {
             };
         };
         /**
+         * PluginSettingsResponse
+         * @description 插件设置 Schema 与当前值响应。
+         */
+        PluginSettingsResponse: {
+            /** Fields */
+            fields?: {
+                [key: string]: unknown;
+            }[];
+            /** Plugin */
+            plugin?: components["schemas"]["PluginItem"] | {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * PluginToggleBody
          * @description 插件启停请求。
          */
         PluginToggleBody: {
             /** Enabled */
             enabled: boolean;
+        };
+        /**
+         * QrCodeLoginResponse
+         * @description 网页二维码登录状态响应。
+         */
+        QrCodeLoginResponse: {
+            /** Error */
+            error?: string | null;
+            /** Expires In */
+            expires_in?: number | null;
+            /** Qrcode */
+            qrcode?: string | null;
+            /**
+             * Status
+             * @default idle
+             */
+            status: string;
+            /** Task Id */
+            task_id?: string | null;
+        } & {
+            [key: string]: unknown;
         };
         /**
          * ReanalysisRequest
@@ -4907,6 +5910,69 @@ export interface components {
              * @enum {string}
              */
             verdict: "recommend" | "reject" | "needs_review" | "unknown";
+        };
+        /**
+         * RecordingImportsListResponse
+         * @description 本地录播导入列表响应。
+         */
+        RecordingImportsListResponse: {
+            /**
+             * Engine
+             * @default
+             */
+            engine: string;
+            /** Imports */
+            imports?: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Max Comment Bytes
+             * @default 0
+             */
+            max_comment_bytes: number;
+            /**
+             * Max Video Bytes
+             * @default 0
+             */
+            max_video_bytes: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * RecordingSessionItem
+         * @description 录制会话列表条目。
+         */
+        RecordingSessionItem: {
+            /** Ended At */
+            ended_at?: string | null;
+            /** Error Message */
+            error_message?: string | null;
+            /** Id */
+            id: number;
+            /**
+             * Platform
+             * @default bilibili
+             */
+            platform: string;
+            /**
+             * Reconnect Count
+             * @default 0
+             */
+            reconnect_count: number;
+            /** Room Db Id */
+            room_db_id?: number | null;
+            /** Room Id */
+            room_id?: number | null;
+            /** Session Title */
+            session_title?: string | null;
+            /** Started At */
+            started_at?: string | null;
+            /** Status */
+            status: string;
+            /** Uploader Name */
+            uploader_name?: string | null;
+        } & {
+            [key: string]: unknown;
         };
         /**
          * RecordingStorage
@@ -5006,6 +6072,60 @@ export interface components {
             side: "before" | "after";
         };
         /**
+         * RetranscribeResponse
+         * @description 分段重新转写受理响应。
+         */
+        RetranscribeResponse: {
+            /** Segment Id */
+            segment_id?: number | null;
+            /** Task Id */
+            task_id?: number | null;
+            /** Transcript Id */
+            transcript_id?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ReviewAuditResponse
+         * @description 人工审片审计日志响应。
+         */
+        ReviewAuditResponse: {
+            /** Items */
+            items?: {
+                [key: string]: unknown;
+            }[];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ReviewDetailResponse
+         * @description 单条候选审片工作台完整上下文响应。
+         */
+        ReviewDetailResponse: {
+            /** Boundary */
+            boundary?: {
+                [key: string]: unknown;
+            };
+            /** Candidate */
+            candidate: {
+                [key: string]: unknown;
+            };
+            /** Media Url */
+            media_url?: string | null;
+            /** Preview Url */
+            preview_url?: string | null;
+            /** Viewer */
+            viewer: {
+                [key: string]: unknown;
+            };
+            /** Workflow */
+            workflow: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * ReviewDraftRequest
          * @description 审核草稿请求。
          */
@@ -5016,6 +6136,56 @@ export interface components {
             goal?: string | null;
             /** Reason */
             reason?: string | null;
+        };
+        /**
+         * ReviewMutationResponse
+         * @description 审片动作（领取、释放、草稿、边界调整、撤销、提交、重渲染）响应。
+         */
+        ReviewMutationResponse: {
+            /** Boundary */
+            boundary?: {
+                [key: string]: unknown;
+            } | null;
+            /** Candidate Id */
+            candidate_id?: number | null;
+            /** Claim */
+            claim?: {
+                [key: string]: unknown;
+            } | null;
+            /** Draft */
+            draft?: {
+                [key: string]: unknown;
+            } | null;
+            job?: components["schemas"]["WebJobItem"] | null;
+            /** Released */
+            released?: boolean | null;
+            /** Status */
+            status?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ReviewQueueResponse
+         * @description 人工审片队列分页响应。
+         */
+        ReviewQueueResponse: {
+            /** Counts */
+            counts?: {
+                [key: string]: number;
+            };
+            /**
+             * Has More
+             * @default false
+             */
+            has_more: boolean;
+            /** Items */
+            items: {
+                [key: string]: unknown;
+            }[];
+            /** Total */
+            total: number;
+        } & {
+            [key: string]: unknown;
         };
         /**
          * ReviewRequest
@@ -5042,6 +6212,107 @@ export interface components {
             goal?: string | null;
             /** Reason */
             reason?: string | null;
+        };
+        /**
+         * RoomCreatedResponse
+         * @description 新增直播间成功响应。
+         */
+        RoomCreatedResponse: {
+            /** Id */
+            id?: number | null;
+            /**
+             * Platform
+             * @default bilibili
+             */
+            platform: string;
+            /** Room Id */
+            room_id?: number | null;
+            /** Source Id */
+            source_id?: string | null;
+            /** Title */
+            title?: string | null;
+            /** Uploader Name */
+            uploader_name?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * RoomLifecycleResponse
+         * @description 直播间录制生命周期状态响应。
+         */
+        RoomLifecycleResponse: {
+            /** Message */
+            message?: string | null;
+            /**
+             * Pipeline Enabled
+             * @default true
+             */
+            pipeline_enabled: boolean;
+            /**
+             * Running
+             * @default false
+             */
+            running: boolean;
+            /** Session Id */
+            session_id?: number | null;
+            /**
+             * State
+             * @default idle
+             */
+            state: string;
+            /** Status */
+            status?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * RoomUpdatedResponse
+         * @description 更新直播间配置响应。
+         */
+        RoomUpdatedResponse: {
+            /** Highlight Threshold */
+            highlight_threshold: number;
+            /** Id */
+            id?: number | null;
+            /** Title */
+            title?: string | null;
+            /** Uploader Name */
+            uploader_name?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ScheduleItem
+         * @description 录制预约条目。
+         */
+        ScheduleItem: {
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /** Id */
+            id: number;
+            /**
+             * Recurrent
+             * @default
+             */
+            recurrent: string;
+            /** Room Id */
+            room_id: number;
+            /** Room Title */
+            room_title?: string | null;
+            /** Scheduled At */
+            scheduled_at: string;
+            /**
+             * Triggered
+             * @default false
+             */
+            triggered: boolean;
+            /** Uploader Name */
+            uploader_name?: string | null;
+        } & {
+            [key: string]: unknown;
         };
         /**
          * ScheduleRequest
@@ -5112,6 +6383,18 @@ export interface components {
             start_s?: number | null;
         };
         /**
+         * SessionActionRequestedResponse
+         * @description 场次级重分析或总结重生成登记响应。
+         */
+        SessionActionRequestedResponse: {
+            /** Requested */
+            requested: boolean;
+            /** Session Id */
+            session_id: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * SessionDirectories
          * @description 多个存储位置可分别选择，无桌面时仍提供路径。
          */
@@ -5142,6 +6425,31 @@ export interface components {
             label: string;
             /** Path */
             path: string;
+        };
+        /**
+         * SessionHistoryItem
+         * @description 历史场次聚合检索条目。
+         */
+        SessionHistoryItem: {
+            /** Ended At */
+            ended_at?: string | null;
+            /** Matching Count */
+            matching_count?: number | null;
+            /**
+             * Platform
+             * @default bilibili
+             */
+            platform: string;
+            /** Session Id */
+            session_id?: number | null;
+            /** Session Title */
+            session_title?: string | null;
+            /** Started At */
+            started_at?: string | null;
+            /** Uploader Name */
+            uploader_name?: string | null;
+        } & {
+            [key: string]: unknown;
         };
         /**
          * SessionSummaryPresentation
@@ -5196,6 +6504,66 @@ export interface components {
              */
             transcript_count: number;
             verification?: components["schemas"]["SummaryVerificationPresentation"];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * SessionTitlesResponse
+         * @description 场次标题快照与变更记录响应。
+         */
+        SessionTitlesResponse: {
+            /** Changes */
+            changes?: {
+                [key: string]: unknown;
+            }[];
+            /** Snapshot */
+            snapshot?: {
+                [key: string]: unknown;
+            } | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * SettingsOverviewResponse
+         * @description 运行时开关与启动端口设置概览。
+         */
+        SettingsOverviewResponse: {
+            /** Asr Task Max Concurrency */
+            asr_task_max_concurrency: number;
+            /** Asr Task Max Concurrency Env Default */
+            asr_task_max_concurrency_env_default: number;
+            /** Asr Task Max Concurrency Overridden */
+            asr_task_max_concurrency_overridden: boolean;
+            /** Auto Upload */
+            auto_upload: boolean;
+            /** Biliup Cmd Configured */
+            biliup_cmd_configured: boolean;
+            /** Biliup Enabled */
+            biliup_enabled: boolean;
+            /** Clips Dir */
+            clips_dir: string;
+            /** Current Web Port */
+            current_web_port: number;
+            /** Ready Dir */
+            ready_dir: string;
+            /** Recording Pipeline Enabled */
+            recording_pipeline_enabled: boolean;
+            /** Recording Pipeline Env Default */
+            recording_pipeline_env_default: boolean;
+            /** Recording Pipeline Overridden */
+            recording_pipeline_overridden: boolean;
+            /** Restart Required */
+            restart_required: boolean;
+            /** Transcript Llm Refine Enabled */
+            transcript_llm_refine_enabled: boolean;
+            /** Transcript Llm Refine Env Default */
+            transcript_llm_refine_env_default: boolean;
+            /** Transcript Llm Refine Overridden */
+            transcript_llm_refine_overridden: boolean;
+            /** Upload Active */
+            upload_active: boolean;
+            /** Web Port */
+            web_port: number;
         } & {
             [key: string]: unknown;
         };
@@ -5405,6 +6773,16 @@ export interface components {
             vocabulary?: components["schemas"]["VocabularyTerm"] | null;
         };
         /**
+         * StatusResponse
+         * @description 标准状态确认响应。
+         */
+        StatusResponse: {
+            /** Status */
+            status: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * StopRequest
          * @description 停止录制请求体。
          */
@@ -5528,6 +6906,94 @@ export interface components {
             total_nodes: number;
         };
         /**
+         * TaskQueueItem
+         * @description 持久化分段任务条目。
+         */
+        TaskQueueItem: {
+            /**
+             * Attempts
+             * @default 0
+             */
+            attempts: number;
+            /** Candidate Id */
+            candidate_id?: number | null;
+            /** Claimed By */
+            claimed_by?: string | null;
+            /** Clip Id */
+            clip_id?: number | null;
+            /** Completed At */
+            completed_at?: string | null;
+            /** Created At */
+            created_at?: string | null;
+            /** Event Id */
+            event_id?: number | null;
+            /** Id */
+            id?: number | null;
+            /** Last Error */
+            last_error?: string | null;
+            /**
+             * Max Retries
+             * @default 3
+             */
+            max_retries: number;
+            /** Segment Id */
+            segment_id: number;
+            /** Session Id */
+            session_id: number;
+            /** Stage */
+            stage: string;
+            /** Started At */
+            started_at?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * TaskQueueResponse
+         * @description 任务队列列表及 Worker 实时状态。
+         */
+        TaskQueueResponse: {
+            /** Stats */
+            stats: {
+                [key: string]: unknown;
+            };
+            /** Tasks */
+            tasks: components["schemas"]["TaskQueueItem"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * TemplateCreatedResponse
+         * @description 新建字幕或片头片尾模板响应。
+         */
+        TemplateCreatedResponse: {
+            /** Id */
+            id?: number | null;
+            /** Name */
+            name: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * TemplateDetailResponse
+         * @description 字幕或片头片尾模板详情响应。
+         */
+        TemplateDetailResponse: {
+            /** Id */
+            id?: number | null;
+            /**
+             * Is Default
+             * @default false
+             */
+            is_default: boolean;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * TimeRange
          * @description 相对场次开始的有限秒数范围，不能表示未知时间。
          */
@@ -5595,6 +7061,69 @@ export interface components {
             reasoning_tokens?: number | null;
         };
         /**
+         * TopicClusterResponse
+         * @description 场次候选主题聚类响应。
+         */
+        TopicClusterResponse: {
+            /** Status */
+            status: string;
+            /** Topics */
+            topics: components["schemas"]["TopicItem"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * TopicItem
+         * @description 主题/合集条目。
+         */
+        TopicItem: {
+            /** Id */
+            id: number;
+            /**
+             * Is Collection
+             * @default false
+             */
+            is_collection: boolean;
+            /** Session Id */
+            session_id?: number | null;
+            /**
+             * Status
+             * @default active
+             */
+            status: string | null;
+            /** Summary */
+            summary?: string | null;
+            /**
+             * Title
+             * @default
+             */
+            title: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * TopicListResponse
+         * @description 主题列表响应。
+         */
+        TopicListResponse: {
+            /** Topics */
+            topics: components["schemas"]["TopicItem"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * TopicSplitResponse
+         * @description 拆分主题响应。
+         */
+        TopicSplitResponse: {
+            /** New Topic Id */
+            new_topic_id: number;
+            /** Status */
+            status: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * TopicUpdateRequest
          * @description 主题信息更新请求体。
          */
@@ -5636,6 +7165,38 @@ export interface components {
             source_message_ids?: number[];
         };
         /**
+         * TranscriptItem
+         * @description 分段语音转写条目。
+         */
+        TranscriptItem: {
+            /** Backend */
+            backend?: string | null;
+            /** Created At */
+            created_at?: string | null;
+            /** Id */
+            id: number;
+            /** Language */
+            language?: string | null;
+            /** Manual Text */
+            manual_text?: string | null;
+            /** Raw Text */
+            raw_text?: string | null;
+            /** Refined Text */
+            refined_text?: string | null;
+            /** Revision */
+            revision?: string | null;
+            /** Segment Id */
+            segment_id?: number | null;
+            /** Segment Seq */
+            segment_seq?: number | null;
+            /** Session Id */
+            session_id?: number | null;
+            /** Text */
+            text?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * TrendCollectRequest
          * @description 网感资料收集请求体。
          */
@@ -5645,6 +7206,30 @@ export interface components {
              * @default
              */
             topic: string;
+        };
+        /**
+         * TrendCollectResponse
+         * @description 立即采集网感资料响应。
+         */
+        TrendCollectResponse: {
+            /** Count */
+            count?: number | null;
+            /** Status */
+            status?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * TrendsOverviewResponse
+         * @description 网感资料库概览响应。
+         */
+        TrendsOverviewResponse: {
+            /** Items */
+            items?: {
+                [key: string]: unknown;
+            }[];
+        } & {
+            [key: string]: unknown;
         };
         /**
          * UpdateRoomRequest
@@ -5685,6 +7270,40 @@ export interface components {
             title?: string | null;
             /** Uploader Name */
             uploader_name?: string | null;
+        };
+        /**
+         * UploadTaskItem
+         * @description 上传任务队列条目。
+         */
+        UploadTaskItem: {
+            /**
+             * Attempts
+             * @default 0
+             */
+            attempts: number;
+            /** Clip Id */
+            clip_id: number;
+            /** Created At */
+            created_at?: string | null;
+            /** Id */
+            id: number;
+            /** Last Error */
+            last_error?: string | null;
+            /**
+             * Publish Generation
+             * @default 0
+             */
+            publish_generation: number;
+            /** Remote Id */
+            remote_id?: string | null;
+            /** Status */
+            status: string;
+            /** Updated At */
+            updated_at?: string | null;
+            /** Uploader */
+            uploader: string;
+        } & {
+            [key: string]: unknown;
         };
         /** ValidationError */
         ValidationError: {
@@ -5770,6 +7389,125 @@ export interface components {
             status: string;
         };
         /**
+         * WaveformResponse
+         * @description 审片音频波形峰值响应。
+         */
+        WaveformResponse: {
+            /**
+             * Duration S
+             * @default 0
+             */
+            duration_s: number | null;
+            /** Error */
+            error?: string | null;
+            /** Peaks */
+            peaks?: number[];
+            /** Sample Rate */
+            sample_rate?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * WebJobItem
+         * @description 持久化后台作业视图（与 ``app.jobs.contracts.JobData`` 一致）。
+         */
+        WebJobItem: {
+            /**
+             * Attempt
+             * @default 1
+             */
+            attempt: number;
+            /**
+             * Cancellable While Running
+             * @default true
+             */
+            cancellable_while_running: boolean;
+            /**
+             * Created At
+             * @default
+             */
+            created_at: string;
+            /** Dedup Key */
+            dedup_key?: string | null;
+            /** Error */
+            error?: string | null;
+            /** Finished At */
+            finished_at?: string | null;
+            /** Id */
+            id: string;
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+            /**
+             * Message
+             * @default
+             */
+            message: string;
+            /**
+             * Owner
+             * @default
+             */
+            owner: string;
+            /** Payload */
+            payload?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            /**
+             * Progress
+             * @default 0
+             */
+            progress: number;
+            /**
+             * Recovered
+             * @default false
+             */
+            recovered: boolean;
+            /** Result */
+            result?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
+            /** Started At */
+            started_at?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "queued" | "running" | "cancelling" | "succeeded" | "failed" | "cancelled";
+            /**
+             * Type
+             * @default
+             */
+            type: string;
+            /**
+             * Updated At
+             * @default
+             */
+            updated_at: string;
+            /**
+             * Version
+             * @default 1
+             */
+            version: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * WebJobListResponse
+         * @description 后台作业列表及当前访问者身份。
+         */
+        WebJobListResponse: {
+            /** Actor */
+            actor: string;
+            /** Jobs */
+            jobs: components["schemas"]["WebJobItem"][];
+            /** Role */
+            role: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * WebPortRequest
          * @description 下次启动时生效的 Web 端口。
          */
@@ -5803,9 +7541,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["AnalyticsOverviewResponse"];
                 };
             };
             /** @description Validation Error */
@@ -5837,9 +7573,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["CandidateItem"][];
                 };
             };
             /** @description Validation Error */
@@ -5872,9 +7606,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["BatchCandidatesResponse"];
                 };
             };
             /** @description Validation Error */
@@ -5905,9 +7637,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["StatusResponse"];
                 };
             };
             /** @description Validation Error */
@@ -5942,9 +7672,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["JobAcceptedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -5979,9 +7707,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["StatusResponse"];
                 };
             };
             /** @description Validation Error */
@@ -6017,9 +7743,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["ClipItem"][];
                 };
             };
             /** @description Validation Error */
@@ -6054,9 +7778,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ManualUploadConfirmResponse"];
                 };
             };
             /** @description Validation Error */
@@ -6118,9 +7840,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ClipSubmissionResponse"];
                 };
             };
             /** @description Validation Error */
@@ -6151,9 +7871,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ClipSubmissionResponse"];
                 };
             };
             /** @description Validation Error */
@@ -6184,9 +7902,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["StatusResponse"];
                 };
             };
             /** @description Validation Error */
@@ -6246,9 +7962,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["CookieStatusResponse"];
                 };
             };
         };
@@ -6273,9 +7987,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DanmakuOverviewResponse"];
                 };
             };
             /** @description Validation Error */
@@ -6304,9 +8016,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DashboardResponse"];
                 };
             };
         };
@@ -6504,9 +8214,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["TemplateDetailResponse"][];
                 };
             };
         };
@@ -6526,9 +8234,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["TemplateCreatedResponse"];
                 };
             };
         };
@@ -6550,9 +8256,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["TemplateDetailResponse"];
                 };
             };
             /** @description Validation Error */
@@ -6587,9 +8291,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["StatusResponse"];
                 };
             };
             /** @description Validation Error */
@@ -6620,9 +8322,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["StatusResponse"];
                 };
             };
             /** @description Validation Error */
@@ -6654,9 +8354,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WebJobListResponse"];
                 };
             };
             /** @description Validation Error */
@@ -6687,9 +8385,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WebJobItem"];
                 };
             };
             /** @description Validation Error */
@@ -6720,9 +8416,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WebJobItem"];
                 };
             };
             /** @description Validation Error */
@@ -6753,9 +8447,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WebJobItem"];
                 };
             };
             /** @description Validation Error */
@@ -6909,9 +8601,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: number;
-                    };
+                    "application/json": components["schemas"]["KnowledgeRebuildResponse"];
                 };
             };
         };
@@ -7034,9 +8724,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["LiveSourceDescriptorView"][];
                 };
             };
         };
@@ -7056,9 +8744,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["LlmProvidersViewResponse"];
                 };
             };
         };
@@ -7082,9 +8768,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["LlmProvidersViewResponse"];
                 };
             };
             /** @description Validation Error */
@@ -7117,9 +8801,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["LlmProvidersTestResponse"];
                 };
             };
             /** @description Validation Error */
@@ -7148,9 +8830,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["BrowserLoginTaskResponse"];
                 };
             };
         };
@@ -7170,9 +8850,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["StatusResponse"];
                 };
             };
         };
@@ -7192,7 +8870,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["QrCodeLoginResponse"];
                 };
             };
         };
@@ -7212,7 +8890,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["QrCodeLoginResponse"];
                 };
             };
         };
@@ -7234,7 +8912,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["QrCodeLoginResponse"];
                 };
             };
             /** @description Validation Error */
@@ -7265,7 +8943,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["QrCodeLoginResponse"];
                 };
             };
             /** @description Validation Error */
@@ -7296,9 +8974,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["BrowserLoginTaskResponse"];
                 };
             };
             /** @description Validation Error */
@@ -7363,9 +9039,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["MetricsOverviewResponse"];
                 };
             };
         };
@@ -7471,9 +9145,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["MonitorOverviewResponse"];
                 };
             };
         };
@@ -7533,9 +9205,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DiskMaintenanceResponse"];
                 };
             };
         };
@@ -7557,9 +9227,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["NotificationItem"][];
                 };
             };
             /** @description Validation Error */
@@ -7591,9 +9259,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["ClipsDirResponse"];
                 };
             };
             /** @description Validation Error */
@@ -7622,9 +9288,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["PluginListResponse"];
                 };
             };
         };
@@ -7644,9 +9308,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["PluginListResponse"];
                 };
             };
         };
@@ -7672,9 +9334,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["PluginItem"];
                 };
             };
             /** @description Validation Error */
@@ -7705,9 +9365,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["PluginSettingsResponse"];
                 };
             };
             /** @description Validation Error */
@@ -7742,9 +9400,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["PluginSettingsResponse"];
                 };
             };
             /** @description Validation Error */
@@ -7775,9 +9431,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["PipelineProgressResponse"];
                 };
             };
             /** @description Validation Error */
@@ -7806,9 +9460,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["RecordingSessionItem"][];
                 };
             };
         };
@@ -7828,9 +9480,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["RecordingImportsListResponse"];
                 };
             };
         };
@@ -7885,9 +9535,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["StatusResponse"];
                 };
             };
             /** @description Validation Error */
@@ -7950,9 +9598,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ImportJobAcceptedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -7985,9 +9631,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["RoomCreatedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -8018,9 +9662,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["StatusResponse"];
                 };
             };
             /** @description Validation Error */
@@ -8055,9 +9697,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["RoomUpdatedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -8088,9 +9728,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["StatusResponse"];
                 };
             };
             /** @description Validation Error */
@@ -8125,9 +9763,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ManualMarkerResponse"];
                 };
             };
             /** @description Validation Error */
@@ -8158,9 +9794,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["RoomLifecycleResponse"];
                 };
             };
             /** @description Validation Error */
@@ -8191,9 +9825,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["RoomLifecycleResponse"];
                 };
             };
             /** @description Validation Error */
@@ -8228,9 +9860,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["RoomLifecycleResponse"];
                 };
             };
             /** @description Validation Error */
@@ -8265,9 +9895,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["StatusResponse"];
                 };
             };
             /** @description Validation Error */
@@ -8302,9 +9930,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["RoomLifecycleResponse"];
                 };
             };
             /** @description Validation Error */
@@ -8335,9 +9961,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ApiContractModel"];
                 };
             };
             /** @description Validation Error */
@@ -8366,9 +9990,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["ScheduleItem"][];
                 };
             };
         };
@@ -8392,9 +10014,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ScheduleItem"];
                 };
             };
             /** @description Validation Error */
@@ -8425,9 +10045,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["StatusResponse"];
                 };
             };
             /** @description Validation Error */
@@ -8460,9 +10078,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ScheduleItem"];
                 };
             };
             /** @description Validation Error */
@@ -8497,9 +10113,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["SessionHistoryItem"][];
                 };
             };
             /** @description Validation Error */
@@ -8532,9 +10146,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["ApiContractModel"][];
                 };
             };
             /** @description Validation Error */
@@ -8631,9 +10243,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["TopicClusterResponse"];
                 };
             };
             /** @description Validation Error */
@@ -8804,9 +10414,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: number;
-                    };
+                    "application/json": components["schemas"]["EditorialVersionRestoreResponse"];
                 };
             };
             /** @description Validation Error */
@@ -9148,9 +10756,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: number | boolean;
-                    };
+                    "application/json": components["schemas"]["SessionActionRequestedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -9281,9 +10887,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: number | boolean;
-                    };
+                    "application/json": components["schemas"]["SessionActionRequestedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -9314,9 +10918,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["SessionTitlesResponse"];
                 };
             };
             /** @description Validation Error */
@@ -9551,9 +11153,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["SettingsOverviewResponse"];
                 };
             };
         };
@@ -9573,9 +11173,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ConfigurationViewResponse"];
                 };
             };
         };
@@ -9599,9 +11197,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ConfigurationViewResponse"];
                 };
             };
             /** @description Validation Error */
@@ -9630,9 +11226,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["EmailNotificationStatusResponse"];
                 };
             };
         };
@@ -9652,9 +11246,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["EmailNotificationStatusResponse"];
                 };
             };
         };
@@ -9678,9 +11270,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["EmailNotificationStatusResponse"];
                 };
             };
             /** @description Validation Error */
@@ -9709,9 +11299,27 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: boolean;
-                    };
+                    "application/json": components["schemas"]["LarkTestResponse"];
+                };
+            };
+        };
+    };
+    get_performance_governor_status_api_settings_performance_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PerformanceGovernorView"];
                 };
             };
         };
@@ -9735,9 +11343,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["SettingsOverviewResponse"];
                 };
             };
             /** @description Validation Error */
@@ -9770,9 +11376,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["JobOnlyResponse"];
                 };
             };
             /** @description Validation Error */
@@ -9804,9 +11408,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["TaskQueueResponse"];
                 };
             };
             /** @description Validation Error */
@@ -9837,9 +11439,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["StatusResponse"];
                 };
             };
             /** @description Validation Error */
@@ -9870,9 +11470,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["StatusResponse"];
                 };
             };
             /** @description Validation Error */
@@ -9901,9 +11499,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["TemplateDetailResponse"][];
                 };
             };
         };
@@ -9923,9 +11519,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["TemplateCreatedResponse"];
                 };
             };
         };
@@ -9949,9 +11543,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["AssImportResponse"];
                 };
             };
             /** @description Validation Error */
@@ -9982,9 +11574,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["TemplateDetailResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10019,9 +11609,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["StatusResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10052,9 +11640,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["StatusResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10116,9 +11702,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["TopicListResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10151,9 +11735,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["StatusResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10184,9 +11766,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["TopicItem"];
                 };
             };
             /** @description Validation Error */
@@ -10221,9 +11801,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["StatusResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10255,9 +11833,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["StatusResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10289,9 +11865,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["StatusResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10326,9 +11900,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["StatusResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10363,9 +11935,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["TopicSplitResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10400,9 +11970,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["TranscriptItem"][];
                 };
             };
             /** @description Validation Error */
@@ -10437,9 +12005,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["TranscriptItem"];
                 };
             };
             /** @description Validation Error */
@@ -10470,9 +12036,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: number;
-                    };
+                    "application/json": components["schemas"]["RetranscribeResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10535,9 +12099,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["TrendsOverviewResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10570,9 +12132,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["TrendCollectResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10603,9 +12163,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["UploadTaskItem"][];
                 };
             };
             /** @description Validation Error */
@@ -10636,9 +12194,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["JobAcceptedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10669,9 +12225,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["CollectionDetailResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10702,9 +12256,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["CollectionCopywriterResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10739,9 +12291,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["JobAcceptedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10776,9 +12326,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["StatusResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10809,9 +12357,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ReviewAuditResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10845,9 +12391,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ReviewQueueResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10878,9 +12422,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ReviewDetailResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10915,9 +12457,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ReviewMutationResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10952,9 +12492,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ReviewMutationResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10989,9 +12527,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ReviewMutationResponse"];
                 };
             };
             /** @description Validation Error */
@@ -11087,9 +12623,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ReviewMutationResponse"];
                 };
             };
             /** @description Validation Error */
@@ -11120,9 +12654,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ReviewMutationResponse"];
                 };
             };
             /** @description Validation Error */
@@ -11157,9 +12689,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ReviewMutationResponse"];
                 };
             };
             /** @description Validation Error */
@@ -11190,9 +12720,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ReviewMutationResponse"];
                 };
             };
             /** @description Validation Error */
@@ -11226,9 +12754,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WaveformResponse"];
                 };
             };
             /** @description Validation Error */

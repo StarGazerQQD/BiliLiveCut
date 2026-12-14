@@ -33,8 +33,14 @@ ALLOWED_KEYS = {
     "outro_bg_color",
 }
 
+from app.web.contracts import (  # noqa: E402
+    StatusResponse,
+    TemplateCreatedResponse,
+    TemplateDetailResponse,
+)
 
-@router.get("")
+
+@router.get("", response_model=list[TemplateDetailResponse])
 def list_templates(request: Request) -> list[dict[str, object]]:
     """列出所有片头/片尾模板。"""
     with get_session() as db:
@@ -63,7 +69,7 @@ def list_templates(request: Request) -> list[dict[str, object]]:
         ]
 
 
-@router.post("")
+@router.post("", response_model=TemplateCreatedResponse)
 def create_template(request: Request) -> dict[str, object]:
     """创建默认片头/片尾模板。"""
     with get_session() as db:
@@ -74,7 +80,7 @@ def create_template(request: Request) -> dict[str, object]:
         return {"id": t.id, "name": t.name}
 
 
-@router.get("/{template_id}")
+@router.get("/{template_id}", response_model=TemplateDetailResponse)
 def get_template(template_id: int, request: Request) -> dict[str, object]:
     """获取模板详情。"""
     with get_session() as db:
@@ -84,7 +90,7 @@ def get_template(template_id: int, request: Request) -> dict[str, object]:
         return {k: getattr(t, k) for k in ALLOWED_KEYS if hasattr(t, k)} | {"id": t.id}
 
 
-@router.put("/{template_id}")
+@router.put("/{template_id}", response_model=StatusResponse)
 def update_template(template_id: int, body: IntroTemplateUpdate) -> dict[str, str]:
     """更新模板配置。"""
     changes = body.model_dump(exclude_unset=True)
@@ -107,7 +113,7 @@ def update_template(template_id: int, body: IntroTemplateUpdate) -> dict[str, st
     return {"status": "updated"}
 
 
-@router.delete("/{template_id}")
+@router.delete("/{template_id}", response_model=StatusResponse)
 def delete_template(template_id: int, request: Request) -> dict[str, str]:
     """删除模板。"""
     with get_session() as db:

@@ -39,6 +39,16 @@ from app.core.configuration import (  # noqa: E402
     save_configuration,
 )
 from app.core.resource_governor import PerformanceGovernorView, governor_status_view  # noqa: E402
+from app.web.contracts import (  # noqa: E402
+    ClipsDirResponse,
+    ClipSubmissionResponse,
+    ConfigurationViewResponse,
+    JobAcceptedResponse,
+    JobOnlyResponse,
+    NotificationItem,
+    SettingsOverviewResponse,
+    UploadTaskItem,
+)
 
 
 @router.get("/settings/performance", response_model=PerformanceGovernorView)
@@ -47,13 +57,13 @@ def get_performance_governor_status() -> PerformanceGovernorView:
     return governor_status_view()
 
 
-@router.get("/settings/configuration")
+@router.get("/settings/configuration", response_model=ConfigurationViewResponse)
 def get_configuration() -> dict[str, Any]:
     """返回完整业务配置注册表及脱敏后的有效值。"""
     return configuration_view()
 
 
-@router.patch("/settings/configuration")
+@router.patch("/settings/configuration", response_model=ConfigurationViewResponse)
 def patch_configuration(req: ConfigurationChange) -> dict[str, Any]:
     """原子保存业务配置；过期表单返回冲突而不覆盖新设置。"""
     try:
@@ -64,13 +74,13 @@ def patch_configuration(req: ConfigurationChange) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.get("/settings")
+@router.get("/settings", response_model=SettingsOverviewResponse)
 def get_settings() -> dict[str, Any]:
     """返回可切换的运行时开关与上传配置概览。"""
     return settings_service.get_settings_view()
 
 
-@router.post("/settings/storage-rebuild", status_code=202)
+@router.post("/settings/storage-rebuild", status_code=202, response_model=JobOnlyResponse)
 async def create_storage_rebuild(req: LibraryRebuild, request: Request) -> dict[str, Any]:
     """管理员指定停写副本，通过后台作业生成独立的新库。"""
     from app.web.services.background_jobs import web_job_manager
@@ -86,7 +96,7 @@ async def create_storage_rebuild(req: LibraryRebuild, request: Request) -> dict[
     return {"job": job}
 
 
-@router.patch("/settings/port")
+@router.patch("/settings/port", response_model=SettingsOverviewResponse)
 def patch_web_port(req: WebPortRequest) -> dict[str, Any]:
     """更新下次启动的端口。"""
     try:
@@ -95,14 +105,14 @@ def patch_web_port(req: WebPortRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.get("/uploads")
+@router.get("/uploads", response_model=list[UploadTaskItem])
 def get_uploads(limit: int = 50) -> list[dict[str, Any]]:
     """返回上传任务队列。"""
     limit = _clamp(limit, 1, _MAX_QUERY_LIMIT)
     return publishing_service.list_uploads(limit=limit)
 
 
-@router.post("/clips/{clip_id}/enqueue")
+@router.post("/clips/{clip_id}/enqueue", response_model=ClipSubmissionResponse, response_model_exclude_unset=True)
 async def enqueue_upload(clip_id: int, request: Request) -> dict[str, Any]:
     """把成品上传提交到后台作业。"""
     from app.web.services.review_workflow import review_actor
@@ -116,7 +126,7 @@ async def enqueue_upload(clip_id: int, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.post("/uploads/{task_id}/retry")
+@router.post("/uploads/{task_id}/retry", response_model=JobAcceptedResponse)
 async def retry_upload(task_id: int, request: Request) -> dict[str, Any]:
     """把上传重试提交到后台作业。"""
     from app.db.entities import UploadTask
@@ -139,13 +149,13 @@ async def retry_upload(task_id: int, request: Request) -> dict[str, Any]:
     return {"status": "accepted", "job": job}
 
 
-@router.get("/notifications")
+@router.get("/notifications", response_model=list[NotificationItem])
 def get_notifications(since_id: int = 0) -> list[dict[str, Any]]:
     """返回比 since_id 更新的通知(供前端轮询弹出提示)。"""
     return notifications_service.get_notifications(since_id=since_id)
 
 
-@router.post("/open-clips-dir")
+@router.post("/open-clips-dir", response_model=ClipsDirResponse)
 def open_clips_dir(
     session_id: int | None = Query(default=None, gt=0),
     unknown_session: bool = False,

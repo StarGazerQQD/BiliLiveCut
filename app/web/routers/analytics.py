@@ -21,6 +21,7 @@ from app.db.entities import (
 )
 from app.db.session import get_session
 from app.sources.rooms import room_source_view
+from app.web.contracts import AnalyticsOverviewResponse
 
 router = APIRouter()
 
@@ -31,7 +32,7 @@ def _daily_counts(db: Session, column: ColumnElement[datetime], start: datetime,
     return {str(value): count for value, count in rows}
 
 
-@router.get("/analytics")
+@router.get("/analytics", response_model=AnalyticsOverviewResponse)
 def get_analytics(days: Annotated[int, Query(ge=1, le=365)] = 30) -> dict[str, object]:
     """按包含今天的 UTC 日历范围汇总录制、产物、候选和房间排行。"""
     today = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)

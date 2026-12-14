@@ -1,6 +1,20 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import { toast } from "sonner";
 import { authHeaders, expireAuth, refreshAuth, useAuth } from "./auth";
+import {
+  endpoint,
+  type EndpointInput,
+  type GetResponse,
+  type HttpMethod,
+  type PathsForMethod,
+  type ResponseOf,
+  type TypedGetUrl,
+} from "./command";
 import { eventsConnected } from "./events";
 import type { paths, components } from "./schema";
 
@@ -48,6 +62,14 @@ function message(data: unknown, status: number) {
   return status === 429 ? "请求频率过高，请稍后重试" : `请求失败（${status}）`;
 }
 
+export async function api<P extends TypedGetUrl>(
+  path: P,
+  options?: Omit<RequestInit, "method"> & { method?: "GET" },
+): Promise<GetResponse<P>>;
+export async function api<T = unknown>(
+  path: string,
+  options?: RequestInit,
+): Promise<T>;
 export async function api<T = unknown>(
   path: string,
   options: RequestInit = {},
@@ -132,6 +154,43 @@ export const send = <T = unknown>(
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
 
+export function typedRequest<
+  P extends keyof paths,
+  M extends HttpMethod & keyof paths[P],
+>(
+  template: P,
+  method: M,
+  params?: EndpointInput<paths[P][M]> & {
+    path?: Record<string, string | number>;
+    query?: Record<string, boolean | string | number | undefined | null>;
+    body?: unknown;
+  },
+  options: Omit<RequestInit, "method" | "body"> = {},
+): Promise<ResponseOf<P, M>> {
+  const built = (
+    endpoint as unknown as (
+      t: P,
+      m: M,
+      p?: unknown,
+    ) => { path: string; method: string; body?: unknown }
+  )(template, method, params);
+  return api<ResponseOf<P, M>>(built.path, {
+    ...options,
+    method: built.method,
+    ...(built.body !== undefined ? { body: JSON.stringify(built.body) } : {}),
+  });
+}
+
+export function useApi<P extends TypedGetUrl>(
+  path: P,
+  interval?: number | false,
+  enabled?: boolean,
+): UseQueryResult<GetResponse<P>, Error>;
+export function useApi<T = unknown>(
+  path: string,
+  interval?: number | false,
+  enabled?: boolean,
+): UseQueryResult<T, Error>;
 export function useApi<T = unknown>(
   path: string,
   interval: number | false = 5000,
@@ -158,6 +217,21 @@ export function useApi<T = unknown>(
     retry: (count, error) =>
       count < 2 && (!(error instanceof ApiError) || error.status >= 500),
   });
+}
+
+export function useTypedApi<P extends PathsForMethod<"get">>(
+  template: P,
+  params?: EndpointInput<paths[P]["get"]> & {
+    path?: Record<string, string | number>;
+    query?: Record<string, boolean | string | number | undefined | null>;
+  },
+  interval: number | false = 5000,
+  enabled = true,
+): UseQueryResult<ResponseOf<P, "get">, Error> {
+  const built = (
+    endpoint as unknown as (t: P, m: "get", p?: unknown) => { path: string }
+  )(template, "get", params);
+  return useApi<ResponseOf<P, "get">>(built.path, interval, enabled);
 }
 
 export function useAction() {
