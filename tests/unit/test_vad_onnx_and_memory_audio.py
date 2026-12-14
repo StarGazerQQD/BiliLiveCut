@@ -146,6 +146,9 @@ def test_local_asr_pipeline_shares_memory_audio_with_zero_temp_files_or_memmap(
     monkeypatch.setattr(settings, "asr_vad_enabled", False)
     monkeypatch.setattr(settings, "asr_sensevoice", True)
     monkeypatch.setattr(settings, "asr_sensevoice_enabled", True)
+    monkeypatch.setattr(settings, "asr_vad_max_segment_s", 30)
+    monkeypatch.setattr(settings, "performance_profile", "custom")
+    monkeypatch.setattr(settings, "performance_asr_batch_size", 3)
 
     def fail_temp_disk(*_args: object, **_kwargs: object) -> object:
         raise AssertionError("本地内存音频共享路径不应创建临时 WAV 目录或临时 memmap 文件")
@@ -154,12 +157,22 @@ def test_local_asr_pipeline_shares_memory_audio_with_zero_temp_files_or_memmap(
     monkeypatch.setattr(vad, "read_pcm", fail_temp_disk)
     monkeypatch.setattr(tempfile, "TemporaryFile", fail_temp_disk)
 
-    chunk_seq = 0
+    batch_lengths: list[list[int]] = []
 
-    def fake_nano_generate(**_kw: object) -> list[dict[str, str]]:
-        nonlocal chunk_seq
-        chunk_seq += 1
-        return [{"text": f"第{chunk_seq}段零落盘内存共享转写完成，主播正在演示第{chunk_seq}关卡战术细节。"}]
+    def fake_nano_generate(**kwargs: object) -> list[dict[str, str]]:
+        import torch
+
+        inputs = kwargs["input"]
+        assert isinstance(inputs, list) and len(inputs) == kwargs.get("batch_size", 1)
+        lengths: list[int] = []
+        for samples in inputs:
+            assert isinstance(samples, torch.Tensor) and samples.ndim == 1
+            lengths.append(samples.numel())
+        batch_lengths.append(lengths)
+        return [
+            {"text": f"第{i}段零落盘内存共享转写完成，主播正在演示第{i}关卡战术细节。"}
+            for i in range(1, len(inputs) + 1)
+        ]
 
     def fake_auto_model(**kwargs: object) -> object:
         model_name = str(kwargs.get("model", ""))
@@ -170,6 +183,7 @@ def test_local_asr_pipeline_shares_memory_audio_with_zero_temp_files_or_memmap(
     monkeypatch.setitem(sys.modules, "funasr", SimpleNamespace(AutoModel=fake_auto_model))
 
     result = ASRPipeline().transcribe(str(wav_path))
+    assert batch_lengths == [[16000 * 10, 16000 * 30, 16000 * 30]]
     assert "零落盘内存共享" in result.text
     assert result.metadata["sensevoice_status"] == "available"
     assert any(ev.event_type == "laughter" for ev in result.emotions)
