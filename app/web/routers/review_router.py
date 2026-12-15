@@ -23,6 +23,7 @@ from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.timing import stored_sentences
 from app.core.execution import run_sync
 from app.core.media_usage import media_reference_scope
+from app.db.job_store import require_candidate_identity
 from app.web.contracts import (
     ReviewAuditResponse,
     ReviewDetailResponse,
@@ -943,14 +944,14 @@ async def submit_review(
     """
     from app.web.services.background_jobs import web_job_manager
 
-    decision, reason, enqueue_unlinked_render, actor = await run_sync(
+    decision, reason, render_identity, actor = await run_sync(
         partial(_submit_review_sync, candidate_id, request, payload)
     )
     job = None
-    if enqueue_unlinked_render:
+    if render_identity is not None:
         job = await web_job_manager.enqueue(
             "candidate_render",
-            {"candidate_id": candidate_id, "reviewed_by": actor},
+            {"candidate_id": candidate_id, "candidate_identity": render_identity, "reviewed_by": actor},
             label=f"候选 #{candidate_id} 审核通过出片",
             owner=actor,
             dedup_key=f"candidate-render:{candidate_id}",
@@ -961,7 +962,7 @@ async def submit_review(
 @media_reference_scope()
 def _submit_review_sync(
     candidate_id: int, request: Request, payload: ReviewSubmitRequest
-) -> tuple[str, str | None, bool, str]:
+) -> tuple[str, str | None, str | None, str]:
     """提交审核决断(细粒度), V0.1.12.8: 消除双写, 统一走 approve_event_and_task。
 
     正向决断时调用 approve_event_and_task 传入外层 db session,
@@ -1012,7 +1013,7 @@ def _submit_review_sync(
     is_positive = decision in ReviewStatus.POSITIVE
 
     actor, role = review_actor(request)
-    enqueue_unlinked_render = False
+    render_identity = None
     with get_session() as db:
         begin_review_write(db)
         c = db.get(HighlightCandidate, candidate_id)
@@ -1055,8 +1056,8 @@ def _submit_review_sync(
                     elif task.stage == TaskStatus.APPROVED_WAITING_RENDER:
                         enqueue_next(task, TaskStatus.QUEUED_FOR_RENDER)
                         db.add(task)
-            else:
-                enqueue_unlinked_render = decision == ReviewStatus.APPROVED_SOLO
+            elif decision == ReviewStatus.APPROVED_SOLO:
+                render_identity = require_candidate_identity(db, candidate_id)
         elif decision in (ReviewStatus.REJECTED, ReviewStatus.NOT_EXCITING):
             from app.pipeline.rejection import reject_candidate_and_outputs
 
@@ -1127,7 +1128,7 @@ def _submit_review_sync(
         threshold_feedback.get("action"),
         threshold_feedback.get("threshold"),
     )
-    return decision, reason, enqueue_unlinked_render, actor
+    return decision, reason, render_identity, actor
 
 
 @review_router.post(
@@ -1141,12 +1142,15 @@ async def rerender_clip(candidate_id: int, request: Request) -> dict:
     """
     from app.web.services.background_jobs import web_job_manager
 
-    event_id, start_ts, end_ts, source_label, actor = await run_sync(partial(_prepare_rerender, candidate_id, request))
+    event_id, start_ts, end_ts, source_label, actor, identity = await run_sync(
+        partial(_prepare_rerender, candidate_id, request)
+    )
     version = f"review-{event_id}-{uuid4().hex[:8]}"
     job = await web_job_manager.enqueue(
         "review_rerender",
         {
             "candidate_id": candidate_id,
+            "candidate_identity": identity,
             "start_ts": start_ts.isoformat(),
             "end_ts": end_ts.isoformat(),
             "version": version,
@@ -1165,7 +1169,7 @@ async def rerender_clip(candidate_id: int, request: Request) -> dict:
 
 
 @media_reference_scope()
-def _prepare_rerender(candidate_id: int, request: Request) -> tuple[int, datetime, datetime, str, str]:
+def _prepare_rerender(candidate_id: int, request: Request) -> tuple[int, datetime, datetime, str, str, str]:
     """把调整边界后的切片提交到后台作业。
 
     :param candidate_id: 候选 id。
@@ -1211,8 +1215,9 @@ def _prepare_rerender(candidate_id: int, request: Request) -> tuple[int, datetim
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         db.add(event)
         add_audit(db, actor=actor, action="rerender", candidate_id=candidate_id)
+        identity = require_candidate_identity(db, candidate_id)
 
-    return event_id, start_ts, end_ts, source_label, actor
+    return event_id, start_ts, end_ts, source_label, actor, identity
 
 
 @review_router.get("/api/{candidate_id}/preview")

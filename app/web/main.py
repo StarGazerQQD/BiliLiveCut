@@ -217,6 +217,14 @@ app = FastAPI(
 from fastapi.exceptions import RequestValidationError  # noqa: E402
 from fastapi.responses import JSONResponse  # noqa: E402
 
+from app.db.job_store import JobConflict  # noqa: E402
+
+
+@app.exception_handler(JobConflict)
+async def job_submission_conflict(request: Request, exc: JobConflict) -> JSONResponse:
+    """业务对象或活动作业有冲突时向调用方返回明确提示。"""
+    return JSONResponse(status_code=409, content={"detail": str(exc)})
+
 
 @app.exception_handler(RequestValidationError)
 async def safe_request_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:

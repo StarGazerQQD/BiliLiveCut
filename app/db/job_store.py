@@ -194,8 +194,19 @@ def _authorize(job: JobData, actor: str, is_admin: bool) -> None:
 _STALE_CANDIDATE = "候选身份缺失或已改变，请重新审核后提交"
 
 
-def _candidate_identity(db: Session, job: JobData) -> str | None:
-    candidate_id = job["payload"]["candidate_id"]
+class JobConflict(ValueError):
+    """提交时业务对象已变化，调用方需重新读取当前状态。"""
+
+
+def require_candidate_identity(db: Session, candidate_id: int) -> str:
+    """在读取候选和审核决定的同一事务内固定待登记对象。"""
+    identity = _candidate_identity(db, candidate_id)
+    if identity is None:
+        raise JobConflict(_STALE_CANDIDATE)
+    return identity
+
+
+def _candidate_identity(db: Session, candidate_id: JsonValue) -> str | None:
     if type(candidate_id) is not int:
         return None
     candidate = db.get(HighlightCandidate, candidate_id)
@@ -219,7 +230,7 @@ def _candidate_matches(db: Session, job: JobData) -> bool:
     if job["type"] not in CANDIDATE_JOBS:
         return True
     saved = job["payload"].get("candidate_identity")
-    return saved is not None and saved == _candidate_identity(db, job)
+    return saved is not None and saved == _candidate_identity(db, job["payload"]["candidate_id"])
 
 
 def check_approval_target(db: Session, attempt: JobAttempt, candidate_id: int) -> None:
@@ -368,14 +379,14 @@ def register(job: JobData) -> JobData:
     with get_session() as db:
         _lock(db)
         if job["type"] in CANDIDATE_JOBS:
-            identity = _candidate_identity(db, job)
+            identity = _candidate_identity(db, job["payload"]["candidate_id"])
             if identity is None or job["payload"].get("candidate_identity", identity) != identity:
-                raise ValueError(_STALE_CANDIDATE)
+                raise JobConflict(_STALE_CANDIDATE)
             job["payload"] = {**job["payload"], "candidate_identity": identity}
         existing = _active_match(db, job)
         if existing is not None:
             if existing["payload"] != job["payload"]:
-                raise ValueError("相同作业去重键对应不同请求，请等待原操作结束")
+                raise JobConflict("相同作业去重键对应不同请求，请等待原操作结束")
             return existing
 
         if db.get(WebJobRecord, job["id"]) is not None or db.get(AppSetting, f"{_PREFIX}{job['id']}") is not None:

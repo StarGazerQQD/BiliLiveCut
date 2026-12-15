@@ -29,6 +29,17 @@ def _candidate(cid: int) -> HighlightCandidate:
     )
 
 
+def test_approval_without_event_reports_conflict_before_enqueuing(temp_db: None) -> None:
+    from app.web.main import app
+
+    with get_session() as db:
+        db.add(_candidate(1))
+    with closing(TestClient(app, raise_server_exceptions=False)) as client:
+        response = client.post("/api/candidates/1/approve")
+        assert response.status_code == 409
+        assert "候选身份" in response.json()["detail"]
+
+
 def test_batch_publish_resolves_only_unambiguous_candidate_clip(temp_db: None) -> None:
     from app.web.main import app
 

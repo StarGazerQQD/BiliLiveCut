@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.execution import run_sync
 from app.db.entities import CandidateStatus
+from app.db.job_store import require_candidate_identity
 from app.web.contracts import (
     BatchCandidatesResponse,
     CandidateItem,
@@ -76,13 +77,19 @@ async def approve_candidate(candidate_id: int, request: Request, note: DecisionN
         candidate = db.get(HighlightCandidate, candidate_id)
         if candidate is None:
             raise HTTPException(status_code=404, detail="候选不存在")
+        identity = require_candidate_identity(db, candidate_id)
         source_label = source_identities_for_sessions(db, [candidate.session_id]).get(
             candidate.session_id, unknown_source_identity()
         )["source_label"]
     actor, _ = review_actor(request)
     job = await web_job_manager.enqueue(
         "candidate_render",
-        {"candidate_id": candidate_id, "reviewed_by": actor, **(note.model_dump(exclude_none=True) if note else {})},
+        {
+            "candidate_id": candidate_id,
+            "candidate_identity": identity,
+            "reviewed_by": actor,
+            **(note.model_dump(exclude_none=True) if note else {}),
+        },
         label=f"{source_label} · 候选 #{candidate_id} 批准出片",
         owner=actor,
         dedup_key=f"candidate-render:{candidate_id}",
@@ -140,6 +147,7 @@ async def batch_candidates(request: BatchRequest, http_request: Request) -> dict
                     candidate = db.get(HighlightCandidate, cid)
                     if candidate is None:
                         raise ValueError(f"候选不存在: id={cid}")
+                    identity = require_candidate_identity(db, cid)
                     source_label = source_identities_for_sessions(db, [candidate.session_id]).get(
                         candidate.session_id, unknown_source_identity()
                     )["source_label"]
@@ -148,6 +156,7 @@ async def batch_candidates(request: BatchRequest, http_request: Request) -> dict
                     "candidate_render",
                     {
                         "candidate_id": cid,
+                        "candidate_identity": identity,
                         "reviewed_by": actor,
                         **request.model_dump(include={"reason", "goal"}, exclude_none=True),
                     },

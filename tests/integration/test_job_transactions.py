@@ -80,8 +80,15 @@ def test_retry_rejects_reused_candidate_number(temp_db: None, operation: str) ->
     job_store.fail(attempt, "出片失败")
     assert job_store.retry(job["id"], "alice")["attempt"] == 2
     job_store.fail(JobAttempt(job["id"], 2), "出片失败")
+    with get_session() as db:
+        original = job_store.require_candidate_identity(db, candidate_id)
     delete_candidate(candidate_id)
     assert seed(2) == candidate_id
+    pending = _job(job_type=operation)
+    pending["id"] = "previous-request"
+    pending["payload"] = {**job["payload"], "candidate_identity": original}
+    with pytest.raises(job_store.JobConflict, match="候选身份"):
+        job_store.register(pending)
     with pytest.raises(ValueError, match="候选身份"):
         job_store.retry(job["id"], "alice")
     assert job_store.get_job(job["id"])["status"] == "failed"

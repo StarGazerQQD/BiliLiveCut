@@ -606,6 +606,8 @@ def test_unlinked_approved_candidate_enqueues_background_render(
     monkeypatch: MonkeyPatch,
 ) -> None:
     """没有主 SegmentTask 的额外爆点通过审核后也必须进入后台出片作业。"""
+    from app.db.job_store import require_candidate_identity
+    from app.db.session import get_session
     from app.web.services.background_jobs import web_job_manager
 
     calls: list[tuple[str, dict[str, object]]] = []
@@ -616,6 +618,8 @@ def test_unlinked_approved_candidate_enqueues_background_render(
 
     monkeypatch.setattr(web_job_manager, "enqueue", fake_enqueue)
     candidate_id = _seed_candidate()
+    with get_session() as db:
+        identity = require_candidate_identity(db, candidate_id)
     auth = ("alice", "alice-pass")
     with review_client as client:
         client.post(f"/review/api/{candidate_id}/claim", json={"force": False}, auth=auth)
@@ -627,7 +631,9 @@ def test_unlinked_approved_candidate_enqueues_background_render(
 
     assert submitted.status_code == 200
     assert submitted.json()["job"]["id"] == "job-1"
-    assert calls == [("candidate_render", {"candidate_id": candidate_id, "reviewed_by": "alice"})]
+    assert calls == [
+        ("candidate_render", {"candidate_id": candidate_id, "candidate_identity": identity, "reviewed_by": "alice"})
+    ]
 
 
 def test_background_candidate_render_keeps_task_lease_until_clip_is_recorded(
