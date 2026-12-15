@@ -385,7 +385,11 @@ def register(job: JobData) -> JobData:
             job["payload"] = {**job["payload"], "candidate_identity": identity}
         existing = _active_match(db, job)
         if existing is not None:
-            if existing["payload"] != job["payload"]:
+            payload = job["payload"]
+            if job["type"] == "review_rerender":
+                # 输出版本由服务端为每次点击随机生成，不属于用户选择的剪辑参数。
+                payload = {**payload, "version": existing["payload"]["version"]}
+            if existing["payload"] != payload:
                 raise JobConflict("相同作业去重键对应不同请求，请等待原操作结束")
             return existing
 

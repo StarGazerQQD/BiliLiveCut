@@ -340,6 +340,30 @@ def test_concurrent_cancel_and_publication_have_one_winner(temp_db: None, repeat
             assert state["result"] == {"clip_id": clips[0].id}
 
 
+def test_repeated_rerender_keeps_active_version_only_for_matching_boundary(temp_db: None) -> None:
+    from app.db.entities import HighlightEvent
+
+    now = datetime.now(UTC)
+    with get_session() as db:
+        db.add(HighlightCandidate(id=1, session_id=1, start_ts=now, end_ts=now, peak_ts=now, dedup_hash="rerender"))
+        db.flush()
+        db.add(HighlightEvent(id=1, candidate_id=1, session_id=1))
+
+    def submit(version: str, end: str = "2026-12-01T10:00:30") -> JobData:
+        job = _job(job_type="review_rerender")
+        job["payload"] = {"candidate_id": 1, "start_ts": "2026-12-01T10:00:00", "end_ts": end, "version": version}
+        return job_store.register(job)
+
+    first = submit("review-1-aaaaaaaa")
+    repeated = submit("review-1-bbbbbbbb")
+    assert repeated["id"] == first["id"]
+    assert repeated["payload"]["version"] == "review-1-aaaaaaaa"
+    with pytest.raises(job_store.JobConflict):
+        submit("review-1-cccccccc", "2026-12-01T10:00:35")
+    job_store.cancel(first["id"], "alice")
+    assert submit("review-1-dddddddd")["id"] != first["id"]
+
+
 def test_registration_is_atomic_and_scoped_to_owner_and_operation(temp_db: None) -> None:
     with ThreadPoolExecutor(max_workers=4) as pool:
         registered = list(pool.map(job_store.register, [_job() for _ in range(12)]))
