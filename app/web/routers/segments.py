@@ -19,6 +19,7 @@ from app.web.contracts import (
     SessionActionRequestedResponse,
     SessionHistoryItem,
     SessionTitlesResponse,
+    TranscriptCorrectionResponse,
     TranscriptItem,
 )
 from app.web.editorial_contracts import EditorialTimelineResponse
@@ -322,7 +323,7 @@ def retranscribe_transcript(transcript_id: int) -> dict[str, int]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.patch("/transcripts/{transcript_id}", response_model=TranscriptItem)
+@router.patch("/transcripts/{transcript_id}", response_model=TranscriptCorrectionResponse)
 def correct_transcript(
     transcript_id: int,
     payload: TranscriptCorrectionRequest,

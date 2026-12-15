@@ -7121,6 +7121,23 @@ export interface components {
             source_message_ids?: number[];
         };
         /**
+         * TranscriptCorrectionResponse
+         * @description 人工纠错已保存的记录、词典变更和重分析登记状态。
+         */
+        TranscriptCorrectionResponse: {
+            /** Learned Aliases */
+            learned_aliases: {
+                [key: string]: string;
+            };
+            reanalysis: components["schemas"]["SessionActionRequestedResponse"];
+            /** Session Id */
+            session_id: number;
+            /** Transcript Id */
+            transcript_id: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * TranscriptItem
          * @description 分段语音转写条目。
          */
@@ -11949,7 +11966,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TranscriptItem"];
+                    "application/json": components["schemas"]["TranscriptCorrectionResponse"];
                 };
             };
             /** @description Validation Error */

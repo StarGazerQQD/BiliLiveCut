@@ -616,6 +616,15 @@ class SessionActionRequestedResponse(ApiContractModel):
     requested: bool
 
 
+class TranscriptCorrectionResponse(ApiContractModel):
+    """人工纠错已保存的记录、词典变更和重分析登记状态。"""
+
+    transcript_id: int
+    session_id: int
+    learned_aliases: dict[str, str]
+    reanalysis: SessionActionRequestedResponse
+
+
 class RetranscribeResponse(ApiContractModel):
     """分段重新转写受理响应。"""
 

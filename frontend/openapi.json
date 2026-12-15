@@ -9818,6 +9818,38 @@
         "title": "TranscriptCorrectionRequest",
         "type": "object"
       },
+      "TranscriptCorrectionResponse": {
+        "additionalProperties": true,
+        "description": "人工纠错已保存的记录、词典变更和重分析登记状态。",
+        "properties": {
+          "learned_aliases": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Learned Aliases",
+            "type": "object"
+          },
+          "reanalysis": {
+            "$ref": "#/components/schemas/SessionActionRequestedResponse"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "integer"
+          },
+          "transcript_id": {
+            "title": "Transcript Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "transcript_id",
+          "session_id",
+          "learned_aliases",
+          "reanalysis"
+        ],
+        "title": "TranscriptCorrectionResponse",
+        "type": "object"
+      },
       "TranscriptItem": {
         "additionalProperties": true,
         "description": "分段语音转写条目。",
@@ -17595,7 +17627,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TranscriptItem"
+                  "$ref": "#/components/schemas/TranscriptCorrectionResponse"
                 }
               }
             },
