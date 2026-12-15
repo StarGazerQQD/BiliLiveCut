@@ -397,6 +397,39 @@ async def test_background_job_deduplicates_active_operation(temp_db: None) -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("uncertain", [False, True])
+async def test_restart_does_not_run_duplicate_legacy_jobs(temp_db: None, uncertain: bool) -> None:
+    from app.db.entities import AppSetting
+    from app.db.session import get_session
+
+    with get_session() as db:
+        for name in ("first", "second", "other"):
+            external = uncertain and name == "first"
+            job = _stored_job(
+                id=name,
+                type="test_recover",
+                owner="other" if name == "other" else "tester",
+                dedup_key="same",
+                payload={"name": name},
+                status="running" if external else "queued",
+                cancellable_while_running=not external,
+            )
+            db.add(AppSetting(key=f"web_job:{name}", value=json.dumps(job)))
+
+    executed: list[str] = []
+    manager = WebJobManager(max_concurrency=1)
+    manager.register("test_recover", lambda _context, payload: executed.append(str(payload["name"])))
+    await manager.start()
+    try:
+        for name in ("first", "second", "other"):
+            await _wait_for_status(name, {"succeeded", "failed"})
+    finally:
+        await manager.stop()
+    assert sorted(executed) == (["other"] if uncertain else ["first", "other"])
+    assert "重复" in str(get_job("second")["error"])
+
+
+@pytest.mark.asyncio
 async def test_background_job_recovers_safe_running_operation(temp_db: None) -> None:
     """服务重启后安全的渲染类作业会重新排队执行。"""
     from app.db.entities import AppSetting
