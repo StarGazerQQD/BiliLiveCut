@@ -68,6 +68,12 @@ def _exec_raw_sql(conn: object, sql: str) -> None:
         conn.execute(sql)  # type: ignore[attr-defined]
 
 
+_INDEX_DANMAKU = f"""INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
+    SELECT 'danmaku', CAST(id AS TEXT), CAST(session_id AS TEXT), content, coalesce(user, '')
+    FROM danmaku WHERE coalesce(content, '') != ''"""
+_INDEX_INTERACTIONS = f"""INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
+    SELECT 'interaction_event', CAST(id AS TEXT), CAST(session_id AS TEXT), body_text, actor
+    FROM interaction_events"""
 _INDEX_TRANSCRIPTS = f"""INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
     SELECT 'transcript', CAST(t.id AS TEXT), CAST(s.session_id AS TEXT), t.final_text, ''
     FROM transcripts t JOIN raw_segments s ON s.id = t.segment_id WHERE coalesce(t.final_text, '') != ''"""
@@ -83,6 +89,11 @@ _INDEX_KNOWLEDGE = f"""INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, se
 def _upgrade_fts_triggers() -> None:
     """只对已经通过版本校验的旧 v7 库重建受影响的索引分区。"""
     revisions = {
+        "danmaku": (("trg_fts_danmaku_ai", "trg_fts_danmaku_au", "trg_fts_danmaku_ad"), _INDEX_DANMAKU),
+        "interaction_event": (
+            ("trg_fts_interaction_events_ai", "trg_fts_interaction_events_au", "trg_fts_interaction_events_ad"),
+            _INDEX_INTERACTIONS,
+        ),
         "knowledge": (
             ("trg_fts_knowledge_ai", "trg_fts_knowledge_au", "trg_fts_knowledge_ad"),
             _INDEX_KNOWLEDGE,
@@ -191,6 +202,12 @@ def ensure_fts5_schema(conn: object) -> None:
                     'danmaku', CAST(new.id AS TEXT),
                     CAST(new.session_id AS TEXT), coalesce(new.content, ''), coalesce(new.user, '')
                 );
+            END""",
+        f"""CREATE TRIGGER IF NOT EXISTS trg_fts_danmaku_au
+            AFTER UPDATE OF id, session_id, content, user ON danmaku BEGIN
+                DELETE FROM {FTS5_VIRTUAL_TABLE}
+                 WHERE doc_type = 'danmaku' AND source_key = CAST(old.id AS TEXT);
+                {_INDEX_DANMAKU} AND id = new.id;
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_danmaku_ad
             AFTER DELETE ON danmaku BEGIN
@@ -1071,11 +1088,7 @@ def _migrate_v6_to_v7_data(conn: sqlite3.Connection) -> None:
 
     # 6. 回填既有转写、弹幕与知识库修订至 FTS5 全文索引
     conn.execute(_INDEX_TRANSCRIPTS)
-    conn.execute(
-        f"""INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
-            SELECT 'danmaku', CAST(id AS TEXT), CAST(session_id AS TEXT), coalesce(content, ''), coalesce(user, '')
-              FROM danmaku WHERE coalesce(content, '') != ''"""
-    )
+    conn.execute(_INDEX_DANMAKU)
     conn.execute(_INDEX_KNOWLEDGE)
 
 

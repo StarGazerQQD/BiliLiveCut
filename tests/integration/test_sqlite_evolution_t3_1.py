@@ -97,6 +97,7 @@ def _downgrade_current_db_to_v6_fixture(db_path: Path) -> None:
             "trg_fts_segments_au",
             "trg_fts_segments_ad",
             "trg_fts_danmaku_ai",
+            "trg_fts_danmaku_au",
             "trg_fts_danmaku_ad",
             "trg_fts_knowledge_ai",
             "trg_fts_knowledge_au",
@@ -357,6 +358,41 @@ def test_transcript_index_uses_real_session_after_upgrade_and_reassignment(temp_
         segment.session_id = 2
         db.flush()
         assert [h.session_id for h in fts_search_documents(db, "synthetictranscript")] == ["2"]
+
+
+def test_fts_repairs_missing_interaction_trigger_and_reindexes_chat_changes(temp_db: None) -> None:
+    with closing(sqlite3.connect(_db_path())) as conn, conn:
+        conn.execute("DROP TRIGGER trg_fts_interaction_events_ai")
+        conn.execute("DROP TRIGGER IF EXISTS trg_fts_danmaku_au")
+    with get_session() as db:
+        db.add(
+            InteractionEventRow(
+                session_id=2,
+                event_id="evt",
+                digest="dig",
+                kind="chat",
+                source="archive",
+                body_text="互动资料",
+                record_json="{}",
+            )
+        )
+        db.add(Danmaku(id=8, session_id=2, room_id=2002, user="观众", content="原始弹幕"))
+        db.flush()
+        db.get_one(Danmaku, 8).content = "首次更新"
+    init_db()
+    init_db()
+    with get_session() as db:
+        assert len(fts_search_documents(db, "互动资料", doc_type="interaction_event")) == 1
+        assert not fts_search_documents(db, "原始弹幕")
+        assert len(fts_search_documents(db, "首次更新", doc_type="danmaku")) == 1
+        message = db.get_one(Danmaku, 8)
+        message.content = "再次更新"
+        db.flush()
+        assert not fts_search_documents(db, "首次更新")
+        assert len(fts_search_documents(db, "再次更新", doc_type="danmaku")) == 1
+        message.content = ""
+        db.flush()
+        assert not fts_search_documents(db, "再次更新")
 
 
 def test_fts5_triggers_keep_realtime_writes_and_deletes_synchronized(temp_db: None) -> None:
