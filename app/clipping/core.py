@@ -181,7 +181,7 @@ def probe_media(path: str) -> tuple[float, int, int]:
         "-select_streams",
         "v:0",
         "-show_entries",
-        "stream=width,height:format=duration",
+        "stream=width,height,duration:format=duration",
         "-of",
         "json",
         path,
@@ -204,9 +204,21 @@ def probe_media(path: str) -> tuple[float, int, int]:
         return 0.0, 0, 0
     duration = float(data.get("format", {}).get("duration", 0.0) or 0.0)
     streams = data.get("streams") or [{}]
+    if streams[0].get("duration") not in (None, "", "N/A"):
+        duration = float(streams[0]["duration"])
     width = int(streams[0].get("width", 0) or 0)
     height = int(streams[0].get("height", 0) or 0)
     return duration, width, height
+
+
+def _checked_render(path: Path, expected: float) -> tuple[float, int, int]:
+    """按视频轨检查有效时长，避免补音、片头和片尾掩盖缺失的画面。"""
+    seconds, width, height = probe_media(str(path))
+    if min(width, height) <= 0 or not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("成片没有通过媒体校验")
+    if seconds + 0.1 < expected:
+        raise ValueError(f"成片视频时长不足，预期 {expected:.3f} 秒，实际 {seconds:.3f} 秒")
+    return seconds, width, height
 
 
 def _build_audio_filter(options: ClipOptions) -> str:
@@ -875,9 +887,10 @@ def render_clip_to_file(
             danmaku_path=danmaku_path,
             cancel_check=cancellation_requested,
         )
+        _checked_render(output_path, raw_duration)
         peak_rel += _attach_title_cards(candidate_id, output_path, options, cancel_check=cancellation_requested)
 
-    real_duration, width, height = probe_media(str(output_path))
+    real_duration, width, height = _checked_render(output_path, raw_duration)
 
     # 封面 (best-effort)
     cover_path = output_path.parent / f"{output_path.stem}.jpg"
@@ -1051,6 +1064,7 @@ def _prepare_clip(
                 danmaku_path=danmaku_path,
                 cancel_check=cancel_check,
             )
+            _checked_render(out_path, duration)
             peak_rel += _attach_title_cards(candidate_id, out_path, options, cancel_check=cancel_check)
         except ProcessCancelledError:
             out_path.unlink(missing_ok=True)
@@ -1062,7 +1076,7 @@ def _prepare_clip(
         except ProcessCancelledError:
             out_path.unlink(missing_ok=True)
             raise
-        real_duration, width, height = probe_media(str(out_path))
+        real_duration, width, height = _checked_render(out_path, duration)
         try:
             cover_ready = _grab_cover(out_path, cover_path, peak_rel, real_duration, width, height, cancel_check)
         except ProcessCancelledError:
@@ -1333,8 +1347,9 @@ def _clip_input(
             if line.startswith("file '") and line.endswith("'"):
                 unescaped = line[6:-1].replace("'\\''", "'")
                 candidate = Path(unescaped)
-                if candidate.is_file():
-                    segment_paths.append(candidate)
+                if not candidate.is_file():
+                    raise ValueError(f"拼接素材缺失，无法继续剪辑第 {len(segment_paths) + 1} 段")
+                segment_paths.append(candidate)
     media = [probe_concat_media(str(seg), cancel_check) for seg in segment_paths]
     audio = {item[3] for item in media}
     if len(audio) <= 1:
@@ -1524,6 +1539,7 @@ def _render_variants_single_pass(
         )
         if result.returncode == 0:
             for spec, var_opts in zip(specs, var_options_list, strict=True):
+                _checked_render(spec.out_path, duration)
                 _attach_title_cards(
                     clip.candidate_id,
                     spec.out_path,
@@ -1548,9 +1564,7 @@ def _render_variants_single_pass(
 
     rendered: list[ClipVariant] = []
     for spec in specs:
-        real_dur, width, height = probe_media(str(spec.out_path))
-        if real_dur <= 0 or width <= 0 or height <= 0:
-            raise ValueError(f"变体 {spec.variant_type} 没有通过媒体校验")
+        real_dur, width, height = _checked_render(spec.out_path, duration)
         rendered.append(
             ClipVariant(
                 event_id=event_id,
@@ -1761,6 +1775,7 @@ def _render_single_variant(
             cmd, options=var_opts, capture_output=True, timeout=1800, cancel_check=cancel_check
         )
         if result.returncode == 0:
+            _checked_render(out_path, duration)
             _attach_title_cards(
                 clip.candidate_id,
                 out_path,
@@ -1778,9 +1793,7 @@ def _render_single_variant(
         stderr = result.stderr.decode("utf-8", errors="replace")
         error_type = classify_ffmpeg_error(result.returncode, stderr)
         raise RuntimeError(f"变体 {variant_type} 渲染失败 [{error_type.name}]: {stderr}")
-    real_dur, width, height = probe_media(str(out_path))
-    if real_dur <= 0 or width <= 0 or height <= 0:
-        raise ValueError(f"变体 {variant_type} 没有通过媒体校验")
+    real_dur, width, height = _checked_render(out_path, duration)
     return ClipVariant(
         event_id=event_id,
         variant_type=variant_type,

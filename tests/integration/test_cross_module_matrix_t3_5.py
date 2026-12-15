@@ -249,6 +249,44 @@ def test_rust_abi3_py311_stable_abi_binary_and_stale_artifact_cleanup(
 
 @pytest.mark.integration
 @pytest.mark.matrix
+@pytest.mark.parametrize("missing", [True, False])
+def test_mixed_audio_never_publishes_a_shortened_clip(temp_db: None, tmp_path: Path, missing: bool) -> None:
+    now = datetime(2026, 11, 1)
+    with get_session() as db:
+        for seq in range(3):
+            video = tmp_path / "storage" / "raw" / f"sample{seq}.ts"
+            if seq != 1 or not missing:
+                _synthesize_video(video, width=160, height=120, duration_s=0.5 if seq == 1 else 2, with_audio=seq == 2)
+            db.add(
+                RawSegment(
+                    session_id=8,
+                    seq=seq,
+                    file_path=to_storage_relative(video),
+                    start_ts=now + timedelta(seconds=seq * 2),
+                    end_ts=now + timedelta(seconds=(seq + 1) * 2),
+                    duration_s=2,
+                )
+            )
+        candidate = HighlightCandidate(
+            session_id=8, peak_ts=now, start_ts=now, end_ts=now + timedelta(seconds=6), dedup_hash="short"
+        )
+        db.add(candidate)
+        db.flush()
+        assert candidate.id is not None
+        cid = candidate.id
+        db.add(HighlightEvent(candidate_id=cid, session_id=8))
+    opts = ClipOptions(video_encoder="cpu", loudnorm=False, remove_silence=False)
+    with pytest.raises(ValueError, match="缺失|时长不足"):
+        core.render_clip_to_file(cid, tmp_path / "storage" / "main.mp4", options=opts)
+    with pytest.raises(ValueError, match="缺失|时长不足"):
+        core.prepare_clip(cid, options=opts)
+    with get_session() as db:
+        assert not db.exec(select(FinalClip)).all()
+        assert not db.exec(select(ClipVariant)).all()
+
+
+@pytest.mark.integration
+@pytest.mark.matrix
 @pytest.mark.parametrize("first_audio", [True, False])
 @pytest.mark.parametrize("profile", ["balanced", "eco"])
 def test_mixed_audio_preserves_timeline_in_main_and_variants(
