@@ -123,6 +123,9 @@ def confirm_manual_upload(
         submission_id = (submission_id or "").strip() or None
         transition_clip_published(clip)
         db.add(clip)
+        if not uploads and submission_id:
+            # 仅导出清单时没有上传任务，保存用户确认的稿件号，不虚构远程调用次数。
+            db.add(UploadTask(clip_id=clip_id, uploader="manual", status=UploadStatus.SUCCESS, remote_id=submission_id))
         generations = {u.id: u.publish_generation for u in uploads}
         for upload in uploads:
             placeholder = upload.uploader == "manual" and upload.remote_id == "manual"

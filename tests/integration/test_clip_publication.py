@@ -52,6 +52,27 @@ def test_publish_returns_background_job_before_remote_upload_finishes(
         assert job_data["status"] == "succeeded"
 
 
+def test_manual_publication_without_uploader_keeps_first_submission_id(temp_db: None, tmp_path: Path) -> None:
+    from app.web.main import app
+
+    settings_store.set_bool("biliup_enabled", False)
+    media = tmp_path / "manual.mp4"
+    media.write_bytes(b"local export")
+    with get_session() as db:
+        db.add(FinalClip(id=18, candidate_id=1, file_path=str(media), title="手动投稿", description="说明"))
+    with TestClient(app) as client:
+        assert client.post("/api/clips/18/publish").status_code == 200
+        assert client.get("/api/uploads").json() == []
+        for receipt in (" BV1234567890 ", "BV9876543210"):
+            response = client.post("/api/clips/18/confirm-manual-upload", params={"submission_id": receipt})
+            assert response.status_code == 200
+        uploads = client.get("/api/uploads").json()
+        assert len(uploads) == 1
+        assert uploads[0]["clip_id"] == 18 and uploads[0]["remote_id"] == "BV1234567890"
+        assert uploads[0]["uploader"] == "manual" and uploads[0]["status"] == UploadStatus.SUCCESS
+        assert uploads[0]["attempts"] == uploads[0]["publish_generation"] == 0
+
+
 def test_published_clip_cannot_be_queued_republished_or_rejected(temp_db: None) -> None:
     from app.web.main import app
 
