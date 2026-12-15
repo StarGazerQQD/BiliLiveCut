@@ -330,9 +330,15 @@ export function repoLinksPlugin() {
     },
     extendsPage(page) {
       if (page.filePathRelative !== 'docs/README.md') return
-      const actions = page.frontmatter.config[0].hero.actions
-      actions.find((action) => action.text === 'GitHub').link =
-        `https://github.com/${repository}`
+      const firstBlock = page.frontmatter.config?.[0]
+      if (!firstBlock) return
+      if (firstBlock.type === 'TechHome') {
+        firstBlock.repository = repository
+        return
+      }
+      const actions = firstBlock.hero?.actions
+      const github = actions?.find((action) => action.text === 'GitHub')
+      if (github) github.link = `https://github.com/${repository}`
     },
     extendsMarkdown(md) {
       md.core.ruler.after('inline', 'bili-live-cut-repo-links', (state) => {

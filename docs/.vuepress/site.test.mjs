@@ -171,3 +171,14 @@ test('client configuration uses a portable JavaScript import path', async () => 
   assert.equal(config.clientConfigFile.includes('\\'), false)
   assert.ok(existsSync(config.clientConfigFile))
 })
+
+test('home page custom TechHome block receives dynamic repository metadata', async () => {
+  const { repoLinksPlugin, repository } = await import('./site.mjs')
+  const plugin = repoLinksPlugin()
+  const page = {
+    filePathRelative: 'docs/README.md',
+    frontmatter: { config: [{ type: 'TechHome' }] },
+  }
+  plugin.extendsPage(page)
+  assert.equal(page.frontmatter.config[0].repository, repository)
+})

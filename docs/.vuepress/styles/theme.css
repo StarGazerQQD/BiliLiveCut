@@ -1,56 +1,183 @@
-/* Bilibili blue accents with neutral surfaces across the documentation site. */
+/* BiliLiveCut Tech Studio Design System — Dark Broadcast Silicon & Light Precision Blueprint */
+
 :root:root {
-  --blc-hero-tint: #edf9fd;
-  --vp-c-brand-1: #00aeec;
-  --vp-c-brand-2: #0087b8;
-  --vp-c-brand-3: #007aa6;
-  --vp-c-brand-soft: rgb(0 174 236 / 8%);
-  --vp-c-bg: #fff;
-  --vp-c-bg-alt: #f8fafc;
-  --vp-c-bg-elv: #fff;
-  --vp-c-bg-soft: #f4f7fa;
-  --vp-c-bg-safe: #f8fafc;
-  --vp-c-divider: #e6ebef;
-  --vp-c-border: #dce4ea;
-  --vp-c-gutter: #edf2f6;
-  --vp-c-text-1: #30343b;
-  --vp-c-text-2: #59616c;
-  --vp-c-text-3: #707985;
-  --vp-button-brand-bg: #00aeec;
-  --vp-button-brand-hover-bg: #22b9ed;
-  --vp-button-brand-active-bg: #00a2dc;
-  --vp-button-brand-text: #073246;
-  --vp-button-brand-hover-text: #073246;
-  --vp-button-brand-active-text: #073246;
-  --vp-bg-home-hero-name: linear-gradient(120deg, #00aeec 15%, #0087b8 85%);
+  --blc-font-sans:
+    'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI',
+    'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+  --blc-font-mono:
+    'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, SFMono-Regular,
+    Menlo, Consolas, monospace;
+
+  --vp-font-family-base: var(--blc-font-sans);
+  --vp-font-family-mono: var(--blc-font-mono);
+
+  /* Light Blueprint Palette */
+  --blc-hero-tint: #eff7fd;
+  --blc-accent-cyan: #0095d9;
+  --blc-accent-electric: #0077b6;
+  --blc-accent-violet: #6d4aff;
+  --blc-accent-emerald: #059669;
+  --blc-accent-amber: #d97706;
+  --blc-surface-glass: rgb(255 255 255 / 78%);
+  --blc-surface-card: rgb(255 255 255 / 88%);
+  --blc-surface-elevated: #ffffff;
+  --blc-surface-terminal: #0b1120;
+  --blc-border-subtle: rgb(15 23 42 / 9%);
+  --blc-border-glow: rgb(0 149 217 / 32%);
+  --blc-grid-line: rgb(15 23 42 / 4.5%);
+  --blc-shadow-card:
+    0 1px 2px rgb(15 23 42 / 4%),
+    0 12px 32px -12px rgb(15 23 42 / 10%);
+  --blc-shadow-glow: 0 18px 44px -16px rgb(0 149 217 / 24%);
+
+  --vp-c-brand-1: #0095d9;
+  --vp-c-brand-2: #0077b6;
+  --vp-c-brand-3: #005f94;
+  --vp-c-brand-soft: rgb(0 149 217 / 10%);
+  --vp-c-bg: #f6f9fc;
+  --vp-c-bg-alt: #eef4fa;
+  --vp-c-bg-elv: #ffffff;
+  --vp-c-bg-soft: #ebf2f8;
+  --vp-c-bg-safe: #f2f6fa;
+  --vp-c-divider: #dce5ef;
+  --vp-c-border: #cdd9e6;
+  --vp-c-gutter: #e4ecf4;
+  --vp-c-text-1: #0f172a;
+  --vp-c-text-2: #475569;
+  --vp-c-text-3: #64748b;
+
+  --vp-button-brand-bg: linear-gradient(135deg, #00aeec 0%, #0077b6 100%);
+  --vp-button-brand-hover-bg: linear-gradient(135deg, #19bef5 0%, #008ad4 100%);
+  --vp-button-brand-active-bg: #006da8;
+  --vp-button-brand-text: #ffffff;
+  --vp-button-brand-hover-text: #ffffff;
+  --vp-button-brand-active-text: #ffffff;
+
+  --vp-bg-home-hero-name: linear-gradient(120deg, #0095d9 0%, #0066cc 52%, #6d4aff 100%);
   --vp-c-home-hero-tagline: var(--vp-c-text-1);
   --vp-c-home-hero-text: var(--vp-c-text-2);
 }
 
 :root[data-theme='dark'] {
-  --blc-hero-tint: #172832;
-  --vp-c-brand-1: #6ad6fa;
+  /* Dark Broadcast Silicon Palette */
+  --blc-hero-tint: #070d19;
+  --blc-accent-cyan: #00e5ff;
+  --blc-accent-electric: #00aeec;
+  --blc-accent-violet: #8b5cf6;
+  --blc-accent-emerald: #10f5a8;
+  --blc-accent-amber: #fbbf24;
+  --blc-surface-glass: rgb(11 18 33 / 74%);
+  --blc-surface-card: rgb(13 21 38 / 82%);
+  --blc-surface-elevated: #111c33;
+  --blc-surface-terminal: #050912;
+  --blc-border-subtle: rgb(148 163 184 / 14%);
+  --blc-border-glow: rgb(0 229 255 / 38%);
+  --blc-grid-line: rgb(56 189 248 / 5.5%);
+  --blc-shadow-card:
+    0 1px 0 rgb(255 255 255 / 4%) inset,
+    0 20px 44px -20px rgb(0 0 0 / 70%);
+  --blc-shadow-glow:
+    0 0 0 1px rgb(0 229 255 / 22%),
+    0 22px 54px -20px rgb(0 174 236 / 34%);
+
+  --vp-c-brand-1: #38e1ff;
   --vp-c-brand-2: #00aeec;
-  --vp-c-brand-3: #009bd2;
-  --vp-c-brand-soft: rgb(0 174 236 / 12%);
-  --vp-c-bg: #1b1b1f;
-  --vp-c-bg-alt: #161618;
-  --vp-c-bg-elv: #23252b;
-  --vp-c-bg-soft: #23252b;
-  --vp-c-bg-safe: #202228;
-  --vp-c-divider: #343941;
-  --vp-c-border: #454d58;
-  --vp-c-gutter: #292d34;
-  --vp-c-text-1: #e6e8ec;
-  --vp-c-text-2: #b8bec8;
-  --vp-c-text-3: #929ba8;
-  --vp-bg-home-hero-name: linear-gradient(120deg, #6ad6fa 15%, #00aeec 85%);
+  --vp-c-brand-3: #008ec2;
+  --vp-c-brand-soft: rgb(0 229 255 / 12%);
+  --vp-c-bg: #060a12;
+  --vp-c-bg-alt: #0a101d;
+  --vp-c-bg-elv: #0f1729;
+  --vp-c-bg-soft: #10192b;
+  --vp-c-bg-safe: #0b1220;
+  --vp-c-divider: rgb(148 163 184 / 13%);
+  --vp-c-border: rgb(148 163 184 / 20%);
+  --vp-c-gutter: rgb(148 163 184 / 10%);
+  --vp-c-text-1: #edf2ff;
+  --vp-c-text-2: #9fb0cc;
+  --vp-c-text-3: #6e809e;
+
+  --vp-bg-home-hero-name: linear-gradient(115deg, #67e8f9 0%, #00aeec 48%, #a78bfa 100%);
 }
 
+/* Frosted glass translucent navbar */
+.vp-navbar {
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  border-bottom: 1px solid var(--blc-border-subtle);
+}
+
+:root[data-theme='dark'] .vp-navbar .wrapper,
+:root[data-theme='dark'] .vp-navbar {
+  background-color: rgb(6 10 18 / 78%);
+}
+
+:root:not([data-theme='dark']) .vp-navbar .wrapper,
+:root:not([data-theme='dark']) .vp-navbar {
+  background-color: rgb(246 249 252 / 82%);
+}
+
+.vp-navbar-title .title {
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.vp-navbar-title img.logo {
+  height: 26px;
+  border-radius: 7px;
+  box-shadow: 0 0 14px rgb(0 229 255 / 22%);
+}
+
+/* Sidebar precision active beam */
+.vp-sidebar {
+  border-right: 1px solid var(--blc-border-subtle);
+}
+
+.vp-sidebar-item.is-active > .item .link {
+  color: var(--vp-c-brand-1);
+  font-weight: 600;
+}
+
+/* Tech-refined doc typography, links, tables and code blocks */
 .vp-doc a {
-  color: var(--vp-c-brand-2);
+  color: var(--vp-c-brand-1);
+  text-underline-offset: 3px;
+}
+
+.vp-doc h1,
+.vp-doc h2,
+.vp-doc h3 {
+  letter-spacing: -0.02em;
+}
+
+.vp-doc div[class*='language-'] {
+  border: 1px solid var(--blc-border-subtle);
+  border-radius: 12px;
+  box-shadow: var(--blc-shadow-card);
+}
+
+.vp-doc :not(pre) > code {
+  border: 1px solid var(--blc-border-subtle);
+  border-radius: 6px;
+  font-size: 0.875em;
+}
+
+.vp-doc table {
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.vp-doc .hint-container {
+  border-radius: 12px;
+  border-left-width: 3px;
+}
+
+/* Footer polish */
+.vp-footer {
+  border-top: 1px solid var(--blc-border-subtle);
+  background: var(--vp-c-bg-alt);
 }
 
 ::selection {
   background: var(--vp-c-brand-soft);
+  color: var(--vp-c-brand-1);
 }

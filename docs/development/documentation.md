@@ -43,7 +43,7 @@ KaTeX 统一锁定为已修复 [GHSA-238p-pmpm-9mq7](https://github.com/advisori
 
 ## 内容与目录
 
-首页内容在 `docs/README.md`，使用主题的标题区、功能卡片和 Markdown 内容区；`docs/.vuepress/styles/home.css` 管理首页布局，`docs/.vuepress/styles/theme.css` 统一管理整站明暗模式的蓝色配色（主色 `#00AEEC`，背景以中性色为主）。首页使用主题自带的色调板背景效果。仓库 README 继续作为项目简介，文档站的相关链接会跳转到 GitHub 原文。
+首页入口在 `docs/README.md`，通过 `docs/.vuepress/client.mjs` 注册的自定义组件 `docs/.vuepress/components/TechHome.vue` 渲染交互式流水线遥测台、核心能力 Bento 网格、端到端架构总线、四模式部署命令面板与插件生态；`docs/.vuepress/public/logo.svg` 提供导航栏与页面徽标，`docs/.vuepress/styles/home.css` 管理首页布局与动效，`docs/.vuepress/styles/theme.css` 统一管理整站默认暗色科技风与亮色精密蓝图配色（支持导航栏一键切换并遵循 `prefers-reduced-motion`）。仓库 README 继续作为项目简介，文档站的相关链接会跳转到 GitHub 原文。
 
 - `docs/` 根目录的 Markdown 只保留站点首页 `README.md`。入门与部署放在 `guide/`，使用指南放在 `features/`，开发及 Pages 配置放在 `development/`，算法说明放在 `reference/`，版本导览与历史记录分别放在 `releases/`、`changelog/`。
 - Docker、Portable、插件的说明继续保存在各自目录。站点直接读取原始 Markdown，无需手工复制；站点路由与源文件位置分别维护，移动文件时保留已有访问地址。
