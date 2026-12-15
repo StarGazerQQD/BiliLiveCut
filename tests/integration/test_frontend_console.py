@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.error import URLError
@@ -594,7 +595,7 @@ def test_console_manual_stop_reports_backend_outcome(
             *command,
         ]
     log_path = tmp_path / "console.log"
-    with log_path.open("w", encoding="utf-8") as log:
+    with log_path.open("w", encoding="utf-8") as log, ExitStack() as pipes:
         process = subprocess.Popen(
             command,
             cwd=tmp_path,
@@ -603,6 +604,8 @@ def test_console_manual_stop_reports_backend_outcome(
             stdout=log,
             stderr=log,
         )
+        assert process.stdin is not None
+        pipes.callback(process.stdin.close)
         children: list[psutil.Process] = []
         try:
             deadline = time.monotonic() + 25
@@ -765,7 +768,7 @@ def test_start_cleans_up_api_when_frontend_port_is_occupied(
                 *command,
             ]
         log_path = tmp_path / "start.log"
-        with log_path.open("w+", encoding="utf-8") as log:
+        with log_path.open("w+", encoding="utf-8") as log, ExitStack() as pipes:
             process = subprocess.Popen(
                 command,
                 cwd=tmp_path,
@@ -774,6 +777,8 @@ def test_start_cleans_up_api_when_frontend_port_is_occupied(
                 stdout=log,
                 stderr=log,
             )
+            assert process.stdin is not None
+            pipes.callback(process.stdin.close)
             try:
                 assert _wait_console_exit(process, 30, log_path, counter) == exit_code
                 log.seek(0)
