@@ -166,7 +166,7 @@ class RoomLifecycleResponse(ApiContractModel):
     state: str = "idle"
     message: str | None = None
     session_id: int | None = None
-    pipeline_enabled: bool = True
+    pipeline_enabled: bool | None = None
 
 
 class ManualMarkerResponse(ApiContractModel):

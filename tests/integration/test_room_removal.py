@@ -17,6 +17,19 @@ from app.sources.rooms import room_is_removed, room_source
 from tests.source_fixtures import bind_bilibili_room
 
 
+def test_idle_room_status_preserves_unknown_pipeline_setting(temp_db: None) -> None:
+    from app.web.main import app
+
+    with get_session() as db:
+        db.add(LiveRoom(id=11, input_url="123", room_id=123, authorized=True))
+    with closing(TestClient(app)) as http:
+        response = http.get("/api/rooms/11/recording-state")
+        assert response.status_code == 200
+        state = response.json()
+        assert state["state"] == "idle" and state["running"] is False
+        assert state["pipeline_enabled"] is None
+
+
 @pytest.mark.parametrize("repeat", ["", "daily", "weekly"])
 def test_schedule_writes_match_list_after_reopening(temp_db: None, repeat: str) -> None:
     from app.web.main import app

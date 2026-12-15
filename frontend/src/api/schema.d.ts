@@ -6214,11 +6214,8 @@ export interface components {
         RoomLifecycleResponse: {
             /** Message */
             message?: string | null;
-            /**
-             * Pipeline Enabled
-             * @default true
-             */
-            pipeline_enabled: boolean;
+            /** Pipeline Enabled */
+            pipeline_enabled?: boolean | null;
             /**
              * Running
              * @default false

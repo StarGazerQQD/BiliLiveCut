@@ -7388,9 +7388,15 @@
             "title": "Message"
           },
           "pipeline_enabled": {
-            "default": true,
-            "title": "Pipeline Enabled",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pipeline Enabled"
           },
           "running": {
             "default": false,
