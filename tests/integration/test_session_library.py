@@ -62,6 +62,21 @@ def add_items(db: Session, session_id: int, seq: int, *, auxiliary: str | None =
     return transcript.id, clip.id, candidate.id
 
 
+def test_clip_list_returns_creation_time_and_unknown_size(temp_db: None) -> None:
+    from contextlib import closing
+
+    from app.web.main import app
+
+    with get_session() as db:
+        sid = add_session(db, 1)
+        _, cid, _ = add_items(db, sid, 0)
+        stamp = db.get_one(FinalClip, cid).created_at
+    with closing(TestClient(app)) as client:
+        clip = client.get(f"/api/clips?session_id={sid}").json()[0]
+        assert clip["file_size"] is None
+        assert datetime.fromisoformat(clip["created_at"]) == stamp
+
+
 def test_library_pages_cover_more_than_200_records_without_renumbering(temp_db: None) -> None:
     from app.web.main import app
 

@@ -379,7 +379,7 @@ class ClipItem(ApiContractModel):
     description: str | None = ""
     status: str = "generated"
     duration_s: float | None = 0.0
-    file_size: int | None = 0
+    file_size: int | None = None
     tags: list[str] = Field(default_factory=list)
     created_at: TimestampValue = None
 

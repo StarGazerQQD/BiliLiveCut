@@ -274,6 +274,8 @@ def list_clips(
             "candidate_id": c.candidate_id,
             "session_id": sid,
             "display_number": int(ordinal) if sid is not None else None,
+            "created_at": c.created_at,
+            "file_size": None,
             **sources.get(sid, unknown_source_identity()),
             "title": c.title,
             "description": c.description,

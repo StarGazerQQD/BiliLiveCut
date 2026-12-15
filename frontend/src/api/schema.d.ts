@@ -3452,11 +3452,8 @@ export interface components {
              * @default 0
              */
             duration_s: number | null;
-            /**
-             * File Size
-             * @default 0
-             */
-            file_size: number | null;
+            /** File Size */
+            file_size?: number | null;
             /** Id */
             id: number;
             /** Session Id */
