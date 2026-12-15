@@ -542,6 +542,7 @@ def _render_text_card(
                     f"box=1:boxcolor=black@0.4:boxborderw=20"
                 ),
                 *encoding,
+                *ffmpeg_thread_args(),
                 "-an",
                 "-y",
                 str(out_path),
@@ -602,9 +603,9 @@ def _attach_title_cards(
             raise RuntimeError("标题卡拼接媒体探测失败") from exc
         parts = [path for path in (intro, output_path, outro) if path is not None]
         durations[output_path] = duration
-        command = [settings.ffmpeg_path, "-hide_banner", "-loglevel", "error", *ffmpeg_thread_args(), "-y"]
+        command = [settings.ffmpeg_path, "-hide_banner", "-loglevel", "error", "-y"]
         for path in parts:
-            command += ["-i", str(path)]
+            command += [*ffmpeg_thread_args(), "-i", str(path)]
         filters = []
         for index, path in enumerate(parts):
             filters.append(f"[{index}:v:0]pad=ceil(iw/2)*2:ceil(ih/2)*2,setsar=1,setpts=PTS-STARTPTS[v{index}]")
@@ -627,6 +628,7 @@ def _attach_title_cards(
             "-map",
             "[a]",
             *options.video_encoding_args(),
+            *ffmpeg_thread_args(),
             "-fps_mode",
             "vfr",
             "-c:a",
@@ -1279,6 +1281,7 @@ def _run_ffmpeg_clip(
     )
     cmd += [
         *options.video_encoding_args(),
+        *ffmpeg_thread_args(),
         *(["-c:a", "aac", "-b:a", "160k"] if has_audio else ["-an"]),
         "-movflags",
         "+faststart",
@@ -1339,7 +1342,7 @@ def _clip_input(
     cancel_check: Callable[[], bool] | None,
 ) -> tuple[list[str], bool, str]:
     """同构素材走清单，混合音轨逐段归零并按原时长补静音。"""
-    cmd = [settings.ffmpeg_path, "-hide_banner", "-loglevel", "error", *ffmpeg_thread_args()]
+    cmd = [settings.ffmpeg_path, "-hide_banner", "-loglevel", "error"]
     segment_paths: list[Path] = []
     if concat_list.is_file():
         for raw_line in concat_list.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -1353,7 +1356,16 @@ def _clip_input(
     media = [probe_concat_media(str(seg), cancel_check) for seg in segment_paths]
     audio = {item[3] for item in media}
     if len(audio) <= 1:
-        cmd += [*options.hardware_decode_args(), "-f", "concat", "-safe", "0", "-i", str(concat_list)]
+        cmd += [
+            *ffmpeg_thread_args(),
+            *options.hardware_decode_args(),
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            str(concat_list),
+        ]
         if media:
             return cmd, media[0][3], ""
         return cmd, fallback_main_file is None or _media_has_audio_stream(fallback_main_file, cancel_check), ""
@@ -1361,7 +1373,7 @@ def _clip_input(
     _, w, h, _ = media[0]
     chains: list[str] = []
     for i, (path, (seconds, _, _, sound)) in enumerate(zip(segment_paths, media, strict=True)):
-        cmd += [*options.hardware_decode_args(), "-i", str(path)]
+        cmd += [*ffmpeg_thread_args(), *options.hardware_decode_args(), "-i", str(path)]
         chains.append(
             f"[{i}:v:0]scale={w}:{h}:force_original_aspect_ratio=decrease,"
             f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS[segv{i}]"
@@ -1521,6 +1533,7 @@ def _render_variants_single_pass(
             "-t",
             f"{duration:.3f}",
             *var_opts.video_encoding_args(),
+            *ffmpeg_thread_args(),
             "-movflags",
             "+faststart",
             "-y",
@@ -1754,6 +1767,7 @@ def _render_single_variant(
     )
     cmd += [
         *var_opts.video_encoding_args(),
+        *ffmpeg_thread_args(),
         *(["-c:a", "aac", "-b:a", audio_bitrate] if has_audio else ["-an"]),
         "-movflags",
         "+faststart",

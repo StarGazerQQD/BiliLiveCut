@@ -120,6 +120,7 @@ def _extract_single_raw_gray(
         f"{ts:.3f}",
         "-i",
         str(video_path),
+        *ffmpeg_thread_args(),
         "-frames:v",
         "1",
         "-vf",
@@ -157,7 +158,7 @@ def _extract_raw_grayscale_candidates(
         ]
         filter_parts: list[str] = []
         for idx, (_orig_idx, ts) in enumerate(batch):
-            cmd += ["-ss", f"{ts:.3f}", "-i", str(video_path)]
+            cmd += [*ffmpeg_thread_args(), "-ss", f"{ts:.3f}", "-i", str(video_path)]
             filter_parts.append(
                 f"[{idx}:v:0]trim=start=0,setpts=PTS-STARTPTS,trim=end_frame=1,"
                 f"scale={width}:{height}:flags=fast_bilinear,format=gray[v{idx}]"
@@ -223,6 +224,7 @@ def _export_selected_jpeg(
                 f"{ts:.3f}",
                 "-i",
                 str(video_path),
+                *ffmpeg_thread_args(),
                 "-frames:v",
                 "1",
                 "-q:v",

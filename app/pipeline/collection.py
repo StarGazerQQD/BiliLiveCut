@@ -31,6 +31,7 @@ from app.core.config import settings
 from app.core.media_usage import media_reference_scope
 from app.core.paths import resolve_storage_path, session_clips_dir, to_storage_relative
 from app.core.process_control import ProcessCancelledError, run_cancellable
+from app.core.resource_governor import ffmpeg_thread_args
 from app.core.sanitize import safe_exception_summary
 from app.db.entities import (
     ClipStatus,
@@ -298,8 +299,10 @@ def _render_collection(
                         "-y",
                         "-v",
                         "error",
+                        *ffmpeg_thread_args(),
                         "-i",
                         cf["path"],
+                        *ffmpeg_thread_args(),
                         "-af",
                         "loudnorm=I=-16:TP=-1.5:LRA=11:linear=true",
                         "-c:v",
@@ -334,6 +337,7 @@ def _render_collection(
                     "-v",
                     "warning",
                     *inputs,
+                    *ffmpeg_thread_args(),
                     "-c:v",
                     "libx264",
                     "-crf",
@@ -492,7 +496,7 @@ def _collection_inputs(
         duration, source_width, source_height, audio = probe_concat_media(path, cancel_check)
         if i == 0:
             width, height = source_width, source_height
-        command.extend(["-i", path])
+        command.extend([*ffmpeg_thread_args(), "-i", path])
         if i < len(titles) and titles[i].strip():
             text = directory / f"chapter_{i}.txt"
             text.write_text(titles[i], encoding="utf-8")

@@ -38,6 +38,9 @@ def test_clip_command_uses_selected_encoder_and_backend_quality(
     command = calls[0]
     assert len(calls) == 1
     assert command[command.index("-c:v") + 1] == encoder
+    threads = [index for index, value in enumerate(command) if value == "-threads"]
+    assert len(threads) == 2 and threads[0] < command.index("-i") < threads[1]
+    assert command[threads[0] + 1] == command[threads[1] + 1]
     assert command[command.index(quality_flag) + 1] == quality
     assert "trim=start=2" in command[command.index("-vf") + 1]
     assert ("-crf" in command) == (encoder == "libx264")
@@ -160,6 +163,11 @@ def test_render_variants_uses_single_pass_split_in_balanced_and_serializes_in_ec
     core._render_variants(clip, opts, tmp_path / "concat.txt", 1.5, 3.0, srt, variants=balanced_variants)
     assert len(calls) == 1
     assert "-filter_complex" in calls[0]
+    outputs = calls[0][calls[0].index("-filter_complex") + 2 :]
+    for _ in range(3):
+        end = next(index for index, arg in enumerate(outputs) if arg.endswith(".mp4"))
+        assert outputs[:end].count("-threads") == 1
+        outputs = outputs[end + 1 :]
     fg = calls[0][calls[0].index("-filter_complex") + 1]
     assert "asplit=3" in fg
     assert "subtitles=filename=" in fg
@@ -172,4 +180,5 @@ def test_render_variants_uses_single_pass_split_in_balanced_and_serializes_in_ec
     core._render_variants(clip, opts, tmp_path / "concat.txt", 1.5, 3.0, srt, variants=eco_variants)
     assert len(calls) == 3
     assert all("-filter_complex" not in cmd for cmd in calls)
+    assert all(cmd[cmd.index("-i") + 2 :].count("-threads") == 1 for cmd in calls)
     assert [v.variant_type for v in eco_variants] == ["archive", "compressed", "subtitled"]
