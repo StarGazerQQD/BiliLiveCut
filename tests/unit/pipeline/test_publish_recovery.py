@@ -226,6 +226,38 @@ def test_task_counts_group_by_stage(temp_db: None) -> None:
     assert task_counts() == {TaskStatus.RENDERED: 2, TaskStatus.PUBLISHING: 1}
 
 
+@pytest.mark.parametrize("status", ["success", "failed_permanent", "reconciliation_required", "manual"])
+def test_publish_receipt_never_changes_unrelated_task(temp_db: None, status: str) -> None:
+    from app.web.routers.clips import confirm_manual_upload
+
+    stage = "failed" if status in {"success", "manual"} else "publishing"
+    with get_session() as db:
+        db.add(_make_final_clip(500, candidate_id=1))
+        db.flush()
+        db.add(
+            SegmentTask(
+                id=1000,
+                segment_id=1,
+                session_id=1,
+                candidate_id=2,
+                stage=stage,
+                failed_stage="publishing" if stage == "failed" else None,
+                clip_id=500,
+            )
+        )
+        if status != "manual":
+            db.add(UploadTask(id=400, clip_id=500, uploader="manual", status=status))
+            db.flush()
+            db.add(UploadAttempt(upload_task_id=400, attempt_token="sync-test", clip_id=500, status=status))
+    if status == "manual":
+        confirm_manual_upload(500)
+    else:
+        assert sync_segment_task_from_attempt() == 0
+    with get_session() as db:
+        task = db.get_one(SegmentTask, 1000)
+        assert task.stage == stage and task.candidate_id == 2
+
+
 class TestSyncSegmentTaskFromAttempt:
     """根据 UploadAttempt 状态同步 SegmentTask。"""
 

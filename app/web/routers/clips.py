@@ -97,7 +97,7 @@ def confirm_manual_upload(
         utcnow,
     )
     from app.db.session import get_session
-    from app.pipeline.stale_recovery import complete_confirmed_publication
+    from app.pipeline.stale_recovery import complete_confirmed_publication, publication_matches_task
     from app.publishing.state_machine import (
         begin_publish_write_transaction,
         can_transition_attempt,
@@ -150,6 +150,9 @@ def confirm_manual_upload(
                 attempt.finished_at = utcnow()
                 db.add(attempt)
         for task in tasks:
+            if not publication_matches_task(db, task, clip):
+                _log.warning("人工投稿与分段任务不匹配 task_id={} clip_id={}", task.id, clip_id)
+                continue
             if complete_confirmed_publication(task):
                 db.add(task)
 

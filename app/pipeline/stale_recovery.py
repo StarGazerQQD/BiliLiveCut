@@ -6,12 +6,15 @@ from datetime import UTC, timedelta
 
 from loguru import logger
 from sqlalchemy import union
-from sqlmodel import or_, select
+from sqlmodel import Session, or_, select
 
 from app.core.config import settings
 from app.core.media_usage import media_reference_scope
 from app.db.entities import (
     ClipVariant,
+    FinalClip,
+    HighlightCandidate,
+    HighlightEvent,
     RawSegment,
     RenderStatus,
     SegmentTask,
@@ -399,6 +402,27 @@ def recover_stale_upload_attempts() -> int:
     return recovered
 
 
+def publication_matches_task(db: Session, task: SegmentTask, clip: FinalClip) -> bool:
+    """兼容历史缺失关联，拒绝用明确冲突的回执结算其他候选或场次。"""
+    if task.clip_id != clip.id or task.candidate_id not in (None, clip.candidate_id):
+        return False
+    candidate = db.get(HighlightCandidate, clip.candidate_id)
+    if candidate is not None and task.session_id not in (0, candidate.session_id):
+        return False
+    if task.event_id is not None:
+        event = db.get(HighlightEvent, task.event_id)
+        if event is None or event.candidate_id != clip.candidate_id or task.session_id not in (0, event.session_id):
+            return False
+        if event.segment_id is not None and event.segment_id != task.segment_id:
+            return False
+        if candidate is not None and candidate.session_id != event.session_id:
+            return False
+    segment = db.get(RawSegment, task.segment_id)
+    return segment is None or (
+        task.session_id in (0, segment.session_id) and (candidate is None or segment.session_id == candidate.session_id)
+    )
+
+
 def complete_confirmed_publication(task: SegmentTask) -> bool:
     """只结算当前成片的发布阶段，保留其他阶段失败和已取消的任务。"""
     from app.pipeline.stage_result import mark_completed
@@ -423,7 +447,7 @@ def complete_confirmed_publication(task: SegmentTask) -> bool:
 @media_reference_scope()
 def sync_segment_task_from_attempt() -> int:
     """使用最新尝试或已确认成功的证据，同步上传、成片及全部相关发布任务。"""
-    from app.db.entities import ClipStatus, FinalClip
+    from app.db.entities import ClipStatus
     from app.pipeline.stage_result import mark_failed
 
     synced = 0
@@ -482,6 +506,9 @@ def sync_segment_task_from_attempt() -> int:
             )
         ).all()
         for clip, upload, attempt in attempts:
+            if clip is None or upload is None or upload.clip_id != attempt.clip_id:
+                logger.warning("发布回执关联不一致，跳过恢复 attempt_id={} clip_id={}", attempt.id, attempt.clip_id)
+                continue
             if clip is not None and clip.status == ClipStatus.PUBLISHED and attempt.status != UploadStatus.SUCCESS:
                 continue
             if upload is not None and upload.publish_generation != attempt.publish_generation:
@@ -517,6 +544,9 @@ def sync_segment_task_from_attempt() -> int:
                 )
             ).all()
             for task in tasks:
+                if not publication_matches_task(db, task, clip):
+                    logger.warning("发布回执与分段任务不匹配 task_id={} clip_id={}", task.id, clip.id)
+                    continue
                 if attempt.status == UploadStatus.SUCCESS:
                     if not complete_confirmed_publication(task):
                         continue
