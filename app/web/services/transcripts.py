@@ -168,17 +168,16 @@ def correct_transcript(
                 item = create_entry(db, owner, statement, evidence, actor=actor)
                 decide(db, item.entry, item.sequence, "confirm", actor)
         session_id = segment.session_id
+        from app.analysis.reanalysis import request_session_reanalysis
         from app.analysis.segment_summary import request_segment_summary
 
         request_segment_summary(db, session_id)
-
-    from app.analysis.reanalysis import request_session_reanalysis
-
-    reanalysis_requested = request_session_reanalysis(
-        session_id,
-        reason=f"transcript_manual_correction:{transcript_id}",
-        retranscribe=False,
-    )
+        reanalysis_requested = request_session_reanalysis(
+            session_id,
+            reason=f"transcript_manual_correction:{transcript_id}",
+            retranscribe=False,
+            db=db,
+        )
     return {
         "transcript_id": transcript_id,
         "session_id": session_id,
