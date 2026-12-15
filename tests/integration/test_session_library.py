@@ -132,6 +132,26 @@ def test_search_filters_actual_refined_text_and_status_before_paging(temp_db: No
         assert len(clips) == 1 and clips[0]["id"] == clip_id and clips[0]["display_number"] == 1
 
 
+def test_recording_list_distinguishes_stopped_and_active_sessions(temp_db: None) -> None:
+    from contextlib import closing
+
+    from app.db.entities import SessionStatus
+    from app.web.main import app
+
+    ended = datetime(2026, 1, 2, 13, 14, 15, tzinfo=UTC)
+    with get_session() as db:
+        stopped_id = add_session(db, 1)
+        stopped = db.get_one(RecordingSession, stopped_id)
+        stopped.status = SessionStatus.STOPPED
+        stopped.ended_at = ended
+        active_id = add_session(db, 2)
+        db.get_one(RecordingSession, active_id).status = SessionStatus.RECORDING
+    with closing(TestClient(app)) as client:
+        rows = {row["id"]: row for row in client.get("/api/recording").json()}
+        assert datetime.fromisoformat(rows[stopped_id]["ended_at"]) == ended
+        assert rows[active_id]["ended_at"] is None
+
+
 def test_recording_and_history_keep_sessions_without_room(temp_db: None) -> None:
     from app.web.main import app
 
