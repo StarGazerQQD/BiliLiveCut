@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Callable
+from datetime import UTC
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
-from sqlmodel import select
+from sqlmodel import col, select
 
 from app.core.media_usage import media_reference_scope
 from app.db.entities import (
@@ -361,20 +362,27 @@ def list_candidates(limit: int = 50, status: str | None = None) -> list[dict[str
     :param status: 可选状态过滤。
     :returns: 候选字典列表。
     """
+    from app.db.entities import HighlightEvent
+    from app.web.services.source_identity import source_identities_for_sessions, unknown_source_identity
+
     with get_session() as db:
-        stmt = select(HighlightCandidate).order_by(
-            HighlightCandidate.highlight_score.desc()  # type: ignore[attr-defined]
+        stmt = (
+            select(HighlightCandidate, HighlightEvent.review_status)
+            .outerjoin(HighlightEvent, col(HighlightEvent.candidate_id) == col(HighlightCandidate.id))
+            .order_by(col(HighlightCandidate.highlight_score).desc(), col(HighlightCandidate.id).desc())
         )
         if status:
             stmt = stmt.where(HighlightCandidate.status == status)
-        rows = db.exec(stmt).all()[:limit]
-        from app.web.services.source_identity import source_identities_for_sessions, unknown_source_identity
-
-        sources = source_identities_for_sessions(db, (candidate.session_id for candidate in rows))
+        rows = db.exec(stmt.limit(limit)).all()
+        sources = source_identities_for_sessions(db, (candidate.session_id for candidate, _ in rows))
     return [
         {
             "id": c.id,
             "session_id": c.session_id,
+            "start_ts": c.start_ts.replace(tzinfo=UTC).isoformat(),
+            "end_ts": c.end_ts.replace(tzinfo=UTC).isoformat(),
+            "score": round(c.highlight_score, 3),
+            "review_status": review_status,
             "highlight_score": round(c.highlight_score, 3),
             "rule_score": round(c.rule_score, 3),
             "llm_score": round(c.llm_score, 3),
@@ -384,5 +392,5 @@ def list_candidates(limit: int = 50, status: str | None = None) -> list[dict[str
             "features": json.loads(c.features_json) if c.features_json else {},
             **sources.get(c.session_id, unknown_source_identity()),
         }
-        for c in rows
+        for c, review_status in rows
     ]

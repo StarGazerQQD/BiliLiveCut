@@ -250,6 +250,14 @@ def test_candidate_listing_and_reject(temp_db: None) -> None:
         assert cid is not None
         event = HighlightEvent(candidate_id=cid, session_id=1)
         db.add(event)
+        unreviewed = HighlightCandidate(
+            session_id=1,
+            peak_ts=now,
+            start_ts=now,
+            end_ts=now + timedelta(seconds=10),
+            dedup_hash="web-candidate-without-event",
+        )
+        db.add(unreviewed)
         clip = FinalClip(candidate_id=cid, file_path="candidate-reviewing.mp4", status=ClipStatus.REVIEWING)
         db.add(clip)
         db.flush()
@@ -264,12 +272,20 @@ def test_candidate_listing_and_reject(temp_db: None) -> None:
         db.add(task)
         db.flush()
         task_id = task.id
+        unreviewed_id = unreviewed.id
     assert clip_id is not None
     assert task_id is not None
 
     with TestClient(app) as client:
         rows = client.get("/api/candidates").json()
         assert any(c["id"] == cid for c in rows)
+        item = next(c for c in rows if c["id"] == cid)
+        assert item["score"] == item["highlight_score"] == 0.8
+        assert datetime.fromisoformat(item["start_ts"]) == now
+        assert datetime.fromisoformat(item["end_ts"]) == now + timedelta(seconds=30)
+        assert item["review_status"] == ReviewStatus.PENDING
+        assert next(c for c in rows if c["id"] == unreviewed_id)["review_status"] is None
+        assert client.get("/api/candidates?limit=1").json() == [item]
 
         r = client.post(f"/api/candidates/{cid}/reject")
         assert r.status_code == 200
