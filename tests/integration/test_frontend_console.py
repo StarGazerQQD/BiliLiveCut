@@ -705,7 +705,9 @@ def test_frontend_alone_serves_build_without_opening_database(tmp_path: Path):
                     time.sleep(0.1)
             with pytest.raises(HTTPError) as failed:
                 opener.open(f"http://127.0.0.1:{port}/api/dashboard", timeout=3)
-            assert failed.value.code == 502
+            with failed.value as response:
+                assert response.code == 502
+            assert failed.value.closed
             assert database.read_bytes() == b"existing database must remain untouched"
         finally:
             if process.poll() is None:
