@@ -134,6 +134,19 @@ def test_collect_trends_disabled(temp_db: None, monkeypatch: MonkeyPatch) -> Non
     assert collect_trends() == []
 
 
+def test_failed_trend_response_is_distinct_from_empty_results(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    import pytest
+
+    monkeypatch.setattr(collector_mod.settings, "trend_enabled", True)
+    monkeypatch.setattr(collector_mod.settings, "trend_web_search", True)
+    for response in (None, "invalid response body", '[{"title":null}]'):
+        monkeypatch.setattr(llm_mod, "call_trend_search", lambda *args, body=response, **kwargs: body)
+        with pytest.raises(RuntimeError, match="网感采集"):
+            collect_trends()
+    monkeypatch.setattr(llm_mod, "call_trend_search", lambda *args, **kwargs: "[]")
+    assert collect_trends() == []
+
+
 def test_collect_trends_parses_mocked_llm(temp_db: None, monkeypatch: MonkeyPatch) -> None:
     """启用并 mock 联网搜索返回 JSON 数组时,应解析为记录。
 

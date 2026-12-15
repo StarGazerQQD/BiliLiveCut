@@ -1060,6 +1060,14 @@ test("a missing QR task stops polling and keeps recovery explicit", async ({
   expect(starts).toBe(0);
 });
 
+test("disabled trends cannot start collection", async ({ page }) => {
+  await page.route("**/api/trends?**", (route) =>
+    route.fulfill({ json: { enabled: false, items: [], keywords: [] } }),
+  );
+  await page.goto("/trends");
+  await expect(page.getByRole("button", { name: "采集未启用" })).toBeDisabled();
+});
+
 test("plugin settings link requires an active loaded plugin with settings", async ({
   page,
 }) => {

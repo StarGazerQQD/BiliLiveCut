@@ -156,6 +156,8 @@ def _collect_trends(context: JobContext, payload: dict[str, Any]) -> dict[str, A
     context.check_cancelled()
     result = collect_trends_sync(topic=topic)
     context.check_cancelled()
+    if result["enabled"] is False:
+        raise RuntimeError("网感资料库未启用，请在设置中启用后再采集")
     context.report(100, "网感资料采集完成")
     return result
 

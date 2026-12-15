@@ -433,7 +433,11 @@ export function TrendsPage() {
             id="trend-collect"
             title="立即采集资料"
             description="将联网采集并写入资料库，需要已启用相关配置。"
-            trigger={<Button disabled={collect.busy}>立即采集</Button>}
+            trigger={
+              <Button disabled={collect.busy || data.enabled !== true}>
+                {data.enabled === false ? "采集未启用" : "立即采集"}
+              </Button>
+            }
             fields={[{ name: "topic", label: "关注主题（可选）" }]}
             onSubmit={(body) => collect.submit(body)}
           />

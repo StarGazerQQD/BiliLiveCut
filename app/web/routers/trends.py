@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
 from app.web.contracts import JobAcceptedResponse, TrendsOverviewResponse
@@ -46,11 +46,14 @@ async def collect_trends(request: Request, req: TrendCollectRequest | None = Non
     topic = (req.topic if req else "").strip()
     actor, _ = review_actor(request)
     label = f"网感资料采集（{topic}）" if topic else "网感资料采集"
-    job = await web_job_manager.enqueue(
-        "trend_collect",
-        {"topic": topic},
-        label=label,
-        owner=actor,
-        dedup_key=f"trend-collect:{topic or 'default'}",
-    )
+    try:
+        job = await web_job_manager.enqueue(
+            "trend_collect",
+            {"topic": topic},
+            label=label,
+            owner=actor,
+            dedup_key=f"trend-collect:topic:{topic}" if topic else "trend-collect:default",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail="无法登记网感采集，请核对当前作业") from exc
     return {"status": "accepted", "job": job}

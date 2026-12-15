@@ -234,6 +234,25 @@ async def _wait_for_status(job_id: str, statuses: set[str], timeout_s: float = 5
     raise AssertionError(f"job {job_id} did not reach {statuses}")
 
 
+def test_disabled_trends_never_report_success_or_conflate_default_topic(
+    temp_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core.config import settings
+    from app.web.main import app
+
+    monkeypatch.setattr(settings, "trend_enabled", False)
+    with TestClient(app) as client:
+        jobs = []
+        for topic in ("", "default"):
+            response = client.post("/api/trends/collect", json={"topic": topic})
+            assert response.status_code == 200
+            jobs.append(response.json()["job"])
+        assert jobs[0]["dedup_key"] != jobs[1]["dedup_key"]
+        for job in jobs:
+            state = asyncio.run(_wait_for_status(job["id"], {"failed", "succeeded"}))
+            assert state["status"] == "failed" and "未启用" in state["error"]
+
+
 @pytest.mark.asyncio
 async def test_background_job_persists_progress_and_result(temp_db: None) -> None:
     """作业立即返回并在后台持久化进度与结果。"""
