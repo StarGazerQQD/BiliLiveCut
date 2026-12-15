@@ -468,6 +468,13 @@ def commit_publish_result(attempt_token: str, publish_generation: int, compute_r
         clip, upload_task, attempt = load_publish_attempt(db, attempt_token, publish_generation)
         if attempt is None:
             return
+        if (
+            compute_result.get("clip_id", attempt.clip_id) != attempt.clip_id
+            or compute_result.get("upload_task_id", attempt.upload_task_id) != attempt.upload_task_id
+            or compute_result.get("attempt_token", attempt_token) != attempt_token
+        ):
+            _logger.error("投稿结果与登记的尝试不匹配，保留原状态 attempt_id=%s", attempt.id)
+            return
         already_success = attempt.status == "success"
         if already_success:
             if outcome == "success" and (

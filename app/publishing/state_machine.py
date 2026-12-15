@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import UTC, datetime
 
+from loguru import logger
 from sqlmodel import Session, select
 
 from app.db.entities import (
@@ -180,6 +181,9 @@ def load_publish_attempt(
     if generation is not None:
         query = query.where(UploadAttempt.publish_generation == generation)
     row = db.exec(query).one_or_none()
+    if row is not None and row[1] is not None and row[1].clip_id != row[2].clip_id:
+        logger.error("投稿尝试与上传任务的成片不一致，禁止处理 attempt_id={} task_id={}", row[2].id, row[1].id)
+        return None, None, None
     return (row[0], row[1], row[2]) if row is not None else (None, None, None)
 
 

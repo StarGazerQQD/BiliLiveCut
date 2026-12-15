@@ -368,6 +368,9 @@ def recover_stale_upload_attempts() -> int:
 
         recovered = 0
         for upload_task, attempt in stale_attempts:
+            if upload_task is not None and upload_task.clip_id != attempt.clip_id:
+                logger.error("投稿尝试关联冲突，保留超时现场 attempt_id={} task_id={}", attempt.id, upload_task.id)
+                continue
             activity = last_activity(db, attempt)
             if (
                 activity is None
