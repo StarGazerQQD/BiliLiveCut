@@ -324,6 +324,41 @@ def list_jobs(limit: int = 100, *, owner: str | None = None) -> list[JobData]:
         return [job for job, _ in latest]
 
 
+def _active_match(db: Session, job: JobData) -> JobData | None:
+    key = job["dedup_key"]
+    if not key:
+        return None
+    matched = db.exec(
+        select(WebJobRecord.payload_json)
+        .where(
+            WebJobRecord.owner == job["owner"],
+            WebJobRecord.job_type == job["type"],
+            WebJobRecord.dedup_key == key,
+            col(WebJobRecord.status).in_(_ACTIVE_TUPLE),
+        )
+        .limit(1)
+    ).first()
+    if matched is not None:
+        return decode_job(matched)
+    shadowed = exists().where(AppSetting.key == _PREFIX + WebJobRecord.job_id)
+    legacy = db.exec(select(AppSetting).where(AppSetting.key_prefix(_PREFIX), ~shadowed)).yield_per(128)
+    try:
+        for row in legacy:
+            existing = decode_job(row.value)
+            if row.key != _PREFIX + existing["id"]:
+                raise ValueError("Web 作业历史记录编号不一致")
+            if (
+                existing["status"] in ACTIVE
+                and existing["owner"] == job["owner"]
+                and existing["type"] == job["type"]
+                and existing["dedup_key"] == key
+            ):
+                return existing
+    finally:
+        legacy.close()
+    return None
+
+
 @media_reference_scope()
 def register(job: JobData) -> JobData:
     """在同一事务内通过复合去重索引登记并幂等去重。"""
@@ -337,37 +372,11 @@ def register(job: JobData) -> JobData:
             if identity is None or job["payload"].get("candidate_identity", identity) != identity:
                 raise ValueError(_STALE_CANDIDATE)
             job["payload"] = {**job["payload"], "candidate_identity": identity}
-        dedup_key = job["dedup_key"]
-        if dedup_key:
-            matched = db.exec(
-                select(WebJobRecord.payload_json).where(
-                    WebJobRecord.owner == job["owner"],
-                    WebJobRecord.job_type == job["type"],
-                    WebJobRecord.dedup_key == dedup_key,
-                    col(WebJobRecord.status).in_(_ACTIVE_TUPLE),
-                )
-            ).all()
-            for payload_json in matched:
-                existing = decode_job(payload_json)
-                if existing["payload"] != job["payload"]:
-                    raise ValueError("相同作业去重键对应不同请求，请等待原操作结束")
-                return existing
-
-            leg_rows = db.exec(select(AppSetting.value).where(AppSetting.key_prefix(_PREFIX))).yield_per(128)
-            try:
-                for value in leg_rows:
-                    existing = decode_job(value)
-                    if (
-                        existing["status"] in ACTIVE
-                        and existing["owner"] == job["owner"]
-                        and existing["type"] == job["type"]
-                        and existing["dedup_key"] == dedup_key
-                    ):
-                        if existing["payload"] != job["payload"]:
-                            raise ValueError("相同作业去重键对应不同请求，请等待原操作结束")
-                        return existing
-            finally:
-                leg_rows.close()
+        existing = _active_match(db, job)
+        if existing is not None:
+            if existing["payload"] != job["payload"]:
+                raise ValueError("相同作业去重键对应不同请求，请等待原操作结束")
+            return existing
 
         if db.get(WebJobRecord, job["id"]) is not None or db.get(AppSetting, f"{_PREFIX}{job['id']}") is not None:
             raise ValueError("作业标识已经登记")
@@ -468,6 +477,8 @@ def retry(job_id: str, actor: str, *, is_admin: bool = False) -> JobData:
         _authorize(job, actor, is_admin)
         if job["status"] not in {"failed", "cancelled"}:
             raise ValueError("只有失败或已取消的作业可以重试")
+        if _active_match(db, job) is not None:
+            raise ValueError("已有使用相同去重键的活动作业，请等待原操作结束")
         if not _candidate_matches(db, job):
             raise ValueError(_STALE_CANDIDATE)
         job.update(

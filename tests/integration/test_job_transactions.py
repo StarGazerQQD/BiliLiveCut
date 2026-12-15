@@ -165,6 +165,20 @@ def test_published_success_rejects_cancel_and_progress(temp_db: None) -> None:
     assert job_store.get_job(context.job_id) == before
 
 
+@pytest.mark.parametrize("value", [1, 2])
+def test_retry_cannot_duplicate_active_key(temp_db: None, value: int) -> None:
+    old = _context()
+    job_store.fail(old.token, "操作中断")
+    active = job_store.register(_job(value=value))
+    with pytest.raises(ValueError, match="活动作业"):
+        job_store.retry(old.job_id, "alice")
+    assert job_store.get_job(old.job_id)["attempt"] == 1
+    with get_session() as db:
+        assert list(job_store.iter_active_jobs_in_session(db)) == [active]
+    job_store.fail(JobAttempt(active["id"], 1), "已结束")
+    assert job_store.retry(old.job_id, "alice")["attempt"] == 2
+
+
 def test_new_attempt_rejects_all_old_reports(temp_db: None) -> None:
     old = _context()
     job_store.fail(old.token, "当前代次失败")
