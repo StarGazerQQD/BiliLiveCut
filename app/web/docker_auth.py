@@ -182,7 +182,10 @@ async def dispatch(
             return _json({"detail": "跨站请求被拒绝。"}, 403)
         request.state.auth_user, request.state.auth_role = username, role
     except AuthError as exc:
-        return _json({"detail": str(exc)}, exc.status)
+        response = _json({"detail": str(exc)}, exc.status)
+        for key, value in (exc.headers or {}).items():
+            response.headers[key] = value
+        return response
     except (OSError, sqlite3.Error, RuntimeError, ValueError) as exc:
         # 认证库损坏/丢失必须失败关闭，不能退回无密码模式；不输出凭据和数据库内容。
         logger.error("docker_auth_storage_failed: {} path={}", type(exc).__name__, store.path)

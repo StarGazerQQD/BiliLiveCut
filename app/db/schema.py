@@ -4,7 +4,7 @@
 
 * Schema 由当前 SQLModel/SQLAlchemy 模型确定性创建;
 * 使用 SHA-256 指纹 + 数据库格式版本双重验证一致性;
-* 数据库不存在时创建; 存在的数据库仅在精确匹配时启动;
+* 数据库不存在时创建，符合条件的本地 Schema 6 文件先备份并在事务内升级;
 * 任何校验失败均阻止应用启动。
 
 应用版本仅记录创建来源，不决定格式兼容性；不提供不兼容格式的自动迁移。
@@ -16,15 +16,16 @@ import hashlib
 import json
 import shutil
 import sqlite3
-from contextlib import ExitStack, closing
+from collections.abc import Callable
+from contextlib import AbstractContextManager, ExitStack, closing, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from loguru import logger
-from sqlalchemy import DateTime
-from sqlalchemy.engine import URL, make_url
+from sqlalchemy import DateTime, inspect
+from sqlalchemy.engine import URL, Connection, make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Field, Session, SQLModel, create_engine
 
@@ -45,7 +46,192 @@ def _get_settings():
 
 # ── 常量 ──────────────────────────────────────────────────
 
-CURRENT_SCHEMA_VERSION = 6
+CURRENT_SCHEMA_VERSION = 7
+SCHEMA_V6_FINGERPRINT = "6e4a6f1ccec875bba432b620f38d87444ee98d0d44d61a39cb113486def71525"
+FTS5_VIRTUAL_TABLE = "fts_search_index"
+_MANAGED_FTS_TABLES = frozenset(
+    {
+        FTS5_VIRTUAL_TABLE,
+        f"{FTS5_VIRTUAL_TABLE}_data",
+        f"{FTS5_VIRTUAL_TABLE}_idx",
+        f"{FTS5_VIRTUAL_TABLE}_content",
+        f"{FTS5_VIRTUAL_TABLE}_docsize",
+        f"{FTS5_VIRTUAL_TABLE}_config",
+    }
+)
+
+
+def _exec_raw_sql(conn: object, sql: str) -> None:
+    if hasattr(conn, "exec_driver_sql"):
+        conn.exec_driver_sql(sql)  # type: ignore[attr-defined]
+    else:
+        conn.execute(sql)  # type: ignore[attr-defined]
+
+
+_INDEX_DANMAKU = f"""INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
+    SELECT 'danmaku', CAST(id AS TEXT), CAST(session_id AS TEXT), content, coalesce(user, '')
+    FROM danmaku WHERE coalesce(content, '') != ''"""
+_INDEX_INTERACTIONS = f"""INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
+    SELECT 'interaction_event', CAST(id AS TEXT), CAST(session_id AS TEXT), body_text, actor
+    FROM interaction_events"""
+_INDEX_TRANSCRIPTS = f"""INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
+    SELECT 'transcript', CAST(t.id AS TEXT), CAST(s.session_id AS TEXT), t.final_text, ''
+    FROM transcripts t JOIN raw_segments s ON s.id = t.segment_id WHERE coalesce(t.final_text, '') != ''"""
+_INDEX_KNOWLEDGE = f"""INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
+    SELECT 'knowledge', key, '',
+           coalesce(json_extract(value, '$.statement.topic'), json_extract(value, '$.title'), '') || ' ' ||
+           coalesce(json_extract(value, '$.summary'), '') || ' ' ||
+           coalesce(json_extract(value, '$.statement.body'), json_extract(value, '$.body'), ''),
+           coalesce(json_extract(value, '$.actor'), '')
+      FROM app_settings WHERE key GLOB 'knowledge:v1:revision:*'"""
+
+
+def _upgrade_fts_triggers() -> None:
+    """只对已经通过版本校验的旧 v7 库重建受影响的索引分区。"""
+    revisions = {
+        "danmaku": (("trg_fts_danmaku_ai", "trg_fts_danmaku_au", "trg_fts_danmaku_ad"), _INDEX_DANMAKU),
+        "interaction_event": (
+            ("trg_fts_interaction_events_ai", "trg_fts_interaction_events_au", "trg_fts_interaction_events_ad"),
+            _INDEX_INTERACTIONS,
+        ),
+        "knowledge": (
+            ("trg_fts_knowledge_ai", "trg_fts_knowledge_au", "trg_fts_knowledge_ad"),
+            _INDEX_KNOWLEDGE,
+        ),
+        "transcript": (
+            (
+                "trg_fts_transcripts_ai",
+                "trg_fts_transcripts_au",
+                "trg_fts_transcripts_ad",
+                "trg_fts_segments_ai",
+                "trg_fts_segments_au",
+                "trg_fts_segments_ad",
+            ),
+            _INDEX_TRANSCRIPTS,
+        ),
+    }
+
+    def installed(conn: Connection) -> set[str]:
+        return set(conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='trigger'").scalars())
+
+    with _get_engine().connect() as conn:
+        names = installed(conn)
+        if all(names.issuperset(required) for required, _ in revisions.values()):
+            return
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        names = installed(conn)
+        for kind, (required, insert) in revisions.items():
+            if names.issuperset(required):
+                continue
+            for trigger in required:
+                conn.exec_driver_sql(f"DROP TRIGGER IF EXISTS {trigger}")
+            conn.exec_driver_sql(f"DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = ?", (kind,))
+            conn.exec_driver_sql(insert)
+        ensure_fts5_schema(conn)
+        conn.commit()
+
+
+def ensure_fts5_schema(conn: object) -> None:
+    """创建持久化 FTS5 trigram 全文索引与实时同步触发器（覆盖转写、弹幕、互动事件与知识库）。"""
+    statements = (
+        f"""CREATE VIRTUAL TABLE IF NOT EXISTS {FTS5_VIRTUAL_TABLE} USING fts5(
+                doc_type UNINDEXED,
+                source_key UNINDEXED,
+                session_id UNINDEXED,
+                body,
+                actor,
+                tokenize='trigram'
+            )""",
+        f"""CREATE TRIGGER IF NOT EXISTS trg_fts_interaction_events_ai
+            AFTER INSERT ON interaction_events BEGIN
+                INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
+                VALUES(
+                    'interaction_event', CAST(new.id AS TEXT),
+                    CAST(new.session_id AS TEXT), new.body_text, new.actor
+                );
+            END""",
+        f"""CREATE TRIGGER IF NOT EXISTS trg_fts_interaction_events_au
+            AFTER UPDATE ON interaction_events BEGIN
+                DELETE FROM {FTS5_VIRTUAL_TABLE}
+                 WHERE doc_type = 'interaction_event' AND source_key = CAST(old.id AS TEXT);
+                INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
+                VALUES(
+                    'interaction_event', CAST(new.id AS TEXT),
+                    CAST(new.session_id AS TEXT), new.body_text, new.actor
+                );
+            END""",
+        f"""CREATE TRIGGER IF NOT EXISTS trg_fts_interaction_events_ad
+            AFTER DELETE ON interaction_events BEGIN
+                DELETE FROM {FTS5_VIRTUAL_TABLE}
+                 WHERE doc_type = 'interaction_event' AND source_key = CAST(old.id AS TEXT);
+            END""",
+        f"""CREATE TRIGGER IF NOT EXISTS trg_fts_transcripts_ai
+            AFTER INSERT ON transcripts BEGIN
+                {_INDEX_TRANSCRIPTS} AND t.id = new.id;
+            END""",
+        f"""CREATE TRIGGER IF NOT EXISTS trg_fts_transcripts_au
+            AFTER UPDATE OF final_text, segment_id, id ON transcripts BEGIN
+                DELETE FROM {FTS5_VIRTUAL_TABLE}
+                 WHERE doc_type = 'transcript' AND source_key = CAST(old.id AS TEXT);
+                {_INDEX_TRANSCRIPTS} AND t.id = new.id;
+            END""",
+        f"""CREATE TRIGGER IF NOT EXISTS trg_fts_segments_ai
+            AFTER INSERT ON raw_segments BEGIN
+                {_INDEX_TRANSCRIPTS} AND t.segment_id = new.id;
+            END""",
+        f"""CREATE TRIGGER IF NOT EXISTS trg_fts_segments_au
+            AFTER UPDATE OF session_id, id ON raw_segments BEGIN
+                DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = 'transcript'
+                 AND source_key IN (SELECT CAST(id AS TEXT) FROM transcripts WHERE segment_id = old.id);
+                {_INDEX_TRANSCRIPTS} AND t.segment_id = new.id;
+            END""",
+        f"""CREATE TRIGGER IF NOT EXISTS trg_fts_segments_ad
+            AFTER DELETE ON raw_segments WHEN EXISTS(SELECT 1 FROM transcripts WHERE segment_id = old.id) BEGIN
+                DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = 'transcript'
+                 AND source_key IN (SELECT CAST(id AS TEXT) FROM transcripts WHERE segment_id = old.id);
+            END""",
+        f"""CREATE TRIGGER IF NOT EXISTS trg_fts_transcripts_ad
+            AFTER DELETE ON transcripts BEGIN
+                DELETE FROM {FTS5_VIRTUAL_TABLE}
+                 WHERE doc_type = 'transcript' AND source_key = CAST(old.id AS TEXT);
+            END""",
+        f"""CREATE TRIGGER IF NOT EXISTS trg_fts_danmaku_ai
+            AFTER INSERT ON danmaku WHEN coalesce(new.content, '') != '' BEGIN
+                INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
+                VALUES(
+                    'danmaku', CAST(new.id AS TEXT),
+                    CAST(new.session_id AS TEXT), coalesce(new.content, ''), coalesce(new.user, '')
+                );
+            END""",
+        f"""CREATE TRIGGER IF NOT EXISTS trg_fts_danmaku_au
+            AFTER UPDATE OF id, session_id, content, user ON danmaku BEGIN
+                DELETE FROM {FTS5_VIRTUAL_TABLE}
+                 WHERE doc_type = 'danmaku' AND source_key = CAST(old.id AS TEXT);
+                {_INDEX_DANMAKU} AND id = new.id;
+            END""",
+        f"""CREATE TRIGGER IF NOT EXISTS trg_fts_danmaku_ad
+            AFTER DELETE ON danmaku BEGIN
+                DELETE FROM {FTS5_VIRTUAL_TABLE}
+                 WHERE doc_type = 'danmaku' AND source_key = CAST(old.id AS TEXT);
+            END""",
+        f"""CREATE TRIGGER IF NOT EXISTS trg_fts_knowledge_ai
+            AFTER INSERT ON app_settings WHEN new.key GLOB 'knowledge:v1:revision:*' BEGIN
+                {_INDEX_KNOWLEDGE} AND key = new.key;
+            END""",
+        f"""CREATE TRIGGER IF NOT EXISTS trg_fts_knowledge_au
+            AFTER UPDATE OF key, value ON app_settings
+            WHEN old.key GLOB 'knowledge:v1:revision:*' OR new.key GLOB 'knowledge:v1:revision:*' BEGIN
+                DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = 'knowledge' AND source_key = old.key;
+                {_INDEX_KNOWLEDGE} AND key = new.key;
+            END""",
+        f"""CREATE TRIGGER IF NOT EXISTS trg_fts_knowledge_ad
+            AFTER DELETE ON app_settings WHEN old.key GLOB 'knowledge:v1:revision:*' BEGIN
+                DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = 'knowledge' AND source_key = old.key;
+            END""",
+    )
+    for sql in statements:
+        _exec_raw_sql(conn, sql)
+
 
 # ── Schema 元信息表 ──────────────────────────────────────
 
@@ -133,7 +319,12 @@ def _compute_model_schema_fingerprint() -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def compute_actual_schema_fingerprint() -> str:
+def _schema_connection(connection: Connection | None) -> AbstractContextManager[Connection]:
+    """迁移校验复用未提交的连接，普通诊断自行管理连接。"""
+    return nullcontext(connection) if connection is not None else _get_engine().connect()
+
+
+def compute_actual_schema_fingerprint(connection: Connection | None = None) -> str:
     """从真实数据库结构计算 Actual Schema 指纹 (V0.1.13)。
 
     使用 PRAGMA 命令读取实际数据库结构, 生成与
@@ -143,13 +334,15 @@ def compute_actual_schema_fingerprint() -> str:
     """
     tables_info: dict[str, dict] = {}
 
-    with _get_engine().connect() as conn:
+    with _schema_connection(connection) as conn:
         # 读取所有用户表
         tables = conn.exec_driver_sql(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
         ).fetchall()
 
         for (tname,) in sorted(tables):
+            if tname in _MANAGED_FTS_TABLES:
+                continue
             # PRAGMA table_info
             cols_raw = conn.exec_driver_sql(f"PRAGMA table_info({tname})").fetchall()
 
@@ -254,8 +447,9 @@ def create_schema(db: Session) -> None:
     """
     from app.db import entities  # noqa: F401
 
-    # 创建全部表
+    # 创建全部表与持久化 FTS5 全文索引
     SQLModel.metadata.create_all(db.connection())
+    ensure_fts5_schema(db.connection())
     from app.db.library_identity import media_library_id
 
     media_library_id(db, create=True)
@@ -284,7 +478,7 @@ def create_schema(db: Session) -> None:
 # ── Schema 校验 ───────────────────────────────────────────
 
 
-def validate_schema() -> bool:
+def validate_schema(connection: Connection | None = None) -> bool:
     """校验数据库是否精确符合当前程序 Schema。
 
     校验项:
@@ -300,7 +494,7 @@ def validate_schema() -> bool:
     """
     try:
         # 1. 检查 schema_meta 是否存在
-        with _get_engine().connect() as conn:
+        with _schema_connection(connection) as conn:
             table_check = conn.exec_driver_sql(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_meta'"
             ).fetchone()
@@ -309,7 +503,7 @@ def validate_schema() -> bool:
                 return False
 
         # 2. 读取元信息
-        with Session(_get_engine()) as db:
+        with Session(connection if connection is not None else _get_engine()) as db:
             meta = db.get(SchemaMeta, 1)
             if meta is None:
                 logger.error("schema_meta 中无记录")
@@ -338,25 +532,25 @@ def validate_schema() -> bool:
             return False
 
         # 5. 校验关键索引
-        if not _verify_critical_indexes():
+        if not _verify_critical_indexes(connection):
             logger.error("关键索引校验失败")
             return False
 
         # 6. 校验外键
-        if not _verify_foreign_keys():
+        if not _verify_foreign_keys(connection):
             logger.error("外键约束校验失败")
             return False
 
         # 7. 完整性检查
-        with _get_engine().connect() as conn:
+        with _schema_connection(connection) as conn:
             result = conn.exec_driver_sql("PRAGMA integrity_check").fetchone()
             if result and result[0] != "ok":
                 logger.error("数据库完整性检查失败: {}", result[0])
                 return False
 
         # 8. 验证实际数据库与当前模型具有完全一致的表和列
-        actual_fp = compute_actual_schema_fingerprint()
-        ok, msg = _verify_actual_structure()
+        actual_fp = compute_actual_schema_fingerprint(connection)
+        ok, msg = _verify_actual_structure(connection)
         if not ok:
             logger.error("实际数据库结构不匹配: {}", msg)
             return False
@@ -368,7 +562,7 @@ def validate_schema() -> bool:
         )
 
         # 9. 外键一致性检查
-        with _get_engine().connect() as conn_fk:
+        with _schema_connection(connection) as conn_fk:
             result_fk = conn_fk.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
         if result_fk:
             logger.error("PRAGMA foreign_key_check 失败: {} 个不一致的外键", len(result_fk))
@@ -414,6 +608,16 @@ def assure_schema() -> None:
         return
 
     if validate_schema():
+        from app.db.library_identity import media_library_id
+
+        _upgrade_fts_triggers()
+        with Session(_get_engine()) as db:
+            media_library_id(db, create=True)
+            db.commit()
+        return
+
+    if _can_incrementally_migrate_v6(db_path):
+        migrate_schema_incremental(db_path)
         from app.db.library_identity import media_library_id
 
         with Session(_get_engine()) as db:
@@ -463,7 +667,7 @@ def _stored_version() -> int:
         return -1
 
 
-def _verify_critical_indexes() -> bool:
+def _verify_critical_indexes(connection: Connection | None = None) -> bool:
     """按精确列集合校验当前 Schema 的全部关键唯一约束。
 
     SQLite 会为表级 ``UniqueConstraint`` 生成不稳定的自动索引名，因此这里只
@@ -505,10 +709,13 @@ def _verify_critical_indexes() -> bool:
         frozenset({"event_key"}): "HotspotEvent.event_key 唯一",
         frozenset({"candidate_id"}): "HotspotEvent.candidate_id 唯一",
     }
+    expected_unique["interaction_events"] = {
+        frozenset({"session_id", "event_id", "digest"}): "InteractionEventRow 三元组唯一",
+    }
 
     all_ok = True
     try:
-        with _get_engine().connect() as conn:
+        with _schema_connection(connection) as conn:
             for table, constraints in expected_unique.items():
                 rows = conn.exec_driver_sql(f"PRAGMA index_list('{table}')").fetchall()
                 actual_unique: set[frozenset[str]] = set()
@@ -545,7 +752,7 @@ def _verify_critical_indexes() -> bool:
     return all_ok
 
 
-def _verify_actual_structure() -> tuple[bool, str]:
+def _verify_actual_structure(connection: Connection | None = None) -> tuple[bool, str]:
     """验证实际数据库与当前模型具有完全一致的表和列。
 
     从 SQLModel metadata 获取预期结构, 与 PRAGMA 读取的实际结构比较。
@@ -558,11 +765,14 @@ def _verify_actual_structure() -> tuple[bool, str]:
         for table in SQLModel.metadata.sorted_tables:
             expected[table.name] = {col.name for col in table.columns}
 
-        with _get_engine().connect() as conn:
+        with _schema_connection(connection) as conn:
             tables = conn.exec_driver_sql(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
             ).fetchall()
-            actual_tables = {row[0] for row in tables}
+            raw_actual_tables = {row[0] for row in tables}
+            if FTS5_VIRTUAL_TABLE not in raw_actual_tables:
+                return False, f"缺少全文索引虚拟表: {FTS5_VIRTUAL_TABLE}"
+            actual_tables = raw_actual_tables - _MANAGED_FTS_TABLES
 
         # 检查预期表都存在
         missing_tables = set(expected) - actual_tables
@@ -573,7 +783,7 @@ def _verify_actual_structure() -> tuple[bool, str]:
             return False, f"存在未定义表: {unexpected_tables}"
 
         # 检查每个表的列
-        with _get_engine().connect() as conn:
+        with _schema_connection(connection) as conn:
             for tname, expected_cols in expected.items():
                 actual_cols_raw = conn.exec_driver_sql(f"PRAGMA table_info({tname})").fetchall()
                 actual_cols = {row[1] for row in actual_cols_raw}
@@ -589,7 +799,7 @@ def _verify_actual_structure() -> tuple[bool, str]:
         return False, f"结构验证异常: {exc}"
 
 
-def _verify_foreign_keys() -> bool:
+def _verify_foreign_keys(connection: Connection | None = None) -> bool:
     """按列精确校验当前 Schema 的关键外键。"""
     fk_checks = [
         ("clip_variants", "event_id", "highlight_events", "id", "ClipVariant.event_id -> HighlightEvent"),
@@ -633,7 +843,7 @@ def _verify_foreign_keys() -> bool:
 
     all_ok = True
     try:
-        with _get_engine().connect() as conn:
+        with _schema_connection(connection) as conn:
             for table, column, ref_table, ref_column, desc in fk_checks:
                 fk_rows = conn.exec_driver_sql(f"PRAGMA foreign_key_list('{table}')").fetchall()
                 found = any(row[2] == ref_table and row[3] == column and row[4] == ref_column for row in fk_rows)
@@ -647,6 +857,291 @@ def _verify_foreign_keys() -> bool:
         return False
 
     return all_ok
+
+
+# ── 版本化增量迁移器（带自动备份快照与失败原子回滚） ────────────────
+
+
+_V7_NEW_TABLES = {
+    "web_jobs",
+    "interaction_index_states",
+    "interaction_events",
+    "interaction_members",
+    "interaction_edges",
+}
+
+
+def _unique_keys(conn: Connection, name: str) -> set[tuple[str, ...]]:
+    return {
+        tuple(col[0] for col in conn.exec_driver_sql("SELECT name FROM pragma_index_info(?) ORDER BY seqno", (idx,)))
+        for (idx,) in conn.exec_driver_sql(
+            'SELECT name FROM pragma_index_list(?) WHERE "unique" AND NOT partial', (name,)
+        )
+    }
+
+
+def _v6_structure_error(conn: Connection) -> str | None:
+    """对照 v6 沿用的实体定义校验源库，不能让 create_all 补建缺失的业务表。"""
+    from app.db import entities  # noqa: F401
+
+    expected = [t for t in SQLModel.metadata.sorted_tables if t.name not in _V7_NEW_TABLES]
+    drift = {t.name for t in expected} ^ set(inspect(conn).get_table_names())
+    if drift:
+        return f"表集合不符 {sorted(drift)}"
+    # 使用同一方言生成参考结构，忽略不同安装环境可能增加的普通查询索引。
+    reference = create_engine("sqlite://")
+    try:
+        with reference.begin() as ref:
+            SQLModel.metadata.create_all(ref, tables=expected)
+            actual_schema, ref_schema = inspect(conn), inspect(ref)
+            for table in expected:
+                name = table.name
+                for pragma in ("table_xinfo", "foreign_key_list"):
+                    query = f"SELECT * FROM pragma_{pragma}(?)"
+                    actual = set(conn.exec_driver_sql(query, (name,)))
+                    wanted = set(ref.exec_driver_sql(query, (name,)))
+                    if actual != wanted:
+                        return f"{name} 的 {pragma} 不符，缺失或变更 {wanted - actual}"
+                if _unique_keys(conn, name) != _unique_keys(ref, name):
+                    return f"{name} 的唯一约束不符"
+                if actual_schema.get_check_constraints(name) != ref_schema.get_check_constraints(name):
+                    return f"{name} 的检查约束不符"
+    finally:
+        reference.dispose()
+    if conn.exec_driver_sql("PRAGMA foreign_key_check").fetchone():
+        return "存在外键完整性错误"
+    return None
+
+
+def _can_incrementally_migrate_v6(db_path: Path, connection: Connection | None = None) -> bool:
+    """检查本地文件身份、v6 元数据、迁移目标表和 SQLite 完整性。"""
+    url = _get_engine().url
+    if url.get_backend_name() != "sqlite" or not url.database or url.database == ":memory:":
+        return False
+    if not db_path.is_file() or db_path.is_symlink() or not db_path.samefile(url.database):
+        return False
+    try:
+        with _schema_connection(connection) as conn:
+            has_meta = conn.exec_driver_sql(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_meta'"
+            ).fetchone()
+            if not has_meta:
+                return False
+            row = conn.exec_driver_sql(
+                "SELECT schema_version, schema_fingerprint FROM schema_meta WHERE id=1"
+            ).fetchone()
+            if row is None or row[0] != 6 or row[1] != SCHEMA_V6_FINGERPRINT:
+                return False
+            error = _v6_structure_error(conn)
+            if error:
+                logger.bind(_skip_db=True).error("拒绝升级 Schema 6，{}", error)
+                return False
+            integrity = conn.exec_driver_sql("PRAGMA integrity_check").fetchone()
+            return bool(integrity and integrity[0] == "ok")
+    except (SQLAlchemyError, sqlite3.Error) as exc:
+        raise RuntimeError(f"读取迁移前数据库结构失败: {db_path}") from exc
+
+
+def _migrate_v6_to_v7_data(conn: sqlite3.Connection) -> None:
+    """在单事务内将 v6 的 web_job:* 与 interaction:v1:* 键值平滑迁入关系表并回填 FTS5。"""
+    from app.analysis.interaction_graph import Edge
+    from app.analysis.interaction_index import (
+        EDGE,
+        EVENT,
+        INDEX,
+        MEMBERS,
+        EventRecord,
+        IndexState,
+        build_event_row_params,
+    )
+    from app.analysis.knowledge import stable_id
+    from app.jobs.contracts import decode_job
+
+    # 1. 迁移 web_job:* -> web_jobs（保留损坏记录检测与原顺序）
+    job_rows = conn.execute(
+        "SELECT key, value FROM app_settings WHERE key GLOB 'web_job:*' ORDER BY rowid ASC"
+    ).fetchall()
+    for key, raw_val in job_rows:
+        job = decode_job(raw_val)
+        if key != f"web_job:{job['id']}":
+            raise ValueError("迁移作业编号与历史记录键不一致")
+        conn.execute(
+            """INSERT INTO web_jobs(
+                   job_id, owner, job_type, status, dedup_key, attempt, updated_at, payload_json
+               ) VALUES(?,?,?,?,?,?,?,?)""",
+            (
+                job["id"],
+                job["owner"],
+                job["type"],
+                job["status"],
+                job["dedup_key"] or "",
+                job["attempt"],
+                job["updated_at"],
+                raw_val,
+            ),
+        )
+        conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+
+    # 2. 迁移 interaction:v1:index:* -> interaction_index_states
+    idx_rows = conn.execute(
+        "SELECT key, value, updated_at FROM app_settings WHERE key GLOB ?",
+        (INDEX + "*",),
+    ).fetchall()
+    for key, raw_val, updated_at in idx_rows:
+        sid_str = key.removeprefix(INDEX)
+        if not sid_str.isdecimal():
+            raise ValueError("互动索引场次编号无效")
+        st = IndexState.model_validate_json(raw_val)
+        conn.execute(
+            """INSERT INTO interaction_index_states(
+                   session_id, origin, community, state_json, updated_at
+               ) VALUES(?,?,?,?,?)""",
+            (int(sid_str), st.origin, st.community, raw_val, updated_at),
+        )
+        conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+
+    # 3. 迁移 interaction:v1:event:* -> interaction_events（触发器自动同步写入 fts_search_index）
+    ev_rows = conn.execute(
+        "SELECT key, value FROM app_settings WHERE key GLOB ?",
+        (EVENT + "*",),
+    ).fetchall()
+    for key, raw_val in ev_rows:
+        rest = key.removeprefix(EVENT)
+        parts = rest.split(":", 2)
+        if len(parts) != 3 or not parts[0].isdecimal():
+            raise ValueError("互动事件键无效")
+        sid = int(parts[0])
+        digest = parts[2]
+        rec = EventRecord.model_validate_json(raw_val)
+        if parts[1] != rec.event.id or stable_id(raw_val) != digest:
+            raise ValueError("互动事件编号或摘要与原记录不一致")
+        conn.execute(
+            """INSERT INTO interaction_events(
+                   session_id, event_id, digest, kind, source, actor, uid, upstream,
+                   revision, stamp, record_ord, offset_ord, body_text, record_json
+               ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            build_event_row_params(sid, rec, record_json=raw_val, digest=digest),
+        )
+        conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+
+    # 4. 迁移 interaction:v1:members:* -> interaction_members
+    mem_rows = conn.execute(
+        "SELECT key, value FROM app_settings WHERE key GLOB ?",
+        (MEMBERS + "*",),
+    ).fetchall()
+    for key, raw_val in mem_rows:
+        sid_str = key.removeprefix(MEMBERS)
+        if not sid_str.isdecimal():
+            raise ValueError("互动成员场次编号无效")
+        sid = int(sid_str)
+        members = json.loads(raw_val)
+        if not isinstance(members, dict):
+            raise ValueError("互动成员清单无效")
+        for eid, raw_dig in members.items():
+            if not isinstance(raw_dig, str):
+                raise ValueError("互动成员摘要无效")
+            clean_dig = raw_dig.removeprefix("~")
+            source = conn.execute(
+                "SELECT 1 FROM interaction_events WHERE session_id=? AND event_id=? AND digest=?",
+                (sid, eid, clean_dig),
+            ).fetchone()
+            if source is None:
+                raise ValueError("互动成员缺少匹配的事件记录")
+            conn.execute(
+                """INSERT INTO interaction_members(session_id, event_id, digest, active)
+                   VALUES(?,?,?,?)""",
+                (sid, eid, clean_dig, int(not raw_dig.startswith("~"))),
+            )
+        conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+
+    # 5. 迁移 interaction:v1:edge:* -> interaction_edges
+    edge_rows = conn.execute(
+        "SELECT key, value FROM app_settings WHERE key GLOB ? ORDER BY key ASC",
+        (EDGE + "*",),
+    ).fetchall()
+    for key, raw_val in edge_rows:
+        edge = Edge.model_validate_json(raw_val)
+        edge_key, separator, version = key.removeprefix(EDGE).rpartition(":")
+        if not separator or edge_key != edge.id or not version.isdecimal() or int(version) != edge.version:
+            raise ValueError("互动关系编号或版本与历史记录键不一致")
+        conn.execute(
+            "UPDATE interaction_edges SET is_latest = 0 WHERE edge_id = ? AND is_latest = 1",
+            (edge.id,),
+        )
+        conn.execute(
+            """INSERT INTO interaction_edges(
+                   edge_id, version, source_event_id, target_event_id,
+                   relation, state, at_iso, is_latest, edge_json
+               ) VALUES(?,?,?,?,?,?,?,1,?)""",
+            (
+                edge.id,
+                edge.version,
+                edge.source,
+                edge.target,
+                edge.relation,
+                edge.state,
+                edge.at.isoformat(),
+                raw_val,
+            ),
+        )
+        conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+
+    # 6. 回填既有转写、弹幕与知识库修订至 FTS5 全文索引
+    conn.execute(_INDEX_TRANSCRIPTS)
+    conn.execute(_INDEX_DANMAKU)
+    conn.execute(_INDEX_KNOWLEDGE)
+
+
+def migrate_schema_incremental(
+    db_path: Path | None = None,
+    *,
+    inject_fault: Callable[[sqlite3.Connection], None] | None = None,
+) -> Path:
+    """将受支持的旧版数据库（v6 -> v7）增量升级，升级前自动生成一致性备份快照，失败时原子回滚。"""
+    from app.db import entities  # noqa: F401
+
+    target_path = _db_path() if db_path is None else db_path
+    if not _can_incrementally_migrate_v6(target_path):
+        raise RuntimeError(f"数据库不符合 v6 -> v{CURRENT_SCHEMA_VERSION} 增量迁移前置校验: {target_path}")
+
+    _get_engine().dispose()
+    snapshot_path = target_path.with_name(
+        f"{target_path.stem}_migrate_v6_to_v{CURRENT_SCHEMA_VERSION}_{uuid4().hex[:8]}.bak"
+    )
+    # 迁移及校验的诊断照常发往文件和控制台，避免异步写回尚未通过校验的库。
+    with logger.contextualize(_skip_db=True), _get_engine().connect() as conn:
+        # 在第一条 DDL 前显式开启写事务，读者仍可使用原库，无需替换打开的文件。
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        if not _can_incrementally_migrate_v6(target_path, conn):
+            raise RuntimeError(f"等待写锁期间数据库状态已改变: {target_path}")
+        raw_conn = conn.connection.driver_connection
+        if not isinstance(raw_conn, sqlite3.Connection):
+            raise RuntimeError("增量迁移需要 SQLite 连接")
+        # 从独立读连接备份已提交状态，避免让持有写锁的连接备份自身。
+        with closing(sqlite3.connect(target_path)) as src_conn, closing(sqlite3.connect(snapshot_path)) as bak_conn:
+            src_conn.backup(bak_conn)
+        logger.info("Schema 增量迁移前已生成自动快照备份: {}", snapshot_path)
+
+        try:
+            SQLModel.metadata.create_all(conn)
+            ensure_fts5_schema(conn)
+            _migrate_v6_to_v7_data(raw_conn)
+            if inject_fault is not None:
+                inject_fault(raw_conn)
+            conn.exec_driver_sql(
+                "UPDATE schema_meta SET schema_version = ?, schema_fingerprint = ? WHERE id = 1",
+                (CURRENT_SCHEMA_VERSION, compute_schema_fingerprint()),
+            )
+            if not validate_schema(conn):
+                raise RuntimeError("增量迁移后 Schema 完整性或指纹校验未通过")
+            conn.commit()
+        except (SQLAlchemyError, sqlite3.Error, ValueError, RuntimeError, OSError) as exc:
+            conn.rollback()
+            logger.error("Schema v6 -> v{} 增量迁移失败，已回滚，快照保留于 {}", CURRENT_SCHEMA_VERSION, snapshot_path)
+            raise RuntimeError(f"Schema 增量迁移失败并已原子回滚至原库状态: {exc}") from exc
+
+    logger.info("Schema 增量迁移完成: v6 -> v{} (备份保留于 {})", CURRENT_SCHEMA_VERSION, snapshot_path)
+    return snapshot_path
 
 
 # ── db reset 命令 ─────────────────────────────────────────
@@ -691,7 +1186,8 @@ def _replace_database(path: Path, *, backup: bool) -> None:
         with ExitStack() as restore:
             for item in sidecars:
                 if item.exists():
-                    saved = item.with_name(backup_path.name + item.name[len(path.name) :])
+                    destination = path.parent if backup else Path(directory)
+                    saved = destination / (backup_path.name + item.name[len(path.name) :])
                     item.replace(saved)
                     restore.callback(saved.replace, item)
             staged.replace(path)

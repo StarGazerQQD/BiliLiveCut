@@ -90,6 +90,13 @@ it("reloads the preview and waveform for the same bounds and restores the clip o
   const { video, fetcher, close } = await editor();
   const original = video();
   expect(original).toHaveAttribute("src", "/api/clips/42/video");
+  await waitFor(() =>
+    expect(
+      fetcher.mock.calls.some(
+        ([path]) => path.includes("/waveform?") && path.includes("clip_id=42"),
+      ),
+    ).toBe(true),
+  );
   await userEvent.click(screen.getByRole("button", { name: "移动 3 秒" }));
   await waitFor(() =>
     expect(video()?.getAttribute("src")).toMatch(

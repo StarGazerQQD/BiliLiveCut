@@ -144,19 +144,17 @@ def main() -> int:  # noqa: D103
             print(f"{RED}  5/9 Payload contract FAIL: ZIP={zf_cnt} MF={mf_cnt} files={mf_entries}{RESET}")
             payload_ok = False
 
-        abi = m["python_abi"]
         required_native = {
-            f"app/accelerators/_c_speedups.{abi}-win_amd64.pyd",
-            f"app/accelerators/_cython_speedups.{abi}-win_amd64.pyd",
-            f"app/accelerators/_repeat_speedups.{abi}-win_amd64.pyd",
-            f"app/accelerators/_rust_speedups.{abi}-win_amd64.pyd",
+            "app/accelerators/_rust_speedups.abi3.pyd",
             "app/accelerators/licenses/libsais-LICENSE.txt",
         }
         missing_native = sorted(required_native - entries)
         if missing_native:
             print(f"{RED}  5/9 Payload native contract FAIL: missing={missing_native}{RESET}")
             payload_ok = False
-        foreign_native = sorted(name for name in entries if name.endswith((".so", ".dll")))
+        foreign_native = sorted(
+            name for name in entries - required_native if name.lower().endswith((".pyd", ".so", ".dll"))
+        )
         if foreign_native:
             print(f"{RED}  5/9 Payload native contract FAIL: foreign={foreign_native}{RESET}")
             payload_ok = False

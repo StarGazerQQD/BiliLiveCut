@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import wave
@@ -64,14 +65,25 @@ class ASRCheckpoint:
         check_cancelled: Callable[[], None],
         *,
         vocabulary: str | None = None,
+        pcm: bytes | None = None,
     ) -> None:
         self.lease = lease
         audio_hash = hashlib.sha256()
-        with wave.open(audio_path, "rb") as audio:
-            audio_hash.update(str(audio.getparams()).encode())
-            while block := audio.readframes(65536):
+        if pcm is None:
+            with wave.open(audio_path, "rb") as audio:
+                audio_hash.update(str(audio.getparams()).encode())
+                while block := audio.readframes(65536):
+                    check_cancelled()
+                    audio_hash.update(block)
+        else:
+            # 复用历史 WAV 断点的参数摘要，仅在内存构造头部。
+            with wave.open(io.BytesIO(), "wb") as header:
+                header.setparams((1, 2, 16000, len(pcm) // 2, "NONE", "not compressed"))
+                audio_hash.update(str(header.getparams()).encode())
+            view = memoryview(pcm)
+            for offset in range(0, len(view), 131072):
                 check_cancelled()
-                audio_hash.update(block)
+                audio_hash.update(view[offset : offset + 131072])
         primary = settings_payload["asr_primary"]
         selected: dict[str, str] = {}
         if primary == "funasr_nano":

@@ -35,6 +35,51 @@ from app.pipeline.render_checkpoint import render_input_fingerprint, save_checkp
 from app.pipeline.workers import render
 
 
+def test_checkpoint_keeps_container_duration_without_masking_short_video(tmp_path: Path) -> None:
+    from app.clipping.core import _checked_render
+    from app.core.config import settings
+    from app.pipeline.render_checkpoint import MediaFacts
+
+    path = tmp_path / "old-checkpoint.mp4"
+    subprocess.run(
+        [
+            settings.ffmpeg_path,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=96x64:r=10:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=2.5:sample_rate=16000",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    original = MediaFacts(
+        sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        size=path.stat().st_size,
+        duration=2.5,
+        width=96,
+        height=64,
+    )
+    assert verify_media(str(path), original).facts == original
+    assert verify_media(str(path)).facts.duration == 2.0
+    for change in ({"duration": 2.4}, {"sha256": "0" * 64}):
+        with pytest.raises(ValueError, match="不一致"):
+            verify_media(str(path), original.model_copy(update=change))
+    with pytest.raises(ValueError, match="视频时长不足"):
+        _checked_render(path, 2.5)
+
+
 def write_media_pair(path: Path, color: str = "blue") -> None:
     from app.core.config import settings
 
@@ -576,9 +621,12 @@ def test_real_render_compute_and_recovery_keep_media_checks_outside_write_transa
         write_transactions.discard(connection)
 
     popen = subprocess.Popen
+    batches: list[list[str]] = []
 
     def observe_process(*args: Any, **kwargs: Any) -> subprocess.Popen:
         assert not write_transactions
+        if args and "rawvideo" in args[0] and "gray" in args[0]:
+            batches.append(list(args[0]))
         return popen(*args, **kwargs)
 
     # 只在 OS 边界观察，仍启动真实 FFmpeg/ffprobe。
@@ -589,10 +637,16 @@ def test_real_render_compute_and_recovery_keep_media_checks_outside_write_transa
     try:
         result = render.render_compute(lease)
         assert "error" not in result and result["width"] == 96 and result["height"] == 64
+        assert any(cmd.count("-ss") > 1 for cmd in batches)
+        assert result["cover_path"] and Path(result["cover_path"]).is_file()
         render.commit_render(lease, result, 1)
         with get_session() as db:
             task = db.get(SegmentTask, lease.task_id)
             assert task.stage == TaskStatus.RENDERED
+            variant = db.exec(select(ClipVariant)).one()
+            assert variant.start_ts.isoformat() == result["start_ts"]
+            assert variant.end_ts.isoformat() == result["end_ts"]
+            assert len(variant.file_hash) == 64
             task.stage, task.claimed_by, task.lease_token = TaskStatus.RENDERING, "next-worker", "next-lease"
             db.add(task)
         assert render.resume_render(TaskLease(lease.task_id, "next-worker", "next-lease", TaskStatus.RENDERING))

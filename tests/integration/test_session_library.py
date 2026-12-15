@@ -62,6 +62,21 @@ def add_items(db: Session, session_id: int, seq: int, *, auxiliary: str | None =
     return transcript.id, clip.id, candidate.id
 
 
+def test_clip_list_returns_creation_time_and_unknown_size(temp_db: None) -> None:
+    from contextlib import closing
+
+    from app.web.main import app
+
+    with get_session() as db:
+        sid = add_session(db, 1)
+        _, cid, _ = add_items(db, sid, 0)
+        stamp = db.get_one(FinalClip, cid).created_at
+    with closing(TestClient(app)) as client:
+        clip = client.get(f"/api/clips?session_id={sid}").json()[0]
+        assert clip["file_size"] is None
+        assert datetime.fromisoformat(clip["created_at"]) == stamp
+
+
 def test_library_pages_cover_more_than_200_records_without_renumbering(temp_db: None) -> None:
     from app.web.main import app
 
@@ -115,6 +130,41 @@ def test_search_filters_actual_refined_text_and_status_before_paging(temp_db: No
             "/api/clips", params={"session_id": sid, "status": "ready", "q": "目标简介", "limit": 1}
         ).json()
         assert len(clips) == 1 and clips[0]["id"] == clip_id and clips[0]["display_number"] == 1
+
+
+def test_recording_list_distinguishes_stopped_and_active_sessions(temp_db: None) -> None:
+    from contextlib import closing
+
+    from app.db.entities import SessionStatus
+    from app.web.main import app
+
+    ended = datetime(2026, 1, 2, 13, 14, 15, tzinfo=UTC)
+    with get_session() as db:
+        stopped_id = add_session(db, 1)
+        stopped = db.get_one(RecordingSession, stopped_id)
+        stopped.status = SessionStatus.STOPPED
+        stopped.ended_at = ended
+        active_id = add_session(db, 2)
+        db.get_one(RecordingSession, active_id).status = SessionStatus.RECORDING
+    with closing(TestClient(app)) as client:
+        rows = {row["id"]: row for row in client.get("/api/recording").json()}
+        assert datetime.fromisoformat(rows[stopped_id]["ended_at"]) == ended
+        assert rows[active_id]["ended_at"] is None
+
+
+def test_recording_and_history_keep_sessions_without_room(temp_db: None) -> None:
+    from app.web.main import app
+
+    with get_session() as db:
+        known = add_session(db, 1)
+        db.add(RecordingSession(id=99, room_id=9999))
+    with TestClient(app) as client:
+        for route, key in (("/api/recording", "id"), ("/api/sessions/history", "session_id")):
+            response = client.get(route)
+            assert response.status_code == 200
+            rows = {row[key]: row for row in response.json()}
+            assert rows[known]["platform"] == "local"
+            assert rows[99]["platform"] is None
 
 
 def test_session_cards_paginate_and_preserve_all_orphan_cases(temp_db: None) -> None:

@@ -51,12 +51,54 @@ def _configure_console_encoding() -> None:
 
 
 def _extension_suffix() -> str:
-    """未启用 abi3 的扩展必须使用构建解释器的完整 ABI 后缀。"""
+    """返回构建解释器的完整 ABI 扩展后缀。"""
     suffix = sysconfig.get_config_var("EXT_SUFFIX")
     ending = ".pyd" if sys.platform == "win32" else ".so"
     if not isinstance(suffix, str) or not suffix.endswith(ending) or suffix == ending:
         raise RuntimeError(f"无法确定 Rust 扩展 ABI 后缀，EXT_SUFFIX={suffix!r}")
     return suffix
+
+
+def abi3_extension_suffix(platform: str | None = None) -> str:
+    """返回 Python 3.11+ Stable ABI (``abi3-py311``) 单二进制跨版本扩展后缀。"""
+    current_platform = sys.platform if platform is None else platform
+    return ".abi3.pyd" if current_platform == "win32" else ".abi3.so"
+
+
+_LEGACY_NATIVE_PREFIXES = (
+    "_c_speedups.",
+    "_speedups.",
+    "_repeat_speedups.",
+    "_cython_speedups.",
+)
+
+
+def prune_stale_native_artifacts(
+    destination_dir: Path,
+    *,
+    keep_names: set[str] | None = None,
+) -> list[Path]:
+    """清理升级目录中遗留的旧多构建链扩展与过时 ABI 二进制，根除升级残留错配。"""
+    if not destination_dir.is_dir():
+        return []
+    keep = set(keep_names or ())
+    removed: list[Path] = []
+    for entry in sorted(destination_dir.iterdir()):
+        if not entry.is_file():
+            continue
+        name = entry.name
+        lower = name.lower()
+        if not (lower.endswith(".pyd") or lower.endswith(".so")):
+            continue
+        if name in keep:
+            continue
+        if lower in {"_rust_speedups.pyd", "_rust_speedups.so"} or lower.startswith(_LEGACY_NATIVE_PREFIXES):
+            entry.unlink(missing_ok=True)
+            removed.append(entry)
+        elif keep and lower.startswith("_rust_speedups."):
+            entry.unlink(missing_ok=True)
+            removed.append(entry)
+    return removed
 
 
 def _library_filename(platform: str | None = None) -> str:
@@ -67,6 +109,15 @@ def _library_filename(platform: str | None = None) -> str:
     if current_platform == "darwin":
         return "lib_rust_speedups.dylib"
     return "lib_rust_speedups.so"
+
+
+def _report(message: str) -> None:
+    """兼容 setuptools 直接调用，保留宿主的输出编码和真实构建错误。"""
+    line = f"  [build_rust] {message}"
+    try:
+        print(line)
+    except UnicodeEncodeError:
+        print(line.encode("ascii", errors="backslashreplace").decode("ascii"))
 
 
 def check_rust() -> bool:
@@ -83,17 +134,17 @@ def check_rust() -> bool:
             errors="replace",
             timeout=15,
         )
-        if r.returncode == 0:
-            print(f"  [build_rust] Rust 环境: {r.stdout.strip()}")
-            return True
-        print(f"  [build_rust] cargo 返回码非零: {r.stderr.strip()}")
-        return False
     except FileNotFoundError:
-        print("  [build_rust] 未检测到 cargo 命令。安装 Rust: https://rustup.rs")
+        _report("未检测到 cargo 命令。安装 Rust: https://rustup.rs")
         return False
-    except Exception as exc:
-        print(f"  [build_rust] 检测 cargo 异常: {exc}")
+    except (OSError, subprocess.SubprocessError) as exc:
+        _report(f"检测 cargo 异常: {exc}")
         return False
+    if r.returncode:
+        _report(f"cargo 返回码非零 ({r.returncode}): {r.stderr.strip()}")
+        return False
+    _report(f"Rust 环境: {r.stdout.strip()}")
+    return True
 
 
 def _cargo_home(env: dict[str, str]) -> Path:
@@ -152,20 +203,29 @@ def _build_environment() -> dict[str, str]:
     return env
 
 
-def build() -> bool:
+def build(
+    target_dir: Path | None = None,
+    *,
+    abi3: bool = False,
+    prune_stale: bool = False,
+) -> bool:
     """编译 Rust 扩展并复制到目标目录。
 
+    :param target_dir: 可选输出目录；省略时写入默认 ``app/accelerators``。
+    :param abi3: 为 True 时输出跨 Python 3.11+ 通用的 ``.abi3.pyd`` / ``.abi3.so`` 文件名。
+    :param prune_stale: 为 True 时一并清理目标目录中旧多语言扩展与不匹配的旧 ABI 产物。
     :returns: True 如果编译成功。
     """
+    destination_dir = TARGET_DIR if target_dir is None else Path(target_dir)
     if not RUST_SRC.is_dir():
-        print(f"  [build_rust] 错误: 源码目录不存在 {RUST_SRC}")
+        _report(f"错误: 源码目录不存在 {RUST_SRC}")
         return False
 
     if not (RUST_SRC / "Cargo.toml").exists():
-        print("  [build_rust] 错误: 缺少 Cargo.toml")
+        _report("错误: 缺少 Cargo.toml")
         return False
 
-    print(f"  [build_rust] 编译 Rust 扩展 ({RUST_SRC})…")
+    _report(f"编译 Rust 扩展 ({RUST_SRC})…")
 
     # 仅按当前受支持解释器编译，不绕过 PyO3 的版本检查。
     env = _build_environment()
@@ -178,24 +238,28 @@ def build() -> bool:
         env=env,
     )
     if result.returncode != 0:
-        print(f"  [build_rust] 编译失败 (cargo exit={result.returncode})")
+        _report(f"编译失败 (cargo exit={result.returncode})")
         return False
 
-    print("  [build_rust] 编译成功")
+    _report("编译成功")
 
     # 使用精确文件名，不接受旧平台产物或 Cargo 生成的 .d 文本清单。
-    ext = _extension_suffix()
+    ext = abi3_extension_suffix() if abi3 else _extension_suffix()
     target = RUST_SRC / (env.get("CARGO_TARGET_DIR") or "target")
     src = target / "release" / _library_filename()
     if not src.is_file():
-        print(f"  [build_rust] 错误: 未找到编译产物 {src.name}")
+        _report(f"错误: 未找到编译产物 {src.name}")
         return False
 
-    dst = TARGET_DIR / f"_rust_speedups{ext}"
-    TARGET_DIR.mkdir(parents=True, exist_ok=True)
+    dst = destination_dir / f"_rust_speedups{ext}"
+    destination_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dst)
-    print(f"  [build_rust] 复制: {src.name} → {dst}")
-    print("  [build_rust] Rust 扩展已就绪 [OK]")
+    for legacy in ("_rust_speedups.pyd", "_rust_speedups.so"):
+        (destination_dir / legacy).unlink(missing_ok=True)
+    if prune_stale:
+        prune_stale_native_artifacts(destination_dir, keep_names={dst.name})
+    _report(f"复制: {src.name} → {dst}")
+    _report("Rust 扩展已就绪 [OK]")
     return True
 
 
@@ -218,7 +282,19 @@ def main() -> int:
         print("  项目将自动使用 app.accelerators.python_fallback 的纯 Python 实现。")
         return 1
 
-    if not build():
+    target_override: Path | None = None
+    use_abi3 = "--abi3" in sys.argv
+    prune_stale = "--prune-stale" in sys.argv
+    for idx, arg in enumerate(sys.argv[1:], start=1):
+        if arg == "--target-dir":
+            if idx + 1 >= len(sys.argv):
+                print("  [build_rust] 错误: --target-dir 需要路径参数")
+                return 1
+            target_override = Path(sys.argv[idx + 1])
+        elif arg.startswith("--target-dir="):
+            target_override = Path(arg.split("=", 1)[1])
+
+    if not build(target_override, abi3=use_abi3, prune_stale=prune_stale):
         return 1
 
     print("\n  [build_rust] 完成。启动项目即可享受 Rust 加速。")

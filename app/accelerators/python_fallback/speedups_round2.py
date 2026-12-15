@@ -613,3 +613,605 @@ def review_text_statistics(text: str, hotwords: list[str] | None = None) -> tupl
         if conflict is not None:
             break
     return unique, garbled, conflict
+
+
+def pcm16_waveform_peaks(raw: bytes, resolution: int) -> list[float]:
+    """按指定分辨率分桶提取小端 PCM16 归一化波形峰值（4 位小数偶数舍入）。"""
+    if resolution <= 0:
+        return []
+    sample_count = len(raw) // 2
+    if sample_count < resolution:
+        return [0.0] * resolution
+    samples = array("h", raw[: sample_count * 2])
+    if sys.byteorder != "little":
+        samples.byteswap()
+    peaks: list[float] = []
+    for i in range(resolution):
+        start = i * sample_count // resolution
+        end = (i + 1) * sample_count // resolution
+        max_val = max((abs(v) for v in samples[start:end]), default=0)
+        peaks.append(round(max_val / 32768.0, 4))
+    return peaks
+
+
+class PcmStreamAccumulator:
+    """纯 Python 流式 PCM16 帧 RMS 累加参考实现，支持任意奇偶字节分块输入。"""
+
+    def __init__(self, hop_samples: int) -> None:
+        if hop_samples <= 0:
+            raise ValueError("hop_samples 必须大于 0")
+        self._hop = int(hop_samples)
+        self._pending: bytes = b""
+        self._cur_sq = 0
+        self._cur_cnt = 0
+        self._total = 0
+        self._rms_f32 = array("f")
+        self._finished = False
+
+    def feed(self, chunk: bytes) -> None:
+        """喂入一段原始 s16le 字节流并增量累加帧平方和。"""
+        if self._finished:
+            raise ValueError("PcmStreamAccumulator 已完成，不能继续写入")
+        if not chunk:
+            return
+        data = self._pending + chunk if self._pending else chunk
+        if len(data) % 2:
+            self._pending = data[-1:]
+            data = data[:-1]
+        else:
+            self._pending = b""
+        if not data:
+            return
+        samples = array("h", data)
+        if sys.byteorder != "little":
+            samples.byteswap()
+        idx = 0
+        n = len(samples)
+        hop = self._hop
+        while idx < n:
+            need = hop - self._cur_cnt
+            take = min(n - idx, need)
+            sub = samples[idx : idx + take]
+            self._cur_sq += sum(v * v for v in sub)
+            self._cur_cnt += take
+            self._total += take
+            idx += take
+            if self._cur_cnt == hop:
+                mean_sq = self._cur_sq / (hop * 1073741824.0)
+                self._rms_f32.append(math.sqrt(float(array("f", [mean_sq])[0]) + 1e-12))
+                self._cur_sq = 0
+                self._cur_cnt = 0
+
+    def finish(self) -> tuple[int, bytes]:
+        """结束流式输入并返回总采样数及紧凑小端 float32 帧 RMS 字节。"""
+        if self._finished:
+            raise ValueError("PcmStreamAccumulator.finish() 不可重复调用")
+        self._finished = True
+        if self._pending:
+            raise ValueError("解码得到不完整的 PCM16 采样")
+        if 0 < self._total < self._hop and len(self._rms_f32) == 0:
+            mean_sq = self._cur_sq / (self._cur_cnt * 1073741824.0)
+            self._rms_f32.append(math.sqrt(float(array("f", [mean_sq])[0]) + 1e-12))
+        out = array("f", self._rms_f32)
+        if sys.byteorder != "little":
+            out.byteswap()
+        return self._total, out.tobytes()
+
+
+def grayscale_frame_metrics(pixels: bytes, width: int, height: int) -> tuple[float, float]:
+    """计算单帧 8-bit 灰度裸图的平均亮度与 3×3 拉普拉斯方差（Reflect-101 边界）。"""
+    import numpy as np
+
+    if width <= 0 or height <= 0:
+        raise ValueError("width 与 height 必须大于 0")
+    expected = width * height
+    if len(pixels) != expected:
+        raise ValueError(f"灰度帧字节长度不匹配：期望 {expected}，实际 {len(pixels)}")
+    arr = np.frombuffer(pixels, dtype=np.uint8).reshape(height, width).astype(np.int64)
+    y_idx = [1 if height > 1 else 0, *range(height), height - 2 if height > 1 else 0]
+    x_idx = [1 if width > 1 else 0, *range(width), width - 2 if width > 1 else 0]
+    p = arr[y_idx, :][:, x_idx]
+    lap = (
+        p[0:height, 1 : width + 1]
+        + p[2 : height + 2, 1 : width + 1]
+        + p[1 : height + 1, 0:width]
+        + p[1 : height + 1, 2 : width + 2]
+        - 4 * p[1 : height + 1, 1 : width + 1]
+    )
+    total = float(expected)
+    brightness = float(arr.sum()) / total
+    mean_lap = float(lap.sum()) / total
+    variance = max(0.0, float((lap * lap).sum()) / total - mean_lap * mean_lap)
+    return brightness, variance
+
+
+def batch_grayscale_frame_metrics(raw_stream: bytes, width: int, height: int) -> list[tuple[float, float]]:
+    """批量计算连续 8-bit 灰度裸帧流的亮度与 3×3 拉普拉斯方差。"""
+    if width <= 0 or height <= 0:
+        raise ValueError("width 与 height 必须大于 0")
+    frame_bytes = width * height
+    if len(raw_stream) % frame_bytes != 0:
+        raise ValueError(f"裸帧流总字节 {len(raw_stream)} 不是单帧大小 {frame_bytes} 的整数倍")
+    if not raw_stream:
+        return []
+    return [
+        grayscale_frame_metrics(raw_stream[offset : offset + frame_bytes], width, height)
+        for offset in range(0, len(raw_stream), frame_bytes)
+    ]
+
+
+def danmaku_center_weighted_rate(
+    offsets_s: Sequence[float],
+    values: Sequence[float],
+    center_s: float,
+    window_seconds: float,
+    radius_s: float = 30.0,
+    peak_weight: float = 3.0,
+) -> float:
+    """计算高光候选窗口中心分段线性加权弹幕速率。"""
+    if window_seconds <= 0.0 or not math.isfinite(window_seconds):
+        return 0.0
+    size = min(len(offsets_s), len(values))
+    if size == 0:
+        return 0.0
+    weighted_sum = 0.0
+    span = peak_weight - 1.0
+    for i in range(size):
+        dist = abs(float(offsets_s[i]) - center_s)
+        w = 1.0 + span * (1.0 - dist / radius_s) if radius_s > 0.0 and dist <= radius_s else 1.0
+        weighted_sum += float(values[i]) * w
+    return weighted_sum / window_seconds
+
+
+_SOA_BIT_DM_COUNT = 1 << 0
+_SOA_BIT_DM_USERS = 1 << 1
+_SOA_BIT_DM_REP = 1 << 2
+_SOA_BIT_DM_INT = 1 << 3
+_SOA_BIT_DM_EMO = 1 << 4
+_SOA_BIT_AUD_MEAN = 1 << 5
+_SOA_BIT_AUD_PEAK = 1 << 6
+_SOA_BIT_AUD_CHG = 1 << 7
+_SOA_BIT_AUD_SIL = 1 << 8
+_SOA_BIT_AUD_LOC = 1 << 9
+_SOA_BIT_SV_INT = 1 << 10
+_SOA_BIT_ASR_TEXT = 1 << 11
+_SOA_BIT_ASR_KW = 1 << 12
+_SOA_BIT_ASR_RATE = 1 << 13
+_SOA_BIT_TREND = 1 << 14
+
+_SOA_HEAT_WEIGHTS = (0.38, 0.32, 0.15, 0.10, 0.05)
+_SOA_CLIP_WEIGHTS = (0.25, 0.20, 0.15, 0.30, 0.10)
+_SOA_SEM_WEIGHTS = (0.70, 0.15, 0.15)
+
+
+def _clamp01(value: float) -> float:
+    return 0.0 if value < 0.0 else (1.0 if value > 1.0 else value)
+
+
+def _soa_dynamic_weighted(scores: Sequence[float | None], weights: Sequence[float]) -> tuple[float, float]:
+    total_w = 0.0
+    avail_w = 0.0
+    weighted = 0.0
+    for opt_s, raw_w in zip(scores, weights, strict=True):
+        w = max(0.0, raw_w)
+        total_w += w
+        if opt_s is not None and math.isfinite(opt_s) and w > 0.0:
+            avail_w += w
+            weighted += _clamp01(opt_s) * w
+    if total_w <= 0.0 or avail_w <= 0.0:
+        return 0.0, 0.0
+    return _clamp01(weighted / avail_w), _clamp01(avail_w / total_w)
+
+
+def _soa_weighted_dm_avg(
+    indices: Sequence[int],
+    valid_mask: Sequence[int],
+    bit: int,
+    values: Sequence[float],
+    counts: Sequence[float],
+) -> float:
+    weighted = 0.0
+    total = 0.0
+    for idx in indices:
+        if not (valid_mask[idx] & bit):
+            continue
+        w = max(1.0, counts[idx])
+        weighted += values[idx] * w
+        total += w
+    return weighted / total if total > 0.0 else 0.0
+
+
+def detect_hotspot_ticks_soa(
+    valid_mask: Sequence[int],
+    dm_count: Sequence[float],
+    dm_users: Sequence[float],
+    dm_rep: Sequence[float],
+    dm_int: Sequence[float],
+    dm_emo: Sequence[float],
+    rep_msg_ids: Sequence[Sequence[int]],
+    msg_vocab_size: int,
+    aud_mean: Sequence[float],
+    aud_peak: Sequence[float],
+    aud_chg: Sequence[float],
+    aud_sil: Sequence[float],
+    aud_loc: Sequence[float],
+    sv_int: Sequence[float],
+    asr_texts: Sequence[str | None],
+    asr_kw: Sequence[float],
+    asr_rate: Sequence[float],
+    trend: Sequence[float],
+    baseline_count: int,
+    tick_count: int,
+    min_baseline_buckets: int,
+    detection_threshold: float,
+) -> list[
+    tuple[
+        tuple[int, int],
+        tuple[float | None, float | None, float | None, float | None, float | None],
+        tuple[float, float, float, float, float],
+        tuple[float, float, float],
+    ]
+]:
+    """面向过程 SoA 列式热点扫描参考实现（与 Rust `hotspot_soa.rs` 严格同语义）。"""
+    _ = msg_vocab_size
+    n = len(valid_mask)
+    if tick_count <= 0:
+        raise ValueError("tick_count 必须大于 0")
+    columns = (
+        dm_count,
+        dm_users,
+        dm_rep,
+        dm_int,
+        dm_emo,
+        rep_msg_ids,
+        aud_mean,
+        aud_peak,
+        aud_chg,
+        aud_sil,
+        aud_loc,
+        sv_int,
+        asr_texts,
+        asr_kw,
+        asr_rate,
+        trend,
+    )
+    if any(len(col) != n for col in columns):
+        raise ValueError("SoA 列长度不一致")
+    if n <= min_baseline_buckets:
+        return []
+
+    bucket_lex: list[set[str]] = []
+    bucket_ent: list[set[str]] = []
+    asr_nonempty: list[bool] = []
+    for i in range(n):
+        if not (valid_mask[i] & _SOA_BIT_ASR_TEXT) or asr_texts[i] is None:
+            bucket_lex.append(set())
+            bucket_ent.append(set())
+            asr_nonempty.append(False)
+            continue
+        stripped = (asr_texts[i] or "").strip()
+        if not stripped:
+            bucket_lex.append(set())
+            bucket_ent.append(set())
+            asr_nonempty.append(False)
+            continue
+        lex, ent = novelty_features(stripped)
+        bucket_lex.append(lex)
+        bucket_ent.append(ent)
+        asr_nonempty.append(True)
+
+    out: list[
+        tuple[
+            tuple[int, int],
+            tuple[float | None, float | None, float | None, float | None, float | None],
+            tuple[float, float, float, float, float],
+            tuple[float, float, float],
+        ]
+    ] = []
+    for index in range(min_baseline_buckets, n, tick_count):
+        cur_end = min(index + tick_count, n)
+        if cur_end <= index:
+            break
+        base_start = max(0, index - baseline_count)
+        base_len = index - base_start
+        if base_len < min_baseline_buckets:
+            continue
+        cur_len = cur_end - index
+
+        observed_cur = [i for i in range(index, cur_end) if valid_mask[i] & _SOA_BIT_DM_COUNT]
+        if not observed_cur:
+            dm_score: float | None = None
+        else:
+            scale = float(len(observed_cur))
+            history_base = [j for j in range(base_start, index) if valid_mask[j] & _SOA_BIT_DM_COUNT]
+            users_cur = [dm_users[i] for i in observed_cur if valid_mask[i] & _SOA_BIT_DM_USERS]
+            burst = 0.0
+            if len(history_base) >= min_baseline_buckets:
+                cur_dm_sum = sum(dm_count[i] for i in observed_cur)
+                count_hist = [dm_count[j] * scale for j in history_base]
+                user_hist = [dm_users[j] * len(users_cur) for j in history_base if valid_mask[j] & _SOA_BIT_DM_USERS]
+                vel_score = 0.0
+                if base_len >= cur_len and all(
+                    valid_mask[k] & _SOA_BIT_DM_COUNT for k in range(index - cur_len, cur_end)
+                ):
+                    prior = sum(dm_count[k] for k in range(index - cur_len, index))
+                    delta = cur_dm_sum - prior
+                    vel_score = _clamp01((max(0.0, delta) / max(1.0, prior)) / 2.0)
+                burst = max(
+                    robust_relative_uplift(cur_dm_sum, count_hist),
+                    robust_relative_uplift(sum(users_cur), user_hist)
+                    if users_cur and len(user_hist) >= min_baseline_buckets
+                    else 0.0,
+                    vel_score,
+                )
+            rep = _soa_weighted_dm_avg(observed_cur, valid_mask, _SOA_BIT_DM_REP, dm_rep, dm_count)
+            inten = _soa_weighted_dm_avg(observed_cur, valid_mask, _SOA_BIT_DM_INT, dm_int, dm_count)
+            emo = _soa_weighted_dm_avg(observed_cur, valid_mask, _SOA_BIT_DM_EMO, dm_emo, dm_count)
+            dm_score = _clamp01(burst * 0.70 + ((rep + inten + emo) / 3.0) * 0.30)
+
+        cur_aud_means = [aud_mean[i] for i in range(index, cur_end) if valid_mask[i] & _SOA_BIT_AUD_MEAN]
+        if not cur_aud_means:
+            audio_score: float | None = None
+        else:
+            base_means = [aud_mean[j] for j in range(base_start, index) if valid_mask[j] & _SOA_BIT_AUD_MEAN]
+            if not base_means:
+                audio_score = 0.0
+            else:
+                cur_mean = sum(cur_aud_means) / len(cur_aud_means)
+                cur_peak = max(aud_peak[i] if valid_mask[i] & _SOA_BIT_AUD_PEAK else 0.0 for i in range(index, cur_end))
+                cur_chg = max(aud_chg[i] if valid_mask[i] & _SOA_BIT_AUD_CHG else 0.0 for i in range(index, cur_end))
+                cur_loc = max(aud_loc[i] if valid_mask[i] & _SOA_BIT_AUD_LOC else 0.0 for i in range(index, cur_end))
+                base_peaks = [aud_peak[j] for j in range(base_start, index) if valid_mask[j] & _SOA_BIT_AUD_PEAK]
+                base_chgs = [aud_chg[j] for j in range(base_start, index) if valid_mask[j] & _SOA_BIT_AUD_CHG]
+                base_locs = [aud_loc[j] for j in range(base_start, index) if valid_mask[j] & _SOA_BIT_AUD_LOC]
+                cur_sil = [aud_sil[i] for i in range(index, cur_end) if valid_mask[i] & _SOA_BIT_AUD_SIL]
+                base_sil = [
+                    aud_sil[j]
+                    for j in range(base_start, index)
+                    if (valid_mask[j] & _SOA_BIT_AUD_SIL) and math.isfinite(aud_sil[j])
+                ]
+                sil_change = (
+                    _clamp01(abs((sum(cur_sil) / len(cur_sil)) - float(median(base_sil))) * 2.0)
+                    if cur_sil and base_sil
+                    else 0.0
+                )
+                audio_score = _clamp01(
+                    robust_relative_uplift(cur_mean, base_means) * 0.25
+                    + robust_relative_uplift(cur_peak, base_peaks) * 0.30
+                    + robust_relative_uplift(cur_chg, base_chgs) * 0.20
+                    + robust_relative_uplift(cur_loc, base_locs) * 0.15
+                    + sil_change * 0.10
+                )
+
+        sv_vals = [sv_int[i] for i in range(index, cur_end) if valid_mask[i] & _SOA_BIT_SV_INT]
+        sv_score: float | None = max(sv_vals) if sv_vals else None
+
+        sem_novelty = 0.0
+        topic_chg = 0.0
+        ent_chg = 0.0
+        if not any(valid_mask[i] & _SOA_BIT_ASR_TEXT for i in range(index, cur_end)):
+            asr_score: float | None = None
+        else:
+            sem_novelty, topic_chg, ent_chg = novelty_from_features(
+                set().union(*(bucket_lex[i] for i in range(index, cur_end))),
+                set().union(*(bucket_lex[j] for j in range(base_start, index))),
+                set().union(*(bucket_ent[i] for i in range(index, cur_end))),
+                set().union(*(bucket_ent[j] for j in range(base_start, index))),
+            )
+            if not any(asr_nonempty[i] for i in range(index, cur_end)):
+                asr_score = 0.0
+            else:
+                kw_score = max(asr_kw[i] if valid_mask[i] & _SOA_BIT_ASR_KW else 0.0 for i in range(index, cur_end))
+                cur_rate = (
+                    sum(asr_rate[i] if valid_mask[i] & _SOA_BIT_ASR_RATE else 0.0 for i in range(index, cur_end))
+                    / cur_len
+                )
+                base_rates = [asr_rate[j] for j in range(base_start, index) if valid_mask[j] & _SOA_BIT_ASR_RATE]
+                rate_uplift = robust_relative_uplift(cur_rate, base_rates)
+                asr_score = _clamp01(
+                    sem_novelty * 0.25 + kw_score * 0.25 + ent_chg * 0.15 + topic_chg * 0.20 + rate_uplift * 0.15
+                )
+
+        tr_vals = [trend[i] for i in range(index, cur_end) if valid_mask[i] & _SOA_BIT_TREND]
+        tr_score: float | None = max(tr_vals) if tr_vals else None
+
+        modalities = (dm_score, audio_score, sv_score, asr_score, tr_score)
+        heat_score, evidence_coverage = _soa_dynamic_weighted(modalities, _SOA_HEAT_WEIGHTS)
+        clip_score, _ = _soa_dynamic_weighted(modalities, _SOA_CLIP_WEIGHTS)
+
+        dm_sem_score: float | None = None
+        if observed_cur:
+            msgs = [mid for i in observed_cur for mid in rep_msg_ids[i]]
+            if msgs:
+                uniq_ratio = len(set(msgs)) / len(msgs)
+                inten = _soa_weighted_dm_avg(observed_cur, valid_mask, _SOA_BIT_DM_INT, dm_int, dm_count)
+                dm_sem_score = _clamp01(uniq_ratio * 0.40 + inten * 0.60)
+
+        semantic_confidence, _ = _soa_dynamic_weighted((asr_score, tr_score, dm_sem_score), _SOA_SEM_WEIGHTS)
+        strongest = max((s for s in modalities if s is not None), default=0.0)
+        trigger_score = max(heat_score, clip_score, strongest * 0.70)
+        if trigger_score >= detection_threshold:
+            out.append(
+                (
+                    (index, cur_end),
+                    modalities,
+                    (heat_score, clip_score, semantic_confidence, evidence_coverage, trigger_score),
+                    (sem_novelty, topic_chg, ent_chg),
+                )
+            )
+    return out
+
+
+_BILI_PERSISTABLE_MARKERS = (
+    b"DANMU_MSG",
+    b"SEND_GIFT",
+    b"SUPER_CHAT_MESSAGE",
+    b"INTERACT_WORD",
+)
+
+
+def unpack_bilibili_danmaku_frames(
+    data: bytes,
+    expand_fn,
+    *,
+    depth: int = 0,
+    max_frame_bytes: int = 8 * 1024 * 1024,
+    max_decode_bytes: int = 16 * 1024 * 1024,
+    max_decode_packets: int = 10_000,
+    max_decode_depth: int = 8,
+    filter_persistable: bool = False,
+) -> list[tuple[int, int | str | None]]:
+    """面向过程拆解 B 站直播弹幕协议复合帧（Python 参考实现，严格保留防炸弹预算）。"""
+    import struct
+
+    if len(data) > max_frame_bytes:
+        raise ValueError("弹幕帧超过大小限制")
+    header_struct = struct.Struct(">IHHII")
+    remaining_bytes = max_decode_bytes
+    packets = 0
+    out: list[tuple[int, int | str | None]] = []
+
+    def walk(buf: bytes, cur_depth: int) -> None:
+        nonlocal remaining_bytes, packets
+        if cur_depth > max_decode_depth:
+            return
+        if len(buf) > remaining_bytes:
+            raise ValueError("弹幕解码数据超过累计大小限制")
+        remaining_bytes -= len(buf)
+        offset = 0
+        n = len(buf)
+        while offset + 16 <= n:
+            plen, hlen, ver, op, _seq = header_struct.unpack_from(buf, offset)
+            if plen < 16 or hlen < 16 or hlen > plen or offset + plen > n:
+                break
+            packets += 1
+            if packets > max_decode_packets:
+                raise ValueError("弹幕帧包含过多协议消息")
+            body = buf[offset + hlen : offset + plen]
+            offset += plen
+            if op == 3:
+                popularity = int.from_bytes(body[:4], "big") if len(body) >= 4 else 0
+                out.append((3, popularity))
+            elif op == 8:
+                try:
+                    out.append((8, body.decode("utf-8", errors="strict")))
+                except UnicodeDecodeError:
+                    out.append((8, None))
+            elif op == 5:
+                if ver in (2, 3):
+                    if cur_depth >= max_decode_depth:
+                        continue
+                    expanded = expand_fn(body, ver, remaining_bytes)
+                    if expanded is None:
+                        continue
+                    walk(expanded, cur_depth + 1)
+                else:
+                    if filter_persistable and not any(m in body for m in _BILI_PERSISTABLE_MARKERS):
+                        continue
+                    try:
+                        out.append((5, body.decode("utf-8", errors="strict")))
+                    except UnicodeDecodeError:
+                        pass
+
+    walk(data, depth)
+    return out
+
+
+_ASS_ESCAPE_TABLE = str.maketrans({"\\": "＼", "{": "｛", "}": "｝"})
+
+
+def _ass_plain_text_fallback(value: str | None, max_text: int) -> str:
+    import unicodedata
+
+    if not value:
+        return ""
+    collapsed = " ".join(value.split())
+    cleaned = "".join(ch for ch in collapsed if not unicodedata.category(ch).startswith("C"))
+    escaped = cleaned.translate(_ASS_ESCAPE_TABLE)
+    return escaped if max_text <= 0 or len(escaped) <= max_text else escaped[: max_text - 1] + "…"
+
+
+def _ass_timestamp_fallback(seconds: float) -> str:
+    ticks = max(0, round(seconds * 100))
+    hours, rem = divmod(ticks, 360000)
+    minutes, rem = divmod(rem, 6000)
+    secs, centis = divmod(rem, 100)
+    return f"{hours}:{minutes:02d}:{secs:02d}.{centis:02d}"
+
+
+def render_danmaku_ass_content(
+    offsets_s: Sequence[float],
+    texts: Sequence[str | None],
+    duration: float,
+    width: int,
+    height: int,
+    mode: str,
+    font_size_opt: int,
+    max_lines: int,
+    color_hex: str,
+    opacity: float,
+    lifetime: float,
+    max_text: int = 120,
+) -> str | None:
+    """面向过程单遍生成 ASS 弹幕文件内容（Python 参考实现）。"""
+    if mode not in {"scroll", "top", "bottom"}:
+        raise ValueError("弹幕模式无效")
+    if len(color_hex) != 6 or any(ch not in "0123456789abcdefABCDEF" for ch in color_hex):
+        raise ValueError("弹幕颜色必须是六位 RGB 十六进制值")
+    n = min(len(offsets_s), len(texts))
+    if n == 0:
+        return None
+    font_size = font_size_opt * height / 1080
+    line_height = font_size * 1.4
+    margin = height * 0.03
+    lines = min(max_lines, max(1, int((height * 0.8 - margin) / line_height)))
+    available = [-math.inf] * lines
+    color = color_hex.upper()
+    alpha = round((1 - opacity) * 255)
+    primary = f"&H{alpha:02X}{color[4:6]}{color[2:4]}{color[:2]}"
+    outline = f"&H{alpha:02X}000000"
+    header = (
+        "[Script Info]\nScriptType: v4.00+\n"
+        f"PlayResX: {width}\nPlayResY: {height}\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+        "Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        f"Style: Danmaku,Microsoft YaHei,{font_size:.2f},{primary},{primary},{outline},{outline},"
+        "0,0,0,0,100,100,0,0,1,1,0,7,0,0,0,1\n\n"
+        "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+    capacity = max(1, int(width * 0.94 / font_size))
+    events: list[str] = []
+    for i in range(n):
+        text = _ass_plain_text_fallback(texts[i], max_text)
+        if not text:
+            continue
+        at = float(offsets_s[i])
+        lane = next((idx for idx, free_at in enumerate(available) if free_at <= at), None)
+        if lane is None:
+            continue
+        end = min(duration, at + lifetime)
+        begin = max(0.0, at)
+        if round(begin * 100) >= round(end * 100):
+            continue
+        available[lane] = at + lifetime
+        y = margin + lane * line_height
+        if mode == "scroll":
+            text_width = font_size * (len(text) + 1)
+            velocity = (width + text_width) / lifetime
+            x1 = width - (begin - at) * velocity
+            x2 = width - (end - at) * velocity
+            tag = f"\\an7\\move({x1:.2f},{y:.2f},{x2:.2f},{y:.2f})"
+        else:
+            if len(text) > capacity:
+                text = text[: capacity - 1] + "…"
+            if mode == "bottom":
+                y = height * 0.8 - (lane + 1) * line_height
+            tag = f"\\an8\\pos({width / 2:.2f},{y:.2f})"
+        start_str = _ass_timestamp_fallback(begin)
+        end_str = _ass_timestamp_fallback(end)
+        events.append(f"Dialogue: 0,{start_str},{end_str},Danmaku,,0,0,0,,{{{tag}\\q2}}{text}\n")
+    if not events:
+        return None
+    return header + "".join(events)

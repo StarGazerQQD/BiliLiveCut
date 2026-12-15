@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
 
@@ -21,6 +20,18 @@ def test_sqlite_directory_handling_respects_driver_and_uri(tmp_path: Path, monke
     _prepare_sqlite_directory(make_url("sqlite+pysqlite:///nested/data.db?timeout=2"))
     assert (tmp_path / "nested").is_dir()
     assert not list((tmp_path / "nested").iterdir())
+
+
+def test_reset_without_backup_discards_orphan_sidecars(tmp_path: Path) -> None:
+    from app.db.schema import _replace_database
+
+    path = tmp_path / "orphan.db"
+    for suffix in ("-wal", "-shm", "-journal"):
+        Path(f"{path}{suffix}").write_bytes(b"orphan")
+    _replace_database(path, backup=False)
+    assert list(tmp_path.iterdir()) == [path]
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
 
 
 def test_foreign_key_inspection_failure_rejects_schema(temp_db: None) -> None:
@@ -106,34 +117,17 @@ def test_cli_reset_decline_or_active_connection_keeps_database(
     assert _dump(path) == before and not list(tmp_path.glob("*.bak"))
 
 
-@pytest.fixture
-def database_log_sink(temp_db: None) -> Iterator[None]:
-    from app.core import logging as app_logging
-
-    logger.complete()
-    handler = (
-        None
-        if app_logging._CONFIGURED
-        else logger.add(app_logging._db_sink, level="WARNING", enqueue=True, filter=app_logging._filter_db_sink)
-    )
-    try:
-        yield
-    finally:
-        logger.complete()
-        if handler is not None:
-            logger.remove(handler)
-
-
 def _dump(path: Path) -> tuple[str, ...]:
     with closing(sqlite3.connect(path)) as connection:
         return tuple(connection.iterdump())
 
 
 def test_schema_six_retains_the_released_model_fingerprint() -> None:
-    from app.db.schema import CURRENT_SCHEMA_VERSION, compute_schema_fingerprint
+    from app.db.schema import CURRENT_SCHEMA_VERSION, SCHEMA_V6_FINGERPRINT, compute_schema_fingerprint
 
-    assert CURRENT_SCHEMA_VERSION == 6
-    assert compute_schema_fingerprint() == "6e4a6f1ccec875bba432b620f38d87444ee98d0d44d61a39cb113486def71525"
+    assert CURRENT_SCHEMA_VERSION == 7
+    assert SCHEMA_V6_FINGERPRINT == "6e4a6f1ccec875bba432b620f38d87444ee98d0d44d61a39cb113486def71525"
+    assert compute_schema_fingerprint() == "3ecaae0c832c946486bcc3b0133021d5d1367ffcec49ef32ff29c36d1f3bf048"
 
 
 @pytest.mark.parametrize(

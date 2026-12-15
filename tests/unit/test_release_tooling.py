@@ -304,6 +304,25 @@ def test_rust_build_reconfigures_console_to_utf8() -> None:
     assert output.getvalue().decode("utf-8") == "Rust 加速模块编译"
 
 
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_setuptools_rust_probe_preserves_host_encoding_and_cargo_result(
+    monkeypatch: MonkeyPatch, exit_code: int
+) -> None:
+    from tools.native import build_rust
+
+    def cargo_version(command: list[str], **kwargs: object) -> SimpleNamespace:
+        assert command == ["cargo", "--version"]
+        return SimpleNamespace(returncode=exit_code, stdout="cargo 1.90", stderr="工具链错误 E42")
+
+    output = io.BytesIO()
+    stream = io.TextIOWrapper(output, encoding="cp1252", errors="strict", write_through=True)
+    monkeypatch.setattr(sys, "stdout", stream)
+    monkeypatch.setattr(build_rust.subprocess, "run", cargo_version)
+    assert build_rust.check_rust() is (exit_code == 0)
+    assert stream.encoding == "cp1252"
+    assert (b"cargo 1.90" if not exit_code else b"E42") in output.getvalue()
+
+
 @pytest.mark.parametrize("location", ["default", "relative", "absolute"])
 def test_rust_build_streams_cargo_output(monkeypatch: MonkeyPatch, tmp_path: Path, location: str) -> None:
     """Cargo 构建继承控制台输出，不再缓存到进程结束。"""
@@ -324,6 +343,9 @@ def test_rust_build_streams_cargo_output(monkeypatch: MonkeyPatch, tmp_path: Pat
     (release_dir / "lib_rust_speedups.d").write_text("dependency-list", encoding="utf-8")
     (release_dir / build_rust._library_filename()).write_bytes(b"native")
     target_dir = tmp_path / "accelerators"
+    target_dir.mkdir()
+    for suffix in (".pyd", ".so", ".another-abi.so"):
+        (target_dir / f"_rust_speedups{suffix}").touch()
 
     observed_kwargs: dict[str, object] = {}
 
@@ -336,11 +358,19 @@ def test_rust_build_streams_cargo_output(monkeypatch: MonkeyPatch, tmp_path: Pat
     monkeypatch.setattr(build_rust, "TARGET_DIR", target_dir)
     monkeypatch.setattr(build_rust.subprocess, "run", fake_run)
 
+    output = io.BytesIO()
+    stream = io.TextIOWrapper(output, encoding="cp1252", errors="strict", write_through=True)
+    monkeypatch.setattr(sys, "stdout", stream)
     assert build_rust.build() is True
+    assert stream.encoding == "cp1252"
+    assert b"[OK]" in output.getvalue()
     assert "capture_output" not in observed_kwargs
     assert observed_kwargs["env"]["PYO3_PYTHON"] == sys.executable  # type: ignore[index]
     assert "PYO3_USE_ABI3_FORWARD_COMPATIBILITY" not in observed_kwargs["env"]  # type: ignore[operator]
     assert (target_dir / f"_rust_speedups{destination_suffix}").read_bytes() == b"native"
+    assert not (target_dir / "_rust_speedups.pyd").exists()
+    assert not (target_dir / "_rust_speedups.so").exists()
+    assert (target_dir / "_rust_speedups.another-abi.so").exists()
 
 
 def test_payload_checksum_gate_requires_exact_files_and_hashes(tmp_path: Path) -> None:
@@ -384,6 +414,9 @@ def test_windows_payload_jobs_run_on_windows_and_verify_native_modules() -> None
     for path in ("dist/payload/payload_manifest.json", "config/version.json"):
         assert f'with open("packaging/portable/{path}", encoding="utf-8")' in release_source
     assert "Foreign native modules in Windows Payload" in release_source
+    assert "app/accelerators/_rust_speedups.abi3.pyd" in release_source
+    assert "Lite Payload native acceleration OK" in release_source
+    assert "Full Bundle stable ABI import failed" in release_source
     assert "Full Bundle native acceleration OK" in release_source
 
 
@@ -432,15 +465,16 @@ def test_release_gate_audits_portable_runtime_locks() -> None:
     assert '"scripts/audit_portable_runtime_locks.py"' in source
 
 
-def test_source_manifest_job_installs_pinned_cython() -> None:
-    """禁用构建隔离的 source manifest 校验必须预装固定版本 Cython。"""
+def test_source_manifest_job_installs_declared_backend() -> None:
+    """禁用构建隔离的 source manifest 校验必须显式预装声明的 setuptools 构建后端。"""
     release_workflow = yaml.safe_load(
         (run_ruff.REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
     )
     steps = release_workflow["jobs"]["build-sdist"]["steps"]
     install_step = next(step for step in steps if step.get("name") == "Install build tools")
 
-    assert "Cython==3.3.2" in install_step["run"]
+    assert '"setuptools>=84.2.1"' in install_step["run"]
+    assert "Cython" not in install_step["run"]
     assert "--no-build-isolation" in next(
         step["run"] for step in steps if step.get("name") == "Validate source manifest"
     )
@@ -459,17 +493,18 @@ def test_direct_setup_builds_install_declared_backend_requirements() -> None:
                 if "python setup.py build_ext --inplace" in command:
                     matched_commands.append(command)
                     assert '"setuptools>=84.2.1"' in command
-                    assert '"Cython==3.3.2"' in command
+                    assert "Cython" not in command
 
     assert len(matched_commands) == 2
 
 
-def test_windows_c_extension_compiles_utf8_source() -> None:
-    """Windows 扩展必须按 UTF-8 编译并启用确定性链接。"""
-    for build_script in ("setup.py", "setup_c.py"):
-        source = (run_ruff.REPO_ROOT / build_script).read_text(encoding="utf-8")
-        assert '"/utf-8"' in source
-        assert 'extra_link_args=(["/Brepro"] if sys.platform == "win32" else [])' in source
+def test_windows_native_extension_compiles_utf8_and_deterministic_link() -> None:
+    """Windows 原生扩展与静态链接的 libsais 必须按 UTF-8 编译并启用确定性链接。"""
+    rust_build_rs = (run_ruff.REPO_ROOT / "tools" / "native" / "rust" / "build.rs").read_text(encoding="utf-8")
+    build_rust_py = (run_ruff.REPO_ROOT / "tools" / "native" / "build_rust.py").read_text(encoding="utf-8")
+    assert '"/utf-8"' in rust_build_rs
+    assert "cargo:rustc-cdylib-link-arg=/Brepro" in rust_build_rs
+    assert "--remap-path-prefix=" in build_rust_py
 
 
 def test_release_gate_rejects_stale_payload_after_build_failure(

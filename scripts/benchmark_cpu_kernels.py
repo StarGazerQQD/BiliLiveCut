@@ -34,9 +34,7 @@ def durations(before: Callable[[], object], after: Callable[[], object], count: 
 
 
 def previous_docker_matrix(items: list[dict[str, object]]) -> list[list[float]]:
-    """重现原 Docker 分派调用边界，不能省略其 Python 包装层后与新入口比较。"""
-    if native._cython_backend is not None:
-        return native._cython_backend.cluster_similarity_matrix(items)
+    """重现 Python 参考矩阵调用边界，与统一 Rust 原生入口对比。"""
     return reference.cluster_similarity_matrix(items)
 
 
@@ -102,11 +100,12 @@ def previous_cluster_pipeline(items: list[native.ClusterItem]) -> list[tuple[int
 def benchmark() -> list[dict[str, object]]:
     """要求真实原生扩展，校验结果相等，再逐项测量大小输入。"""
     if (
-        native.get_cython_backend() != "Cython"
+        native.get_backend() != "Rust"
+        or native.get_cython_backend() != "Rust"
         or native.get_rust_backend() != "Rust+rayon"
-        or native.get_repeat_backend() != "C++"
+        or native.get_repeat_backend() != "Rust"
     ):
-        raise RuntimeError("基准要求真实 Cython、C++ 和 Rust 扩展，不能用参考实现冒充")
+        raise RuntimeError("基准要求真实统一 Rust 原生加速扩展，不能用参考实现冒充")
     rows: list[dict[str, object]] = []
 
     def measure(name: str, size: int, before: Callable[[], object], after: Callable[[], object], count: int) -> None:

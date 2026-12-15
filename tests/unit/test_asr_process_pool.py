@@ -742,6 +742,28 @@ def test_idle_cleanup_reuses_worker_with_unrelated_remote_settings(monkeypatch: 
         pool.shutdown(0)
 
 
+def test_idle_cleanup_retires_worker_when_remote_route_disappears(
+    temp_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.models.configuration import asr_worker_settings
+
+    pool = ASRProcessPool(sdk_process)
+    try:
+        first = pool.execute(request(), timeout_s=15, check_cancelled=no_cancel)
+        monkeypatch.setattr(settings, "asr_primary", "openai_compatible")
+        monkeypatch.setattr(settings, "asr_remote_route_id", "absent")
+        with pytest.raises(ValueError):
+            asr_worker_settings()
+        pool.cleanup_idle()
+        pool.cleanup_idle()
+        assert not psutil.pid_exists(first["pid"])
+        monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
+        pool.cleanup_idle()
+        assert not pool._invalid_idle_config
+    finally:
+        pool.shutdown(0)
+
+
 def test_idle_configuration_change_discards_old_process(monkeypatch: pytest.MonkeyPatch) -> None:
     pool = ASRProcessPool(sdk_process)
     try:
@@ -776,8 +798,11 @@ def test_real_child_returns_silence_with_cpu_vad_without_model_download(
     pcm_wav: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from app.analysis.transcription.isolated import IsolatedPipeline
+    from app.core.resource_governor import recording_activity_scope
 
     monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
+    monkeypatch.setattr(settings, "performance_profile", "turbo")
+    monkeypatch.setattr(settings, "performance_auto_eco_on_recording", True)
     pool = ASRProcessPool()
     try:
         result = IsolatedPipeline(pool=pool, context={"task_id": 159, "session_id": 1}).transcribe(str(pcm_wav))
@@ -785,7 +810,20 @@ def test_real_child_returns_silence_with_cpu_vad_without_model_download(
         assert result.metadata["primary_invoked"] is False and not result.fallback_backend
         assert result.metadata["audio_evidence"]["duration_s"] == 8.336
         assert result.metadata["audio_evidence"]["sample_count"] == 133376
+        assert result.metadata["audio_transport"] == "pcm16"
         process = pool._slots[0].process
+        assert result.metadata["worker_budget"]["profile"] == "turbo"
+        pipeline = IsolatedPipeline(pool=pool, context={"task_id": 160})
+        window = pipeline.transcribe_window(str(pcm_wav), 1, 3)
+        assert window.result_type == "no_speech" and window.metadata["audio_transport"] == "pcm16"
+        assert window.metadata["audio_evidence"]["sample_count"] == 32000
+        with recording_activity_scope():
+            eco = pipeline.transcribe(str(pcm_wav)).metadata["worker_budget"]
+            assert eco["recording_active"] and eco["profile"] == "eco" and eco["batch_size"] == 1
+        monkeypatch.setattr(settings, "performance_asr_batch_size", 3)
+        after = pipeline.transcribe(str(pcm_wav)).metadata["worker_budget"]
+        assert not after["recording_active"] and after["profile"] == "turbo" and after["batch_size"] == 3
+        assert pool._slots[0].process is process
     finally:
         pool.shutdown(0)
     assert process.exitcode == 0

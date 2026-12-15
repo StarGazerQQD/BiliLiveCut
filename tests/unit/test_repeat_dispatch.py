@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 @pytest.mark.parametrize("python_only", [False, True])
 def test_repeat_dispatch_rejects_non_text(value: object, python_only: bool, monkeypatch: MonkeyPatch) -> None:
     if python_only:
-        monkeypatch.setattr(dispatcher, "_repeat_backend", None)
+        monkeypatch.setattr(dispatcher, "_rust_backend", None)
     with pytest.raises(TypeError, match="text 必须是 str"):
         dispatcher.consecutive_repeat_details(value)  # type: ignore[arg-type]
 
@@ -40,13 +40,12 @@ def test_quality_and_repair_have_identical_native_and_python_results(monkeypatch
     texts.extend(prefix + ("Straßeİ汉字，" * count) + suffix for count in (3, 4, 8))
     texts.extend("".join(rng.choices("中abcßİ\0😀， ", k=size)) for size in (10, 100, 256, 257, 4096))
     results = [(assess_transcript_quality(text), repair_local_decode_loop(text)) for text in texts]
-    monkeypatch.setattr(dispatcher, "_repeat_backend", None)
+    monkeypatch.setattr(dispatcher, "_rust_backend", None)
     assert dispatcher.get_repeat_backend() == "python"
     assert results == [(assess_transcript_quality(text), repair_local_decode_loop(text)) for text in texts]
 
 
-def test_repeat_independent_of_cython_and_preserves_exact_long_period(monkeypatch: MonkeyPatch) -> None:
-    monkeypatch.setattr(dispatcher, "_cython_backend", None)
+def test_repeat_preserves_exact_long_period() -> None:
     unit = "".join(chr(0x4E00 + i) for i in range(1024))
     text = "前" + unit * 4 + "后"
     assert dispatcher.consecutive_repeat_details(text) == reference.consecutive_repeat_details(text) == (1, 1024, 4)
@@ -62,7 +61,7 @@ class BlockModels(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
         if fullname.split('.')[0] in blocked:
             raise AssertionError('unexpected model import: ' + fullname)
-        if sys.argv[1] == '1' and fullname == 'app.accelerators._repeat_speedups':
+        if sys.argv[1] == '1' and fullname == 'app.accelerators._rust_speedups':
             raise ModuleNotFoundError('simulate installation without native module', name=fullname)
 sys.meta_path.insert(0, BlockModels())
 from app.accelerators.dispatcher import consecutive_repeat_details, get_repeat_backend

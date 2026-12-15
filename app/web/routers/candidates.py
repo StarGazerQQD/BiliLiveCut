@@ -10,6 +10,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.execution import run_sync
 from app.db.entities import CandidateStatus
+from app.db.job_store import require_candidate_identity
+from app.web.contracts import (
+    BatchCandidatesResponse,
+    CandidateItem,
+    JobAcceptedResponse,
+    StatusResponse,
+)
 from app.web.services import candidates as candidates_service
 from app.web.services import clips as clips_service
 
@@ -50,14 +57,14 @@ class BatchRequest(DecisionNote):
 router = APIRouter()
 
 
-@router.get("/candidates")
+@router.get("/candidates", response_model=list[CandidateItem])
 def get_candidates(limit: int = 50, status: str | None = None) -> list[dict[str, Any]]:
     """返回高光候选列表。"""
     limit = _clamp(limit, 1, _MAX_QUERY_LIMIT)
     return candidates_service.list_candidates(limit=limit, status=status)
 
 
-@router.post("/candidates/{candidate_id}/approve")
+@router.post("/candidates/{candidate_id}/approve", response_model=JobAcceptedResponse)
 async def approve_candidate(candidate_id: int, request: Request, note: DecisionNote | None = None) -> dict[str, Any]:
     """把候选批准出片提交到后台作业。"""
     from app.db.entities import HighlightCandidate
@@ -70,13 +77,19 @@ async def approve_candidate(candidate_id: int, request: Request, note: DecisionN
         candidate = db.get(HighlightCandidate, candidate_id)
         if candidate is None:
             raise HTTPException(status_code=404, detail="候选不存在")
+        identity = require_candidate_identity(db, candidate_id)
         source_label = source_identities_for_sessions(db, [candidate.session_id]).get(
             candidate.session_id, unknown_source_identity()
         )["source_label"]
     actor, _ = review_actor(request)
     job = await web_job_manager.enqueue(
         "candidate_render",
-        {"candidate_id": candidate_id, "reviewed_by": actor, **(note.model_dump(exclude_none=True) if note else {})},
+        {
+            "candidate_id": candidate_id,
+            "candidate_identity": identity,
+            "reviewed_by": actor,
+            **(note.model_dump(exclude_none=True) if note else {}),
+        },
         label=f"{source_label} · 候选 #{candidate_id} 批准出片",
         owner=actor,
         dedup_key=f"candidate-render:{candidate_id}",
@@ -84,7 +97,7 @@ async def approve_candidate(candidate_id: int, request: Request, note: DecisionN
     return {"status": "accepted", "job": job}
 
 
-@router.post("/candidates/{candidate_id}/reject")
+@router.post("/candidates/{candidate_id}/reject", response_model=StatusResponse)
 def reject_candidate(candidate_id: int, request: Request, note: DecisionNote | None = None) -> dict[str, str]:
     """拒绝候选。"""
     from app.web.services.review_workflow import review_actor
@@ -102,7 +115,7 @@ def reject_candidate(candidate_id: int, request: Request, note: DecisionNote | N
     return {"status": "rejected"}
 
 
-@router.delete("/candidates/{candidate_id}")
+@router.delete("/candidates/{candidate_id}", response_model=StatusResponse)
 def remove_candidate(candidate_id: int) -> dict[str, str]:
     """删除候选。"""
     try:
@@ -112,7 +125,7 @@ def remove_candidate(candidate_id: int) -> dict[str, str]:
     return {"status": "deleted"}
 
 
-@router.post("/candidates/batch")
+@router.post("/candidates/batch", response_model=BatchCandidatesResponse, response_model_exclude_unset=True)
 async def batch_candidates(request: BatchRequest, http_request: Request) -> dict[str, Any]:
     """批量审核/发布/删除候选(V0.1.8 P0)。
 
@@ -134,6 +147,7 @@ async def batch_candidates(request: BatchRequest, http_request: Request) -> dict
                     candidate = db.get(HighlightCandidate, cid)
                     if candidate is None:
                         raise ValueError(f"候选不存在: id={cid}")
+                    identity = require_candidate_identity(db, cid)
                     source_label = source_identities_for_sessions(db, [candidate.session_id]).get(
                         candidate.session_id, unknown_source_identity()
                     )["source_label"]
@@ -142,6 +156,7 @@ async def batch_candidates(request: BatchRequest, http_request: Request) -> dict
                     "candidate_render",
                     {
                         "candidate_id": cid,
+                        "candidate_identity": identity,
                         "reviewed_by": actor,
                         **request.model_dump(include={"reason", "goal"}, exclude_none=True),
                     },
@@ -165,8 +180,11 @@ async def batch_candidates(request: BatchRequest, http_request: Request) -> dict
                 )
                 results.append({"candidate_id": cid, "status": "rejected"})
             elif request.action == "publish":
-                result = await run_sync(partial(clips_service.publish_candidate, cid))
-                results.append({"candidate_id": cid, "status": "ready", **result})
+                from app.web.services.review_workflow import review_actor
+
+                actor, _ = review_actor(http_request)
+                result = await clips_service.submit_publication(cid, actor, candidate=True)
+                results.append({"candidate_id": cid, **result})
             elif request.action == "delete":
                 await run_sync(partial(candidates_service.delete_candidate, cid))
                 results.append({"candidate_id": cid, "status": "deleted"})

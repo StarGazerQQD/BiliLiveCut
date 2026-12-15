@@ -6,6 +6,8 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
+from app.web.contracts import StatusResponse, TaskQueueResponse
+
 _MAX_QUERY_LIMIT = 500
 _MAX_QUERY_DAYS = 365
 
@@ -17,7 +19,7 @@ def _clamp(v, lo, hi):
 router = APIRouter()
 
 
-@router.get("/tasks")
+@router.get("/tasks", response_model=TaskQueueResponse)
 def get_tasks(limit: int = 50, stage: str | None = None) -> dict[str, Any]:
     """返回任务队列列表及各阶段统计。"""
     limit = _clamp(limit, 1, _MAX_QUERY_LIMIT)
@@ -34,7 +36,7 @@ def get_tasks(limit: int = 50, stage: str | None = None) -> dict[str, Any]:
     return {"tasks": tasks, "stats": get_worker().stats}
 
 
-@router.post("/tasks/{task_id}/retry")
+@router.post("/tasks/{task_id}/retry", response_model=StatusResponse)
 def retry_task(task_id: int) -> dict[str, Any]:
     """手动重试一个失败/取消的任务。"""
     from app.pipeline.task_worker import retry_task as _retry
@@ -45,7 +47,7 @@ def retry_task(task_id: int) -> dict[str, Any]:
     return {"status": "retried"}
 
 
-@router.post("/tasks/{task_id}/cancel")
+@router.post("/tasks/{task_id}/cancel", response_model=StatusResponse)
 def cancel_task(task_id: int) -> dict[str, str]:
     """请求取消；返回取消中或已经取消的真实阶段。"""
     from app.db.entities import SegmentTask

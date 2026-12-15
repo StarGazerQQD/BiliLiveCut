@@ -141,7 +141,10 @@ def change_accumulation(payload: Accumulation) -> Accumulation:
     return payload
 
 
-@router.post("/rebuild-index")
+from app.web.contracts import KnowledgeRebuildResponse  # noqa: E402
+
+
+@router.post("/rebuild-index", response_model=KnowledgeRebuildResponse)
 def regenerate_index() -> dict[str, int]:
     """从仍保留的权威记录重建当前数据库连接的全文索引。"""
     with get_session(operation="knowledge_index") as db:

@@ -56,7 +56,6 @@ def test_sdist_manifest_contains_runtime_and_audit_inputs() -> None:
         "recursive-include tools",
         "include packaging/docker/Dockerfile",
         "include packaging/docker/uv.toml",
-        "exclude tools/native/cython/_cython_speedups.c",
     ):
         assert rule in manifest
     for prune in (
@@ -64,6 +63,7 @@ def test_sdist_manifest_contains_runtime_and_audit_inputs() -> None:
         "prune packaging/portable/build",
         "prune packaging/portable/dist",
         "prune tools/native/rust/target",
+        "prune tools/native/cython",
     ):
         assert prune in manifest
 
@@ -75,7 +75,13 @@ def test_local_runtime_and_tool_outputs_are_ignored() -> None:
     """本地 Runtime、覆盖率报告和 IDE 工作区不得进入提交范围。"""
     gitignore = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
 
-    for pattern in ("coverage.xml", "/runtime/", "*.code-workspace"):
+    for pattern in (
+        "coverage.xml",
+        "/runtime/",
+        "*.code-workspace",
+        "tools/native/cython/_cython_speedups.c",
+        "tools/native/cython/_repeat_speedups.cpp",
+    ):
         assert pattern in gitignore
 
 

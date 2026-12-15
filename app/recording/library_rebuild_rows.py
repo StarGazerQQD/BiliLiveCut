@@ -85,8 +85,8 @@ def _verify_input(db: sqlite3.Connection, target: sqlite3.Connection) -> int:
     if not tables.issuperset({*RELATIONS, "schema_meta", "app_settings"}):
         raise ValueError("来源库缺少历史媒体库所需的数据表")
     row = db.execute("SELECT schema_version FROM schema_meta WHERE id=1").fetchone()
-    if row is None or row[0] not in {CURRENT_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION - 1}:
-        raise ValueError("只支持当前及前一个 Schema 版本")
+    if row is None or row[0] not in {CURRENT_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION - 1, 5}:
+        raise ValueError("只支持当前及受支持的历史 Schema 版本")
     for table, relations in RELATIONS.items():
         cols = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
         expected = {r[1] for r in target.execute(f"PRAGMA table_info({table})")}
@@ -650,14 +650,78 @@ def _copy_hint_sources(db: sqlite3.Connection, target: sqlite3.Connection, rooms
                 target.execute("UPDATE app_settings SET value=? WHERE key=?", (value, key))
 
 
+def _upsert_target_edge(target: sqlite3.Connection, edge: Any, raw_json: str) -> None:
+    from app.analysis.interaction_graph import Edge
+
+    existing = target.execute(
+        "SELECT edge_json FROM interaction_edges WHERE edge_id=? AND version=?",
+        (edge.id, edge.version),
+    ).fetchone()
+    if existing is not None:
+        previous = Edge.model_validate_json(existing[0])
+        if previous != edge:
+            if (
+                edge.version != 1
+                or edge.state != "pending"
+                or edge.actor is not None
+                or previous.model_dump(exclude={"at"}) != edge.model_dump(exclude={"at"})
+            ):
+                raise ValueError("所选媒体库包含同一互动关系修订的不同内容")
+            if edge.at < previous.at:
+                target.execute(
+                    "UPDATE interaction_edges SET at_iso=?, edge_json=? WHERE edge_id=? AND version=?",
+                    (edge.at.isoformat(), raw_json, edge.id, edge.version),
+                )
+        return
+    target.execute(
+        """INSERT INTO interaction_edges(
+               edge_id, version, source_event_id, target_event_id,
+               relation, state, at_iso, is_latest, edge_json
+           ) VALUES(?,?,?,?,?,?,?,0,?)""",
+        (
+            edge.id,
+            edge.version,
+            edge.source,
+            edge.target,
+            edge.relation,
+            edge.state,
+            edge.at.isoformat(),
+            raw_json,
+        ),
+    )
+
+
+def _refresh_target_edge_latest_flags(target: sqlite3.Connection) -> None:
+    target.execute("UPDATE interaction_edges SET is_latest = 0")
+    target.execute(
+        """UPDATE interaction_edges SET is_latest = 1
+           WHERE (edge_id, version) IN (
+               SELECT edge_id, max(version) FROM interaction_edges GROUP BY edge_id
+           )"""
+    )
+
+
 def _copy_interactions(
     db: sqlite3.Connection, target: sqlite3.Connection, session_offset: int, check_cancelled: Callable[[], None] | None
 ) -> None:
-    """重编号本机索引；指向原始两端的关系历史按内容合并。"""
+    """重编号本机索引（同时兼容 v5/v6 app_settings 快照与 v7 独立关系表）；关系历史按内容合并。"""
     from app.analysis.interaction_graph import Edge
-    from app.analysis.interaction_index import EDGE, EVENT, INDEX, MEMBERS, EventRecord, IndexState, edge_id
+    from app.analysis.interaction_index import (
+        EDGE,
+        EVENT,
+        INDEX,
+        MEMBERS,
+        EventRecord,
+        IndexState,
+        build_event_row_params,
+        edge_id,
+    )
     from app.analysis.knowledge import stable_id
 
+    source_tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    now_str = datetime.now(UTC).replace(tzinfo=None).isoformat(" ")
+
+    # 1) 兼容读取 v5/v6 旧库 app_settings 中的 interaction:v1:* 记录
     for prefix in (INDEX, MEMBERS, EDGE):
         for n, (key, value) in enumerate(
             db.execute("SELECT key,value FROM app_settings WHERE key GLOB ?", (prefix + "*",))
@@ -671,22 +735,9 @@ def _copy_interactions(
                     edge.relation, edge.source, edge.target
                 ):
                     raise ValueError("互动关系编号与来源不符")
-                existing = _setting(target, key)
-                if existing is not None:
-                    previous = Edge.model_validate_json(existing)
-                    if previous != edge:
-                        if (
-                            edge.version != 1
-                            or edge.state != "pending"
-                            or edge.actor is not None
-                            or previous.model_dump(exclude={"at"}) != edge.model_dump(exclude={"at"})
-                        ):
-                            raise ValueError("所选媒体库包含同一互动关系修订的不同内容")
-                        if edge.at < previous.at:
-                            target.execute("UPDATE app_settings SET value=? WHERE key=?", (value, key))
-                    continue
+                _upsert_target_edge(target, edge, value)
             else:
-                sid, separator, eid = suffix.partition(":")
+                sid, separator, _rest = suffix.partition(":")
                 if (
                     separator
                     or not sid.isdecimal()
@@ -698,22 +749,101 @@ def _copy_interactions(
                     members = json.loads(value)
                     if not isinstance(members, dict):
                         raise ValueError("互动成员清单无效")
-                    for i, (eid, digest) in enumerate(members.items()):
+                    for i, (eid, raw_digest) in enumerate(members.items()):
                         if check_cancelled and i % 256 == 0:
                             check_cancelled()
-                        digest = digest.removeprefix("~")
-                        record = _setting(db, f"{EVENT}{sid}:{eid}:{digest}")
-                        if (
-                            record is None
-                            or stable_id(record) != digest
-                            or EventRecord.model_validate_json(record).event.id != eid
-                        ):
+                        is_active = not str(raw_digest).startswith("~")
+                        digest = str(raw_digest).removeprefix("~")
+                        record_raw = _setting(db, f"{EVENT}{sid}:{eid}:{digest}")
+                        if record_raw is None or stable_id(record_raw) != digest:
                             raise ValueError("互动索引编号与来源不符")
-                        put_setting(target, f"{EVENT}{new_sid}:{eid}:{digest}", record)
+                        parsed_rec = EventRecord.model_validate_json(record_raw)
+                        if parsed_rec.event.id != eid:
+                            raise ValueError("互动索引编号与来源不符")
+                        target.execute(
+                            """INSERT INTO interaction_events(
+                                   session_id, event_id, digest, kind, source, actor, uid, upstream,
+                                   revision, stamp, record_ord, offset_ord, body_text, record_json
+                               ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                               ON CONFLICT(session_id, event_id, digest) DO NOTHING""",
+                            build_event_row_params(new_sid, parsed_rec, record_json=record_raw, digest=digest),
+                        )
+                        target.execute(
+                            """INSERT INTO interaction_members(session_id, event_id, digest, active)
+                               VALUES(?,?,?,?)""",
+                            (new_sid, eid, digest, int(is_active)),
+                        )
                 else:
-                    IndexState.model_validate_json(value)
-                key = f"{prefix}{new_sid}"
-            put_setting(target, key, value)
+                    st = IndexState.model_validate_json(value)
+                    target.execute(
+                        """INSERT INTO interaction_index_states(session_id, origin, community, state_json, updated_at)
+                           VALUES(?,?,?,?,?)""",
+                        (new_sid, st.origin, st.community, value, now_str),
+                    )
+
+    # 2) 读取 v7+ 独立关系表中的互动索引、成员、事件与有向边
+    if "interaction_index_states" in source_tables:
+        for sid, origin, community, state_json in db.execute(
+            "SELECT session_id, origin, community, state_json FROM interaction_index_states"
+        ):
+            if not db.execute("SELECT 1 FROM recording_sessions WHERE id=?", (int(sid),)).fetchone():
+                raise ValueError("互动来源场次不存在")
+            st = IndexState.model_validate_json(state_json)
+            if (st.origin, st.community) != (origin, community):
+                raise ValueError("互动索引状态元数据不一致")
+            new_sid = int(sid) + session_offset
+            target.execute(
+                """INSERT INTO interaction_index_states(session_id, origin, community, state_json, updated_at)
+                   VALUES(?,?,?,?,?)""",
+                (new_sid, origin, community, state_json, now_str),
+            )
+
+    if "interaction_members" in source_tables and "interaction_events" in source_tables:
+        for i, (sid, eid, digest, is_active) in enumerate(
+            db.execute("SELECT session_id, event_id, digest, active FROM interaction_members")
+        ):
+            if check_cancelled and i % 256 == 0:
+                check_cancelled()
+            if not db.execute("SELECT 1 FROM recording_sessions WHERE id=?", (int(sid),)).fetchone():
+                raise ValueError("互动来源场次不存在")
+            ev_row = db.execute(
+                "SELECT record_json FROM interaction_events WHERE session_id=? AND event_id=? AND digest=?",
+                (sid, eid, digest),
+            ).fetchone()
+            if ev_row is None or stable_id(ev_row[0]) != digest:
+                raise ValueError("互动索引编号与来源不符")
+            parsed_rec = EventRecord.model_validate_json(ev_row[0])
+            if parsed_rec.event.id != eid:
+                raise ValueError("互动索引编号与来源不符")
+            new_sid = int(sid) + session_offset
+            target.execute(
+                """INSERT INTO interaction_events(
+                       session_id, event_id, digest, kind, source, actor, uid, upstream,
+                       revision, stamp, record_ord, offset_ord, body_text, record_json
+                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(session_id, event_id, digest) DO NOTHING""",
+                build_event_row_params(new_sid, parsed_rec, record_json=ev_row[0], digest=digest),
+            )
+            target.execute(
+                """INSERT INTO interaction_members(session_id, event_id, digest, active)
+                   VALUES(?,?,?,?)""",
+                (new_sid, eid, digest, int(bool(is_active))),
+            )
+
+    if "interaction_edges" in source_tables:
+        for n, (eid_col, ver_col, edge_json) in enumerate(
+            db.execute("SELECT edge_id, version, edge_json FROM interaction_edges ORDER BY edge_id, version")
+        ):
+            if check_cancelled and n % 1024 == 0:
+                check_cancelled()
+            edge = Edge.model_validate_json(edge_json)
+            if (edge.id, edge.version) != (eid_col, ver_col) or edge.id != edge_id(
+                edge.relation, edge.source, edge.target
+            ):
+                raise ValueError("互动关系编号与来源不符")
+            _upsert_target_edge(target, edge, edge_json)
+
+    _refresh_target_edge_latest_flags(target)
 
 
 def _copy_knowledge(

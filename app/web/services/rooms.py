@@ -1104,16 +1104,18 @@ async def auto_recover_interrupted_sessions() -> list[int]:
 
 
 def recording_status() -> list[dict[str, Any]]:
-    """返回各活跃录制会话的状态(含片段计数)。
+    """返回最近 20 个录制会话的状态及片段计数。
 
     :returns: 会话状态字典列表。
     """
     with get_session() as db:
         sessions = db.exec(
-            select(RecordingSession).order_by(
+            select(RecordingSession)
+            .order_by(
                 RecordingSession.started_at.desc()  # type: ignore[attr-defined]
             )
-        ).all()[:20]
+            .limit(20)
+        ).all()
         from app.web.services.source_identity import source_identities_for_sessions, unknown_source_identity
 
         sources = source_identities_for_sessions(db, (session.id for session in sessions if session.id is not None))
@@ -1132,6 +1134,7 @@ def recording_status() -> list[dict[str, Any]]:
                     "last_reconnected_at": s.last_reconnected_at.isoformat() if s.last_reconnected_at else None,
                     "segments": n_seg,
                     "started_at": s.started_at.isoformat() if s.started_at else None,
+                    "ended_at": s.ended_at.replace(tzinfo=UTC).isoformat() if s.ended_at else None,
                     "error_message": s.error_message,
                     "pipeline_enabled": pipeline_enabled,
                     **sources.get(s.id, unknown_source_identity()),

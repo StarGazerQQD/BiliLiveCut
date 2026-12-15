@@ -13,6 +13,7 @@ import pytest
 
 from app.clipping.core import (
     ClipOptions,
+    _attach_title_cards,
     _build_audio_filter,
     _build_video_filter,
     _group_srt,
@@ -39,6 +40,89 @@ def test_invalid_title_encoding_leaves_no_temporary_files(tmp_path: Path, monkey
     with pytest.raises(ValueError, match="硬件编码质量"):
         _render_text_card(tmp_path / "title.mp4", "title", 1, "Arial", 16, "white", "black", 320, 180, options=options)
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.skipif(not _HAS_FFMPEG, reason="需要 FFmpeg")
+def test_title_cards_pad_odd_silent_video_and_allow_cancellation(temp_db: None, tmp_path: Path) -> None:
+    from app.clipping.core import probe_media
+    from app.core.process_control import ProcessCancelledError
+    from app.db.entities import IntroTemplate
+    from app.db.session import get_session
+
+    main = tmp_path / "main.mp4"
+    subprocess.run(
+        [
+            settings.ffmpeg_path,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=161x91:rate=5:duration=2",
+            "-pix_fmt",
+            "yuv444p",
+            "-c:v",
+            "libx264",
+            "-an",
+            str(main),
+        ],
+        check=True,
+        timeout=30,
+    )
+    with get_session() as db:
+        db.add(
+            IntroTemplate(
+                name="odd",
+                is_default=True,
+                intro_enabled=True,
+                intro_duration_s=1,
+                intro_text="START",
+                outro_enabled=True,
+                outro_text="END",
+                outro_duration_s=1,
+            )
+        )
+    with pytest.raises(ProcessCancelledError):
+        _render_text_card(
+            tmp_path / "cancel.mp4",
+            "TEST",
+            1,
+            "Arial",
+            16,
+            "white",
+            "black",
+            162,
+            92,
+            options=ClipOptions(),
+            cancel_check=lambda: True,
+        )
+    assert _attach_title_cards(1, main, ClipOptions()) == pytest.approx(1, abs=0.1)
+    duration, width, height = probe_media(str(main))
+    assert (width, height) == (162, 92)
+    assert duration == pytest.approx(4, abs=0.2)
+    pcm = subprocess.run(
+        [
+            settings.ffmpeg_path,
+            "-v",
+            "error",
+            "-i",
+            str(main),
+            "-map",
+            "0:a:0",
+            "-ac",
+            "1",
+            "-ar",
+            "8000",
+            "-f",
+            "s16le",
+            "-",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    ).stdout
+    assert len(pcm) / 16000 == pytest.approx(4, abs=0.2)
+    assert not any(pcm)
 
 
 @pytest.mark.skipif(not _HAS_FFMPEG, reason="需要 FFmpeg")

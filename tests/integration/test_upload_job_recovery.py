@@ -12,12 +12,13 @@ from sqlmodel import select
 
 from app.core import settings_store
 from app.db import job_store
-from app.db.entities import AppSetting, FinalClip, UploadAttempt, UploadTask
+from app.db.entities import AppSetting, FinalClip, SegmentTask, UploadAttempt, UploadTask
 from app.db.session import get_session
 from app.jobs.context import JobContext
 from app.jobs.contracts import JobAttempt, JobData, JobSuperseded, now_iso
 from app.jobs.manager import JobManager
 from app.pipeline.publish_recovery import recover_publish_state
+from app.pipeline.stale_recovery import sync_segment_task_from_attempt
 from app.pipeline.workers.publish import execute_remote_upload, prepare_upload_attempt
 from app.publishing import journal, uploader
 from app.web.services.job_handlers import _upload_clip, register_job_handlers
@@ -90,10 +91,66 @@ def seed(tmp_path: Path) -> tuple[int, JobContext]:
     return clip_id, JobContext(token.job_id, Event(), token.number)
 
 
+def test_only_explicit_retry_can_reclaim_permanent_failure(
+    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.web.services.job_handlers import _retry_upload
+
+    settings_store.set_bool("biliup_enabled", True)
+    monkeypatch.setattr(journal, "_JOURNAL_DIR", tmp_path / "journal")
+    monkeypatch.setattr(uploader.settings, "biliup_upload_cmd", 'biliup upload "{file}"')
+    calls: list[list[str]] = []
+
+    def external_upload(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        calls.append(args)
+        if len(calls) == 1:
+            raise PermissionError("permission")
+        return subprocess.CompletedProcess(args, 0, b"BV12345678901", b"")
+
+    monkeypatch.setattr(uploader.subprocess, "run", external_upload)
+    clip_id, context = seed(tmp_path)
+    with pytest.raises(RuntimeError, match="failed_permanent"):
+        _upload_clip(context, {"clip_id": clip_id})
+    with get_session() as db:
+        task_id = db.exec(select(UploadTask.id)).one()
+    assert uploader.process_upload_task(task_id).status == "failed_permanent"
+    with get_session() as db:
+        db.add(SegmentTask(id=5, segment_id=1, session_id=1, clip_id=clip_id, stage="awaiting_publish_confirmation"))
+    assert sync_segment_task_from_attempt() == 1
+    with get_session() as db:
+        assert db.get(SegmentTask, 5).stage == "failed"
+        clip = db.get(FinalClip, clip_id)
+        original = clip.file_path
+        clip.file_path = str(tmp_path / "missing.mp4")
+        db.add(clip)
+    failed = uploader.process_upload_task(task_id, explicit_retry=True)
+    assert failed.status == "failed_permanent" and failed.last_error
+    assert sync_segment_task_from_attempt() == 0
+    with get_session() as db:
+        assert db.get(UploadTask, task_id).last_error == failed.last_error
+        assert db.exec(select(UploadAttempt)).one().error_message != failed.last_error
+        clip = db.get(FinalClip, clip_id)
+        clip.file_path = original
+        db.add(clip)
+    assert len(calls) == 1
+    retry = job(clip_id)
+    retry.update(type="upload_retry", payload={"upload_task_id": task_id})
+    token = JobAttempt(job_store.register(retry)["id"], 1)
+    assert job_store.claim(token) is not None
+    result = _retry_upload(JobContext(token.job_id, Event(), 1), retry["payload"])
+    assert result["status"] == "success" and len(calls) == 2
+    assert sync_segment_task_from_attempt() == 1
+    with get_session() as db:
+        assert db.get(SegmentTask, 5).stage == "completed"
+        attempts = db.exec(select(UploadAttempt).order_by(UploadAttempt.id)).all()
+        assert [(a.publish_generation, a.status) for a in attempts] == [(1, "failed_permanent"), (2, "success")]
+
+
 @pytest.mark.parametrize("manual", [False, True])
+@pytest.mark.parametrize("confirm", [False, True])
 @pytest.mark.parametrize("interruption", ["after_success", "new_generation", "new_job_attempt"])
 async def test_manager_recovers_only_exact_confirmed_upload_without_repeating_effect(
-    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, manual: bool, interruption: str
+    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, manual: bool, interruption: str, confirm: bool
 ) -> None:
     calls: list[list[str]] = []
     settings_store.set_bool("biliup_enabled", not manual)
@@ -108,6 +165,10 @@ async def test_manager_recovers_only_exact_confirmed_upload_without_repeating_ef
     clip_id, context = seed(tmp_path)
     result = _upload_clip(context, {"clip_id": clip_id})
     assert result["status"] == "success"
+    if confirm:
+        from app.web.routers.clips import confirm_manual_upload
+
+        confirm_manual_upload(clip_id, submission_id="BV12345678901")
     assert job_store.get_job(context.job_id)["status"] == "running"
     with get_session() as db:
         assert db.get(AppSetting, f"upload_job:v1:{context.job_id}:1") is not None
@@ -176,3 +237,42 @@ def test_superseded_job_cannot_prepare_external_upload(temp_db: None, tmp_path: 
     with get_session() as db:
         assert not db.exec(select(UploadAttempt)).all()
         assert db.get(UploadTask, upload.id).publish_generation == 0
+
+
+@pytest.mark.parametrize("previous", ["failed_permanent", "reconciliation_required"])
+def test_manual_confirmation_protects_active_upload_and_survives_recovery(
+    temp_db: None, tmp_path: Path, previous: str
+) -> None:
+    from fastapi import HTTPException
+
+    from app.web.routers.clips import confirm_manual_upload
+
+    clip_id, _ = seed(tmp_path)
+    with get_session() as db:
+        db.add(UploadTask(id=4, uploader="biliup", clip_id=clip_id, status=previous))
+        db.flush()
+        db.add(UploadAttempt(upload_task_id=4, clip_id=clip_id, attempt_token="old", status=previous))
+        db.add(SegmentTask(id=5, segment_id=1, session_id=1, clip_id=clip_id, stage="publishing", lease_token="owned"))
+    with pytest.raises(HTTPException) as conflict:
+        confirm_manual_upload(clip_id)
+    assert conflict.value.status_code == 409
+    with get_session() as db:
+        task = db.get(SegmentTask, 5)
+        assert task.lease_token == "owned" and db.get(UploadTask, 4).status == previous
+        task.stage, task.lease_token = "awaiting_publish_confirmation", None
+        db.add(task)
+        db.add(SegmentTask(id=6, segment_id=2, session_id=1, clip_id=clip_id, stage="failed", failed_stage="rendering"))
+    if previous == "failed_permanent":
+        assert sync_segment_task_from_attempt() == 1
+        with get_session() as db:
+            assert db.get(SegmentTask, 5).stage == "failed"
+    confirm_manual_upload(clip_id, submission_id="  ")
+    assert sync_segment_task_from_attempt() == sync_segment_task_from_attempt() == 0
+    with get_session() as db:
+        assert db.get(FinalClip, clip_id).status == "published"
+        assert db.get(SegmentTask, 5).stage == "completed"
+        assert db.get(SegmentTask, 6).stage == "failed"
+        upload = db.get(UploadTask, 4)
+        assert upload.status == "success" and upload.remote_id is None
+        expected = "success" if previous == "reconciliation_required" else previous
+        assert db.exec(select(UploadAttempt)).one().status == expected

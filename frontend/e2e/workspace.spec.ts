@@ -1060,6 +1060,43 @@ test("a missing QR task stops polling and keeps recovery explicit", async ({
   expect(starts).toBe(0);
 });
 
+test("disabled trends cannot start collection", async ({ page }) => {
+  await page.route("**/api/trends?**", (route) =>
+    route.fulfill({ json: { enabled: false, items: [], keywords: [] } }),
+  );
+  await page.goto("/trends");
+  await expect(page.getByRole("button", { name: "采集未启用" })).toBeDisabled();
+});
+
+test("plugin settings link requires an active loaded plugin with settings", async ({
+  page,
+}) => {
+  const plugin = {
+    id: "demo",
+    name: "演示插件",
+    enabled: true,
+    loaded: true,
+    has_settings: true,
+    settings_page: false,
+  };
+  await page.route("**/api/plugins", (route) =>
+    route.fulfill({
+      json: {
+        plugins: [
+          plugin,
+          { ...plugin, id: "disabled", enabled: false },
+          { ...plugin, id: "failed", loaded: false },
+          { ...plugin, id: "empty", has_settings: false },
+        ],
+      },
+    }),
+  );
+  await page.goto("/settings/plugins");
+  const link = page.getByRole("link", { name: "插件设置" });
+  await expect(link).toHaveCount(1);
+  await expect(link).toHaveAttribute("href", "/plugins/demo/settings");
+});
+
 test("plugin settings preserve input kinds and send valid typed values", async ({
   page,
 }) => {

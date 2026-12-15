@@ -9,12 +9,20 @@ import logging
 from datetime import UTC, datetime
 
 from sqlalchemy.exc import SQLAlchemyError
-from sqlmodel import select
 
 from app.core.media_usage import media_reference_scope
-from app.db.entities import ClipStatus, FinalClip, UploadAttempt, UploadStatus, UploadTask
+from app.db.entities import ClipStatus, UploadStatus
 from app.db.session import get_session
 from app.publishing.journal import mark_replayed, read_pending_entries
+from app.publishing.state_machine import (
+    begin_publish_write_transaction,
+    can_transition_attempt,
+    can_transition_clip,
+    can_transition_upload_task,
+    load_publish_attempt,
+    transition_clip_published,
+    transition_upload_task,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -59,14 +67,8 @@ def recover_publish_results() -> int:
 
         try:
             with get_session() as db:
-                if db.get_bind().dialect.name == "sqlite":
-                    db.connection().exec_driver_sql("BEGIN IMMEDIATE")
-                attempt = db.exec(
-                    select(UploadAttempt).where(
-                        UploadAttempt.attempt_token == attempt_token,
-                        UploadAttempt.publish_generation == generation,
-                    )
-                ).first()
+                begin_publish_write_transaction(db)
+                clip, upload_task, attempt = load_publish_attempt(db, attempt_token, generation)
 
                 if attempt is None:
                     _logger.warning("journal_attempt_not_found: token=%s gen=%s", attempt_token, generation)
@@ -88,30 +90,41 @@ def recover_publish_results() -> int:
                 ):
                     _logger.error("journal_receipt_conflict: token=%s gen=%s", attempt_token, generation)
                     continue
+                if not can_transition_attempt(attempt.status, UploadStatus.SUCCESS, allow_journal_recovery=True):
+                    _logger.warning(
+                        "journal_attempt_transition_rejected: token=%s status=%s",
+                        attempt_token,
+                        attempt.status,
+                    )
+                    continue
                 newly_recovered = attempt.status != UploadStatus.SUCCESS
 
-                # 回填
+                # 按 FinalClip -> UploadTask -> UploadAttempt 标准锁序更新
+                if clip is not None and can_transition_clip(clip.status, ClipStatus.PUBLISHED):
+                    transition_clip_published(clip)
+                    db.add(clip)
+
+                resolved_finished_at = confirmed_at if newly_recovered else attempt.finished_at or confirmed_at
+                if (
+                    upload_task is not None
+                    and upload_task.publish_generation == generation
+                    and can_transition_upload_task(upload_task.status, UploadStatus.SUCCESS)
+                ):
+                    transition_upload_task(
+                        upload_task,
+                        UploadStatus.SUCCESS,
+                        remote_id=remote_id,
+                        clear_claim=True,
+                        updated_at=resolved_finished_at,
+                    )
+                    db.add(upload_task)
+
                 attempt.status = UploadStatus.SUCCESS
-                attempt.finished_at = confirmed_at if newly_recovered else attempt.finished_at or confirmed_at
+                attempt.finished_at = resolved_finished_at
                 attempt.remote_id = remote_id
                 attempt.remote_url = attempt.remote_url or remote_url
                 attempt.error_type = attempt.error_message = None
                 db.add(attempt)
-
-                # 更新 UploadTask
-                upload_task = db.get(UploadTask, attempt.upload_task_id)
-                if upload_task is not None and upload_task.publish_generation == generation:
-                    if upload_task.status != UploadStatus.SUCCESS or upload_task.remote_id != remote_id:
-                        upload_task.updated_at = attempt.finished_at or datetime.now(UTC)
-                    upload_task.status = UploadStatus.SUCCESS
-                    upload_task.remote_id = remote_id
-                    upload_task.last_error = None
-                    upload_task.claimed_by = None
-                    db.add(upload_task)
-                clip = db.get(FinalClip, attempt.clip_id)
-                if clip is not None:
-                    clip.status = ClipStatus.PUBLISHED
-                    db.add(clip)
 
                 db.commit()
                 recovered += int(newly_recovered)

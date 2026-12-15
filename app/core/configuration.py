@@ -434,6 +434,8 @@ def _configuration_view(
                 if key.endswith("_gb")
                 else "天"
                 if key.endswith("_days")
+                else "%"
+                if key.endswith("_pct")
                 else None,
             }
         )

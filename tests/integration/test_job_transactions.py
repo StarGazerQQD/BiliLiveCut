@@ -47,6 +47,56 @@ def _job(*, owner: str = "alice", job_type: str = "render", value: int = 1) -> J
     }
 
 
+@pytest.mark.parametrize("operation", ["candidate_render", "review_rerender"])
+def test_retry_rejects_reused_candidate_number(temp_db: None, operation: str) -> None:
+    from app.db.entities import HighlightEvent
+    from app.web.services.candidates import CandidateInUseError, delete_candidate
+
+    now = datetime.now(UTC)
+
+    def seed(session_id: int) -> int:
+        with get_session() as db:
+            row = HighlightCandidate(
+                session_id=session_id, start_ts=now, end_ts=now, peak_ts=now, dedup_hash=f"test-{session_id}"
+            )
+            db.add(row)
+            db.flush()
+            assert row.id is not None
+            db.add(HighlightEvent(candidate_id=row.id, session_id=session_id))
+            return row.id
+
+    candidate_id = seed(1)
+    job = _job(job_type=operation)
+    job["payload"] = (
+        {"candidate_id": candidate_id, "reviewed_by": "alice"}
+        if operation == "candidate_render"
+        else {"candidate_id": candidate_id, "start_ts": now.isoformat(), "end_ts": now.isoformat(), "version": "v1"}
+    )
+    job_store.register(job)
+    with pytest.raises(CandidateInUseError):
+        delete_candidate(candidate_id)
+    attempt = JobAttempt(job["id"], 1)
+    job_store.claim(attempt)
+    job_store.fail(attempt, "出片失败")
+    assert job_store.retry(job["id"], "alice")["attempt"] == 2
+    job_store.fail(JobAttempt(job["id"], 2), "出片失败")
+    with get_session() as db:
+        original = job_store.require_candidate_identity(db, candidate_id)
+    delete_candidate(candidate_id)
+    assert seed(2) == candidate_id
+    pending = _job(job_type=operation)
+    pending["id"] = "previous-request"
+    pending["payload"] = {**job["payload"], "candidate_identity": original}
+    with pytest.raises(job_store.JobConflict, match="候选身份"):
+        job_store.register(pending)
+    with pytest.raises(ValueError, match="候选身份"):
+        job_store.retry(job["id"], "alice")
+    assert job_store.get_job(job["id"])["status"] == "failed"
+    with get_session() as db:
+        assert db.exec(select(HighlightCandidate)).one().status == "pending"
+        assert not db.exec(select(FinalClip)).all()
+
+
 def _context() -> JobContext:
     job = job_store.register(_job())
     job_store.claim(JobAttempt(job["id"], 1))
@@ -122,6 +172,20 @@ def test_published_success_rejects_cancel_and_progress(temp_db: None) -> None:
     assert job_store.get_job(context.job_id) == before
 
 
+@pytest.mark.parametrize("value", [1, 2])
+def test_retry_cannot_duplicate_active_key(temp_db: None, value: int) -> None:
+    old = _context()
+    job_store.fail(old.token, "操作中断")
+    active = job_store.register(_job(value=value))
+    with pytest.raises(ValueError, match="活动作业"):
+        job_store.retry(old.job_id, "alice")
+    assert job_store.get_job(old.job_id)["attempt"] == 1
+    with get_session() as db:
+        assert list(job_store.iter_active_jobs_in_session(db)) == [active]
+    job_store.fail(JobAttempt(active["id"], 1), "已结束")
+    assert job_store.retry(old.job_id, "alice")["attempt"] == 2
+
+
 def test_new_attempt_rejects_all_old_reports(temp_db: None) -> None:
     old = _context()
     job_store.fail(old.token, "当前代次失败")
@@ -157,8 +221,7 @@ def test_cancelled_web_render_settles_pipeline_cancellation(temp_db: None, pcm_w
     from app.db.entities import HighlightEvent, RawSegment, SegmentTask
     from app.web.services.candidates import approve_candidate_sync
 
-    context, draft = _context(), _draft()
-    candidate_id = draft.clip.candidate_id
+    candidate_id = _draft().clip.candidate_id
     with get_session() as db:
         db.add(RawSegment(id=1, session_id=1, seq=0, file_path=str(pcm_wav)))
         event = HighlightEvent(candidate_id=candidate_id, session_id=1, segment_id=1)
@@ -175,6 +238,11 @@ def test_cancelled_web_render_settles_pipeline_cancellation(temp_db: None, pcm_w
         db.add(pipeline)
         db.flush()
         pipeline_id = pipeline.id
+    job = _job(job_type="candidate_render")
+    job["payload"] = {"candidate_id": candidate_id, "reviewed_by": "alice"}
+    job_store.register(job)
+    context = JobContext(job["id"], Event())
+    job_store.claim(context.token)
     job_store.cancel(context.job_id, "alice")
     with pytest.raises(JobSuperseded):
         approve_candidate_sync(candidate_id, progress_callback=context.report, job_context=context)
@@ -270,6 +338,48 @@ def test_concurrent_cancel_and_publication_have_one_winner(temp_db: None, repeat
         assert len(clips) == int(published)
         if published:
             assert state["result"] == {"clip_id": clips[0].id}
+
+
+def test_repeated_rerender_keeps_active_version_only_for_matching_boundary(temp_db: None) -> None:
+    from app.db.entities import HighlightEvent
+
+    now = datetime.now(UTC)
+    with get_session() as db:
+        db.add(HighlightCandidate(id=1, session_id=1, start_ts=now, end_ts=now, peak_ts=now, dedup_hash="rerender"))
+        db.flush()
+        db.add(HighlightEvent(id=1, candidate_id=1, session_id=1))
+
+    def submit(version: str, end: str = "2026-12-01T10:00:30") -> JobData:
+        job = _job(job_type="review_rerender")
+        job["payload"] = {"candidate_id": 1, "start_ts": "2026-12-01T10:00:00", "end_ts": end, "version": version}
+        return job_store.register(job)
+
+    first = submit("review-1-aaaaaaaa")
+    repeated = submit("review-1-bbbbbbbb")
+    assert repeated["id"] == first["id"]
+    assert repeated["payload"]["version"] == "review-1-aaaaaaaa"
+    with pytest.raises(job_store.JobConflict):
+        submit("review-1-cccccccc", "2026-12-01T10:00:35")
+    job_store.cancel(first["id"], "alice")
+    assert submit("review-1-dddddddd")["id"] != first["id"]
+
+
+def test_legacy_trend_retry_distinguishes_literal_topics_from_old_prefixes(temp_db: None) -> None:
+    def request(topic: str, key: str) -> JobData:
+        job = _job(job_type="trend_collect")
+        job["dedup_key"] = f"trend-collect:{key}"
+        job["payload"] = {"topic": topic}
+        return job
+
+    old = job_store.register(request("游戏", "游戏"))
+    assert job_store.register(request("游戏", "topic:游戏"))["id"] == old["id"]
+    job_store.cancel(old["id"], "alice")
+    current = job_store.register(request("游戏", "topic:游戏"))
+    with pytest.raises(ValueError, match="活动作业"):
+        job_store.retry(old["id"], "alice")
+    assert job_store.register(request("topic:游戏", "topic:游戏"))["id"] != current["id"]
+    literal = job_store.register(request("default", "default"))
+    assert job_store.register(request("", "default"))["id"] != literal["id"]
 
 
 def test_registration_is_atomic_and_scoped_to_owner_and_operation(temp_db: None) -> None:
@@ -432,6 +542,10 @@ async def test_web_render_publishes_real_media_copy_and_task_together(
     ("publication_state", "titles"),
     [
         ("current", None),
+        ("silent_first", None),
+        ("auto_cards", None),
+        ("auto_cards", ["", "  "]),
+        ("renamed", None),
         ("cancelled", None),
         ("changed", None),
         ("current", ["100% %{foo}", ""]),
@@ -474,6 +588,13 @@ def test_collection_real_media_publication_checks_cancellation_and_inputs(
         capture_output=True,
         timeout=30,
     )
+    silent = tmp_path / "silent.mp4"
+    if publication_state == "silent_first":
+        subprocess.run(
+            [settings.ffmpeg_path, "-v", "error", "-i", str(source), "-c:v", "copy", "-an", str(silent)],
+            check=True,
+            timeout=30,
+        )
     event_ids, candidate_ids = [], []
     base = datetime.now(UTC)
     with get_session() as db:
@@ -504,13 +625,23 @@ def test_collection_real_media_publication_checks_cancellation_and_inputs(
             db.flush()
             event_ids.append(event.id)
             db.add(HighlightTopic(event_id=event.id, topic_id=topic_id, sort_order=index))
-            db.add(FinalClip(candidate_id=candidate.id, file_path=str(source), duration_s=2, status="generated"))
+            media = silent if publication_state == "silent_first" and index == 0 else source
+            db.add(
+                FinalClip(
+                    candidate_id=candidate.id, file_path=str(media), title="Chapter", duration_s=2, status="generated"
+                )
+            )
     context = _context()
 
     def report(progress: int, message: str) -> None:
         if progress == 90:
             if publication_state == "cancelled":
                 job_store.cancel(context.job_id, "alice")
+            elif publication_state == "renamed":
+                with get_session() as db:
+                    link = db.exec(select(HighlightTopic).where(HighlightTopic.event_id == event_ids[0])).one()
+                    link.chapter_title = "已更新章节"
+                    db.add(link)
             elif publication_state == "changed":
                 with get_session() as db:
                     candidate = db.get(HighlightCandidate, candidate_ids[0])
@@ -523,20 +654,47 @@ def test_collection_real_media_publication_checks_cancellation_and_inputs(
             topic_id,
             event_ids,
             chapter_titles=titles,
-            include_chapter_cards=titles is not None,
+            include_chapter_cards=titles is not None or publication_state in {"auto_cards", "renamed"},
             progress_callback=report,
             job_context=context,
         )
 
-    if publication_state == "current":
+    published = publication_state in {"current", "silent_first", "auto_cards"}
+    if published:
         result = render()
         assert result is not None and resolve_storage_path(result.file_path).stat().st_size > 0
-        assert result.duration_s == pytest.approx(6 if titles else 4, abs=0.3)
+        assert result.duration_s == pytest.approx(
+            8 if publication_state == "auto_cards" else 6 if titles else 4, abs=0.3
+        )
         assert result.resolution == "160x90"
         output = resolve_storage_path(result.file_path)
+        if publication_state == "silent_first":
+            audio = subprocess.run(
+                [
+                    settings.ffmpeg_path,
+                    "-v",
+                    "error",
+                    "-i",
+                    str(output),
+                    "-map",
+                    "0:a:0",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    "8000",
+                    "-f",
+                    "u8",
+                    "-",
+                ],
+                capture_output=True,
+                check=True,
+                timeout=30,
+            ).stdout
+            assert max(audio[4000:12000]) <= 129
+            assert max(audio[20000:28000]) > 132
         with output.open("rb") as stream:
             assert result.file_hash == hashlib.file_digest(stream, "sha256").hexdigest()[:16]
-        if titles:
+        if titles and publication_state == "current":
             assert not list(output.parent.glob("chapter*"))
             samples = subprocess.run(
                 [
@@ -569,13 +727,15 @@ def test_collection_real_media_publication_checks_cancellation_and_inputs(
             render()
         assert not list(clips_dir().rglob("collection_*.mp4"))
     state = job_store.get_job(context.job_id)
-    assert (
-        state["status"] == {"current": "succeeded", "cancelled": "cancelling", "changed": "running"}[publication_state]
+    assert state["status"] == (
+        "succeeded"
+        if published
+        else {"cancelled": "cancelling", "changed": "running", "renamed": "running"}[publication_state]
     )
     with get_session() as db:
         variants = db.exec(select(ClipVariant)).all()
-        assert len(variants) == int(publication_state == "current")
-        assert db.get(Topic, topic_id).is_collection == (publication_state == "current")
+        assert len(variants) == int(published)
+        assert db.get(Topic, topic_id).is_collection == published
         if variants:
             assert state["result"]["variant_id"] == variants[0].id
         for candidate_id in candidate_ids:

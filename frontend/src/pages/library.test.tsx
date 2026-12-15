@@ -24,7 +24,17 @@ it.each([true, false])(
   async (enabled) => {
     const fetcher = vi.fn(async (path: string, _init?: RequestInit) =>
       Response.json(
-        path === "/api/schedules" ? [{ id: 7, room_id: 4, enabled }] : {},
+        path === "/api/schedules"
+          ? [
+              {
+                id: 7,
+                room_id: 4,
+                room_title: "直播间标题",
+                uploader_name: "主播",
+                enabled,
+              },
+            ]
+          : {},
       ),
     );
     vi.stubGlobal("fetch", fetcher);
@@ -36,6 +46,9 @@ it.each([true, false])(
         </MemoryRouter>
       </QueryClientProvider>,
     );
+    expect(
+      await screen.findByRole("heading", { name: "直播间标题" }),
+    ).toBeVisible();
     await userEvent.click(
       await screen.findByRole("button", { name: enabled ? "停用" : "启用" }),
     );

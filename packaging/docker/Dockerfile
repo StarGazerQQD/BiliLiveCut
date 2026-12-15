@@ -31,7 +31,7 @@ RUN tar -xf /tmp/ffmpeg.tar.xz --strip-components=1 \
     && cp /tmp/ffmpeg.tar.xz /opt/ffmpeg/share/source/ffmpeg-9.1.tar.xz \
     && cp COPYING.GPLv3 LICENSE.md /opt/ffmpeg/share/source/
 
-FROM node:24-bookworm-slim AS node-tools
+FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS node-tools
 
 FROM python-base AS builder
 COPY --from=uv /uv /bin/uv
@@ -58,15 +58,13 @@ RUN uv pip install --python /app/.venv/bin/python --require-hashes --no-deps \
     --index-url https://pypi.org/simple --extra-index-url https://download.pytorch.org/whl/cpu \
     --index-strategy unsafe-best-match -r requirements-cpu.lock
 
-# 包括 setuptools data-files 与 C/Cython 构建源，不能只复制 app/config。
-COPY README.md LICENSE MANIFEST.in setup.py setup_c.py .env.example ./
+# 包括 setuptools data-files 与 Rust/libsais 构建源，不能只复制 app/config。
+COPY README.md LICENSE MANIFEST.in setup.py .env.example ./
 COPY app ./app
 COPY frontend ./frontend
 COPY config ./config
 COPY docs/development/live-source-plugins.md docs/development/douyin-plugin-handoff.md ./docs/development/
 COPY plugin ./plugin
-COPY tools/native/c ./tools/native/c
-COPY tools/native/cython ./tools/native/cython
 COPY tools/native/repeat ./tools/native/repeat
 COPY tools/native/rust ./tools/native/rust
 COPY tools/native/build_rust.py ./tools/native/build_rust.py
@@ -75,7 +73,7 @@ RUN uv sync --locked --no-dev --extra asr-all --extra docker-media --extra llm -
     --inexact \
     && uv pip check --python /app/.venv/bin/python \
     && /app/.venv/bin/python -I -c "import app.accelerators, pathlib, shutil, sysconfig; name = '_rust_speedups' + sysconfig.get_config_var('EXT_SUFFIX'); shutil.copy2(pathlib.Path('/app/app/accelerators') / name, pathlib.Path(app.accelerators.__file__).parent / name)" \
-    && PATH="/opt/ffmpeg/bin:$PATH" /app/.venv/bin/python -I -c "from app.accelerators import _c_speedups, _cython_speedups, _repeat_speedups, _rust_speedups; import torch, torchaudio; from funasr import AutoModel; import av; assert torch.version.cuda is None; assert av.ffmpeg_version_info == '9.1'"
+    && PATH="/opt/ffmpeg/bin:$PATH" /app/.venv/bin/python -I -c "from app.accelerators import _rust_speedups; import torch, torchaudio; from funasr import AutoModel; import av; assert torch.version.cuda is None; assert av.ffmpeg_version_info == '9.1'"
 
 FROM python-base AS runtime
 # 运行容器通过重建镜像更新依赖，不保留系统安装工具及其可重新安装的旧引导 wheel。

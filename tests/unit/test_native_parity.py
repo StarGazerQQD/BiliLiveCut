@@ -26,7 +26,7 @@ import pytest
 # ── Helpers ─────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("name", ["_c_speedups", "_cython_speedups", "_repeat_speedups", "_rust_speedups"])
+@pytest.mark.parametrize("name", ["_rust_speedups"])
 def test_missing_extension_can_fall_back_but_invalid_binary_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
@@ -36,29 +36,42 @@ def test_missing_extension_can_fall_back_but_invalid_binary_fails(
     monkeypatch.setattr(app.accelerators, "__path__", [str(tmp_path)])
     monkeypatch.delitem(sys.modules, f"app.accelerators.{name}", raising=False)
     monkeypatch.delattr(app.accelerators, name, raising=False)
-    accessor = "get_backend" if name == "_c_speedups" else f"get{name.removesuffix('_speedups')}_backend"
-    assert runpy.run_path(dispatcher.__file__)[accessor]() == "python"
+    accessor = f"get{name.removesuffix('_speedups')}_backend"
+    namespace = runpy.run_path(dispatcher.__file__)
+    assert namespace[accessor]() == "python"
+    if name == "_rust_speedups":
+        assert namespace["get_backend"]() == "python"
+        assert namespace["get_repeat_backend"]() == "python"
+        (tmp_path / (name + importlib.machinery.EXTENSION_SUFFIXES[-1])).touch()
+        importlib.invalidate_caches()
+        namespace = runpy.run_path(dispatcher.__file__)
+        assert namespace[accessor]() == "python"
+        assert namespace["get_backend"]() == "python"
+        assert namespace["get_repeat_backend"]() == "python"
     (tmp_path / (name + importlib.machinery.EXTENSION_SUFFIXES[0])).touch()
+    importlib.invalidate_caches()
     with pytest.raises(ImportError) as failure:
         runpy.run_path(dispatcher.__file__)
     assert not isinstance(failure.value, ModuleNotFoundError)
 
 
 def test_native_automaton_releases_input_collection() -> None:
-    if importlib.util.find_spec("app.accelerators._c_speedups") is None:
+    from app.accelerators import dispatcher
+
+    if dispatcher.get_backend() != "Rust":
         return
-    from app.accelerators import _c_speedups
+    from app.accelerators import _rust_speedups
 
     class Patterns(list[str]):
         pass
 
     patterns = Patterns(["星星"])
     ref = weakref.ref(patterns)
-    automaton = _c_speedups.fast_ahocorasick_build(patterns)
+    automaton = _rust_speedups.fast_ahocorasick_build(patterns)
     patterns.append(automaton)
     del patterns
     assert ref() is None
-    assert _c_speedups.fast_aho_has_match(automaton, "星星")
+    assert _rust_speedups.fast_aho_has_match(automaton, "星星")
 
 
 def test_sentiment_uses_an_immutable_snapshot_of_meme_lists() -> None:
@@ -236,9 +249,11 @@ class TestCosineSimilarity:
             assert backend.fast_cosine_similarity(left, {"b": -scale}) == pytest.approx(-(0.5**0.5))
 
     def test_native_conversion_uses_stable_snapshots(self) -> None:
-        if importlib.util.find_spec("app.accelerators._c_speedups") is None:
+        from app.accelerators import dispatcher
+
+        if dispatcher.get_backend() != "Rust":
             return
-        from app.accelerators import _c_speedups
+        from app.accelerators import _rust_speedups
 
         class Value:
             def __float__(self) -> float:
@@ -248,7 +263,7 @@ class TestCosineSimilarity:
 
         left = {"a": Value()}
         right = {"a": 1.0}
-        assert _c_speedups.fast_cosine_similarity(left, right) == 1.0
+        assert _rust_speedups.fast_cosine_similarity(left, right) == 1.0
         assert not left and not right
 
     def test_lookup_errors_propagate(self) -> None:
@@ -346,7 +361,7 @@ class TestBackendReporting:
         """Backend is a string."""
         bid = _get_backend_id()
         assert isinstance(bid, str)
-        assert bid in ("C", "python", "unknown")
+        assert bid in ("Rust", "python", "unknown")
 
     def test_get_cluster_backend_returns_string(self) -> None:
         """Cluster backend is a string."""
@@ -356,20 +371,20 @@ class TestBackendReporting:
         assert isinstance(cbid, str)
 
     def test_current_native_namespace_is_reported(self) -> None:
-        """Cython 与 Rust 后端均应有独立诊断结果。"""
+        """统一 Rust 加速后端应完整报告各项诊断结果。"""
         from app.accelerators.dispatcher import get_cython_backend, get_repeat_backend, get_rust_backend
 
-        assert get_cython_backend() in ("Cython", "python")
-        assert get_repeat_backend() in ("C++", "python")
+        assert get_cython_backend() in ("Rust", "python")
+        assert get_repeat_backend() in ("Rust", "python")
         assert get_rust_backend() in ("Rust+rayon", "python")
         if os.environ.get("BLC_REQUIRE_NATIVE") == "1":
-            assert _get_backend_id() == "C"
-            assert get_cython_backend() == "Cython"
-            assert get_repeat_backend() == "C++"
+            assert _get_backend_id() == "Rust"
+            assert get_cython_backend() == "Rust"
+            assert get_repeat_backend() == "Rust"
             assert get_rust_backend() == "Rust+rayon"
             suffix = sysconfig.get_config_var("EXT_SUFFIX")
             assert suffix
-            for name in ("_c_speedups", "_cython_speedups", "_repeat_speedups", "_rust_speedups"):
+            for name in ("_rust_speedups",):
                 spec = importlib.util.find_spec(f"app.accelerators.{name}")
                 assert spec and spec.origin
                 assert Path(spec.origin).name == name + suffix
@@ -377,6 +392,9 @@ class TestBackendReporting:
     @pytest.mark.parametrize(
         "module_name",
         (
+            "app.accelerators._c_speedups",
+            "app.accelerators._cython_speedups",
+            "app.accelerators._repeat_speedups",
             "app.analysis._c_speedups",
             "app.analysis._speedups_round2",
             "app.analysis._rust_cluster",
@@ -410,15 +428,13 @@ class TestDanmakuBaseline:
 
 
 class TestCythonRound2Parity:
-    """当前环境生成 Cython 扩展时，必须与 Python 参考实现保持一致。"""
+    """当前环境生成统一 Rust 扩展时，数值、音频与字幕热点必须与 Python 参考实现保持一致。"""
 
     @staticmethod
     def _native_module() -> ModuleType | None:
-        try:
-            from app.accelerators import _cython_speedups
-        except ImportError:
-            return None
-        return _cython_speedups
+        from app.accelerators import dispatcher
+
+        return dispatcher._rust_backend
 
     def test_epoch_danmaku_buckets_match_fallback(self) -> None:
         """Unix epoch 秒不得因 float32 收窄破坏十秒分桶。"""
@@ -684,7 +700,37 @@ def test_short_and_unicode_bigrams_and_matrix_match_python(text: str) -> None:
 def test_c_bigram_rejects_malformed_utf8_without_partial_result() -> None:
     from app.accelerators import dispatcher
 
-    if dispatcher.get_backend() == "C":
+    if dispatcher.get_backend() == "Rust":
         for raw in [b"\xff", b"\xf0\x80", b"valid\xed\xa0\x80"]:
             with pytest.raises(UnicodeDecodeError):
                 dispatcher.fast_char_bigrams(raw)
+
+
+def test_native_max_threads_governor_bounds_and_parity() -> None:
+    from app.accelerators import dispatcher
+
+    host = max(1, os.cpu_count() or 1)
+    original = dispatcher.get_native_max_threads()
+    try:
+        for invalid in (-1, True, False, "2"):  # type: ignore[list-item]
+            with pytest.raises(ValueError):
+                dispatcher.set_native_max_threads(invalid)  # type: ignore[arg-type]
+
+        assert dispatcher.set_native_max_threads(1) == 1
+        assert dispatcher.get_native_max_threads() == 1
+        items = [{"asr_text": f"候选事件文本 {i} 高能名场面", "keywords": [f"k{i % 7}"]} for i in range(140)]
+        single_thread_groups = dispatcher.cluster_candidate_groups(items, 0.35)
+
+        bounded = min(2, host)
+        assert dispatcher.set_native_max_threads(2) == bounded
+        assert dispatcher.get_native_max_threads() == bounded
+        bounded_groups = dispatcher.cluster_candidate_groups(items, 0.35)
+        assert bounded_groups == single_thread_groups
+
+        assert dispatcher.set_native_max_threads(host + 64) == host
+        assert dispatcher.set_native_max_threads(0) == host
+        assert dispatcher.get_native_max_threads() == host
+        auto_groups = dispatcher.cluster_candidate_groups(items, 0.35)
+        assert auto_groups == single_thread_groups
+    finally:
+        dispatcher.set_native_max_threads(0 if original >= host else original)

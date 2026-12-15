@@ -13,12 +13,14 @@ from app.analysis.interaction_evidence import Interaction
 from app.analysis.interaction_index import EDGE, EventHit, active_records, edge_id, index_state, lookup
 from app.analysis.knowledge import KnowledgeConflict
 from app.analysis.topic_cluster import text_similarity
-from app.db.entities import AppSetting
+from app.db.entities import InteractionEdgeRow
 from app.db.session import get_session
 
 Relation = Literal["reply", "thanks", "fulfillment"]
 Strength = Literal["explicit", "possible", "topic", "manual"]
 Decision = Literal["pending", "confirmed", "rejected", "withdrawn"]
+
+__all__ = ["EDGE", "Decision", "Edge", "Relation", "Strength", "connected", "history", "link", "review", "suggest"]
 
 
 class Edge(BaseModel):
@@ -37,31 +39,49 @@ class Edge(BaseModel):
 
 
 def history(db: Session, key: str) -> list[Edge]:
-    """读取一条边的全部修订。"""
-    prefix = f"{EDGE}{key}:"
-    return [
-        Edge.model_validate_json(v)
-        for v in db.exec(
-            select(AppSetting.value).where(AppSetting.key.between(prefix, prefix + "~")).order_by(AppSetting.key)
-        )
-    ]
+    """按联合主键索引读取一条边的全部修订。"""
+    rows = db.exec(
+        select(InteractionEdgeRow.edge_json)
+        .where(InteractionEdgeRow.edge_id == key)
+        .order_by(InteractionEdgeRow.version)
+    ).all()
+    return [Edge.model_validate_json(v) for v in rows]
 
 
 def connected(db: Session, event: str) -> list[Edge]:
-    """同时返回入边与出边，便于从一次回应回看多笔互动。"""
-    rows = db.connection().exec_driver_sql(
-        """SELECT s.value FROM app_settings s WHERE key GLOB ?
-           AND (json_extract(value,'$.source')=? OR json_extract(value,'$.target')=?)
-           AND NOT EXISTS (SELECT 1 FROM app_settings n
-                        WHERE n.key>s.key AND n.key<substr(s.key,1,length(s.key)-16)||'~')
-           ORDER BY json_extract(value,'$.at') DESC,s.key""",
-        (EDGE + "*", event, event),
+    """按 is_latest + source/target 复合索引同时返回入边与出边。"""
+    rows = (
+        db.connection()
+        .exec_driver_sql(
+            """SELECT edge_json FROM interaction_edges
+               WHERE is_latest = 1 AND (source_event_id = ? OR target_event_id = ?)
+               ORDER BY at_iso DESC, edge_id ASC, version DESC""",
+            (event, event),
+        )
+        .fetchall()
     )
     return [Edge.model_validate_json(row[0]) for row in rows]
 
 
 def _append(db: Session, edge: Edge) -> Edge:
-    db.add(AppSetting(key=f"{EDGE}{edge.id}:{edge.version:016d}", value=edge.model_dump_json()))
+    if edge.version > 1:
+        db.connection().exec_driver_sql(
+            "UPDATE interaction_edges SET is_latest = 0 WHERE edge_id = ? AND is_latest = 1",
+            (edge.id,),
+        )
+    db.add(
+        InteractionEdgeRow(
+            edge_id=edge.id,
+            version=edge.version,
+            source_event_id=edge.source,
+            target_event_id=edge.target,
+            relation=edge.relation,
+            state=edge.state,
+            at_iso=edge.at.isoformat(),
+            is_latest=True,
+            edge_json=edge.model_dump_json(),
+        )
+    )
     db.flush()
     return edge
 

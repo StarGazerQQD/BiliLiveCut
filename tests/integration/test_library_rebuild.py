@@ -85,7 +85,7 @@ def test_rebuild_maps_overlapping_ids_and_keeps_original_media_and_databases(tmp
             assert layout.session_dir(sid, tmp_path) == Path(path).parent
             assert Path(path).read_text() == name
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
-        assert db.execute("SELECT schema_version FROM schema_meta").fetchone() == (6,)
+        assert db.execute("SELECT schema_version FROM schema_meta").fetchone() == (7,)
     assert all(hashlib.sha256(p.read_bytes()).digest() == digest for p, digest in original.items())
 
 

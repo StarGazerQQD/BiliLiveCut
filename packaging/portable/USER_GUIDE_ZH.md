@@ -1,6 +1,6 @@
 # BiliLiveCut Portable 小白使用说明
 
-适用版本 `v0.2.0.2-Alpha` · Windows 10/11 x64
+适用版本 `v0.2.0.3-Alpha` · Windows 10/11 x64
 
 本版重构任务提交、执行资源、配置生效、模型路由和页面状态恢复。设置中心显示配置何时生效，同一模型连接可供不同业务独立选择模型；取消任务后不会被迟到结果改成成功。下载、录制和运行失败继续保留根因，Web 错误提供日志定位编号。启动失败记录保存在 `logs/launcher-error.log`，详细排错见[使用指南](../../docs/features/README.md#排错)。升级前应停止服务并备份；数据库完整格式校验通过时可以复用，操作边界见第 13 节。
 
@@ -37,7 +37,7 @@
 - 整场结束并完成最终分析后，系统按时间顺序综合同场全部最终 ASR。输入能放入模型容量时一次分析，超出容量时按原分段与字符范围生成摘要节点，再逐层综合为全场高光总结；成功节点可以恢复复用，各层共享请求次数和总时限。
 - Portable 首次在线准备模型时会使用已经装好依赖的 `.venv` Python。程序托管的 `.venv` 损坏会自动重建，依赖或单个模型下载中断可在下次启动续跑；真实 Python 3.10/3.13/3.14 等不支持版本会明确拒绝且不会被误删。
 - Engine Pack ZIP 使用 schema 5 内容清单，安装后的 `models/` 使用 schema 7 清单。安装器按各模型的固定来源和内容指纹校验，复用已安装的相同模型，只补装本次所需的权重。
-- 当前 Payload 内置 C、Cython、C++、Rust 四个 `app.accelerators` 原生模块：候选聚类和弹幕文本特征使用 Rust/rayon，音频峰值、静音区间和热点滚动基线使用 Cython，文本重复检测使用 C++ 与 libsais。源码环境没有编译扩展时会按函数使用等价 Python 实现。
+- 当前 Payload 内置统一 `app.accelerators._rust_speedups` 原生模块（静态链接 `libsais` 并集成有界 `rayon` 并行池），统一承载文本匹配、任意周期重复检测、音频峰值/静音区间、热点滚动基线、Unicode ASR 规范化、代表弹幕统计与候选聚类。源码环境没有编译扩展时会按函数使用等价 Python 实现。
 - 设置页的“Web 服务端口”保存的是下次启动值；当前服务不会重新绑定。重启后 Launcher 读取程序根目录 `config\launcher.json`，默认仍为 `8000`，监听地址固定为 `127.0.0.1`。
 - Bilibili 弹幕默认向前校正 `7.5` 秒来对齐画面，同场过近且内容相似的节点会去重，减少一个爆点重复出片。
 - “实时转写”按场次卡片浏览并分页，“弹幕热度”可用“录制场次”下拉查看完整历史；新增直播不会把旧转写挤掉。“实时转写”支持校正正文和保存房间词典别名；每条记录会显示并可复制对应的源 TS 文件名，也可下载无损导出的 MP4 直接进入剪辑软件。导出保留原始编码并校准首个视频帧到 `0s`，不会因 AAC 预滚在开头留下黑帧。
@@ -71,9 +71,9 @@ Full 版不要求系统安装 Python、FFmpeg、Visual Studio、Git 或其他编
 
 ## 2. 下载正确的文件
 
-在项目的 [GitHub Releases 页面](https://github.com/StarGazerQQD/BiliLiveCut/releases) 选择已发布的版本。以下文件名以 `v0.2.0.2-Alpha` 为例。若该版本尚未发布，请使用可用版本对应的安装说明，校验文件须与安装包来自同一次发布。
+在项目的 [GitHub Releases 页面](https://github.com/StarGazerQQD/BiliLiveCut/releases) 选择已发布的版本。以下文件名以 `v0.2.0.3-Alpha` 为例。若该版本尚未发布，请使用可用版本对应的安装说明，校验文件须与安装包来自同一次发布。
 
-1. `BiliLiveCut-Portable-Full-0.2.0.2-alpha-x64.zip`
+1. `BiliLiveCut-Portable-Full-0.2.0.3-alpha-x64.zip`
 2. `SHA256SUMS.txt`
 
 不要把下面这些文件当成 Windows 小白版：
@@ -91,7 +91,7 @@ Full 版不要求系统安装 Python、FFmpeg、Visual Studio、Git 或其他编
 3. 复制并执行：
 
 ```powershell
-Get-FileHash ".\BiliLiveCut-Portable-Full-0.2.0.2-alpha-x64.zip" -Algorithm SHA256
+Get-FileHash ".\BiliLiveCut-Portable-Full-0.2.0.3-alpha-x64.zip" -Algorithm SHA256
 ```
 
 4. 将输出的 `Hash` 与 `SHA256SUMS.txt` 中同名文件前面的值比较。英文字母大小写不同不影响结果。
@@ -101,7 +101,7 @@ Get-FileHash ".\BiliLiveCut-Portable-Full-0.2.0.2-alpha-x64.zip" -Algorithm SHA2
 
 1. 新建目录，例如 `D:\BiliLiveCut`。
 2. 右键 ZIP，选择“全部解压”。
-3. 打开解压出来的 `BiliLiveCut-Portable-Full-0.2.0.2-alpha-x64` 文件夹。
+3. 打开解压出来的 `BiliLiveCut-Portable-Full-0.2.0.3-alpha-x64` 文件夹。
 4. 确认同一层能看到：
 
 ```text
@@ -129,12 +129,12 @@ Full 提供 CPU 运行环境和 Silero 语音活动检测组件。本地转写�
 GitHub Release 的九个附件不含独立模型包。离线使用时，可按[构建说明](README.md#构建-engine-pack)自行生成完整包，或采用可信分发者提供的兼容包。当前版本的独立包名为
 
 ```text
-BiliLiveCut-EnginePack-0.2.0.2-alpha.zip
+BiliLiveCut-EnginePack-0.2.0.3-alpha.zip
 ```
 
 将 ZIP 原样放到 `BiliLiveCut-Portable.exe` 同级目录，不要手动解压。Launcher 会先校验逐引擎内容身份，再把需要的模型原子安装到 `models/`。Engine Pack 内容清单仅支持 schema 5，已安装模型清单仅支持 schema 7，不迁移旧 schema。模型仓库、不可变 revision、格式、子模型/随附组件及逐文件完整性必须符合当前定义；发行版本或源码提交差异仅记录来源警告，内容相同的旧包及完整安装目录可以复用。Runtime、Payload 和数据库继续遵循各自严格身份与格式规则。
 
-如需完全离线安装，在程序目录的 PowerShell 执行 `.\BiliLiveCut-Portable.exe --offline --engine-pack ".\BiliLiveCut-EnginePack-0.2.0.2-alpha.zip"`，使用其他文件名时请替换引号内的路径。启动器会保留已验证的模型。显式指定的模型包校验失败时会报告错误。联网安装时可用 `--fallback-online` 允许补齐缺失的模型。
+如需完全离线安装，在程序目录的 PowerShell 执行 `.\BiliLiveCut-Portable.exe --offline --engine-pack ".\BiliLiveCut-EnginePack-0.2.0.3-alpha.zip"`，使用其他文件名时请替换引号内的路径。相对路径按运行命令时所在的目录解析。启动器会保留已验证的模型。显式指定的模型包校验失败时会报告错误。联网安装时可用 `--fallback-online` 允许补齐缺失的模型。
 
 ## 6. 第一次启动
 
@@ -357,7 +357,7 @@ Cookie 不是公开直播录制或弹幕采集的必需项。程序会按网页 
 - 事件标题与摘要来自带 ID 的弹幕、ASR、音频等证据束；成片边界从完整事件起止点增加前后文，再向外吸附自然静音并限制在同一连续录像块内。播放器预览和最终成片使用同一候选边界，不会跨断流缺口。
 - `start_offset` 表示视频开始点，`end_offset` 表示理由所述事件完整结束后的出点，不是事件开始时刻。
 - 点击“拒绝”会同步停止该候选仍可取消的任务，并把所有未发布关联成片标记为拒绝；已经发布的成片保留真实状态。
-- 数据库通过当前 Schema 6 的模型指纹、实际表列、约束和完整性校验后可以复用，创建应用版本保持原值；不兼容格式保留并拒绝启动，不自动迁移。升级前先停机备份，详见本指南的备份说明。
+- 当前数据库格式为 Schema 7。首次启动可能就地升级符合条件的 Schema 6 本地 SQLite 文件。升级前请停机并独立备份，在副本上验证数据与关联媒体，详见本指南的备份说明。
 
 常用目录：
 
@@ -399,7 +399,7 @@ storage\
 
 备份前先停止录制并关闭 Launcher。保存 `.env`、实际 `STORAGE_ROOT` 对应的完整目录，以及 `DATABASE_URL` 指向的外置数据库。若配置了 `STORAGE_RAW_DIR` 或 `STORAGE_DANMAKU_DIR`，请一并备份对应目录。已有场次可能引用更早使用的外置目录，可在场次页面打开原片和弹幕目录，核对后将它们纳入备份。
 
-数据库的应用版本只记录创建来源，格式版本、模型指纹、实际表列、约束和完整性全部符合时可复用，创建来源不会被改写。当前格式为 Schema 6，仅编号相同不足以通过校验。不兼容格式会保留并拒绝启动，不自动备份、迁移、删除或替换；先在副本上核查受支持的转换方案，或显式配置独立新库。历史版本的功能和修复记录只用于查阅，见 [0.1.17 系列 Changelog](../../docs/changelog/CHANGELOG_PRE_0.1.17.md)，不能当作当前数据迁移说明。
+数据库的应用版本只记录创建来源。复用 Schema 7 时还会检查模型指纹、实际表列、约束和完整性。符合迁移条件的 Schema 6 文件会先在同目录生成 `*_migrate_v6_to_v7_*.bak` 快照，再升级原库。请保留独立备份，核对场次、任务及媒体关联后再使用新库。其他不兼容格式会拒绝启动。需要降级时请停机并使用升级前的备份。历史版本的功能和修复记录只用于查阅，见 [0.1.17 系列 Changelog](../../docs/changelog/CHANGELOG_PRE_0.1.17.md)。
 
 同一安装目录中，Launcher 的运行目录始终是 EXE 所在目录；`runtime/releases/` 中的版本化源码不改变数据库位置。默认数据仍在 `storage\blc.db`，显式 `DATABASE_URL` 继续生效。更换目录前核查数据库、存储和媒体的实际路径，避免把空目录误认成旧数据丢失；不要同时运行两个版本写入同一数据库。
 
@@ -515,7 +515,7 @@ Portable 的受管 Python 子进程忽略外部 `PYTHONPATH`、`PYTHONHOME`、`P
 
 - Windows 版本，例如 Windows 11 23H2；
 - 使用 Full 还是 Lite；
-- 启动器显示的版本与提交号，例如 `v0.2.0.2-Alpha` 和对应短 SHA。
+- 启动器显示的版本与提交号，例如 `v0.2.0.3-Alpha` 和对应短 SHA。
 - 解压目录；
 - 问题发生在 `[1/6]`～`[6/6]` 的哪一步；
 - 黑色窗口最后 30 行文字或截图；
@@ -527,7 +527,7 @@ Portable 的受管 Python 子进程忽略外部 `PYTHONPATH`、`PYTHONHOME`、`P
 
 ## 16. 当前 Alpha 的测试边界
 
-`v0.2.0.2-Alpha` 是预发布版本。受控试用时请重点验证以下项目。
+`v0.2.0.3-Alpha` 是预发布版本。受控试用时请重点验证以下项目。
 
 - Full ZIP 下载、校验和解压；
 - 首次离线依赖安装；

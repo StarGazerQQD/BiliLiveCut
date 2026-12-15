@@ -33,7 +33,7 @@ _VERSION_FIELDS = {
 _NAMING_FIELDS = {"lite_exe", "full_zip", "engine_pack_zip", "payload_zip"}
 _CURRENT_SCHEMAS = {
     "runtime_schema": 5,
-    "core_schema": 6,
+    "core_schema": 7,
     "engine_pack_schema": 5,
     "payload_schema": 7,
     "model_lock_schema": 5,

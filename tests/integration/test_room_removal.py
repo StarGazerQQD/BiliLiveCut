@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
 
@@ -14,6 +15,43 @@ from app.db.entities import AppSetting, LiveRoom, RawSegment, RecordingSchedule,
 from app.db.session import get_session
 from app.sources.rooms import room_is_removed, room_source
 from tests.source_fixtures import bind_bilibili_room
+
+
+def test_idle_room_status_preserves_unknown_pipeline_setting(temp_db: None) -> None:
+    from app.web.main import app
+
+    with get_session() as db:
+        db.add(LiveRoom(id=11, input_url="123", room_id=123, authorized=True))
+    with closing(TestClient(app)) as http:
+        response = http.get("/api/rooms/11/recording-state")
+        assert response.status_code == 200
+        state = response.json()
+        assert state["state"] == "idle" and state["running"] is False
+        assert state["pipeline_enabled"] is None
+
+
+@pytest.mark.parametrize("repeat", ["", "daily", "weekly"])
+def test_schedule_writes_match_list_after_reopening(temp_db: None, repeat: str) -> None:
+    from app.web.main import app
+
+    with get_session() as db:
+        room = LiveRoom(input_url="123", room_id=123, authorized=True, title="预约", uploader_name="主播")
+        db.add(room)
+        db.flush()
+        room_id = room.id
+    with closing(TestClient(app)) as http:
+        url = "/api/schedules"
+        result = http.post(url, json={"room_id": room_id, "scheduled_at": "2035-01-02T00:00:00Z", "recurrent": repeat})
+        assert result.status_code == 200
+        item = result.json()
+        assert item["room_title"] == "预约" and item["uploader_name"] == "主播"
+        assert item["recurrent"] == repeat and item["enabled"] is True
+        assert http.get(url).json() == [item]
+        for enabled in (False, True):
+            changed = http.patch(f"{url}/{item['id']}", params={"enabled": enabled})
+            assert changed.status_code == 200
+            assert changed.json() == {**item, "enabled": enabled}
+            assert http.get(url).json() == [changed.json()]
 
 
 def test_remove_room_preserves_history_and_media_and_blocks_recording(temp_db: None, tmp_path: Path) -> None:

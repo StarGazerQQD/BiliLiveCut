@@ -152,14 +152,17 @@ def cmd_doctor(
         try:
             from app.db.schema import (
                 CURRENT_SCHEMA_VERSION,
+                _can_incrementally_migrate_v6,
                 validate_schema,
             )
 
             ok = validate_schema()
             if ok:
                 report("PASS", "数据库 Schema", f"v{CURRENT_SCHEMA_VERSION}")
+            elif _can_incrementally_migrate_v6(db_path):
+                report("WARN", "数据库 Schema", "v6 结构已核对，启动时将先备份再升级")
             else:
-                report("FAIL", "数据库 Schema", "不兼容, 需重建")
+                report("FAIL", "数据库 Schema", "结构不兼容，请保留原库并核查日志")
             # Integrity
             from app.db.session import engine
 

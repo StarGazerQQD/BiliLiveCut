@@ -3,7 +3,7 @@
 调用具备联网搜索能力的模型,采集近期全网(B 站/抖音/微博热搜等)高热度的
 短视频/直播相关话题,产出结构化记录(标题、摘要、标签、热度、题材、链接)。
 
-LLM 不可用时返回空列表；取消、授权与账本写入错误保留原有诊断。
+模型未返回有效结果时报告采集失败，合法空数组表示本次没有条目。
 合规说明:仅采集公开的热门榜单/话题文字信息用于选题与文案参考,不抓取受保护内容。
 """
 
@@ -71,7 +71,9 @@ def _coerce_record(item: object) -> TrendRecord | None:
     """
     if not isinstance(item, dict):
         return None
-    title = str(item.get("title", "")).strip()
+    if not isinstance(item.get("title"), str):
+        return None
+    title = item["title"].strip()
     if not title:
         return None
     raw_tags = item.get("tags") or []
@@ -99,7 +101,8 @@ def collect_trends(topic: str = "", *, budget: ModelCallBudget | None = None) ->
     """联网采集近期热门内容并解析为记录列表。
 
     :param topic: 采集主题提示(留空用默认主题)。
-    :returns: :class:`TrendRecord` 列表;LLM 不可用或解析失败时返回空列表。
+    :returns: 有效资料列表，未启用或合法空数组返回空列表。
+    :raises RuntimeError: 未取得输出、解析失败或所有条目均无效。
     """
     if not settings.trend_enabled:
         logger.info("网感资料库未启用(TREND_ENABLED=false),跳过采集。")
@@ -119,13 +122,11 @@ def collect_trends(topic: str = "", *, budget: ModelCallBudget | None = None) ->
         raw = llm_mod.call_text(prompt, capability="trends", budget=call_budget, search_query=topic or _DEFAULT_TOPIC)
 
     if raw is None:
-        logger.warning("网感采集未获得模型输出(LLM 不可用或超预算),返回空。")
-        return []
+        raise RuntimeError("网感采集未获得模型输出，请检查模型连接和预算")
 
     data = llm_mod.extract_json_array(raw)
     if data is None:
-        logger.warning("网感采集输出无法解析为 JSON 数组: {}", raw[:200])
-        return []
+        raise RuntimeError("网感采集输出无法解析为 JSON 数组")
 
     searches = call_budget.search_results[search_offset:]
     evidence = searches[-1] if searches else None
@@ -142,6 +143,8 @@ def collect_trends(topic: str = "", *, budget: ModelCallBudget | None = None) ->
             record.search = evidence.model_copy(update={"sources": [source]})
             record.url = source.url
         records.append(record)
+    if data and not records:
+        raise RuntimeError("网感采集没有符合格式及来源要求的条目")
     logger.info("网感采集解析出 {} 条记录。", len(records))
     return records[:request_limit]
 

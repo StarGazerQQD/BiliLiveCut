@@ -4,9 +4,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.core.media_usage import media_reference_scope
+from app.web.contracts import (
+    ClipItem,
+    ClipSubmissionResponse,
+    ManualUploadConfirmResponse,
+    StatusResponse,
+)
 from app.web.services import clips as clips_service
 
 _MAX_QUERY_LIMIT = 500
@@ -20,7 +26,7 @@ def _clamp(v, lo, hi):
 router = APIRouter()
 
 
-@router.get("/clips")
+@router.get("/clips", response_model=list[ClipItem])
 def get_clips(
     limit: int = 50,
     offset: int = Query(default=0, ge=0),
@@ -43,17 +49,21 @@ def get_clips(
     )
 
 
-@router.post("/clips/{clip_id}/publish")
-def publish_clip(clip_id: int) -> dict[str, Any]:
+@router.post("/clips/{clip_id}/publish", response_model=ClipSubmissionResponse, response_model_exclude_unset=True)
+async def publish_clip(clip_id: int, request: Request) -> dict[str, Any]:
     """人工发布:置 ready 并导出待上传清单;上传模块开启时入队上传。"""
+    from app.web.services.review_workflow import review_actor
+
+    actor, _ = review_actor(request)
     try:
-        result = clips_service.publish_clip(clip_id)
+        return await clips_service.submit_publication(clip_id, actor)
+    except clips_service.ClipConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return {"status": "ready", **result}
 
 
-@router.post("/clips/{clip_id}/confirm-manual-upload")
+@router.post("/clips/{clip_id}/confirm-manual-upload", response_model=ManualUploadConfirmResponse)
 @media_reference_scope()
 def confirm_manual_upload(
     clip_id: int,
@@ -86,56 +96,69 @@ def confirm_manual_upload(
         UploadTask,
         utcnow,
     )
-    from app.db.entities import TaskStatus as _Ts
     from app.db.session import get_session
+    from app.pipeline.stale_recovery import complete_confirmed_publication, publication_matches_task
+    from app.publishing.state_machine import (
+        begin_publish_write_transaction,
+        can_transition_attempt,
+        is_publish_chain_busy,
+        transition_clip_published,
+        transition_upload_task,
+    )
 
     with get_session() as db:
+        begin_publish_write_transaction(db)
         clip = db.get(FinalClip, clip_id)
         if clip is None:
             raise HTTPException(status_code=404, detail="切片不存在")
-        clip.status = ClipStatus.PUBLISHED
-        db.add(clip)
-
-        # 如果有关联的 SegmentTask, 推进到 COMPLETED
+        if clip.status == ClipStatus.REJECTED:
+            raise HTTPException(status_code=409, detail="已拒绝的成片不能确认投稿")
         from sqlmodel import select as _sel
 
-        for upload in db.exec(_sel(UploadTask).where(UploadTask.clip_id == clip_id)).all():
-            if upload.status in {UploadStatus.RECONCILIATION_REQUIRED, UploadStatus.MANUAL_EXPORT_READY}:
-                upload.status = UploadStatus.SUCCESS
-                upload.remote_id = submission_id or upload.remote_id
-                upload.last_error = None
-                upload.claimed_by = None
-                upload.updated_at = utcnow()
-                db.add(upload)
-        for attempt in db.exec(_sel(UploadAttempt).where(UploadAttempt.clip_id == clip_id)).all():
-            if attempt.status in {UploadStatus.RECONCILIATION_REQUIRED, "remote_result_unknown"}:
+        uploads = db.exec(_sel(UploadTask).where(UploadTask.clip_id == clip_id)).all()
+        attempts = db.exec(_sel(UploadAttempt).where(UploadAttempt.clip_id == clip_id)).all()
+        tasks = db.exec(_sel(SegmentTask).where(SegmentTask.clip_id == clip_id)).all()
+        if is_publish_chain_busy(tasks, uploads, attempts):
+            raise HTTPException(status_code=409, detail="成片正在处理，不能确认手动投稿")
+        submission_id = (submission_id or "").strip() or None
+        transition_clip_published(clip)
+        db.add(clip)
+        if not uploads and submission_id:
+            # 仅导出清单时没有上传任务，保存用户确认的稿件号，不虚构远程调用次数。
+            db.add(UploadTask(clip_id=clip_id, uploader="manual", status=UploadStatus.SUCCESS, remote_id=submission_id))
+        generations = {u.id: u.publish_generation for u in uploads}
+        for upload in uploads:
+            placeholder = upload.uploader == "manual" and upload.remote_id == "manual"
+            if upload.status == UploadStatus.SUCCESS and (not submission_id or (upload.remote_id and not placeholder)):
+                continue
+            transition_upload_task(
+                upload,
+                UploadStatus.SUCCESS,
+                remote_id=submission_id or upload.remote_id,
+                clear_claim=True,
+                updated_at=utcnow(),
+            )
+            db.add(upload)
+        for attempt in attempts:
+            # 保留历次明确失败的事实，只结算当前代次尚待人工核对的请求。
+            if generations.get(attempt.upload_task_id) != attempt.publish_generation:
+                continue
+            if attempt.status in {UploadStatus.RECONCILIATION_REQUIRED, "remote_result_unknown"} and (
+                can_transition_attempt(attempt.status, UploadStatus.SUCCESS)
+            ):
                 attempt.status = UploadStatus.SUCCESS
                 attempt.remote_id = submission_id or attempt.remote_id
                 attempt.remote_url = published_url or attempt.remote_url
+                attempt.error_message = None
+                attempt.error_type = None
                 attempt.finished_at = utcnow()
                 db.add(attempt)
-
-        task = db.exec(
-            _sel(SegmentTask)
-            .where(
-                SegmentTask.clip_id == clip_id,
-            )
-            .order_by(SegmentTask.created_at.desc())
-        ).first()
-        if task and task.stage in (
-            _Ts.AWAITING_PUBLISH_CONFIRMATION,
-            _Ts.PUBLISHING,
-            _Ts.QUEUED_FOR_PUBLISH,
-            _Ts.RENDERED,
-        ):
-            task.stage = _Ts.COMPLETED
-            from datetime import UTC
-            from datetime import datetime as _dt_now
-
-            task.completed_at = _dt_now.now(UTC)
-            task.claimed_by = None
-            task.lease_token = None
-            db.add(task)
+        for task in tasks:
+            if not publication_matches_task(db, task, clip):
+                _log.warning("人工投稿与分段任务不匹配 task_id={} clip_id={}", task.id, clip_id)
+                continue
+            if complete_confirmed_publication(task):
+                db.add(task)
 
         # 日志记录
         db.add(
@@ -161,8 +184,13 @@ def confirm_manual_upload(
     return {"status": "published", "clip_id": clip_id}
 
 
-@router.post("/clips/{clip_id}/reject")
+@router.post("/clips/{clip_id}/reject", response_model=StatusResponse)
 def reject_clip(clip_id: int) -> dict[str, str]:
     """拒绝成品切片。"""
-    clips_service.reject_clip(clip_id)
+    try:
+        clips_service.reject_clip(clip_id)
+    except clips_service.ClipConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"status": "rejected"}

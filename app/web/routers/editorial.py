@@ -70,7 +70,13 @@ def editorial_versions(
         return editions(db, session_id, offset, limit)
 
 
-@router.post("/sessions/{session_id}/editorial-reanalysis/versions/{group}/restore")
+from app.web.contracts import EditorialVersionRestoreResponse  # noqa: E402
+
+
+@router.post(
+    "/sessions/{session_id}/editorial-reanalysis/versions/{group}/restore",
+    response_model=EditorialVersionRestoreResponse,
+)
 def restore_editorial_version(
     session_id: int, group: Annotated[str, Path(pattern=r"^[0-9a-f]{64}$")], payload: RestoreEdition, request: Request
 ) -> dict[str, int]:

@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Callable
+from datetime import UTC
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
-from sqlmodel import select
+from sqlmodel import col, select
 
 from app.core.media_usage import media_reference_scope
 from app.db.entities import (
@@ -132,6 +133,11 @@ def approve_candidate_sync(
     claimed_task_id: int | None = None
     claimed_lease_token: str | None = None
     with get_session() as db:
+        if job_context is not None:
+            from app.db.job_store import check_approval_target
+
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            check_approval_target(db, job_context.token, candidate_id)
         # 查找关联 task 和 event
         task = db.exec(
             select(SegmentTask)
@@ -286,7 +292,19 @@ def delete_candidate(candidate_id: int) -> None:
 
     :param candidate_id: 候选 id。
     """
-    from app.db.entities import FinalClip, HighlightEvent, HotspotEvent, SegmentTask, ThresholdFeedback
+    from app.analysis.reanalysis import detach_hotspot_candidate
+    from app.db.entities import (
+        ClipVariant,
+        FinalClip,
+        HighlightEvent,
+        HighlightTopic,
+        SegmentTask,
+        TaskStatus,
+        ThresholdFeedback,
+    )
+    from app.db.job_store import iter_active_jobs_in_session
+    from app.jobs.contracts import CANDIDATE_JOBS
+    from app.web.services.review_workflow import claim_state
 
     with get_session() as db:
         if db.get_bind().dialect.name == "sqlite":
@@ -294,15 +312,46 @@ def delete_candidate(candidate_id: int) -> None:
         cand = db.get(HighlightCandidate, candidate_id)
         if cand is None:
             return
-        for model, label in (
-            (HighlightEvent, "高光事件"),
-            (HotspotEvent, "热点事件"),
-            (FinalClip, "成品"),
-            (SegmentTask, "分段任务"),
-            (ThresholdFeedback, "阈值反馈"),
+        if any(
+            job["type"] in CANDIDATE_JOBS and job["payload"].get("candidate_id") == candidate_id
+            for job in iter_active_jobs_in_session(db)
         ):
-            if db.exec(select(model.id).where(model.candidate_id == candidate_id).limit(1)).first() is not None:
-                raise CandidateInUseError(f"候选仍关联{label}，无法删除")
+            raise CandidateInUseError("候选仍关联活动出片作业，无法删除")
+        if db.exec(select(FinalClip.id).where(FinalClip.candidate_id == candidate_id)).first() is not None:
+            raise CandidateInUseError("候选仍关联成品，无法删除")
+        event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate_id)).first()
+        related = SegmentTask.candidate_id == candidate_id
+        if event is not None:
+            if event.session_id != cand.session_id or claim_state(event)["active"]:
+                raise CandidateInUseError("高光事件正在审核或场次不一致，无法删除")
+            if db.exec(select(ClipVariant.id).where(ClipVariant.event_id == event.id)).first() is not None:
+                raise CandidateInUseError("高光事件仍关联渲染版本，无法删除")
+            related = related | (SegmentTask.event_id == event.id)
+        tasks = db.exec(select(SegmentTask).where(related)).all()
+        for task in tasks:
+            if (
+                task.stage not in {TaskStatus.COMPLETED, TaskStatus.CANCELLED, TaskStatus.FAILED}
+                or task.claimed_by
+                or task.lease_token
+                or task.clip_id is not None
+                or task.session_id != cand.session_id
+                or task.candidate_id not in {None, candidate_id}
+                or task.event_id not in {None, event.id if event else None}
+            ):
+                raise CandidateInUseError("分段任务未结束或关联不一致，无法删除")
+        # 保留终态任务的分段占位，避免孤立分段恢复逻辑重新创建刚删除的候选。
+        for task in tasks:
+            task.candidate_id = task.event_id = None
+            db.add(task)
+        if event is not None:
+            for membership in db.exec(select(HighlightTopic).where(HighlightTopic.event_id == event.id)).all():
+                db.delete(membership)
+            db.flush()
+            db.delete(event)
+        for feedback in db.exec(select(ThresholdFeedback).where(ThresholdFeedback.candidate_id == candidate_id)).all():
+            db.delete(feedback)
+        detach_hotspot_candidate(db, candidate_id)
+        db.flush()
         db.delete(cand)
 
 
@@ -313,20 +362,27 @@ def list_candidates(limit: int = 50, status: str | None = None) -> list[dict[str
     :param status: 可选状态过滤。
     :returns: 候选字典列表。
     """
+    from app.db.entities import HighlightEvent
+    from app.web.services.source_identity import source_identities_for_sessions, unknown_source_identity
+
     with get_session() as db:
-        stmt = select(HighlightCandidate).order_by(
-            HighlightCandidate.highlight_score.desc()  # type: ignore[attr-defined]
+        stmt = (
+            select(HighlightCandidate, HighlightEvent.review_status)
+            .outerjoin(HighlightEvent, col(HighlightEvent.candidate_id) == col(HighlightCandidate.id))
+            .order_by(col(HighlightCandidate.highlight_score).desc(), col(HighlightCandidate.id).desc())
         )
         if status:
             stmt = stmt.where(HighlightCandidate.status == status)
-        rows = db.exec(stmt).all()[:limit]
-        from app.web.services.source_identity import source_identities_for_sessions, unknown_source_identity
-
-        sources = source_identities_for_sessions(db, (candidate.session_id for candidate in rows))
+        rows = db.exec(stmt.limit(limit)).all()
+        sources = source_identities_for_sessions(db, (candidate.session_id for candidate, _ in rows))
     return [
         {
             "id": c.id,
             "session_id": c.session_id,
+            "start_ts": c.start_ts.replace(tzinfo=UTC).isoformat(),
+            "end_ts": c.end_ts.replace(tzinfo=UTC).isoformat(),
+            "score": round(c.highlight_score, 3),
+            "review_status": review_status,
             "highlight_score": round(c.highlight_score, 3),
             "rule_score": round(c.rule_score, 3),
             "llm_score": round(c.llm_score, 3),
@@ -336,5 +392,5 @@ def list_candidates(limit: int = 50, status: str | None = None) -> list[dict[str
             "features": json.loads(c.features_json) if c.features_json else {},
             **sources.get(c.session_id, unknown_source_identity()),
         }
-        for c in rows
+        for c, review_status in rows
     ]

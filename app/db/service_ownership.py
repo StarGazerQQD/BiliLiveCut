@@ -9,8 +9,8 @@ from weakref import WeakKeyDictionary
 
 from sqlalchemy.engine import Engine
 
+from app.core.file_locks import FileLock
 from app.core.supervisor import Supervisor
-from config.file_locks import FileLock
 
 _memory_owners: WeakKeyDictionary[Engine, Lock] = WeakKeyDictionary()
 _memory_guard = Lock()

@@ -88,11 +88,25 @@ def test_success_receipt_exists_before_database_commit(
     assert len(entries) == 1 and entries[0]["attempt_token"] == token
     with get_session() as db:
         assert db.get(UploadTask, task_id).status == UploadStatus.UPLOADING
-    if replay:
-        assert recover_publish_results() == 1
-        assert recover_publish_results() == 0
-    else:
-        commit_publish_result(token, generation, result)
+    from sqlalchemy import event
+    from sqlmodel import Session
+
+    loaded: list[str] = []
+
+    def observe(session: Session, instance: object) -> None:
+        if isinstance(instance, (FinalClip, UploadTask, UploadAttempt)):
+            loaded.append(type(instance).__name__)
+
+    event.listen(Session, "loaded_as_persistent", observe)
+    try:
+        if replay:
+            assert recover_publish_results() == 1
+            assert recover_publish_results() == 0
+        else:
+            commit_publish_result(token, generation, result)
+    finally:
+        event.remove(Session, "loaded_as_persistent", observe)
+    assert loaded[:3] == ["FinalClip", "UploadTask", "UploadAttempt"]
     with get_session() as db:
         task = db.get(UploadTask, task_id)
         assert task is not None and task.status == UploadStatus.SUCCESS and task.remote_id == "BV12345678901"

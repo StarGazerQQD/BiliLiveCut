@@ -1,6 +1,6 @@
 # BiliLiveCut Docker 部署
 
-本目录提供 BiliLiveCut `v0.1.20.6-Alpha` 的 CPU 镜像。构建上下文为仓库根目录；后端容器以 UID/GID 1000 的 `appuser` 运行单实例 API 服务，内含 FFmpeg、中文字体、C/Cython/C++/Rust 扩展及配套 CPU PyTorch/TorchAudio。业务操作见[使用指南](../../docs/features/README.md)。
+本目录提供 BiliLiveCut `v0.1.20.6-Alpha` 的 CPU 镜像。构建上下文为仓库根目录；后端容器以 UID/GID 1000 的 `appuser` 运行单实例 API 服务，内含 FFmpeg、中文字体、统一 Rust 原生加速扩展（静态链接 `libsais`）及配套 CPU PyTorch/TorchAudio。业务操作见[使用指南](../../docs/features/README.md)。
 
 ## 前后端服务
 
@@ -193,7 +193,7 @@ Compose 默认移除全部 Linux capabilities，并设置 `no-new-privileges`，
 | ModelScope 缓存 | `/data/cache/modelscope` |
 | 可选浏览器缓存 | `/data/cache/playwright` |
 
-旧版本 Compose 的 `hf-cache` 卷挂到 `/root`，与 appuser 的缓存位置不匹配；新配置改为 `/data/cache`，不会自动删除或迁移旧卷。重建或删除容器保留宿主 storage，数据库仍为 `/data/blc.db`，路径不随镜像版本改变。当前版本要求 Schema v6、模型指纹、实际结构、约束和完整性全部通过；应用版本仅记录创建来源。升级前停止容器并备份整个持久目录，不兼容格式会保留并拒绝启动，不自动迁移或替换，也不能手改版本绕过校验。
+旧版本 Compose 的 `hf-cache` 卷挂到 `/root`，与 appuser 的缓存位置不匹配。新配置改为 `/data/cache`，不会自动删除或迁移旧卷。重建或删除容器保留宿主 storage，数据库仍为 `/data/blc.db`。升级前停止容器并独立备份整个持久目录，在副本上验证。当前数据库格式为 Schema 7，首次启动时符合条件的 Schema 6 本地文件会自动生成快照并就地升级。其他不兼容格式会拒绝启动。请勿手动修改版本号绕过校验。
 
 镜像默认 CPU 推理，模型权重仍在首次使用时下载，因此需要足够磁盘、内存和可访问的模型源。镜像构建和 CI 只验证真实 SDK 导入与服务运行，不下载转写模型、不测量真实转写吞吐。GPU 部署需另外准备匹配的 CUDA 镜像和设备透传；修改设备配置为 cuda 不能使这个 CPU 镜像支持 GPU。
 
@@ -205,7 +205,7 @@ Web、录制及 Bilibili 扫码登录不需要桌面。在“账号登录”页�
 
 ## 构建和依赖更新
 
-构建阶段通过固定 uv 版本，以 `uv.lock` 安装运行 extras，复制完整 setuptools 数据文件和 C/Cython/Rust 构建源，并使用构建阶段的 Node.js 24 在非 editable 安装时生成随包前端资源。运行阶段只复制环境，不携带 Node.js、编译器、uv 或仓库源码；对外页面仍由独立前端容器提供。Rust 仅在构建阶段安装工具链，以 `cargo build --release --locked` 校验现有 Cargo.lock，最终镜像只复制编译后的扩展，随包许可证位于 `/usr/share/doc/bili-live-cut-rust/THIRD_PARTY_NOTICES.md`。传统 pip 源码安装流程不变。
+构建阶段通过固定 uv 版本，以 `uv.lock` 安装运行 extras，复制完整 setuptools 数据文件和 Rust/`libsais` 构建源，并使用构建阶段的 Node.js 24 在非 editable 安装时生成随包前端资源。运行阶段只复制环境，不携带 Node.js、编译器、uv 或仓库源码；对外页面仍由独立前端容器提供。Rust 仅在构建阶段安装工具链，以 `cargo build --release --locked` 校验现有 Cargo.lock，最终镜像只复制编译后的扩展，随包许可证位于 `/usr/share/doc/bili-live-cut-rust/THIRD_PARTY_NOTICES.md`。传统 pip 源码安装流程不变。
 
 基础系统使用 Debian 13（Trixie）的 Python 3.12 镜像。构建阶段的系统 pip 通过 `requirements-system.lock` 固定版本和哈希；运行阶段移除 pip 及 ensurepip 自带的旧引导 wheel，应用虚拟环境不受影响。容器依赖通过修改锁文件并重建镜像更新，不支持在运行容器内临时执行 pip 或 apt 安装。账号创建完成后，精确移除 apt、libapt-pkg7.0、sqv、mount、passwd、adduser、libsemanage2、libsemanage-common、libsepol2；不自动移除依赖，不强制删除 Debian 必需或受保护包。保留 dpkg 清单供漏洞扫描，也保留证书、时区、现有 UID/GID 1000 账号及媒体和 Python 运行库。容器挂载由宿主 Docker 管理，无需镜像内 mount 命令；后台密码由应用认证库管理，不依赖系统 passwd。派生镜像如需另建系统账号或安装系统包，应在运行镜像裁剪前的构建阶段完成。验收分别检查应用与系统 Python，要求安装工具已移除；系统环境若出现额外第三方包，仍必须逐个审计。
 

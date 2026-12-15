@@ -1,7 +1,185 @@
+use std::env;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn compile_libsais_msvc(src: &Path, include_dir: &Path, out_dir: &Path) {
+    let obj = out_dir.join("libsais.obj");
+    let lib = out_dir.join("blc_libsais.lib");
+
+    // 若当前环境已在开发者命令提示符中（cl.exe 与 lib.exe 可直接调用），直接执行。
+    let has_direct_cl = Command::new("cl.exe")
+        .arg("/?")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    if has_direct_cl {
+        let status = Command::new("cl.exe")
+            .args(["/nologo", "/c", "/O2", "/MD", "/utf-8"])
+            .arg(format!("/I{}", include_dir.display()))
+            .arg(src)
+            .arg(format!("/Fo{}", obj.display()))
+            .status()
+            .expect("failed to invoke cl.exe for libsais.c");
+        assert!(status.success(), "cl.exe failed compiling libsais.c");
+
+        let ar_status = Command::new("lib.exe")
+            .args(["/nologo", "/Brepro"])
+            .arg(format!("/OUT:{}", lib.display()))
+            .arg(&obj)
+            .status()
+            .expect("failed to invoke lib.exe for blc_libsais.lib");
+        assert!(
+            ar_status.success(),
+            "lib.exe failed archiving blc_libsais.lib"
+        );
+        return;
+    }
+
+    let program_files_x86 =
+        env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".to_owned());
+    let vswhere = PathBuf::from(program_files_x86)
+        .join("Microsoft Visual Studio")
+        .join("Installer")
+        .join("vswhere.exe");
+    let output = Command::new(&vswhere)
+        .args([
+            "-latest",
+            "-products",
+            "*",
+            "-requires",
+            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+            "-property",
+            "installationPath",
+        ])
+        .output()
+        .unwrap_or_else(|err| panic!("failed to run vswhere.exe ({}): {err}", vswhere.display()));
+    assert!(
+        output.status.success(),
+        "vswhere.exe returned non-zero status"
+    );
+    let install_root = String::from_utf8(output.stdout)
+        .expect("vswhere output was not valid UTF-8")
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    assert!(
+        !install_root.is_empty(),
+        "Visual Studio C++ Build Tools installation not found"
+    );
+
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_else(|_| "x86_64".to_owned());
+    let vcvars_name = if target_arch == "aarch64" {
+        "vcvarsamd64_arm64.bat"
+    } else {
+        "vcvars64.bat"
+    };
+    let vcvars = PathBuf::from(&install_root)
+        .join("VC")
+        .join("Auxiliary")
+        .join("Build")
+        .join(vcvars_name);
+    assert!(
+        vcvars.is_file(),
+        "MSVC environment script missing: {}",
+        vcvars.display()
+    );
+
+    let batch = out_dir.join("compile_libsais.cmd");
+    let script = format!(
+        "@echo off\r\ncall \"{}\" >nul || exit /b 1\r\ncl.exe /nologo /c /O2 /MD /utf-8 /I\"{}\" \"{}\" /Fo\"{}\" || exit /b 1\r\nlib.exe /nologo /Brepro /OUT:\"{}\" \"{}\" || exit /b 1\r\n",
+        vcvars.display(),
+        include_dir.display(),
+        src.display(),
+        obj.display(),
+        lib.display(),
+        obj.display()
+    );
+    std::fs::write(&batch, script).expect("failed to write compile_libsais.cmd");
+
+    let status = Command::new("cmd.exe")
+        .args(["/d", "/c"])
+        .arg(&batch)
+        .status()
+        .expect("failed to run cmd.exe for MSVC libsais build");
+    assert!(status.success(), "MSVC compilation of libsais.c failed");
+}
+
+fn compile_libsais_unix(src: &Path, include_dir: &Path, out_dir: &Path, repo_root: &Path) {
+    let obj = out_dir.join("libsais.o");
+    let lib = out_dir.join("libblc_libsais.a");
+    let cc = env::var("CC")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "cc".to_owned());
+    let ar = env::var("AR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "ar".to_owned());
+
+    let status = Command::new(&cc)
+        .args(["-O3", "-fPIC", "-std=c11"])
+        .arg(format!(
+            "-ffile-prefix-map={}={}",
+            repo_root.display(),
+            "/blc-source"
+        ))
+        .arg("-I")
+        .arg(include_dir)
+        .arg("-c")
+        .arg(src)
+        .arg("-o")
+        .arg(&obj)
+        .status()
+        .unwrap_or_else(|err| panic!("failed to invoke C compiler '{cc}': {err}"));
+    assert!(
+        status.success(),
+        "C compiler '{cc}' failed compiling libsais.c"
+    );
+
+    let _ = std::fs::remove_file(&lib);
+    let ar_status = Command::new(&ar)
+        .args(["crs"])
+        .arg(&lib)
+        .arg(&obj)
+        .status()
+        .unwrap_or_else(|err| panic!("failed to invoke archiver '{ar}': {err}"));
+    assert!(
+        ar_status.success(),
+        "archiver '{ar}' failed creating libblc_libsais.a"
+    );
+}
+
 fn main() {
     pyo3_build_config::add_extension_module_link_args();
-    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .unwrap_or(&manifest_dir);
+    let vendor_dir = manifest_dir.join("../repeat/vendor/libsais");
+    let libsais_src = vendor_dir.join("src/libsais.c");
+    let libsais_inc = vendor_dir.join("include");
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+
+    println!("cargo:rerun-if-changed={}", libsais_src.display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        libsais_inc.join("libsais.h").display()
+    );
+
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         // 用内容摘要取代 PE 链接时间，使同一快照的独立编译结果可复现。
         println!("cargo:rustc-cdylib-link-arg=/Brepro");
+        compile_libsais_msvc(&libsais_src, &libsais_inc, &out_dir);
+    } else {
+        compile_libsais_unix(&libsais_src, &libsais_inc, &out_dir, repo_root);
     }
+
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
+    println!("cargo:rustc-link-lib=static=blc_libsais");
 }

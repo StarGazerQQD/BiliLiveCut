@@ -1,19 +1,19 @@
 """音频特征提取。
 
-通过 FFmpeg 将片段解码为 16kHz 单声道 PCM,在内存中计算:
+通过 FFmpeg 将片段流式解码为 16kHz 单声道 PCM16 管道,在常数级内存中单遍计算:
 
 * RMS 能量包络(用于音量峰值打分);
 * 静音区间(用于把切片边界吸附到自然停顿,避免断在词中间)。
 
-长音频经临时文件分块计算，保留完整时间轴和全局峰值。
+长音频直接经 64KB 管道块喂入原生流式累加器，零临时磁盘文件落盘并完整保留时间轴与全局峰值。
 """
 
 from __future__ import annotations
 
 import subprocess
-import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import BinaryIO
 
 import numpy as np
 from loguru import logger
@@ -21,9 +21,19 @@ from loguru import logger
 from app.accelerators.dispatcher import (
     audio_peak_offsets as select_audio_peak_offsets,
 )
-from app.accelerators.dispatcher import find_silence_ranges
+from app.accelerators.dispatcher import (
+    create_pcm_stream_accumulator,
+    find_silence_ranges,
+)
+from app.core.cancellation import check_cancellation
 from app.core.config import settings
-from app.core.process_control import run_cancellable
+from app.core.process_control import (
+    ProcessShutdownError,
+    run_cancellable,
+    terminate_owned_process,
+)
+from app.core.process_spawn import spawn_owned
+from app.core.resource_governor import apply_subprocess_priority, ffmpeg_thread_args
 from app.core.sanitize import safe_exception_summary
 
 # 解码目标参数:16kHz 足够语音分析,单声道降低数据量。
@@ -141,28 +151,14 @@ def analysis_probe_offsets(
     return sorted(selected)
 
 
-def _decode_pcm(path: str, stream: BinaryIO) -> int:
-    """用 FFmpeg 把媒体文件解码为临时 PCM16 流，返回样本数。
-
-    FFmpeg 参数说明:
-
-    * ``-i path``:输入文件;
-    * ``-vn``:忽略视频流,只处理音频;
-    * ``-ac 1``:混为单声道;
-    * ``-ar 16000``:重采样到 16kHz;
-    * ``-f s16le``:输出 16-bit 小端有符号 PCM(裸流);
-    * ``-acodec pcm_s16le``:对应编码器;
-    * ``pipe:1``:由调用方将 stdout 重定向至自动清理的临时文件。
-
-    :param path: 媒体文件路径。
-    :returns: 单声道采样数。
-    :raises RuntimeError: FFmpeg 执行失败时。
-    """
-    cmd = [
+def _ffmpeg_pcm_command(path: str) -> list[str]:
+    """构造受主机性能预算（T2.0）线程数约束的 FFmpeg PCM16 管道解码命令。"""
+    return [
         settings.ffmpeg_path,
         "-hide_banner",
         "-loglevel",
         "error",
+        *ffmpeg_thread_args(),
         "-i",
         path,
         "-vn",
@@ -176,34 +172,122 @@ def _decode_pcm(path: str, stream: BinaryIO) -> int:
         "pcm_s16le",
         "pipe:1",
     ]
+
+
+def _decode_pcm_bytes(path: str) -> bytes:
+    """用 FFmpeg 在内存管道中直接解码为 PCM16 字节流，零临时文件落盘。"""
+    cmd = _ffmpeg_pcm_command(path)
     try:
         from app.pipeline.lifecycle import shutdown_event
 
-        run_cancellable(
-            cmd, stdout=stream, stderr=subprocess.PIPE, check=True, timeout=600, cancel_check=shutdown_event.is_set
+        completed = run_cancellable(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=True,
+            timeout=600,
+            cancel_check=shutdown_event.is_set,
         )
     except (subprocess.SubprocessError, OSError) as exc:
         raise RuntimeError(f"FFmpeg 解码音频失败: {safe_exception_summary(exc)}") from exc
 
-    size = stream.seek(0, 2)
-    stream.seek(0)
-    if size % 2:
+    raw = bytes(completed.stdout or b"")
+    if len(raw) % 2:
         raise ValueError("解码得到不完整的 PCM16 采样")
-    if not size:
+    if not raw:
         logger.warning("片段无音频数据: {}", path)
-    return size // 2
+    return raw
+
+
+def _stream_pcm_frames(path: str, hop_samples: int, *, timeout: float = 600.0) -> tuple[int, np.ndarray]:
+    """以固定 64KB 管道块流式消费 FFmpeg `s16le` 输出，单遍生成每帧原始 RMS 数组。"""
+    from app.pipeline.lifecycle import shutdown_event, track_subprocess, untrack_subprocess
+
+    if shutdown_event.is_set():
+        raise ProcessShutdownError("服务正在关闭，不再启动音频分析命令")
+
+    cmd = _ffmpeg_pcm_command(path)
+    accumulator = create_pcm_stream_accumulator(hop_samples)
+    stderr_chunks = bytearray()
+
+    try:
+        process, tree = spawn_owned(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise RuntimeError(f"FFmpeg 解码音频失败: {safe_exception_summary(exc)}") from exc
+
+    track_subprocess(process, tree)
+
+    def _drain_stderr() -> None:
+        err_pipe = process.stderr
+        if err_pipe is None:
+            return
+        with err_pipe:
+            while piece := err_pipe.read(4096):
+                if len(stderr_chunks) < 65536:
+                    stderr_chunks.extend(piece[: 65536 - len(stderr_chunks)])
+
+    def _drain_stdout() -> None:
+        out_pipe = process.stdout
+        assert out_pipe is not None
+        with out_pipe:
+            while chunk := out_pipe.read(65536):
+                accumulator.feed(chunk)
+
+    deadline = time.monotonic() + timeout
+    try:
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="blc-pcm") as readers:
+            try:
+                apply_subprocess_priority(process.pid)
+                streams = (readers.submit(_drain_stdout), readers.submit(_drain_stderr))
+                while True:
+                    if shutdown_event.is_set():
+                        raise ProcessShutdownError("服务关闭，中止音频流式解码")
+                    check_cancellation(force=False)
+                    for reader in streams:
+                        if reader.done():
+                            reader.result()
+                    if process.poll() is not None and all(reader.done() for reader in streams):
+                        for reader in streams:
+                            reader.result()
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(cmd, timeout, stderr=bytes(stderr_chunks))
+                    shutdown_event.wait(min(0.05, remaining))
+            finally:
+                # 管道可能没有任何输出，必须先终止进程树再等待读取线程退出。
+                terminate_owned_process(process, tree, drain_output=False)
+            if process.returncode != 0:
+                raise subprocess.CalledProcessError(process.returncode, cmd, stderr=bytes(stderr_chunks))
+    except ProcessShutdownError:
+        raise
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise RuntimeError(f"FFmpeg 解码音频失败: {safe_exception_summary(exc)}") from exc
+    finally:
+        if process.poll() is not None:
+            untrack_subprocess(process)
+
+    sample_count, packed_f32 = accumulator.finish()
+    if sample_count == 0:
+        logger.warning("片段无音频数据: {}", path)
+        return 0, np.empty(0, dtype=np.float32)
+    values = np.frombuffer(packed_f32, dtype="<f4").astype(np.float32, copy=True)
+    return sample_count, values
 
 
 def extract_pcm(path: str) -> np.ndarray:
-    """为需要完整波形的调用方返回归一化单声道 float32 数组。"""
-    with tempfile.TemporaryFile() as stream:
-        count = _decode_pcm(path, stream)
-        result = np.empty(count, dtype=np.float32)
-        for start in range(0, count, 65536):
-            target = result[start : start + 65536]
-            target[:] = np.frombuffer(stream.read(2 * target.size), dtype="<i2")
-            target /= np.float32(32768)
-        return result
+    """为需要完整波形的调用方返回归一化单声道 float32 数组（零临时磁盘文件）。"""
+    raw = _decode_pcm_bytes(path)
+    count = len(raw) // 2
+    if count == 0:
+        return np.empty(0, dtype=np.float32)
+    result = np.empty(count, dtype=np.float32)
+    for start in range(0, count, 65536):
+        end = min(count, start + 65536)
+        target = result[start:end]
+        target[:] = np.frombuffer(memoryview(raw)[start * 2 : end * 2], dtype="<i2")
+        target /= np.float32(32768)
+    return result
 
 
 def compute_rms_envelope(
@@ -271,25 +355,14 @@ def find_silences(
 
 
 def analyze_audio(path: str, hop_s: float = 0.1) -> AudioFeatures:
-    """对一个媒体文件做完整音频分析。
+    """对一个媒体文件做流式单遍音频分析（零临时文件落盘）。
 
     :param path: 媒体文件路径。
     :param hop_s: RMS 帧步长(秒)。
     :returns: :class:`AudioFeatures`。
     """
-    with tempfile.TemporaryFile() as stream:
-        count = _decode_pcm(path, stream)
-        hop = max(1, int(_SAMPLE_RATE * hop_s))
-        frames = max(1, count // hop) if count else 0
-        width = min(hop, count)
-        values = np.empty(frames, dtype=np.float32)
-        block = max(1, 262144 // hop)
-        for start in range(0, frames, block):
-            target = values[start : start + block]
-            raw = stream.read(2 * width * len(target))
-            chunk = np.frombuffer(raw, dtype="<i2").astype(np.float32).reshape(-1, width)
-            chunk /= np.float32(32768)
-            target[:] = np.sqrt(np.mean(chunk**2, axis=1) + 1e-12)
+    hop = max(1, int(_SAMPLE_RATE * hop_s))
+    count, values = _stream_pcm_frames(path, hop)
     times, rms = _normalize_envelope(values, hop_s)
     duration = count / _SAMPLE_RATE
     silences = find_silences(times, rms)

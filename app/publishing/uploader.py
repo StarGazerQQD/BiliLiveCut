@@ -397,10 +397,13 @@ def _resume_skipped_upload(task_id: int) -> UploadTask:
     from sqlalchemy import text
 
     from app.db.entities import UploadAttempt
+    from app.publishing.state_machine import (
+        BLOCKING_ATTEMPT_STATUSES,
+        begin_publish_write_transaction,
+    )
 
     with get_session() as db:
-        if db.get_bind().dialect.name == "sqlite":
-            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        begin_publish_write_transaction(db)
         task = db.get(UploadTask, task_id)
         if task is None:
             raise ValueError(f"上传任务不存在: id={task_id}")
@@ -409,7 +412,7 @@ def _resume_skipped_upload(task_id: int) -> UploadTask:
         blocked = db.exec(
             select(UploadAttempt.id).where(
                 UploadAttempt.clip_id == task.clip_id,
-                UploadAttempt.status.notin_(["cancelled", "failed_retryable"]),
+                UploadAttempt.status.in_(sorted(BLOCKING_ATTEMPT_STATUSES)),
             )
         ).first()
         if blocked is not None:
@@ -432,7 +435,9 @@ def _resume_skipped_upload(task_id: int) -> UploadTask:
 
 
 @configured_task
-def process_upload_task(task_id: int, *, job_attempt: JobAttempt | None = None) -> UploadTask:
+def process_upload_task(
+    task_id: int, *, job_attempt: JobAttempt | None = None, explicit_retry: bool = False
+) -> UploadTask:
     """复用持久化尝试记录；只有确定未发送的错误允许有限重试。"""
     from uuid import uuid4
 
@@ -441,15 +446,24 @@ def process_upload_task(task_id: int, *, job_attempt: JobAttempt | None = None) 
         execute_remote_upload,
         prepare_upload_attempt,
     )
+    from app.publishing.state_machine import (
+        begin_publish_write_transaction,
+        is_claimable_upload_task,
+        load_publish_upload,
+    )
 
     _resume_skipped_upload(task_id)
     with get_session() as db:
-        if job_attempt is not None and db.get_bind().dialect.name == "sqlite":
-            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        task = db.get(UploadTask, task_id)
+        begin_publish_write_transaction(db)
+        clip, task = load_publish_upload(db, task_id)
         if task is None:
             raise ValueError(f"上传任务不存在: id={task_id}")
-        if task.status not in {"queued", "failed", "failed_retryable"}:
+        retry_generation = (
+            task.publish_generation
+            if explicit_retry and task.status == "failed_permanent" and not task.remote_id
+            else None
+        )
+        if not is_claimable_upload_task(task, retry_generation=retry_generation):
             if job_attempt is not None and task.status == UploadStatus.SUCCESS:
                 from app.publishing.job_recovery import bind_upload_job
 
@@ -462,7 +476,6 @@ def process_upload_task(task_id: int, *, job_attempt: JobAttempt | None = None) 
                 ).first()
                 bind_upload_job(db, job_attempt, task, previous)
             return task
-        clip = db.get(FinalClip, task.clip_id)
         if clip is None:
             if job_attempt is not None:
                 from app.db.job_store import require_running
@@ -482,9 +495,8 @@ def process_upload_task(task_id: int, *, job_attempt: JobAttempt | None = None) 
 
         # 本地清单写入很短且可幂等重做；同事务领取和完成，进程退出自动回滚。
         with get_session() as db:
-            if db.get_bind().dialect.name == "sqlite":
-                db.connection().exec_driver_sql("BEGIN IMMEDIATE")
-            claimed = _atomic_claim_upload_task(db, task_id, f"manual-{uuid4().hex}")
+            begin_publish_write_transaction(db)
+            claimed = _atomic_claim_upload_task(db, task_id, f"manual-{uuid4().hex}", retry_generation=retry_generation)
             current = db.get(UploadTask, task_id)
             assert current is not None
             if claimed is None:
@@ -504,7 +516,10 @@ def process_upload_task(task_id: int, *, job_attempt: JobAttempt | None = None) 
             return current
     worker_id = f"upload-{uuid4().hex}"
     for _ in range(settings.upload_max_retries + 1):
-        prepared = prepare_upload_attempt(task_id, worker_id, job_attempt=job_attempt)
+        prepared = prepare_upload_attempt(
+            task_id, worker_id, job_attempt=job_attempt, retry_generation=retry_generation
+        )
+        retry_generation = None
         if not prepared.get("ready"):
             break
         token, generation = prepared["attempt_token"], prepared["publish_generation"]

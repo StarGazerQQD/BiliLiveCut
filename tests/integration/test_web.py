@@ -250,6 +250,14 @@ def test_candidate_listing_and_reject(temp_db: None) -> None:
         assert cid is not None
         event = HighlightEvent(candidate_id=cid, session_id=1)
         db.add(event)
+        unreviewed = HighlightCandidate(
+            session_id=1,
+            peak_ts=now,
+            start_ts=now,
+            end_ts=now + timedelta(seconds=10),
+            dedup_hash="web-candidate-without-event",
+        )
+        db.add(unreviewed)
         clip = FinalClip(candidate_id=cid, file_path="candidate-reviewing.mp4", status=ClipStatus.REVIEWING)
         db.add(clip)
         db.flush()
@@ -264,12 +272,20 @@ def test_candidate_listing_and_reject(temp_db: None) -> None:
         db.add(task)
         db.flush()
         task_id = task.id
+        unreviewed_id = unreviewed.id
     assert clip_id is not None
     assert task_id is not None
 
     with TestClient(app) as client:
         rows = client.get("/api/candidates").json()
         assert any(c["id"] == cid for c in rows)
+        item = next(c for c in rows if c["id"] == cid)
+        assert item["score"] == item["highlight_score"] == 0.8
+        assert datetime.fromisoformat(item["start_ts"]) == now
+        assert datetime.fromisoformat(item["end_ts"]) == now + timedelta(seconds=30)
+        assert item["review_status"] == ReviewStatus.PENDING
+        assert next(c for c in rows if c["id"] == unreviewed_id)["review_status"] is None
+        assert client.get("/api/candidates?limit=1").json() == [item]
 
         r = client.post(f"/api/candidates/{cid}/reject")
         assert r.status_code == 200
@@ -532,6 +548,23 @@ def test_backend_does_not_serve_frontend_routes_or_assets(temp_db: None) -> None
     with TestClient(app) as client:
         for path in ("/rooms", "/assets/index.js", "/media-auth.js"):
             assert client.get(path).status_code == 404
+
+
+def test_notification_api_preserves_unix_seconds_and_cursor(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    from collections import deque
+    from contextlib import closing
+
+    from app.web.main import app
+    from app.web.services import notifications
+
+    monkeypatch.setattr(notifications, "_NOTIFICATIONS", deque(maxlen=200))
+    monkeypatch.setattr(notifications, "_NOTIFICATION_SEQ", 0)
+    notifications.push_notification("示例")
+    original = notifications.get_notifications()[0]
+    with closing(TestClient(app)) as client:
+        item = client.get("/api/notifications").json()[0]
+        assert item["created_at"] == original["created_at"]
+        assert client.get("/api/notifications", params={"since_id": item["id"]}).json() == []
 
 
 def test_settings_toggle_and_uploads(temp_db: None, monkeypatch: MonkeyPatch, tmp_path: Path) -> None:

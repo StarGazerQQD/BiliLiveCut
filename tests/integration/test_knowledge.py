@@ -289,6 +289,52 @@ def test_confirmed_creator_terms_freeze_engine_input_and_survive_withdrawal(temp
         assert [(use.kind, use.reference, use.status) for use in uses] == [("transcript", rev.id, "applied")]
 
 
+def test_transcript_patch_returns_persisted_revision_and_reanalysis_request(temp_db: None) -> None:
+    from app.web.main import app
+
+    with get_session() as db:
+        sid, _, _ = _media(db, 101, "001")
+    with closing(TestClient(app)) as http:
+        url = f"/api/transcripts?session_id={sid}"
+        original = http.get(url).json()[0]
+        path = f"/api/transcripts/{original['id']}"
+        correction = {"corrected_text": "修正后的内容", "scope": "segment", "expected_revision": original["revision"]}
+        response = http.patch(path, json=correction)
+        assert response.status_code == 200
+        data = response.json()
+        assert data["transcript_id"] == original["id"] and data["session_id"] == sid
+        assert isinstance(data["learned_aliases"], dict)
+        assert data["reanalysis"]["session_id"] == sid and isinstance(data["reanalysis"]["requested"], bool)
+        assert http.get(url).json()[0]["manual_text"] == correction["corrected_text"]
+        assert http.patch(path, json=correction).status_code == 409
+
+
+def test_transcript_and_reanalysis_roll_back_together(temp_db: None) -> None:
+    from app.web.main import app
+
+    with get_session() as db:
+        sid, _, _ = _media(db, 101, "001")
+        db.get_one(LiveRoom, db.get_one(RecordingSession, sid).room_id).auto_analyze = True
+        db.connection().exec_driver_sql(
+            "CREATE TRIGGER block_reanalysis BEFORE INSERT ON app_settings "
+            f"WHEN NEW.key = 'session_reanalysis:{sid}' BEGIN SELECT RAISE(ABORT, 'reanalysis unavailable'); END"
+        )
+    with closing(TestClient(app, raise_server_exceptions=False)) as http:
+        url = f"/api/transcripts?session_id={sid}"
+        original = http.get(url).json()[0]
+        path = f"/api/transcripts/{original['id']}"
+        change = {"corrected_text": "提交校正", "scope": "segment", "expected_revision": original["revision"]}
+        assert http.patch(path, json=change).status_code == 500
+        persisted = http.get(url).json()[0]
+        assert persisted["revision"] == original["revision"]
+        assert persisted["manual_text"] == original["manual_text"]
+        with get_session() as db:
+            db.connection().exec_driver_sql("DROP TRIGGER block_reanalysis")
+        saved = http.patch(path, json=change)
+        assert saved.status_code == 200 and saved.json()["reanalysis"]["requested"] is True
+        assert http.get(url).json()[0]["manual_text"] == change["corrected_text"]
+
+
 def test_explicit_transcript_scope_checks_editor_revision_and_preserves_other_rooms(temp_db: None) -> None:
     from app.analysis.transcription.vocabulary import for_segment
     from app.web.services.transcripts import TranscriptRetranscribeConflict, correct_transcript, list_transcripts

@@ -74,6 +74,12 @@ def publish_settings(values: dict[str, object], extras: dict[str, str], *, revis
     )
     runtime_extras = extras | {key: json.dumps(value) for key, value in restart.items()}
     _published = _PublishedSettings(base, dict(values), runtime_extras, dict(restart), revision)
+    try:
+        from app.core.resource_governor import sync_native_threads
+
+        sync_native_threads()
+    except Exception:
+        pass
 
 
 def process_configuration(*, prospective: Settings | None = None) -> tuple[Settings, dict[str, str], int]:
@@ -198,6 +204,13 @@ def use_configuration(snapshot: ConfigurationSnapshot) -> Iterator[None]:
     extra_token = _task_extras.set(snapshot.extras)
     with _active_lock:
         _active_views[id(snapshot)] = snapshot
+    if snapshot.boundary == "recording":
+        try:
+            from app.core.resource_governor import sync_native_threads
+
+            sync_native_threads()
+        except Exception:
+            pass
     try:
         yield
     finally:
@@ -205,6 +218,13 @@ def use_configuration(snapshot: ConfigurationSnapshot) -> Iterator[None]:
             _active_views.pop(id(snapshot), None)
         _task_view.reset(token)
         _task_extras.reset(extra_token)
+        if snapshot.boundary == "recording":
+            try:
+                from app.core.resource_governor import sync_native_threads
+
+                sync_native_threads()
+            except Exception:
+                pass
 
 
 @asynccontextmanager

@@ -38,6 +38,9 @@ def test_clip_command_uses_selected_encoder_and_backend_quality(
     command = calls[0]
     assert len(calls) == 1
     assert command[command.index("-c:v") + 1] == encoder
+    threads = [index for index, value in enumerate(command) if value == "-threads"]
+    assert len(threads) == 2 and threads[0] < command.index("-i") < threads[1]
+    assert command[threads[0] + 1] == command[threads[1] + 1]
     assert command[command.index(quality_flag) + 1] == quality
     assert "trim=start=2" in command[command.index("-vf") + 1]
     assert ("-crf" in command) == (encoder == "libx264")
@@ -69,3 +72,113 @@ def test_nvidia_uses_its_own_preset_values(preset: str, expected: str) -> None:
     options = ClipOptions(video_encoder="nvidia", hardware_preset=config.clip_hardware_preset)
     command = options.video_encoding_args()
     assert command[command.index("-preset") + 1] == expected
+
+
+@pytest.mark.parametrize(
+    "encoder,expected_hwaccel",
+    [
+        ("cpu", None),
+        ("nvidia", "cuda"),
+        ("intel", "qsv"),
+        ("amd", "d3d11va"),
+    ],
+)
+def test_hardware_decode_flags_only_added_when_enabled_and_non_cpu(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    encoder: str,
+    expected_hwaccel: str | None,
+) -> None:
+    monkeypatch.setattr("app.clipping.models.sys.platform", "win32")
+    calls: list[list[str]] = []
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, b"", b"")
+
+    monkeypatch.setattr(core, "run_cancellable", run)
+    opts = ClipOptions(video_encoder=encoder, hardware_decode=True)  # type: ignore[arg-type]
+    core._run_ffmpeg_clip(tmp_path / "list.txt", tmp_path / "clip.mp4", 0, 3, opts, None)
+    cmd = calls[0]
+    if expected_hwaccel is None:
+        assert "-hwaccel" not in cmd
+    else:
+        idx = cmd.index("-hwaccel")
+        assert cmd[idx + 1] == expected_hwaccel
+        assert idx < cmd.index("-f")
+
+
+def test_render_variants_uses_single_pass_split_in_balanced_and_serializes_in_eco(
+    temp_db: None,
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from app.core.configuration import ConfigurationChange, save_configuration
+    from app.db.entities import ClipVariant, FinalClip, HighlightCandidate, HighlightEvent
+    from app.db.session import get_session
+
+    with get_session() as db:
+        cand = HighlightCandidate(
+            session_id=1,
+            peak_ts=datetime.now(UTC),
+            start_ts=datetime.now(UTC),
+            end_ts=datetime.now(UTC),
+            dedup_hash="single-pass-test",
+        )
+        db.add(cand)
+        db.flush()
+        assert cand.id is not None
+        cid = cand.id
+        db.add(HighlightEvent(candidate_id=cid, session_id=1))
+
+    main_mp4 = tmp_path / "clip_1.mp4"
+    main_mp4.write_bytes(b"main")
+    srt = tmp_path / "sub.srt"
+    srt.write_text("1\n00:00:00,000 --> 00:00:01,000\n测试\n", encoding="utf-8")
+
+    calls: list[list[str]] = []
+
+    def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        calls.append(command)
+        for token in command:
+            if token.endswith(".mp4") and token != str(main_mp4):
+                Path(token).write_bytes(b"variant")
+        return subprocess.CompletedProcess(command, 0, b"", b"")
+
+    monkeypatch.setattr(core, "run_cancellable", fake_run)
+    monkeypatch.setattr(core, "_media_has_audio_stream", lambda *_a, **_k: True)
+    monkeypatch.setattr(core, "_attach_title_cards", lambda *_a, **_k: 0.0)
+    monkeypatch.setattr(core, "probe_media", lambda _p: (3.0, 1920, 1080))
+    monkeypatch.setattr(core, "resolve_storage_path", lambda p: Path(p))
+    monkeypatch.setattr(core, "to_storage_relative", lambda p: str(p))
+
+    clip = FinalClip(candidate_id=cid, file_path=str(main_mp4))
+    opts = ClipOptions(video_encoder="cpu", subtitle=False)
+
+    # 1) balanced 档位：单遍 -filter_complex split/asplit 同时产出 3 个变体
+    save_configuration(ConfigurationChange(values={"performance_profile": "balanced"}))
+    balanced_variants: list[ClipVariant] = []
+    core._render_variants(clip, opts, tmp_path / "concat.txt", 1.5, 3.0, srt, variants=balanced_variants)
+    assert len(calls) == 1
+    assert "-filter_complex" in calls[0]
+    outputs = calls[0][calls[0].index("-filter_complex") + 2 :]
+    for _ in range(3):
+        end = next(index for index, arg in enumerate(outputs) if arg.endswith(".mp4"))
+        assert outputs[:end].count("-threads") == 1
+        outputs = outputs[end + 1 :]
+    fg = calls[0][calls[0].index("-filter_complex") + 1]
+    assert "asplit=3" in fg
+    assert "subtitles=filename=" in fg
+    assert [v.variant_type for v in balanced_variants] == ["archive", "compressed", "subtitled"]
+
+    # 2) eco 档位：自动切换为 3 次温和串行编码以避让前台任务
+    calls.clear()
+    save_configuration(ConfigurationChange(values={"performance_profile": "eco"}))
+    eco_variants: list[ClipVariant] = []
+    core._render_variants(clip, opts, tmp_path / "concat.txt", 1.5, 3.0, srt, variants=eco_variants)
+    assert len(calls) == 3
+    assert all("-filter_complex" not in cmd for cmd in calls)
+    assert all(cmd[cmd.index("-i") + 2 :].count("-threads") == 1 for cmd in calls)
+    assert [v.variant_type for v in eco_variants] == ["archive", "compressed", "subtitled"]

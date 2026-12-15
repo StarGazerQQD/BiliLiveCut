@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import logging
 import shutil
@@ -115,13 +114,11 @@ def _windows_extension_suffix() -> str:
 
 
 def _expected_windows_native_modules(accelerator_dir: Path) -> dict[str, Path]:
-    """返回当前 Python ABI 对应的 Windows 原生模块路径。"""
-    suffix = _windows_extension_suffix()
+    """Windows x64 便携包共用一份支持 Python 3.11 及以上的扩展。"""
+    if not _windows_extension_suffix().endswith("-win_amd64.pyd"):
+        raise RuntimeError("Windows Payload 需要 x64 构建解释器")
     return {
-        "c": accelerator_dir / f"_c_speedups{suffix}",
-        "cython": accelerator_dir / f"_cython_speedups{suffix}",
-        "repeat": accelerator_dir / f"_repeat_speedups{suffix}",
-        "rust": accelerator_dir / f"_rust_speedups{suffix}",
+        "rust": accelerator_dir / "_rust_speedups.abi3.pyd",
     }
 
 
@@ -136,7 +133,7 @@ def _compile_and_copy_native_modules(staging_dir: Path) -> dict[str, bool]:
     root = staging_dir.parent / "native_snapshot"
     root.mkdir()
     try:
-        for file in ("setup.py", "setup_c.py", "pyproject.toml", "README.md"):
+        for file in ("setup.py", "pyproject.toml", "README.md"):
             shutil.copy2(staging_dir / file, root / file)
         for directory in ("app", "tools/native"):
             shutil.copytree(staging_dir / directory, root / directory)
@@ -146,10 +143,10 @@ def _compile_and_copy_native_modules(staging_dir: Path) -> dict[str, bool]:
 
 
 def _build_snapshot_extensions(repo_root: Path, staging_accelerators: Path) -> dict[str, bool]:
-    """编译并检测快照的本机路径和 ABI，仅复制本轮生成的模块。"""
+    """编译并检测快照的本机路径和 ABI，仅复制本轮生成的统一 Rust 原生模块。"""
     import subprocess as _sp
 
-    results = {"c": False, "cython": False, "repeat": False, "rust": False}
+    results = {"rust": False}
     expected = _expected_windows_native_modules(repo_root / "app" / "accelerators")
     # 构建返回零仍须生成新文件；旧产物不能冒充本次成功。
     for artifact in expected.values():
@@ -191,42 +188,19 @@ def _build_snapshot_extensions(repo_root: Path, staging_accelerators: Path) -> d
         _logger.info("%s extension compiled: %s", name, expected[name].name)
         return True
 
-    # ── C 扩展 ──
-    _logger.info("Compiling C extension...")
-    results["c"] = _run_build(
-        "c",
-        [sys.executable, str(repo_root / "setup_c.py"), "build_ext", "--inplace", "--force"],
-        120,
-    )
-
-    # ── Cython 扩展 ──
-    if importlib.util.find_spec("Cython") is None:
-        _logger.warning("Cython extension compilation skipped: Cython is not installed")
-    else:
-        _logger.info("Compiling Cython extension...")
-        results["cython"] = _run_build(
-            "cython",
-            [sys.executable, str(repo_root / "setup.py"), "build_ext", "--inplace", "--force"],
-            300,
-        )
-
-        results["repeat"] = results["cython"] and expected["repeat"].is_file()
-        if not results["repeat"]:
-            _logger.warning("C++ repeat extension is missing after Cython build: %s", expected["repeat"])
-
-    # ── Rust 扩展 ──
-    _logger.info("Compiling Rust extension...")
+    # ── 统一 Rust 扩展（内置静态链接 libsais） ──
+    _logger.info("Compiling unified Rust extension...")
     results["rust"] = _run_build(
         "rust",
-        [sys.executable, str(repo_root / "tools" / "native" / "build_rust.py")],
+        [sys.executable, str(repo_root / "tools" / "native" / "build_rust.py"), "--abi3"],
         300,
     )
 
-    missing_required = [name for name in ("c", "cython", "repeat", "rust") if not results[name]]
+    missing_required = [name for name in ("rust",) if not results[name]]
     if missing_required:
         raise RuntimeError(f"Windows Payload 缺少必需原生模块：{', '.join(missing_required)}")
 
-    # 只复制当前 ABI 的已验证 Windows 产物；禁止混入旧 ABI 或其他平台文件。
+    # 只复制本次生成的稳定 ABI 产物，禁止混入解释器专用或其他平台文件。
     private_roots = {str(path.resolve()) for path in (repo_root, PORTABLE_ROOT.parent.parent, Path.home())}
     private_roots.update(prefix.replace("\\", "/") for prefix in tuple(private_roots))
     for name, source in expected.items():

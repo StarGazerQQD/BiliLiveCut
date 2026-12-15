@@ -10,6 +10,7 @@ import sqlite3
 import stat
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 from collections.abc import Callable, Iterator
@@ -19,14 +20,25 @@ from pathlib import Path
 ITERATIONS = 600_000
 SETUP_TTL = 1800
 COOKIE_NAME = "blc_session"
+DEFAULT_MAX_CONCURRENT_HASHES = 4
+DEFAULT_MAX_CONCURRENT_PER_IP = 2
+DEFAULT_HASH_ACQUIRE_TIMEOUT_S = 0.05
+AUTH_SQLITE_BUSY_TIMEOUT_MS = 5000
 
 
 class AuthError(ValueError):
     """可向用户显示、且不含输入凭据的认证失败。"""
 
-    def __init__(self, detail: str, status: int = 400) -> None:
+    def __init__(
+        self,
+        detail: str,
+        status: int = 400,
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         super().__init__(detail)
         self.status = status
+        self.headers = dict(headers) if headers else None
 
 
 def password_hash(password: str) -> str:
@@ -72,12 +84,91 @@ def _private_path(path: Path, *, directory: bool = False) -> None:
 
 
 class AuthStore:
-    """通过短 SQLite 事务串行更新凭据和会话，改密、退出与重置立即生效。"""
+    """通过短 SQLite WAL 事务串行更新凭据和会话，并以全局/单 IP 并发槽位约束 PBKDF2 计算。"""
 
-    def __init__(self, root: Path, *, idle_seconds: int = 1800, session_seconds: int = 43200) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        idle_seconds: int = 1800,
+        session_seconds: int = 43200,
+        max_concurrent_hashes: int = DEFAULT_MAX_CONCURRENT_HASHES,
+        max_concurrent_per_ip: int = DEFAULT_MAX_CONCURRENT_PER_IP,
+        hash_acquire_timeout_s: float = DEFAULT_HASH_ACQUIRE_TIMEOUT_S,
+        busy_status: int = 429,
+    ) -> None:
         self.path = root / "config" / "web-auth.sqlite3"
         self.idle_seconds = idle_seconds
         self.session_seconds = session_seconds
+        self.max_concurrent_hashes = max(1, int(max_concurrent_hashes))
+        self.max_concurrent_per_ip = max(1, min(int(max_concurrent_per_ip), self.max_concurrent_hashes))
+        self.hash_acquire_timeout_s = max(0.0, float(hash_acquire_timeout_s))
+        self.busy_status = busy_status if busy_status in {429, 503} else 429
+        self._hash_cond = threading.Condition(threading.Lock())
+        self._active_hashes = 0
+        self._active_hashes_by_ip: dict[str, int] = {}
+
+    @contextmanager
+    def _pbkdf2_slot(self, ip: str) -> Iterator[None]:
+        """限制全局与单 IP 同时执行的 60 万轮 PBKDF2 计算路数，防止突发请求耗尽工作线程池。"""
+        ip_key = (ip or "unknown").strip() or "unknown"
+        with self._hash_cond:
+            acquired = self._hash_cond.wait_for(
+                lambda: (
+                    self._active_hashes < self.max_concurrent_hashes
+                    and self._active_hashes_by_ip.get(ip_key, 0) < self.max_concurrent_per_ip
+                ),
+                timeout=self.hash_acquire_timeout_s,
+            )
+            if not acquired:
+                raise AuthError(
+                    "认证请求过于密集，请稍后重试。",
+                    self.busy_status,
+                    headers={"Retry-After": "1"},
+                )
+            self._active_hashes += 1
+            self._active_hashes_by_ip[ip_key] = self._active_hashes_by_ip.get(ip_key, 0) + 1
+        try:
+            yield
+        finally:
+            with self._hash_cond:
+                self._active_hashes = max(0, self._active_hashes - 1)
+                remaining = self._active_hashes_by_ip.get(ip_key, 1) - 1
+                if remaining <= 0:
+                    self._active_hashes_by_ip.pop(ip_key, None)
+                else:
+                    self._active_hashes_by_ip[ip_key] = remaining
+                self._hash_cond.notify_all()
+
+    def _ensure_wal_mode(self) -> None:
+        """在确认认证库格式合法后幂等启用 SQLite WAL 模式并加固附属文件权限。"""
+        _private_path(self.path.parent, directory=True)
+        _private_path(self.path)
+        db = sqlite3.connect(
+            f"{self.path.as_uri()}?mode=rw",
+            uri=True,
+            timeout=AUTH_SQLITE_BUSY_TIMEOUT_MS / 1000.0,
+            isolation_level=None,
+        )
+        try:
+            db.execute(f"PRAGMA busy_timeout = {AUTH_SQLITE_BUSY_TIMEOUT_MS}")
+            if db.execute("PRAGMA user_version").fetchone()[0] != 1:
+                raise RuntimeError("认证库为空、损坏或格式未知，请恢复备份，不会自动覆盖。")
+            db.execute("PRAGMA journal_mode = WAL")
+            db.execute("PRAGMA synchronous = NORMAL")
+        finally:
+            db.close()
+        if os.name == "posix":
+            for suffix in ("-wal", "-shm"):
+                sidecar = Path(f"{self.path}{suffix}")
+                if sidecar.exists() and not sidecar.is_symlink():
+                    os.chmod(sidecar, 0o600)
+
+    def journal_mode(self) -> str:
+        """返回当前认证库实际生效的 SQLite 日志模式（只读探测）。"""
+        with self.connect(write=False) as db:
+            row = db.execute("PRAGMA journal_mode").fetchone()
+            return str(row[0]).lower() if row else ""
 
     @contextmanager
     def connect(self, *, write: bool = True) -> Iterator[sqlite3.Connection]:
@@ -85,9 +176,14 @@ class AuthStore:
         _private_path(self.path.parent, directory=True)
         _private_path(self.path)
         mode = "rw" if write else "ro"
-        db = sqlite3.connect(f"{self.path.as_uri()}?mode={mode}", uri=True, timeout=10)
+        db = sqlite3.connect(
+            f"{self.path.as_uri()}?mode={mode}",
+            uri=True,
+            timeout=AUTH_SQLITE_BUSY_TIMEOUT_MS / 1000.0,
+        )
         db.row_factory = sqlite3.Row
         try:
+            db.execute(f"PRAGMA busy_timeout = {AUTH_SQLITE_BUSY_TIMEOUT_MS}")
             with db:
                 db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
                 yield db
@@ -96,7 +192,7 @@ class AuthStore:
 
     @contextmanager
     def _boot_transaction(self) -> Iterator[tuple[sqlite3.Connection, bool]]:
-        """首次启动在私有目录完成建表与身份写入，关闭连接后才发布完整数据库。"""
+        """首次启动在私有目录完成建表与身份写入，关闭连接后才发布完整数据库并切换至 WAL。"""
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         _private_path(self.path.parent, directory=True)
         if self.path.exists() or self.path.is_symlink():
@@ -105,6 +201,7 @@ class AuthStore:
                     raise RuntimeError("认证库为空、损坏或格式未知，请恢复备份，不会自动覆盖。")
                 self._row(db)
                 yield db, False
+            self._ensure_wal_mode()
             return
         with tempfile.TemporaryDirectory(dir=self.path.parent) as staging:
             path = Path(staging) / self.path.name
@@ -129,6 +226,7 @@ class AuthStore:
                 path.rename(self.path)
             else:
                 os.link(path, self.path)
+        self._ensure_wal_mode()
 
     @staticmethod
     def _row(db: sqlite3.Connection) -> sqlite3.Row:
@@ -213,7 +311,11 @@ class AuthStore:
             if initial["mode"] != "setup":
                 raise AuthError("初始化已完成，请直接登录。", 409)
         matches = secrets.compare_digest(initial["setup_hash"], token_hash(code))
-        verifier = password_hash(password) if matches and initial["setup_expires"] > time.time() else None
+        if matches and initial["setup_expires"] > time.time():
+            with self._pbkdf2_slot(ip):
+                verifier = password_hash(password)
+        else:
+            verifier = None
         with self.connect() as db:
             self._rate(db, ip)
             row = self._row(db)
@@ -243,8 +345,11 @@ class AuthStore:
             row = self._row(db)
             if row is None or row["mode"] == "setup":
                 raise AuthError("请先完成管理员初始化。", 401)
-        if username == "admin" and password_matches(password, row["verifier"]):
-            role = "admin"
+        if username == "admin":
+            with self._pbkdf2_slot(ip):
+                matched = password_matches(password, row["verifier"])
+            if matched:
+                role = "admin"
         elif username != "admin" and username in reviewers:
             if secrets.compare_digest(password.encode("utf-8"), reviewers[username].encode("utf-8")):
                 role = "reviewer"
@@ -345,7 +450,8 @@ class AuthStore:
             row = self._row(db)
             if row["mode"] == "environment":
                 raise AuthError("密码由 ADMIN_PASSWORD 管理，请修改部署环境后重建容器。", 409)
-        verifier = password_hash(password) if password_matches(current, row["verifier"]) else None
+        with self._pbkdf2_slot(ip):
+            verifier = password_hash(password) if password_matches(current, row["verifier"]) else None
         with self.connect() as db:
             self._rate(db, ip)
             if self._row(db) != row or not self._admin_authorized(db, token, ""):

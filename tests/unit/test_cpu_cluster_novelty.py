@@ -127,7 +127,6 @@ def test_real_topic_clustering_keeps_database_links_idempotent(temp_db: None) ->
 
 
 def test_source_mode_without_native_extensions_keeps_same_results(monkeypatch: MonkeyPatch) -> None:
-    monkeypatch.setattr(dispatcher, "_cython_backend", None)
     monkeypatch.setattr(dispatcher, "_rust_backend", None)
     assert dispatcher.text_novelty("AB 新鲜", "ab 日常") == (0.5, 1.0 - 1.0 / 3.0, 0.5)
     assert dispatcher.cluster_groups([[1.0, 0.9], [0.9, 1.0]], 0.82) == [(0, [0, 1], 0.9)]

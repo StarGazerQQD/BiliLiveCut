@@ -118,7 +118,7 @@ def test_runtime_entrypoints_reject_old_release(tmp_path: Path, field: str, valu
     assert not ok and errors
 
 
-@pytest.mark.parametrize("change", ["architecture", "manifest_sha256", "file", "startup"])
+@pytest.mark.parametrize("change", ["architecture", "manifest_sha256", "file", "startup", "source", "missing_bundle"])
 def test_runtime_checks_installed_identity_and_contents(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -142,6 +142,23 @@ def test_runtime_checks_installed_identity_and_contents(
     monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
     assert runtime.get_current_release_dir(tmp_path) == release
     assert verify_runtime(tmp_path) == verify_runtime_files(tmp_path) == (True, [])
+    if change == "source":
+        monkeypatch.setattr(sys, "frozen", False)
+        monkeypatch.setattr(runtime, "__file__", str(tmp_path / "src/blc_portable/runtime/__init__.py"))
+        assert runtime._find_embedded_manifest() is None
+        assert runtime.get_current_release_dir(tmp_path) == release
+        assert verify_runtime_files(tmp_path) == (True, [])
+        (release / "payload_manifest.json").write_bytes(b"{}")
+        assert not verify_runtime(tmp_path)[0]
+        return
+    if change == "missing_bundle":
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delattr(sys, "_MEIPASS")
+        assert not verify_runtime(tmp_path)[0]
+        monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+        embedded.write_bytes(b"{}")
+        assert not verify_runtime_files(tmp_path)[0]
+        return
     if change == "startup":
         from blc_portable.launcher.main import _python_environment
 

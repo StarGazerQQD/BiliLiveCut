@@ -432,6 +432,7 @@ def asr_worker_settings() -> dict[str, object]:
         key: value
         for key, value in core.model_dump(mode="json").items()
         if key in {"ffmpeg_path", "ffprobe_path"}
+        or key.startswith("performance_")
         or (
             key.startswith("asr_")
             and not key.startswith(("asr_review_", "asr_fallback_", "asr_funasr_review"))

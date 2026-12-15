@@ -50,7 +50,7 @@ python -m pre_commit install
 
 Ruff 与 pre-commit 的版本固定在项目配置中，外部 hook 和新增 Action 使用经核对的完整 Git 提交；更新 Ruff 时同步修改 `pyproject.toml`、hook 提交与 `additional_dependencies`。更新 pre-commit 时同步修改开发依赖、配置最低版本和 CI 安装版本。新增超过上限且确需入库的文件应明确调整 hook 配置；录像、模型及发行产物应继续放在存储或构建目录中。
 
-源码要求 SQLModel 0.0.50 或更新的兼容版本，Portable 锁定为 0.0.50。Schema 6 的时间列显式使用无时区 UTC，保留既有 SQLite 文件的字段指纹及 API 时间格式。数据库兼容测试同时核对发行版指纹、旧库打开与跨库重建。
+源码要求 SQLModel 0.0.50 或更新的兼容版本，Portable 锁定为 0.0.50。当前数据库格式为 Schema 7。符合条件的 Schema 6 本地文件会在启动时自动生成快照并升级。请先停机备份，在副本上验证。数据库兼容测试覆盖发行版指纹、旧库打开与跨库重建。
 
 Portable 依赖锁固定 `hydra-core==1.3.8`、`msgpack==1.2.4` 和 `urllib3==2.8.0`，对应 [Hydra 安全修复](https://github.com/hydra-ecosystem/hydra/releases/tag/v1.3.8)、[MessagePack 解码修复](https://github.com/msgpack/msgpack-python/blob/v1.2.4/CHANGELOG.md)与 [urllib3 安全修复](https://github.com/urllib3/urllib3/releases/tag/2.8.0)。源码 ASR 依赖同步要求 Hydra 和 MessagePack 的修复版本。Hydra 拒绝不安全的 YAML 配置目标，MessagePack 修复解码内存安全问题并限制容器预分配，urllib3 更严格地隔离 HTTPS 代理和目标站点 TLS 配置；自定义第三方配置不能依赖旧的不安全行为。更新 `requirements-runtime.in` 后使用 `scripts/generate_portable_runtime_locks.py` 生成两个 Windows ABI 的完整锁，核对实际 wheel 的 SHA-256、传递依赖变更及审计结果；MessagePack 分别使用 CPython 3.11/3.12 的 Windows wheel。
 
@@ -62,11 +62,11 @@ Windows 的 `FFMPEG_PATH`、`FFPROBE_PATH` 应指向真实二进制文件，避�
 
 ### 原生扩展构建与安装排错
 
-重复检测扩展按语言分别编译：libsais 保持 C 源码，Cython 包装与内核使用 C++17，再链接为同一扩展。C++ 标准参数不会传入 C 编译器。macOS CI 使用 Clang 和 Cargo 构建四个原生扩展，逐一导入后运行完整测试；Python 回退安装继续由独立矩阵验证。
+全部原生 CPU 内核已统一收敛至单一 Rust 扩展 `app.accelerators._rust_speedups`：`build.rs` 以标准 C11 参数静态编译并链接 `libsais`，再与 Rust 代码链接为同一动态扩展模块。macOS、Linux 与 Windows CI 均使用 Cargo 与平台 C 编译器构建该统一扩展，导入校验后运行完整测试；纯 Python 回退安装继续由独立矩阵验证。
 
-Python 镜像配置见[使用指南](../guide/getting-started.md#python-依赖源)。普通源码运行缺少原生扩展时可按函数回退到 Python 参考实现。完整验证和 Portable 发行需要对应 ABI 的 C、Cython、C++、Rust 四个扩展。Windows C/Cython 构建需要可用的 MSVC 工具链。PyO3 0.30.1 要求 Rust 1.85 或更新版本。
+Python 镜像配置见[使用指南](../guide/getting-started.md#python-依赖源)。普通源码运行缺少原生扩展时可按函数回退到 Python 参考实现。完整验证和 Portable 发行需要对应 ABI 的 `_rust_speedups` 扩展。Windows 构建需要 Rust 工具链与 MSVC C 编译工具；PyO3 0.30.1 要求 Rust 1.85 或更新版本。
 
-默认安装编译 C/Cython；uv 与 pip 使用相同构建后端。Ubuntu 使用系统 Python 3.12 时，`Python.h: No such file or directory` 表示缺少开发头文件，可执行 `sudo apt-get install build-essential python3.12-dev`（其他 Python 版本安装对应的开发包）。uv 也可管理 Python：`uv python install 3.12` 后使用 `uv sync --locked --managed-python`，仍需 C 编译器；若已有使用系统 Python 的 `.venv`，应先退出并将该环境移走，再创建新环境。
+默认构建通过 PEP 517（`setup.py` `NativeBuildExt`）驱动 `tools/native/build_rust.py`；uv 与 pip 使用相同构建后端，无需安装 `Cython`。Ubuntu 若缺少 C 编译器可执行 `sudo apt-get install build-essential`。uv 也可管理 Python：`uv python install 3.12` 后使用 `uv sync --locked --managed-python`；若已有使用系统 Python 的 `.venv`，应先退出并将该环境移走，再创建新环境。
 
 不需要原生加速时，可以显式跳过扩展安装：
 
@@ -77,7 +77,7 @@ BLC_SKIP_C_EXTENSIONS=1 uv sync --locked
 BLC_SKIP_C_EXTENSIONS=1 python -m pip install -e ".[dev,web]"
 ```
 
-PowerShell 对应执行 `$env:BLC_SKIP_C_EXTENSIONS = "1"` 后再安装。uv 运行命令时保持该环境变量；恢复原生构建先取消它（PowerShell：`Remove-Item Env:BLC_SKIP_C_EXTENSIONS`），再执行 `uv sync --locked --reinstall-package bili-live-cut`。uv 构建缓存跟踪此开关及 C/Cython 源文件，切换模式后不会沿用不匹配的构建缓存；本地已生成的扩展文件不会因此删除。纯 Python 安装不代表完整原生发行验证通过。
+PowerShell 对应执行 `$env:BLC_SKIP_C_EXTENSIONS = "1"` 后再安装。uv 运行命令时保持该环境变量；恢复原生构建先取消它（PowerShell：`Remove-Item Env:BLC_SKIP_C_EXTENSIONS`），再执行 `uv sync --locked --reinstall-package bili-live-cut`。uv 构建缓存跟踪此开关及 Rust/`libsais` 源文件，切换模式后不会沿用不匹配的构建缓存；本地已生成的扩展文件不会因此删除。纯 Python 安装不代表完整原生发行验证通过。
 
 使用 uv 编译时，在下列 Python 命令前加 `uv run --locked`：
 
@@ -108,6 +108,8 @@ python -m pre_commit run --all-files --show-diff-on-failure
 提交钩子、CI 的 lint job 和发布前检查共用 `.pre-commit-config.yaml`。只验证 React 前端可执行 `python scripts/check_react_frontend.py`。完整测试、覆盖率、联网依赖审计和 Portable 构建由 CI/发布门禁执行，不放进每次提交。文档包含版本信息并参与源码发行，因此 Markdown 修改也触发 CI 的检查。
 
 CI 的每周定时任务只运行依赖审计，避免无源码变更时重复执行整套测试与 Portable 构建。各矩阵覆盖率文件按目录保存；`CI status` 汇总所有适用 job 的结果，可作为分支保护的必需检查。是否启用分支保护由仓库管理员配置。
+
+CI 的 Linux 和 Windows 矩阵单独运行源码包和 wheel 集成测试，限时 15 分钟。应用测试及覆盖率报告共用 40 分钟，单项测试限时 120 秒。跳过测试、覆盖率低于 50% 或缺少 `coverage.xml` 都会导致检查失败。
 
 Release 工作流在 Ubuntu / Python 3.12 上执行完整 `tests/`，测试步骤上限为 30 分钟，保留发行包集成测试、`--fail-on-skip` 和 `ASR_NO_MODEL_DOWNLOAD=1`。测试失败或达到总时限后，后续构建与发布作业不会执行。
 

@@ -518,9 +518,6 @@ def build_session_timeline_summary(session_id: int, *, claim: SessionSummaryClai
                 and progress.get("operation_id") == operation_id
                 and progress.get("generation") == generation
             )
-            has_root_draft = (
-                current_progress and progress.get("parsed", True) and isinstance(progress.get("draft_summary"), str)
-            )
             generation_issues = (
                 [OutputIssue.model_validate(issue) for issue in progress["verification"].get("issues", [])]
                 if current_progress and progress.get("parsed") is False
@@ -541,11 +538,9 @@ def build_session_timeline_summary(session_id: int, *, claim: SessionSummaryClai
             load=load,
             save=save,
             plan=plan,
-            slice_limit=2 if claim is not None else None,
             load_draft=load_draft,
             save_draft=save_draft,
             publish=publish,
-            has_root_draft=has_root_draft,
             output_target=(session_id, "session-summary", session_id),
             generation_issues=generation_issues,
             publish_invalid=publish_invalid,

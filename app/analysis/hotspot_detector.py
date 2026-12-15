@@ -19,8 +19,7 @@ from sqlmodel import Session, select
 from app.accelerators.dispatcher import (
     audio_bucket_indices,
     danmaku_text_features,
-    novelty_features,
-    novelty_from_features,
+    detect_hotspot_ticks_soa,
     robust_relative_uplift,
     text_novelty,
 )
@@ -227,6 +226,146 @@ def dynamic_weighted_score(
     return _clamp(value), _clamp(available_weight / total_weight)
 
 
+_BIT_DM_COUNT = 1 << 0
+_BIT_DM_USERS = 1 << 1
+_BIT_DM_REP = 1 << 2
+_BIT_DM_INT = 1 << 3
+_BIT_DM_EMO = 1 << 4
+_BIT_AUD_MEAN = 1 << 5
+_BIT_AUD_PEAK = 1 << 6
+_BIT_AUD_CHG = 1 << 7
+_BIT_AUD_SIL = 1 << 8
+_BIT_AUD_LOC = 1 << 9
+_BIT_SV_INT = 1 << 10
+_BIT_ASR_TEXT = 1 << 11
+_BIT_ASR_KW = 1 << 12
+_BIT_ASR_RATE = 1 << 13
+_BIT_TREND = 1 << 14
+
+
+def _pack_signal_buckets_soa(
+    buckets: Sequence[SignalBucket],
+) -> tuple[
+    list[int],
+    list[float],
+    list[float],
+    list[float],
+    list[float],
+    list[float],
+    list[list[int]],
+    int,
+    list[float],
+    list[float],
+    list[float],
+    list[float],
+    list[float],
+    list[float],
+    list[str | None],
+    list[float],
+    list[float],
+    list[float],
+]:
+    """将 ``SignalBucket`` 序列打包为面向过程 SoA 连续列与紧凑整数消息 ID。"""
+    n = len(buckets)
+    valid_mask = [0] * n
+    dm_count = [0.0] * n
+    dm_users = [0.0] * n
+    dm_rep = [0.0] * n
+    dm_int = [0.0] * n
+    dm_emo = [0.0] * n
+    rep_msg_ids: list[list[int]] = [[] for _ in range(n)]
+    msg_intern: dict[str, int] = {}
+    aud_mean = [0.0] * n
+    aud_peak = [0.0] * n
+    aud_chg = [0.0] * n
+    aud_sil = [0.0] * n
+    aud_loc = [0.0] * n
+    sv_int = [0.0] * n
+    asr_texts: list[str | None] = [None] * n
+    asr_kw = [0.0] * n
+    asr_rate = [0.0] * n
+    trend = [0.0] * n
+
+    for idx, b in enumerate(buckets):
+        mask = 0
+        if b.danmaku_count is not None:
+            mask |= _BIT_DM_COUNT
+            dm_count[idx] = float(b.danmaku_count)
+            if b.representative_messages:
+                ids: list[int] = []
+                for msg in b.representative_messages:
+                    mid = msg_intern.get(msg)
+                    if mid is None:
+                        mid = len(msg_intern)
+                        msg_intern[msg] = mid
+                    ids.append(mid)
+                rep_msg_ids[idx] = ids
+        if b.danmaku_unique_users is not None:
+            mask |= _BIT_DM_USERS
+            dm_users[idx] = float(b.danmaku_unique_users)
+        if b.danmaku_repetition is not None:
+            mask |= _BIT_DM_REP
+            dm_rep[idx] = float(b.danmaku_repetition)
+        if b.danmaku_intensity is not None:
+            mask |= _BIT_DM_INT
+            dm_int[idx] = float(b.danmaku_intensity)
+        if b.danmaku_high_emotion is not None:
+            mask |= _BIT_DM_EMO
+            dm_emo[idx] = float(b.danmaku_high_emotion)
+        if b.audio_rms_mean is not None:
+            mask |= _BIT_AUD_MEAN
+            aud_mean[idx] = float(b.audio_rms_mean)
+        if b.audio_rms_peak is not None:
+            mask |= _BIT_AUD_PEAK
+            aud_peak[idx] = float(b.audio_rms_peak)
+        if b.audio_energy_change is not None:
+            mask |= _BIT_AUD_CHG
+            aud_chg[idx] = float(b.audio_energy_change)
+        if b.audio_silence_ratio is not None:
+            mask |= _BIT_AUD_SIL
+            aud_sil[idx] = float(b.audio_silence_ratio)
+        if b.audio_local_peak is not None:
+            mask |= _BIT_AUD_LOC
+            aud_loc[idx] = float(b.audio_local_peak)
+        if b.sensevoice_intensity is not None:
+            mask |= _BIT_SV_INT
+            sv_int[idx] = float(b.sensevoice_intensity)
+        if b.asr_text is not None:
+            mask |= _BIT_ASR_TEXT
+            asr_texts[idx] = b.asr_text
+        if b.asr_keyword_score is not None:
+            mask |= _BIT_ASR_KW
+            asr_kw[idx] = float(b.asr_keyword_score)
+        if b.asr_speech_rate is not None:
+            mask |= _BIT_ASR_RATE
+            asr_rate[idx] = float(b.asr_speech_rate)
+        if b.trend_score is not None:
+            mask |= _BIT_TREND
+            trend[idx] = float(b.trend_score)
+        valid_mask[idx] = mask
+
+    return (
+        valid_mask,
+        dm_count,
+        dm_users,
+        dm_rep,
+        dm_int,
+        dm_emo,
+        rep_msg_ids,
+        len(msg_intern),
+        aud_mean,
+        aud_peak,
+        aud_chg,
+        aud_sil,
+        aud_loc,
+        sv_int,
+        asr_texts,
+        asr_kw,
+        asr_rate,
+        trend,
+    )
+
+
 class HotspotDetector:
     """使用短桶和滚动基线生成高召回 provisional 热点。"""
 
@@ -234,44 +373,70 @@ class HotspotDetector:
         self.config = config or HotspotDetectorConfig.from_settings()
 
     def detect(self, session_id: int, buckets: Sequence[SignalBucket]) -> list[HotspotDraft]:
-        """检测按时间升序排列的信号桶并合并连续触发 tick。"""
+        """检测按时间升序排列的信号桶并合并连续触发 tick（面向过程 SoA 列式计算核）。"""
         _validate_buckets(buckets)
         if len(buckets) <= self.config.min_baseline_buckets:
             return []
         baseline_count = int(self.config.baseline_window_s / self.config.bucket_s)
         tick_count = int(self.config.detector_tick_s / self.config.bucket_s)
-        detections: list[_TickDetection] = []
-        start_index = self.config.min_baseline_buckets
-        # 多次扫描较长转写时复用词项；短场次只复用单个 tick 的统计结果。
-        tokenized = (
-            [novelty_features((bucket.asr_text or "").strip()) for bucket in buckets]
-            if len(buckets) > baseline_count + 2 * tick_count
-            and sum(len(bucket.asr_text or "") for bucket in buckets) >= 1024
-            else None
+        soa_columns = _pack_signal_buckets_soa(buckets)
+        triggered_rows = detect_hotspot_ticks_soa(
+            *soa_columns,
+            baseline_count,
+            tick_count,
+            self.config.min_baseline_buckets,
+            self.config.detection_threshold,
         )
-        for index in range(start_index, len(buckets), tick_count):
-            current = buckets[index : index + tick_count]
-            if not current:
-                break
-            baseline = buckets[max(0, index - baseline_count) : index]
-            if len(baseline) < self.config.min_baseline_buckets:
-                continue
-            text_features = None
-            if tokenized is not None:
-                left = tokenized[index : index + tick_count]
-                right = tokenized[max(0, index - baseline_count) : index]
-                text_features = (
-                    _join_bucket_text(current),
-                    novelty_from_features(
-                        set().union(*(item[0] for item in left)),
-                        set().union(*(item[0] for item in right)),
-                        set().union(*(item[1] for item in left)),
-                        set().union(*(item[1] for item in right)),
-                    ),
+        if not triggered_rows:
+            return []
+        detections: list[_TickDetection] = []
+        for (
+            (start_idx, end_idx),
+            (dm_score, audio_score, sv_score, asr_score, trend_score),
+            (heat_score, clip_score, semantic_confidence, evidence_coverage, trigger_score),
+            novelty_triplet,
+        ) in triggered_rows:
+            current = buckets[start_idx:end_idx]
+            baseline = buckets[max(0, start_idx - baseline_count) : start_idx]
+            modality_scores: dict[str, float | None] = {
+                "danmaku": dm_score,
+                "audio": audio_score,
+                "sensevoice": sv_score,
+                "asr": asr_score,
+                "trend": trend_score,
+            }
+            transcript_text = _join_bucket_text(current)
+            text_features = (transcript_text, novelty_triplet)
+            peak_bucket = max(current, key=_bucket_peak_strength)
+            evidence = _build_tick_evidence(
+                current,
+                baseline,
+                modality_scores,
+                text_features=text_features,
+            )
+            features: dict[str, object] = {
+                "detector_version": _DETECTOR_VERSION,
+                "bucket_s": self.config.bucket_s,
+                "baseline_window_s": self.config.baseline_window_s,
+                "detector_tick_s": self.config.detector_tick_s,
+                "baseline_bucket_count": len(baseline),
+                "modality_scores": modality_scores,
+                "trigger_score": trigger_score,
+            }
+            detections.append(
+                _TickDetection(
+                    start_ts=current[0].start_ts,
+                    peak_ts=_bucket_midpoint(peak_bucket),
+                    end_ts=current[-1].end_ts,
+                    heat_score=heat_score,
+                    clip_score=clip_score,
+                    semantic_confidence=semantic_confidence,
+                    evidence_coverage=evidence_coverage,
+                    features=features,
+                    evidence=evidence,
+                    transcript_text=transcript_text or None,
                 )
-            detection = self._detect_tick(current, baseline, text_features=text_features)
-            if detection is not None:
-                detections.append(detection)
+            )
         return self._merge_detections(session_id, detections)
 
     def _detect_tick(

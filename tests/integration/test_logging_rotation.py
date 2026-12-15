@@ -22,6 +22,33 @@ def _wait_for_workers(directory: Path, suffix: str, processes: list[subprocess.P
         time.sleep(0.02)
 
 
+def test_log_storage_keeps_literal_braces_in_directory(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[2]
+    storage = tmp_path / "资料 {room} {time} {{日志}}"
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(root),
+        "BLC_APP_ROOT": str(tmp_path),
+        "STORAGE_ROOT": str(storage),
+        "DATABASE_URL": "sqlite:///:memory:",
+        "PYTHONUTF8": "1",
+    }
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from app.core.logging import setup_logging,logger; setup_logging(); logger.info('brace-test'); logger.complete(); logger.remove()",
+        ],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    logs = list((storage / "logs").glob("blc-*.log"))
+    assert len(logs) == 1 and "brace-test" in logs[0].read_text(encoding="utf-8")
+
+
 def test_independent_processes_rotate_without_losing_or_duplicating_records(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parents[2]
     directory = tmp_path / "storage" / "logs"

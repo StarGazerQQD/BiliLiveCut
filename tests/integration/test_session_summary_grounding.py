@@ -14,6 +14,51 @@ from tests.integration.test_session_summary_recovery import _run, _seed
 from tests.integration.test_structured_llm import response
 
 
+def test_verified_summary_cache_does_not_promote_unverified_draft(temp_db: None) -> None:
+    from app.analysis.model_execution import ModelCallBudget
+    from app.analysis.session_summary_tree import SessionSummaryTree, SummaryCacheNode
+    from app.analysis.summary_verification import SummaryDraftNode
+
+    cache: dict[str, SummaryCacheNode] = {}
+    drafts: dict[str, SummaryDraftNode] = {}
+    published: list[SummaryDraftNode] = []
+    tree = SessionSummaryTree(
+        policy="current",
+        budget=ModelCallBudget(max_attempts=4, max_elapsed_s=10),
+        guard=lambda: None,
+        load=cache.get,
+        save=lambda node: cache.update({node.key: node}),
+        plan=lambda _: None,
+        load_draft=drafts.get,
+        save_draft=lambda node: drafts.update({node.key: node}),
+        publish=lambda node, *_: published.append(node),
+    )
+    key = tree._key("完整原文")
+    cache[key] = SummaryCacheNode(key=key, summary="已核验", operation_id="ok", verification_policy="current")
+    drafts[key] = SummaryDraftNode(
+        key=key,
+        summary="待复核",
+        operation_id="bad",
+        generated_at="",
+        status="needs_review",
+        material=[],
+        verification_policy="old",
+    )
+    original = drafts[key].model_copy(deep=True)
+    for _ in range(2):
+        result = tree.build(
+            full_prompt="完整原文",
+            source_label="样本",
+            generation=None,
+            coverage={},
+            blocks=[session_summary.SessionTranscriptBlock(1, 0, "source", None, None, "完整原文")],
+        )
+        assert result == "已核验"
+        assert published and all(n.summary == "已核验" and n.status == "verified" for n in published)
+        assert drafts[key] == original
+        assert cache[key].summary == "已核验" and cache[key].operation_id == "ok"
+
+
 @pytest.mark.parametrize("supported", [False, True])
 def test_summary_is_verified_before_cache_and_ready_without_human_labels(
     temp_db: None, monkeypatch: pytest.MonkeyPatch, supported: bool

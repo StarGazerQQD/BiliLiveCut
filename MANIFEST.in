@@ -8,7 +8,6 @@ include LICENSE
 include README.md
 include pyproject.toml
 include setup.py
-include setup_c.py
 include tools/native/rust/THIRD_PARTY_NOTICES.md
 include packaging/docker/Dockerfile
 include packaging/docker/uv.toml
@@ -22,17 +21,16 @@ recursive-include packaging *.py *.json *.yaml *.ini *.lock *.in *.spec *.md *.e
 recursive-include packaging/portable/licenses *.txt *.md
 recursive-include scripts *.py *.json *.mjs *.sh *.bat
 recursive-include tests *.py *.json
-recursive-include tools *.py *.pyx *.c *.cpp *.hpp *.h *.json *.rs *.toml *.lock
+recursive-include tools *.py *.c *.cpp *.hpp *.h *.json *.rs *.toml *.lock
 include tools/native/repeat/vendor/libsais/LICENSE
 
 global-exclude __pycache__ *.py[cod] *.pyd *.so
 prune .local
-exclude tools/native/cython/_cython_speedups.c
-exclude tools/native/cython/_repeat_speedups.cpp
 prune packaging/portable/.model_cache
 prune packaging/portable/build
 prune packaging/portable/dist
 prune tools/native/rust/target
+prune tools/native/cython
 
 # Documentation dependencies and compiled site do not belong in Python packages.
 prune docs/node_modules

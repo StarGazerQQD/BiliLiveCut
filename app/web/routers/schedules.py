@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict
 
+from app.web.contracts import ScheduleItem, StatusResponse
 from app.web.services import schedules as schedules_service
 
 
@@ -23,13 +24,13 @@ class ScheduleRequest(BaseModel):
 router = APIRouter()
 
 
-@router.get("/schedules")
+@router.get("/schedules", response_model=list[ScheduleItem])
 def get_schedules() -> list[dict[str, Any]]:
     """返回所有录制预约。"""
     return schedules_service.list_schedules()
 
 
-@router.post("/schedules")
+@router.post("/schedules", response_model=ScheduleItem)
 def create_schedule(req: ScheduleRequest) -> dict[str, Any]:
     """创建一个录制预约。"""
     try:
@@ -38,7 +39,7 @@ def create_schedule(req: ScheduleRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.delete("/schedules/{schedule_id}")
+@router.delete("/schedules/{schedule_id}", response_model=StatusResponse)
 def delete_schedule(schedule_id: int) -> dict[str, str]:
     """删除一个录制预约。"""
     try:
@@ -48,7 +49,7 @@ def delete_schedule(schedule_id: int) -> dict[str, str]:
     return {"status": "deleted"}
 
 
-@router.patch("/schedules/{schedule_id}")
+@router.patch("/schedules/{schedule_id}", response_model=ScheduleItem)
 def patch_schedule(schedule_id: int, enabled: bool) -> dict[str, Any]:
     """启用/禁用录制预约。"""
     try:

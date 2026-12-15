@@ -12,6 +12,7 @@ from app.core.configuration import ConfigurationConflict
 from app.core.execution import run_sync
 from app.models.configuration import model_configuration_view, save_model_configuration
 from app.models.contracts import ModelConfigurationChange, ModelConfigurationView, ModelProbe, ModelProbeResult
+from app.web.contracts import LlmProvidersTestResponse, LlmProvidersViewResponse
 from app.web.services import settings as settings_service
 
 
@@ -45,13 +46,13 @@ class LLMProvidersRequest(BaseModel):
 router = APIRouter()
 
 
-@router.get("/llm-providers")
+@router.get("/llm-providers", response_model=LlmProvidersViewResponse)
 def get_llm_providers() -> dict[str, Any]:
     """返回多大模型配置(key 掩码)与可用数量。"""
     return settings_service.list_llm_providers()
 
 
-@router.put("/llm-providers")
+@router.put("/llm-providers", response_model=LlmProvidersViewResponse)
 def put_llm_providers(req: LLMProvidersRequest) -> dict[str, Any]:
     """保存多大模型配置(按优先级失败回退；未填 key 保留已保存值)。"""
     try:
@@ -60,7 +61,7 @@ def put_llm_providers(req: LLMProvidersRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/llm-providers/test")
+@router.post("/llm-providers/test", response_model=LlmProvidersTestResponse)
 async def test_llm_providers(req: LLMProvidersRequest | None = None) -> dict[str, Any]:
     """逐个测试当前表单或已保存大模型的连通性，不持久化草稿。"""
     items = None if req is None else [p.model_dump() for p in req.providers]

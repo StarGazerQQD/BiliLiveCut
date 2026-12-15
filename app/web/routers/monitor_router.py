@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from app.core.sanitize import safe_exception_summary
+from app.web.contracts import JobAcceptedResponse, MonitorOverviewResponse
 
 monitor_router = APIRouter(prefix="/api/monitor", tags=["monitor"])
 
@@ -13,7 +14,7 @@ monitor_router = APIRouter(prefix="/api/monitor", tags=["monitor"])
 _last_disk_alert: float = 0.0
 
 
-@monitor_router.get("")
+@monitor_router.get("", response_model=MonitorOverviewResponse)
 def get_monitor_data() -> dict:
     """运维面板数据:磁盘/CPU/任务统计/录制状态。"""
     import time
@@ -81,13 +82,21 @@ def get_monitor_data() -> dict:
     }
 
 
-@monitor_router.post("/disk-maintenance")
-def trigger_maintenance() -> dict:
-    """手动触发磁盘维护。"""
-    from app.pipeline.storage_lifecycle import run_disk_maintenance
+@monitor_router.post("/disk-maintenance", response_model=JobAcceptedResponse)
+async def trigger_maintenance(request: Request) -> dict:
+    """把手动磁盘空间扫描与清理提交至后台作业，避免海量媒体目录遍历阻塞 HTTP 线程池。"""
+    from app.web.services.background_jobs import web_job_manager
+    from app.web.services.review_workflow import review_actor
 
-    result = run_disk_maintenance()
-    return result
+    actor, _ = review_actor(request)
+    job = await web_job_manager.enqueue(
+        "disk_maintenance",
+        {},
+        label="磁盘空间维护清理",
+        owner=actor,
+        dedup_key="disk-maintenance",
+    )
+    return {"status": "accepted", "job": job}
 
 
 def _get_cpu_percent() -> float | None:

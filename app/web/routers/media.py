@@ -17,10 +17,15 @@ router = APIRouter()
 @router.get("/clips/{clip_id}/video")
 def clip_video(clip_id: int) -> MediaFileResponse:
     """返回成品 MP4 以便页面内预览。"""
+    return MediaFileResponse(str(clip_video_path(clip_id)), media_type="video/mp4")
+
+
+def clip_video_path(clip_id: int, *, candidate_id: int | None = None) -> Path:
+    """播放器和波形共用相同的成品路径及访问边界。"""
     from app.core.paths import clips_dir as _clips_dir
 
     clip = _get_clip(clip_id)
-    if clip is None or not clip.file_path:
+    if clip is None or not clip.file_path or (candidate_id is not None and clip.candidate_id != candidate_id):
         raise HTTPException(status_code=404, detail="视频不存在")
     # 路径遍历保护:确保文件在 clips 目录内。
     try:
@@ -32,7 +37,7 @@ def clip_video(clip_id: int) -> MediaFileResponse:
         raise HTTPException(status_code=403, detail="禁止访问")
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail="视频不存在")
-    return MediaFileResponse(str(file_path), media_type="video/mp4")
+    return file_path
 
 
 @router.get("/clips/{clip_id}/cover")

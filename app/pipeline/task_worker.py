@@ -17,11 +17,14 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 from sqlalchemy import func
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import select
 
 from app.core.config import settings
@@ -263,6 +266,59 @@ def _observe_execution(future: asyncio.Future[None], *, name: str | None = None)
         _logger.opt(exception=exc).error("worker_execution_failed task={} error={}", label, safe_exception_summary(exc))
 
 
+@dataclass(slots=True)
+class PeriodicSubtask:
+    """独立故障域的周期子任务描述与健康度状态。"""
+
+    name: str
+    runner: Callable[[], Awaitable[None]]
+    base_interval_s: float = 0.0
+    eco_interval_multiplier: float = 1.0
+    max_backoff_s: float = 120.0
+    next_run_at: float = 0.0
+    last_ok_at: float | None = None
+    last_error_at: float | None = None
+    last_duration_ms: float = 0.0
+    consecutive_failures: int = 0
+    total_runs: int = 0
+    total_failures: int = 0
+    last_error: str | None = None
+
+    @property
+    def health_status(self) -> str:
+        """返回子任务当前健康度分类。"""
+        if self.consecutive_failures > 0:
+            return "degraded"
+        return "healthy" if self.total_runs > 0 else "idle"
+
+    def compute_backoff_s(self) -> float:
+        """按连续失败次数计算有界指数退避秒数。"""
+        anchor = max(2.0, self.base_interval_s)
+        exponent = min(max(self.consecutive_failures - 1, 0), 6)
+        return min(self.max_backoff_s, anchor * (2**exponent))
+
+    def compute_next_interval_s(self, *, eco_active: bool) -> float:
+        """按 T2.0 性能档位动态调节下一次常规调度间隔。"""
+        if not eco_active or self.eco_interval_multiplier <= 1.0:
+            return self.base_interval_s
+        anchor = self.base_interval_s if self.base_interval_s > 0.0 else 2.0
+        return anchor * self.eco_interval_multiplier
+
+    def health_snapshot(self) -> dict[str, Any]:
+        """导出可供 stats / 监控接口消费的诊断快照。"""
+        return {
+            "status": self.health_status,
+            "base_interval_s": self.base_interval_s,
+            "consecutive_failures": self.consecutive_failures,
+            "total_runs": self.total_runs,
+            "total_failures": self.total_failures,
+            "last_duration_ms": round(self.last_duration_ms, 2),
+            "last_ok_at": self.last_ok_at,
+            "last_error_at": self.last_error_at,
+            "last_error": self.last_error,
+        }
+
+
 class TaskWorker:
     """持久化任务队列 Worker, 支持各阶段真正并发。
 
@@ -289,6 +345,7 @@ class TaskWorker:
         self._next_maintenance = time.monotonic() + 3600
         self._pressure = RecordingPressure()
         self._disk_state = "unknown"
+        self._subtasks: tuple[PeriodicSubtask, ...] = self._build_periodic_subtasks()
         _logger.info("TaskWorker init worker_id={}", _WORKER_ID)
 
     async def start(self) -> None:
@@ -465,54 +522,184 @@ class TaskWorker:
         )
         return (*tasks, *(task for task in (self._main_task, self._preload_task, self._stop_task) if task is not None))
 
-    async def _loop(self) -> None:
-        """主调度循环 — 每个 tick 执行阶段推进、stale 恢复、任务分发。"""
-        while self._running and not shutdown_event.is_set():
+    @staticmethod
+    async def _maintain(operation: Callable[[], object]) -> None:
+        """单个维护步骤失败时记录诊断，下一轮重试，其他阶段仍可推进。"""
+        try:
+            await _thread_io(operation)
+        except (OSError, ValueError, RuntimeError, SQLAlchemyError) as exc:
+            name = getattr(operation, "__name__", type(operation).__name__)
+            _logger.warning("后台维护失败 step={} error={}", name, safe_exception_summary(exc))
+
+    async def _subtask_reload_configuration(self) -> None:
+        from app.core.configuration import reload_configuration
+
+        await _thread_io(reload_configuration)
+
+    async def _subtask_idle_pool_cleanup(self) -> None:
+        from app.analysis.transcription.process_pool import get_process_pool
+
+        await _thread_io(get_process_pool().cleanup_idle)
+
+    async def _subtask_disk_maintenance(self) -> None:
+        from app.core.settings_store import get_bool
+        from app.pipeline.storage_lifecycle import run_disk_maintenance
+
+        cleanup = await _thread_io(partial(get_bool, "storage_cleanup_enabled"))
+        await _thread_io(partial(run_disk_maintenance, cleanup=cleanup))
+
+    async def _subtask_publish_recovery(self) -> None:
+        from app.pipeline.publish_recovery import recover_publish_state
+
+        await _thread_io(recover_publish_state)
+
+    async def _subtask_session_reanalyses(self) -> None:
+        from app.analysis.reanalysis import process_pending_session_reanalyses
+
+        await _thread_io(process_pending_session_reanalyses)
+
+    async def _subtask_summary_compensation(self) -> None:
+        from app.analysis.segment_summary import compensate_segment_summaries
+        from app.analysis.session_summary import compensate_session_summaries
+
+        _, self._summary_scan_cursor = await _thread_io(
+            partial(compensate_session_summaries, after_id=self._summary_scan_cursor)
+        )
+        self._segment_summary_scan_cursor = await _thread_io(
+            partial(
+                compensate_segment_summaries,
+                after_key=self._segment_summary_scan_cursor,
+            )
+        )
+
+    def _build_periodic_subtasks(self) -> tuple[PeriodicSubtask, ...]:
+        """构建独立注册的周期子任务表，任一子任务异常不影响同轮其他阶段推进与分发。"""
+
+        def _sync(fn: Callable[[], object]) -> Callable[[], Awaitable[None]]:
+            async def _wrapped() -> None:
+                await _thread_io(fn)
+
+            return _wrapped
+
+        return (
+            PeriodicSubtask("reload_configuration", self._subtask_reload_configuration),
+            PeriodicSubtask(
+                "idle_pool_cleanup",
+                self._subtask_idle_pool_cleanup,
+                eco_interval_multiplier=2.0,
+            ),
+            PeriodicSubtask(
+                "disk_maintenance",
+                self._subtask_disk_maintenance,
+                base_interval_s=3600.0,
+                eco_interval_multiplier=1.5,
+                max_backoff_s=900.0,
+                next_run_at=self._next_maintenance,
+            ),
+            PeriodicSubtask("publish_recovery", self._subtask_publish_recovery),
+            PeriodicSubtask(
+                "session_reanalyses",
+                self._subtask_session_reanalyses,
+                eco_interval_multiplier=2.0,
+            ),
+            PeriodicSubtask("retry_expired", _sync(retry_expired)),
+            PeriodicSubtask("recover_stale", _sync(recover_stale)),
+            PeriodicSubtask("advance_recorded", _sync(advance_recorded)),
+            PeriodicSubtask("advance_transcribed", _sync(advance_transcribed)),
+            PeriodicSubtask("advance_candidate", _sync(advance_candidate)),
+            PeriodicSubtask("advance_awaiting_review", _sync(advance_awaiting_review)),
+            PeriodicSubtask("advance_approved", _sync(advance_approved)),
+            PeriodicSubtask("advance_rendered", _sync(advance_rendered)),
+            PeriodicSubtask(
+                "summary_compensation",
+                self._subtask_summary_compensation,
+                base_interval_s=60.0,
+                eco_interval_multiplier=2.0,
+                max_backoff_s=300.0,
+                next_run_at=self._next_summary_scan,
+            ),
+            PeriodicSubtask("dispatch_segment_summaries", self._dispatch_segment_summaries),
+            PeriodicSubtask("dispatch_session_summaries", self._dispatch_session_summaries),
+        )
+
+    async def _run_periodic_subtasks(self, *, eco_active: bool) -> None:
+        """按到期时间与独立故障域依次运行周期子任务表。"""
+        for subtask in self._subtasks:
+            if not self._running or shutdown_event.is_set():
+                break
+            if subtask.name == "disk_maintenance" and self._next_maintenance < subtask.next_run_at:
+                subtask.next_run_at = self._next_maintenance
+            elif subtask.name == "summary_compensation" and self._next_summary_scan < subtask.next_run_at:
+                subtask.next_run_at = self._next_summary_scan
+
+            now_mono = time.monotonic()
+            if now_mono < subtask.next_run_at:
+                continue
+
+            started = now_mono
+            subtask.total_runs += 1
             try:
-                from app.analysis.reanalysis import process_pending_session_reanalyses
-                from app.analysis.transcription.process_pool import get_process_pool
-                from app.core.configuration import reload_configuration
-                from app.pipeline.publish_recovery import recover_publish_state
+                await subtask.runner()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — 单子任务故障域隔离，指数退避后继续后续阶段
+                finished_mono = time.monotonic()
+                subtask.last_duration_ms = (finished_mono - started) * 1000.0
+                subtask.consecutive_failures += 1
+                subtask.total_failures += 1
+                subtask.last_error_at = time.time()
+                subtask.last_error = safe_exception_summary(exc)
+                backoff_s = subtask.compute_backoff_s()
+                subtask.next_run_at = finished_mono + backoff_s
+                _logger.warning(
+                    "后台周期子任务失败 subtask={} failures={} backoff_s={:.1f} error={}",
+                    subtask.name,
+                    subtask.consecutive_failures,
+                    backoff_s,
+                    subtask.last_error,
+                )
+            else:
+                finished_mono = time.monotonic()
+                subtask.last_duration_ms = (finished_mono - started) * 1000.0
+                subtask.consecutive_failures = 0
+                subtask.last_error = None
+                subtask.last_ok_at = time.time()
+                interval_s = subtask.compute_next_interval_s(eco_active=eco_active)
+                subtask.next_run_at = finished_mono + interval_s
 
-                await _thread_io(reload_configuration)
-                await _thread_io(get_process_pool().cleanup_idle)
-                if time.monotonic() >= self._next_maintenance:
-                    from app.core.settings_store import get_bool
-                    from app.pipeline.storage_lifecycle import run_disk_maintenance
+            if subtask.name == "disk_maintenance":
+                self._next_maintenance = subtask.next_run_at
+            elif subtask.name == "summary_compensation":
+                self._next_summary_scan = subtask.next_run_at
 
-                    self._next_maintenance = time.monotonic() + 3600
-                    cleanup = await _thread_io(partial(get_bool, "storage_cleanup_enabled"))
-                    await _thread_io(partial(run_disk_maintenance, cleanup=cleanup))
-                for maintenance in (
-                    recover_publish_state,
-                    process_pending_session_reanalyses,
-                    retry_expired,
-                    recover_stale,
-                    advance_recorded,
-                    advance_transcribed,
-                    advance_candidate,
-                    advance_awaiting_review,
-                    advance_approved,
-                    advance_rendered,
-                ):
-                    await _thread_io(maintenance)
-                if time.monotonic() >= self._next_summary_scan:
-                    from app.analysis.session_summary import compensate_session_summaries
+    def _compute_tick_sleep_s(self, profile: str) -> float:
+        """结合 T2.0 性能档位与在途负载计算主调度循环休眠步长。"""
+        has_active_work = bool(
+            self._transcribing
+            or self._analyzing
+            or self._rendering
+            or self._publishing
+            or self._session_summaries
+            or self._segment_summaries
+        )
+        if profile == "eco":
+            return 2.0 if has_active_work else 3.0
+        if profile == "turbo" and has_active_work:
+            return 1.5
+        return 2.0
 
-                    _, self._summary_scan_cursor = await _thread_io(
-                        partial(compensate_session_summaries, after_id=self._summary_scan_cursor)
-                    )
-                    from app.analysis.segment_summary import compensate_segment_summaries
+    async def _loop(self) -> None:
+        """主调度循环 — 独立周期子任务表执行 + 磁盘保护与多阶段任务分发。"""
+        from app.core import resource_governor
 
-                    self._segment_summary_scan_cursor = await _thread_io(
-                        partial(
-                            compensate_segment_summaries,
-                            after_key=self._segment_summary_scan_cursor,
-                        )
-                    )
-                    self._next_summary_scan = time.monotonic() + 60
-                await self._dispatch_segment_summaries()
-                await self._dispatch_session_summaries()
+        while self._running and not shutdown_event.is_set():
+            profile = "balanced"
+            try:
+                budget = resource_governor.resolve_budget(recording_active=self._pressure.recording)
+                resource_governor.sync_native_threads(budget)
+                profile = budget.effective_profile
+                await self._run_periodic_subtasks(eco_active=(profile == "eco"))
+
                 # V0.1.13: Disk protection
                 from app.pipeline.storage_lifecycle import is_safe_for_new_tasks
 
@@ -550,7 +737,7 @@ class TaskWorker:
                 break
             except Exception as exc:
                 _logger.opt(exception=exc).warning("tick error: {}", safe_exception_summary(exc))
-            await asyncio.sleep(2)
+            await asyncio.sleep(self._compute_tick_sleep_s(profile))
 
     async def _dispatch_segment_summaries(self) -> None:
         """按场次领取单步连续摘要，模型等待不占用调度循环或ASR槽位。"""
@@ -699,11 +886,14 @@ class TaskWorker:
     @property
     def stats(self) -> dict[str, Any]:
         """当前 Worker 和任务队列统计。"""
+        from app.core import resource_governor
         from app.core.settings_store import asr_task_max_concurrency
 
+        budget = resource_governor.resolve_budget(recording_active=self._pressure.recording)
         counts = task_counts()
         counts["worker"] = {
             "worker_id": _WORKER_ID,
+            "performance_profile": budget.effective_profile,
             "transcribing": len(self._transcribing),
             "transcribing_limit": asr_task_max_concurrency(),
             "analyzing": len(self._analyzing),
@@ -714,6 +904,7 @@ class TaskWorker:
             "disk_state": self._disk_state,
             "invalid_location_session_id": self._pressure.invalid_location_session_id,
             "available_resources": available_resources(recording=self._pressure.recording),
+            "subtasks": {subtask.name: subtask.health_snapshot() for subtask in self._subtasks},
         }
         return counts
 

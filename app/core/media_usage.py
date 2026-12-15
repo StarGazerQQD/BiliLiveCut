@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -13,6 +14,7 @@ from typing import BinaryIO
 
 from filelock import ReadWriteLock, Timeout
 from loguru import logger
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import select
 
 from app.core.paths import resolve_storage_path, storage_root, to_storage_relative
@@ -107,6 +109,7 @@ def _registered_operation() -> Iterator[None]:
     path = root / f"{key.removeprefix(_PREFIX)}.lock"
     handle = path.open("x+b")
     token = _held.set(identity)
+    completed = False
     try:
         handle.write(b"1")
         handle.flush()
@@ -114,14 +117,22 @@ def _registered_operation() -> Iterator[None]:
         with get_session() as db:
             db.add(AppSetting(key=key, value=to_storage_relative(path)))
         yield
+        completed = True
     finally:
         _held.reset(token)
-        handle.close()
-        with get_session() as db:
-            row = db.get(AppSetting, key)
-            if row is not None:
-                db.delete(row)
-        path.unlink(missing_ok=True)
+        try:
+            try:
+                handle.close()
+                with get_session() as db:
+                    row = db.get(AppSetting, key)
+                    if row is not None:
+                        db.delete(row)
+            finally:
+                path.unlink(missing_ok=True)
+        except (SQLAlchemyError, sqlite3.Error, OSError, RuntimeError):
+            if completed:
+                raise
+            logger.exception("媒体操作失败后清理使用登记也失败，将在下次检查时回收")
 
 
 def media_in_use() -> bool:

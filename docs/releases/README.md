@@ -2,7 +2,8 @@
 
 使用方式和参数以当前指南为准；历史更新描述当时行为，不作为旧配置或数据库可迁移的承诺。
 
-- [v0.2.0.2-Alpha 当前版本更新](../../CHANGELOG.md)
+- [v0.2.0.3-Alpha 当前版本更新](../../CHANGELOG.md#v0203-alpha)
+- [v0.2.0.2-Alpha 更新及安全修复](../../CHANGELOG.md#v0202-alpha)
 - [历史版本索引](../changelog/CHANGELOG_INDEX.md)按系列列出每个版本，点击文件名可阅读该系列的完整记录。
 - [第三方模型声明](../../packaging/portable/licenses/THIRD_PARTY_NOTICES.md)：模型与依赖的许可边界。
 

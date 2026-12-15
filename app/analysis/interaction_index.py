@@ -15,7 +15,16 @@ from app.analysis.interaction_evidence import EventKind, Interaction, archive_ev
 from app.analysis.knowledge import KnowledgeConflict, MissingKnowledgeScope, scope_for, stable_id
 from app.analysis.session_coverage import session_asr_coverage
 from app.analysis.source_history import REVISION_PREFIX, ensure_history, source_address
-from app.db.entities import AppSetting, Danmaku, DanmakuType, LiveRoom, RawSegment, RecordingSession, Transcript
+from app.db.entities import (
+    AppSetting,
+    Danmaku,
+    DanmakuType,
+    InteractionIndexStateRow,
+    LiveRoom,
+    RawSegment,
+    RecordingSession,
+    Transcript,
+)
 from app.db.session import get_session
 from app.plugins.live_source import SourceError
 from app.recording.source_location import message_clocks, session_maps
@@ -65,10 +74,48 @@ class EventPage(BaseModel):
     total: int
 
 
+def event_stamp_iso(event: Interaction) -> str:
+    """提取事件用于时间排序与范围检索的规范 ISO 时间戳。"""
+    chosen = event.media_offset_at or event.occurred or event.received
+    return chosen.isoformat() if chosen is not None else ""
+
+
+def build_event_row_params(
+    session_id: int,
+    record: EventRecord,
+    *,
+    record_json: str | None = None,
+    digest: str | None = None,
+) -> tuple[int, str, str, str, str, str, str, str, str, str, int | None, float | None, str, str]:
+    """将 ``EventRecord`` 提取为 ``interaction_events`` 关系行的列元组。"""
+    raw_json = record.model_dump_json() if record_json is None else record_json
+    row_digest = stable_id(raw_json) if digest is None else digest
+    ev = record.event
+    return (
+        session_id,
+        ev.id,
+        row_digest,
+        ev.kind,
+        ev.source,
+        ev.actor or "",
+        ev.uid or "",
+        ev.upstream or "",
+        ev.revision or "",
+        event_stamp_iso(ev),
+        ev.record,
+        ev.offset,
+        ev.text or "",
+        raw_json,
+    )
+
+
 def index_state(db: Session, sid: int) -> IndexState | None:
     """读取该场次上一次成功建立的索引。"""
-    row = db.get(AppSetting, f"{INDEX}{sid}")
-    return IndexState.model_validate_json(row.value) if row else None
+    row = db.get(InteractionIndexStateRow, sid)
+    if row is not None:
+        return IndexState.model_validate_json(row.state_json)
+    legacy = db.get(AppSetting, f"{INDEX}{sid}")
+    return IndexState.model_validate_json(legacy.value) if legacy else None
 
 
 def current_index(db: Session, sid: int) -> IndexState | None:
@@ -120,8 +167,6 @@ CURRENT_AUDIO = f"""heads AS (
 def _scope_params(sid: int) -> dict[str, str | int]:
     return {
         "sid": sid,
-        "members": f"{MEMBERS}{sid}",
-        "prefix": f"{EVENT}{sid}:",
         "revisions": REVISION_PREFIX,
         "revision_glob": f"{REVISION_PREFIX}{sid}:*",
     }
@@ -176,9 +221,22 @@ def _database_events(db: Session, sid: int, origin: str) -> Iterator[Interaction
             )
 
 
-def _membership(db: Session, sid: int) -> dict[str, str]:
-    row = db.get(AppSetting, f"{MEMBERS}{sid}")
-    return json.loads(row.value) if row else {}
+def _membership(db: Session, sid: int) -> dict[str, tuple[str, bool]]:
+    rows = (
+        db.connection()
+        .exec_driver_sql(
+            "SELECT event_id, digest, active FROM interaction_members WHERE session_id = ?",
+            (sid,),
+        )
+        .fetchall()
+    )
+    if rows:
+        return {str(eid): (str(digest), bool(active)) for eid, digest, active in rows}
+    legacy = db.get(AppSetting, f"{MEMBERS}{sid}")
+    if legacy:
+        parsed = json.loads(legacy.value)
+        return {str(eid): (str(dig).lstrip("~"), not str(dig).startswith("~")) for eid, dig in parsed.items()}
+    return {}
 
 
 def _latest_keys(db: Session, sid: int) -> set[str]:
@@ -193,7 +251,7 @@ def _latest_keys(db: Session, sid: int) -> set[str]:
 
 
 def refresh(sid: int) -> IndexState:
-    """先在写事务之外读取完整弹幕，再原子更新本次索引和转写依据。"""
+    """先在写事务之外读取完整弹幕并分批写入事件表，再原子更新索引状态与活跃成员关系。"""
     with get_session(operation="interaction_identity") as db:
         session = db.get(RecordingSession, sid)
         if session is None:
@@ -248,6 +306,7 @@ def refresh(sid: int) -> IndexState:
             prefix = f"{REVISION_PREFIX}{sid}:{segment.id}:"
             expected[prefix] = f"{prefix}{revisions[-1].sequence:016d}"
             fresh.update((event.id, event) for event in speech_events(segment, transcript, revisions[-1], origin))
+
     state = IndexState(
         origin=origin,
         community=community,
@@ -260,30 +319,34 @@ def refresh(sid: int) -> IndexState:
         database_observations=database_observations,
         events=len(fresh),
     )
-    prefix = f"{EVENT}{sid}:"
-    members = {key: "~" + digest.lstrip("~") for key, digest in prior.items()}
+
+    next_members: dict[str, tuple[str, bool]] = {eid: (digest, False) for eid, (digest, _was_active) in prior.items()}
     pending = iter(fresh.items())
     while chunk := list(islice(pending, 128)):
-        entries = []
-        for key, event in chunk:
-            value = EventRecord(event=event, community=community).model_dump_json()
-            digest = stable_id(value)
-            if members.get(key) != "~" + digest:
-                entries.append((f"{prefix}{key}:{digest}", value))
-            members[key] = digest
-        if entries:
+        event_rows = []
+        for eid, event in chunk:
+            rec = EventRecord(event=event, community=community)
+            raw_json = rec.model_dump_json()
+            digest = stable_id(raw_json)
+            prev_entry = next_members.get(eid)
+            if prev_entry is None or prev_entry[0] != digest:
+                event_rows.append(build_event_row_params(sid, rec, record_json=raw_json, digest=digest))
+            next_members[eid] = (digest, True)
+        if event_rows:
             with get_session(operation="interaction_stage") as db:
                 db.connection().exec_driver_sql(
-                    "INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) "
-                    "ON CONFLICT(key) DO NOTHING",
-                    entries,
+                    """INSERT INTO interaction_events(
+                           session_id, event_id, digest, kind, source, actor, uid, upstream,
+                           revision, stamp, record_ord, offset_ord, body_text, record_json
+                       ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                       ON CONFLICT(session_id, event_id, digest) DO NOTHING""",
+                    event_rows,
                 )
-    publication = [
-        (f"{INDEX}{sid}", state.model_dump_json()),
-        (f"{MEMBERS}{sid}", json.dumps(members, separators=(",", ":"))),
-    ]
+
+    member_upserts = [(sid, eid, digest, int(is_active)) for eid, (digest, is_active) in next_members.items()]
     with get_session(operation="interaction_index") as db:
-        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        conn = db.connection()
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
         current = db.get(RecordingSession, sid)
         if (
             current is None
@@ -293,70 +356,92 @@ def refresh(sid: int) -> IndexState:
             or _latest_keys(db, sid) != set(expected.values())
         ):
             raise KnowledgeConflict("场次归属或互动索引已更新，请重新读取")
-        db.connection().exec_driver_sql(
-            "INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
-            publication,
+        if not same_origin:
+            conn.exec_driver_sql("DELETE FROM interaction_members WHERE session_id = ?", (sid,))
+        if member_upserts:
+            conn.exec_driver_sql(
+                """INSERT INTO interaction_members(session_id, event_id, digest, active)
+                   VALUES(?,?,?,?)
+                   ON CONFLICT(session_id, event_id)
+                   DO UPDATE SET digest=excluded.digest, active=excluded.active""",
+                member_upserts,
+            )
+        conn.exec_driver_sql(
+            """INSERT INTO interaction_index_states(session_id, origin, community, state_json, updated_at)
+               VALUES(?,?,?,?,CURRENT_TIMESTAMP)
+               ON CONFLICT(session_id) DO UPDATE SET
+                   origin=excluded.origin,
+                   community=excluded.community,
+                   state_json=excluded.state_json,
+                   updated_at=excluded.updated_at""",
+            (sid, origin, community, state.model_dump_json()),
         )
         return state
 
 
 def lookup(db: Session, sid: int, eid: str) -> EventHit:
-    """按已登记的场次和稳定事件编号定位。"""
-    digest = _membership(db, sid).get(eid)
-    if not digest:
+    """按已登记的场次和稳定事件编号通过主键/唯一索引 O(log N) 定位。"""
+    conn = db.connection()
+    member = conn.exec_driver_sql(
+        "SELECT digest, active FROM interaction_members WHERE session_id = ? AND event_id = ?",
+        (sid, eid),
+    ).fetchone()
+    if member is None:
         raise KeyError(eid)
-    row = db.get(AppSetting, f"{EVENT}{sid}:{eid}:{digest.lstrip('~')}")
-    if row is None:
+    digest, is_active = str(member[0]), bool(member[1])
+    ev_row = conn.exec_driver_sql(
+        "SELECT record_json FROM interaction_events WHERE session_id = ? AND event_id = ? AND digest = ?",
+        (sid, eid, digest),
+    ).fetchone()
+    if ev_row is None:
         raise KeyError(eid)
-    record = EventRecord.model_validate_json(row.value)
-    record.active = not digest.startswith("~") and current_index(db, sid) is not None
+    record = EventRecord.model_validate_json(ev_row[0])
+    record.active = is_active and current_index(db, sid) is not None
     if record.active and record.event.kind == "speech":
         record.active = bool(
-            db.connection()
-            .execute(
+            conn.execute(
                 text(
                     "WITH " + CURRENT_AUDIO + " SELECT EXISTS(SELECT 1 FROM current_audio WHERE sid=:sid AND rev=:rev)"
                 ),
                 {**_scope_params(sid), "rev": record.event.revision},
-            )
-            .scalar_one()
+            ).scalar_one()
         )
     return EventHit(session_id=sid, record=record)
 
 
 def copies(db: Session, eid: str) -> Iterator[EventHit]:
-    """从重建或合并后的各本机快照解析同一事件。"""
-    for (key,) in db.connection().exec_driver_sql(
-        "SELECT key FROM app_settings WHERE key GLOB ? AND json_extract(value,?) IS NOT NULL ORDER BY key",
-        (MEMBERS + "*", f'$."{eid}"'),
-    ):
-        yield lookup(db, int(key[len(MEMBERS) :]), eid)
+    """从重建或合并后的各本机快照按 event_id 索引解析同一事件。"""
+    rows = (
+        db.connection()
+        .exec_driver_sql(
+            "SELECT session_id FROM interaction_members WHERE event_id = ? ORDER BY session_id",
+            (eid,),
+        )
+        .fetchall()
+    )
+    for (sid,) in rows:
+        yield lookup(db, int(sid), eid)
 
 
-_ACTIVE = """ FROM app_settings m CROSS JOIN json_each(m.value) j CROSS JOIN app_settings s
-              ON s.key=:prefix||j.key||':'||j.value WHERE m.key=:members
-              AND (json_extract(s.value,'$.event.kind')!='speech' OR EXISTS (
-              SELECT 1 FROM current_audio a WHERE a.sid=:sid AND a.rev=json_extract(s.value,'$.event.revision'))) """
+_ACTIVE_JOIN = """ FROM interaction_members m
+    JOIN interaction_events e
+      ON e.session_id = m.session_id AND e.event_id = m.event_id AND e.digest = m.digest
+   WHERE m.session_id = :sid AND m.active = 1
+     AND (e.kind != 'speech' OR EXISTS (
+          SELECT 1 FROM current_audio a WHERE a.sid = :sid AND a.rev = e.revision)) """
 
 
 def active_records(db: Session, sid: int, kind: EventKind | None = None) -> Iterator[EventRecord]:
     """只读取最近一次完整发布的快照。"""
     if current_index(db, sid) is None:
         return
-    query = (
-        "WITH "
-        + CURRENT_AUDIO
-        + " SELECT s.value"
-        + _ACTIVE
-        + "AND (:kind IS NULL OR json_extract(s.value,'$.event.kind')=:kind)"
-    )
+    query = "WITH " + CURRENT_AUDIO + " SELECT e.record_json" + _ACTIVE_JOIN + "AND (:kind IS NULL OR e.kind = :kind)"
     for (value,) in db.connection().execute(text(query), {**_scope_params(sid), "kind": kind}):
         yield EventRecord.model_validate_json(value)
 
 
 def list_events(db: Session, sid: int, q: str, kind: EventKind | None, offset: int, limit: int) -> EventPage:
-    """从已有索引分页，普通页面查询不会扫描弹幕文件。"""
+    """从关系表与 FTS5 索引分页，普通页面查询无须扫描弹幕文件或解包 JSON 成员列表。"""
     from app.analysis.transcription.vocabulary import search_terms
 
     if db.get(RecordingSession, sid) is None:
@@ -364,19 +449,33 @@ def list_events(db: Session, sid: int, q: str, kind: EventKind | None, offset: i
     state = current_index(db, sid)
     if state is None:
         return EventPage(index=None, total=0, items=[])
+
+    cleaned_q = q.strip()
+    terms_list = search_terms(db, sid, cleaned_q) if cleaned_q else []
+    fts_words = sorted({w for w in terms_list if len(w) >= 3})
+    fts_clause = ""
+    extra_params: dict[str, object] = {}
+    if fts_words:
+        extra_params["fts_match"] = " OR ".join('"' + w.replace('"', '""') + '"' for w in fts_words)
+        fts_clause = (
+            " AND (length(t.value) < 3 OR CAST(e.id AS TEXT) IN ("
+            "SELECT source_key FROM fts_search_index(:fts_match) WHERE doc_type='interaction_event'))"
+        )
+
     where = (
-        _ACTIVE
-        + """AND (:kind IS NULL OR json_extract(s.value,'$.event.kind')=:kind)
-        AND (:q='' OR EXISTS (SELECT 1 FROM json_each(:terms) t
-             WHERE instr(lower(json_extract(s.value,'$.event.text')),lower(t.value))
-                OR instr(lower(json_extract(s.value,'$.event.actor')),lower(t.value)))
-             OR json_extract(s.value,'$.event.uid')=:q)"""
+        _ACTIVE_JOIN
+        + f"""AND (:kind IS NULL OR e.kind = :kind)
+        AND (:q = '' OR e.uid = :q OR EXISTS (
+             SELECT 1 FROM json_each(:terms) t
+              WHERE (instr(lower(e.body_text), lower(t.value)) > 0
+                 OR instr(lower(e.actor), lower(t.value)) > 0){fts_clause}))"""
     )
     params = {
         **_scope_params(sid),
+        **extra_params,
         "kind": kind,
-        "q": q.strip(),
-        "terms": json.dumps(search_terms(db, sid, q.strip()), ensure_ascii=False),
+        "q": cleaned_q,
+        "terms": json.dumps(terms_list, ensure_ascii=False),
         "offset": offset,
         "limit": limit,
     }
@@ -386,12 +485,14 @@ def list_events(db: Session, sid: int, q: str, kind: EventKind | None, offset: i
         text(
             "WITH "
             + CURRENT_AUDIO
-            + " SELECT s.value"
+            + " SELECT e.record_json"
             + where
             + """ ORDER BY
-        julianday(coalesce(json_extract(s.value,'$.event.media_offset_at'),
-            json_extract(s.value,'$.event.occurred'),json_extract(s.value,'$.event.received'))),
-        json_extract(s.value,'$.event.record'),json_extract(s.value,'$.event.offset'),s.key
+        julianday(NULLIF(e.stamp, '')),
+        e.record_ord,
+        e.offset_ord,
+        e.event_id,
+        e.digest
         LIMIT :limit OFFSET :offset"""
         ),
         params,

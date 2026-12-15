@@ -5,13 +5,31 @@
 [![License](https://img.shields.io/github/license/StarGazerQQD/BiliLiveCut)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-online-00AEEC?logo=readthedocs&logoColor=white)](https://stargazerqqd.github.io/BiliLiveCut/)
 
-**源码版本 `v0.2.0.2-Alpha`** · [更新记录](CHANGELOG.md) · [已发布安装包](https://github.com/StarGazerQQD/BiliLiveCut/releases)
+**源码版本 `v0.2.0.3-Alpha`** · [更新记录](CHANGELOG.md) · [已发布安装包](https://github.com/StarGazerQQD/BiliLiveCut/releases)
 
 面向 Bilibili 直播的自动切片工具：**录制 → 转写 → 识别高光 → 人工审核 → 生成切片与文案 → 可选上传**。通过 Web 控制台管理直播间、录制场次、转写、候选和成品。
 
-## v0.2.0.2-Alpha 更新要点
+## v0.2.0.3-Alpha 更新要点
 
-本分支的包版本为 `0.2.0.2-alpha`。未打标签的构建显示 `dev` 和提交号。可下载的安装包以 Releases 页面为准。
+本分支的包版本为 `0.2.0.3-alpha`，详见[本版完整更新记录](CHANGELOG.md#v0203-alpha)。未打标签的构建显示 `dev` 和提交号。可下载的安装包以 Releases 页面为准。
+
+- **升级前请停止服务并独立备份运行目录。** 数据库格式已升至 Schema 7。符合条件的 Schema 6 本地库首次启动时会自动生成快照并就地升级，请先在副本上验证。
+- 升级前会核对旧库的表结构、约束和外键引用。修复转写全文检索的场次归属和知识库正文索引，保留缺少房间关联的场次。
+- 性能设置只保存改动的字段。配置发生冲突时，页面会保留草稿并重新读取最新设置。请先核对草稿，再点“放弃未保存修改”，按最新设置重新编辑。
+- 本地转写通过内存传递音频，每次接收任务时读取当前性能配额与录制状态。
+- 整场总结一次提交完整转写原文，初稿仍按原文核验。容量不足时会在发送前提示并保留原文。请选用能容纳整场原文的模型或路由，详见[模型执行说明](docs/development/model-execution.md)。
+- 后台作业区分已受理和执行结果。状态查询失败时，可点击“重新读取状态”查看原作业。重复渲染相同边界会返回正在处理的版本。若候选已变更，请刷新并重新审核。
+- 跨段剪辑保留有声片段，只为缺少音轨的片段补静音。剪辑时自动评分选取封面，多版本导出按输出路数使用硬件编码配额。
+- Windows x64 便携版的 Python 3.11 和 3.12 共用一份 Rust 扩展。源码升级后请按[原生加速说明](docs/reference/native-acceleration.md)重新构建扩展。
+- 投稿转入后台处理。修正配置后可以手动重试已明确失败的上传。若平台未返回明确结果，请先在投稿平台核实，确认已投稿后使用“已手动投稿”，避免重复上传。
+- 远程转写配置失效时，其他任务仍可继续调度。请检查转写路由，修正配置后再重试受影响的转写任务。
+- 清理候选时可以一并移除关联的审核事件。正在审片、处理中或已有成品的候选仍会受到保护。
+- 标题卡支持无音轨和奇数画幅素材。合集可自动填入章节标题。审片波形跟随当前播放文件，点击跳转时会计入片头和片尾的时长。
+- 数字设置会检查空值和整数，插件可选数值可以清空。便携版从启动命令所在目录解析相对模型包路径。
+- 提前清理原片前会核对成片摘要、视频时长和实际选用的原片。断流重连造成多份录像时间重叠时，未用于剪辑的原片仍按保留期限管理。
+- 校正转写时，正文和重分析登记一起保存。网感采集会区分模型请求失败与成功返回空列表。手动投稿确认后，可在上传列表核对填写的稿件号。
+
+### [v0.2.0.2-Alpha 更新回顾](CHANGELOG.md#v0202-alpha)
 
 - 录制页按数据库中的房间编号停止录制。房间页可继续录制，预约页可切换启用状态，录播导入页可重试失败或取消的预处理。知识库支持直接访问和刷新。
 - 批量发布按候选关联查找唯一成品。删除仍被引用的候选时会说明原因，批次中的其他候选可继续处理。正在渲染、发布或已经发布的内容受到撤销保护。
@@ -21,7 +39,7 @@
 - 合集插入章节卡时保留正片声音。片头和片尾可单独使用，标题卡按各成片的实际分辨率绘制。每次最多导入 256 条 ASS 样式，超过时请拆分导入。
 - Windows 便携版构建会校验指定版本的 FFmpeg。安装模型或运行时遇到文件占用时保留可恢复的旧文件。开发用 `blc db-reset` 会备份并重建数据库，执行前须停止服务并独立备份数据。正常升级无需执行此命令。
 
-从 0.2.0 系列旧版升级前，请停止服务并备份运行目录。本次保留数据库 Schema 6 和 Engine Pack Schema 5，复用前仍需通过完整性检查。审片分页、模型草稿和便携版依赖变化见 [v0.2.0.1-Alpha 更新日志](CHANGELOG.md#v0201-alpha)。其他版本可在[历史版本索引](docs/changelog/CHANGELOG_INDEX.md)中查找。
+审片分页、模型草稿和便携版依赖变化见 [v0.2.0.1-Alpha 更新日志](CHANGELOG.md#v0201-alpha)。其他版本可在[历史版本索引](docs/changelog/CHANGELOG_INDEX.md)中查找。
 
 ## 核心功能
 
@@ -34,7 +52,7 @@
 - **模型输出复核**。在事件解释、事实核验、编辑复核、分段或整场总结中展开“校验问题”，可查看受影响的引文、段落和重试状态。重新生成后可以分别打开采用版本和本次草稿，未生成正文时会显示原因。
 - **审核与出片**：支持人工修订、多人审核、字幕、封面和后台渲染，并保存任务状态。
 - **统一设置与扩展**：Web 设置中心管理业务配置，支持房间级开关、模型共享连接、独立业务路由和插件；配置按即时读取、安全边界或重启生效。
-- **直播源插件**：通过正式契约接入其他平台，共用监控、录制和分析流水线；平台取流由独立插件提供，弹幕能力可选。
+- **直播源插件**支持接入其他平台，共用监控、录制和分析流程。平台取流由插件提供，弹幕能力可选。安装 wheel 后，可在 Python 环境的 `share/bili-live-cut/plugin/README.md` 查看示例和本地文档链接。
 
 ## 快速开始
 
@@ -50,7 +68,7 @@
 
 ### 源码运行
 
-准备 FFmpeg 和 Node.js 24，在已下载的项目根目录选择一种 Python 安装方式。C/Cython 扩展需要编译器与 Python 开发头文件，准备方法见[开发说明](https://stargazerqqd.github.io/BiliLiveCut/development/environment.html#原生扩展构建与安装排错)。
+准备 FFmpeg 和 Node.js 24，在已下载的项目根目录选择一种 Python 安装方式。统一 Rust 原生加速扩展需要 Rust 工具链与 C 编译器（无编译环境时可回退纯 Python 实现），准备方法见[开发说明](https://stargazerqqd.github.io/BiliLiveCut/development/environment.html#原生扩展构建与安装排错)。
 
 使用 [uv](https://docs.astral.sh/uv/getting-started/installation/)（默认 Python 3.12），以下 PowerShell 命令安装运行依赖和全部 ASR、LLM 后端：
 
@@ -63,7 +81,9 @@ npm --prefix frontend run build
 uv run --no-sync blc start
 ```
 
-仅录制和使用 Web 后台时可以省略 `--extra asr-all --extra llm`，后续 `uv run` 也使用同样的 extras。开发环境直接执行 `uv sync --locked`，详见[开发说明](https://stargazerqqd.github.io/BiliLiveCut/development/environment.html)。
+仅录制和使用 Web 后台时可以省略 `--extra asr-all --extra llm`，后续 `uv run` 也使用同样的 extras。
+
+开发环境使用 `uv sync --locked`，详见[开发说明](https://stargazerqqd.github.io/BiliLiveCut/development/environment.html)。修改 Rust 源码后，可在项目根目录运行 `cargo fmt --manifest-path tools/native/rust/Cargo.toml --check` 检查格式，再按[原生加速说明](docs/reference/native-acceleration.md)重新构建和验证扩展。
 
 使用传统 venv + pip（Python 3.11/3.12），安装方式继续保留：
 
@@ -82,7 +102,8 @@ blc start
 
 ## 使用与升级注意事项
 
-- **应用版本与数据库格式独立管理。** 升级前停止服务并备份运行目录；Schema 6、模型指纹、实际结构、约束和完整性全部相符时，可以复用已配置的数据库，创建来源版本保持原样。不兼容格式会拒绝启动，不自动迁移、删除或替换；先在副本上核查受支持的转换方案，或显式使用独立新库。配置按当前 `.env.example` 核查，不恢复已移除的别名或接口；运行时由新版本重新准备。模型内容可独立复用：支持 schema 5 Engine Pack 及 schema 7 安装清单，发行版本或源码提交不同仅提示来源差异，仍须通过当前模型仓库、revision、格式和文件完整性检查；不支持的 schema 不会自动升级。降级需另行核查目标版本对配置和业务记录的支持，不能只凭 Schema 编号判断。
+- **应用版本与数据库格式独立管理。** 复用 Schema 7 时检查模型指纹、实际结构、约束和完整性，保留创建来源。Schema 6 升级路径见[数据库格式说明](docs/development/architecture.md#数据库格式与应用版本)。其他不兼容格式会拒绝启动。请保留独立备份，降级前核查目标版本并使用升级前的备份。
+- 配置按当前 `.env.example` 核查，运行时由新版本重新准备。模型内容可独立复用，支持 schema 5 Engine Pack 及 schema 7 安装清单。发行版本或源码提交不同仅提示来源差异，仍须通过当前模型仓库、revision、格式和文件完整性检查。不支持的模型清单格式不会自动升级。
 - 自动开播检测需要服务持续运行；程序退出或系统休眠期间不会检测。
 - 本地模型处理需要相应计算资源；录直播、采集弹幕、远程转写及调用远程大模型需要联网。大模型与自动上传均可按需启用。
 - Web 业务设置持久化保存，具体生效时间可在设置中心查看。数据库、存储路径和登录身份等启动配置仍通过环境配置管理；源码/Portable 远程部署必须设置 `ADMIN_PASSWORD`；Docker 可通过一次性初始化码在网页设置管理员密码。
@@ -99,7 +120,7 @@ blc start
 | 已有视频、弹幕导入与智能分析 | [录播导入](https://stargazerqqd.github.io/BiliLiveCut/features/imports.html) |
 | Web 设置、环境变量与生效边界 | [配置参考](https://stargazerqqd.github.io/BiliLiveCut/guide/configuration.html) |
 | 高光事件、评分与剪辑边界 | [热点检测器](https://stargazerqqd.github.io/BiliLiveCut/reference/hotspot-detector.html) |
-| 开发、测试与发行维护 | [开发与维护](https://stargazerqqd.github.io/BiliLiveCut/development/environment.html) |
+| 开发、测试与发行维护 | [开发环境、CI 验收与发布检查](https://stargazerqqd.github.io/BiliLiveCut/development/environment.html) |
 | 插件接口与示例 | [插件开发](https://stargazerqqd.github.io/BiliLiveCut/development/plugins.html) |
 | 直播源契约、平台身份及房间登记 | [直播源插件](https://stargazerqqd.github.io/BiliLiveCut/development/live-sources.html) |
 | 全部指南与版本历史 | [文档索引](https://stargazerqqd.github.io/BiliLiveCut/guide/) · [CHANGELOG](https://stargazerqqd.github.io/BiliLiveCut/releases/current.html) |

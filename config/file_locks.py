@@ -4,7 +4,7 @@ from __future__ import annotations
 import errno
 import os
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
@@ -62,3 +62,18 @@ class FileLock:
                 os.close(fd)
                 self._fd = None
             # 保留路径，避免等待者与新进程分别锁定不同 inode。
+
+    def acquire_handle(self, timeout: float = 0.0) -> Callable[[], None]:
+        """以显式句柄方式获取排他文件锁并返回幂等释放回调。"""
+        cm = self.acquire(timeout=timeout)
+        cm.__enter__()
+        released = False
+
+        def _release() -> None:
+            nonlocal released
+            if released:
+                return
+            released = True
+            cm.__exit__(None, None, None)
+
+        return _release

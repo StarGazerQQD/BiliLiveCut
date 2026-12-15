@@ -118,6 +118,19 @@ def device_report(backend: str, device: str) -> dict[str, str | bool | None]:
                 version=str(torch.__version__), cuda_build=torch.version.cuda, cuda_available=torch.cuda.is_available()
             )
             require_torch_device(device, role="diagnostic")
+        elif backend == "onnx":
+            import onnxruntime as ort
+
+            from app.analysis.transcription.onnx_runtime import select_onnx_providers
+
+            providers = list(ort.get_available_providers())
+            selected = select_onnx_providers(device, available_providers=providers)
+            report.update(
+                version=str(ort.__version__),
+                cuda_build="DirectML" if "DmlExecutionProvider" in providers else None,
+                cuda_available=("CUDAExecutionProvider" in providers or "DmlExecutionProvider" in providers),
+                active_provider=selected[0],
+            )
         else:
             raise ValueError("不支持的 ASR 后端")
         report["ok"] = True

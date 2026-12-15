@@ -18,14 +18,22 @@ from __future__ import annotations
 
 import math
 import re
+import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
+from uuid import uuid4
+from weakref import WeakKeyDictionary, finalize
 
 import httpx
 from loguru import logger
 
-from app.sources.bilibili.wbi import WbiKeys, sign_wbi_params
+from app.sources.bilibili.wbi import (
+    WbiKeys,
+    parse_http_server_clock_offset,
+    sign_wbi_params,
+    wbi_calendar_day,
+)
 
 # B 站要求合理的 Referer;否则部分接口会拒绝或返回受限数据。
 _DEFAULT_HEADERS = {
@@ -249,6 +257,46 @@ def _positive_id(value: object) -> int:
     return value if type(value) is int and 0 < value < 2**63 else 0
 
 
+@dataclass(slots=True)
+class WbiDailyCacheState:
+    """按东八区自然日缓存的 WBI 图片键与服务端时钟偏差状态。"""
+
+    calendar_day: str = ""
+    keys: WbiKeys | None = None
+    server_clock_offset_s: float = 0.0
+    updated_at: float = 0.0
+
+
+_WBI_CACHE_LOCK = threading.RLock()
+_WBI_DAILY_CACHES: dict[str, WbiDailyCacheState] = {}
+_WBI_TRANSPORT_SCOPES: WeakKeyDictionary[object, str] = WeakKeyDictionary()
+_WBI_INVALIDATION_ERRORS = frozenset(
+    {
+        HttpErrorType.RISK_CONTROL,
+        HttpErrorType.PRECONDITION_FAILED,
+        HttpErrorType.ACCOUNT_BANNED,
+    }
+)
+
+
+def clear_wbi_cache() -> None:
+    """清空进程内全部 WBI 日内密钥与时钟偏差缓存。"""
+    with _WBI_CACHE_LOCK:
+        _WBI_DAILY_CACHES.clear()
+
+
+def _discard_wbi_scope(scope: str) -> None:
+    with _WBI_CACHE_LOCK:
+        _WBI_DAILY_CACHES.pop(scope, None)
+
+
+def get_wbi_cache_state(scope: str = "network") -> WbiDailyCacheState | None:
+    """读取指定传输域的当前 WBI 缓存快照（供测试与监控诊断）。"""
+    with _WBI_CACHE_LOCK:
+        entry = _WBI_DAILY_CACHES.get(scope)
+        return replace(entry) if entry is not None else None
+
+
 class BilibiliLiveClient:
     """Bilibili 直播取流客户端。
 
@@ -276,6 +324,45 @@ class BilibiliLiveClient:
         """关闭底层 HTTP 连接。"""
         await self._client.aclose()
 
+    def _wbi_cache_scope(self) -> str:
+        transport = getattr(self._client, "_transport", None)
+        if isinstance(transport, httpx.AsyncHTTPTransport):
+            return "network"
+        # 自定义传输释放时同时清除缓存，防止后续传输复用同一对象地址。
+        owner = transport if transport is not None else self
+        with _WBI_CACHE_LOCK:
+            scope = _WBI_TRANSPORT_SCOPES.get(owner)
+            if scope is None:
+                scope = f"transport:{uuid4().hex}"
+                _WBI_TRANSPORT_SCOPES[owner] = scope
+                finalize(owner, _discard_wbi_scope, scope)
+            return scope
+
+    @property
+    def server_clock_offset_s(self) -> float:
+        """当前传输域最近一次观测到的服务端 Date 头时钟偏差（秒）。"""
+        with _WBI_CACHE_LOCK:
+            entry = _WBI_DAILY_CACHES.get(self._wbi_cache_scope())
+            return entry.server_clock_offset_s if entry is not None else 0.0
+
+    def _record_server_date_header(self, headers: httpx.Headers) -> None:
+        offset_s = parse_http_server_clock_offset(headers.get("Date"))
+        if offset_s is None:
+            return
+        scope = self._wbi_cache_scope()
+        with _WBI_CACHE_LOCK:
+            entry = _WBI_DAILY_CACHES.setdefault(scope, WbiDailyCacheState())
+            entry.server_clock_offset_s = offset_s
+
+    def invalidate_wbi_keys(self) -> None:
+        """使当前传输域的 WBI 密钥缓存立即失效（保留已观测到的服务端时钟偏差）。"""
+        scope = self._wbi_cache_scope()
+        with _WBI_CACHE_LOCK:
+            entry = _WBI_DAILY_CACHES.get(scope)
+            if entry is not None:
+                entry.keys = None
+                entry.calendar_day = ""
+
     async def _request_payload(self, url: str, params: dict[str, object] | None = None) -> dict:
         """发起 GET 请求并返回 B 站统一响应体。
 
@@ -287,6 +374,7 @@ class BilibiliLiveClient:
         """
         try:
             resp = await self._client.get(url, params=params)
+            self._record_server_date_header(resp.headers)
 
             # 解析 Retry-After 头(若存在)。
             retry_after_val = resp.headers.get("Retry-After", "")
@@ -375,15 +463,17 @@ class BilibiliLiveClient:
             )
         raise BilibiliError(f"接口返回错误 code={code} message={payload.get('message')!r}")
 
-    async def _get_wbi_keys(self) -> WbiKeys:
-        """匿名读取网页当前使用的 WBI 图片键。
+    async def _get_wbi_keys_with_source(self, *, force_refresh: bool = False) -> tuple[WbiKeys, bool]:
+        """按东八区自然日读取缓存或实时拉取 WBI 图片键，返回 ``(keys, from_cache)``。"""
+        scope = self._wbi_cache_scope()
+        if not force_refresh:
+            server_now = time.time() + self.server_clock_offset_s
+            today = wbi_calendar_day(server_now)
+            with _WBI_CACHE_LOCK:
+                cached = _WBI_DAILY_CACHES.get(scope)
+                if cached is not None and cached.keys is not None and cached.calendar_day == today:
+                    return cached.keys, True
 
-        导航接口在未登录时会返回 ``code=-101``，但仍会在 ``data.wbi_img``
-        提供公开图片键；这里仅消费该字段，不把未登录视为错误。
-
-        :returns: 当前 WBI 图片键。
-        :raises BilibiliError: 响应缺少或包含无效键时。
-        """
         payload = await self._request_payload(_WBI_NAV_URL)
         self._validate_api_code(payload, anonymous_nav=True)
         data = payload.get("data")
@@ -391,9 +481,29 @@ class BilibiliLiveClient:
         if not isinstance(wbi_img, dict):
             raise BilibiliError("WBI 导航响应缺少 wbi_img")
         try:
-            return WbiKeys.from_urls(str(wbi_img.get("img_url", "")), str(wbi_img.get("sub_url", "")))
+            keys = WbiKeys.from_urls(str(wbi_img.get("img_url", "")), str(wbi_img.get("sub_url", "")))
         except ValueError as exc:
             raise BilibiliError("WBI 导航响应包含无效图片键") from exc
+
+        now_ts = time.time()
+        with _WBI_CACHE_LOCK:
+            entry = _WBI_DAILY_CACHES.setdefault(scope, WbiDailyCacheState())
+            entry.keys = keys
+            entry.calendar_day = wbi_calendar_day(now_ts + entry.server_clock_offset_s)
+            entry.updated_at = now_ts
+        return keys, False
+
+    async def _get_wbi_keys(self, *, force_refresh: bool = False) -> WbiKeys:
+        """匿名读取网页当前使用的 WBI 图片键（同自然日内自动命中缓存）。
+
+        导航接口在未登录时会返回 ``code=-101``，但仍会在 ``data.wbi_img``
+        提供公开图片键；这里仅消费该字段，不把未登录视为错误。
+
+        :returns: 当前 WBI 图片键。
+        :raises BilibiliError: 响应缺少或包含无效键时。
+        """
+        keys, _ = await self._get_wbi_keys_with_source(force_refresh=force_refresh)
+        return keys
 
     async def get_room_info(self, input_url: str, *, include_detail: bool = True) -> RoomInfo:
         """解析房间号并归一化为真实房间信息。
@@ -539,18 +649,38 @@ class BilibiliLiveClient:
         """按直播网页请求格式获取弹幕服务器与鉴权 token。
 
         是否携带登录 Cookie 由构造当前客户端时的 ``cookie`` 参数决定；
-        WBI 签名流程在登录与匿名模式下保持一致。
+        WBI 签名流程在登录与匿名模式下保持一致，同自然日复用缓存图片键，
+        若命中缓存后遇 ``-352`` / ``-412`` 则自动失效并重取一次。
 
         :param room_id: 真实房间号。
         :returns: :class:`DanmakuServer`。
         :raises BilibiliError: 接口调用失败时。
         """
-        keys = await self._get_wbi_keys()
+        keys, from_cache = await self._get_wbi_keys_with_source()
+        wts = int(round(time.time() + self.server_clock_offset_s))
         params = sign_wbi_params(
             {"id": room_id, "type": 0, "web_location": _LIVE_WEB_LOCATION},
             keys,
+            timestamp=wts,
         )
-        data = await self._get_json(_DANMU_INFO_URL, params)
+        try:
+            data = await self._get_json(_DANMU_INFO_URL, params)
+        except BilibiliRateLimitError as exc:
+            if exc.error_type in _WBI_INVALIDATION_ERRORS:
+                self.invalidate_wbi_keys()
+                if from_cache:
+                    fresh_keys, _ = await self._get_wbi_keys_with_source(force_refresh=True)
+                    fresh_wts = int(round(time.time() + self.server_clock_offset_s))
+                    retry_params = sign_wbi_params(
+                        {"id": room_id, "type": 0, "web_location": _LIVE_WEB_LOCATION},
+                        fresh_keys,
+                        timestamp=fresh_wts,
+                    )
+                    data = await self._get_json(_DANMU_INFO_URL, retry_params)
+                else:
+                    raise
+            else:
+                raise
         hosts = data.get("host_list") or []
         token = str(data.get("token", ""))
         if not token:

@@ -695,7 +695,8 @@ async def test_loader_duplicate_registration_closes_all_pending_sources(temp_db:
         )
         .replace(
             '(self.directory / "closed.txt").write_text("closed")',
-            '(self.directory / "closed.txt").open("a").write("closed\\n")',
+            '\n        with (self.directory / "closed.txt").open("a", encoding="utf-8") as stream:\n'
+            '            stream.write("closed\\n")',
         ),
         encoding="utf-8",
     )

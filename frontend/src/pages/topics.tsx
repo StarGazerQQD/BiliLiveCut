@@ -1,9 +1,10 @@
 import { copyText } from "@/lib/clipboard";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router";
 import { ArrowDown, ArrowUp, FolderKanban } from "lucide-react";
 import { toast } from "sonner";
-import { send, useAction, useApi, type Row } from "@/api/client";
+import { useAction, useApi, type Row } from "@/api/client";
+import { useBackgroundJob } from "@/components/background-job";
 import { command } from "@/api/command";
 import { useDraft } from "@/lib/drafts";
 import { obj, rows, text, number, duration, sessionSource } from "@/lib/data";
@@ -156,6 +157,10 @@ export function TopicsPage() {
 }
 export function CollectionPage() {
   const { id = "" } = useParams();
+  return <CollectionEditor key={id} id={id} />;
+}
+
+function CollectionEditor({ id }: { id: string }) {
   const path = `/collection/api/${id}`;
   const query = useApi<Row>(path, 10000);
   const draft = useDraft<Row[] | null>(`collection-${id}`, null);
@@ -163,8 +168,18 @@ export function CollectionPage() {
   const [selected, setSelected] = useState<number[]>([]);
   const [cards, setCards] = useState(true);
   const [copy, setCopy] = useState<unknown>(null);
+  const copyJob = useBackgroundJob(`${path}/copywriter`, "合集文案生成");
+  const renderJob = useBackgroundJob(`${path}/render`, "合集渲染");
+  useEffect(() => {
+    if (copyJob.result != null) setCopy(copyJob.result);
+  }, [copyJob.result]);
   const events = draft.value ?? rows(query.data?.events);
   const eventId = (entry: Row) => number(entry.id || entry.event_id);
+  const chapterTitle = (entry: Row) =>
+    text(entry.chapter_title, "").trim() ||
+    text(obj(entry.clip).title, "").trim() ||
+    text(entry.reason, "").trim() ||
+    `事件 #${eventId(entry)}`;
   function move(index: number, direction: number) {
     const next = [...events];
     [next[index], next[index + direction]] = [
@@ -181,7 +196,7 @@ export function CollectionPage() {
         chapter_titles: Object.fromEntries(
           events.map((entry) => [
             String(eventId(entry)),
-            text(entry.chapter_title || entry.title, ""),
+            text(entry.chapter_title, ""),
           ]),
         ),
       },
@@ -222,18 +237,13 @@ export function CollectionPage() {
           <ConfirmButton
             title="渲染当前合集？"
             description="将先保存当前章节与顺序，再提交后台渲染任务。"
-            disabled={!events.length || action.isPending}
+            disabled={!events.length || action.isPending || renderJob.busy}
             onConfirm={async () => {
               await save();
-              await action.mutateAsync({
-                path: `${path}/render`,
-                body: {
-                  event_ids: events.map(eventId),
-                  chapter_titles: events.map((entry) =>
-                    text(entry.chapter_title || entry.title, ""),
-                  ),
-                  include_chapter_cards: cards,
-                },
+              await renderJob.submit({
+                event_ids: events.map(eventId),
+                chapter_titles: events.map(chapterTitle),
+                include_chapter_cards: cards,
               });
             }}
           >
@@ -241,15 +251,13 @@ export function CollectionPage() {
           </ConfirmButton>
           <Button
             variant="outline"
-            disabled={action.isPending}
-            onClick={() =>
-              void send(`${path}/copywriter`, "POST")
-                .then(setCopy)
-                .catch((error: Error) => toast.error(error.message))
-            }
+            disabled={action.isPending || copyJob.busy}
+            onClick={() => void copyJob.submit().catch(() => {})}
           >
-            生成合集文案
+            {copyJob.busy ? "正在生成文案…" : "生成合集文案"}
           </Button>
+          {copyJob.feedback}
+          {renderJob.feedback}
         </div>
         {rows(query.data?.overlaps).length > 0 && (
           <div className="error-panel">
@@ -298,10 +306,7 @@ export function CollectionPage() {
                   </span>
                   <div className="flex-1">
                     <h2 className="text-sm font-semibold">
-                      {text(
-                        entry.title || entry.reason,
-                        `事件 #${eventId(entry)}`,
-                      )}
+                      {chapterTitle(entry)}
                     </h2>
                     <p className="mt-2 text-xs text-muted-foreground">
                       {duration(entry.duration_s)}

@@ -236,7 +236,7 @@ def verify_source_origin(
         "app/db/entities/publishing.py",
         "app/pipeline/stale_recovery.py",
         "pyproject.toml",
-        "setup_c.py",
+        "setup.py",
     ]
 
     for rel_path in business_files:

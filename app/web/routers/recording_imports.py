@@ -28,6 +28,11 @@ from app.recording.imports import (
     save_import,
     upload_path,
 )
+from app.web.contracts import (
+    ImportJobAcceptedResponse,
+    RecordingImportsListResponse,
+    StatusResponse,
+)
 from app.web.services.background_jobs import web_job_manager
 from app.web.services.review_workflow import review_actor
 
@@ -45,7 +50,7 @@ def _owned(import_id: str, request: Request) -> ImportRecord:
     return record
 
 
-@router.get("")
+@router.get("", response_model=RecordingImportsListResponse)
 def get_imports(request: Request) -> dict[str, object]:
     """返回本地来源、上传状态和预处理状态。"""
     actor, role = review_actor(request)
@@ -183,7 +188,7 @@ async def put_file(import_id: str, kind: Literal["video", "comments"], request: 
             lock.release()
 
 
-@router.delete("/{import_id}")
+@router.delete("/{import_id}", response_model=StatusResponse)
 def discard_import(import_id: str, request: Request) -> dict[str, str]:
     """清理未登记场次的上传或失败导入，不删除已进入分析流程的媒体。"""
     _owned(import_id, request)
@@ -202,12 +207,13 @@ def discard_import(import_id: str, request: Request) -> dict[str, str]:
             if directory.exists():
                 shutil.rmtree(directory)
         from app.db.entities import AppSetting
+        from app.db.job_store import delete_job_record
 
         with get_session() as db:
-            for key in (f"recording_import:{import_id}", f"web_job:{record.job_id}"):
-                row = db.get(AppSetting, key)
-                if row:
-                    db.delete(row)
+            row = db.get(AppSetting, f"recording_import:{import_id}")
+            if row:
+                db.delete(row)
+            delete_job_record(db, record.job_id)
         return {"status": "deleted"}
     finally:
         lock.release()
@@ -230,7 +236,7 @@ def _save_job_id(import_id: str, job_id: str) -> None:
         save_import(db, record)
 
 
-@router.post("/{import_id}/start", status_code=202)
+@router.post("/{import_id}/start", status_code=202, response_model=ImportJobAcceptedResponse)
 async def start_import(import_id: str, request: Request) -> dict[str, object]:
     """启动预处理；重复请求复用现有作业或已登记的场次。"""
     await asyncio.to_thread(_owned, import_id, request)

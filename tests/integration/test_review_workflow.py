@@ -606,6 +606,8 @@ def test_unlinked_approved_candidate_enqueues_background_render(
     monkeypatch: MonkeyPatch,
 ) -> None:
     """没有主 SegmentTask 的额外爆点通过审核后也必须进入后台出片作业。"""
+    from app.db.job_store import require_candidate_identity
+    from app.db.session import get_session
     from app.web.services.background_jobs import web_job_manager
 
     calls: list[tuple[str, dict[str, object]]] = []
@@ -616,6 +618,8 @@ def test_unlinked_approved_candidate_enqueues_background_render(
 
     monkeypatch.setattr(web_job_manager, "enqueue", fake_enqueue)
     candidate_id = _seed_candidate()
+    with get_session() as db:
+        identity = require_candidate_identity(db, candidate_id)
     auth = ("alice", "alice-pass")
     with review_client as client:
         client.post(f"/review/api/{candidate_id}/claim", json={"force": False}, auth=auth)
@@ -627,7 +631,9 @@ def test_unlinked_approved_candidate_enqueues_background_render(
 
     assert submitted.status_code == 200
     assert submitted.json()["job"]["id"] == "job-1"
-    assert calls == [("candidate_render", {"candidate_id": candidate_id, "reviewed_by": "alice"})]
+    assert calls == [
+        ("candidate_render", {"candidate_id": candidate_id, "candidate_identity": identity, "reviewed_by": "alice"})
+    ]
 
 
 def test_background_candidate_render_keeps_task_lease_until_clip_is_recorded(
@@ -1031,6 +1037,32 @@ def test_review_preview_render_uses_server_generated_temporary_path(
     assert rendered_paths[0].parent == first.parent
     assert rendered_paths[0].name.endswith(".partial.mp4")
     assert "987654" not in rendered_paths[0].name
+
+
+def test_waveform_uses_selected_clip_and_rejects_other_candidates(review_client: TestClient, pcm_wav: Path) -> None:
+    import shutil
+
+    from app.core.paths import clips_dir
+    from app.db.entities import FinalClip
+    from app.db.session import get_session
+
+    cid = _seed_candidate()
+    target = clips_dir() / "rendered.wav"
+    shutil.copyfile(pcm_wav, target)
+    with get_session() as db:
+        clip = FinalClip(candidate_id=cid, file_path=str(target))
+        other = FinalClip(candidate_id=cid + 1, file_path=str(target))
+        db.add_all([clip, other])
+        db.flush()
+        path = f"/review/api/{cid}/waveform?clip_id="
+        own_url, other_url = path + str(clip.id), path + str(other.id)
+    with review_client as client:
+        auth = ("alice", "alice-pass")
+        result = client.get(own_url, auth=auth)
+        assert result.status_code == 200
+        assert result.json()["duration_s"] == pytest.approx(8.336, abs=0.01)
+        assert len(result.json()["peaks"]) == 400
+        assert client.get(other_url, auth=auth).status_code == 404
 
 
 def test_waveform_holds_media_reference_and_preview_lock_for_cached_video(

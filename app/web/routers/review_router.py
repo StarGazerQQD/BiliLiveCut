@@ -23,6 +23,14 @@ from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.timing import stored_sentences
 from app.core.execution import run_sync
 from app.core.media_usage import media_reference_scope
+from app.db.job_store import require_candidate_identity
+from app.web.contracts import (
+    ReviewAuditResponse,
+    ReviewDetailResponse,
+    ReviewMutationResponse,
+    ReviewQueueResponse,
+    WaveformResponse,
+)
 from app.web.media_response import MediaFileResponse
 
 if TYPE_CHECKING:
@@ -285,7 +293,7 @@ def _ensure_review_preview(candidate_id: int, start_ts: datetime, end_ts: dateti
         return output_path
 
 
-@review_router.get("/api/queue")
+@review_router.get("/api/queue", response_model=ReviewQueueResponse)
 def get_review_queue(
     request: Request,
     status: Literal["pending", "claimed", "reviewed", "all"] = "pending",
@@ -366,7 +374,7 @@ def get_review_queue(
     }
 
 
-@review_router.get("/api/audit")
+@review_router.get("/api/audit", response_model=ReviewAuditResponse)
 def get_review_audit(request: Request, limit: int = 100) -> dict:
     """管理员查询人工审核审计日志。"""
     import json
@@ -399,7 +407,7 @@ def get_review_audit(request: Request, limit: int = 100) -> dict:
     }
 
 
-@review_router.get("/api/{candidate_id}")
+@review_router.get("/api/{candidate_id}", response_model=ReviewDetailResponse)
 def get_review_data(request: Request, candidate_id: int) -> dict:
     """获取审片所需的完整数据:候选详情+转写+弹幕解释+评分曲线+前后上下文。"""
     from app.db.entities import (
@@ -661,7 +669,9 @@ def review_model_outputs(
         return []
 
 
-@review_router.post("/api/{candidate_id}/claim")
+@review_router.post(
+    "/api/{candidate_id}/claim", response_model=ReviewMutationResponse, response_model_exclude_unset=True
+)
 @media_reference_scope()
 def claim_review(candidate_id: int, request: Request, payload: ClaimRequest) -> dict:
     """领取候选，防止多位审核员同时修改。"""
@@ -687,7 +697,9 @@ def claim_review(candidate_id: int, request: Request, payload: ClaimRequest) -> 
     return {"claim": claim}
 
 
-@review_router.post("/api/{candidate_id}/release")
+@review_router.post(
+    "/api/{candidate_id}/release", response_model=ReviewMutationResponse, response_model_exclude_unset=True
+)
 @media_reference_scope()
 def release_review(candidate_id: int, request: Request) -> dict:
     """释放候选领取。"""
@@ -713,7 +725,9 @@ def release_review(candidate_id: int, request: Request) -> dict:
     return {"released": True}
 
 
-@review_router.put("/api/{candidate_id}/draft")
+@review_router.put(
+    "/api/{candidate_id}/draft", response_model=ReviewMutationResponse, response_model_exclude_unset=True
+)
 @media_reference_scope()
 def update_review_draft(candidate_id: int, request: Request, payload: ReviewDraftRequest) -> dict:
     """持久化当前审核草稿。"""
@@ -743,7 +757,9 @@ def update_review_draft(candidate_id: int, request: Request, payload: ReviewDraf
     return {"draft": draft}
 
 
-@review_router.post("/api/{candidate_id}/undo")
+@review_router.post(
+    "/api/{candidate_id}/undo", response_model=ReviewMutationResponse, response_model_exclude_unset=True
+)
 @media_reference_scope()
 def undo_review_action(candidate_id: int, request: Request) -> dict:
     """撤销最近一次边界或审核决策修改。"""
@@ -816,7 +832,9 @@ def undo_review_action(candidate_id: int, request: Request) -> dict:
 # ---- 边界调整与重新渲染 ---- #
 
 
-@review_router.post("/api/{candidate_id}/adjust")
+@review_router.post(
+    "/api/{candidate_id}/adjust", response_model=ReviewMutationResponse, response_model_exclude_unset=True
+)
 @media_reference_scope()
 def adjust_boundary(
     candidate_id: int,
@@ -905,7 +923,9 @@ def adjust_boundary(
         }
 
 
-@review_router.post("/api/{candidate_id}/review")
+@review_router.post(
+    "/api/{candidate_id}/review", response_model=ReviewMutationResponse, response_model_exclude_unset=True
+)
 async def submit_review(
     candidate_id: int,
     request: Request,
@@ -924,14 +944,14 @@ async def submit_review(
     """
     from app.web.services.background_jobs import web_job_manager
 
-    decision, reason, enqueue_unlinked_render, actor = await run_sync(
+    decision, reason, render_identity, actor = await run_sync(
         partial(_submit_review_sync, candidate_id, request, payload)
     )
     job = None
-    if enqueue_unlinked_render:
+    if render_identity is not None:
         job = await web_job_manager.enqueue(
             "candidate_render",
-            {"candidate_id": candidate_id, "reviewed_by": actor},
+            {"candidate_id": candidate_id, "candidate_identity": render_identity, "reviewed_by": actor},
             label=f"候选 #{candidate_id} 审核通过出片",
             owner=actor,
             dedup_key=f"candidate-render:{candidate_id}",
@@ -942,7 +962,7 @@ async def submit_review(
 @media_reference_scope()
 def _submit_review_sync(
     candidate_id: int, request: Request, payload: ReviewSubmitRequest
-) -> tuple[str, str | None, bool, str]:
+) -> tuple[str, str | None, str | None, str]:
     """提交审核决断(细粒度), V0.1.12.8: 消除双写, 统一走 approve_event_and_task。
 
     正向决断时调用 approve_event_and_task 传入外层 db session,
@@ -993,7 +1013,7 @@ def _submit_review_sync(
     is_positive = decision in ReviewStatus.POSITIVE
 
     actor, role = review_actor(request)
-    enqueue_unlinked_render = False
+    render_identity = None
     with get_session() as db:
         begin_review_write(db)
         c = db.get(HighlightCandidate, candidate_id)
@@ -1036,8 +1056,8 @@ def _submit_review_sync(
                     elif task.stage == TaskStatus.APPROVED_WAITING_RENDER:
                         enqueue_next(task, TaskStatus.QUEUED_FOR_RENDER)
                         db.add(task)
-            else:
-                enqueue_unlinked_render = decision == ReviewStatus.APPROVED_SOLO
+            elif decision == ReviewStatus.APPROVED_SOLO:
+                render_identity = require_candidate_identity(db, candidate_id)
         elif decision in (ReviewStatus.REJECTED, ReviewStatus.NOT_EXCITING):
             from app.pipeline.rejection import reject_candidate_and_outputs
 
@@ -1108,10 +1128,12 @@ def _submit_review_sync(
         threshold_feedback.get("action"),
         threshold_feedback.get("threshold"),
     )
-    return decision, reason, enqueue_unlinked_render, actor
+    return decision, reason, render_identity, actor
 
 
-@review_router.post("/api/{candidate_id}/rerender")
+@review_router.post(
+    "/api/{candidate_id}/rerender", response_model=ReviewMutationResponse, response_model_exclude_unset=True
+)
 async def rerender_clip(candidate_id: int, request: Request) -> dict:
     """把调整边界后的切片提交到后台作业。
 
@@ -1120,12 +1142,15 @@ async def rerender_clip(candidate_id: int, request: Request) -> dict:
     """
     from app.web.services.background_jobs import web_job_manager
 
-    event_id, start_ts, end_ts, source_label, actor = await run_sync(partial(_prepare_rerender, candidate_id, request))
+    event_id, start_ts, end_ts, source_label, actor, identity = await run_sync(
+        partial(_prepare_rerender, candidate_id, request)
+    )
     version = f"review-{event_id}-{uuid4().hex[:8]}"
     job = await web_job_manager.enqueue(
         "review_rerender",
         {
             "candidate_id": candidate_id,
+            "candidate_identity": identity,
             "start_ts": start_ts.isoformat(),
             "end_ts": end_ts.isoformat(),
             "version": version,
@@ -1144,7 +1169,7 @@ async def rerender_clip(candidate_id: int, request: Request) -> dict:
 
 
 @media_reference_scope()
-def _prepare_rerender(candidate_id: int, request: Request) -> tuple[int, datetime, datetime, str, str]:
+def _prepare_rerender(candidate_id: int, request: Request) -> tuple[int, datetime, datetime, str, str, str]:
     """把调整边界后的切片提交到后台作业。
 
     :param candidate_id: 候选 id。
@@ -1190,8 +1215,9 @@ def _prepare_rerender(candidate_id: int, request: Request) -> tuple[int, datetim
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         db.add(event)
         add_audit(db, actor=actor, action="rerender", candidate_id=candidate_id)
+        identity = require_candidate_identity(db, candidate_id)
 
-    return event_id, start_ts, end_ts, source_label, actor
+    return event_id, start_ts, end_ts, source_label, actor, identity
 
 
 @review_router.get("/api/{candidate_id}/preview")
@@ -1223,28 +1249,33 @@ def get_review_preview(candidate_id: int) -> MediaFileResponse:
     return MediaFileResponse(preview_path, media_type="video/mp4")
 
 
-@review_router.get("/api/{candidate_id}/waveform")
+@review_router.get("/api/{candidate_id}/waveform", response_model=WaveformResponse)
 @media_reference_scope()
-def get_waveform(candidate_id: int, resolution: Annotated[int, Query(ge=16, le=4000)] = 400) -> dict:
+def get_waveform(
+    candidate_id: int,
+    resolution: Annotated[int, Query(ge=16, le=4000)] = 400,
+    clip_id: Annotated[int | None, Query(gt=0)] = None,
+) -> dict:
     """生成音频波形采样数据(FFmpeg→PCM→RMS峰值数组)。
 
     :param candidate_id: 候选 id。
     :param resolution: 采样点数(默认 400,前端 Canvas 宽度)。
+    :param clip_id: 当前播放的成品 ID，缺省时读取候选预览。
     :returns: ``{peaks, duration_s, sample_rate}``。
     """
     with _preview_lock(candidate_id):
-        return _read_waveform(candidate_id, resolution)
+        return _read_waveform(candidate_id, resolution, clip_id)
 
 
-def _read_waveform(candidate_id: int, resolution: int) -> dict:
-    """在候选锁内读取预览，直到 FFmpeg 不再需要该文件。"""
+def _read_waveform(candidate_id: int, resolution: int, clip_id: int | None) -> dict:
+    """在候选锁内读取预览，通过无临时文件管道 + 原生 SIMD 内核提取波形包络。"""
     import json as _json
-    import struct as _struct
     import subprocess as _sp
-    import tempfile as _tf
 
     from loguru import logger
 
+    from app.accelerators.dispatcher import pcm16_waveform_peaks
+    from app.core.resource_governor import ffmpeg_thread_args
     from app.db.entities import HighlightCandidate, HighlightEvent
     from app.db.session import get_session
 
@@ -1259,8 +1290,14 @@ def _read_waveform(candidate_id: int, resolution: int) -> dict:
         end_ts = event.adjusted_end_ts or c.end_ts
 
     try:
-        file_path = str(_ensure_review_preview(candidate_id, start_ts, end_ts))
-        duration_s = (end_ts - start_ts).total_seconds()
+        if clip_id is None:
+            file_path = str(_ensure_review_preview(candidate_id, start_ts, end_ts))
+            duration_s = (end_ts - start_ts).total_seconds()
+        else:
+            from app.web.routers.media import clip_video_path
+
+            file_path = str(clip_video_path(clip_id, candidate_id=candidate_id))
+            duration_s = 0.0
     except (OSError, RuntimeError, ValueError):
         logger.exception("候选波形预览渲染失败 candidate_id={}", candidate_id)
         return {
@@ -1291,35 +1328,32 @@ def _read_waveform(candidate_id: int, resolution: int) -> dict:
     if duration_s <= 0:
         return {"peaks": [0.0] * resolution, "duration_s": 0, "sample_rate": 0}
 
-    # FFmpeg 提取单声道 16-bit PCM,并降采样到约 resolution*2 个样本。
+    # 使用实际播放文件的完整单声道 PCM，直接经内存管道对接原生峰值分桶核，零临时文件落盘。
     sample_rate = 8000  # 低频足以表示波形包络
-    _total_samples = resolution * 2  # 每点 2 个样本取 max
-    with _tf.NamedTemporaryFile(suffix=".pcm", delete=False) as tmp:
-        tmp_path = tmp.name
-
     try:
-        _sp.run(
+        proc = _sp.run(
             [
                 settings.ffmpeg_path,
-                "-y",
+                "-hide_banner",
                 "-v",
                 "error",
+                *ffmpeg_thread_args(),
                 "-i",
                 file_path,
+                "-vn",
                 "-ac",
                 "1",
                 "-ar",
                 str(sample_rate),
                 "-f",
                 "s16le",
-                tmp_path,
+                "pipe:1",
             ],
             check=True,
             timeout=30,
             capture_output=True,
         )
-        with open(tmp_path, "rb") as f:
-            raw = f.read()
+        raw = proc.stdout
     except (OSError, _sp.SubprocessError) as exc:
         logger.opt(exception=exc).error("波形生成失败 candidate_id={}", candidate_id)
         return {
@@ -1328,30 +1362,15 @@ def _read_waveform(candidate_id: int, resolution: int) -> dict:
             "sample_rate": sample_rate,
             "error": "FFmpeg 波形生成失败",
         }
-    finally:
-        try:
-            Path(tmp_path).unlink()
-        except OSError:
-            pass
 
-    # 解析 16-bit signed PCM。
+    # 解析 16-bit signed PCM 并通过原生面向过程内核单遍分桶。
     sample_count = len(raw) // 2
+    if sample_count and clip_id is None:
+        duration_s = sample_count / sample_rate
     if sample_count < resolution:
         return {"peaks": [0.0] * resolution, "duration_s": duration_s, "sample_rate": sample_rate}
 
-    samples_per_bucket = max(1, sample_count // resolution)
-    peaks = []
-    for i in range(resolution):
-        start = i * samples_per_bucket
-        end = min(sample_count, start + samples_per_bucket * 2)
-        chunk = raw[start * 2 : end * 2]
-        max_val = 0
-        for j in range(0, len(chunk), 2):
-            val = abs(_struct.unpack_from("<h", chunk, j)[0])
-            if val > max_val:
-                max_val = val
-        peaks.append(round(max_val / 32768.0, 4))
-
+    peaks = pcm16_waveform_peaks(raw, resolution)
     return {"peaks": peaks, "duration_s": round(duration_s, 2), "sample_rate": sample_rate}
 
 

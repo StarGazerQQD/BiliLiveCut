@@ -10,6 +10,7 @@ from app.notify.email_verification import (
     verification_status,
 )
 from app.notify.mail import MailError
+from app.web.contracts import EmailNotificationStatusResponse
 
 router = APIRouter(prefix="/settings/notifications/email", tags=["email_notifications"])
 
@@ -22,13 +23,13 @@ class VerifyEmailRequest(BaseModel):
     code: str = Field(pattern=r"^[0-9]{6}$", repr=False)
 
 
-@router.get("")
+@router.get("", response_model=EmailNotificationStatusResponse)
 def get_email_status() -> dict[str, object]:
     """查询验证状态，不公开凭据或验证码。"""
     return verification_status()
 
 
-@router.post("/verification-code")
+@router.post("/verification-code", response_model=EmailNotificationStatusResponse)
 def send_verification_code() -> dict[str, object]:
     """向已保存的目标邮箱发送验证码，尚不允许发送运行提醒。"""
     try:
@@ -39,7 +40,7 @@ def send_verification_code() -> dict[str, object]:
         raise HTTPException(400, str(exc)) from None
 
 
-@router.post("/verify")
+@router.post("/verify", response_model=EmailNotificationStatusResponse)
 def verify_email(body: VerifyEmailRequest) -> dict[str, object]:
     """验证一次性验证码后持久授权当前邮件配置。"""
     try:

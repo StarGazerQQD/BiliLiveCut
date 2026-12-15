@@ -6,7 +6,7 @@
 
 - **Python**：优先使用 3.12，也可使用 3.11；其他版本是否可用还取决于所选依赖的支持情况。
 - **FFmpeg 与 FFprobe**：将真实可执行文件加入 PATH，或在 `.env` 中设置 `FFMPEG_PATH`、`FFPROBE_PATH`。字幕与片头渲染需要 FFmpeg 包含 `subtitles`、`drawtext` 滤镜，并准备可用的中文字体。
-- **编译工具与 Python 开发头文件**：默认源码安装会编译 C/Cython/C++ 扩展。Windows 使用 MSVC，macOS 使用 Command Line Tools，Linux 使用对应编译器及 Python 开发包。缺少头文件或需要纯 Python 安装时，见[原生扩展安装排错](../development/environment.md#原生扩展构建与安装排错)。
+- **Rust 与 C 编译工具（可选原生加速）**：默认源码安装会编译统一 Rust 原生加速扩展（静态链接 `libsais`）。Windows 使用 Rust + MSVC，macOS 使用 Rust + Command Line Tools，Linux 使用 Rust + 系统 C 编译器。未安装工具链或需要纯 Python 安装时，见[原生扩展安装排错](../development/environment.md#原生扩展构建与安装排错)。
 - **Git 或源码压缩包**：获取完整项目文件，包括 `pyproject.toml`、`uv.lock`、`app/`、`config/` 和 `tools/` 等目录。
 
 如果使用 Git，可在终端执行：

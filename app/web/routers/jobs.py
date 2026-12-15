@@ -7,13 +7,14 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 
 from app.db.job_store import get_job, list_jobs
+from app.web.contracts import WebJobItem, WebJobListResponse
 from app.web.services.background_jobs import web_job_manager
 from app.web.services.review_workflow import review_actor
 
 router = APIRouter()
 
 
-@router.get("/jobs")
+@router.get("/jobs", response_model=WebJobListResponse)
 def get_jobs(request: Request, limit: int = 100, mine: bool = False) -> dict[str, Any]:
     """列出后台作业；审核员只能看到自己的作业。"""
     actor, role = review_actor(request)
@@ -21,7 +22,7 @@ def get_jobs(request: Request, limit: int = 100, mine: bool = False) -> dict[str
     return {"jobs": list_jobs(limit=limit, owner=owner), "actor": actor, "role": role}
 
 
-@router.get("/jobs/{job_id}")
+@router.get("/jobs/{job_id}", response_model=WebJobItem)
 def get_job_detail(job_id: str, request: Request) -> dict[str, Any]:
     """查询单个后台作业。"""
     actor, role = review_actor(request)
@@ -33,7 +34,7 @@ def get_job_detail(job_id: str, request: Request) -> dict[str, Any]:
     return job
 
 
-@router.post("/jobs/{job_id}/cancel")
+@router.post("/jobs/{job_id}/cancel", response_model=WebJobItem)
 def cancel_job(job_id: str, request: Request) -> dict[str, Any]:
     """请求取消排队或运行中的后台作业。"""
     actor, role = review_actor(request)
@@ -45,7 +46,7 @@ def cancel_job(job_id: str, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.post("/jobs/{job_id}/retry")
+@router.post("/jobs/{job_id}/retry", response_model=WebJobItem)
 async def retry_job(job_id: str, request: Request) -> dict[str, Any]:
     """重试失败或已取消的后台作业。"""
     actor, role = review_actor(request)

@@ -12,6 +12,7 @@ from app.plugins.manager import (
     PluginValidationError,
     plugin_manager,
 )
+from app.web.contracts import PluginItem, PluginListResponse, PluginSettingsResponse
 
 api_router = APIRouter(prefix="/plugins", tags=["plugins"])
 
@@ -40,21 +41,21 @@ def _http_error(exc: PluginError) -> HTTPException:
     return HTTPException(status_code=500, detail="插件操作失败，请查看服务端日志")
 
 
-@api_router.get("")
+@api_router.get("", response_model=PluginListResponse)
 async def list_plugins() -> dict[str, object]:
     """重新扫描并列出插件。"""
     await plugin_manager.refresh()
     return plugin_manager.list_payload()
 
 
-@api_router.post("/refresh")
+@api_router.post("/refresh", response_model=PluginListResponse)
 async def refresh_plugins() -> dict[str, object]:
     """手动重新扫描插件目录。"""
     await plugin_manager.refresh()
     return plugin_manager.list_payload()
 
 
-@api_router.patch("/{plugin_id}")
+@api_router.patch("/{plugin_id}", response_model=PluginItem)
 async def toggle_plugin(plugin_id: str, body: PluginToggleBody) -> dict[str, object]:
     """启用或停用一个插件。"""
     try:
@@ -63,7 +64,7 @@ async def toggle_plugin(plugin_id: str, body: PluginToggleBody) -> dict[str, obj
         raise _http_error(exc) from exc
 
 
-@api_router.get("/{plugin_id}/settings")
+@api_router.get("/{plugin_id}/settings", response_model=PluginSettingsResponse)
 async def get_plugin_settings(plugin_id: str) -> dict[str, object]:
     """读取一个已启用插件的设置 Schema 与值。"""
     await plugin_manager.refresh()
@@ -73,7 +74,7 @@ async def get_plugin_settings(plugin_id: str) -> dict[str, object]:
         raise _http_error(exc) from exc
 
 
-@api_router.patch("/{plugin_id}/settings")
+@api_router.patch("/{plugin_id}/settings", response_model=PluginSettingsResponse)
 async def save_plugin_settings(plugin_id: str, body: PluginSettingsBody) -> dict[str, object]:
     """校验并保存一个已启用插件的设置。"""
     try:

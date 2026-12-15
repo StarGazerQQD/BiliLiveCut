@@ -8,7 +8,7 @@
 
 ## 原生加速
 
-- [模块与调用边界](native-acceleration.md)：C、Cython、C++ 和 Rust 的职责、构建与 Python 参考路径。
+- [模块与调用边界](native-acceleration.md)：统一 Rust 原生加速底座（静态链接 `libsais` 与有界 `rayon`）的职责、构建与 Python 参考路径。
 - [任意周期重复检测](repeat-cpu-kernel.md)：输入输出、复杂度、Unicode 语义、ASR 接入和可追溯基准。
 
 基准结果只覆盖记录中的平台和样本，不能替代完整录制、模型推理或渲染链路的现场验收。

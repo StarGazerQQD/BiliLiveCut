@@ -15,7 +15,7 @@ import timeit
 from collections.abc import Callable
 from pathlib import Path
 
-from app.accelerators import _repeat_speedups
+from app.accelerators import _rust_speedups as _repeat_speedups
 
 
 def measure(function: Callable[[str], tuple[int, int, int]], text: str) -> float:
@@ -101,7 +101,7 @@ def main() -> None:
         "baseline_sha256": hashlib.sha256(args.baseline.read_bytes()).hexdigest(),
         "kernel_sha256": hashlib.sha256(Path(_repeat_speedups.__file__).read_bytes()).hexdigest(),
         "kernel_source_sha256": hashlib.sha256(
-            (Path(__file__).resolve().parents[1] / "tools/native/repeat/repeat.cpp").read_bytes()
+            (Path(__file__).resolve().parents[1] / "tools/native/rust/src/repeat.rs").read_bytes()
         ).hexdigest(),
         "results": results,
         "extended_semantics": extended,

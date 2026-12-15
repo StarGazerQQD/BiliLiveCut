@@ -106,14 +106,12 @@ def test_fused_clustering_keeps_groups_roots_and_exact_average(size: int, thresh
 
 
 @pytest.mark.parametrize("text", ["中文", "\ud800abc", "😀𠀀\x00", "\U0010ffff"])
-@pytest.mark.parametrize("backend", ["default", "without_rust", "python"])
+@pytest.mark.parametrize("backend", ["default", "python"])
 def test_fused_clustering_preserves_mixed_timezone_and_unicode_behavior(
     text: str, backend: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    if backend != "default":
-        monkeypatch.setattr(dispatcher, "_rust_backend", None)
     if backend == "python":
-        monkeypatch.setattr(dispatcher, "_cython_backend", None)
+        monkeypatch.setattr(dispatcher, "_rust_backend", None)
     items: list[dispatcher.ClusterItem] = [
         {"asr_text": text, "start_ts": datetime(2026, 10, 25, tzinfo=UTC)},
         {"asr_text": text, "start_ts": datetime(2026, 10, 25, 8, tzinfo=timezone(timedelta(hours=8)))},
@@ -125,7 +123,7 @@ def test_fused_clustering_preserves_mixed_timezone_and_unicode_behavior(
 
 
 @pytest.mark.parametrize("timestamp", [None, "", "invalid", "2026-02-30", "2026-10-25T08:00:00+08:00"])
-def test_cython_clustering_preserves_missing_invalid_and_iso_timestamps(
+def test_fallback_clustering_preserves_missing_invalid_and_iso_timestamps(
     timestamp: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(dispatcher, "_rust_backend", None)
@@ -140,7 +138,7 @@ def test_cython_clustering_preserves_missing_invalid_and_iso_timestamps(
     )
 
 
-def test_cython_clustering_preserves_naive_aware_datetime_error(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fallback_clustering_preserves_naive_aware_datetime_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(dispatcher, "_rust_backend", None)
     items: list[dispatcher.ClusterItem] = [
         {"asr_text": "相同正文", "start_ts": datetime(2026, 10, 25, tzinfo=UTC)},

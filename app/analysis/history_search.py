@@ -11,13 +11,15 @@ from sqlmodel import Session
 
 from app.analysis.interaction_evidence import EventKind
 from app.analysis.interaction_graph import Relation
-from app.analysis.interaction_index import CURRENT_AUDIO, EDGE, EVENT, INDEX, MEMBERS, EventHit, EventRecord
+from app.analysis.interaction_index import CURRENT_AUDIO, EventHit, EventRecord
 from app.analysis.knowledge import MissingKnowledgeScope, scope_for
 from app.analysis.source_history import REVISION_PREFIX
 from app.analysis.transcription.vocabulary import search_terms
 from app.recording.metadata import SessionMetadata, decode_metadata
 
 ArchiveSource = Literal["archive", "database", "transcript"]
+FtsDocType = Literal["interaction_event", "transcript", "danmaku", "knowledge"]
+FTS_TABLE_NAME = "fts_search_index"
 
 
 class InvalidArchiveQuery(ValueError):
@@ -50,15 +52,25 @@ class ArchivePage(BaseModel):
     pending_sessions: int
 
 
+class FtsDocumentHit(BaseModel):
+    """统一持久化 FTS5 索引（转写 / 弹幕 / 互动事件 / 知识库）命中项。"""
+
+    doc_type: str
+    source_key: str
+    session_id: str
+    body: str
+    actor: str
+
+
 def catalog(db: Session) -> list[ArchiveSession]:
-    """从现有媒体库读取来源；无主播账号的场次仍可按场次检索。"""
+    """从现有媒体库与关系索引表读取来源；无主播账号的场次仍可按场次检索。"""
     rows = db.connection().exec_driver_sql(
-        """SELECT s.id session_id,r.platform,m.value,
-                  r.uploader_name name,json_extract(i.value,'$.origin') origin
-             FROM recording_sessions s JOIN live_rooms r ON r.id=s.room_id
-             LEFT JOIN app_settings m ON m.key='session_metadata:'||s.id
-             LEFT JOIN app_settings i ON i.key=?||s.id ORDER BY s.id DESC""",
-        (INDEX,),
+        """SELECT s.id session_id, r.platform, m.value,
+                  r.uploader_name name, i.origin origin
+             FROM recording_sessions s JOIN live_rooms r ON r.id = s.room_id
+             LEFT JOIN app_settings m ON m.key = 'session_metadata:' || s.id
+             LEFT JOIN interaction_index_states i ON i.session_id = s.id
+            ORDER BY s.id DESC"""
     )
     sessions = []
     for sid, platform, raw, name, origin in rows:
@@ -79,26 +91,75 @@ def catalog(db: Session) -> list[ArchiveSession]:
     return sessions
 
 
-_COLUMNS = "source_key UNINDEXED,body,actor,tokenize='trigram'"
-_FIELDS = "key,json_extract(value,'$.event.text'),coalesce(json_extract(value,'$.event.actor'),'')"
-
-
 def prepare_search(db: Session) -> str:
-    """在连接的临时库内复用全文索引，源库有变动时从同一读取快照重建。"""
+    """返回由 SQLite 触发器实时维护的持久化 FTS5 虚拟表名（消除临时表全表删除重建）。"""
+    _ = db
+    return FTS_TABLE_NAME
+
+
+def fts_search_documents(
+    db: Session,
+    query: str,
+    *,
+    doc_type: FtsDocType | None = None,
+    session_id: int | None = None,
+    limit: int = 50,
+) -> list[FtsDocumentHit]:
+    """在持久化 FTS5 trigram 虚拟表上直接执行转写、弹幕、互动事件或知识库全文检索。"""
+    cleaned = query.strip()
+    if "\x00" in cleaned:
+        raise InvalidArchiveQuery("检索词不能包含空字符")
+    if not cleaned:
+        return []
+    safe_limit = max(1, min(int(limit), 200))
     conn = db.connection()
-    table = "temp.archive_preview_fts"
-    conn.exec_driver_sql("CREATE TEMP TABLE IF NOT EXISTS archive_index_state(version INTEGER, changes INTEGER)")
-    version = conn.exec_driver_sql("PRAGMA main.data_version").scalar_one()
-    if conn.exec_driver_sql(
-        "SELECT 1 FROM temp.archive_index_state WHERE version=? AND changes=total_changes()", (version,)
-    ).first():
-        return table
-    conn.exec_driver_sql(f"CREATE VIRTUAL TABLE IF NOT EXISTS {table} USING fts5({_COLUMNS})")
-    conn.exec_driver_sql(f"DELETE FROM {table}")
-    conn.exec_driver_sql(f"INSERT INTO {table} SELECT {_FIELDS} FROM app_settings WHERE key GLOB ?", (EVENT + "*",))
-    conn.exec_driver_sql("DELETE FROM temp.archive_index_state")
-    conn.exec_driver_sql("INSERT INTO temp.archive_index_state VALUES (?,total_changes()+1)", (version,))
-    return table
+    if len(cleaned) >= 3:
+        escaped = '"' + cleaned.replace('"', '""') + '"'
+        sql = f"""
+            SELECT doc_type, source_key, session_id, body, actor
+              FROM {FTS_TABLE_NAME}(:match)
+             WHERE (:doc_type IS NULL OR doc_type = :doc_type)
+               AND (:sid IS NULL OR session_id = :sid)
+             ORDER BY rank
+             LIMIT :limit
+        """
+        rows = conn.execute(
+            text(sql),
+            {
+                "match": escaped,
+                "doc_type": doc_type,
+                "sid": str(session_id) if session_id is not None else None,
+                "limit": safe_limit,
+            },
+        ).fetchall()
+    else:
+        sql = f"""
+            SELECT doc_type, source_key, session_id, body, actor
+              FROM {FTS_TABLE_NAME}
+             WHERE (:doc_type IS NULL OR doc_type = :doc_type)
+               AND (:sid IS NULL OR session_id = :sid)
+               AND (instr(lower(body), lower(:q)) > 0 OR instr(lower(actor), lower(:q)) > 0)
+             LIMIT :limit
+        """
+        rows = conn.execute(
+            text(sql),
+            {
+                "q": cleaned,
+                "doc_type": doc_type,
+                "sid": str(session_id) if session_id is not None else None,
+                "limit": safe_limit,
+            },
+        ).fetchall()
+    return [
+        FtsDocumentHit(
+            doc_type=str(r[0]),
+            source_key=str(r[1]),
+            session_id=str(r[2]),
+            body=str(r[3]),
+            actor=str(r[4]),
+        )
+        for r in rows
+    ]
 
 
 def search_archive(
@@ -116,7 +177,7 @@ def search_archive(
     offset: int = 0,
     limit: int = 30,
 ) -> ArchivePage:
-    """在最新发布的观察、有效字幕及已确认的关系上执行字面检索。"""
+    """在最新发布的观察、有效字幕及已确认的关系上结合关系索引与持久化 FTS5 执行检索。"""
     if creator and not platform:
         raise InvalidArchiveQuery("按主播筛选时需要指定来源平台")
     if since and until and since >= until:
@@ -137,11 +198,8 @@ def search_archive(
     if not terms:
         return page
     words = {w for group in terms.values() for w in group if len(w) >= 3}
-    params = {
+    params: dict[str, object] = {
         "scope": json.dumps(terms),
-        "members": MEMBERS,
-        "event": EVENT,
-        "edges": EDGE + "*",
         "revisions": REVISION_PREFIX,
         "revision_glob": REVISION_PREFIX + "*",
         "kind": kind,
@@ -158,44 +216,55 @@ def search_archive(
     if words:
         table = prepare_search(db)
         params["match"] = " OR ".join('"' + w.replace('"', '""') + '"' for w in sorted(words))
-        fulltext = f" OR (length(w.value)>=3 AND s.key IN (SELECT source_key FROM {table}(:match)))"
-    # 先选已发布的成员，再核对现用字幕修订；转写撤回在重新生成互动索引前也立即生效。
+        fulltext = (
+            f" OR (length(w.value) >= 3 AND CAST(e.id AS TEXT) IN ("
+            f"SELECT source_key FROM {table}(:match) WHERE doc_type='interaction_event'))"
+        )
     sql = f"""
         WITH {CURRENT_AUDIO}, current_events AS (
-            SELECT CAST(substr(m.key,length(:members)+1) AS INTEGER) sid,j.key eid,s.key,s.value,
-                   coalesce(json_extract(s.value,'$.event.media_offset_at'),json_extract(s.value,'$.event.occurred'),
-                            json_extract(s.value,'$.event.received')) stamp
-              FROM app_settings m CROSS JOIN json_each(m.value) j JOIN app_settings s
-                ON s.key=:event||substr(m.key,length(:members)+1)||':'||j.key||':'||j.value
-             WHERE m.key GLOB (:members||'*')
-               AND CAST(substr(m.key,length(:members)+1) AS INTEGER) IN (SELECT value FROM json_each(:registered))
-               AND (json_extract(s.value,'$.event.kind')!='speech' OR EXISTS (
-                   SELECT 1 FROM current_audio a WHERE a.sid=CAST(substr(m.key,length(:members)+1) AS INTEGER)
-                     AND a.rev=json_extract(s.value,'$.event.revision')))
+            SELECT m.session_id sid,
+                   m.event_id eid,
+                   e.id row_id,
+                   e.kind kind,
+                   e.source source,
+                   e.actor actor,
+                   e.uid uid,
+                   e.upstream upstream,
+                   e.body_text body_text,
+                   e.record_json record_json,
+                   NULLIF(e.stamp, '') stamp
+              FROM interaction_members m
+              JOIN interaction_events e
+                ON e.session_id = m.session_id AND e.event_id = m.event_id AND e.digest = m.digest
+             WHERE m.active = 1
+               AND m.session_id IN (SELECT value FROM json_each(:registered))
+               AND (e.kind != 'speech' OR EXISTS (
+                   SELECT 1 FROM current_audio a WHERE a.sid = m.session_id AND a.rev = e.revision))
         ), observations AS (
-            SELECT s.sid,s.eid,s.value record,s.stamp FROM current_events s JOIN json_each(:scope) g
-                ON s.sid=CAST(g.key AS INTEGER)
-             WHERE (:kind IS NULL OR json_extract(s.value,'$.event.kind')=:kind)
-               AND (:source IS NULL OR json_extract(s.value,'$.event.source')=:source)
-               AND (:q='' OR json_extract(s.value,'$.event.uid')=:q OR json_extract(s.value,'$.event.upstream')=:q
+            SELECT e.sid, e.eid, e.record_json record, e.stamp
+              FROM current_events e
+              JOIN json_each(:scope) g ON e.sid = CAST(g.key AS INTEGER)
+             WHERE (:kind IS NULL OR e.kind = :kind)
+               AND (:source IS NULL OR e.source = :source)
+               AND (:q = '' OR e.uid = :q OR e.upstream = :q
                     OR EXISTS (SELECT 1 FROM json_each(g.value) w WHERE
-                        (length(w.value)<3 {fulltext}) AND
-                        (instr(lower(json_extract(s.value,'$.event.text')),lower(w.value))>0 OR
-                         instr(lower(json_extract(s.value,'$.event.actor')),lower(w.value))>0)))
+                        (length(w.value) < 3 {fulltext.replace("e.id", "e.row_id")}) AND
+                        (instr(lower(e.body_text), lower(w.value)) > 0 OR
+                         instr(lower(e.actor), lower(w.value)) > 0)))
         ), valid AS (
-            SELECT * FROM observations o WHERE (:since IS NULL OR julianday(stamp)>=julianday(:since))
-               AND (:until IS NULL OR julianday(stamp)<julianday(:until))
-               AND (:relation IS NULL OR EXISTS (SELECT 1 FROM app_settings e
-                   WHERE e.key GLOB :edges AND json_extract(e.value,'$.relation')=:relation
-                     AND json_extract(e.value,'$.state')='confirmed'
-                     AND (json_extract(e.value,'$.source')=o.eid OR json_extract(e.value,'$.target')=o.eid)
-                     AND EXISTS (SELECT 1 FROM current_events peer WHERE peer.eid=CASE
-                          WHEN json_extract(e.value,'$.source')=o.eid THEN json_extract(e.value,'$.target')
-                          ELSE json_extract(e.value,'$.source') END)
-                     AND NOT EXISTS (SELECT 1 FROM app_settings n WHERE n.key>e.key
-                                     AND n.key<substr(e.key,1,length(e.key)-16)||'~')))
+            SELECT * FROM observations o WHERE (:since IS NULL OR julianday(stamp) >= julianday(:since))
+               AND (:until IS NULL OR julianday(stamp) < julianday(:until))
+               AND (:relation IS NULL OR EXISTS (
+                   SELECT 1 FROM interaction_edges ed
+                    WHERE ed.is_latest = 1
+                      AND ed.relation = :relation
+                      AND ed.state = 'confirmed'
+                      AND (ed.source_event_id = o.eid OR ed.target_event_id = o.eid)
+                      AND EXISTS (SELECT 1 FROM current_events peer WHERE peer.eid = CASE
+                           WHEN ed.source_event_id = o.eid THEN ed.target_event_id
+                           ELSE ed.source_event_id END)))
         ), grouped AS (
-            SELECT eid,max(julianday(stamp)) latest,min(sid) sid,json_group_array(sid) copies FROM valid GROUP BY eid
+            SELECT eid, max(julianday(stamp)) latest, min(sid) sid, json_group_array(sid) copies FROM valid GROUP BY eid
         )
     """
     conn = db.connection()
@@ -203,9 +272,10 @@ def search_archive(
         text(
             sql
             + """, paged AS (
-            SELECT * FROM grouped ORDER BY latest DESC,eid LIMIT :limit OFFSET :offset
-        ) SELECT counts.n,p.sid,p.copies,v.record FROM (SELECT count(*) n FROM grouped) counts
-          LEFT JOIN paged p ON true LEFT JOIN valid v ON v.eid=p.eid AND v.sid=p.sid ORDER BY p.latest DESC,p.eid"""
+            SELECT * FROM grouped ORDER BY latest DESC, eid LIMIT :limit OFFSET :offset
+        ) SELECT counts.n, p.sid, p.copies, v.record FROM (SELECT count(*) n FROM grouped) counts
+          LEFT JOIN paged p ON true LEFT JOIN valid v ON v.eid = p.eid AND v.sid = p.sid
+         ORDER BY p.latest DESC, p.eid"""
         ),
         params,
     )

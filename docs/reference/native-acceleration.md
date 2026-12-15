@@ -1,8 +1,10 @@
 # 原生加速模块
 
-适用版本为 `0.2.0.2-alpha`。
+适用版本为 `0.2.0.3-alpha`。
 
-构建 Rust 扩展时会读取当前 Python 的 `EXT_SUFFIX` 和 Cargo 的目标目录。不同解释器需要分别构建。原生验证任务设置 `BLC_REQUIRE_NATIVE=1`，检查 C、C++、Cython 和 Rust 的实际后端与文件名。源码运行时，缺少对应扩展可使用 Python 实现，二进制加载失败会报告错误。
+无 ABI 后缀的旧 `_rust_speedups.pyd` 或 `_rust_speedups.so` 会被跳过，运行时使用 Python 实现。使用当前解释器成功构建 Rust 扩展后，构建工具会移除这两个旧文件。带当前 ABI 后缀的文件加载失败时仍会报错。
+
+源码默认构建读取当前 Python 的 `EXT_SUFFIX` 和 Cargo 的目标目录，按解释器分别命名。原生验证任务设置 `BLC_REQUIRE_NATIVE=1`，检查统一 Rust 扩展（`app.accelerators._rust_speedups`）的实际后端与文件名。源码运行时，缺少原生扩展或旧扩展的接口版本不匹配时会使用 Python 参考实现，二进制加载失败会报告错误。
 
 Rust 构建通过 `CARGO_ENCODED_RUSTFLAGS` 传递路径映射，保留显式编译选项，避免用户目录或 Cargo 缓存路径嵌入原生模块；含空格的路径保持完整。Payload 在收录原生模块前检查 UTF-8/UTF-16 本机构建路径，发现残留则拒绝构建。
 
@@ -19,34 +21,30 @@ BiliLiveCut 只保留当前 `app.accelerators` 原生接口。业务代码统一
 | 热点 | 实现 | 接入结果 | 原因 |
 |---|---|---|---|
 | ASR 复核编辑距离 | RapidFuzz C++ | 精确 Unicode 编辑距离 | 保留插入、删除、替换单位成本，不设置 cutoff、不预处理文本；20%/50% 决策和原因比率保持不变 |
-| 关键词匹配自动机复用 | C / Python | 有界词表缓存 | 完整词表作为键，最多 8 组、每组最多 64 词且总长最多 512 字符；大词表完整计算，不截断匹配 |
-| ASR 文本规范化与原文位置 | Cython | Unicode 字符扫描 | 使用 CPython 字符分类及完整 casefold，保留 ß/İ 等展开字符到原文的位置 |
-| 音频信号分桶 | Cython + NumPy | 下标分组及数组统计 | 避免逐样本浮点二元组和重复数组转换，保留 NumPy 均值、中位数及首个峰值 |
-| 代表弹幕及情绪统计 | Cython / C | 单次清洗计数与评分 | 每条正文只计算一次评分，保留首次文本、稳定顺序、感叹号范围及梗词计数 |
+| 关键词匹配自动机复用 | Rust / Python | 平铺稠密 DFA + 有界词表缓存 | 完整词表作为键，最多 8 组、每组最多 64 词且总长最多 512 字符；<=2048 节点生成 256 宽无分支平铺状态表，大词表走稀疏转移完整计算，不截断匹配 |
+| ASR 文本规范化与原文位置 | Rust | Unicode 字符扫描 | ASCII/CJK 快路径无分配扫描，生僻码点惰性对齐并缓存 CPython `isalnum` 与完整 `casefold`，保留 ß/İ 等展开字符到原文的位置 |
+| 音频信号分桶 | Rust + NumPy | 零拷贝 Buffer Protocol 下标分组 | 避免逐样本浮点二元组和重复数组转换，保留 NumPy 均值、中位数及首个峰值 |
+| 代表弹幕及情绪统计 | Rust | 单次清洗计数与评分 | 每条正文只计算一次评分，保留首次文本、稳定顺序、感叹号范围及梗词计数 |
 | 多峰转写窗口 | Python + C bisect | 调用内区间索引 | 完整 JSON 内容区分更新，允许乱序/嵌套/零时长词，结果恢复原顺序且不暴露缓存对象 |
-| 热点滚动文本特征 | Cython + 集合复用 | 每个桶提取一次词项 | 长文本多窗口复用集合，短场次复用单个 tick 的评分和证据统计，不保存全局转写缓存 |
-| 字幕边界与候选区间 | Cython | 数值边界处理 | 在生成 SRT 时完成毫秒约束；候选 UTC 数值坐标只转换一次，保留贪心选择和 IoU 规则 |
+| 热点滚动文本特征 | Rust + 集合复用 | 每个桶提取一次词项 | 长文本多窗口复用集合，短场次复用单个 tick 的评分和证据统计，不保存全局转写缓存 |
+| 字幕边界与候选区间 | Rust | 数值边界处理 | 在生成 SRT 时完成毫秒约束；候选 UTC 数值坐标只转换一次，保留贪心选择和 IoU 规则 |
 | 并查集与簇内平均相似度 | Rust | 独立 CPU 内核 | 保留连接顺序、根编号、簇顺序与浮点累加顺序；计算期间释放 GIL |
-| 文本词项、实体与新颖度 | Cython | 独立 CPU 字符内核 | 保留 Python Unicode 小写规则与原 ASCII/CJK 分词范围，避免创建临时差集/并集 |
-| ASR 连续重复检测 | C++17 / Python | 独立 CPU 字符内核 | C++ 使用 O(N) 后缀数组与 Lyndon 候选、精确分段和 LCP 上界剪枝；Python 参考路径 O(N log N)。不限周期，至少三次，平局取较短周期和较早起点；详见[内核说明](repeat-cpu-kernel.md) |
-| ASR 复核风险统计 | Cython | 字符计数与首个热词冲突 | 保留 Python 风险权重、原因顺序及模型调用条件 |
-| PCM16 采样计数、精确平方和与峰值 | Cython | 独立 CPU 字节内核 | 单遍整数计算，保留取消与 WAV 完整性检查；分块累积避免长音频溢出 |
-| 候选聚类 N×N 相似度矩阵 | Rust + rayon | 归入 `_rust_speedups` | 预计算关键词并直接累计加权余弦；按行生成矩阵，拥有数据后释放 GIL，128 项起按行并行 |
-| 弹幕复读率、标点强度、高情绪命中率、代表消息 | Rust | 新增 | 单遍字符串扫描和计数，Python 对象循环占比高 |
-| 音频局部峰值筛选与间距去重 | Cython | 新增 | 五分钟 RMS 包络上的排序与逐点筛选是稳定数值热循环 |
-| RMS 连续静音区间提取 | Cython | 新增 | 单遍阈值状态机，可避免 Python 逐帧分支 |
-| 热点滚动历史稳健增幅（中位数、MAD） | Cython | 新增 | 有界独立数值缓冲区，原地排序并释放 GIL；不修改输入，列表/元组避免 NumPy 往返 |
+| 文本词项、实体与新颖度 | Rust | 独立 CPU 码点内核 | 保留 Python Unicode 小写规则与原 ASCII/CJK 分词范围，避免创建临时差集/并集 |
+| ASR 连续重复检测 | Rust + `libsais` / Python | 独立 CPU 字符内核 | Rust 静态链接 `libsais` 执行 O(N) 后缀数组与 Lyndon 候选、精确分段和位掩码 RMQ 剪枝；Python 参考路径 O(N log N)。不限周期，至少三次，平局取较短周期和较早起点；详见[内核说明](repeat-cpu-kernel.md) |
+| ASR 复核风险统计 | Rust | 字符计数与首个热词冲突 | 保留 Python 风险权重、原因顺序及模型调用条件 |
+| PCM16 采样计数、精确平方和与峰值 | Rust | 独立 CPU 字节向量化内核 | `u128` 分块无溢出整数计算并释放 GIL，保留取消与 WAV 完整性检查 |
+| 候选聚类 N×N 相似度矩阵 | Rust + 有界 rayon | 归入 `_rust_speedups` | 预计算关键词并直接累计加权余弦；按行生成矩阵，支持 `set_native_max_threads` / `BLC_NATIVE_THREADS` 动态调节并行线程上限以避让主机前台任务 |
+| 弹幕复读率、标点强度、高情绪命中率、代表消息 | Rust | 归入 `_rust_speedups` | 单遍字符串扫描和计数，消除 Python 对象循环开销 |
+| 音频局部峰值筛选与间距去重 | Rust | 零拷贝 Buffer Protocol | 五分钟 RMS 包络上的排序与逐点筛选，独立数值缓冲区释放 GIL |
+| RMS 连续静音区间提取 | Rust | 零拷贝 Buffer Protocol | 单遍阈值状态机，消除 Python 逐帧分支 |
+| 热点滚动历史稳健增幅（中位数、MAD） | Rust | 零拷贝 / 序列直传 | 有界独立数值缓冲区，原地排序并释放 GIL；不修改输入，列表/元组避免 NumPy 往返 |
 
-已有的 C Aho-Corasick、字符 bigram、余弦相似度、梗词计数，以及已有的
-Cython 弹幕基线、SRT 组装继续保留在同一命名空间。
+原有的 C、C++17 和 Cython 扩展已全部统一收敛至单一 `app.accelerators._rust_speedups` 模块。
 
 ## 当前模块边界
 
-- `app.accelerators._c_speedups`：文本匹配与向量小核。
-- `app.accelerators._cython_speedups`：PCM16 统计、文本新颖度、ASR 复核统计、音频包络后处理、稳健滚动基线、弹幕基线、SRT、聚类后备。
-- `app.accelerators._repeat_speedups`：任意周期连续重复检测的 C++17 内核。
-- `app.accelerators._rust_speedups`：rayon 聚类矩阵、并查集/簇内统计与弹幕文本特征。
-- `app.accelerators.python_fallback`：与每个原生函数逐项等价的可测试参考实现。
+- `app.accelerators._rust_speedups`：全量原生加速底座，涵盖 Aho-Corasick 平铺 DFA 多模式匹配、字符 bigram、余弦相似度、任意周期连续重复检测（静态链接 `libsais`）、PCM16 统计、音频峰值/静音与信号分桶、稳健滚动基线、弹幕基线/情绪/代表统计、SRT 组装、Unicode ASR 规范化、词项新颖度、ASR 复核统计、有界 rayon 并行聚类矩阵及并查集/簇内统计。
+- `app.accelerators.python_fallback`：与每个原生函数逐项等价的可测试纯 Python 参考实现。
 
 以下链路没有改写为 Rust/Cython：RMS 包络本身已由 NumPy 向量化；FFmpeg
 解码、数据库查询、LLM/ASR 调度和文件发布主要受 I/O 或外部进程限制；Brotli
@@ -69,8 +67,7 @@ print(dispatcher.get_rust_backend())
 print(dispatcher.get_cluster_backend())
 ```
 
-Windows Payload 和 Full Bundle 将当前 Python ABI 的四个 `.pyd` 视为强制发行
-契约；普通源码运行仍可按函数粒度使用 Python 参考实现。
+Windows x64 便携包使用 `build_rust.py --abi3` 生成 `_rust_speedups.abi3.pyd`，并随包提供 `libsais` 许可证。发布流程在 Python 3.11 和 3.12 分别加载同一份 Payload 中的扩展并运行重复检测。清单的 `python_abi` 记录构建解释器，扩展使用 PyO3 的 `abi3-py311`。
 
 Docker 同样构建 Rust 弹幕与矩阵内核，并在真实容器验收中确认加载成功。PCM 内核只读取主机内存中的小端 PCM16 字节，返回 Python 整数统计；不接收 CUDA 张量，不修改样本、设备配置或模型加载路径。没有编译扩展时使用等价 Python 参考实现。
 
@@ -78,7 +75,7 @@ Rust Python 绑定固定为 PyO3 0.30.1，构建使用 Rust 1.85 或更新版本
 
 矩阵时间列使用相对整数微秒，避免 Unix 浮点秒丢失精度；四位小数遵守 Python 的偶数舍入规则。不同动态时区及 Rust UTF-8 无法表示的孤立代理码点由等价参考实现处理；不会截断、替换文本或忽略计算错误。Rust 构建按平台选择唯一动态库文件名，拒绝把 Cargo 的 `.d` 依赖清单或其他平台产物当作扩展。
 
-仅安装 Cython 时也按相同规则预处理时间：有效 ISO 字符串每项只解析一次，缺失或无效时间不贡献时间接近度；无时区与有时区 datetime 混用仍明确报错。后端回归分别覆盖默认选择、未安装 Rust 和纯 Python 三种路径。
+Python 参考回退路径也按相同规则预处理时间：有效 ISO 字符串每项只解析一次，缺失或无效时间不贡献时间接近度；无时区与有时区 datetime 混用仍明确报错。后端回归同时覆盖统一 Rust 扩展与纯 Python 参考实现两种路径。
 
 C 字符 bigram 按 Python Unicode 码点处理；单汉字、空白和孤立代理码点与参考实现一致，bytes 输入必须是合法 UTF-8。
 

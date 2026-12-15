@@ -104,9 +104,11 @@ def test_launcher_rejects_live_instance_before_repair_or_install(
     assert not (tmp_path / "models").exists()
 
 
+@pytest.mark.parametrize("relative_pack", [True, False])
 def test_launcher_uses_persisted_port_for_command_and_runtime_env(
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
+    relative_pack: bool,
 ) -> None:
     """重启 Launcher 后，持久化端口必须同时进入 CLI 与实际端口环境变量。"""
     from blc_portable.launcher import main as launcher_module
@@ -125,17 +127,22 @@ def test_launcher_uses_persisted_port_for_command_and_runtime_env(
     monkeypatch.setenv("ALL_PROXY", "http://fallback.invalid:8081")
     monkeypatch.setenv("NO_PROXY", ".internal")
 
-    monkeypatch.chdir(tmp_path)
+    caller = tmp_path / "caller"
+    caller.mkdir()
+    pack = caller / "engine.zip"
+    pack.touch()
+    monkeypatch.chdir(caller)
     monkeypatch.setattr(launcher_module, "get_app_root", lambda: tmp_path)
     monkeypatch.setattr(launcher_module, "get_current_release_dir", lambda: source_dir)
     monkeypatch.setattr(launcher_module, "ensure_env", lambda _root, _source: None)
     monkeypatch.setattr(launcher_module, "prepare_venv", lambda _root: venv_python)
     monkeypatch.setattr(launcher_module, "install_dependencies", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(
-        launcher_module,
-        "prepare_models",
-        lambda *_args, **_kwargs: {"source": "installed", "network_requests": 0},
-    )
+
+    def check_pack(_python: Path, _root: Path, selected: str | None, **_kwargs: object) -> dict[str, object]:
+        captured["pack"] = selected
+        return {"source": "installed", "network_requests": 0}
+
+    monkeypatch.setattr(launcher_module, "prepare_models", check_pack)
     monkeypatch.setattr(launcher_module, "_ensure_web_port_available", lambda _port: None)
 
     class ExternalProcess:
@@ -176,7 +183,9 @@ def test_launcher_uses_persisted_port_for_command_and_runtime_env(
     monkeypatch.setattr(launcher_module.subprocess, "Popen", ExternalProcess)
     monkeypatch.setattr(process_tree, "ProcessTree", ExternalTree)
 
-    assert launcher_module.run_launcher(launcher_module.build_parser().parse_args([])) == 0
+    args = ["--engine-pack", pack.name] if relative_pack else []
+    assert launcher_module.run_launcher(launcher_module.build_parser().parse_args(args)) == 0
+    assert captured["pack"] == (str(pack.resolve()) if relative_pack else None)
     assert captured["command"] == launcher_module._build_service_command(venv_python, 8080)
     env = captured["env"]
     assert isinstance(env, dict)
@@ -525,6 +534,19 @@ def test_doctor_returns_zero_when_required_checks_pass(tmp_path: Path, monkeypat
     monkeypatch.setattr(launcher_module, "_find_system_python", lambda: None)
 
     assert launcher_module._run_doctor(tmp_path) == 0
+
+
+def test_unresolved_engine_pack_reports_error_before_chdir(
+    tmp_path: Path, monkeypatch: MonkeyPatch, capsys: CaptureFixture[str]
+) -> None:
+    from blc_portable.launcher import main as launcher_module
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(os.path, "expanduser", lambda path: path)
+    args = launcher_module.build_parser().parse_args(["--doctor", "--engine-pack", "~/pack.zip"])
+    assert launcher_module.run_launcher(args) == 1
+    assert "Cannot resolve --engine-pack path" in capsys.readouterr().out
+    assert Path.cwd() == tmp_path
 
 
 def test_run_launcher_propagates_doctor_failure(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:

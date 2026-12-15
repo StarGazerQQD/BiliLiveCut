@@ -74,11 +74,13 @@ def _find_embedded_manifest() -> Path | None:
     import sys as _sys
 
     if getattr(_sys, "frozen", False):
-        base = Path(getattr(_sys, "_MEIPASS", ""))
+        if not getattr(_sys, "_MEIPASS", None):
+            return None
+        base = Path(_sys._MEIPASS)
     else:
         base = Path(__file__).resolve().parent.parent.parent.parent / "dist" / "payload"
     p = base / "payload_manifest.json"
-    return p if p.exists() else None
+    return p if p.is_file() else None
 
 
 def get_staging_dir(app_root: Path | None = None) -> Path:

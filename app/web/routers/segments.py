@@ -11,6 +11,17 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from starlette.background import BackgroundTask
 
 from app.analysis.editorial_samples import SampleSplit, assign, split_for
+from app.web.contracts import (
+    ApiContractModel,
+    DanmakuOverviewResponse,
+    RecordingSessionItem,
+    RetranscribeResponse,
+    SessionActionRequestedResponse,
+    SessionHistoryItem,
+    SessionTitlesResponse,
+    TranscriptCorrectionResponse,
+    TranscriptItem,
+)
 from app.web.editorial_contracts import EditorialTimelineResponse
 from app.web.media_response import MediaFileResponse
 from app.web.services import dashboard as dashboard_service
@@ -59,13 +70,13 @@ class ReanalysisRequest(BaseModel):
     retranscribe: bool = False
 
 
-@router.get("/recording")
+@router.get("/recording", response_model=list[RecordingSessionItem])
 def get_recording() -> list[dict[str, Any]]:
     """返回录制会话状态列表。"""
     return rooms_service.recording_status()
 
 
-@router.get("/sessions/timeline")
+@router.get("/sessions/timeline", response_model=list[ApiContractModel])
 def get_session_timelines(
     limit: int = 30, room_db_id: int | None = None, session_id: int | None = None
 ) -> list[dict[str, Any]]:
@@ -75,7 +86,7 @@ def get_session_timelines(
     return list_session_timelines(limit=limit, room_db_id=room_db_id, session_id=session_id)
 
 
-@router.get("/sessions/history")
+@router.get("/sessions/history", response_model=list[SessionHistoryItem])
 def get_session_history(
     limit: int | None = Query(default=None, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
@@ -109,7 +120,7 @@ def open_session_storage_directory(session_id: int, kind: DirectoryKind | None =
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.get("/sessions/{session_id}/titles")
+@router.get("/sessions/{session_id}/titles", response_model=SessionTitlesResponse)
 def get_session_titles(session_id: int) -> dict[str, object]:
     """返回标题快照及按观测顺序保存的变化记录。"""
     from sqlmodel import select
@@ -215,7 +226,7 @@ def download_danmaku_archive(session_id: int) -> StreamingResponse:
     )
 
 
-@router.post("/sessions/{session_id}/timeline-summary")
+@router.post("/sessions/{session_id}/timeline-summary", response_model=SessionActionRequestedResponse)
 def regenerate_session_timeline_summary(session_id: int) -> dict[str, int | bool]:
     """使当前整场总结失效，并持久化重新生成请求。"""
     from app.analysis.session_summary import request_session_timeline_summary
@@ -232,7 +243,7 @@ def regenerate_session_timeline_summary(session_id: int) -> dict[str, int | bool
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.get("/transcripts")
+@router.get("/transcripts", response_model=list[TranscriptItem])
 def get_transcripts(
     limit: int = 30,
     session_id: int | None = Query(default=None, gt=0),
@@ -297,7 +308,11 @@ def get_segment_source(session_id: int, segment_id: int) -> MediaFileResponse:
     return MediaFileResponse(path, media_type="video/webm" if path.suffix.lower() == ".webm" else "video/mp4")
 
 
-@router.post("/transcripts/{transcript_id}/retranscribe")
+@router.post(
+    "/transcripts/{transcript_id}/retranscribe",
+    response_model=RetranscribeResponse,
+    response_model_exclude_unset=True,
+)
 def retranscribe_transcript(transcript_id: int) -> dict[str, int]:
     """安全清理旧自动分析结果并重新排队识别。"""
     try:
@@ -308,7 +323,7 @@ def retranscribe_transcript(transcript_id: int) -> dict[str, int]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.patch("/transcripts/{transcript_id}")
+@router.patch("/transcripts/{transcript_id}", response_model=TranscriptCorrectionResponse)
 def correct_transcript(
     transcript_id: int,
     payload: TranscriptCorrectionRequest,
@@ -336,7 +351,7 @@ def correct_transcript(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/sessions/{session_id}/reanalyze")
+@router.post("/sessions/{session_id}/reanalyze", response_model=SessionActionRequestedResponse)
 def reanalyze_session(session_id: int, payload: ReanalysisRequest) -> dict[str, int | bool]:
     """持久化重分析请求；旧流水线稳定后整场重排，且保留人工成果。"""
     from app.analysis.reanalysis import request_session_reanalysis
@@ -353,7 +368,7 @@ def reanalyze_session(session_id: int, payload: ReanalysisRequest) -> dict[str, 
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.get("/danmaku")
+@router.get("/danmaku", response_model=DanmakuOverviewResponse)
 def get_danmaku(
     limit: int = 50,
     session_id: int | None = None,

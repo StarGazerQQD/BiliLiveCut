@@ -31,6 +31,7 @@ def run_cancellable(
     capture_output: bool = False,
     text: bool = False,
     poll_interval_s: float = 0.2,
+    governed: bool = True,
     **kwargs: Any,
 ) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes]:
     """监管外部命令及后代；kwargs 仅透传 Popen 选项，取消/超时确认进程树退出。"""
@@ -68,6 +69,10 @@ def run_cancellable(
         release = retain_cleanup(cleanup)
         release_starting()
         try:
+            if governed:
+                from app.core.resource_governor import apply_subprocess_priority
+
+                apply_subprocess_priority(process.pid)
             tree.resume_suspended()
             plan.confirm()
         except BaseException:

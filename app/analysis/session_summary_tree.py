@@ -144,11 +144,9 @@ class SessionSummaryTree:
         load: Callable[[str], SummaryCacheNode | None],
         save: Callable[[SummaryCacheNode], None],
         plan: Callable[[list[str]], None],
-        slice_limit: int | None = None,
         load_draft: Callable[[str], SummaryDraftNode | None] | None = None,
         save_draft: Callable[[SummaryDraftNode], None] | None = None,
         publish: Callable[[SummaryDraftNode, int, int, str, str | None], None] | None = None,
-        has_root_draft: bool = False,
         output_target: OutputTarget | None = None,
         generation_issues: Sequence[OutputIssue] = (),
         publish_invalid: Callable[[str | None, list[OutputIssue]], None] | None = None,
@@ -159,16 +157,13 @@ class SessionSummaryTree:
         self.load = load
         self.save = save
         self.plan = plan
-        self.slice_limit = slice_limit
         self.load_draft = load_draft or (lambda _key: None)
         self.save_draft = save_draft or (lambda _draft: None)
         self.publish = publish or (lambda *_args: None)
-        self.has_root_draft = has_root_draft
         self.output_target = output_target
         self.generation_issues = list(generation_issues)
         self.publish_invalid = publish_invalid
         self._drafts: dict[str, SummaryDraftNode] = {}
-        self._saved = 0
         self._search_query = ""
         self._source_label = ""
         self._coverage: dict[str, object] | None = None
@@ -210,36 +205,52 @@ class SessionSummaryTree:
                 return True
         return not self.routes
 
-    def _key(self, prompt: str, children: Sequence[SummaryNode] = ()) -> str:
+    def _key(self, prompt: str) -> str:
         return summary_hash(
             {
                 "policy": self.generation_policy,
                 "prompt": prompt,
-                "children": [[node.key, summary_hash(node.text)] for node in children],
+                "children": [],  # 保留原有整场草稿缓存身份。
             }
         )
+
+    def _verified_cache(self, key: str) -> SummaryCacheNode | None:
+        cached = self.load(key)
+        if cached is not None and cached.key != key:
+            raise ValueError("总结缓存节点身份不匹配")
+        return cached if cached is not None and cached.verification_policy == self.policy else None
 
     def _run(
         self,
         prompt: str,
-        children: Sequence[SummaryNode] = (),
         *,
-        material: Sequence[dict[str, object]] | None = None,
-        coverage: dict[str, object] | None = None,
+        material: Sequence[dict[str, object]],
     ) -> SummaryNode:
         check_cancellation()
         self.guard()
-        key = self._key(prompt, children)
-        cached = self.load(key)
-        if cached is not None and cached.verification_policy == self.policy:
-            draft = self.load_draft(key) or SummaryDraftNode(
-                key=key,
-                summary=cached.summary,
-                generated_at="",
-                operation_id=cached.operation_id,
-                material=[],
-            )
-            draft.status, draft.verification_policy = "verified", self.policy
+        key = self._key(prompt)
+        output_stage = "summary_generation"
+        cached = self._verified_cache(key)
+        if cached is not None:
+            draft = self.load_draft(key)
+            if (
+                draft is None
+                or draft.key != key
+                or draft.status != "verified"
+                or draft.summary != cached.summary
+                or draft.operation_id != cached.operation_id
+                or draft.verification_policy != self.policy
+            ):
+                # 缓存只证明自身正文通过核验，保留其他草稿供用户独立复核。
+                draft = SummaryDraftNode(
+                    key=key,
+                    summary=cached.summary,
+                    generated_at="",
+                    operation_id=cached.operation_id,
+                    material=[],
+                    status="verified",
+                    verification_policy=self.policy,
+                )
             self._drafts[key] = draft
             return SummaryNode(key, cached.summary)
         draft = self._drafts.get(key) or self.load_draft(key)
@@ -255,11 +266,7 @@ class SessionSummaryTree:
             raise SummaryBudgetExhausted(f"整场总结授权预算已耗尽（{interruption}）；请调整配置后人工重新生成。")
         if self.budget.remaining_requests < 2:
             raise SummaryBudgetExhausted("新总结节点至少需要生成与核验各一次请求；剩余预算不足，未发送请求。")
-        if self.slice_limit is not None and self._saved >= self.slice_limit:
-            raise SummaryProgressPending("本轮成功节点已保存，等待继续生成")
-        evidence = list(material) if material is not None else [{"text": node.text} for node in children]
-        if not self.fits(prompt, evidence):
-            raise ModelCapacityError("当前总结节点无法在保留输出空间后放入模型上下文；未截断素材。")
+        evidence = list(material)
         raw = llm.call_text(
             prompt,
             max_tokens=settings.highlight_llm_max_tokens,
@@ -279,9 +286,7 @@ class SessionSummaryTree:
             if self.publish_invalid is not None:
                 self.publish_invalid(body, self.generation_issues)
             if self.output_target is not None:
-                self.budget.save_output(
-                    self.output_target, "summary_generation", body, self.generation_issues, validated=False
-                )
+                self.budget.save_output(self.output_target, output_stage, body, self.generation_issues, validated=False)
             if failure in {"attempt_budget", "deadline", "daily_budget"}:
                 raise SummaryBudgetExhausted(f"整场总结授权预算已耗尽（{failure}）；请调整配置后人工重新生成。")
             raise RuntimeError("整场 ASR 分析未返回有效 summary；已完成节点保留，未提交部分总结。")
@@ -293,19 +298,17 @@ class SessionSummaryTree:
         draft = new_draft(key, value.strip(), self.budget.operation_id, evidence)
         draft.issues = [issue.model_copy(update={"status": "resolved"}) for issue in self.generation_issues]
         if self.output_target is not None:
-            self.budget.save_output(self.output_target, "summary_generation", value, draft.issues, validated=True)
+            self.budget.save_output(self.output_target, output_stage, value, draft.issues, validated=True)
         draft.verification_policy = self.policy
         self.save_draft(draft)
         self._drafts[key] = draft
-        self._saved += 1
         return SummaryNode(key, value.strip())
 
-    def _preflight(self, prompts: Sequence[str], *, final_node: bool = False) -> None:
-        needed = 2 if final_node and not self.has_root_draft else 0
+    def _preflight(self, prompts: Sequence[str]) -> None:
+        needed = 0
         for prompt in prompts:
             key = self._key(prompt)
-            cached = self.load(key)
-            if cached is not None and cached.verification_policy == self.policy:
+            if self._verified_cache(key) is not None:
                 continue
             draft = self.load_draft(key)
             if draft is None:
@@ -342,7 +345,7 @@ class SessionSummaryTree:
             guard=self.guard,
             save=self.save_draft,
             publish=publish,
-            revision_prompt=lambda content: self._prompt("revision", content),
+            revision_prompt=self._revision_prompt,
             routes=self.routes,
             output_target=self.output_target,
         )
@@ -369,17 +372,16 @@ class SessionSummaryTree:
                 SummaryCacheNode(
                     key=draft.key,
                     summary=draft.summary,
-                    operation_id=self.budget.operation_id,
+                    operation_id=draft.operation_id,
                     verification_policy=self.policy,
                 )
             )
         publish()
         return root_draft.summary
 
-    def _prompt(self, stage: str, content: object) -> str:
-        instructions = _REVISION_INSTRUCTION if stage == "revision" else _NODE_INSTRUCTION
-        return instructions + json.dumps(
-            {"stage": stage, "source": self._source_label, "content": content},
+    def _revision_prompt(self, content: object) -> str:
+        return _REVISION_INSTRUCTION + json.dumps(
+            {"stage": "revision", "source": self._source_label, "content": content},
             ensure_ascii=False,
             separators=(",", ":"),
         )
@@ -405,20 +407,16 @@ class SessionSummaryTree:
         coverage: dict[str, object],
         generation: str | None,
     ) -> str:
-        """一次综合完整原始ASR，容量不足时明确拒绝，保留原文与既有结果。"""
+        """仅用整场原文生成并核验，容量不足时在发送前拒绝。"""
         self._source_label = source_label
         self._coverage = coverage
         self._search_query = " ".join(block.text[:64] for block in blocks)[:128]
         generation_suffix = "\n本次总结请求标识：" + generation if generation else ""
         complete_prompt = full_prompt + generation_suffix
         complete_material = [self._leaf_material(block, 0, len(block.text)) for block in blocks]
-        if self.fits(complete_prompt, complete_material):
-            self.plan([self._key(complete_prompt)])
-            self._preflight([complete_prompt])
-            root = self._run(
-                complete_prompt,
-                material=complete_material,
-                coverage=coverage,
-            )
-            return self._finish(root, coverage)
-        raise ModelCapacityError("完整原始ASR及生成/核验预留超过模型容量；未拆段、截断或发送总结请求。")
+        if not self.fits(complete_prompt, complete_material):
+            raise ModelCapacityError("完整原始ASR及生成/核验预留超过模型容量；未拆段、截断或发送总结请求。")
+        self.plan([self._key(complete_prompt)])
+        self._preflight([complete_prompt])
+        root = self._run(complete_prompt, material=complete_material)
+        return self._finish(root, coverage)

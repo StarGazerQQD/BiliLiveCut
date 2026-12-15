@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { Activity, Cpu, HardDrive, ListTodo, Upload } from "lucide-react";
 import { useAction, useApi, type Row } from "@/api/client";
+import { useBackgroundJob } from "@/components/background-job";
 import {
   obj,
   rows,
@@ -241,7 +242,11 @@ export function UploadsPage() {
                         查看平台稿件
                       </ExternalLink>
                     ) : null}
-                    {/failed|retry/.test(text(item.status || item.stage)) && (
+                    {[
+                      "failed",
+                      "failed_retryable",
+                      "failed_permanent",
+                    ].includes(text(item.status || item.stage)) && (
                       <ConfirmButton
                         title="重试上传？"
                         description="如果平台结果不明确，请先核对稿件，避免重复投稿。"
@@ -414,7 +419,7 @@ export function LogsPage() {
 export function TrendsPage() {
   const [days, setDays] = useState("7");
   const query = useApi(`/api/trends?limit=100&days=${days}`, 30000);
-  const action = useAction();
+  const collect = useBackgroundJob("/api/trends/collect", "资料采集");
   const data = obj(query.data);
   return (
     <Page
@@ -428,12 +433,15 @@ export function TrendsPage() {
             id="trend-collect"
             title="立即采集资料"
             description="将联网采集并写入资料库，需要已启用相关配置。"
-            trigger={<Button disabled={action.isPending}>立即采集</Button>}
-            fields={[{ name: "topic", label: "关注主题（可选）" }]}
-            onSubmit={(body) =>
-              action.mutateAsync({ path: "/api/trends/collect", body })
+            trigger={
+              <Button disabled={collect.busy || data.enabled !== true}>
+                {data.enabled === false ? "采集未启用" : "立即采集"}
+              </Button>
             }
+            fields={[{ name: "topic", label: "关注主题（可选）" }]}
+            onSubmit={(body) => collect.submit(body)}
           />
+          {collect.feedback}
         </>
       }
     >
@@ -638,7 +646,10 @@ export function MonitorPage() {
   const query = useApi("/api/monitor", 10000);
   const models = useApi("/api/monitor/asr-models", 30000);
   const metrics = useApi("/api/monitor/asr-metrics", 10000);
-  const action = useAction();
+  const maintenance = useBackgroundJob(
+    "/api/monitor/disk-maintenance",
+    "磁盘维护",
+  );
   const data = obj(query.data);
   const disk = obj(data.disk);
   const memory = obj(data.memory);
@@ -653,12 +664,12 @@ export function MonitorPage() {
           <ConfirmButton
             title="执行磁盘维护？"
             description="将按现有保留策略清理符合条件的媒体文件。请先确认存储设置。"
-            onConfirm={() =>
-              action.mutateAsync({ path: "/api/monitor/disk-maintenance" })
-            }
+            disabled={maintenance.busy}
+            onConfirm={() => maintenance.submit()}
           >
             执行磁盘维护
           </ConfirmButton>
+          {maintenance.feedback}
         </>
       }
     >

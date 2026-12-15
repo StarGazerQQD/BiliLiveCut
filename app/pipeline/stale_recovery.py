@@ -6,24 +6,39 @@ from datetime import UTC, timedelta
 
 from loguru import logger
 from sqlalchemy import union
-from sqlmodel import or_, select
+from sqlmodel import Session, or_, select
 
 from app.core.config import settings
 from app.core.media_usage import media_reference_scope
 from app.db.entities import (
     ClipVariant,
+    FinalClip,
+    HighlightCandidate,
+    HighlightEvent,
     RawSegment,
     RenderStatus,
     SegmentTask,
     TaskStatus,
     UploadAttempt,
     UploadStatus,
+    UploadTask,
 )
 from app.db.entities import SegmentStatus as OldStatus
 from app.db.session import get_session
 from app.pipeline.lifecycle import now_utc
 from app.pipeline.recovery_budget import consume_recovery, has_saved_asr
 from app.pipeline.stage_result import enqueue_next, make_stage_key, record_queue_entry, release_lease
+from app.publishing.state_machine import (
+    PUBLISH_TASK_STAGES as _PUBLISH_STAGES,
+)
+from app.publishing.state_machine import (
+    begin_publish_write_transaction,
+    can_transition_clip,
+    can_transition_publish_segment,
+    can_transition_upload_task,
+    transition_clip_published,
+    transition_upload_task,
+)
 
 
 def resume_stage(failed_stage: str | None) -> str:
@@ -113,7 +128,7 @@ def recover_stale() -> None:
             # 发布任务特殊处理: 检查 UploadAttempt
             if task.stage == TaskStatus.PUBLISHING and task.clip_id is not None:
                 last_attempt = db.exec(
-                    select(UploadAttempt)
+                    select(UploadAttempt.attempt_token, UploadAttempt.status)
                     .where(
                         UploadAttempt.clip_id == task.clip_id,
                     )
@@ -341,16 +356,21 @@ def recover_stale_upload_attempts() -> int:
     threshold = datetime.now(UTC) - timedelta(seconds=settings.upload_attempt_stale_s)
 
     with get_session() as db:
-        if db.get_bind().dialect.name == "sqlite":
-            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        begin_publish_write_transaction(db)
         stale_attempts = db.exec(
-            select(UploadAttempt).where(
+            select(UploadTask, UploadAttempt)
+            .select_from(UploadAttempt)
+            .outerjoin(UploadTask, UploadTask.id == UploadAttempt.upload_task_id)
+            .where(
                 UploadAttempt.status.in_(["prepared", "in_progress"]),
             )
         ).all()
 
         recovered = 0
-        for attempt in stale_attempts:
+        for upload_task, attempt in stale_attempts:
+            if upload_task is not None and upload_task.clip_id != attempt.clip_id:
+                logger.error("投稿尝试关联冲突，保留超时现场 attempt_id={} task_id={}", attempt.id, upload_task.id)
+                continue
             activity = last_activity(db, attempt)
             if (
                 activity is None
@@ -364,9 +384,6 @@ def recover_stale_upload_attempts() -> int:
             attempt.error_type = "stale_timeout"
             attempt.error_message = f"Attempt stale after {settings.upload_attempt_stale_s}s"
             db.add(attempt)
-            from app.db.entities import UploadTask
-
-            upload_task = db.get(UploadTask, attempt.upload_task_id)
             if upload_task is not None and upload_task.publish_generation == attempt.publish_generation:
                 upload_task.status = attempt.status
                 upload_task.claimed_by = None
@@ -388,28 +405,84 @@ def recover_stale_upload_attempts() -> int:
     return recovered
 
 
+def publication_matches_task(db: Session, task: SegmentTask, clip: FinalClip) -> bool:
+    """兼容历史缺失关联，拒绝用明确冲突的回执结算其他候选或场次。"""
+    if task.clip_id != clip.id or task.candidate_id not in (None, clip.candidate_id):
+        return False
+    candidate = db.get(HighlightCandidate, clip.candidate_id)
+    if candidate is not None and task.session_id not in (0, candidate.session_id):
+        return False
+    segment = db.get(RawSegment, task.segment_id)
+    if task.event_id is not None:
+        event = db.get(HighlightEvent, task.event_id)
+        if event is None or event.candidate_id != clip.candidate_id or task.session_id not in (0, event.session_id):
+            return False
+        if segment is not None and segment.session_id != event.session_id:
+            return False
+        if event.segment_id is not None and event.segment_id != task.segment_id:
+            # 合并高光允许更换代表分段，两个分段都必须能核实属于同一场。
+            representative = db.get(RawSegment, event.segment_id)
+            if segment is None or representative is None or representative.session_id != event.session_id:
+                return False
+        if candidate is not None and candidate.session_id != event.session_id:
+            return False
+    return segment is None or (
+        task.session_id in (0, segment.session_id) and (candidate is None or segment.session_id == candidate.session_id)
+    )
+
+
+def complete_confirmed_publication(task: SegmentTask) -> bool:
+    """只结算当前成片的发布阶段，保留其他阶段失败和已取消的任务。"""
+    from app.pipeline.stage_result import mark_completed
+
+    if not can_transition_publish_segment(
+        task.stage,
+        TaskStatus.COMPLETED,
+        failed_stage=task.failed_stage,
+        claimed_by=task.claimed_by,
+        lease_token=task.lease_token,
+    ):
+        return False
+    if task.stage in {TaskStatus.FAILED, TaskStatus.TRANSIENT_FAILED} and task.failed_stage is not None:
+        # 已有成功证据，在同一事务内恢复发布阶段并完成，不再触发外部请求。
+        task.stage = resume_stage(task.failed_stage)
+        task.failed_stage = None
+    mark_completed(task)
+    enqueue_next(task, TaskStatus.COMPLETED)
+    return True
+
+
 @media_reference_scope()
 def sync_segment_task_from_attempt() -> int:
     """使用最新尝试或已确认成功的证据，同步上传、成片及全部相关发布任务。"""
-    from app.db.entities import ClipStatus, FinalClip, UploadTask
-    from app.pipeline.stage_result import enqueue_next, mark_completed, mark_failed
+    from app.db.entities import ClipStatus
+    from app.pipeline.stage_result import mark_failed
 
     synced = 0
     with get_session() as db:
-        pending = (
-            TaskStatus.PUBLISHING,
-            TaskStatus.QUEUED_FOR_PUBLISH,
-            TaskStatus.RENDERED,
-            TaskStatus.AWAITING_PUBLISH_CONFIRMATION,
-        )
+        # 与手动确认和领取上传使用同一写入边界，防止读取旧状态后覆盖新结果。
+        begin_publish_write_transaction(db)
+        publishing = SegmentTask.stage.in_(_PUBLISH_STAGES)
+        failed_publication = SegmentTask.stage.in_(
+            [TaskStatus.FAILED, TaskStatus.TRANSIENT_FAILED]
+        ) & SegmentTask.failed_stage.in_(_PUBLISH_STAGES)
         targets = union(
             select(SegmentTask.clip_id.label("clip_id")).where(
-                SegmentTask.stage.in_(pending), SegmentTask.clip_id.is_not(None)
+                or_(publishing, failed_publication), SegmentTask.clip_id.is_not(None)
             ),
             select(UploadTask.clip_id).where(
                 or_(
                     UploadTask.status != UploadStatus.SUCCESS,
-                    UploadTask.remote_id.is_(None),
+                    UploadTask.remote_id.is_(None)
+                    & select(UploadAttempt.id)
+                    .where(
+                        UploadAttempt.upload_task_id == UploadTask.id,
+                        UploadAttempt.publish_generation == UploadTask.publish_generation,
+                        UploadAttempt.status == UploadStatus.SUCCESS,
+                        UploadAttempt.remote_id.is_not(None),
+                        UploadAttempt.remote_id != "",
+                    )
+                    .exists(),
                     UploadTask.claimed_by.is_not(None),
                 )
             ),
@@ -429,36 +502,62 @@ def sync_segment_task_from_attempt() -> int:
             .scalar_subquery()
         )
         attempts = db.exec(
-            select(UploadAttempt).where(
+            select(FinalClip, UploadTask, UploadAttempt)
+            .select_from(UploadAttempt)
+            .outerjoin(FinalClip, FinalClip.id == UploadAttempt.clip_id)
+            .outerjoin(UploadTask, UploadTask.id == UploadAttempt.upload_task_id)
+            .where(
                 UploadAttempt.id.in_(select(latest).select_from(targets)),
                 UploadAttempt.status.in_(
                     [UploadStatus.SUCCESS, UploadStatus.RECONCILIATION_REQUIRED, "failed_permanent"]
                 ),
             )
         ).all()
-        for attempt in attempts:
-            upload = db.get(UploadTask, attempt.upload_task_id)
-            if upload is not None and upload.publish_generation == attempt.publish_generation:
-                upload.status = attempt.status
-                upload.remote_id = attempt.remote_id
-                upload.last_error = attempt.error_message
-                upload.claimed_by = None
-                db.add(upload)
-            if attempt.status == UploadStatus.SUCCESS:
-                clip = db.get(FinalClip, attempt.clip_id)
-                if clip is not None:
-                    clip.status = ClipStatus.PUBLISHED
+        for clip, upload, attempt in attempts:
+            if clip is None or upload is None or upload.clip_id != attempt.clip_id:
+                logger.warning("发布回执关联不一致，跳过恢复 attempt_id={} clip_id={}", attempt.id, attempt.clip_id)
+                continue
+            if clip is not None and clip.status == ClipStatus.PUBLISHED and attempt.status != UploadStatus.SUCCESS:
+                continue
+            if upload is not None and upload.publish_generation != attempt.publish_generation:
+                if attempt.status != UploadStatus.SUCCESS:
+                    continue
+            if attempt.status == UploadStatus.SUCCESS and clip is not None and clip.status != ClipStatus.PUBLISHED:
+                if can_transition_clip(clip.status, ClipStatus.PUBLISHED):
+                    transition_clip_published(clip)
                     db.add(clip)
+            if (
+                upload is not None
+                and upload.publish_generation == attempt.publish_generation
+                and (
+                    upload.status != attempt.status
+                    or (attempt.remote_id and upload.remote_id != attempt.remote_id)
+                    or upload.claimed_by
+                    or (attempt.status == UploadStatus.SUCCESS and upload.last_error)
+                )
+            ):
+                if can_transition_upload_task(upload.status, attempt.status):
+                    transition_upload_task(
+                        upload,
+                        attempt.status,
+                        remote_id=attempt.remote_id or upload.remote_id,
+                        last_error=attempt.error_message,
+                        clear_claim=True,
+                    )
+                    db.add(upload)
             tasks = db.exec(
                 select(SegmentTask).where(
                     SegmentTask.clip_id == attempt.clip_id,
-                    SegmentTask.stage.in_(pending),
+                    or_(publishing, failed_publication) if attempt.status == UploadStatus.SUCCESS else publishing,
                 )
             ).all()
             for task in tasks:
+                if not publication_matches_task(db, task, clip):
+                    logger.warning("发布回执与分段任务不匹配 task_id={} clip_id={}", task.id, clip.id)
+                    continue
                 if attempt.status == UploadStatus.SUCCESS:
-                    mark_completed(task)
-                    enqueue_next(task, TaskStatus.COMPLETED)
+                    if not complete_confirmed_publication(task):
+                        continue
                 elif attempt.status == UploadStatus.RECONCILIATION_REQUIRED:
                     if task.stage == TaskStatus.AWAITING_PUBLISH_CONFIRMATION:
                         continue

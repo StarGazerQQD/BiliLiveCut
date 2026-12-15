@@ -81,10 +81,35 @@ class JobManager:
         release = job_store.acquire_execution()
         try:
             jobs = await run_sync(lambda: list(job_store.iter_active_jobs()))
-            recovered = []
-            for job in jobs:
+            # 先隔离重复排队项。不可取消的外部操作在中断前可能已经执行。
+            reserved = {
+                (job["owner"], job["type"], job_store.operation_key(job))
+                for job in jobs
+                if job["status"] == "running" and not job["cancellable_while_running"]
+            }
+            recovered: list[JobData] = []
+            for job in sorted(
+                jobs,
+                key=lambda item: (
+                    item["status"] == "running" and not item["cancellable_while_running"],
+                    item["created_at"],
+                    item["id"],
+                ),
+            ):
                 recover = self._recoveries.get(job["type"], job_store.recover)
-                recovered.append(await run_sync(partial(recover, JobAttempt(job["id"], job["attempt"]))))
+                current = await run_sync(partial(recover, JobAttempt(job["id"], job["attempt"])))
+                if current["status"] != "queued":
+                    continue
+                key = job_store.operation_key(current)
+                identity = current["owner"], current["type"], key
+                if key and identity in reserved:
+                    attempt = JobAttempt(current["id"], current["attempt"])
+                    await run_sync(
+                        partial(job_store.fail, attempt, "升级恢复时发现重复作业，已阻止重复执行，请核对原作业")
+                    )
+                    continue
+                reserved.add(identity)
+                recovered.append(current)
         except BaseException:
             release()
             raise
@@ -93,8 +118,7 @@ class JobManager:
         self._stopping = False
         self._started = True
         for job in recovered:
-            if job["status"] == "queued":
-                self._schedule(job)
+            self._schedule(job)
 
     def request_stop(self) -> None:
         """先停止接单并通知可取消执行，广播不等待数据库锁。"""

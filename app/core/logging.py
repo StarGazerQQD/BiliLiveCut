@@ -184,8 +184,10 @@ def setup_logging() -> None:
     # 独立解释器不共享 Loguru 队列；每次启动独占文件，避免 Windows 轮转时互相占用。
     directory = logs_dir()
     _retain_file_logs(directory, [])
+    # Loguru 会把路径当成格式模板，用户选择的目录需要按字面值保留。
+    destination = str(directory / f"blc-{os.getpid()}-{uuid4().hex}.log")
     logger.add(
-        directory / f"blc-{os.getpid()}-{uuid4().hex}.log",
+        destination.replace("{", "{{").replace("}", "}}"),
         level="DEBUG",
         format=fmt,
         rotation="10 MB",

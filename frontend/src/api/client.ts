@@ -1,6 +1,21 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import { toast } from "sonner";
+import { obj } from "@/lib/data";
 import { authHeaders, expireAuth, refreshAuth, useAuth } from "./auth";
+import {
+  endpoint,
+  type EndpointInput,
+  type GetResponse,
+  type HttpMethod,
+  type PathsForMethod,
+  type ResponseOf,
+  type TypedGetUrl,
+} from "./command";
 import { eventsConnected } from "./events";
 import type { paths, components } from "./schema";
 
@@ -48,6 +63,14 @@ function message(data: unknown, status: number) {
   return status === 429 ? "请求频率过高，请稍后重试" : `请求失败（${status}）`;
 }
 
+export async function api<P extends TypedGetUrl>(
+  path: P,
+  options?: Omit<RequestInit, "method"> & { method?: "GET" },
+): Promise<GetResponse<P>>;
+export async function api<T = unknown>(
+  path: string,
+  options?: RequestInit,
+): Promise<T>;
 export async function api<T = unknown>(
   path: string,
   options: RequestInit = {},
@@ -132,6 +155,43 @@ export const send = <T = unknown>(
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
 
+export function typedRequest<
+  P extends keyof paths,
+  M extends HttpMethod & keyof paths[P],
+>(
+  template: P,
+  method: M,
+  params?: EndpointInput<paths[P][M]> & {
+    path?: Record<string, string | number>;
+    query?: Record<string, boolean | string | number | undefined | null>;
+    body?: unknown;
+  },
+  options: Omit<RequestInit, "method" | "body"> = {},
+): Promise<ResponseOf<P, M>> {
+  const built = (
+    endpoint as unknown as (
+      t: P,
+      m: M,
+      p?: unknown,
+    ) => { path: string; method: string; body?: unknown }
+  )(template, method, params);
+  return api<ResponseOf<P, M>>(built.path, {
+    ...options,
+    method: built.method,
+    ...(built.body !== undefined ? { body: JSON.stringify(built.body) } : {}),
+  });
+}
+
+export function useApi<P extends TypedGetUrl>(
+  path: P,
+  interval?: number | false,
+  enabled?: boolean,
+): UseQueryResult<GetResponse<P>, Error>;
+export function useApi<T = unknown>(
+  path: string,
+  interval?: number | false,
+  enabled?: boolean,
+): UseQueryResult<T, Error>;
 export function useApi<T = unknown>(
   path: string,
   interval: number | false = 5000,
@@ -160,6 +220,33 @@ export function useApi<T = unknown>(
   });
 }
 
+export function useTypedApi<P extends PathsForMethod<"get">>(
+  template: P,
+  params?: EndpointInput<paths[P]["get"]> & {
+    path?: Record<string, string | number>;
+    query?: Record<string, boolean | string | number | undefined | null>;
+  },
+  interval: number | false = 5000,
+  enabled = true,
+): UseQueryResult<ResponseOf<P, "get">, Error> {
+  const built = (
+    endpoint as unknown as (t: P, m: "get", p?: unknown) => { path: string }
+  )(template, "get", params);
+  return useApi<ResponseOf<P, "get">>(built.path, interval, enabled);
+}
+
+export function acceptedJobId(value: unknown): string | undefined {
+  const data = obj(value);
+  const job = obj(data.job);
+  const id = job.id ?? data.job_id;
+  return typeof id === "string" &&
+    (data.status === "accepted" ||
+      data.status === "queued" ||
+      job.status === "queued")
+    ? id
+    : undefined;
+}
+
 export function useAction() {
   const query = useQueryClient();
   return useMutation({
@@ -174,8 +261,15 @@ export function useAction() {
       success?: string;
     }) => send(path, method, body),
     retry: false,
-    onSuccess: (_result, variables) => {
-      toast.success(variables.success || "操作已完成");
+    onSuccess: (result, variables) => {
+      const data = obj(result);
+      if (data.status === "accepted" || acceptedJobId(result))
+        toast.info("后台作业已受理");
+      else if (typeof data.requested === "boolean" && "session_id" in data)
+        toast.info(
+          data.requested ? "场次处理请求已登记" : "本次未新增场次处理请求",
+        );
+      else toast.success(variables.success || "操作已完成");
       void query.invalidateQueries({ queryKey: ["api"] });
     },
     onError: (error) => toast.error(error.message),

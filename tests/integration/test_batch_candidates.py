@@ -29,6 +29,17 @@ def _candidate(cid: int) -> HighlightCandidate:
     )
 
 
+def test_approval_without_event_reports_conflict_before_enqueuing(temp_db: None) -> None:
+    from app.web.main import app
+
+    with get_session() as db:
+        db.add(_candidate(1))
+    with closing(TestClient(app, raise_server_exceptions=False)) as client:
+        response = client.post("/api/candidates/1/approve")
+        assert response.status_code == 409
+        assert "候选身份" in response.json()["detail"]
+
+
 def test_batch_publish_resolves_only_unambiguous_candidate_clip(temp_db: None) -> None:
     from app.web.main import app
 
@@ -83,14 +94,41 @@ def test_delete_excludes_competing_writer_through_reference_checks(temp_db: None
         assert db.get(HighlightCandidate, 1) is None
 
 
+def test_delete_detaches_terminal_task_and_removes_event_and_feedback(temp_db: None) -> None:
+    from app.db.entities import HighlightEvent, SegmentTask, ThresholdFeedback
+    from app.web.main import app
+
+    with get_session() as db:
+        db.add(_candidate(1))
+        db.flush()
+        db.add(HighlightEvent(id=7, candidate_id=1, session_id=1))
+        db.add(SegmentTask(id=2, session_id=1, segment_id=1, event_id=7, candidate_id=1, stage="awaiting_review"))
+        db.add(ThresholdFeedback(room_id=1, candidate_id=1, action="rejected", old_threshold=0.6, highlight_score=0.7))
+    with TestClient(app) as client:
+        assert client.delete("/api/candidates/1").status_code == 409
+        with get_session() as db:
+            task = db.get(SegmentTask, 2)
+            task.stage = "completed"
+            db.add(task)
+        assert client.delete("/api/candidates/1").status_code == 200
+    with get_session() as db:
+        task = db.get(SegmentTask, 2)
+        assert task.candidate_id is None and task.event_id is None and task.stage == "completed"
+        assert db.get(HighlightEvent, 7) is None and db.get(HighlightCandidate, 1) is None
+        assert db.get(ThresholdFeedback, 1) is None
+
+
 def test_delete_preserves_references_and_continues_with_unlinked_candidates(temp_db: None) -> None:
     from app.db.entities import HighlightEvent
     from app.web.main import app
+    from app.web.services.review_workflow import claim_event
 
     with get_session() as db:
         db.add_all([_candidate(cid) for cid in (1, 2, 3)])
         db.flush()
-        db.add(HighlightEvent(id=7, candidate_id=1, session_id=1))
+        claimed = HighlightEvent(id=7, candidate_id=1, session_id=1)
+        claim_event(claimed, "reviewer", "reviewer")
+        db.add(claimed)
         db.add(FinalClip(id=8, candidate_id=2, file_path="clip.mp4"))
     with TestClient(app) as client:
         response = client.delete("/api/candidates/1")

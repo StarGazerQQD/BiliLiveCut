@@ -1,6 +1,10 @@
 import { Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { FormField, type FieldSpec } from "@/components/workbench";
+import {
+  FormField,
+  numericValue,
+  type FieldSpec,
+} from "@/components/workbench";
 import { obj, rows, text } from "@/lib/data";
 import type { Row } from "@/api/client";
 
@@ -314,9 +318,14 @@ export function normalizeSchema(
     );
   }
   if (schema.type === "number" || schema.type === "integer") {
-    if (value === "" || !Number.isFinite(Number(value)))
-      throw new Error("数值配置必须为有效数字");
-    return Number(value);
+    if (
+      value === null &&
+      (raw.nullable === true ||
+        (Array.isArray(raw.anyOf) &&
+          raw.anyOf.some((entry) => obj(entry).type === "null")))
+    )
+      return null;
+    return numericValue(value, "数值配置", schema.type === "integer");
   }
   return value;
 }

@@ -7,11 +7,16 @@
 
 from __future__ import annotations
 
+import importlib.machinery
 import logging
+import os
+import sys
 from collections.abc import Sequence
 from datetime import datetime as _dt
 from functools import lru_cache
+from importlib.util import find_spec, module_from_spec, spec_from_loader
 from math import isfinite
+from pathlib import Path
 from typing import Any, TypedDict
 
 from rapidfuzz.distance import Levenshtein
@@ -30,28 +35,123 @@ class ClusterItem(TypedDict, total=False):
 _logger = logging.getLogger(__name__)
 
 
-# C: Aho-Corasick、字符 bigram、余弦相似度和梗词计数。
-try:
-    from app.accelerators._c_speedups import (
-        danmaku_sentiment_statistics as _native_sentiment_statistics,
-    )
-    from app.accelerators._c_speedups import (  # type: ignore[import]
-        fast_aho_has_match,
-        fast_ahocorasick_build,
-        fast_ahocorasick_search,
-        fast_char_bigrams,
-        fast_cosine_similarity,
-        fast_meme_count,
-    )
-    from app.accelerators._c_speedups import (
-        fast_match_keywords as _uncached_match_keywords,
-    )
+def _find_windows_abi3_pyd() -> Path | None:
+    """在 Windows Python 3.11+ 下定位 ``_rust_speedups.abi3.pyd`` 单二进制跨版本产物。"""
+    if sys.platform != "win32" or sys.version_info < (3, 11):
+        return None
+    pkg = sys.modules.get("app.accelerators")
+    search_paths = getattr(pkg, "__path__", None) or [str(Path(__file__).resolve().parent)]
+    for entry in search_paths:
+        candidate = Path(entry) / "_rust_speedups.abi3.pyd"
+        if candidate.is_file():
+            return candidate
+    return None
 
-    _BACKEND = "C"
-    _logger.info("加速模块(C): 已加载 app.accelerators._c_speedups")
-except ModuleNotFoundError as exc:
-    if exc.name != "app.accelerators._c_speedups":
+
+def _load_windows_abi3_module(binary_path: Path) -> Any:
+    """使用标准扩展加载器载入 ``_rust_speedups.abi3.pyd`` 并注册至 ``sys.modules``。"""
+    fullname = "app.accelerators._rust_speedups"
+    loader = importlib.machinery.ExtensionFileLoader(fullname, str(binary_path))
+    spec = spec_from_loader(fullname, loader)
+    if spec is None:
+        raise ImportError(f"无法为 {binary_path} 创建扩展模块规范")
+    module = module_from_spec(spec)
+    sys.modules[fullname] = module
+    try:
+        loader.exec_module(module)
+    except Exception:
+        sys.modules.pop(fullname, None)
         raise
+    pkg = sys.modules.get("app.accelerators")
+    if pkg is not None:
+        pkg._rust_speedups = module
+    return module
+
+
+_REQUIRED_EXPORTS = """
+    fast_aho_has_match fast_ahocorasick_build fast_ahocorasick_search fast_char_bigrams
+    fast_cosine_similarity fast_meme_count fast_match_keywords danmaku_sentiment_statistics
+    representative_danmaku_statistics normalize_asr_text normalize_asr_with_indexes interval_conflicts
+    audio_bucket_indices consecutive_repeat_details review_text_statistics pcm16_statistics
+    pcm16_waveform_peaks PcmStreamAccumulator grayscale_frame_metrics batch_grayscale_frame_metrics
+    unpack_bilibili_danmaku_frames render_danmaku_ass_content audio_peak_offsets find_silence_ranges
+    robust_relative_uplift danmaku_text_features danmaku_baseline_rate danmaku_center_weighted_rate
+    detect_hotspot_ticks_soa group_srt_blocks cluster_similarity_matrix cluster_candidate_groups
+    cluster_groups novelty_features novelty_from_features text_novelty set_native_max_threads get_native_max_threads
+""".split()
+
+
+def _native_incompatibility(module: object) -> str | None:
+    if getattr(module, "BLC_API_VERSION", None) != 1:
+        return "业务接口版本不匹配"
+    for symbol in _REQUIRED_EXPORTS:
+        if not callable(getattr(module, symbol, None)):
+            return f"缺少可调用接口 {symbol}"
+    return None
+
+
+# 统一 Rust 原生扩展（PyO3 abi3-py311 稳定 ABI）：承载全部文本匹配、精确重复检测（静态链接 libsais）、
+# 音频数值/基线/SRT、Unicode ASR 规范化、词项新颖度、代表弹幕统计、灰度图像指标、弹幕 ASS 排版与有界 rayon 并行核。
+_rust_origin: str | None = None
+try:
+    _rust_spec = find_spec("app.accelerators._rust_speedups")
+except ModuleNotFoundError as exc:
+    if exc.name != "app.accelerators._rust_speedups":
+        raise
+    _rust_spec = None
+
+if _rust_spec is not None and Path(_rust_spec.origin or "").name.lower() not in {
+    "_rust_speedups.pyd",
+    "_rust_speedups.so",
+}:
+    import app.accelerators._rust_speedups as _rust_backend  # type: ignore[import]
+
+    _rust_origin = str(_rust_spec.origin or "")
+else:
+    _win_abi3 = _find_windows_abi3_pyd()
+    if _win_abi3 is not None:
+        _rust_backend = _load_windows_abi3_module(_win_abi3)
+        _rust_origin = str(_win_abi3)
+    else:
+        _rust_backend = None
+        if _rust_spec is not None:
+            _logger.warning("忽略缺少 Python ABI 标识的旧 Rust 扩展，请用当前解释器重新构建")
+        else:
+            _logger.info("加速模块(Rust): 使用 Python 参考实现")
+
+if _rust_backend is not None:
+    _reason = _native_incompatibility(_rust_backend)
+    if _reason:
+        _logger.warning("忽略旧扩展 %s，%s，使用 Python 参考实现，请重新构建", _rust_origin, _reason)
+        _rust_backend = None
+        _rust_origin = None
+    else:
+        _logger.info("加速模块(Rust): 已加载 %s", _rust_origin)
+
+
+def get_native_abi_info() -> dict[str, Any]:
+    """返回当前加载的原生加速后端 ABI 与产物诊断信息。"""
+    origin_name = Path(_rust_origin).name if _rust_origin else None
+    is_abi3_named = bool(origin_name and (".abi3." in origin_name.lower()))
+    return {
+        "backend": "Rust" if _rust_backend is not None else "python",
+        "origin": _rust_origin,
+        "artifact_name": origin_name,
+        "abi3_named": is_abi3_named,
+        "python_version": f"{sys.version_info.major}.{sys.version_info.minor}",
+    }
+
+
+if _rust_backend is not None:
+    _native_sentiment_statistics = _rust_backend.danmaku_sentiment_statistics
+    fast_aho_has_match = _rust_backend.fast_aho_has_match
+    fast_ahocorasick_build = _rust_backend.fast_ahocorasick_build
+    fast_ahocorasick_search = _rust_backend.fast_ahocorasick_search
+    fast_char_bigrams = _rust_backend.fast_char_bigrams
+    fast_cosine_similarity = _rust_backend.fast_cosine_similarity
+    fast_meme_count = _rust_backend.fast_meme_count
+    _uncached_match_keywords = _rust_backend.fast_match_keywords
+else:
     from app.accelerators.python_fallback.speedups import (  # type: ignore[no-redef]
         fast_aho_has_match,
         fast_ahocorasick_build,
@@ -63,49 +163,6 @@ except ModuleNotFoundError as exc:
     from app.accelerators.python_fallback.speedups import (
         fast_match_keywords as _uncached_match_keywords,
     )
-
-    _BACKEND = "python"
-    _logger.info("加速模块(C): 使用 Python 参考实现")
-
-
-# Cython: PCM、文本新颖度、音频峰值/静音、稳健滚动基线、弹幕基线和 SRT 组装。
-try:
-    import app.accelerators._cython_speedups as _cython_backend  # type: ignore[import]
-
-    _CYTHON_BACKEND = "Cython"
-    _logger.info("加速模块(Cython): 已加载 app.accelerators._cython_speedups")
-except ModuleNotFoundError as exc:
-    if exc.name != "app.accelerators._cython_speedups":
-        raise
-    _cython_backend = None
-    _CYTHON_BACKEND = "python"
-    _logger.info("加速模块(Cython): 使用 Python 参考实现")
-
-
-# C++17: 独立的精确重复检测内核；只接收 Unicode 文本，不接触设备。
-try:
-    import app.accelerators._repeat_speedups as _repeat_backend  # type: ignore[import]
-
-    _logger.info("加速模块(C++): 已加载 app.accelerators._repeat_speedups")
-except ModuleNotFoundError as exc:
-    if exc.name != "app.accelerators._repeat_speedups":
-        raise
-    _repeat_backend = None
-    _logger.info("加速模块(C++): 使用 Python 重复检测参考实现")
-
-
-# Rust: rayon 聚类矩阵、并查集/簇内统计与弹幕文本特征。
-try:
-    import app.accelerators._rust_speedups as _rust_backend  # type: ignore[import]
-
-    _RUST_BACKEND = "Rust+rayon"
-    _logger.info("加速模块(Rust): 已加载 app.accelerators._rust_speedups")
-except ModuleNotFoundError as exc:
-    if exc.name != "app.accelerators._rust_speedups":
-        raise
-    _rust_backend = None
-    _RUST_BACKEND = "python"
-    _logger.info("加速模块(Rust): 使用 Python 参考实现")
 
 
 @lru_cache(maxsize=8)
@@ -130,7 +187,7 @@ def danmaku_sentiment_statistics(texts: list[str], memes: Sequence[str]) -> tupl
     if not texts:
         return 0, 0, 0
     memes = tuple(memes)
-    if _BACKEND == "C":
+    if _rust_backend is not None:
         automaton = (
             _keyword_automaton(memes)
             if len(memes) <= 64 and sum(map(len, memes)) <= 512
@@ -155,7 +212,7 @@ def levenshtein_distance(a: str, b: str) -> int:
 
 
 def _float64_contiguous(values: Sequence[float]) -> Any:
-    """把数值序列转换为 Cython ``double[::1]`` 所需的连续缓冲区。"""
+    """把数值序列转换为原生 Buffer Protocol 所需的连续 float64 缓冲区。"""
     import numpy as np
 
     return np.ascontiguousarray(values, dtype=np.float64)
@@ -165,23 +222,23 @@ def representative_danmaku_statistics(
     messages: Sequence[str | None], reaction_words: set[str], humor_words: tuple[str, ...]
 ) -> list[tuple[str, str, int, int, float, float, float]]:
     """一次生成代表弹幕排序所需的全部稳定统计。"""
-    if _cython_backend is None:
+    if _rust_backend is None:
         return _fallback_round2.representative_danmaku_statistics(messages, reaction_words, humor_words)
-    return _cython_backend.representative_danmaku_statistics(messages, reaction_words, humor_words)
+    return _rust_backend.representative_danmaku_statistics(messages, reaction_words, humor_words)
 
 
 def normalize_asr_text(text: str) -> str:
     """执行保留 Unicode 语义的 ASR 规范化。"""
-    if _cython_backend is None:
+    if _rust_backend is None:
         return _fallback_round2.normalize_asr_text(text)
-    return _cython_backend.normalize_asr_text(text)
+    return _rust_backend.normalize_asr_text(text)
 
 
 def normalize_asr_with_indexes(text: str) -> tuple[str, list[int]]:
     """规范化 ASR 文本并返回精确原文位置。"""
-    if _cython_backend is None:
+    if _rust_backend is None:
         return _fallback_round2.normalize_asr_with_indexes(text)
-    return _cython_backend.normalize_asr_with_indexes(text)
+    return _rust_backend.normalize_asr_with_indexes(text)
 
 
 def interval_conflicts(
@@ -193,16 +250,16 @@ def interval_conflicts(
     iou_threshold: float,
 ) -> bool:
     """检查候选与已选区间，时间对象和业务排序由调用方处理。"""
-    if _cython_backend is None:
-        return _fallback_round2.interval_conflicts(peak, start, end, selected, cooldown_s, iou_threshold)
-    return _cython_backend.interval_conflicts(peak, start, end, selected, cooldown_s, iou_threshold)
+    if _rust_backend is not None:
+        return bool(_rust_backend.interval_conflicts(peak, start, end, selected, cooldown_s, iou_threshold))
+    return _fallback_round2.interval_conflicts(peak, start, end, selected, cooldown_s, iou_threshold)
 
 
 def audio_bucket_indices(times: Sequence[float], duration_s: float, bucket_s: float, count: int) -> list[list[int]]:
     """为主机端 RMS 数组构建稳定分桶索引。"""
-    if _cython_backend is None:
-        return _fallback_round2.audio_bucket_indices(times, duration_s, bucket_s, count)
-    return _cython_backend.audio_bucket_indices(_float64_contiguous(times), duration_s, bucket_s, count)
+    if _rust_backend is not None:
+        return _rust_backend.audio_bucket_indices(_float64_contiguous(times), duration_s, bucket_s, count)
+    return _fallback_round2.audio_bucket_indices(times, duration_s, bucket_s, count)
 
 
 def consecutive_repeat_details(text: str) -> tuple[int, int, int]:
@@ -211,23 +268,132 @@ def consecutive_repeat_details(text: str) -> tuple[int, int, int]:
         raise TypeError("text 必须是 str")
     if len(text) < 3:
         return 0, 0, 0
-    if _repeat_backend is None:
+    if _rust_backend is None:
         return _fallback_round2.consecutive_repeat_details(text)
-    return _repeat_backend.consecutive_repeat_details(text)
+    return _rust_backend.consecutive_repeat_details(text)
 
 
 def review_text_statistics(text: str, hotwords: list[str] | None = None) -> tuple[int, int, str | None]:
     """返回复核所需的字符计数及首个热词冲突。"""
-    if _cython_backend is None:
+    if _rust_backend is None:
         return _fallback_round2.review_text_statistics(text, hotwords)
-    return _cython_backend.review_text_statistics(text, hotwords)
+    return _rust_backend.review_text_statistics(text, hotwords)
 
 
 def pcm16_statistics(raw: bytes) -> tuple[int, int, int]:
     """在独立 CPU 内核中汇总 PCM16，不接收设备张量或执行文件 I/O。"""
-    if _cython_backend is None:
-        return _fallback_round2.pcm16_statistics(raw)
-    return _cython_backend.pcm16_statistics(raw)
+    if _rust_backend is not None:
+        return _rust_backend.pcm16_statistics(raw)
+    return _fallback_round2.pcm16_statistics(raw)
+
+
+def pcm16_waveform_peaks(raw: bytes, resolution: int) -> list[float]:
+    """单遍扫描内存 PCM16 缓冲区并按分辨率提取归一化波形峰值。"""
+    if _rust_backend is not None:
+        return _rust_backend.pcm16_waveform_peaks(raw, resolution)
+    return _fallback_round2.pcm16_waveform_peaks(raw, resolution)
+
+
+def create_pcm_stream_accumulator(hop_samples: int) -> Any:
+    """创建支持任意分块输入的面向过程流式 PCM16 帧能量累加器。"""
+    if _rust_backend is not None:
+        return _rust_backend.PcmStreamAccumulator(hop_samples)
+    return _fallback_round2.PcmStreamAccumulator(hop_samples)
+
+
+def grayscale_frame_metrics(pixels: bytes, width: int, height: int) -> tuple[float, float]:
+    """单遍计算 8-bit 灰度裸帧的平均亮度与 3×3 拉普拉斯清晰度方差。"""
+    if _rust_backend is not None:
+        return _rust_backend.grayscale_frame_metrics(pixels, width, height)
+    return _fallback_round2.grayscale_frame_metrics(pixels, width, height)
+
+
+def batch_grayscale_frame_metrics(raw_stream: bytes, width: int, height: int) -> list[tuple[float, float]]:
+    """批量计算连续 8-bit 灰度裸帧流的平均亮度与 3×3 拉普拉斯清晰度方差。"""
+    if _rust_backend is not None:
+        return _rust_backend.batch_grayscale_frame_metrics(raw_stream, width, height)
+    return _fallback_round2.batch_grayscale_frame_metrics(raw_stream, width, height)
+
+
+def unpack_bilibili_danmaku_frames(
+    data: bytes,
+    expand_fn: Any,
+    *,
+    depth: int = 0,
+    max_frame_bytes: int = 8 * 1024 * 1024,
+    max_decode_bytes: int = 16 * 1024 * 1024,
+    max_decode_packets: int = 10_000,
+    max_decode_depth: int = 8,
+    filter_persistable: bool = False,
+) -> list[tuple[int, Any]]:
+    """按 B 站 WebSocket 协议头有界拆解复合帧，支持可选的可持久化命令字节预筛。"""
+    if _rust_backend is not None:
+        return _rust_backend.unpack_bilibili_danmaku_frames(
+            data,
+            expand_fn,
+            depth=depth,
+            max_frame_bytes=max_frame_bytes,
+            max_decode_bytes=max_decode_bytes,
+            max_decode_packets=max_decode_packets,
+            max_decode_depth=max_decode_depth,
+            filter_persistable=filter_persistable,
+        )
+    return _fallback_round2.unpack_bilibili_danmaku_frames(
+        data,
+        expand_fn,
+        depth=depth,
+        max_frame_bytes=max_frame_bytes,
+        max_decode_bytes=max_decode_bytes,
+        max_decode_packets=max_decode_packets,
+        max_decode_depth=max_decode_depth,
+        filter_persistable=filter_persistable,
+    )
+
+
+def render_danmaku_ass_content(
+    offsets_s: Sequence[float],
+    texts: Sequence[str | None],
+    duration: float,
+    width: int,
+    height: int,
+    mode: str,
+    font_size_opt: int,
+    max_lines: int,
+    color_hex: str,
+    opacity: float,
+    lifetime: float,
+    max_text: int = 120,
+) -> str | None:
+    """面向过程单遍生成完整 ASS 弹幕文件内容；无可见事件时返回 ``None``。"""
+    if _rust_backend is not None:
+        return _rust_backend.render_danmaku_ass_content(
+            offsets_s,
+            texts,
+            duration,
+            width,
+            height,
+            mode,
+            font_size_opt,
+            max_lines,
+            color_hex,
+            opacity,
+            lifetime,
+            max_text,
+        )
+    return _fallback_round2.render_danmaku_ass_content(
+        offsets_s,
+        texts,
+        duration,
+        width,
+        height,
+        mode,
+        font_size_opt,
+        max_lines,
+        color_hex,
+        opacity,
+        lifetime,
+        max_text,
+    )
 
 
 def audio_peak_offsets(
@@ -239,15 +405,15 @@ def audio_peak_offsets(
     min_prominence: float = 0.15,
 ) -> list[float]:
     """选择按能量排序且彼此分离的局部峰值。"""
-    if _cython_backend is None:
-        return _fallback_round2.audio_peak_offsets(times, rms, limit, min_distance_s, min_prominence)
-    return _cython_backend.audio_peak_offsets(
-        _float64_contiguous(times),
-        _float64_contiguous(rms),
-        limit,
-        min_distance_s,
-        min_prominence,
-    )
+    if _rust_backend is not None:
+        return _rust_backend.audio_peak_offsets(
+            _float64_contiguous(times),
+            _float64_contiguous(rms),
+            limit,
+            min_distance_s,
+            min_prominence,
+        )
+    return _fallback_round2.audio_peak_offsets(times, rms, limit, min_distance_s, min_prominence)
 
 
 def find_silence_ranges(
@@ -258,22 +424,22 @@ def find_silence_ranges(
     min_silence_s: float = 0.3,
 ) -> list[tuple[float, float]]:
     """从 RMS 包络中提取连续静音区间。"""
-    if _cython_backend is None:
-        return _fallback_round2.find_silence_ranges(times, rms, threshold_ratio, min_silence_s)
-    return _cython_backend.find_silence_ranges(
-        _float64_contiguous(times),
-        _float64_contiguous(rms),
-        threshold_ratio,
-        min_silence_s,
-    )
+    if _rust_backend is not None:
+        return _rust_backend.find_silence_ranges(
+            _float64_contiguous(times),
+            _float64_contiguous(rms),
+            threshold_ratio,
+            min_silence_s,
+        )
+    return _fallback_round2.find_silence_ranges(times, rms, threshold_ratio, min_silence_s)
 
 
 def robust_relative_uplift(current: float, history: Sequence[float]) -> float:
     """按当前场次历史计算稳健相对增幅。"""
-    if _cython_backend is None:
-        return _fallback_round2.robust_relative_uplift(current, history)
     values = history if isinstance(history, (list, tuple)) else _float64_contiguous(history)
-    return _cython_backend.robust_relative_uplift(current, values)
+    if _rust_backend is not None:
+        return float(_rust_backend.robust_relative_uplift(current, values))
+    return _fallback_round2.robust_relative_uplift(current, history)
 
 
 def danmaku_text_features(
@@ -296,13 +462,126 @@ def danmaku_text_features(
     return repetition, intensity, high_emotion, tuple(representatives)
 
 
-def danmaku_baseline_rate(ts_seconds: list[float], bucket_s: float = 10.0) -> tuple[float, int]:
+def danmaku_baseline_rate(ts_seconds: Sequence[float], bucket_s: float = 10.0) -> tuple[float, int]:
     """按固定秒数分桶并返回弹幕速率中位数和样本总数。"""
     if len(ts_seconds) < 10:
         return 0.0, 0
-    if _cython_backend is None:
-        return _fallback_round2.danmaku_baseline_rate(ts_seconds, bucket_s)
-    return _cython_backend.danmaku_baseline_rate(ts_seconds, bucket_s)
+    if _rust_backend is not None:
+        return _rust_backend.danmaku_baseline_rate(ts_seconds, bucket_s)
+    return _fallback_round2.danmaku_baseline_rate(list(ts_seconds), bucket_s)
+
+
+def danmaku_center_weighted_rate(
+    offsets_s: Sequence[float],
+    values: Sequence[float],
+    center_s: float,
+    window_seconds: float,
+    radius_s: float = 30.0,
+    peak_weight: float = 3.0,
+) -> float:
+    """计算高光候选窗口中心分段线性加权弹幕速率。"""
+    if _rust_backend is not None:
+        return float(
+            _rust_backend.danmaku_center_weighted_rate(
+                offsets_s,
+                values,
+                center_s,
+                window_seconds,
+                radius_s,
+                peak_weight,
+            )
+        )
+    return _fallback_round2.danmaku_center_weighted_rate(
+        offsets_s,
+        values,
+        center_s,
+        window_seconds,
+        radius_s,
+        peak_weight,
+    )
+
+
+def detect_hotspot_ticks_soa(
+    valid_mask: Sequence[int],
+    dm_count: Sequence[float],
+    dm_users: Sequence[float],
+    dm_rep: Sequence[float],
+    dm_int: Sequence[float],
+    dm_emo: Sequence[float],
+    rep_msg_ids: Sequence[Sequence[int]],
+    msg_vocab_size: int,
+    aud_mean: Sequence[float],
+    aud_peak: Sequence[float],
+    aud_chg: Sequence[float],
+    aud_sil: Sequence[float],
+    aud_loc: Sequence[float],
+    sv_int: Sequence[float],
+    asr_texts: Sequence[str | None],
+    asr_kw: Sequence[float],
+    asr_rate: Sequence[float],
+    trend: Sequence[float],
+    baseline_count: int,
+    tick_count: int,
+    min_baseline_buckets: int,
+    detection_threshold: float,
+) -> list[
+    tuple[
+        tuple[int, int],
+        tuple[float | None, float | None, float | None, float | None, float | None],
+        tuple[float, float, float, float, float],
+        tuple[float, float, float],
+    ]
+]:
+    """执行面向过程 SoA 列式热点 tick 扫描，仅返回超过触发阈值的 tick 特征行。"""
+    if _rust_backend is not None:
+        return _rust_backend.detect_hotspot_ticks_soa(
+            valid_mask,
+            dm_count,
+            dm_users,
+            dm_rep,
+            dm_int,
+            dm_emo,
+            rep_msg_ids,
+            msg_vocab_size,
+            aud_mean,
+            aud_peak,
+            aud_chg,
+            aud_sil,
+            aud_loc,
+            sv_int,
+            asr_texts,
+            asr_kw,
+            asr_rate,
+            trend,
+            baseline_count,
+            tick_count,
+            min_baseline_buckets,
+            detection_threshold,
+        )
+    return _fallback_round2.detect_hotspot_ticks_soa(
+        valid_mask,
+        dm_count,
+        dm_users,
+        dm_rep,
+        dm_int,
+        dm_emo,
+        rep_msg_ids,
+        msg_vocab_size,
+        aud_mean,
+        aud_peak,
+        aud_chg,
+        aud_sil,
+        aud_loc,
+        sv_int,
+        asr_texts,
+        asr_kw,
+        asr_rate,
+        trend,
+        baseline_count,
+        tick_count,
+        min_baseline_buckets,
+        detection_threshold,
+    )
 
 
 def group_srt_blocks(
@@ -315,24 +594,24 @@ def group_srt_blocks(
     duration_s: float | None = None,
 ) -> str:
     """把词级条目聚合为 SRT 字幕块。"""
-    if _cython_backend is None:
-        return _fallback_round2.group_srt_blocks(
-            words,
-            max_chars,
-            min_display_ms,
-            max_display_ms,
-            line_gap_ms,
-            duration_s=duration_s,
+    if _rust_backend is not None:
+        return str(
+            _rust_backend.group_srt_blocks(
+                words,
+                max_chars,
+                min_display_ms,
+                max_display_ms,
+                line_gap_ms,
+                duration_s=duration_s,
+            )
         )
-    return str(
-        _cython_backend.group_srt_blocks(
-            words,
-            max_chars,
-            min_display_ms,
-            max_display_ms,
-            line_gap_ms,
-            duration_s=duration_s,
-        )
+    return _fallback_round2.group_srt_blocks(
+        words,
+        max_chars,
+        min_display_ms,
+        max_display_ms,
+        line_gap_ms,
+        duration_s=duration_s,
     )
 
 
@@ -380,8 +659,6 @@ def cluster_similarity_matrix(items: list[ClusterItem]) -> list[list[float]]:
         except UnicodeEncodeError:
             return _fallback_round2.cluster_similarity_matrix(items)
 
-    if _cython_backend is not None:
-        return _cython_backend.cluster_similarity_matrix(items)
     return _fallback_round2.cluster_similarity_matrix(items)
 
 
@@ -412,54 +689,90 @@ def cluster_groups(matrix: list[list[float]], threshold: float) -> list[tuple[in
 
 def novelty_features(text: str) -> tuple[set[str], set[str]]:
     """抽取滚动检测可复用的词项和实体，不保留全局文本缓存。"""
-    if _cython_backend is None:
+    if _rust_backend is None:
         return _fallback_round2.novelty_features(text)
-    return _cython_backend.novelty_features(text)
+    return _rust_backend.novelty_features(text)
 
 
 def novelty_from_features(
     left: set[str], right: set[str], entities: set[str], baseline_entities: set[str]
 ) -> tuple[float, float, float]:
     """计算已提取集合之间的新颖度。"""
-    if _cython_backend is None:
+    if _rust_backend is None:
         return _fallback_round2.novelty_from_features(left, right, entities, baseline_entities)
-    return _cython_backend.novelty_from_features(left, right, entities, baseline_entities)
+    return _rust_backend.novelty_from_features(left, right, entities, baseline_entities)
 
 
 def text_novelty(current: str, baseline: str, *, include_entities: bool = True) -> tuple[float, float, float | None]:
     """提取文本词项并计算新颖度；证据生成可明确跳过不需要的实体统计。"""
-    if _cython_backend is None:
+    if _rust_backend is None:
         return _fallback_round2.text_novelty(current, baseline, include_entities=include_entities)
-    return _cython_backend.text_novelty(current, baseline, include_entities=include_entities)
+    return _rust_backend.text_novelty(current, baseline, include_entities=include_entities)
+
+
+def _host_parallelism() -> int:
+    return max(1, os.cpu_count() or 1)
+
+
+def _initial_fallback_threads() -> int:
+    raw = os.environ.get("BLC_NATIVE_THREADS", "").strip()
+    if not raw:
+        return 0
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return 0
+    if parsed <= 0:
+        return 0
+    return max(1, min(parsed, _host_parallelism()))
+
+
+_fallback_max_threads: int = _initial_fallback_threads()
+
+
+def set_native_max_threads(threads: int) -> int:
+    """设置原生并行计算的最大工作线程数（``0`` 表示恢复跟随宿主可用核数）。"""
+    global _fallback_max_threads
+    if isinstance(threads, bool) or not isinstance(threads, int) or threads < 0:
+        raise ValueError("threads 必须是非负整数")
+    host = _host_parallelism()
+    _fallback_max_threads = 0 if threads == 0 else max(1, min(threads, host))
+    if _rust_backend is not None and hasattr(_rust_backend, "set_native_max_threads"):
+        return int(_rust_backend.set_native_max_threads(threads))
+    return host if _fallback_max_threads == 0 else _fallback_max_threads
+
+
+def get_native_max_threads() -> int:
+    """返回当前生效的原生并行计算线程上限。"""
+    if _rust_backend is not None and hasattr(_rust_backend, "get_native_max_threads"):
+        return int(_rust_backend.get_native_max_threads())
+    host = _host_parallelism()
+    return host if _fallback_max_threads == 0 else max(1, min(_fallback_max_threads, host))
 
 
 def get_backend() -> str:
-    """返回文本匹配后端：``C`` 或 ``python``。"""
-    return _BACKEND
+    """返回文本匹配后端：``Rust`` 或 ``python``。"""
+    return "Rust" if _rust_backend is not None else "python"
 
 
 def get_cython_backend() -> str:
-    """返回数值与字幕热点后端：``Cython`` 或 ``python``。"""
-    return _CYTHON_BACKEND
+    """返回数值、文本与字幕热点后端：``Rust`` 或 ``python``。"""
+    return "Rust" if _rust_backend is not None else "python"
 
 
 def get_repeat_backend() -> str:
-    """返回精确重复检测后端：``C++`` 或 ``python``。"""
-    return "C++" if _repeat_backend is not None else "python"
+    """返回精确重复检测后端：``Rust`` 或 ``python``。"""
+    return "Rust" if _rust_backend is not None else "python"
 
 
 def get_rust_backend() -> str:
     """返回并行聚类与弹幕文本后端：``Rust+rayon`` 或 ``python``。"""
-    return _RUST_BACKEND
+    return "Rust+rayon" if _rust_backend is not None else "python"
 
 
 def get_cluster_backend() -> str:
     """返回聚类矩阵实际后端。"""
-    if _rust_backend is not None:
-        return "Rust+rayon"
-    if _cython_backend is not None:
-        return "Cython"
-    return "python"
+    return "Rust+rayon" if _rust_backend is not None else "python"
 
 
 __all__ = [
@@ -469,19 +782,24 @@ __all__ = [
     "novelty_features",
     "novelty_from_features",
     "audio_bucket_indices",
+    "batch_grayscale_frame_metrics",
     "normalize_asr_text",
     "normalize_asr_with_indexes",
     "cluster_candidate_groups",
     "levenshtein_distance",
     "cluster_groups",
+    "create_pcm_stream_accumulator",
     "text_novelty",
     "pcm16_statistics",
+    "pcm16_waveform_peaks",
     "consecutive_repeat_details",
     "review_text_statistics",
     "audio_peak_offsets",
     "cluster_similarity_matrix",
     "danmaku_baseline_rate",
+    "danmaku_center_weighted_rate",
     "danmaku_text_features",
+    "detect_hotspot_ticks_soa",
     "fast_aho_has_match",
     "fast_ahocorasick_build",
     "fast_ahocorasick_search",
@@ -493,8 +811,13 @@ __all__ = [
     "get_backend",
     "get_cluster_backend",
     "get_cython_backend",
+    "get_native_max_threads",
     "get_rust_backend",
     "get_repeat_backend",
+    "grayscale_frame_metrics",
     "group_srt_blocks",
+    "render_danmaku_ass_content",
     "robust_relative_uplift",
+    "set_native_max_threads",
+    "unpack_bilibili_danmaku_frames",
 ]

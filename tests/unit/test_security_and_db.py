@@ -259,10 +259,10 @@ class TestDatabaseForeignKeys:
             db.rollback()
 
     def test_schema_version_is_current(self) -> None:
-        """当前数据库使用 Schema v6。"""
+        """当前数据库使用 Schema v7。"""
         from app.db.schema import CURRENT_SCHEMA_VERSION
 
-        assert CURRENT_SCHEMA_VERSION == 6
+        assert CURRENT_SCHEMA_VERSION == 7
 
     @pytest.mark.parametrize("created_by", ["0.1.17.2-alpha", "9.0.0-alpha", ""])
     def test_schema_accepts_same_format_and_preserves_creation_version(self, temp_db: None, created_by: str) -> None:

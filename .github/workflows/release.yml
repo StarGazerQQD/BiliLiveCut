@@ -1,5 +1,5 @@
 # BiliLiveCut Release 工作流
-# 触发: 推送 v* 标签 (如 v0.2.0.2-Alpha)
+# 触发: 推送 v* 标签 (如 v0.2.0.3-Alpha)
 #   1) 全量测试 + release_audit
 #   2) 构建源码包 (sdist + wheel)
 #   3) 构建 Payload + 契约验证
@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "发布 tag 名称 (如 v0.2.0.2-Alpha, 必须 v* 格式且指向当前 SHA)"
+        description: "发布 tag 名称 (如 v0.2.0.3-Alpha, 必须 v* 格式且指向当前 SHA)"
         required: true
         type: string
 
@@ -71,7 +71,7 @@ jobs:
 
       - name: Install dev dependencies
         run: |
-          python -m pip install --upgrade pip "setuptools>=84.2.1" "Cython==3.3.2"
+          python -m pip install --upgrade pip "setuptools>=84.2.1"
           pip install -e ".[dev,web]" --index-url https://pypi.org/simple
           python setup.py build_ext --inplace
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -120,7 +120,7 @@ jobs:
 
       - name: Install build tools
         run: |
-          python -m pip install --upgrade pip build wheel check-manifest twine Cython==3.3.2
+          python -m pip install --upgrade pip "setuptools>=84.2.1" build wheel check-manifest twine
 
       - name: Validate source manifest
         run: check-manifest --no-build-isolation --ignore ".cursor/*,.cursor/rules/*,.dockerignore"
@@ -196,7 +196,7 @@ jobs:
       - name: Build source payload
         run: |
           python -m pip install --upgrade pip
-          pip install setuptools Cython==3.3.2
+          pip install "setuptools>=84.2.1"
           cd packaging/portable
           python build_payload.py
         timeout-minutes: 20
@@ -228,17 +228,14 @@ jobs:
           assert manifest["core_source_commit_short"] == os.environ["GITHUB_SHA"][:7]
           assert manifest["target_platform"] == "win_x64"
           assert "generated_at" not in manifest, "manifest has generated_at (breaks reproducibility)"
-          abi = manifest["python_abi"]
+          assert manifest["python_abi"] == "cp312"
           required_native = {
-              f"app/accelerators/_c_speedups.{abi}-win_amd64.pyd",
-              f"app/accelerators/_cython_speedups.{abi}-win_amd64.pyd",
-              f"app/accelerators/_repeat_speedups.{abi}-win_amd64.pyd",
-              f"app/accelerators/_rust_speedups.{abi}-win_amd64.pyd",
+              "app/accelerators/_rust_speedups.abi3.pyd",
               "app/accelerators/licenses/libsais-LICENSE.txt",
           }
           missing_native = sorted(required_native - entries)
           assert not missing_native, f"Missing Windows native modules: {missing_native}"
-          foreign_native = sorted(name for name in entries if name.endswith((".so", ".dll")))
+          foreign_native = sorted(name for name in entries - required_native if name.lower().endswith((".pyd", ".so", ".dll")))
           assert not foreign_native, f"Foreign native modules in Windows Payload: {foreign_native}"
           print(f"Payload contract OK: {manifest_count} files, SHA={manifest['payload_sha256'][:16]}...")
           '@ | python -
@@ -366,6 +363,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Error "Python 3.11 locked pip version check failed"; exit 1 }
           & $venvPython -c "import brotli, fastapi, funasr, loguru, modelscope, playwright, psutil, pydantic_settings, sqlmodel, torch, torchaudio, uvicorn; assert psutil.virtual_memory().total > 0"
           if ($LASTEXITCODE -ne 0) { Write-Error "Python 3.11 runtime import smoke failed"; exit 1 }
+          $liteSource = Join-Path $env:RUNNER_TEMP "blc-payload-py311"
+          Expand-Archive -LiteralPath packaging/portable/dist/payload/source_payload.zip -DestinationPath $liteSource
+          & $venvPython -I -B -c "import sys, pathlib; root = pathlib.Path(sys.argv[1]).resolve(); sys.path.insert(0, str(root)); from app.accelerators import dispatcher as d; info = d.get_native_abi_info(); assert info['python_version'] == '3.11' and info['abi3_named'] and info['backend'] == 'Rust', info; assert pathlib.Path(info['origin']).resolve().is_relative_to(root); assert d.consecutive_repeat_details('abc' * 100) == (0, 3, 100); print('Lite Payload native acceleration OK')" $liteSource
+          if ($LASTEXITCODE -ne 0) { throw "Lite Payload native acceleration import failed" }
         timeout-minutes: 15
 
       - name: Upload Lite EXE
@@ -582,7 +583,9 @@ jobs:
             try {
               & $venvPython -c "from pathlib import Path; from app.cli import app; import app.cli; source = Path(r'$runtimeSource').resolve(); actual = Path(app.cli.__file__).resolve(); assert actual.is_relative_to(source), f'app.cli loaded from {actual}'; print('app.cli import OK:', actual)"
               if ($LASTEXITCODE -ne 0) { throw "Full Bundle app.cli import failed" }
-              & $venvPython -c "from app.accelerators import dispatcher as d; assert d.get_backend() == 'C', d.get_backend(); assert d.get_cython_backend() == 'Cython', d.get_cython_backend(); assert d.get_repeat_backend() == 'C++', d.get_repeat_backend(); assert d.consecutive_repeat_details('abc' * 100) == (0, 3, 100); assert d.get_rust_backend() == 'Rust+rayon', d.get_rust_backend(); assert d.get_cluster_backend() == 'Rust+rayon', d.get_cluster_backend(); print('Full Bundle native acceleration OK')"
+              & $venvPython -c "from pathlib import Path; import sys; from app.accelerators import dispatcher as d; info = d.get_native_abi_info(); assert info['python_version'] == '3.12' and info['abi3_named'] and Path(info['origin']).resolve().is_relative_to(Path(sys.argv[1]).resolve()), info" $runtimeSource
+              if ($LASTEXITCODE -ne 0) { throw "Full Bundle stable ABI import failed" }
+              & $venvPython -c "from app.accelerators import dispatcher as d; assert d.get_backend() == 'Rust', d.get_backend(); assert d.get_cython_backend() == 'Rust', d.get_cython_backend(); assert d.get_repeat_backend() == 'Rust', d.get_repeat_backend(); assert d.consecutive_repeat_details('abc' * 100) == (0, 3, 100); assert d.get_rust_backend() == 'Rust+rayon', d.get_rust_backend(); assert d.get_cluster_backend() == 'Rust+rayon', d.get_cluster_backend(); print('Full Bundle native acceleration OK')"
             }
             finally {
               Pop-Location

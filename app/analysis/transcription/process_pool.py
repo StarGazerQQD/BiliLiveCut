@@ -14,7 +14,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
 from multiprocessing.connection import Connection
 from multiprocessing.process import BaseProcess
@@ -36,7 +36,10 @@ from app.core.supervisor import remaining_shutdown, shutdown_deadline, shutdown_
 if TYPE_CHECKING:
     from loguru import Message
 
+    from app.analysis.transcription.audio_normalization import NormalizedAudioBuffer
     from app.core.config import Settings
+
+_PCM_FRAME_BYTES = 256 * 1024
 
 
 class ASRTimeoutError(TimeoutError):
@@ -60,8 +63,37 @@ class RemoteASRError(RuntimeError):
 
 
 def _send(connection: Connection, payload: dict[str, Any]) -> None:
-    """IPC 仅传 JSON，不反序列化来自 SDK 的 pickle 或 stdout。"""
+    """控制消息仅传 JSON，不反序列化来自 SDK 的 pickle 或 stdout。"""
     connection.send_bytes(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+
+def _send_request(connection: Connection, request: dict[str, Any]) -> None:
+    pcm = request.pop("pcm16", None)
+    if pcm is None:
+        _send(connection, request)
+        return
+    if not isinstance(pcm, bytes) or len(pcm) != request["audio_evidence"]["sample_count"] * 2:
+        raise ValueError("ASR PCM 请求与样本数不符")
+    _send(connection, {**request, "pcm16_frames": True})
+    view = memoryview(pcm)
+    for offset in range(0, len(view), _PCM_FRAME_BYTES):
+        connection.send_bytes(view[offset : offset + _PCM_FRAME_BYTES])
+
+
+def _read_pcm(connection: Connection, request: dict[str, Any]) -> NormalizedAudioBuffer:
+    from app.analysis.transcription.audio_normalization import AudioEvidence, pcm16_buffer
+
+    evidence = AudioEvidence(**request["audio_evidence"])
+    remaining = evidence.sample_count * 2
+    raw = bytearray()
+    while remaining > 0:
+        size = min(remaining, _PCM_FRAME_BYTES)
+        frame = connection.recv_bytes(maxlength=size)
+        if len(frame) != size:
+            raise ValueError("ASR PCM 帧不完整")
+        raw.extend(frame)
+        remaining -= size
+    return pcm16_buffer(raw, evidence, request["audio_path"])
 
 
 def _receive(connection: Connection) -> dict[str, Any]:
@@ -122,6 +154,7 @@ def _asr_child(connection: Connection) -> None:
     from app.analysis.transcription.progress import set_progress_sink
     from app.analysis.transcription.remote import RemoteCheckpoint, RemoteChunk
     from app.core.config import Settings
+    from app.core.resource_governor import current_budget, recording_activity_scope
     from app.core.runtime_settings import publish_settings, settings_scope
     from app.core.sanitize import sanitize_diagnostic
 
@@ -192,11 +225,13 @@ def _asr_child(connection: Connection) -> None:
             publish_settings(values, {})
             with (
                 settings_scope(fresh=True, refresh=False),
+                recording_activity_scope() if request.get("recording_active") else nullcontext(),
                 logger.contextualize(**request["context"]),
                 device_failure_context(
                     failures, lambda failure, emit=emit: emit("device_failure", failure=failure.model_dump())
                 ),
             ):
+                budget = current_budget()
                 model_pool.cleanup_idle()
                 if request.get("operation") == "preload":
                     preload_models(refresh=False)
@@ -209,10 +244,22 @@ def _asr_child(connection: Connection) -> None:
                         if len({chunk.index for chunk in chunks}) != len(chunks):
                             raise ValueError("ASR checkpoint contains duplicate chunk indices")
                         checkpoint = RemoteCheckpoint({chunk.index: chunk for chunk in chunks}, save_chunk)
+                    in_memory = request.get("pcm16_frames") is True
                     result = get_default_pipeline()._transcribe_normalized(
-                        request["audio_path"], request.get("initial_prompt"), checkpoint=checkpoint
+                        request["audio_path"],
+                        request.get("initial_prompt"),
+                        checkpoint=checkpoint,
+                        memory_audio=_read_pcm(connection, request) if in_memory else None,
                     )
+                    result.metadata["audio_transport"] = "pcm16" if in_memory else "wav"
                     result.metadata.setdefault("audio_evidence", request["audio_evidence"])
+                    result.metadata["worker_budget"] = {
+                        "profile": budget.effective_profile,
+                        "recording_active": budget.recording_active,
+                        "batch_size": budget.asr_batch_size,
+                        "cpu_threads": budget.cpu_threads,
+                        "gpu_duty_cycle_pct": budget.gpu_duty_cycle_pct,
+                    }
                 model_pool.cleanup_idle()
                 last_models = model_pool.infos()
                 emit(
@@ -269,7 +316,7 @@ def _slot_io(slot: _Slot) -> None:
             except queue.Empty:
                 pass
             else:
-                _send(slot.connection, request)
+                _send_request(slot.connection, request)
             if slot.connection.poll(0.05):
                 slot.incoming.put(_receive(slot.connection))
     except (OSError, EOFError, ValueError, RuntimeError) as exc:
@@ -315,6 +362,7 @@ class ASRProcessPool:
         self._cleanup_deadline: float | None = None
         self._operations: dict[str, dict[str, object]] = {}
         self._starting: dict[BaseProcess, Connection] = {}
+        self._invalid_idle_config = False
         self._device_failures: dict[str, dict[tuple[str, str, str], DeviceFailure]] = {}
 
     @contextmanager
@@ -415,6 +463,7 @@ class ASRProcessPool:
         from app.analysis.asr_metrics import measure_time
         from app.core.config import Settings
         from app.core.resource_budget import asr_has_reservation, asr_slot_limit
+        from app.core.resource_governor import is_recording_active
         from app.core.runtime_settings import process_settings
 
         config = Settings.model_validate(request["settings"])
@@ -511,6 +560,13 @@ class ASRProcessPool:
                     slot.ready = True
                 elif not slot.process.is_alive():
                     raise ASRProcessExitError(f"ASR child startup failed exitcode={slot.process.exitcode}")
+            # 排队期间档位和录制状态可能变化，仅刷新性能选项，保留原任务模型与连接快照。
+            latest = process_settings().model_dump(mode="json")
+            request["settings"] = {
+                **request["settings"],
+                **{key: value for key, value in latest.items() if key.startswith("performance_")},
+            }
+            request["recording_active"] = is_recording_active()
             slot.outgoing.put(request)
             while True:
                 self._check(deadline, check_cancelled, slot.stage)
@@ -668,8 +724,14 @@ class ASRProcessPool:
         # 不继承调用方的旧任务快照，也不在持有进程池锁时解析模型连接。
         with settings_scope(fresh=True, refresh=False):
             config = effective_settings()
-            latest_settings = _worker_snapshot(Settings.model_validate(asr_worker_settings()))
+            try:
+                latest_settings = _worker_snapshot(Settings.model_validate(asr_worker_settings()))
+            except ValueError:
+                latest_settings = None
         with self._condition:
+            if latest_settings is None and not self._invalid_idle_config:
+                logger.warning("转写配置无效，仅回收空闲进程，请检查模型和远程路由设置")
+            self._invalid_idle_config = latest_settings is None
             for process in tuple(self._starting):
                 self._reap_starting(process)
             for slot in list(self._slots):

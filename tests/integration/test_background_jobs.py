@@ -234,6 +234,25 @@ async def _wait_for_status(job_id: str, statuses: set[str], timeout_s: float = 5
     raise AssertionError(f"job {job_id} did not reach {statuses}")
 
 
+def test_disabled_trends_never_report_success_or_conflate_default_topic(
+    temp_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core.config import settings
+    from app.web.main import app
+
+    monkeypatch.setattr(settings, "trend_enabled", False)
+    with TestClient(app) as client:
+        jobs = []
+        for topic in ("", "default"):
+            response = client.post("/api/trends/collect", json={"topic": topic})
+            assert response.status_code == 200
+            jobs.append(response.json()["job"])
+        assert jobs[0]["dedup_key"] != jobs[1]["dedup_key"]
+        for job in jobs:
+            state = asyncio.run(_wait_for_status(job["id"], {"failed", "succeeded"}))
+            assert state["status"] == "failed" and "未启用" in state["error"]
+
+
 @pytest.mark.asyncio
 async def test_background_job_persists_progress_and_result(temp_db: None) -> None:
     """作业立即返回并在后台持久化进度与结果。"""
@@ -260,7 +279,7 @@ async def test_cancel_at_claim_commit_never_enters_handler(temp_db: None) -> Non
     from sqlalchemy import event
     from sqlmodel import Session
 
-    from app.db.entities import AppSetting
+    from app.db.entities import AppSetting, WebJobRecord
 
     manager = WebJobManager(max_concurrency=1)
     await manager.start()
@@ -274,10 +293,17 @@ async def test_cancel_at_claim_commit_never_enters_handler(temp_db: None) -> Non
 
     def observe(db: Session, _context: object) -> None:
         if any(
-            isinstance(row, AppSetting)
-            and row.key == f"web_job:{job['id']}"
-            and decode_job(row.value)["status"] == "running"
-            for row in db.dirty
+            (
+                isinstance(row, WebJobRecord)
+                and row.job_id == job["id"]
+                and decode_job(row.payload_json)["status"] == "running"
+            )
+            or (
+                isinstance(row, AppSetting)
+                and row.key == f"web_job:{job['id']}"
+                and decode_job(row.value)["status"] == "running"
+            )
+            for row in (*db.dirty, *db.new)
         ):
             db.info["claim"] = True
 
@@ -368,6 +394,39 @@ async def test_background_job_deduplicates_active_operation(temp_db: None) -> No
     await manager.stop()
 
     assert second["id"] == first["id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("uncertain", [False, True])
+async def test_restart_does_not_run_duplicate_legacy_jobs(temp_db: None, uncertain: bool) -> None:
+    from app.db.entities import AppSetting
+    from app.db.session import get_session
+
+    with get_session() as db:
+        for name in ("first", "second", "other"):
+            external = uncertain and name == "first"
+            job = _stored_job(
+                id=name,
+                type="test_recover",
+                owner="other" if name == "other" else "tester",
+                dedup_key="same",
+                payload={"name": name},
+                status="running" if external else "queued",
+                cancellable_while_running=not external,
+            )
+            db.add(AppSetting(key=f"web_job:{name}", value=json.dumps(job)))
+
+    executed: list[str] = []
+    manager = WebJobManager(max_concurrency=1)
+    manager.register("test_recover", lambda _context, payload: executed.append(str(payload["name"])))
+    await manager.start()
+    try:
+        for name in ("first", "second", "other"):
+            await _wait_for_status(name, {"succeeded", "failed"})
+    finally:
+        await manager.stop()
+    assert sorted(executed) == (["other"] if uncertain else ["first", "other"])
+    assert "重复" in str(get_job("second")["error"])
 
 
 @pytest.mark.asyncio

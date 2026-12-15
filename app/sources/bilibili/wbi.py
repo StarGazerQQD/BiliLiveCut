@@ -8,10 +8,13 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import PurePosixPath
 from urllib.parse import quote, urlencode, urlparse
 
@@ -83,6 +86,35 @@ _MIXIN_KEY_ENC_TAB = (
 )
 _INVALID_VALUE_CHARS = re.compile(r"[!'()*]")
 _WBI_IMAGE_KEY = re.compile(r"^[0-9a-fA-F]{32}$")
+_WBI_TZ = timezone(timedelta(hours=8))
+_MAX_REASONABLE_CLOCK_SKEW_S = 365 * 86400.0
+
+
+def wbi_calendar_day(timestamp: float | None = None) -> str:
+    """按东八区自然日计算 WBI 密钥缓存分区键（YYYY-MM-DD）。"""
+    ts = time.time() if timestamp is None else float(timestamp)
+    return datetime.fromtimestamp(ts, tz=_WBI_TZ).strftime("%Y-%m-%d")
+
+
+def parse_http_server_clock_offset(
+    date_header: str | None,
+    *,
+    local_timestamp: float | None = None,
+) -> float | None:
+    """从 HTTP 响应 ``Date`` 头解析服务端相对于本机的时钟偏差秒数（server - local）。"""
+    if not date_header or not date_header.strip():
+        return None
+    try:
+        server_dt = parsedate_to_datetime(date_header.strip())
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+    if server_dt.tzinfo is None:
+        server_dt = server_dt.replace(tzinfo=UTC)
+    local_ts = time.time() if local_timestamp is None else float(local_timestamp)
+    offset_s = server_dt.timestamp() - local_ts
+    if not math.isfinite(offset_s) or abs(offset_s) > _MAX_REASONABLE_CLOCK_SKEW_S:
+        return None
+    return offset_s
 
 
 @dataclass(frozen=True, slots=True)

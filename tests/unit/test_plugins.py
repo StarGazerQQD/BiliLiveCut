@@ -268,6 +268,9 @@ async def test_plugin_settings_are_validated_namespaced_and_secrets_are_hidden(
         manager.update_settings("demo", {"limit": float("nan")})
     cleared = manager.update_settings("demo", {"token": None})
     assert next(field for field in cleared["fields"] if field["key"] == "token")["configured"] is False
+    manager.update_settings("demo", {"limit": None})
+    limit = next(field for field in manager.settings_payload("demo")["fields"] if field["key"] == "limit")
+    assert limit["value"] is None and not limit["configured"]
     await manager.stop()
 
 

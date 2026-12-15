@@ -226,6 +226,134 @@ def test_task_counts_group_by_stage(temp_db: None) -> None:
     assert task_counts() == {TaskStatus.RENDERED: 2, TaskStatus.PUBLISHING: 1}
 
 
+@pytest.mark.parametrize("status", ["success", "failed_permanent", "reconciliation_required", "manual"])
+def test_publish_receipt_never_changes_unrelated_task(temp_db: None, status: str) -> None:
+    from app.web.routers.clips import confirm_manual_upload
+
+    stage = "failed" if status in {"success", "manual"} else "publishing"
+    with get_session() as db:
+        db.add(_make_final_clip(500, candidate_id=1))
+        db.flush()
+        db.add(
+            SegmentTask(
+                id=1000,
+                segment_id=1,
+                session_id=1,
+                candidate_id=2,
+                stage=stage,
+                failed_stage="publishing" if stage == "failed" else None,
+                clip_id=500,
+            )
+        )
+        if status != "manual":
+            db.add(UploadTask(id=400, clip_id=500, uploader="manual", status=status))
+            db.flush()
+            db.add(UploadAttempt(upload_task_id=400, attempt_token="sync-test", clip_id=500, status=status))
+    if status == "manual":
+        confirm_manual_upload(500)
+    else:
+        assert sync_segment_task_from_attempt() == 0
+    with get_session() as db:
+        task = db.get_one(SegmentTask, 1000)
+        assert task.stage == stage and task.candidate_id == 2
+
+
+@pytest.mark.parametrize("manual", [False, True])
+@pytest.mark.parametrize("event_session", [1, 2])
+def test_merged_event_can_settle_another_segment_only_in_same_session(
+    temp_db: None, manual: bool, event_session: int
+) -> None:
+    from app.db.entities import HighlightCandidate, HighlightEvent, RawSegment
+    from app.web.routers.clips import confirm_manual_upload
+
+    now = datetime.now(UTC)
+    waiting = TaskStatus.AWAITING_PUBLISH_CONFIRMATION
+    with get_session() as db:
+        db.add(RawSegment(id=1, session_id=1, seq=1, file_path="a.ts"))
+        db.add(RawSegment(id=2, session_id=event_session, seq=2, file_path="b.ts"))
+        db.add(HighlightCandidate(id=1, session_id=1, dedup_hash="merged", peak_ts=now, start_ts=now, end_ts=now))
+        db.flush()
+        db.add(HighlightEvent(id=3, session_id=1, candidate_id=1, segment_id=2))
+        db.add(_make_final_clip(500))
+        db.flush()
+        db.add(
+            SegmentTask(
+                id=1000,
+                segment_id=1,
+                session_id=1,
+                candidate_id=1,
+                event_id=3,
+                clip_id=500,
+                stage=waiting,
+            )
+        )
+        if not manual:
+            db.add(UploadTask(id=400, clip_id=500, status="success"))
+            db.flush()
+            db.add(UploadAttempt(upload_task_id=400, attempt_token="merged", clip_id=500, status="success"))
+    if manual:
+        confirm_manual_upload(500)
+    else:
+        sync_segment_task_from_attempt()
+    with get_session() as db:
+        assert db.get_one(SegmentTask, 1000).stage == (TaskStatus.COMPLETED if event_session == 1 else waiting)
+
+
+@pytest.mark.parametrize("path", ["journal", "timeout", "commit", "wrong_result"])
+def test_mismatched_clip_is_quarantined_before_publish_mutation(
+    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    from app.pipeline.workers.publish import commit_publish_result
+
+    monkeypatch.setattr("app.publishing.journal._JOURNAL_DIR", tmp_path)
+    with get_session() as db:
+        db.add_all([_make_final_clip(100, 1), _make_final_clip(101, 2)])
+        db.flush()
+        db.add(
+            UploadTask(
+                id=200,
+                clip_id=100 if path == "wrong_result" else 101,
+                status=UploadStatus.UPLOADING,
+                claimed_by="original",
+                publish_generation=5,
+            )
+        )
+        db.flush()
+        db.add(
+            UploadAttempt(
+                id=300,
+                upload_task_id=200,
+                publish_generation=5,
+                attempt_token="mixed",
+                clip_id=100,
+                status="in_progress",
+                started_at=datetime.now(UTC) - timedelta(days=1),
+            )
+        )
+    if path == "journal":
+        assert write_remote_success("mixed", 5, 200, 100, "BV_test")
+        assert recover_publish_results() == 0
+        assert len(list(read_pending_entries())) == 1
+    elif path == "timeout":
+        assert recover_stale_upload_attempts() == 0
+    else:
+        commit_publish_result(
+            "mixed",
+            5,
+            {
+                "clip_id": 101 if path == "wrong_result" else 100,
+                "upload_task_id": 200,
+                "remote_id": "BV_test",
+                "outcome": "success",
+            },
+        )
+    with get_session() as db:
+        task = db.get_one(UploadTask, 200)
+        assert task.status == UploadStatus.UPLOADING and task.claimed_by == "original"
+        assert db.get_one(UploadAttempt, 300).status == "in_progress"
+        assert all(clip.status != "published" for clip in db.exec(select(FinalClip)))
+
+
 class TestSyncSegmentTaskFromAttempt:
     """根据 UploadAttempt 状态同步 SegmentTask。"""
 

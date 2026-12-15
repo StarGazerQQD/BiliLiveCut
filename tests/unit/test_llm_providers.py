@@ -273,6 +273,10 @@ def test_extract_json_array_salvages_complete_items_from_truncated_output() -> N
     raw = '[{"title":"第一条"},{"title":"第二条"},{"title":"未完成"'
 
     assert llm_mod.extract_json_array(raw) == [{"title": "第一条"}, {"title": "第二条"}]
+    assert llm_mod.extract_json_array('说明 ```json\n[{"title":"含 ``` 围栏"}]\n```') == [{"title": "含 ``` 围栏"}]
+    assert llm_mod.extract_json_array("```json\n[]\n```") == []
+    assert llm_mod.extract_json_array('{"error":"failed","details":[]}') is None
+    assert llm_mod.extract_json_array('"[]"') is None
 
 
 def test_judge_highlight_recovers_score_from_truncated_reason(monkeypatch: MonkeyPatch) -> None:

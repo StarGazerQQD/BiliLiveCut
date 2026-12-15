@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.error import URLError
@@ -594,7 +595,7 @@ def test_console_manual_stop_reports_backend_outcome(
             *command,
         ]
     log_path = tmp_path / "console.log"
-    with log_path.open("w", encoding="utf-8") as log:
+    with log_path.open("w", encoding="utf-8") as log, ExitStack() as pipes:
         process = subprocess.Popen(
             command,
             cwd=tmp_path,
@@ -603,6 +604,8 @@ def test_console_manual_stop_reports_backend_outcome(
             stdout=log,
             stderr=log,
         )
+        assert process.stdin is not None
+        pipes.callback(process.stdin.close)
         children: list[psutil.Process] = []
         try:
             deadline = time.monotonic() + 25
@@ -702,7 +705,9 @@ def test_frontend_alone_serves_build_without_opening_database(tmp_path: Path):
                     time.sleep(0.1)
             with pytest.raises(HTTPError) as failed:
                 opener.open(f"http://127.0.0.1:{port}/api/dashboard", timeout=3)
-            assert failed.value.code == 502
+            with failed.value as response:
+                assert response.code == 502
+            assert failed.value.closed
             assert database.read_bytes() == b"existing database must remain untouched"
         finally:
             if process.poll() is None:
@@ -765,7 +770,7 @@ def test_start_cleans_up_api_when_frontend_port_is_occupied(
                 *command,
             ]
         log_path = tmp_path / "start.log"
-        with log_path.open("w+", encoding="utf-8") as log:
+        with log_path.open("w+", encoding="utf-8") as log, ExitStack() as pipes:
             process = subprocess.Popen(
                 command,
                 cwd=tmp_path,
@@ -774,6 +779,8 @@ def test_start_cleans_up_api_when_frontend_port_is_occupied(
                 stdout=log,
                 stderr=log,
             )
+            assert process.stdin is not None
+            pipes.callback(process.stdin.close)
             try:
                 assert _wait_console_exit(process, 30, log_path, counter) == exit_code
                 log.seek(0)

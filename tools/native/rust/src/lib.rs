@@ -19,6 +19,141 @@
 use pyo3::prelude::*;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+mod audio_stream;
+mod danmaku_ass;
+mod hotspot_soa;
+mod image_metrics;
+mod numeric_audio;
+mod repeat;
+mod text_match;
+mod text_stats;
+
+// ── 有界并行线程池控制 (主机资源避让与动态节流接口) ──────────────────
+
+/// 0 表示跟随宿主可用逻辑核数；>=1 表示显式限制并行工作线程上限。
+static MAX_NATIVE_THREADS: AtomicUsize = AtomicUsize::new(0);
+static ENV_THREADS_INIT: OnceLock<()> = OnceLock::new();
+static BOUNDED_POOL: Mutex<Option<(usize, Arc<rayon::ThreadPool>)>> = Mutex::new(None);
+
+fn host_parallelism() -> usize {
+    std::thread::available_parallelism()
+        .map(NonZeroUsize::get)
+        .unwrap_or(1)
+        .max(1)
+}
+
+fn ensure_env_threads_loaded() {
+    ENV_THREADS_INIT.get_or_init(|| {
+        if let Ok(raw) = std::env::var("BLC_NATIVE_THREADS") {
+            if let Ok(parsed) = raw.trim().parse::<usize>() {
+                let capped = if parsed == 0 {
+                    0
+                } else {
+                    parsed.min(host_parallelism()).max(1)
+                };
+                MAX_NATIVE_THREADS.store(capped, Ordering::Release);
+            }
+        }
+    });
+}
+
+pub(crate) fn effective_native_threads() -> usize {
+    ensure_env_threads_loaded();
+    let configured = MAX_NATIVE_THREADS.load(Ordering::Acquire);
+    let host = host_parallelism();
+    if configured == 0 {
+        host
+    } else {
+        configured.min(host).max(1)
+    }
+}
+
+fn bounded_pool_for(threads: usize) -> PyResult<Option<Arc<rayon::ThreadPool>>> {
+    let host = host_parallelism();
+    if threads <= 1 || threads >= host {
+        return Ok(None);
+    }
+    let mut guard = BOUNDED_POOL.lock().map_err(|_| {
+        pyo3::exceptions::PyRuntimeError::new_err("native thread pool lock poisoned")
+    })?;
+    if let Some((cached_threads, ref pool)) = *guard {
+        if cached_threads == threads {
+            return Ok(Some(Arc::clone(pool)));
+        }
+    }
+    let pool = Arc::new(
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|index| format!("blc-native-{index}"))
+            .build()
+            .map_err(|err| pyo3::exceptions::PyRuntimeError::new_err(err.to_string()))?,
+    );
+    *guard = Some((threads, Arc::clone(&pool)));
+    Ok(Some(pool))
+}
+
+pub(crate) fn run_in_native_pool<R: Send>(op: impl FnOnce() -> R + Send) -> R {
+    let threads = effective_native_threads();
+    if threads <= 1 {
+        return op();
+    }
+    if threads < host_parallelism() {
+        if let Ok(guard) = BOUNDED_POOL.lock() {
+            if let Some((cached_threads, ref pool)) = *guard {
+                if cached_threads == threads {
+                    let pool = Arc::clone(pool);
+                    drop(guard);
+                    return pool.install(op);
+                }
+            }
+        }
+        if let Ok(built) = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|index| format!("blc-native-{index}"))
+            .build()
+        {
+            let pool = Arc::new(built);
+            if let Ok(mut guard) = BOUNDED_POOL.lock() {
+                *guard = Some((threads, Arc::clone(&pool)));
+            }
+            return pool.install(op);
+        }
+    }
+    op()
+}
+
+/// 动态调节 Rust 原生并行核的最大工作线程数（0 恢复跟随宿主并发，>=1 按宿主核数封顶）。
+#[pyfunction]
+fn set_native_max_threads(threads: usize) -> PyResult<usize> {
+    ensure_env_threads_loaded();
+    let host = host_parallelism();
+    if threads == 0 {
+        MAX_NATIVE_THREADS.store(0, Ordering::Release);
+        if let Ok(mut guard) = BOUNDED_POOL.lock() {
+            *guard = None;
+        }
+        return Ok(host);
+    }
+    let effective = threads.min(host).max(1);
+    let _ = bounded_pool_for(effective)?;
+    if effective <= 1 || effective >= host {
+        if let Ok(mut guard) = BOUNDED_POOL.lock() {
+            *guard = None;
+        }
+    }
+    MAX_NATIVE_THREADS.store(effective, Ordering::Release);
+    Ok(effective)
+}
+
+/// 查询当前生效的 Rust 原生并行线程数上限。
+#[pyfunction]
+fn get_native_max_threads() -> usize {
+    effective_native_threads()
+}
 
 // ── 字符 bigram 提取 ────────────────────────────────────────────
 
@@ -103,7 +238,7 @@ fn time_proximity(ta: Option<i64>, tb: Option<i64>) -> f64 {
 
 /// 将非负相似度精确舍入到四位小数，与 Python round 的二进制输入、偶数舍入一致。
 /// 使用 u128 保留乘 10000 后的全部位，避免浮点乘法先舍入改变半值判断。
-fn round_similarity(score: f64) -> f64 {
+pub(crate) fn round_similarity(score: f64) -> f64 {
     let bits = score.to_bits();
     let exponent = ((bits >> 52) & 0x7ff) as i32;
     let shift = 1075 - exponent;
@@ -210,11 +345,13 @@ fn similarity_matrix(
             );
         }
     };
-    // 更轻的成对运算提高并行分界，避免小矩阵线程调度回退。
-    if n < 128 {
+    // 更轻的成对运算提高并行分界，单线程限流或小矩阵直接串行执行避免线程唤醒开销。
+    if n < 128 || effective_native_threads() <= 1 {
         matrix.iter_mut().enumerate().for_each(compute);
     } else {
-        matrix.par_iter_mut().enumerate().for_each(compute);
+        run_in_native_pool(|| {
+            matrix.par_iter_mut().enumerate().for_each(compute);
+        });
     }
     for i in 0..n {
         for j in (i + 1)..n {
@@ -385,9 +522,64 @@ fn group_matrix(matrix: &[Vec<f64>], threshold: f64) -> Vec<(usize, Vec<usize>, 
 
 #[pymodule(gil_used = true)]
 fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    // Python ABI 与业务接口独立演进。修改不兼容的参数或返回值时同步递增。
+    m.add("BLC_API_VERSION", 1)?;
+    m.add_class::<text_match::ACAutomaton>()?;
+    m.add_class::<audio_stream::PcmStreamAccumulator>()?;
+    m.add_function(wrap_pyfunction!(audio_stream::pcm16_waveform_peaks, m)?)?;
+    m.add_function(wrap_pyfunction!(image_metrics::grayscale_frame_metrics, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        image_metrics::batch_grayscale_frame_metrics,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(hotspot_soa::detect_hotspot_ticks_soa, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        hotspot_soa::danmaku_center_weighted_rate,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
+        danmaku_ass::unpack_bilibili_danmaku_frames,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
+        danmaku_ass::render_danmaku_ass_content,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(text_match::fast_ahocorasick_build, m)?)?;
+    m.add_function(wrap_pyfunction!(text_match::fast_ahocorasick_search, m)?)?;
+    m.add_function(wrap_pyfunction!(text_match::fast_aho_has_match, m)?)?;
+    m.add_function(wrap_pyfunction!(text_match::fast_match_keywords, m)?)?;
+    m.add_function(wrap_pyfunction!(text_match::fast_meme_count, m)?)?;
+    m.add_function(wrap_pyfunction!(text_match::fast_char_bigrams, m)?)?;
+    m.add_function(wrap_pyfunction!(text_match::fast_cosine_similarity, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        text_match::danmaku_sentiment_statistics,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(repeat::consecutive_repeat_details, m)?)?;
+    m.add_function(wrap_pyfunction!(numeric_audio::pcm16_statistics, m)?)?;
+    m.add_function(wrap_pyfunction!(numeric_audio::interval_conflicts, m)?)?;
+    m.add_function(wrap_pyfunction!(numeric_audio::audio_bucket_indices, m)?)?;
+    m.add_function(wrap_pyfunction!(numeric_audio::audio_peak_offsets, m)?)?;
+    m.add_function(wrap_pyfunction!(numeric_audio::find_silence_ranges, m)?)?;
+    m.add_function(wrap_pyfunction!(numeric_audio::robust_relative_uplift, m)?)?;
+    m.add_function(wrap_pyfunction!(numeric_audio::danmaku_baseline_rate, m)?)?;
+    m.add_function(wrap_pyfunction!(numeric_audio::group_srt_blocks, m)?)?;
+    m.add_function(wrap_pyfunction!(text_stats::normalize_asr_text, m)?)?;
+    m.add_function(wrap_pyfunction!(text_stats::normalize_asr_with_indexes, m)?)?;
+    m.add_function(wrap_pyfunction!(text_stats::novelty_features, m)?)?;
+    m.add_function(wrap_pyfunction!(text_stats::novelty_from_features, m)?)?;
+    m.add_function(wrap_pyfunction!(text_stats::text_novelty, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        text_stats::representative_danmaku_statistics,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(text_stats::review_text_statistics, m)?)?;
     m.add_function(wrap_pyfunction!(cluster_similarity_matrix, m)?)?;
     m.add_function(wrap_pyfunction!(danmaku_text_features, m)?)?;
     m.add_function(wrap_pyfunction!(cluster_groups, m)?)?;
     m.add_function(wrap_pyfunction!(cluster_candidate_groups, m)?)?;
+    m.add_function(wrap_pyfunction!(set_native_max_threads, m)?)?;
+    m.add_function(wrap_pyfunction!(get_native_max_threads, m)?)?;
     Ok(())
 }

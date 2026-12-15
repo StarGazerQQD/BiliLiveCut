@@ -23,6 +23,10 @@ def register_job_handlers(manager: JobManager) -> None:
     manager.register("upload_retry", _retry_upload, recover=recover_upload_job)
     manager.register("local_import", _import_recording)
     manager.register("storage_rebuild", _rebuild_storage)
+    manager.register("trend_collect", _collect_trends)
+    manager.register("topic_cluster", _cluster_session_topics)
+    manager.register("collection_copywriter", _generate_collection_copywriter)
+    manager.register("disk_maintenance", _run_disk_maintenance)
     from app.analysis.editorial_reanalysis import run_editorial_reanalysis
 
     manager.register("editorial_reanalysis", run_editorial_reanalysis)
@@ -134,7 +138,7 @@ def _retry_upload(context: JobContext, payload: dict[str, Any]) -> dict[str, Any
 
     context.report(10, "正在重新执行上传")
     context.check_cancelled()
-    task = process_upload_task(int(payload["upload_task_id"]), job_attempt=context.token)
+    task = process_upload_task(int(payload["upload_task_id"]), job_attempt=context.token, explicit_retry=True)
     context.check_cancelled()
     if task.status != "success":
         raise RuntimeError(
@@ -142,3 +146,57 @@ def _retry_upload(context: JobContext, payload: dict[str, Any]) -> dict[str, Any
             f"{sanitize_diagnostic(task.last_error or '请核对平台结果')}"
         )
     return {"task_id": task.id, "status": task.status, "error": None}
+
+
+def _collect_trends(context: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+    from app.web.services.trends import collect_trends_sync
+
+    topic = str(payload.get("topic") or "").strip()
+    context.report(10, "正在联网采集网感热点资料")
+    context.check_cancelled()
+    result = collect_trends_sync(topic=topic)
+    context.check_cancelled()
+    if result["enabled"] is False:
+        raise RuntimeError("网感资料库未启用，请在设置中启用后再采集")
+    context.report(100, "网感资料采集完成")
+    return result
+
+
+def _cluster_session_topics(context: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+    from app.analysis.topic_cluster import cluster_candidates
+    from app.web.services.source_identity import attach_session_sources
+
+    session_id = int(payload["session_id"])
+    context.report(10, f"正在对场次 #{session_id} 候选进行主题聚类")
+    context.check_cancelled()
+    topics = cluster_candidates(session_id)
+    attach_session_sources(topics)
+    context.check_cancelled()
+    context.report(100, f"场次 #{session_id} 主题聚类完成")
+    return {"status": "clustered", "session_id": session_id, "topic_count": len(topics)}
+
+
+def _generate_collection_copywriter(context: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+    from app.publishing.collection_copywriter import generate_copywriter_for_topic
+
+    topic_id = int(payload["topic_id"])
+    context.report(10, f"正在为主题 #{topic_id} 生成合集文案")
+    context.check_cancelled()
+    result = generate_copywriter_for_topic(topic_id)
+    context.check_cancelled()
+    if result is None:
+        raise RuntimeError("文案生成失败")
+    context.report(100, "合集文案生成完成")
+    return dict(result)
+
+
+def _run_disk_maintenance(context: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+    from app.pipeline.storage_lifecycle import run_disk_maintenance
+
+    _ = payload
+    context.report(10, "正在扫描并清理过期录制与临时文件")
+    context.check_cancelled()
+    result = run_disk_maintenance(maintenance=context)
+    context.check_cancelled()
+    context.report(100, "磁盘空间维护完成")
+    return dict(result)

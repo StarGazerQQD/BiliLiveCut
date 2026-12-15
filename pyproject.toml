@@ -63,7 +63,6 @@ dev = [
     "huggingface-hub==2.5.0", # 验证便携版模型下载协议
     "httpx2>=2.17.1,<3",
     "modelscope-hub==0.7.3", # 验证锁定 SDK 的文件清单与半下载失败边界
-    "Cython==3.3.2",
     "pytest>=8.2",
     "pytest-asyncio>=1.5",
     "pytest-mock>=3.14",
@@ -103,13 +102,15 @@ cache-keys = [
     { file = "frontend/index.html" },
     { file = "frontend/src/**/*" },
     { file = "frontend/public/**/*" },
-    { file = "tools/native/c/*.c" },
-    { file = "tools/native/cython/*.pyx" },
-    { file = "tools/native/repeat/**/*.cpp" },
-    { file = "tools/native/repeat/**/*.hpp" },
     { file = "tools/native/repeat/vendor/libsais/src/*.c" },
     { file = "tools/native/repeat/vendor/libsais/include/*.h" },
+    { file = "tools/native/build_rust.py" },
+    { file = "tools/native/rust/Cargo.toml" },
+    { file = "tools/native/rust/Cargo.lock" },
+    { file = "tools/native/rust/build.rs" },
+    { file = "tools/native/rust/src/**/*.rs" },
     { env = "BLC_SKIP_C_EXTENSIONS" },
+    { env = "BLC_SKIP_RUST_EXTENSION" },
 ]
 
 [[tool.uv.index]]
@@ -122,7 +123,7 @@ torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
 torchaudio = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
 
 [build-system]
-requires = ["setuptools>=84.2.1", "Cython==3.3.2"]
+requires = ["setuptools>=84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
@@ -182,6 +183,9 @@ addopts = "--tb=short -q"
 markers = [
     "unit: Unit tests (fast, no IO)",
     "integration: Integration tests (moderate speed, some IO)",
+    "matrix: Cross-module state combination matrix tests (media, upgrade, governor)",
+    "native_abi: Native Rust abi3-py311 binary and stale ABI governance tests",
+    "resource_governor: Tunable host performance governor coexistence tests",
     "artifact: Artifact tests (requires built EXE/ZIP)",
     "windows: Windows-only tests",
     "offline: Offline / no-network tests",

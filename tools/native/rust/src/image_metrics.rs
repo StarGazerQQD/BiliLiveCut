@@ -1,0 +1,172 @@
+//! 面向过程 2D 灰度帧亮度与 3×3 离散拉普拉斯清晰度方差单遍评分内核。
+//!
+//! 直接消费 FFmpeg `-pix_fmt gray -f rawvideo pipe:1` 裸帧字节流：
+//! - 单遍缓存友好行扫描同时计算平均亮度（0~255）与 3×3 拉普拉斯方差（`[0,1,0; 1,-4,1; 0,1,0]`，
+//!   边界采用与 OpenCV `BORDER_DEFAULT` 一致的 Reflect-101 镜像规则）。
+//! - 内部行主循环完全无分支、无浮点中间矩阵分配，便于编译器生成 AVX2/NEON 整数向量指令。
+//! - 批量帧评分自动接入受 `T2.0` `Performance Governor` 线程上限管控的 `run_in_native_pool`。
+
+use crate::{effective_native_threads, run_in_native_pool};
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use rayon::prelude::*;
+
+#[inline]
+fn reflect_101(index: isize, len: usize) -> usize {
+    if len <= 1 {
+        return 0;
+    }
+    if index < 0 {
+        1
+    } else if (index as usize) >= len {
+        len - 2
+    } else {
+        index as usize
+    }
+}
+
+/// 纯整数单遍计算单帧灰度图的 `(mean_brightness, laplacian_variance)`。
+pub(crate) fn compute_grayscale_metrics(pixels: &[u8], width: usize, height: usize) -> (f64, f64) {
+    let total = width * height;
+    if total == 0 {
+        return (128.0, 0.0);
+    }
+
+    let mut brightness_sum: u64 = 0;
+    let mut lap_sum: i64 = 0;
+    let mut lap_sq_sum: u128 = 0;
+
+    for y in 0..height {
+        let row = &pixels[y * width..(y + 1) * width];
+        let y_top = reflect_101((y as isize) - 1, height);
+        let y_bot = reflect_101((y as isize) + 1, height);
+        let top = &pixels[y_top * width..(y_top + 1) * width];
+        let bot = &pixels[y_bot * width..(y_bot + 1) * width];
+
+        if width >= 3 {
+            // 左边界像素 x = 0（x_left = 1）
+            {
+                let c = row[0] as i64;
+                let lap =
+                    (top[0] as i64) + (bot[0] as i64) + (row[1] as i64) + (row[1] as i64) - 4 * c;
+                brightness_sum += c as u64;
+                lap_sum += lap;
+                lap_sq_sum += (lap * lap) as u128;
+            }
+
+            // 无分支连续内部行 x in 1..(width - 1)
+            let mut row_bright: u64 = 0;
+            let mut row_lap: i64 = 0;
+            let mut row_lap_sq: u128 = 0;
+            for x in 1..(width - 1) {
+                let c = row[x] as i64;
+                let lap =
+                    (top[x] as i64) + (bot[x] as i64) + (row[x - 1] as i64) + (row[x + 1] as i64)
+                        - 4 * c;
+                row_bright += c as u64;
+                row_lap += lap;
+                row_lap_sq += (lap * lap) as u128;
+            }
+            brightness_sum += row_bright;
+            lap_sum += row_lap;
+            lap_sq_sum += row_lap_sq;
+
+            // 右边界像素 x = width - 1（x_right = width - 2）
+            {
+                let last = width - 1;
+                let c = row[last] as i64;
+                let lap = (top[last] as i64)
+                    + (bot[last] as i64)
+                    + (row[last - 1] as i64)
+                    + (row[last - 1] as i64)
+                    - 4 * c;
+                brightness_sum += c as u64;
+                lap_sum += lap;
+                lap_sq_sum += (lap * lap) as u128;
+            }
+        } else {
+            for x in 0..width {
+                let xl = reflect_101((x as isize) - 1, width);
+                let xr = reflect_101((x as isize) + 1, width);
+                let c = row[x] as i64;
+                let lap =
+                    (top[x] as i64) + (bot[x] as i64) + (row[xl] as i64) + (row[xr] as i64) - 4 * c;
+                brightness_sum += c as u64;
+                lap_sum += lap;
+                lap_sq_sum += (lap * lap) as u128;
+            }
+        }
+    }
+
+    let n = total as f64;
+    let brightness = (brightness_sum as f64) / n;
+    let mean_lap = (lap_sum as f64) / n;
+    let variance = ((lap_sq_sum as f64) / n - mean_lap * mean_lap).max(0.0);
+    (brightness, variance)
+}
+
+/// 单帧 8-bit 灰度裸图评分：返回 `(mean_brightness, laplacian_variance)`。
+#[pyfunction]
+pub fn grayscale_frame_metrics(
+    py: Python<'_>,
+    pixels: &[u8],
+    width: usize,
+    height: usize,
+) -> PyResult<(f64, f64)> {
+    if width == 0 || height == 0 {
+        return Err(PyValueError::new_err("width 与 height 必须大于 0"));
+    }
+    let expected = width
+        .checked_mul(height)
+        .ok_or_else(|| PyValueError::new_err("图像尺寸溢出"))?;
+    if pixels.len() != expected {
+        return Err(PyValueError::new_err(format!(
+            "灰度帧字节长度不匹配：期望 {expected}，实际 {}",
+            pixels.len()
+        )));
+    }
+    Ok(py.detach(|| compute_grayscale_metrics(pixels, width, height)))
+}
+
+/// 批量连续 8-bit 灰度裸帧流评分：一次释放 GIL 产出全部帧的 `(mean_brightness, laplacian_variance)`。
+#[pyfunction]
+pub fn batch_grayscale_frame_metrics(
+    py: Python<'_>,
+    raw_stream: &[u8],
+    width: usize,
+    height: usize,
+) -> PyResult<Vec<(f64, f64)>> {
+    if width == 0 || height == 0 {
+        return Err(PyValueError::new_err("width 与 height 必须大于 0"));
+    }
+    let frame_bytes = width
+        .checked_mul(height)
+        .ok_or_else(|| PyValueError::new_err("图像尺寸溢出"))?;
+    if raw_stream.len() % frame_bytes != 0 {
+        return Err(PyValueError::new_err(format!(
+            "裸帧流总字节 {} 不是单帧大小 {} 的整数倍",
+            raw_stream.len(),
+            frame_bytes
+        )));
+    }
+    if raw_stream.is_empty() {
+        return Ok(Vec::new());
+    }
+    let frame_count = raw_stream.len() / frame_bytes;
+    let results = py.detach(|| {
+        if frame_count >= 8 && effective_native_threads() > 1 {
+            run_in_native_pool(|| {
+                raw_stream
+                    .par_chunks_exact(frame_bytes)
+                    .map(|frame| compute_grayscale_metrics(frame, width, height))
+                    .collect()
+            })
+        } else {
+            raw_stream
+                .chunks_exact(frame_bytes)
+                .map(|frame| compute_grayscale_metrics(frame, width, height))
+                .collect()
+        }
+    });
+    Ok(results)
+}
