@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from sqlmodel import Session, select
 
 from app.db import job_store
-from app.db.entities import AppSetting, UploadAttempt, UploadStatus, UploadTask
+from app.db.entities import AppSetting, ClipStatus, FinalClip, UploadAttempt, UploadStatus, UploadTask
 from app.jobs.contracts import JobAttempt, JobData
 
 
@@ -85,8 +85,12 @@ def _confirmed_result(db: Session, job: JobData) -> dict[str, JsonValue] | None:
             or attempt.remote_id != upload.remote_id
         ):
             return None
-    elif upload.uploader != "manual" or upload.remote_id != "manual":
+    elif upload.uploader != "manual" or not upload.remote_id:
         return None
+    elif upload.remote_id != "manual":
+        clip = db.get(FinalClip, binding.clip_id)
+        if clip is None or clip.status != ClipStatus.PUBLISHED:
+            return None
     return {"task_id": binding.upload_task_id, "status": "success", "error": None}
 
 

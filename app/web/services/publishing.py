@@ -21,8 +21,8 @@ def list_uploads(limit: int = 50) -> list[dict[str, Any]]:
     """
     with get_session() as db:
         rows = db.exec(
-            select(UploadTask).order_by(UploadTask.updated_at.desc())  # type: ignore[attr-defined]
-        ).all()[:limit]
+            select(UploadTask).order_by(UploadTask.updated_at.desc()).limit(limit)  # type: ignore[attr-defined]
+        ).all()
     return [
         {
             "id": t.id,
@@ -30,6 +30,9 @@ def list_uploads(limit: int = 50) -> list[dict[str, Any]]:
             "uploader": t.uploader,
             "status": t.status,
             "attempts": t.attempts,
+            "publish_generation": t.publish_generation,
+            "created_at": t.created_at,
+            "updated_at": t.updated_at,
             "remote_id": t.remote_id,
             "last_error": t.last_error,
             "precheck": json.loads(t.precheck_json) if t.precheck_json else None,

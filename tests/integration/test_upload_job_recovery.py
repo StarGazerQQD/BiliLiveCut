@@ -147,9 +147,10 @@ def test_only_explicit_retry_can_reclaim_permanent_failure(
 
 
 @pytest.mark.parametrize("manual", [False, True])
+@pytest.mark.parametrize("confirm", [False, True])
 @pytest.mark.parametrize("interruption", ["after_success", "new_generation", "new_job_attempt"])
 async def test_manager_recovers_only_exact_confirmed_upload_without_repeating_effect(
-    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, manual: bool, interruption: str
+    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, manual: bool, interruption: str, confirm: bool
 ) -> None:
     calls: list[list[str]] = []
     settings_store.set_bool("biliup_enabled", not manual)
@@ -164,6 +165,10 @@ async def test_manager_recovers_only_exact_confirmed_upload_without_repeating_ef
     clip_id, context = seed(tmp_path)
     result = _upload_clip(context, {"clip_id": clip_id})
     assert result["status"] == "success"
+    if confirm:
+        from app.web.routers.clips import confirm_manual_upload
+
+        confirm_manual_upload(clip_id, submission_id="BV12345678901")
     assert job_store.get_job(context.job_id)["status"] == "running"
     with get_session() as db:
         assert db.get(AppSetting, f"upload_job:v1:{context.job_id}:1") is not None

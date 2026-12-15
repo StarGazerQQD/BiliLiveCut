@@ -100,6 +100,30 @@ def test_manual_upload_success_and_publish(temp_db: None, tmp_path: Path) -> Non
         assert clip.status != ClipStatus.PUBLISHED, "ManualUploader 不应自动标记 PUBLISHED"
 
 
+def test_manual_confirmation_persists_receipt_and_generation(temp_db: None, tmp_path: Path) -> None:
+    from contextlib import closing
+
+    from fastapi.testclient import TestClient
+
+    from app.db.entities import UploadTask
+    from app.db.session import get_session
+    from app.publishing.uploader import enqueue_and_upload
+    from app.web.main import app
+
+    cid = _make_clip(tmp_path)
+    task = enqueue_and_upload(cid)
+    assert task.remote_id == "manual"
+    with get_session() as db:
+        db.get_one(UploadTask, task.id).publish_generation = 2
+    with closing(TestClient(app)) as http:
+        for receipt in ("BV12345678901", "BV12345678902"):
+            response = http.post(f"/api/clips/{cid}/confirm-manual-upload", params={"submission_id": receipt})
+            assert response.status_code == 200
+            item = http.get("/api/uploads").json()[0]
+            assert item["remote_id"] == "BV12345678901"
+            assert item["publish_generation"] == 2 and item["created_at"] and item["updated_at"]
+
+
 def test_settings_store_toggle(temp_db: None) -> None:
     """运行时开关默认关闭,设置后生效。"""
     from app.core import settings_store

@@ -125,7 +125,8 @@ def confirm_manual_upload(
         db.add(clip)
         generations = {u.id: u.publish_generation for u in uploads}
         for upload in uploads:
-            if upload.status == UploadStatus.SUCCESS and (upload.remote_id or not submission_id):
+            placeholder = upload.uploader == "manual" and upload.remote_id == "manual"
+            if upload.status == UploadStatus.SUCCESS and (not submission_id or (upload.remote_id and not placeholder)):
                 continue
             transition_upload_task(
                 upload,
