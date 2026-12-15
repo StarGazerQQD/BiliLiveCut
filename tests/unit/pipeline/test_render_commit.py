@@ -35,6 +35,51 @@ from app.pipeline.render_checkpoint import render_input_fingerprint, save_checkp
 from app.pipeline.workers import render
 
 
+def test_checkpoint_keeps_container_duration_without_masking_short_video(tmp_path: Path) -> None:
+    from app.clipping.core import _checked_render
+    from app.core.config import settings
+    from app.pipeline.render_checkpoint import MediaFacts
+
+    path = tmp_path / "old-checkpoint.mp4"
+    subprocess.run(
+        [
+            settings.ffmpeg_path,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=96x64:r=10:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=2.5:sample_rate=16000",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    original = MediaFacts(
+        sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        size=path.stat().st_size,
+        duration=2.5,
+        width=96,
+        height=64,
+    )
+    assert verify_media(str(path), original).facts == original
+    assert verify_media(str(path)).facts.duration == 2.0
+    for change in ({"duration": 2.4}, {"sha256": "0" * 64}):
+        with pytest.raises(ValueError, match="不一致"):
+            verify_media(str(path), original.model_copy(update=change))
+    with pytest.raises(ValueError, match="视频时长不足"):
+        _checked_render(path, 2.5)
+
+
 def write_media_pair(path: Path, color: str = "blue") -> None:
     from app.core.config import settings
 

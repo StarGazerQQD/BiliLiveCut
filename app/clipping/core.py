@@ -168,10 +168,11 @@ def _normalize_output_suffix(output_suffix: str | None) -> str:
     return f"_{normalized[:64]}"
 
 
-def probe_media(path: str) -> tuple[float, int, int]:
+def probe_media(path: str, *, container_duration: bool = False) -> tuple[float, int, int]:
     """用 ffprobe 探测媒体时长与分辨率。
 
     :param path: 媒体文件路径。
+    :param container_duration: 仅在复核旧断点时读取容器时长。
     :returns: ``(duration_s, width, height)``;失败时返回 ``(0, 0, 0)``。
     """
     cmd = [
@@ -204,7 +205,7 @@ def probe_media(path: str) -> tuple[float, int, int]:
         return 0.0, 0, 0
     duration = float(data.get("format", {}).get("duration", 0.0) or 0.0)
     streams = data.get("streams") or [{}]
-    if streams[0].get("duration") not in (None, "", "N/A"):
+    if not container_duration and streams[0].get("duration") not in (None, "", "N/A"):
         duration = float(streams[0]["duration"])
     width = int(streams[0].get("width", 0) or 0)
     height = int(streams[0].get("height", 0) or 0)

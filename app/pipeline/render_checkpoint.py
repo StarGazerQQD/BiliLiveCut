@@ -77,6 +77,15 @@ def verify_media(path: str, expected: MediaFacts | None = None, *, cover: bool =
     if not cover and (duration < 1.0 or stamp[2] <= 1024):
         raise ValueError("渲染产物的实际时长或文件大小不足")
     facts = MediaFacts(sha256=digest.hexdigest(), size=stamp[2], duration=duration, width=width, height=height)
+    # 旧版断点登记容器时长。仅当其余证据完全相同时，再核对原有时长口径。
+    if (
+        expected is not None
+        and facts != expected
+        and facts.model_copy(update={"duration": expected.duration}) == expected
+    ):
+        legacy_duration, _, _ = probe_media(str(resolve_storage_path(path)), container_duration=True)
+        if legacy_duration == expected.duration:
+            facts = expected
     proof = VerifiedMedia(path, facts, stamp)
     proof.require_unchanged()
     if expected is not None and facts != expected:
