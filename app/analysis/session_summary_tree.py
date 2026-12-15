@@ -214,6 +214,12 @@ class SessionSummaryTree:
             }
         )
 
+    def _verified_cache(self, key: str) -> SummaryCacheNode | None:
+        cached = self.load(key)
+        if cached is not None and cached.key != key:
+            raise ValueError("总结缓存节点身份不匹配")
+        return cached if cached is not None and cached.verification_policy == self.policy else None
+
     def _run(
         self,
         prompt: str,
@@ -224,16 +230,27 @@ class SessionSummaryTree:
         self.guard()
         key = self._key(prompt)
         output_stage = "summary_generation"
-        cached = self.load(key)
-        if cached is not None and cached.verification_policy == self.policy:
-            draft = self.load_draft(key) or SummaryDraftNode(
-                key=key,
-                summary=cached.summary,
-                generated_at="",
-                operation_id=cached.operation_id,
-                material=[],
-            )
-            draft.status, draft.verification_policy = "verified", self.policy
+        cached = self._verified_cache(key)
+        if cached is not None:
+            draft = self.load_draft(key)
+            if (
+                draft is None
+                or draft.key != key
+                or draft.status != "verified"
+                or draft.summary != cached.summary
+                or draft.operation_id != cached.operation_id
+                or draft.verification_policy != self.policy
+            ):
+                # 缓存只证明自身正文通过核验，保留其他草稿供用户独立复核。
+                draft = SummaryDraftNode(
+                    key=key,
+                    summary=cached.summary,
+                    generated_at="",
+                    operation_id=cached.operation_id,
+                    material=[],
+                    status="verified",
+                    verification_policy=self.policy,
+                )
             self._drafts[key] = draft
             return SummaryNode(key, cached.summary)
         draft = self._drafts.get(key) or self.load_draft(key)
@@ -291,8 +308,7 @@ class SessionSummaryTree:
         needed = 0
         for prompt in prompts:
             key = self._key(prompt)
-            cached = self.load(key)
-            if cached is not None and cached.verification_policy == self.policy:
+            if self._verified_cache(key) is not None:
                 continue
             draft = self.load_draft(key)
             if draft is None:
@@ -356,7 +372,7 @@ class SessionSummaryTree:
                 SummaryCacheNode(
                     key=draft.key,
                     summary=draft.summary,
-                    operation_id=self.budget.operation_id,
+                    operation_id=draft.operation_id,
                     verification_policy=self.policy,
                 )
             )
