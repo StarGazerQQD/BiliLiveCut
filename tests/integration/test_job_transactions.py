@@ -364,6 +364,24 @@ def test_repeated_rerender_keeps_active_version_only_for_matching_boundary(temp_
     assert submit("review-1-dddddddd")["id"] != first["id"]
 
 
+def test_legacy_trend_retry_distinguishes_literal_topics_from_old_prefixes(temp_db: None) -> None:
+    def request(topic: str, key: str) -> JobData:
+        job = _job(job_type="trend_collect")
+        job["dedup_key"] = f"trend-collect:{key}"
+        job["payload"] = {"topic": topic}
+        return job
+
+    old = job_store.register(request("游戏", "游戏"))
+    assert job_store.register(request("游戏", "topic:游戏"))["id"] == old["id"]
+    job_store.cancel(old["id"], "alice")
+    current = job_store.register(request("游戏", "topic:游戏"))
+    with pytest.raises(ValueError, match="活动作业"):
+        job_store.retry(old["id"], "alice")
+    assert job_store.register(request("topic:游戏", "topic:游戏"))["id"] != current["id"]
+    literal = job_store.register(request("default", "default"))
+    assert job_store.register(request("", "default"))["id"] != literal["id"]
+
+
 def test_registration_is_atomic_and_scoped_to_owner_and_operation(temp_db: None) -> None:
     with ThreadPoolExecutor(max_workers=4) as pool:
         registered = list(pool.map(job_store.register, [_job() for _ in range(12)]))

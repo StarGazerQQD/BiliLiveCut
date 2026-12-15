@@ -335,22 +335,36 @@ def list_jobs(limit: int = 100, *, owner: str | None = None) -> list[JobData]:
         return [job for job, _ in latest]
 
 
+def operation_key(job: JobData) -> str | None:
+    """按原始主题区分新旧网感请求，保留其他作业的键语义。"""
+    topic = job["payload"].get("topic")
+    if job["type"] == "trend_collect" and isinstance(topic, str) and job["dedup_key"]:
+        return f"trend-collect:topic:{topic}" if topic else "trend-collect:default"
+    return job["dedup_key"]
+
+
 def _active_match(db: Session, job: JobData) -> JobData | None:
-    key = job["dedup_key"]
+    key = operation_key(job)
     if not key:
         return None
-    matched = db.exec(
-        select(WebJobRecord.payload_json)
-        .where(
+    keys = {key}
+    if job["type"] == "trend_collect":
+        keys.add(f"trend-collect:{job['payload'].get('topic') or 'default'}")
+    matches = db.exec(
+        select(WebJobRecord.payload_json).where(
             WebJobRecord.owner == job["owner"],
             WebJobRecord.job_type == job["type"],
-            WebJobRecord.dedup_key == key,
+            col(WebJobRecord.dedup_key).in_(keys),
             col(WebJobRecord.status).in_(_ACTIVE_TUPLE),
         )
-        .limit(1)
-    ).first()
-    if matched is not None:
-        return decode_job(matched)
+    )
+    try:
+        for raw in matches:
+            matched = decode_job(raw)
+            if operation_key(matched) == key:
+                return matched
+    finally:
+        matches.close()
     shadowed = exists().where(AppSetting.key == _PREFIX + WebJobRecord.job_id)
     legacy = db.exec(select(AppSetting).where(AppSetting.key_prefix(_PREFIX), ~shadowed)).yield_per(128)
     try:
@@ -362,7 +376,7 @@ def _active_match(db: Session, job: JobData) -> JobData | None:
                 existing["status"] in ACTIVE
                 and existing["owner"] == job["owner"]
                 and existing["type"] == job["type"]
-                and existing["dedup_key"] == key
+                and operation_key(existing) == key
             ):
                 return existing
     finally:
