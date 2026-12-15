@@ -20,6 +20,19 @@ from app.db.session import get_session
 from app.sources.rooms import room_is_removed
 
 
+def _schedule_item(schedule: RecordingSchedule, room: LiveRoom | None) -> dict[str, Any]:
+    return {
+        "id": schedule.id,
+        "room_id": schedule.room_id,
+        "scheduled_at": schedule.scheduled_at.isoformat(),
+        "enabled": schedule.enabled,
+        "recurrent": schedule.recurrent,
+        "triggered": schedule.triggered,
+        "room_title": room.title if room else "",
+        "uploader_name": room.uploader_name if room else "",
+    }
+
+
 def list_schedules() -> list[dict[str, Any]]:
     """返回所有录制预约(含房间名)。
 
@@ -27,22 +40,7 @@ def list_schedules() -> list[dict[str, Any]]:
     """
     with get_session() as db:
         rows = db.exec(select(RecordingSchedule).order_by(RecordingSchedule.scheduled_at)).all()
-        result = []
-        for s in rows:
-            room = db.get(LiveRoom, s.room_id)
-            result.append(
-                {
-                    "id": s.id,
-                    "room_id": s.room_id,
-                    "scheduled_at": s.scheduled_at.isoformat() if s.scheduled_at else None,
-                    "enabled": s.enabled,
-                    "recurrent": s.recurrent,
-                    "triggered": s.triggered,
-                    "room_title": room.title if room else "",
-                    "uploader_name": room.uploader_name if room else "",
-                }
-            )
-    return result
+        return [_schedule_item(s, db.get(LiveRoom, s.room_id)) for s in rows]
 
 
 def create_schedule(room_id: int, scheduled_at: str, recurrent: str = "") -> dict[str, Any]:
@@ -50,7 +48,7 @@ def create_schedule(room_id: int, scheduled_at: str, recurrent: str = "") -> dic
 
     :param room_id: 直播间 db id。
     :param scheduled_at: ISO 格式的计划时间字符串。
-    :param recurrent: 空=一次性, daily=每日。
+    :param recurrent: 空=一次性, daily=每日, weekly=每周。
     :returns: 新建的预约摘要。
     :raises ValueError: 房间不存在或未授权时。
     """
@@ -80,7 +78,7 @@ def create_schedule(room_id: int, scheduled_at: str, recurrent: str = "") -> dic
         db.add(sched)
         db.flush()
         db.refresh(sched)
-        return {"id": sched.id, "room_id": sched.room_id, "scheduled_at": sched.scheduled_at.isoformat()}
+        return _schedule_item(sched, room)
 
 
 def delete_schedule(schedule_id: int) -> None:
@@ -110,7 +108,7 @@ def toggle_schedule(schedule_id: int, enabled: bool) -> dict[str, Any]:
             raise ValueError(f"预约不存在: id={schedule_id}")
         sched.enabled = enabled
         db.add(sched)
-        return {"id": sched.id, "enabled": sched.enabled}
+        return _schedule_item(sched, db.get(LiveRoom, sched.room_id))
 
 
 def get_due_schedules() -> list[dict[str, Any]]:
