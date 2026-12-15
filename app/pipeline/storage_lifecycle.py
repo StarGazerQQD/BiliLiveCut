@@ -298,6 +298,7 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
     from app.db.session import get_session
     from app.recording.intents import terminal_settlement_pending
     from app.recording.session_storage import get_locations, managed_media_root
+    from app.recording.source_location import SegmentCoverage
 
     now = datetime.now(UTC).replace(tzinfo=None)
     days = retention_days if retention_days is not None else settings.raw_retention_days
@@ -346,7 +347,7 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
         )
         source = select(RawSegment.id).where(RawSegment.session_id == RecordingSession.id).exists()
         recordings = db.exec(
-            select(RecordingSession.id, RecordingSession.ended_at)
+            select(RecordingSession.id, RecordingSession.started_at, RecordingSession.ended_at)
             .where(
                 RecordingSession.ended_at.is_not(None),
                 RecordingSession.status.in_(["stopped", "paused", "error"]),
@@ -379,11 +380,8 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
             ).all()
             if any(has_review_draft(event.features_json) or claim_state(event)["active"] for event in review_events):
                 continue
-            segments = db.exec(
-                select(RawSegment.id, RawSegment.file_path, RawSegment.start_ts, RawSegment.end_ts)
-                .where(RawSegment.session_id == recording.id)
-                .execution_options(yield_per=128)
-            )
+            segments = db.exec(select(RawSegment).where(RawSegment.session_id == recording.id)).all()
+            coverage = SegmentCoverage(recording.id, segments, recording.started_at)
             try:
                 allowed_roots[recording.id] = managed_media_root(db, recording.id)
             except (ValueError, OSError):
@@ -391,7 +389,7 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
             completed = bool(tasks) and all(task.stage == TaskStatus.COMPLETED for task in tasks)
             expired = recording.ended_at <= age_cutoff
             usable_clips = db.exec(
-                select(FinalClip, ClipVariant)
+                select(FinalClip, ClipVariant, HighlightEvent.segment_id)
                 .select_from(FinalClip)
                 .join(HighlightCandidate, HighlightCandidate.id == FinalClip.candidate_id)
                 .join(HighlightEvent, HighlightEvent.candidate_id == HighlightCandidate.id)
@@ -420,7 +418,7 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
                     ):
                         rendered_paths = [
                             (clip.file_path, clip.content_hash, (variant.end_ts - variant.start_ts).total_seconds())
-                            for clip, variant in usable_clips
+                            for clip, variant, owner in usable_clips
                             if clip.status in {"generated", "ready", "published"}
                             and clip.created_at <= clip_cutoff
                             and clip.content_hash
@@ -428,6 +426,18 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
                             and variant.start_ts <= segment.start_ts
                             and variant.end_ts is not None
                             and variant.end_ts >= segment.end_ts
+                            # 时间相同的重连原片可能来自不同文件，按渲染时的归属规则逐段确认。
+                            and (
+                                spans := coverage.locate(
+                                    "cleanup",
+                                    segment.start_ts,
+                                    segment.end_ts,
+                                    time_basis="candidate_window",
+                                    owner=owner,
+                                    allow_media=False,
+                                ).spans
+                            )
+                            and all(span.status == "located" and span.segment_id == segment.id for span in spans)
                         ]
                 if expired or rendered_paths:
                     targets.append((segment.file_path, recording.id, expired, rendered_paths))

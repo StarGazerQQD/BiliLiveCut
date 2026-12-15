@@ -126,6 +126,8 @@ def test_early_cleanup_checks_persisted_render_interval(temp_db: None, trimmed: 
 
     source = raw_dir() / "original.ts"
     _synthesize_video(source, width=160, height=120, duration_s=6, with_audio=True)
+    overlap = raw_dir() / "other.ts"
+    _synthesize_video(overlap, width=160, height=120, duration_s=1, with_audio=False)
     start = (datetime.now(UTC) - timedelta(hours=30)).replace(tzinfo=None)
     end = start + timedelta(seconds=6)
     chosen = start + timedelta(seconds=3) if trimmed else end
@@ -133,6 +135,17 @@ def test_early_cleanup_checks_persisted_render_interval(temp_db: None, trimmed: 
         db.add(LiveRoom(id=1, room_id=101, input_url="test"))
         db.add(RecordingSession(id=1, room_id=1, started_at=start, ended_at=end, status="stopped"))
         db.add(RawSegment(id=1, session_id=1, seq=0, file_path=str(source), start_ts=start, end_ts=end, duration_s=6))
+        db.add(
+            RawSegment(
+                id=2,
+                session_id=1,
+                seq=1,
+                file_path=str(overlap),
+                start_ts=start + timedelta(seconds=1),
+                end_ts=start + timedelta(seconds=2),
+                duration_s=1,
+            )
+        )
         db.add(
             HighlightCandidate(
                 id=1, session_id=1, start_ts=start, end_ts=end, peak_ts=start, dedup_hash="scope", status="approved"
@@ -150,9 +163,11 @@ def test_early_cleanup_checks_persisted_render_interval(temp_db: None, trimmed: 
         current.created_at = start
         db.add(current)
         db.add(SegmentTask(segment_id=1, session_id=1, stage="completed", completed_at=end, pipeline_key="finished:1"))
+        db.add(SegmentTask(segment_id=2, session_id=1, stage="completed", completed_at=end, pipeline_key="finished:2"))
     save_configuration(ConfigurationChange(values={"clip_cleanup_delay_hours": 24}))
     assert cleanup_old_raw_files() == int(not trimmed)
     assert source.exists() == trimmed
+    assert overlap.exists()
 
 
 @pytest.mark.parametrize(
