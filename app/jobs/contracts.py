@@ -12,6 +12,7 @@ JobStatus = Literal["queued", "running", "cancelling", "succeeded", "failed", "c
 ACTIVE = frozenset({"queued", "running", "cancelling"})
 TERMINAL = frozenset({"succeeded", "failed", "cancelled"})
 FORMAT_VERSION = 1
+CANDIDATE_JOBS = frozenset({"candidate_render", "review_rerender"})
 BUILTIN_PAYLOAD_FIELDS = {
     "editorial_reanalysis": {"session_id", "targets"},
     "local_import": {"import_id"},
@@ -72,6 +73,11 @@ def now_iso() -> str:
 def validate_payload(job_type: str, payload: dict[str, JsonValue]) -> None:
     """严格验证内置操作请求的字段集合和 JSON 可编码性。"""
     fields = BUILTIN_PAYLOAD_FIELDS.get(job_type)
+    if job_type in CANDIDATE_JOBS and fields is not None and "candidate_identity" in payload:
+        identity = payload["candidate_identity"]
+        if not isinstance(identity, str) or len(identity) != 64 or any(c not in "0123456789abcdef" for c in identity):
+            raise ValueError("Web 作业候选身份无效")
+        fields = fields | {"candidate_identity"}
     if job_type == "candidate_render" and fields is not None:
         for name, length in (("reason", 2000), ("goal", 200)):
             if name in payload:

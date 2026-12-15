@@ -47,6 +47,49 @@ def _job(*, owner: str = "alice", job_type: str = "render", value: int = 1) -> J
     }
 
 
+@pytest.mark.parametrize("operation", ["candidate_render", "review_rerender"])
+def test_retry_rejects_reused_candidate_number(temp_db: None, operation: str) -> None:
+    from app.db.entities import HighlightEvent
+    from app.web.services.candidates import CandidateInUseError, delete_candidate
+
+    now = datetime.now(UTC)
+
+    def seed(session_id: int) -> int:
+        with get_session() as db:
+            row = HighlightCandidate(
+                session_id=session_id, start_ts=now, end_ts=now, peak_ts=now, dedup_hash=f"test-{session_id}"
+            )
+            db.add(row)
+            db.flush()
+            assert row.id is not None
+            db.add(HighlightEvent(candidate_id=row.id, session_id=session_id))
+            return row.id
+
+    candidate_id = seed(1)
+    job = _job(job_type=operation)
+    job["payload"] = (
+        {"candidate_id": candidate_id, "reviewed_by": "alice"}
+        if operation == "candidate_render"
+        else {"candidate_id": candidate_id, "start_ts": now.isoformat(), "end_ts": now.isoformat(), "version": "v1"}
+    )
+    job_store.register(job)
+    with pytest.raises(CandidateInUseError):
+        delete_candidate(candidate_id)
+    attempt = JobAttempt(job["id"], 1)
+    job_store.claim(attempt)
+    job_store.fail(attempt, "出片失败")
+    assert job_store.retry(job["id"], "alice")["attempt"] == 2
+    job_store.fail(JobAttempt(job["id"], 2), "出片失败")
+    delete_candidate(candidate_id)
+    assert seed(2) == candidate_id
+    with pytest.raises(ValueError, match="候选身份"):
+        job_store.retry(job["id"], "alice")
+    assert job_store.get_job(job["id"])["status"] == "failed"
+    with get_session() as db:
+        assert db.exec(select(HighlightCandidate)).one().status == "pending"
+        assert not db.exec(select(FinalClip)).all()
+
+
 def _context() -> JobContext:
     job = job_store.register(_job())
     job_store.claim(JobAttempt(job["id"], 1))
@@ -157,8 +200,7 @@ def test_cancelled_web_render_settles_pipeline_cancellation(temp_db: None, pcm_w
     from app.db.entities import HighlightEvent, RawSegment, SegmentTask
     from app.web.services.candidates import approve_candidate_sync
 
-    context, draft = _context(), _draft()
-    candidate_id = draft.clip.candidate_id
+    candidate_id = _draft().clip.candidate_id
     with get_session() as db:
         db.add(RawSegment(id=1, session_id=1, seq=0, file_path=str(pcm_wav)))
         event = HighlightEvent(candidate_id=candidate_id, session_id=1, segment_id=1)
@@ -175,6 +217,11 @@ def test_cancelled_web_render_settles_pipeline_cancellation(temp_db: None, pcm_w
         db.add(pipeline)
         db.flush()
         pipeline_id = pipeline.id
+    job = _job(job_type="candidate_render")
+    job["payload"] = {"candidate_id": candidate_id, "reviewed_by": "alice"}
+    job_store.register(job)
+    context = JobContext(job["id"], Event())
+    job_store.claim(context.token)
     job_store.cancel(context.job_id, "alice")
     with pytest.raises(JobSuperseded):
         approve_candidate_sync(candidate_id, progress_callback=context.report, job_context=context)

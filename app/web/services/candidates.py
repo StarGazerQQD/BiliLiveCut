@@ -132,6 +132,11 @@ def approve_candidate_sync(
     claimed_task_id: int | None = None
     claimed_lease_token: str | None = None
     with get_session() as db:
+        if job_context is not None:
+            from app.db.job_store import check_approval_target
+
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            check_approval_target(db, job_context.token, candidate_id)
         # 查找关联 task 和 event
         task = db.exec(
             select(SegmentTask)
@@ -296,6 +301,8 @@ def delete_candidate(candidate_id: int) -> None:
         TaskStatus,
         ThresholdFeedback,
     )
+    from app.db.job_store import iter_active_jobs_in_session
+    from app.jobs.contracts import CANDIDATE_JOBS
     from app.web.services.review_workflow import claim_state
 
     with get_session() as db:
@@ -304,6 +311,11 @@ def delete_candidate(candidate_id: int) -> None:
         cand = db.get(HighlightCandidate, candidate_id)
         if cand is None:
             return
+        if any(
+            job["type"] in CANDIDATE_JOBS and job["payload"].get("candidate_id") == candidate_id
+            for job in iter_active_jobs_in_session(db)
+        ):
+            raise CandidateInUseError("候选仍关联活动出片作业，无法删除")
         if db.exec(select(FinalClip.id).where(FinalClip.candidate_id == candidate_id)).first() is not None:
             raise CandidateInUseError("候选仍关联成品，无法删除")
         event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate_id)).first()

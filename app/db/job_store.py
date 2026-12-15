@@ -1,6 +1,7 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -19,9 +20,19 @@ from sqlmodel import Session, col, select
 from app.core.file_locks import acquire_file_lock
 from app.core.media_usage import media_reference_scope
 from app.core.sanitize import sanitize_diagnostic
-from app.db.entities import AppSetting, WebJobRecord
+from app.db.entities import AppSetting, HighlightCandidate, HighlightEvent, WebJobRecord
 from app.db.session import get_session
-from app.jobs.contracts import ACTIVE, TERMINAL, JobAttempt, JobData, JobSuperseded, decode_job, now_iso, validate_job
+from app.jobs.contracts import (
+    ACTIVE,
+    CANDIDATE_JOBS,
+    TERMINAL,
+    JobAttempt,
+    JobData,
+    JobSuperseded,
+    decode_job,
+    now_iso,
+    validate_job,
+)
 
 _PREFIX = "web_job:"
 _ACTIVE_TUPLE = tuple(sorted(ACTIVE))
@@ -180,9 +191,54 @@ def _authorize(job: JobData, actor: str, is_admin: bool) -> None:
         raise PermissionError("无权操作其他用户的作业")
 
 
+_STALE_CANDIDATE = "候选身份缺失或已改变，请重新审核后提交"
+
+
+def _candidate_identity(db: Session, job: JobData) -> str | None:
+    candidate_id = job["payload"]["candidate_id"]
+    if type(candidate_id) is not int:
+        return None
+    candidate = db.get(HighlightCandidate, candidate_id)
+    event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate_id)).first()
+    if candidate is None or event is None or candidate.session_id != event.session_id:
+        return None
+    # 不纳入审核决定等可变字段，避免正常审批使自身的作业失效。
+    key = (
+        candidate.id,
+        candidate.session_id,
+        candidate.dedup_hash,
+        candidate.created_at.isoformat(),
+        event.id,
+        event.segment_id,
+        event.created_at.isoformat(),
+    )
+    return hashlib.sha256(json.dumps(key).encode()).hexdigest()
+
+
+def _candidate_matches(db: Session, job: JobData) -> bool:
+    if job["type"] not in CANDIDATE_JOBS:
+        return True
+    saved = job["payload"].get("candidate_identity")
+    return saved is not None and saved == _candidate_identity(db, job)
+
+
+def check_approval_target(db: Session, attempt: JobAttempt, candidate_id: int) -> None:
+    """审批前核对候选身份，取消中的同代作业仍由流水线收尾。"""
+    job = _require(db, attempt, frozenset({"running", "cancelling"}))
+    if (
+        job["type"] != "candidate_render"
+        or job["payload"]["candidate_id"] != candidate_id
+        or not _candidate_matches(db, job)
+    ):
+        raise ValueError(_STALE_CANDIDATE)
+
+
 def require_running(db: Session, attempt: JobAttempt) -> JobData:
     """领域写事务中复验作业代次，绑定外部请求前不得接受终态或取消。"""
-    return _require(db, attempt, frozenset({"running"}))
+    job = _require(db, attempt, frozenset({"running"}))
+    if not _candidate_matches(db, job):
+        raise ValueError(_STALE_CANDIDATE)
+    return job
 
 
 def get_job(job_id: str) -> JobData | None:
@@ -276,6 +332,11 @@ def register(job: JobData) -> JobData:
         raise ValueError("新作业必须从首个排队代次登记")
     with get_session() as db:
         _lock(db)
+        if job["type"] in CANDIDATE_JOBS:
+            identity = _candidate_identity(db, job)
+            if identity is None or job["payload"].get("candidate_identity", identity) != identity:
+                raise ValueError(_STALE_CANDIDATE)
+            job["payload"] = {**job["payload"], "candidate_identity": identity}
         dedup_key = job["dedup_key"]
         if dedup_key:
             matched = db.exec(
@@ -319,8 +380,13 @@ def claim(attempt: JobAttempt) -> JobData:
     with get_session() as db:
         _lock(db)
         job = _require(db, attempt, frozenset({"queued"}))
-        job.update(status="running", progress=1, message="开始执行", started_at=now_iso())
+        if not _candidate_matches(db, job):
+            job.update(status="failed", message=_STALE_CANDIDATE, error=_STALE_CANDIDATE, finished_at=now_iso())
+        else:
+            job.update(status="running", progress=1, message="开始执行", started_at=now_iso())
         _write(db, job)
+    if job["status"] == "failed":
+        raise JobSuperseded(_STALE_CANDIDATE)
     return job
 
 
@@ -338,7 +404,7 @@ def result_transaction(attempt: JobAttempt) -> Iterator[Session]:
     """领域写入业务结果的事务；必须在退出前共同写入成功终态。"""
     with get_session() as db:
         _lock(db)
-        _require(db, attempt, frozenset({"running"}))
+        require_running(db, attempt)
         yield db
         _require(db, attempt, frozenset({"succeeded"}))
 
@@ -402,6 +468,8 @@ def retry(job_id: str, actor: str, *, is_admin: bool = False) -> JobData:
         _authorize(job, actor, is_admin)
         if job["status"] not in {"failed", "cancelled"}:
             raise ValueError("只有失败或已取消的作业可以重试")
+        if not _candidate_matches(db, job):
+            raise ValueError(_STALE_CANDIDATE)
         job.update(
             status="queued",
             progress=0,
@@ -428,6 +496,10 @@ def recover(
         job = _require(db, attempt, ACTIVE)
         if job["status"] == "cancelling":
             job.update(status="cancelled", message="服务重启后确认取消", finished_at=now_iso(), recovered=True)
+        elif not _candidate_matches(db, job):
+            job.update(
+                status="failed", message=_STALE_CANDIDATE, error=_STALE_CANDIDATE, finished_at=now_iso(), recovered=True
+            )
         elif job["status"] == "running" and not job["cancellable_while_running"]:
             result = resolve(db, job) if resolve is not None else None
             if result is not None:
