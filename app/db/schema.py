@@ -937,6 +937,7 @@ def _migrate_v6_to_v7_data(conn: sqlite3.Connection) -> None:
         IndexState,
         build_event_row_params,
     )
+    from app.analysis.knowledge import stable_id
     from app.jobs.contracts import decode_job
 
     # 1. 迁移 web_job:* -> web_jobs（保留损坏记录检测与原顺序）
@@ -945,8 +946,10 @@ def _migrate_v6_to_v7_data(conn: sqlite3.Connection) -> None:
     ).fetchall()
     for key, raw_val in job_rows:
         job = decode_job(raw_val)
+        if key != f"web_job:{job['id']}":
+            raise ValueError("迁移作业编号与历史记录键不一致")
         conn.execute(
-            """INSERT OR REPLACE INTO web_jobs(
+            """INSERT INTO web_jobs(
                    job_id, owner, job_type, status, dedup_key, attempt, updated_at, payload_json
                ) VALUES(?,?,?,?,?,?,?,?)""",
             (
@@ -970,10 +973,10 @@ def _migrate_v6_to_v7_data(conn: sqlite3.Connection) -> None:
     for key, raw_val, updated_at in idx_rows:
         sid_str = key.removeprefix(INDEX)
         if not sid_str.isdecimal():
-            continue
+            raise ValueError("互动索引场次编号无效")
         st = IndexState.model_validate_json(raw_val)
         conn.execute(
-            """INSERT OR REPLACE INTO interaction_index_states(
+            """INSERT INTO interaction_index_states(
                    session_id, origin, community, state_json, updated_at
                ) VALUES(?,?,?,?,?)""",
             (int(sid_str), st.origin, st.community, raw_val, updated_at),
@@ -989,12 +992,14 @@ def _migrate_v6_to_v7_data(conn: sqlite3.Connection) -> None:
         rest = key.removeprefix(EVENT)
         parts = rest.split(":", 2)
         if len(parts) != 3 or not parts[0].isdecimal():
-            continue
+            raise ValueError("互动事件键无效")
         sid = int(parts[0])
         digest = parts[2]
         rec = EventRecord.model_validate_json(raw_val)
+        if parts[1] != rec.event.id or stable_id(raw_val) != digest:
+            raise ValueError("互动事件编号或摘要与原记录不一致")
         conn.execute(
-            """INSERT OR IGNORE INTO interaction_events(
+            """INSERT INTO interaction_events(
                    session_id, event_id, digest, kind, source, actor, uid, upstream,
                    revision, stamp, record_ord, offset_ord, body_text, record_json
                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -1010,18 +1015,26 @@ def _migrate_v6_to_v7_data(conn: sqlite3.Connection) -> None:
     for key, raw_val in mem_rows:
         sid_str = key.removeprefix(MEMBERS)
         if not sid_str.isdecimal():
-            continue
+            raise ValueError("互动成员场次编号无效")
         sid = int(sid_str)
         members = json.loads(raw_val)
-        if isinstance(members, dict):
-            for eid, raw_dig in members.items():
-                is_active = not str(raw_dig).startswith("~")
-                clean_dig = str(raw_dig).removeprefix("~")
-                conn.execute(
-                    """INSERT OR REPLACE INTO interaction_members(session_id, event_id, digest, active)
-                       VALUES(?,?,?,?)""",
-                    (sid, str(eid), clean_dig, int(is_active)),
-                )
+        if not isinstance(members, dict):
+            raise ValueError("互动成员清单无效")
+        for eid, raw_dig in members.items():
+            if not isinstance(raw_dig, str):
+                raise ValueError("互动成员摘要无效")
+            clean_dig = raw_dig.removeprefix("~")
+            source = conn.execute(
+                "SELECT 1 FROM interaction_events WHERE session_id=? AND event_id=? AND digest=?",
+                (sid, eid, clean_dig),
+            ).fetchone()
+            if source is None:
+                raise ValueError("互动成员缺少匹配的事件记录")
+            conn.execute(
+                """INSERT INTO interaction_members(session_id, event_id, digest, active)
+                   VALUES(?,?,?,?)""",
+                (sid, eid, clean_dig, int(not raw_dig.startswith("~"))),
+            )
         conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
 
     # 5. 迁移 interaction:v1:edge:* -> interaction_edges
@@ -1031,12 +1044,15 @@ def _migrate_v6_to_v7_data(conn: sqlite3.Connection) -> None:
     ).fetchall()
     for key, raw_val in edge_rows:
         edge = Edge.model_validate_json(raw_val)
+        edge_key, separator, version = key.removeprefix(EDGE).rpartition(":")
+        if not separator or edge_key != edge.id or not version.isdecimal() or int(version) != edge.version:
+            raise ValueError("互动关系编号或版本与历史记录键不一致")
         conn.execute(
             "UPDATE interaction_edges SET is_latest = 0 WHERE edge_id = ? AND is_latest = 1",
             (edge.id,),
         )
         conn.execute(
-            """INSERT OR REPLACE INTO interaction_edges(
+            """INSERT INTO interaction_edges(
                    edge_id, version, source_event_id, target_event_id,
                    relation, state, at_iso, is_latest, edge_json
                ) VALUES(?,?,?,?,?,?,?,1,?)""",

@@ -142,6 +142,36 @@ def test_damaged_v6_is_rejected_before_backup_or_ddl(temp_db: None, damage: str)
     assert not list(path.parent.glob("*_migrate_v6_to_v7_*.bak"))
 
 
+@pytest.mark.parametrize("damage", ["job", "array", "orphan", "digest"])
+def test_v6_invalid_reference_preserves_original_records(temp_db: None, damage: str) -> None:
+    path = _db_path()
+    _downgrade_current_db_to_v6_fixture(path)
+    job = json.dumps(_sample_job("primary"))
+    event = EventRecord(
+        event=Interaction(
+            id=stable_id("example"), kind="sc", source="archive", text="样本", actor="样本", occurred=datetime.now(UTC)
+        ),
+        community="room",
+    )
+    bad = {
+        "job": ("web_job:second", job),
+        "array": (f"{MEMBERS}1", "[]"),
+        "orphan": (f"{MEMBERS}1", json.dumps({event.event.id: stable_id("orphan")})),
+        "digest": (f"{EVENT}1:{event.event.id}:{stable_id('other')}", event.model_dump_json()),
+    }
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.executemany(
+            "INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,CURRENT_TIMESTAMP)",
+            [("web_job:primary", job), bad[damage]],
+        )
+        before = tuple(conn.iterdump())
+    with pytest.raises(RuntimeError, match="已原子回滚"):
+        migrate_schema_incremental(path)
+    with closing(sqlite3.connect(path)) as conn:
+        assert tuple(conn.iterdump()) == before
+        assert conn.execute("SELECT schema_version FROM schema_meta").fetchone() == (6,)
+
+
 def test_incremental_migration_v6_to_v7_migrates_blobs_backfills_fts_and_preserves_settings(
     temp_db: None,
 ) -> None:
