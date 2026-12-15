@@ -258,6 +258,47 @@ def test_publish_receipt_never_changes_unrelated_task(temp_db: None, status: str
         assert task.stage == stage and task.candidate_id == 2
 
 
+@pytest.mark.parametrize("manual", [False, True])
+@pytest.mark.parametrize("event_session", [1, 2])
+def test_merged_event_can_settle_another_segment_only_in_same_session(
+    temp_db: None, manual: bool, event_session: int
+) -> None:
+    from app.db.entities import HighlightCandidate, HighlightEvent, RawSegment
+    from app.web.routers.clips import confirm_manual_upload
+
+    now = datetime.now(UTC)
+    waiting = TaskStatus.AWAITING_PUBLISH_CONFIRMATION
+    with get_session() as db:
+        db.add(RawSegment(id=1, session_id=1, seq=1, file_path="a.ts"))
+        db.add(RawSegment(id=2, session_id=event_session, seq=2, file_path="b.ts"))
+        db.add(HighlightCandidate(id=1, session_id=1, dedup_hash="merged", peak_ts=now, start_ts=now, end_ts=now))
+        db.flush()
+        db.add(HighlightEvent(id=3, session_id=1, candidate_id=1, segment_id=2))
+        db.add(_make_final_clip(500))
+        db.flush()
+        db.add(
+            SegmentTask(
+                id=1000,
+                segment_id=1,
+                session_id=1,
+                candidate_id=1,
+                event_id=3,
+                clip_id=500,
+                stage=waiting,
+            )
+        )
+        if not manual:
+            db.add(UploadTask(id=400, clip_id=500, status="success"))
+            db.flush()
+            db.add(UploadAttempt(upload_task_id=400, attempt_token="merged", clip_id=500, status="success"))
+    if manual:
+        confirm_manual_upload(500)
+    else:
+        sync_segment_task_from_attempt()
+    with get_session() as db:
+        assert db.get_one(SegmentTask, 1000).stage == (TaskStatus.COMPLETED if event_session == 1 else waiting)
+
+
 class TestSyncSegmentTaskFromAttempt:
     """根据 UploadAttempt 状态同步 SegmentTask。"""
 

@@ -409,15 +409,20 @@ def publication_matches_task(db: Session, task: SegmentTask, clip: FinalClip) ->
     candidate = db.get(HighlightCandidate, clip.candidate_id)
     if candidate is not None and task.session_id not in (0, candidate.session_id):
         return False
+    segment = db.get(RawSegment, task.segment_id)
     if task.event_id is not None:
         event = db.get(HighlightEvent, task.event_id)
         if event is None or event.candidate_id != clip.candidate_id or task.session_id not in (0, event.session_id):
             return False
-        if event.segment_id is not None and event.segment_id != task.segment_id:
+        if segment is not None and segment.session_id != event.session_id:
             return False
+        if event.segment_id is not None and event.segment_id != task.segment_id:
+            # 合并高光允许更换代表分段，两个分段都必须能核实属于同一场。
+            representative = db.get(RawSegment, event.segment_id)
+            if segment is None or representative is None or representative.session_id != event.session_id:
+                return False
         if candidate is not None and candidate.session_id != event.session_id:
             return False
-    segment = db.get(RawSegment, task.segment_id)
     return segment is None or (
         task.session_id in (0, segment.session_id) and (candidate is None or segment.session_id == candidate.session_id)
     )
