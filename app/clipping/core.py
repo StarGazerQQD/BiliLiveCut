@@ -308,27 +308,46 @@ def _write_clip_danmaku(
     )
 
 
-def _write_concat_list(segments: list[RawSegment], work_dir: Path) -> Path:
+def _write_concat_list(
+    segments: list[RawSegment],
+    work_dir: Path,
+    cancel_check: Callable[[], bool] | None = None,
+) -> Path:
     """生成 FFmpeg concat demuxer 所需的清单文件。
 
     :param segments: 覆盖区间的片段(按序)。
     :param work_dir: 临时工作目录。
+    :param cancel_check: 分段探测时检查任务取消。
     :returns: 清单文件路径。
     """
     list_path = work_dir / "concat.txt"
     lines = []
-    for seg in segments:
+    for index, seg in enumerate(segments):
         # concat demuxer 要求 POSIX 风格路径并对特殊字符转义。
-        p = resolve_storage_path(seg.file_path).as_posix()
+        path = resolve_storage_path(seg.file_path)
+        p = path.as_posix()
         if "\r" in p or "\n" in p:
             raise ValueError("拼接文件路径不能包含换行符")
+        # 尾段可能足够长而掩盖中间缺帧。每次完整原片切换前核实实际时长。
+        if index + 1 < len(segments):
+            following = segments[index + 1]
+            if not path.is_file():
+                raise ValueError(f"拼接素材缺失，无法继续剪辑第 {index + 1} 段")
+            if seg.start_ts is not None and following.start_ts is not None:
+                required = (_as_utc_naive(following.start_ts) - _as_utc_naive(seg.start_ts)).total_seconds()
+                probe_concat_media(str(path), cancel_check, transition_s=required)
         p = p.replace("'", "'\\''")
         lines.append(f"file '{p}'")
     list_path.write_text("\n".join(lines), encoding="utf-8")
     return list_path
 
 
-def probe_concat_media(path: str, cancel_check: Callable[[], bool] | None) -> tuple[float, int, int, bool]:
+def probe_concat_media(
+    path: str,
+    cancel_check: Callable[[], bool] | None,
+    *,
+    transition_s: float | None = None,
+) -> tuple[float, int, int, bool]:
     """取得拼接所需的时间、偶数画幅和音轨信息。"""
     result = run_cancellable(
         [
@@ -338,7 +357,7 @@ def probe_concat_media(path: str, cancel_check: Callable[[], bool] | None) -> tu
             "-of",
             "json",
             "-show_entries",
-            "stream=codec_type,width,height:format=duration",
+            "stream=codec_type,width,height,duration:format=duration",
             path,
         ],
         capture_output=True,
@@ -353,6 +372,13 @@ def probe_concat_media(path: str, cancel_check: Callable[[], bool] | None) -> tu
     duration = float(info.get("format", {}).get("duration") or 0)
     if not math.isfinite(duration) or duration <= 0 or min(width, height) <= 0:
         raise ValueError("拼接媒体时长或画幅无效")
+    if transition_s is not None:
+        value = video.get("duration")
+        seconds = duration if value in (None, "", "N/A") else float(value)
+        if not math.isfinite(seconds) or seconds + 0.1 < transition_s:
+            raise ValueError(f"拼接视频时长不足，切换点需要 {transition_s:.3f} 秒，实际 {seconds:.3f} 秒")
+        if abs(duration - transition_s) > 0.1 or seconds > transition_s + 0.1:
+            raise ValueError("拼接素材的实际时长与分段切换点不一致")
     return duration, width + width % 2, height + height % 2, any(item.get("codec_type") == "audio" for item in streams)
 
 
@@ -870,7 +896,7 @@ def render_clip_to_file(
 
     with tempfile.TemporaryDirectory(prefix="blc_clip_") as tmp:
         work_dir = _P(tmp)
-        concat_list = _write_concat_list(segments, work_dir)
+        concat_list = _write_concat_list(segments, work_dir, cancellation_requested)
 
         srt_path: _P | None = None
         if options.subtitle:
@@ -1045,7 +1071,7 @@ def _prepare_clip(
 
     with tempfile.TemporaryDirectory(prefix="blc_clip_") as tmp:
         work_dir = Path(tmp)
-        concat_list = _write_concat_list(segments, work_dir)
+        concat_list = _write_concat_list(segments, work_dir, cancel_check)
 
         srt_path: Path | None = None
         if options.subtitle or render_variants:

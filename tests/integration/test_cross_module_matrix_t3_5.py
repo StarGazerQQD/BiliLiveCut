@@ -249,22 +249,27 @@ def test_rust_abi3_py311_stable_abi_binary_and_stale_artifact_cleanup(
 
 @pytest.mark.integration
 @pytest.mark.matrix
-@pytest.mark.parametrize("missing", [True, False])
-def test_mixed_audio_never_publishes_a_shortened_clip(temp_db: None, tmp_path: Path, missing: bool) -> None:
+@pytest.mark.parametrize(("missing", "tail_seconds"), [(True, 2), (False, 2), (False, 5)])
+def test_mixed_audio_never_publishes_a_shortened_clip(
+    temp_db: None, tmp_path: Path, missing: bool, tail_seconds: int
+) -> None:
     now = datetime(2026, 11, 1)
     with get_session() as db:
         for seq in range(3):
             video = tmp_path / "storage" / "raw" / f"sample{seq}.ts"
+            seconds = tail_seconds if seq == 2 else 2
             if seq != 1 or not missing:
-                _synthesize_video(video, width=160, height=120, duration_s=0.5 if seq == 1 else 2, with_audio=seq == 2)
+                _synthesize_video(
+                    video, width=160, height=120, duration_s=0.5 if seq == 1 else seconds, with_audio=seq == 2
+                )
             db.add(
                 RawSegment(
                     session_id=8,
                     seq=seq,
                     file_path=to_storage_relative(video),
                     start_ts=now + timedelta(seconds=seq * 2),
-                    end_ts=now + timedelta(seconds=(seq + 1) * 2),
-                    duration_s=2,
+                    end_ts=now + timedelta(seconds=seq * 2 + seconds),
+                    duration_s=seconds,
                 )
             )
         candidate = HighlightCandidate(
