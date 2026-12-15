@@ -93,6 +93,9 @@ class ModelPool:
                 model = loader()
                 with self._condition:
                     entry.model = model
+                    actual_device = getattr(model, "active_device", None)
+                    if isinstance(actual_device, str) and actual_device:
+                        entry.device = actual_device
                     entry.loaded_at = time.time()
                     entry.load_duration = time.monotonic() - started
             report_progress("inference_call", role=role, model=identity)

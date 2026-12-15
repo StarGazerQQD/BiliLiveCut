@@ -58,6 +58,45 @@ def test_select_onnx_providers_handles_directml_cuda_and_cpu() -> None:
     ]
 
 
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_onnx_explicit_cuda_index_and_pool_device(
+    monkeypatch: MonkeyPatch, tmp_path: Path, index: int, fallback: bool
+) -> None:
+    import onnxruntime as ort
+
+    from app.analysis.model_pool import ModelPool
+    from app.analysis.transcription.onnx_runtime import try_load_onnx_sensevoice
+
+    providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    received = []
+
+    def session_factory(path: str, **kwargs: object) -> SimpleNamespace:
+        received.append(kwargs.get("provider_options"))
+        return SimpleNamespace(
+            get_providers=lambda: providers[1:] if fallback else providers,
+            get_provider_options=lambda: {providers[0]: {"device_id": str(index)}},
+        )
+
+    monkeypatch.setattr(ort, "get_available_providers", lambda: providers)
+    monkeypatch.setattr(ort, "InferenceSession", session_factory)
+    monkeypatch.setitem(
+        sys.modules,
+        "funasr_onnx",
+        SimpleNamespace(
+            SenseVoiceSmall=lambda *args, **kwargs: SimpleNamespace(ort_infer=SimpleNamespace(session=None))
+        ),
+    )
+    (tmp_path / "model.onnx").touch()
+    requested = f"cuda:{index}"
+    monkeypatch.setattr(settings, "asr_auxiliary_device", requested)
+    pool = ModelPool()
+    with pool.use("auxiliary", "sensevoice", lambda: try_load_onnx_sensevoice(tmp_path, requested)) as model:
+        assert model is not None
+        assert received == [[{"device_id": str(index)}, {}]]
+        assert pool.infos()[0]["device"] == ("cpu" if fallback else requested)
+
+
 def test_onnx_session_options_disables_mem_pattern_for_directml_and_sets_threads() -> None:
     dml_opts = build_onnx_session_options(
         cpu_threads=2,

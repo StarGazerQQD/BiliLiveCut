@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from app.core import resource_governor
+from app.core.asr_devices import cuda_device_index
 
 if TYPE_CHECKING:
     import onnxruntime as ort
@@ -45,7 +46,7 @@ def select_onnx_providers(
     if requested in {"dml", "directml"}:
         if plat == "nt" and "DmlExecutionProvider" in available:
             providers.append("DmlExecutionProvider")
-    elif requested.startswith("cuda") or requested in {"gpu", "auto"}:
+    elif cuda_device_index(requested) is not None or requested in {"gpu", "auto"}:
         if "CUDAExecutionProvider" in available:
             providers.append("CUDAExecutionProvider")
         elif plat == "nt" and "DmlExecutionProvider" in available:
@@ -98,8 +99,15 @@ def create_governed_onnx_session(
     )
     providers = select_onnx_providers(preferred_device)
     options = build_onnx_session_options(cpu_threads=cpu_threads, providers=providers)
+    index = cuda_device_index((preferred_device or "cpu").strip().lower())
     try:
-        session = ort.InferenceSession(str(model_path), sess_options=options, providers=providers)
+        if index is not None and "CUDAExecutionProvider" in providers:
+            provider_options = [{"device_id": str(index)} if p == "CUDAExecutionProvider" else {} for p in providers]
+            session = ort.InferenceSession(
+                str(model_path), sess_options=options, providers=providers, provider_options=provider_options
+            )
+        else:
+            session = ort.InferenceSession(str(model_path), sess_options=options, providers=providers)
     except Exception as exc:
         if providers == ["CPUExecutionProvider"]:
             raise
@@ -114,15 +122,20 @@ def create_governed_onnx_session(
 
     active_list = session.get_providers()
     active_provider = active_list[0] if active_list else "CPUExecutionProvider"
+    if active_provider == "CUDAExecutionProvider" and index is not None:
+        actual = session.get_provider_options().get(active_provider, {}).get("device_id")
+        if str(actual) != str(index):
+            raise RuntimeError(f"ONNX CUDA 会话设备与请求不一致，指定 {index}，实际 {actual}")
     return session, active_provider
 
 
 class OnnxSenseVoiceWrapper:
     """将 ``funasr_onnx.SenseVoiceSmall`` 适配为与 ``funasr.AutoModel.generate`` 相同的调用契约。"""
 
-    def __init__(self, runner: object, active_provider: str) -> None:
+    def __init__(self, runner: object, active_provider: str, active_device: str) -> None:
         self._runner = runner
         self.active_provider = active_provider
+        self.active_device = active_device
 
     def generate(self, *, input: object, language: str = "auto", **_kwargs: object) -> list[dict[str, str]]:
         """执行单窗口 ONNX SenseVoice 推理并返回统一 ``[{"text": ...}]`` 结构。"""
@@ -156,7 +169,19 @@ def try_load_onnx_sensevoice(sensevoice_dir: Path, preferred_device: str) -> Onn
         preferred_device=preferred_device,
         explicit_threads=threads,
     )
-    if hasattr(runner, "ort_infer"):
-        runner.ort_infer.session = session
-    logger.info("SenseVoice ONNX 会话已就绪: dir={} provider={} threads={}", sensevoice_dir, active_provider, threads)
-    return OnnxSenseVoiceWrapper(runner, active_provider)
+    if not hasattr(runner, "ort_infer"):
+        raise RuntimeError("SenseVoice ONNX 后端不支持受控会话")
+    runner.ort_infer.session = session
+    if active_provider == "CUDAExecutionProvider":
+        device_id = session.get_provider_options().get(active_provider, {}).get("device_id")
+        device = f"cuda:{device_id}" if device_id is not None else "cuda"
+    else:
+        device = "dml" if active_provider == "DmlExecutionProvider" else "cpu"
+    logger.info(
+        "SenseVoice ONNX 会话已就绪: dir={} provider={} device={} threads={}",
+        sensevoice_dir,
+        active_provider,
+        device,
+        threads,
+    )
+    return OnnxSenseVoiceWrapper(runner, active_provider, device)
