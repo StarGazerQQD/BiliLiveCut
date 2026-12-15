@@ -748,6 +748,7 @@ class PluginManager:
             "loaded": record.loaded,
             "error": record.error,
             "has_settings": manifest.settings_page,
+            "settings_page": manifest.settings_page,
             "settings_url": f"/plugins/{manifest.id}/settings" if manifest.settings_page else None,
         }
 

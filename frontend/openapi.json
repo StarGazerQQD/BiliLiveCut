@@ -6184,9 +6184,19 @@
             ],
             "title": "Error"
           },
+          "has_settings": {
+            "default": false,
+            "title": "Has Settings",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "loaded": {
+            "default": false,
+            "title": "Loaded",
+            "type": "boolean"
           },
           "name": {
             "default": "",
@@ -6197,6 +6207,17 @@
             "default": false,
             "title": "Settings Page",
             "type": "boolean"
+          },
+          "settings_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settings Url"
           },
           "version": {
             "default": "",

@@ -61,6 +61,7 @@ def test_plugin_center_api_and_settings_page(
         assert listing_data["plugins"], listing_data
         plugin = listing_data["plugins"][0]
         assert plugin["id"] == "web-demo"
+        assert plugin["settings_page"] is plugin["has_settings"] is True
         assert plugin["loaded"] is False
 
         settings_before_enable = client.get("/api/plugins/web-demo/settings")
@@ -72,6 +73,8 @@ def test_plugin_center_api_and_settings_page(
         enabled = client.patch("/api/plugins/web-demo", json={"enabled": True})
         assert enabled.status_code == 200
         assert enabled.json()["loaded"] is True
+        assert enabled.json()["settings_page"] is True
+        assert enabled.json()["settings_url"] == "/plugins/web-demo/settings"
         invalid = client.patch("/api/plugins/web-demo/settings", json={"values": {"private-key": "private-value"}})
         assert invalid.status_code == 422
         assert invalid.json() == {"detail": "插件配置无效，请检查清单和设置项"}
@@ -89,6 +92,8 @@ def test_plugin_center_api_and_settings_page(
         disabled = client.patch("/api/plugins/web-demo", json={"enabled": False})
         assert disabled.status_code == 200
         assert disabled.json()["loaded"] is False
+        assert disabled.json()["enabled"] is False
+        assert client.get("/api/plugins/web-demo/settings").status_code == 409
 
 
 def test_plugin_scan_reports_only_public_manifest_diagnostics(

@@ -5711,8 +5711,18 @@ export interface components {
             enabled: boolean;
             /** Error */
             error?: string | null;
+            /**
+             * Has Settings
+             * @default false
+             */
+            has_settings: boolean;
             /** Id */
             id: string;
+            /**
+             * Loaded
+             * @default false
+             */
+            loaded: boolean;
             /**
              * Name
              * @default
@@ -5723,6 +5733,8 @@ export interface components {
              * @default false
              */
             settings_page: boolean;
+            /** Settings Url */
+            settings_url?: string | null;
             /**
              * Version
              * @default

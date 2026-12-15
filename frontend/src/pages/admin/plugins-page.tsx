@@ -74,7 +74,11 @@ export function PluginsPage() {
                     >
                       {plugin.enabled ? "停用" : "启用"}
                     </Button>
-                    {Boolean(plugin.enabled && plugin.settings_page) && (
+                    {Boolean(
+                      plugin.enabled &&
+                      plugin.loaded &&
+                      (plugin.has_settings ?? plugin.settings_page),
+                    ) && (
                       <Button asChild variant="ghost">
                         <Link
                           to={`/plugins/${encodeURIComponent(text(plugin.id))}/settings`}

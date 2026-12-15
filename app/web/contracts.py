@@ -505,6 +505,9 @@ class PluginItem(ApiContractModel):
     enabled: bool = False
     capabilities: list[str] = Field(default_factory=list)
     settings_page: bool = False
+    has_settings: bool = False
+    loaded: bool = False
+    settings_url: str | None = None
     error: str | None = None
 
 
