@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -12,8 +13,13 @@ import venv
 import zipfile
 from pathlib import Path
 
+import pytest
 
-def test_sdist_builds_wheel_with_fresh_frontend_and_runs_without_node(tmp_path: Path) -> None:
+
+@pytest.fixture(scope="module")
+def installed_wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """由源码发行包构建并安装一次 wheel，供启动和插件资源检查共用。"""
+    tmp_path = tmp_path_factory.mktemp("wheel")
     root = Path(__file__).resolve().parents[2]
     source = tmp_path / "source"
     source.mkdir()
@@ -81,6 +87,35 @@ def test_sdist_builds_wheel_with_fresh_frontend_and_runs_without_node(tmp_path: 
         text=True,
         timeout=60,
     )
+    return environment
+
+
+def test_installed_plugin_contract_links_resolve_to_original_documents(installed_wheel: Path) -> None:
+    root = Path(__file__).resolve().parents[2]
+    shared = installed_wheel / "share/bili-live-cut"
+    originals = {
+        name: root / "docs/development" / name for name in ("live-source-plugins.md", "douyin-plugin-handoff.md")
+    }
+    contract_links = 0
+    for readme in (shared / "plugin").rglob("README.md"):
+        assert readme.read_bytes() == (root / readme.relative_to(shared)).read_bytes()
+        for href in re.findall(r"\]\(([^)]+)\)", readme.read_text(encoding="utf-8")):
+            relative = href.split("#", maxsplit=1)[0]
+            original = originals.get(Path(relative).name)
+            if original is None:
+                continue
+            installed = (readme.parent / relative).resolve()
+            assert installed.is_relative_to(shared.resolve())
+            assert installed.is_file(), f"{readme.name}: {href}"
+            assert installed.read_bytes() == original.read_bytes()
+            contract_links += 1
+    assert contract_links >= 3
+
+
+def test_sdist_builds_wheel_with_fresh_frontend_and_runs_without_node(installed_wheel: Path, tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[2]
+    python = installed_wheel / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    env = {**os.environ, "BLC_SKIP_C_EXTENSIONS": "1"}
     # -I 排除源码 PYTHONPATH，确保运行来自刚安装的 wheel。
     result = subprocess.run(
         [str(python), "-I", str(root / "scripts/smoke_wheel_frontend.py")],
