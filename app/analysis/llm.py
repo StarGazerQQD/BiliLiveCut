@@ -2023,23 +2023,20 @@ def extract_json_array(raw: str) -> list[object] | None:
     :returns: 解析出的列表;失败返回 ``None``。
     """
     text = raw.strip()
-    if "```" in text:
-        text = text.replace("```json", "").replace("```", "").strip()
     start = text.find("[")
-    if start == -1:
+    # 外层错误对象的 details、tags 等数组不能当作本次采集结果。
+    if start == -1 or "{" in text[:start] or text.startswith('"'):
         return None
-    end = text.rfind("]")
-    if end > start:
-        try:
-            data = json.loads(text[start : end + 1])
-        except json.JSONDecodeError:
-            pass
-        else:
-            return data if isinstance(data, list) else None
+    decoder = json.JSONDecoder()
+    try:
+        data, _ = decoder.raw_decode(text, start)
+    except json.JSONDecodeError:
+        pass
+    else:
+        return data if isinstance(data, list) else None
 
     # 模型可能因 token 上限在数组尾部被截断。此处只保留已经完整闭合的元素，
     # 绝不猜测或修补半个对象，避免把不完整热点写入资料库。
-    decoder = json.JSONDecoder()
     items: list[object] = []
     cursor = start + 1
     while cursor < len(text):

@@ -139,7 +139,13 @@ def test_failed_trend_response_is_distinct_from_empty_results(temp_db: None, mon
 
     monkeypatch.setattr(collector_mod.settings, "trend_enabled", True)
     monkeypatch.setattr(collector_mod.settings, "trend_web_search", True)
-    for response in (None, "invalid response body", '[{"title":null}]'):
+    for response in (
+        None,
+        "invalid response body",
+        '[{"title":null}]',
+        '{"error":"failed","details":[]}',
+        '{"title":null,"tags":[]}',
+    ):
         monkeypatch.setattr(llm_mod, "call_trend_search", lambda *args, body=response, **kwargs: body)
         with pytest.raises(RuntimeError, match="网感采集"):
             collect_trends()
