@@ -10,7 +10,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import math
 import shutil
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -245,6 +248,32 @@ def cleanup_old_raw_files(retention_days: int | None = None, *, maintenance: Job
         return _cleanup_old_raw_files(retention_days, maintenance)
 
 
+def _usable_render(path: str, digest: str, required_seconds: float) -> bool:
+    """只有原始成片仍可读取且时长覆盖实际剪辑区间时才允许提前清理。"""
+    from app.clipping.core import probe_media
+    from app.pipeline.render_checkpoint import file_stamp, verify_media
+
+    try:
+        file = resolve_storage_path(path)
+        if not file.is_file() or not file.stat().st_size:
+            return False
+        if len(digest) == 64:
+            facts = verify_media(path).facts
+            return facts.sha256 == digest and facts.duration + 0.1 >= required_seconds
+        if len(digest) != 40:
+            return False
+        stamp = file_stamp(path)
+        duration, width, height = probe_media(str(file))
+        if not math.isfinite(duration) or duration + 0.1 < required_seconds or min(width, height) <= 0:
+            return False
+        with file.open("rb") as stream:
+            actual = hashlib.file_digest(stream, "sha1").hexdigest()
+        return actual == digest and stamp == file_stamp(path)
+    except (OSError, ValueError, OverflowError) as exc:
+        logger.warning("成片校验失败，保留原始录像 {}: {}", path, exc)
+        return False
+
+
 def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext | None) -> int:
     """按数据库引用清理已结束且无活动任务的原始分段，保留未知文件。"""
     from datetime import UTC, datetime, timedelta
@@ -255,12 +284,14 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
         AppSetting,
         CandidateStatus,
         ClipVariant,
+        ClipVariantType,
         FinalClip,
         HighlightCandidate,
         HighlightEvent,
         HotspotEvent,
         RawSegment,
         RecordingSession,
+        RenderStatus,
         SegmentTask,
         TaskStatus,
     )
@@ -276,7 +307,7 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
     clip_cutoff = now - timedelta(hours=settings.clip_cleanup_delay_hours)
     allowed_roots: dict[int, Path] = {}
     cleaned = 0
-    targets: list[tuple[str, int, bool, list[str]]] = []
+    targets: list[tuple[str, int, bool, list[tuple[str, str, float]]]] = []
     with get_session(operation="raw_cleanup_snapshot") as db:
         from app.db.job_store import has_blocking_active_jobs
 
@@ -289,7 +320,7 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
         protected_values.update(
             value for value in db.exec(select(ClipVariant.file_path).execution_options(yield_per=512)) if value
         )
-        sources = set(db.exec(select(RawSegment.file_path, RawSegment.session_id).execution_options(yield_per=512)))
+        sources = list(db.exec(select(RawSegment.file_path, RawSegment.session_id).execution_options(yield_per=512)))
         active_task = (
             select(SegmentTask.id)
             .where(
@@ -360,13 +391,27 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
             completed = bool(tasks) and all(task.stage == TaskStatus.COMPLETED for task in tasks)
             expired = recording.ended_at <= age_cutoff
             usable_clips = db.exec(
-                select(FinalClip, HighlightCandidate)
-                .join(HighlightCandidate, FinalClip.candidate_id == HighlightCandidate.id)
-                .where(HighlightCandidate.session_id == recording.id)
+                select(FinalClip, ClipVariant)
+                .select_from(FinalClip)
+                .join(HighlightCandidate, HighlightCandidate.id == FinalClip.candidate_id)
+                .join(HighlightEvent, HighlightEvent.candidate_id == HighlightCandidate.id)
+                .join(ClipVariant, ClipVariant.event_id == HighlightEvent.id)
+                .where(
+                    HighlightCandidate.session_id == recording.id,
+                    HighlightEvent.session_id == recording.id,
+                    ClipVariant.file_path == FinalClip.file_path,
+                    ClipVariant.variant_type == ClipVariantType.SINGLE,
+                    ClipVariant.render_status == RenderStatus.DONE,
+                )
             ).all()
             for segment in segments:
-                rendered_paths: list[str] = []
-                if completed and segment.start_ts is not None and segment.end_ts is not None:
+                rendered_paths: list[tuple[str, str, float]] = []
+                if (
+                    completed
+                    and segment.start_ts is not None
+                    and segment.end_ts is not None
+                    and segment.end_ts > segment.start_ts
+                ):
                     segment_task = task_by_segment.get(segment.id)
                     if (
                         segment_task is not None
@@ -374,25 +419,31 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
                         and segment_task.completed_at <= clip_cutoff
                     ):
                         rendered_paths = [
-                            clip.file_path
-                            for clip, candidate in usable_clips
+                            (clip.file_path, clip.content_hash, (variant.end_ts - variant.start_ts).total_seconds())
+                            for clip, variant in usable_clips
                             if clip.status in {"generated", "ready", "published"}
                             and clip.created_at <= clip_cutoff
-                            and candidate.start_ts <= segment.start_ts
-                            and candidate.end_ts >= segment.end_ts
+                            and clip.content_hash
+                            and variant.start_ts is not None
+                            and variant.start_ts <= segment.start_ts
+                            and variant.end_ts is not None
+                            and variant.end_ts >= segment.end_ts
                         ]
                 if expired or rendered_paths:
                     targets.append((segment.file_path, recording.id, expired, rendered_paths))
     protected_paths = {str(resolve_storage_path(value)) for value in protected_values}
     shared_sources: dict[str, set[int]] = {}
+    references: Counter[str] = Counter()
     for raw_path, session_id in sources:
-        shared_sources.setdefault(str(resolve_storage_path(raw_path)), set()).add(session_id)
+        source_path = str(resolve_storage_path(raw_path))
+        shared_sources.setdefault(source_path, set()).add(session_id)
+        references[source_path] += 1
     for raw_path, session_id, expired, rendered_paths in targets:
-        if not expired and not any(resolve_storage_path(path).is_file() for path in rendered_paths):
-            continue
         file = resolve_storage_path(raw_path)
         resolved = str(file.resolve())
         if not file.is_file() or resolved in protected_paths or shared_sources.get(resolved, set()) - {session_id}:
+            continue
+        if not expired and (references[resolved] != 1 or not any(_usable_render(*item) for item in rendered_paths)):
             continue
         # 独占门保护引用快照；文件系统访问不再持有业务数据库事务。
         if maintenance is not None:

@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -152,6 +153,8 @@ def render_compute(lease: TaskLease) -> dict[str, Any]:
         "render_config_hash": render_config_hash,
         "content_hash": media.facts.sha256,
         "duration_s": media.facts.duration,
+        "start_ts": artifact["start_ts"],
+        "end_ts": artifact["end_ts"],
         "size_bytes": media.facts.size,
         "width": media.facts.width,
         "height": media.facts.height,
@@ -395,6 +398,10 @@ def commit_render(lease: TaskLease, compute_result: dict[str, Any], ms: int) -> 
             variant.cover_path = to_storage_relative(output_cover) if output_cover else None
             variant.file_hash = compute_result["content_hash"]
             variant.duration_s = compute_result["duration_s"]
+            variant.start_ts = (
+                datetime.fromisoformat(compute_result["start_ts"]) if compute_result.get("start_ts") else None
+            )
+            variant.end_ts = datetime.fromisoformat(compute_result["end_ts"]) if compute_result.get("end_ts") else None
             variant.render_status = RenderStatus.QUEUED
             variant.resolution = f"{media.facts.width}x{media.facts.height}"
             db.add(variant)

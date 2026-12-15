@@ -92,12 +92,14 @@ def render_input_fingerprint(db: Session, task: SegmentTask, options: ClipOption
     candidate_values.pop("status")
     event = db.get(HighlightEvent, task.event_id)
     assert event is not None
+    start = event.adjusted_start_ts or candidate.start_ts
+    end = event.adjusted_end_ts or candidate.end_ts
     segments = db.exec(
         select(RawSegment)
         .where(
             RawSegment.session_id == task.session_id,
-            RawSegment.start_ts < candidate.end_ts,
-            RawSegment.end_ts > candidate.start_ts,
+            RawSegment.start_ts < end,
+            RawSegment.end_ts > start,
         )
         .order_by(RawSegment.seq, RawSegment.id)
     ).all()
@@ -138,8 +140,8 @@ def render_input_fingerprint(db: Session, task: SegmentTask, options: ClipOption
         lag, rows = render_danmaku_rows(
             db,
             task.session_id,
-            candidate.start_ts,
-            (candidate.end_ts - candidate.start_ts).total_seconds(),
+            start,
+            (end - start).total_seconds(),
             options.danmaku_duration_s,
         )
         data["danmaku"] = {"lag_s": lag, "rows": [(timestamp.isoformat(), content) for timestamp, content in rows]}

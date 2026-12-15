@@ -800,7 +800,7 @@ def render_clip_to_file(
     *,
     start_ts: datetime | None = None,
     end_ts: datetime | None = None,
-) -> dict:
+) -> dict[str, object]:
     """纯渲染: 将候选切片生成到指定临时文件, 不写 DB, 不创建 FinalClip。
 
     此函数供 render_compute 使用, 确保 compute 阶段不产生 DB 写操作。
@@ -893,6 +893,8 @@ def render_clip_to_file(
         "width": width,
         "height": height,
         "size_bytes": size_bytes,
+        "start_ts": resolved_start_ts.isoformat(),
+        "end_ts": resolved_end_ts.isoformat(),
         "content_hash": content_hash,
         "peak_rel": peak_rel,
         "candidate_id": candidate_id,
@@ -1080,8 +1082,15 @@ def _prepare_clip(
         )
         _report_progress(progress_callback, 65, "主视频草稿已生成")
         variants: list[ClipVariant] = []
+        if render_variants or event is not None:
+            variants = _prepare_clip_variants(
+                clip,
+                start_ts=resolved_start_ts,
+                end_ts=resolved_end_ts,
+                subtitle_rendered=options.subtitle and srt_path is not None,
+                include_subtitle_variant=render_variants,
+            )
         if render_variants:
-            variants = _prepare_clip_variants(clip, subtitle_rendered=options.subtitle and srt_path is not None)
             _render_variants(
                 clip,
                 options,
@@ -1160,15 +1169,23 @@ def _resolve_event_id(db, candidate_id: int) -> int:
 def _prepare_clip_variants(
     clip: FinalClip,
     *,
+    start_ts: datetime,
+    end_ts: datetime,
     subtitle_rendered: bool,
+    include_subtitle_variant: bool,
 ) -> list[ClipVariant]:
     """为已经生成的主文件准备派生引用，暂不发布数据库记录。"""
     with get_session() as db:
         event_id = _resolve_event_id(db, clip.candidate_id)
+    kinds = [ClipVariantType.SINGLE]
+    if include_subtitle_variant:
+        kinds.append(ClipVariantType.SUBTITLED if subtitle_rendered else ClipVariantType.NO_SUBTITLES)
     return [
         ClipVariant(
             event_id=event_id,
             variant_type=kind,
+            start_ts=start_ts,
+            end_ts=end_ts,
             file_path=clip.file_path,
             duration_s=clip.duration_s,
             resolution=f"{clip.width}x{clip.height}" if clip.width and clip.height else None,
@@ -1177,10 +1194,7 @@ def _prepare_clip_variants(
             version_number=1,
             created_at=clip.created_at,
         )
-        for kind in (
-            ClipVariantType.SINGLE,
-            ClipVariantType.SUBTITLED if subtitle_rendered else ClipVariantType.NO_SUBTITLES,
-        )
+        for kind in kinds
     ]
 
 

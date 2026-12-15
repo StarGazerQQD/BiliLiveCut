@@ -598,6 +598,10 @@ def test_real_render_compute_and_recovery_keep_media_checks_outside_write_transa
         with get_session() as db:
             task = db.get(SegmentTask, lease.task_id)
             assert task.stage == TaskStatus.RENDERED
+            variant = db.exec(select(ClipVariant)).one()
+            assert variant.start_ts.isoformat() == result["start_ts"]
+            assert variant.end_ts.isoformat() == result["end_ts"]
+            assert len(variant.file_hash) == 64
             task.stage, task.claimed_by, task.lease_token = TaskStatus.RENDERING, "next-worker", "next-lease"
             db.add(task)
         assert render.resume_render(TaskLease(lease.task_id, "next-worker", "next-lease", TaskStatus.RENDERING))

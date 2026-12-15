@@ -104,12 +104,77 @@ def test_disk_settings_reach_running_recording_guard(temp_db: None, monkeypatch:
         assert storage_lifecycle.should_stop_recording() is True
 
 
-@pytest.mark.parametrize("output_state", ["usable", "missing", "rejected", "partial"])
-def test_completed_clip_delay_changes_raw_retention(temp_db: None, tmp_path: Path, output_state: str) -> None:
+@pytest.mark.parametrize("trimmed", [False, True])
+def test_early_cleanup_checks_persisted_render_interval(temp_db: None, trimmed: bool) -> None:
+    from sqlmodel import select
+
+    from app.clipping.core import ClipOptions, produce_clip
     from app.core.paths import raw_dir
-    from app.db.entities import FinalClip, HighlightCandidate, LiveRoom, RawSegment, RecordingSession, SegmentTask
+    from app.db.entities import (
+        ClipVariant,
+        FinalClip,
+        HighlightCandidate,
+        HighlightEvent,
+        LiveRoom,
+        RawSegment,
+        RecordingSession,
+        SegmentTask,
+    )
     from app.db.session import get_session
     from app.pipeline.storage_lifecycle import cleanup_old_raw_files
+    from tests.integration.test_cross_module_matrix_t3_5 import _synthesize_video
+
+    source = raw_dir() / "original.ts"
+    _synthesize_video(source, width=160, height=120, duration_s=6, with_audio=True)
+    start = (datetime.now(UTC) - timedelta(hours=30)).replace(tzinfo=None)
+    end = start + timedelta(seconds=6)
+    chosen = start + timedelta(seconds=3) if trimmed else end
+    with get_session() as db:
+        db.add(LiveRoom(id=1, room_id=101, input_url="test"))
+        db.add(RecordingSession(id=1, room_id=1, started_at=start, ended_at=end, status="stopped"))
+        db.add(RawSegment(id=1, session_id=1, seq=0, file_path=str(source), start_ts=start, end_ts=end, duration_s=6))
+        db.add(
+            HighlightCandidate(
+                id=1, session_id=1, start_ts=start, end_ts=end, peak_ts=start, dedup_hash="scope", status="approved"
+            )
+        )
+        db.flush()
+        db.add(
+            HighlightEvent(candidate_id=1, session_id=1, segment_id=1, adjusted_start_ts=start, adjusted_end_ts=chosen)
+        )
+    clip = produce_clip(1, ClipOptions(loudnorm=False), render_variants=False)
+    with get_session() as db:
+        variant = db.exec(select(ClipVariant)).one()
+        assert (variant.start_ts, variant.end_ts) == (start, chosen)
+        current = db.get_one(FinalClip, clip.id)
+        current.created_at = start
+        db.add(current)
+        db.add(SegmentTask(segment_id=1, session_id=1, stage="completed", completed_at=end, pipeline_key="finished:1"))
+    save_configuration(ConfigurationChange(values={"clip_cleanup_delay_hours": 24}))
+    assert cleanup_old_raw_files() == int(not trimmed)
+    assert source.exists() == trimmed
+
+
+@pytest.mark.parametrize(
+    "output_state", ["usable", "missing", "rejected", "partial", "short", "empty", "legacy", "shared", "replaced"]
+)
+def test_completed_clip_delay_changes_raw_retention(temp_db: None, tmp_path: Path, output_state: str) -> None:
+    import hashlib
+
+    from app.core.paths import raw_dir
+    from app.db.entities import (
+        ClipVariant,
+        FinalClip,
+        HighlightCandidate,
+        HighlightEvent,
+        LiveRoom,
+        RawSegment,
+        RecordingSession,
+        SegmentTask,
+    )
+    from app.db.session import get_session
+    from app.pipeline.storage_lifecycle import cleanup_old_raw_files
+    from tests.integration.test_cross_module_matrix_t3_5 import _synthesize_video
 
     old = datetime.now(UTC) - timedelta(hours=30)
     media = raw_dir() / "completed.ts"
@@ -148,23 +213,58 @@ def test_completed_clip_delay_changes_raw_retention(temp_db: None, tmp_path: Pat
             )
         )
         clip_path = tmp_path / "final.mp4"
-        clip_path.write_bytes(b"finished")
+        duration = 5 if output_state == "short" else 10
+        _synthesize_video(clip_path, width=160, height=120, duration_s=duration, with_audio=True)
+        digest = hashlib.sha1(clip_path.read_bytes()).hexdigest()
+        event = HighlightEvent(candidate_id=candidate.id, session_id=recording.id, segment_id=segment.id)
+        db.add(event)
+        db.flush()
+        if output_state != "legacy":
+            db.add(
+                ClipVariant(
+                    event_id=event.id,
+                    file_path=str(clip_path),
+                    variant_type="single",
+                    start_ts=old,
+                    end_ts=candidate.end_ts,
+                    render_status="done",
+                    created_at=old,
+                )
+            )
+        if output_state == "shared":
+            db.add(
+                RawSegment(
+                    session_id=recording.id,
+                    seq=1,
+                    file_path=str(media),
+                    start_ts=old + timedelta(seconds=10),
+                    end_ts=old + timedelta(seconds=20),
+                )
+            )
         db.add(
             FinalClip(
                 candidate_id=candidate.id,
                 file_path=str(clip_path),
+                content_hash=digest,
+                duration_s=duration,
                 status="rejected" if output_state == "rejected" else "published",
                 created_at=old,
             )
         )
     if output_state == "missing":
         clip_path.unlink()
+    elif output_state == "empty":
+        clip_path.write_bytes(b"")
+    elif output_state == "replaced":
+        _synthesize_video(clip_path, width=160, height=120, duration_s=10, with_audio=False)
+    before = clip_path.read_bytes() if clip_path.exists() else None
     save_configuration(ConfigurationChange(values={"clip_cleanup_delay_hours": 48}))
     assert cleanup_old_raw_files() == 0
     save_configuration(ConfigurationChange(values={"clip_cleanup_delay_hours": 24}))
     assert cleanup_old_raw_files() == (1 if output_state == "usable" else 0)
+    assert media.exists() == (output_state != "usable")
     if output_state != "missing":
-        assert clip_path.read_bytes() == b"finished"
+        assert clip_path.read_bytes() == before
 
 
 def test_media_use_lock_blocks_cleanup_and_releases_after_failure(temp_db: None) -> None:
