@@ -5585,7 +5585,7 @@ export interface components {
          */
         NotificationItem: {
             /** Created At */
-            created_at?: string | null;
+            created_at: number;
             /** Id */
             id: number;
             /**

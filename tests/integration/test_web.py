@@ -534,6 +534,23 @@ def test_backend_does_not_serve_frontend_routes_or_assets(temp_db: None) -> None
             assert client.get(path).status_code == 404
 
 
+def test_notification_api_preserves_unix_seconds_and_cursor(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    from collections import deque
+    from contextlib import closing
+
+    from app.web.main import app
+    from app.web.services import notifications
+
+    monkeypatch.setattr(notifications, "_NOTIFICATIONS", deque(maxlen=200))
+    monkeypatch.setattr(notifications, "_NOTIFICATION_SEQ", 0)
+    notifications.push_notification("示例")
+    original = notifications.get_notifications()[0]
+    with closing(TestClient(app)) as client:
+        item = client.get("/api/notifications").json()[0]
+        assert item["created_at"] == original["created_at"]
+        assert client.get("/api/notifications", params={"since_id": item["id"]}).json() == []
+
+
 def test_settings_toggle_and_uploads(temp_db: None, monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
     """上传开关默认关闭,可切换;上传队列与打开目录接口工作。"""
     from app.web.main import app

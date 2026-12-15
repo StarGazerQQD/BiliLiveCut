@@ -292,7 +292,7 @@ class NotificationItem(ApiContractModel):
     id: int
     kind: str = "info"
     message: str
-    created_at: TimestampValue = None
+    created_at: float
 
 
 class ClipsDirResponse(ApiContractModel):

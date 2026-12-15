@@ -5945,19 +5945,8 @@
         "description": "站内通知条目。",
         "properties": {
           "created_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Created At"
+            "title": "Created At",
+            "type": "number"
           },
           "id": {
             "title": "Id",
@@ -5975,7 +5964,8 @@
         },
         "required": [
           "id",
-          "message"
+          "message",
+          "created_at"
         ],
         "title": "NotificationItem",
         "type": "object"
