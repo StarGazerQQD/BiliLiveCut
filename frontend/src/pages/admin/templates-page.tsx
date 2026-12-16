@@ -27,6 +27,31 @@ const fractionalTemplateFields = new Set([
   "outro_duration_s",
 ]);
 
+function subtitleOptions(key: string): FieldSpec["options"] {
+  if (["bold", "italic", "underline", "strikeout"].includes(key))
+    return [
+      { value: 0, label: "关闭" },
+      { value: -1, label: "开启" },
+    ];
+  if (key === "border_style")
+    return [
+      { value: 1, label: "描边与阴影" },
+      { value: 3, label: "不透明底框" },
+    ];
+  if (key === "alignment")
+    return [
+      "左下",
+      "正下",
+      "右下",
+      "左中",
+      "居中",
+      "右中",
+      "左上",
+      "正上",
+      "右上",
+    ].map((label, index) => ({ value: index + 1, label }));
+}
+
 export function TemplatesPage({ intro = false }: { intro?: boolean }) {
   const path = intro ? "/api/intro-templates" : "/api/templates";
   const query = useApi(path, false);
@@ -39,6 +64,7 @@ export function TemplatesPage({ intro = false }: { intro?: boolean }) {
     .map(([key, value]) => ({
       name: key,
       label: labelFor(key),
+      options: intro ? undefined : subtitleOptions(key),
       step:
         typeof value === "number" && !fractionalTemplateFields.has(key)
           ? 1

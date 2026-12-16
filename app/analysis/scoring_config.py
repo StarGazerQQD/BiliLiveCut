@@ -89,7 +89,17 @@ class ScoringOptions(BaseModel):
     """完整评分参数；拒绝未知维度、非有限数和无效权重。"""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    weights: dict[str, float] = Field(default_factory=lambda: dict(_DEFAULT_WEIGHTS))
+    weights: dict[str, float] = Field(
+        default_factory=lambda: dict(_DEFAULT_WEIGHTS),
+        title="评分权重",
+        json_schema_extra={
+            "properties": {
+                key: {"type": "number", "minimum": 0, "default": weight} for key, weight in _DEFAULT_WEIGHTS.items()
+            },
+            "required": list(_DEFAULT_WEIGHTS),
+            "additionalProperties": False,
+        },
+    )
     alpha: float = Field(default=0.5, ge=0, le=1)
     beta: float = Field(default=0.5, ge=0, le=1)
     pre_roll_s: float = Field(default=60, ge=0, le=600)

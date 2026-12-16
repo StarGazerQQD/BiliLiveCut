@@ -61,6 +61,26 @@ def test_registry_covers_every_core_runtime_field_without_secrets(temp_db: None)
         "asr_fallback_keep_loaded",
     }
     assert set(fields) == (set(Settings.model_fields) | set(RuntimeOptions.model_fields)) - retired
+    from app.core.configuration_labels import LABELS
+
+    assert not retired.intersection(LABELS)
+    assert fields["frontend_trusted_proxy_ips"]["label"] != fields["frontend_trusted_proxy_ips"]["description"]
+    assert fields["clip_cleanup_delay_hours"]["group"] == "storage"
+    assert {scope["url"] for scope in response["scopes"]} == {
+        "/rooms",
+        "/settings/llm",
+        "/settings/login",
+        "/settings/plugins",
+        "/settings/automation",
+    }
+    weights = fields["scoring_configuration"]["schema"]["properties"]["weights"]
+    assert (
+        set(weights["properties"])
+        == set(weights["required"])
+        == set(fields["scoring_configuration"]["value"]["weights"])
+    )
+    assert len(weights["properties"]) == 8 and not weights["additionalProperties"]
+    assert all(spec["type"] == "number" and spec["minimum"] == 0 for spec in weights["properties"].values())
     for key in retired:
         with pytest.raises(ValueError):
             save_configuration(ConfigurationChange(values={key: getattr(Settings(_env_file=None), key)}))

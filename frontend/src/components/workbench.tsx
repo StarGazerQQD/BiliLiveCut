@@ -375,9 +375,11 @@ export function FormField({
           disabled={inputDisabled}
           required={field.required}
         >
-          <option value="" disabled>
-            请选择
-          </option>
+          {!field.options.some((option) => option.value === "") && (
+            <option value="" disabled>
+              请选择
+            </option>
+          )}
           {field.name === "asr_primary" &&
             (value === "paraformer" || value === "whisper") && (
               <option value={value} disabled>
