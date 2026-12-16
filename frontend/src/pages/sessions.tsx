@@ -41,6 +41,78 @@ import { Badge } from "@/components/ui/badge";
 import { Evidence } from "./review";
 import { SessionPicker } from "./library";
 
+const variantLabels: Record<string, string> = {
+  single: "单段高光",
+  full_context: "完整上下文",
+  subtitled: "字幕版",
+  no_subtitles: "无语音字幕版",
+  archive: "归档版",
+  compressed: "投稿压制版",
+  collection_chapter: "合集章节",
+};
+
+function EventVariants({ eventId }: { eventId: number }) {
+  const [open, setOpen] = useState(false);
+  const query = useApi(`/api/events/${eventId}/variants`, false, open);
+  const variants = rows(query.data);
+  return (
+    <details
+      className="mt-4"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary className="cursor-pointer text-sm font-medium">
+        成片版本 · 事件 #{eventId}
+      </summary>
+      {open && (
+        <QueryState query={query}>
+          <div className="mt-3 space-y-3">
+            <Refresh refresh={query.refetch} busy={query.isFetching} />
+            {!variants.length && (
+              <p className="text-sm text-muted-foreground">
+                此事件尚无成片版本
+              </p>
+            )}
+            {variants.map((variant) => (
+              <div
+                className="space-y-2 rounded-xl border p-3"
+                key={text(variant.id)}
+              >
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  {variantLabels[text(variant.variant_type)] ??
+                    text(variant.variant_type)}
+                  <Badge variant="outline">
+                    版本 {text(variant.version_number)}
+                  </Badge>
+                  <Status value={variant.render_status} />
+                </div>
+                <DetailList
+                  values={[
+                    { label: "分辨率", value: text(variant.resolution) },
+                    {
+                      label: "时长",
+                      value:
+                        variant.duration_s == null
+                          ? "未记录"
+                          : duration(variant.duration_s),
+                    },
+                    {
+                      label: "语音字幕",
+                      value: variant.has_subtitles ? "有" : "无",
+                    },
+                    { label: "生成时间", value: time(variant.created_at) },
+                    { label: "文件位置", value: text(variant.file_path) },
+                    { label: "文件哈希", value: text(variant.file_hash) },
+                  ]}
+                />
+              </div>
+            ))}
+          </div>
+        </QueryState>
+      )}
+    </details>
+  );
+}
+
 export function SessionsPage() {
   const [params, setParams] = useSearchParams();
   const queryClient = useQueryClient();
@@ -401,6 +473,12 @@ export function SessionsPage() {
                         </Link>
                       </Button>
                     ) : null}
+                    {number(point.event_id) > 0 && (
+                      <EventVariants
+                        key={number(point.event_id)}
+                        eventId={number(point.event_id)}
+                      />
+                    )}
                     <details className="mt-4">
                       <summary className="cursor-pointer text-xs text-muted-foreground">
                         弹幕与来源证据
