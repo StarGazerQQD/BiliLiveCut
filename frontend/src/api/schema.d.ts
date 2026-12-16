@@ -5747,6 +5747,10 @@ export interface components {
         PluginListResponse: {
             /** Plugins */
             plugins: components["schemas"]["PluginItem"][];
+            /** Scan Errors */
+            scan_errors?: {
+                [key: string]: string;
+            }[];
         } & {
             [key: string]: unknown;
         };

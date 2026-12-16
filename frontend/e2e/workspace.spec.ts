@@ -1088,6 +1088,7 @@ test("plugin settings link requires an active loaded plugin with settings", asyn
           { ...plugin, id: "failed", loaded: false },
           { ...plugin, id: "empty", has_settings: false },
         ],
+        scan_errors: [{ directory: "broken", error: "清单格式无效" }],
       },
     }),
   );
@@ -1095,6 +1096,7 @@ test("plugin settings link requires an active loaded plugin with settings", asyn
   const link = page.getByRole("link", { name: "插件设置" });
   await expect(link).toHaveCount(1);
   await expect(link).toHaveAttribute("href", "/plugins/demo/settings");
+  await expect(page.getByRole("alert")).toContainText("broken · 清单格式无效");
 });
 
 test("plugin settings preserve input kinds and send valid typed values", async ({

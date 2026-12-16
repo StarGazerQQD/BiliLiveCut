@@ -6230,6 +6230,16 @@
             },
             "title": "Plugins",
             "type": "array"
+          },
+          "scan_errors": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Scan Errors",
+            "type": "array"
           }
         },
         "required": [

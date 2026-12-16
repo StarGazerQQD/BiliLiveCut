@@ -515,6 +515,7 @@ class PluginListResponse(ApiContractModel):
     """插件中心列表响应。"""
 
     plugins: list[PluginItem]
+    scan_errors: list[dict[str, str]] = Field(default_factory=list)
 
 
 class PluginSettingsResponse(ApiContractModel):
