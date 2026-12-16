@@ -14,6 +14,8 @@ from sqlalchemy.engine import Connection, Engine, ExecutionContext
 from sqlalchemy.orm import Session, SessionTransaction
 from sqlalchemy.pool import QueuePool
 
+from app.core.metrics import record_lock_wait
+
 _SLOW_MS = 500.0
 _ERROR_MS = 2000.0
 _REGISTRY_LOCK = Lock()
@@ -165,13 +167,15 @@ def observe_session_telemetry(session: Session, *, operation: str, task_id: int 
             counters.transactions += 1
             counters.durations.append(duration_ms)
             counters.slow_transactions += int(duration_ms >= _SLOW_MS)
-        if duration_ms < _SLOW_MS:
-            return
         wait_ms = (
             max(0.0, timing.write_acquired - timing.write_requested) * 1000
             if timing.write_acquired is not None and timing.write_requested is not None
             else None
         )
+        if wait_ms is not None:
+            record_lock_wait(wait_ms)
+        if duration_ms < _SLOW_MS:
+            return
         commit_ms = (
             max(0.0, finished - timing.commit_started) * 1000
             if timing.committed and timing.commit_started is not None

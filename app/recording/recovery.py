@@ -16,6 +16,7 @@ from sqlmodel import Session, select
 from app.clipping.core import probe_media
 from app.core.config import settings
 from app.core.media_usage import media_operation
+from app.core.metrics import add_recording_hours
 from app.core.paths import resolve_storage_path
 from app.db.entities import LiveRoom, RawSegment, RecordingSession, SessionStatus, utcnow
 from app.db.session import get_session
@@ -127,7 +128,7 @@ def recover_owned_recording(
                     db.connection().exec_driver_sql("BEGIN IMMEDIATE")
                 if _identity(path.stat()) != _identity(before):
                     raise ValueError(f"尾片登记前文件被修改：{path.name}")
-                register_segment(
+                _, created = register_segment(
                     db,
                     record.session_id,
                     path,
@@ -135,6 +136,8 @@ def recover_owned_recording(
                     ended_at=datetime.fromtimestamp(before.st_mtime, UTC),
                     size=before.st_size,
                 )
+            if created:
+                add_recording_hours(duration / 3600)
             registered.add(canonical)
         if pending:
             break

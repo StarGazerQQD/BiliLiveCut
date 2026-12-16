@@ -66,6 +66,7 @@ class MetricsSnapshot:
     disk_free_gb: float | None = None
     disk_error: str | None = None
     db_lock_wait_avg_ms: float = 0.0
+    sample_counts: dict[str, int] = field(default_factory=dict)
 
 
 # 全局指标
@@ -180,8 +181,8 @@ def _avg(values: deque[float]) -> float:
     return sum(values) / len(values)
 
 
-def snapshot() -> MetricsSnapshot:
-    """生成当前指标快照。
+def snapshot(*, record_history: bool = True) -> MetricsSnapshot:
+    """生成当前指标快照。页面读取不额外写入定时采样历史。
 
     :returns: :class:`MetricsSnapshot`。
     """
@@ -194,11 +195,25 @@ def snapshot() -> MetricsSnapshot:
         snap.tasks_failed = _latest_snapshot.tasks_failed
         snap.active_workers = _active_workers
         snap.active_recordings = _active_recordings
-        snap.total_recording_hours = round(_recording_hours, 1)
+        snap.total_recording_hours = round(_recording_hours, 4)
         snap.asr_avg_ms = round(_avg(_asr_times), 1)
         snap.render_avg_ms = round(_avg(_render_times), 1)
         snap.upload_avg_ms = round(_avg(_upload_times), 1)
         snap.db_lock_wait_avg_ms = round(_avg(_lock_waits), 1)
+        snap.sample_counts = {
+            "asr_ms": len(_asr_times),
+            "render_ms": len(_render_times),
+            "upload_ms": len(_upload_times),
+            "db_lock_wait_avg_ms": len(_lock_waits),
+        }
+        if not record_history and _history:
+            # 媒体目录扫描由采集器执行，读取面板时复用最近一次磁盘采样。
+            latest = _history[-1]
+            snap.disk_free_gb = latest.disk_free_gb
+            snap.disk_raw_gb = latest.disk_raw_gb
+            snap.disk_clips_gb = latest.disk_clips_gb
+            snap.disk_error = latest.disk_error
+            return snap
 
     # 磁盘信息
     try:
@@ -215,7 +230,8 @@ def snapshot() -> MetricsSnapshot:
     with _data_lock:
         previous_error = _disk_error
         _disk_error = snap.disk_error
-        _history.append(snap)
+        if record_history:
+            _history.append(snap)
     if snap.disk_error is not None and snap.disk_error != previous_error:
         logger.warning("磁盘指标采集失败: {}", snap.disk_error)
     if previous_error is not None and snap.disk_error is None:
@@ -288,6 +304,8 @@ def get_history(limit: int = 60) -> list[dict]:
             "workers": s.active_workers,
             "recordings": s.active_recordings,
             "recording_hours": s.total_recording_hours,
+            "db_lock_wait_avg_ms": s.db_lock_wait_avg_ms,
+            "sample_counts": dict(s.sample_counts),
             "avg_times": {
                 "asr_ms": s.asr_avg_ms,
                 "render_ms": s.render_avg_ms,

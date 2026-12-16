@@ -282,8 +282,10 @@ async def test_reconnect_refreshes_credentials_and_reuses_durable_idempotent_pip
     runtime: RuntimeSource,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from app.core import metrics
     from app.pipeline.orchestrator import make_pipeline_callback
 
+    monkeypatch.setattr(metrics, "_recording_hours", 0.0)
     room = await register_room("123", True, "external")
     with get_session() as db:
         saved = db.get(LiveRoom, room.id)
@@ -314,6 +316,7 @@ async def test_reconnect_refreshes_credentials_and_reuses_durable_idempotent_pip
         assert session.status == "stopped" and session.ended_at and "stream_url" not in session.model_dump()
         assert session.reconnect_count == 1
         assert len(db.exec(select(RawSegment)).all()) == len(db.exec(select(SegmentTask)).all()) == 2
+        assert metrics._recording_hours == pytest.approx(6 / 3600)
         assert not db.get(LiveRoom, room.id).auto_approve and not db.get(LiveRoom, room.id).auto_upload
         persisted = " ".join(row.value for row in db.exec(select(AppSetting)).all())
         assert "secret" not in persisted and "original" in persisted

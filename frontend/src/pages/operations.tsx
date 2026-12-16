@@ -661,6 +661,94 @@ export function AnalyticsPage() {
     </Page>
   );
 }
+const timingLabels = {
+  asr_ms: "语音转写",
+  render_ms: "渲染",
+  upload_ms: "上传",
+  db_lock_wait_avg_ms: "数据库写锁等待",
+};
+
+function timingValue(sample: Row, key: string) {
+  const value =
+    key === "db_lock_wait_avg_ms" ? sample[key] : obj(sample.avg_times)[key];
+  const count = obj(sample.sample_counts)[key];
+  if (count === 0) return "暂无样本";
+  if (typeof value !== "number" || (value === 0 && count == null))
+    return "未记录";
+  return `${value} ms${typeof count === "number" ? `（${count} 次）` : ""}`;
+}
+
+function RuntimeMetrics() {
+  const query = useApi("/api/metrics", 60000);
+  const current = obj(obj(query.data).current);
+  const history = rows(obj(query.data).history).slice(-60).reverse();
+  return (
+    <Card>
+      <CardContent className="space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-semibold">运行历史与平均耗时</h2>
+          <Refresh refresh={query.refetch} busy={query.isFetching} />
+        </div>
+        <QueryState query={query}>
+          <p className="text-xs text-muted-foreground">
+            本进程累计登记录制 {text(current.recording_hours)}{" "}
+            小时。各项耗时按最近最多 100 次采样计算。
+          </p>
+          <DetailList
+            values={Object.entries(timingLabels).map(([key, label]) => ({
+              label,
+              value: timingValue(current, key),
+            }))}
+          />
+          <details>
+            <summary className="cursor-pointer text-sm">
+              最近 {history.length} 次定时采样
+            </summary>
+            {history.length ? (
+              <div className="mt-3 max-h-80 overflow-auto">
+                <table className="w-full text-left text-xs whitespace-nowrap">
+                  <thead className="sticky top-0 bg-card">
+                    <tr>
+                      <th className="p-2">采样时间</th>
+                      <th className="p-2">累计录制（小时）</th>
+                      {Object.values(timingLabels).map((label) => (
+                        <th className="p-2" key={label}>
+                          {label}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {history.map((sample) => (
+                      <tr key={text(sample.timestamp)} className="border-t">
+                        <td className="p-2">
+                          {typeof sample.timestamp === "number"
+                            ? new Date(sample.timestamp * 1000).toLocaleString(
+                                "zh-CN",
+                              )
+                            : "未记录"}
+                        </td>
+                        <td className="p-2">{text(sample.recording_hours)}</td>
+                        {Object.keys(timingLabels).map((key) => (
+                          <td key={key} className="p-2">
+                            {timingValue(sample, key)}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="mt-2 text-sm">等待首次采样</p>
+            )}
+          </details>
+        </QueryState>
+      </CardContent>
+    </Card>
+  );
+}
+
 export function MonitorPage() {
   const query = useApi("/api/monitor", 10000);
   const models = useApi("/api/monitor/asr-models", 30000);
@@ -719,6 +807,7 @@ export function MonitorPage() {
           />
           <Stat label="正在录制" value={number(data.running_room_count)} />
         </div>
+        <RuntimeMetrics />
         <Card>
           <CardContent className="space-y-5">
             <div className="flex justify-between">

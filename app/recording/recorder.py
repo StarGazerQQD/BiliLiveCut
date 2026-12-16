@@ -38,6 +38,7 @@ from app.core.async_cleanup import complete_cleanup
 from app.core.config import settings
 from app.core.execution import run_sync, start_thread, wait_for_completion
 from app.core.ffmpeg_errors import FfmpegErrorType, classify_ffmpeg_error
+from app.core.metrics import add_recording_hours
 from app.core.paths import resolve_storage_path, session_raw_dir, storage_root
 from app.core.process_spawn import spawn_owned_async, terminate_owned_async, wait_process_exit
 from app.core.recording_storage import RecordingStorage
@@ -1257,6 +1258,7 @@ class Recorder:
             self._paths.add(str(file_path))
             return
 
+        add_recording_hours(duration / 3600)
         self._seq = max(self._seq, segment.seq + 1)
         self._attempt_media_seconds += duration
         self._paths.add(str(file_path))  # 更新内存缓存,避免后续反复查表
