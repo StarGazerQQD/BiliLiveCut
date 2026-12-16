@@ -1,12 +1,13 @@
 /* BiliLiveCut Tech Studio Design System — Dark Broadcast Silicon & Light Precision Blueprint */
 
 :root:root {
+  color-scheme: light;
   --blc-font-sans:
     'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI',
     'Microsoft YaHei', system-ui, -apple-system, sans-serif;
   --blc-font-mono:
     'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, SFMono-Regular,
-    Menlo, Consolas, monospace;
+    Menlo, Consolas, 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', monospace;
 
   --vp-font-family-base: var(--blc-font-sans);
   --vp-font-family-mono: var(--blc-font-mono);
@@ -21,7 +22,32 @@
   --blc-surface-glass: rgb(255 255 255 / 78%);
   --blc-surface-card: rgb(255 255 255 / 88%);
   --blc-surface-elevated: #ffffff;
-  --blc-surface-terminal: #0b1120;
+  --blc-surface-terminal: #f8fbff;
+  --blc-console-bg: linear-gradient(180deg, rgb(255 255 255 / 96%) 0%, rgb(242 248 255 / 98%) 100%);
+  --blc-console-bar: rgb(238 245 252 / 90%);
+  --blc-console-text: #0f172a;
+  --blc-console-muted: #475569;
+  --blc-console-dim: #64748b;
+  --blc-console-shadow:
+    0 1px 0 rgb(255 255 255 / 90%) inset,
+    0 20px 44px -22px rgb(15 23 42 / 16%),
+    0 0 32px -16px rgb(0 149 217 / 22%);
+  --blc-radar-bg:
+    radial-gradient(circle at 70% 25%, rgb(0 149 217 / 10%), transparent 55%),
+    rgb(244 249 255 / 95%);
+  --blc-radar-border: rgb(0 149 217 / 20%);
+  --blc-radar-grid: rgb(15 23 42 / 12%);
+  --blc-radar-timecode: #64748b;
+  --blc-radar-peak: #059669;
+  --blc-radar-violet: #6d4aff;
+  --blc-stage-bg: rgb(241 246 252 / 90%);
+  --blc-stage-active-bg: linear-gradient(180deg, rgb(0 149 217 / 12%) 0%, rgb(109 74 255 / 10%) 100%);
+  --blc-readout-bg: rgb(248 251 255 / 95%);
+  --blc-terminal-head: #edf4fb;
+  --blc-terminal-text: #0f172a;
+  --blc-terminal-btn-bg: #ffffff;
+  --blc-terminal-note-bg: rgb(0 149 217 / 6%);
+  --blc-terminal-note-text: #334155;
   --blc-border-subtle: rgb(15 23 42 / 9%);
   --blc-border-glow: rgb(0 149 217 / 32%);
   --blc-grid-line: rgb(15 23 42 / 4.5%);
@@ -59,6 +85,7 @@
 }
 
 :root[data-theme='dark'] {
+  color-scheme: dark;
   /* Dark Broadcast Silicon Palette */
   --blc-hero-tint: #070d19;
   --blc-accent-cyan: #00e5ff;
@@ -70,6 +97,31 @@
   --blc-surface-card: rgb(13 21 38 / 82%);
   --blc-surface-elevated: #111c33;
   --blc-surface-terminal: #050912;
+  --blc-console-bg: linear-gradient(180deg, rgb(13 22 40 / 95%) 0%, rgb(7 12 24 / 97%) 100%);
+  --blc-console-bar: rgb(5 9 18 / 65%);
+  --blc-console-text: #e6eefc;
+  --blc-console-muted: #9cb0ce;
+  --blc-console-dim: #6f84a6;
+  --blc-console-shadow:
+    0 1px 0 rgb(255 255 255 / 8%) inset,
+    0 28px 64px -24px rgb(0 0 0 / 72%),
+    0 0 40px -18px rgb(0 212 255 / 35%);
+  --blc-radar-bg:
+    radial-gradient(circle at 70% 25%, rgb(0 229 255 / 12%), transparent 55%),
+    rgb(6 11 22 / 86%);
+  --blc-radar-border: rgb(56 189 248 / 18%);
+  --blc-radar-grid: rgb(56 189 248 / 14%);
+  --blc-radar-timecode: #6f84a6;
+  --blc-radar-peak: #10f5a8;
+  --blc-radar-violet: #a78bfa;
+  --blc-stage-bg: rgb(15 23 42 / 60%);
+  --blc-stage-active-bg: linear-gradient(180deg, rgb(0 229 255 / 16%) 0%, rgb(139 92 246 / 14%) 100%);
+  --blc-readout-bg: rgb(5 10 20 / 82%);
+  --blc-terminal-head: rgb(15 23 42 / 75%);
+  --blc-terminal-text: #dbeafe;
+  --blc-terminal-btn-bg: rgb(15 23 42 / 70%);
+  --blc-terminal-note-bg: rgb(0 174 236 / 7%);
+  --blc-terminal-note-text: #a7c5e8;
   --blc-border-subtle: rgb(148 163 184 / 14%);
   --blc-border-glow: rgb(0 229 255 / 38%);
   --blc-grid-line: rgb(56 189 248 / 5.5%);

@@ -64,7 +64,7 @@ export default defineUserConfig({
   plugins: [repoLinksPlugin()],
   theme: plumeTheme({
     logo: '/logo.svg',
-    appearance: 'dark',
+    appearance: true,
     transition: { appearance: 'circle-clip' },
     autoFrontmatter: false,
     codeHighlighter: { langAlias: { env: 'dotenv' } },

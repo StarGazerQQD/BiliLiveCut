@@ -276,18 +276,19 @@
   color: var(--vp-c-text-2);
 }
 
-/* Telemetry Console Card */
+/* Telemetry Console Card (Adapts cleanly across Light Blueprint & Dark Silicon) */
 .blc-console {
   position: relative;
   border-radius: 20px;
   border: 1px solid var(--blc-border-glow);
-  background: linear-gradient(180deg, rgb(13 22 40 / 95%) 0%, rgb(7 12 24 / 97%) 100%);
-  color: #e6eefc;
-  box-shadow:
-    0 1px 0 rgb(255 255 255 / 8%) inset,
-    0 28px 64px -24px rgb(0 0 0 / 72%),
-    0 0 40px -18px rgb(0 212 255 / 35%);
+  background: var(--blc-console-bg);
+  color: var(--blc-console-text);
+  box-shadow: var(--blc-console-shadow);
   overflow: hidden;
+  transition:
+    background-color 0.25s ease,
+    border-color 0.25s ease,
+    color 0.25s ease;
 }
 
 .blc-console::before {
@@ -297,7 +298,7 @@
   left: 12%;
   right: 12%;
   height: 1px;
-  background: linear-gradient(90deg, transparent, #00e5ff, #8b5cf6, transparent);
+  background: linear-gradient(90deg, transparent, var(--blc-accent-cyan), var(--blc-accent-violet), transparent);
 }
 
 .blc-console-bar {
@@ -306,8 +307,8 @@
   justify-content: space-between;
   gap: 12px;
   padding: 13px 18px;
-  border-bottom: 1px solid rgb(148 163 184 / 14%);
-  background: rgb(5 9 18 / 65%);
+  border-bottom: 1px solid var(--blc-border-subtle);
+  background: var(--blc-console-bar);
 }
 
 .blc-console-dots {
@@ -332,14 +333,14 @@
 }
 
 .blc-console-dots span:nth-child(3) {
-  background: #10f5a8;
+  background: var(--blc-accent-emerald);
 }
 
 .blc-console-title {
   font-family: var(--blc-font-mono);
   font-size: 11.5px;
   letter-spacing: 0.06em;
-  color: #93a7c6;
+  color: var(--blc-console-muted);
 }
 
 .blc-console-rec {
@@ -348,12 +349,12 @@
   gap: 6px;
   padding: 3px 9px;
   border-radius: 999px;
-  background: rgb(16 245 168 / 12%);
-  border: 1px solid rgb(16 245 168 / 32%);
+  background: rgb(16 185 129 / 12%);
+  border: 1px solid rgb(16 185 129 / 32%);
   font-family: var(--blc-font-mono);
   font-size: 11px;
   font-weight: 600;
-  color: #10f5a8;
+  color: var(--blc-accent-emerald);
 }
 
 .blc-console-body {
@@ -366,10 +367,8 @@
 .blc-radar-frame {
   position: relative;
   border-radius: 14px;
-  border: 1px solid rgb(56 189 248 / 18%);
-  background:
-    radial-gradient(circle at 70% 25%, rgb(0 229 255 / 12%), transparent 55%),
-    rgb(6 11 22 / 86%);
+  border: 1px solid var(--blc-radar-border);
+  background: var(--blc-radar-bg);
   padding: 14px 14px 10px;
 }
 
@@ -381,11 +380,11 @@
   margin-bottom: 10px;
   font-family: var(--blc-font-mono);
   font-size: 11px;
-  color: #8ba0c2;
+  color: var(--blc-console-muted);
 }
 
 .blc-radar-badge {
-  color: #38e1ff;
+  color: var(--blc-accent-cyan);
   font-weight: 600;
 }
 
@@ -393,6 +392,22 @@
   display: block;
   width: 100%;
   height: auto;
+}
+
+.blc-radar-grid-line {
+  stroke: var(--blc-radar-grid);
+}
+
+.blc-radar-tc {
+  fill: var(--blc-radar-timecode);
+}
+
+.blc-radar-tc-peak {
+  fill: var(--blc-radar-peak);
+}
+
+.blc-radar-tc-violet {
+  fill: var(--blc-radar-violet);
 }
 
 .blc-scanline {
@@ -421,30 +436,30 @@
   gap: 2px;
   padding: 8px 9px;
   border-radius: 10px;
-  border: 1px solid rgb(148 163 184 / 15%);
-  background: rgb(15 23 42 / 60%);
-  color: #9bb0cf;
+  border: 1px solid var(--blc-border-subtle);
+  background: var(--blc-stage-bg);
+  color: var(--blc-console-muted);
   cursor: pointer;
   text-align: left;
   transition: all 0.18s ease;
 }
 
 .blc-stage-tab:hover {
-  border-color: rgb(56 189 248 / 45%);
-  color: #edf4ff;
+  border-color: var(--blc-border-glow);
+  color: var(--blc-console-text);
 }
 
 .blc-stage-tab.is-active {
-  border-color: #00e5ff;
-  background: linear-gradient(180deg, rgb(0 229 255 / 16%) 0%, rgb(139 92 246 / 14%) 100%);
-  color: #ffffff;
-  box-shadow: 0 0 18px -6px rgb(0 229 255 / 55%);
+  border-color: var(--blc-accent-cyan);
+  background: var(--blc-stage-active-bg);
+  color: var(--blc-console-text);
+  box-shadow: 0 0 18px -6px var(--blc-border-glow);
 }
 
 .blc-stage-num {
   font-family: var(--blc-font-mono);
   font-size: 10px;
-  color: #38e1ff;
+  color: var(--blc-accent-cyan);
   opacity: 0.9;
 }
 
@@ -456,8 +471,8 @@
 
 .blc-telemetry-readout {
   border-radius: 12px;
-  border: 1px solid rgb(148 163 184 / 14%);
-  background: rgb(5 10 20 / 82%);
+  border: 1px solid var(--blc-border-subtle);
+  background: var(--blc-readout-bg);
   padding: 13px 15px;
   display: flex;
   flex-direction: column;
@@ -474,7 +489,7 @@
 .blc-telemetry-heading {
   font-size: 13.5px;
   font-weight: 650;
-  color: #f1f5ff;
+  color: var(--blc-console-text);
 }
 
 .blc-telemetry-tag {
@@ -482,15 +497,15 @@
   font-size: 11px;
   padding: 2px 8px;
   border-radius: 6px;
-  background: rgb(0 229 255 / 12%);
-  color: #38e1ff;
+  background: var(--vp-c-brand-soft);
+  color: var(--blc-accent-cyan);
 }
 
 .blc-telemetry-summary {
   margin: 0;
   font-size: 12.5px;
   line-height: 1.6;
-  color: #9cb0ce;
+  color: var(--blc-console-muted);
 }
 
 .blc-telemetry-metrics {
@@ -498,7 +513,7 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   padding-top: 8px;
-  border-top: 1px dashed rgb(148 163 184 / 18%);
+  border-top: 1px dashed var(--blc-border-subtle);
 }
 
 .blc-metric-cell {
@@ -510,7 +525,7 @@
 .blc-metric-label {
   font-family: var(--blc-font-mono);
   font-size: 10.5px;
-  color: #6f84a6;
+  color: var(--blc-console-dim);
 }
 
 .blc-metric-value {
@@ -518,7 +533,7 @@
   font-size: 13px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  color: #e2eeff;
+  color: var(--blc-console-text);
 }
 
 /* ── Section 2: Core Capabilities Bento Grid ── */
@@ -842,11 +857,11 @@
 
 .blc-terminal {
   border-radius: 14px;
-  border: 1px solid rgb(56 189 248 / 22%);
+  border: 1px solid var(--blc-border-glow);
   background: var(--blc-surface-terminal);
-  color: #e2eeff;
+  color: var(--blc-terminal-text);
   overflow: hidden;
-  box-shadow: 0 18px 40px -22px rgb(0 0 0 / 75%);
+  box-shadow: var(--blc-shadow-card);
 }
 
 .blc-terminal-head {
@@ -854,11 +869,11 @@
   align-items: center;
   justify-content: space-between;
   padding: 10px 14px;
-  border-bottom: 1px solid rgb(148 163 184 / 15%);
-  background: rgb(15 23 42 / 75%);
+  border-bottom: 1px solid var(--blc-border-subtle);
+  background: var(--blc-terminal-head);
   font-family: var(--blc-font-mono);
   font-size: 11.5px;
-  color: #8ba0c2;
+  color: var(--blc-console-muted);
 }
 
 .blc-copy-btn {
@@ -867,9 +882,9 @@
   gap: 6px;
   padding: 4px 10px;
   border-radius: 7px;
-  border: 1px solid rgb(148 163 184 / 24%);
-  background: rgb(15 23 42 / 70%);
-  color: #d6e4ff;
+  border: 1px solid var(--blc-border-subtle);
+  background: var(--blc-terminal-btn-bg);
+  color: var(--blc-terminal-text);
   font-family: var(--blc-font-mono);
   font-size: 11px;
   cursor: pointer;
@@ -877,8 +892,8 @@
 }
 
 .blc-copy-btn:hover {
-  border-color: #00e5ff;
-  color: #38e1ff;
+  border-color: var(--blc-accent-cyan);
+  color: var(--blc-accent-cyan);
 }
 
 .blc-terminal pre {
@@ -888,20 +903,20 @@
   font-family: var(--blc-font-mono);
   font-size: 13px;
   line-height: 1.75;
-  color: #dbeafe;
+  color: var(--blc-terminal-text);
 }
 
 .blc-terminal-note {
   padding: 10px 16px;
-  border-top: 1px solid rgb(148 163 184 / 12%);
-  background: rgb(0 174 236 / 7%);
+  border-top: 1px solid var(--blc-border-subtle);
+  background: var(--blc-terminal-note-bg);
   font-size: 12.5px;
   line-height: 1.6;
-  color: #a7c5e8;
+  color: var(--blc-terminal-note-text);
 }
 
 .blc-terminal-note a {
-  color: #38e1ff !important;
+  color: var(--vp-c-brand-1) !important;
   font-weight: 600;
 }
 

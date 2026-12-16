@@ -182,3 +182,10 @@ test('home page custom TechHome block receives dynamic repository metadata', asy
   plugin.extendsPage(page)
   assert.equal(page.frontmatter.config[0].repository, repository)
 })
+
+test('documentation theme follows system light/dark color scheme by default', async () => {
+  const { readFileSync } = await import('node:fs')
+  const configSource = readFileSync(new URL('./config.mjs', import.meta.url), 'utf8')
+  assert.match(configSource, /\bappearance:\s*true\b/)
+  assert.doesNotMatch(configSource, /\bappearance:\s*['"](?:dark|force-dark)['"]/)
+})

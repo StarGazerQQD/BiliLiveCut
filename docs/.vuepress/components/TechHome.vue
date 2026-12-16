@@ -437,9 +437,9 @@ const quickLinks = [
                 </defs>
 
                 <!-- Horizontal telemetry grid lines -->
-                <line x1="0" y1="24" x2="460" y2="24" stroke="#38bdf8" stroke-opacity="0.12" stroke-dasharray="3 4" />
-                <line x1="0" y1="58" x2="460" y2="58" stroke="#38bdf8" stroke-opacity="0.12" stroke-dasharray="3 4" />
-                <line x1="0" y1="92" x2="460" y2="92" stroke="#38bdf8" stroke-opacity="0.18" />
+                <line x1="0" y1="24" x2="460" y2="24" class="blc-radar-grid-line" stroke-dasharray="3 4" />
+                <line x1="0" y1="58" x2="460" y2="58" class="blc-radar-grid-line" stroke-dasharray="3 4" />
+                <line x1="0" y1="92" x2="460" y2="92" class="blc-radar-grid-line" />
 
                 <!-- Highlight Candidate Window Band -->
                 <rect x="188" y="10" width="52" height="82" rx="4" fill="#10f5a8" fill-opacity="0.09" stroke="#10f5a8" stroke-opacity="0.35" stroke-dasharray="3 3" />
@@ -488,11 +488,11 @@ const quickLinks = [
                 <circle :cx="activeStage.markerX" cy="18" r="9" fill="#10f5a8" fill-opacity="0.22" />
 
                 <!-- Timecode axis -->
-                <text x="6" y="114" fill="#6f84a6" font-size="9.5" font-family="monospace">00:00:00</text>
-                <text x="114" y="114" fill="#6f84a6" font-size="9.5" font-family="monospace">00:42:15</text>
-                <text x="200" y="114" fill="#10f5a8" font-size="9.5" font-family="monospace">01:14:22 ★</text>
-                <text x="332" y="114" fill="#a78bfa" font-size="9.5" font-family="monospace">02:08:40 ★</text>
-                <text x="412" y="114" fill="#6f84a6" font-size="9.5" font-family="monospace">03:00:00</text>
+                <text x="6" y="114" class="blc-radar-tc" font-size="9.5" font-family="monospace">00:00:00</text>
+                <text x="114" y="114" class="blc-radar-tc" font-size="9.5" font-family="monospace">00:42:15</text>
+                <text x="200" y="114" class="blc-radar-tc-peak" font-size="9.5" font-family="monospace">01:14:22 ★</text>
+                <text x="332" y="114" class="blc-radar-tc-violet" font-size="9.5" font-family="monospace">02:08:40 ★</text>
+                <text x="412" y="114" class="blc-radar-tc" font-size="9.5" font-family="monospace">03:00:00</text>
               </svg>
             </div>
 
