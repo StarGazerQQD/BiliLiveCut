@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, CheckCheck, Save, ShieldCheck, Undo2 } from "lucide-react";
 import { EditorialBack } from "@/components/editorial-navigation";
-import { useAction, useApi, type Row } from "@/api/client";
+import { send, useAction, useApi, type Row } from "@/api/client";
 import { useAuth } from "@/api/auth";
 import { useDraft } from "@/lib/drafts";
 import { validateSignedOffset } from "@/lib/form-validation";
@@ -43,6 +43,7 @@ function ReviewEditor() {
   const path = `/review/api/${id}`;
   const query = useApi<Row>(path, 10000);
   const auth = useAuth();
+  const navigate = useNavigate();
   const action = useAction();
   const cache = useQueryClient();
   const data = obj(query.data);
@@ -150,6 +151,35 @@ function ReviewEditor() {
           </Button>
           <EditorialBack />
           <Refresh refresh={query.refetch} />
+          {auth.role === "admin" &&
+            auth.authenticated &&
+            Number(id) === candidate.id && (
+              <ConfirmButton
+                title={`删除候选 #${id}？`}
+                description="将同时删除关联高光事件、主题关联和阈值反馈，操作无法撤销。已关联成品、渲染版本或活动任务时无法删除。"
+                confirm="确认删除"
+                destructive
+                disabled={!!claim.active || draft.dirty || action.isPending}
+                onConfirm={async () => {
+                  if (claim.active || draft.dirty || action.isPending)
+                    throw new Error("请先处理审核草稿并释放领取。");
+                  await send(`/api/candidates/${candidate.id}`, "DELETE");
+                  draft.reset();
+                  await cache.invalidateQueries({
+                    queryKey: ["api"],
+                    refetchType: "none",
+                  });
+                  void navigate("/review", { replace: true });
+                }}
+              >
+                删除候选
+              </ConfirmButton>
+            )}
+          {auth.role === "admin" && Boolean(claim.active || draft.dirty) && (
+            <span className="text-xs text-muted-foreground">
+              删除前请处理草稿并释放领取。
+            </span>
+          )}
         </>
       }
     >

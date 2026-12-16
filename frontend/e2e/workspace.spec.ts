@@ -1347,6 +1347,8 @@ test("running room settings omit locked flags while saving other changes", async
     expect(body).not.toHaveProperty("auto_threshold_enabled");
     expect(body).not.toHaveProperty("danmaku_sentiment_enabled");
     expect(body.auto_record).toBe(true);
+    expect(body.title).toBe("新标题");
+    expect(body).not.toHaveProperty("uploader_name");
     await route.fulfill({ json: { status: "updated" } });
   });
   await page.goto("/rooms");
@@ -1356,8 +1358,36 @@ test("running room settings omit locked flags while saving other changes", async
     dialog.getByRole("switch", { name: "允许预约录制" }),
   ).toBeDisabled();
   await dialog.getByRole("switch", { name: "开播后自动录制" }).click();
+  await dialog.getByLabel("直播间标题").fill("新标题");
   await dialog.getByRole("button", { name: "保存修改" }).click();
   await expect(dialog).toHaveCount(0);
+});
+
+test("removes a learned alias while preserving the room dictionary", async ({
+  page,
+}) => {
+  const room_config = {
+    aliases: { old: "保留" },
+    learned_aliases: { wrong: "纠错" },
+    hotwords: ["保留"],
+  };
+  await page.route("**/api/dashboard", (route) =>
+    route.fulfill({ json: { rooms: [{ id: 19, room_config }], counts: {} } }),
+  );
+  const writes: unknown[] = [];
+  await page.route("**/api/rooms/19", async (route) => {
+    writes.push(route.request().postDataJSON().room_config);
+    await route.fulfill({ json: { status: "updated" } });
+  });
+  await page.goto("/rooms");
+  await page.getByRole("button", { name: "词典", exact: true }).click();
+  await page.getByLabel("从字幕学习的别名").fill("{}");
+  await page.getByRole("button", { name: "保存修改" }).click();
+  await expect
+    .poll(() => writes)
+    .toEqual([
+      expect.objectContaining({ ...room_config, learned_aliases: {} }),
+    ]);
 });
 
 test("Lark settings save without sending and only test on explicit action", async ({
