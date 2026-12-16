@@ -1,6 +1,6 @@
 # BiliLiveCut Portable 小白使用说明
 
-适用版本 `v0.2.0.3-Alpha` · Windows 10/11 x64
+适用版本 `v0.2.0.4-Alpha` · Windows 10/11 x64
 
 本版重构任务提交、执行资源、配置生效、模型路由和页面状态恢复。设置中心显示配置何时生效，同一模型连接可供不同业务独立选择模型；取消任务后不会被迟到结果改成成功。下载、录制和运行失败继续保留根因，Web 错误提供日志定位编号。启动失败记录保存在 `logs/launcher-error.log`，详细排错见[使用指南](../../docs/features/README.md#排错)。升级前应停止服务并备份；数据库完整格式校验通过时可以复用，操作边界见第 13 节。
 
@@ -71,9 +71,9 @@ Full 版不要求系统安装 Python、FFmpeg、Visual Studio、Git 或其他编
 
 ## 2. 下载正确的文件
 
-在项目的 [GitHub Releases 页面](https://github.com/StarGazerQQD/BiliLiveCut/releases) 选择已发布的版本。以下文件名以 `v0.2.0.3-Alpha` 为例。若该版本尚未发布，请使用可用版本对应的安装说明，校验文件须与安装包来自同一次发布。
+在项目的 [GitHub Releases 页面](https://github.com/StarGazerQQD/BiliLiveCut/releases) 选择已发布的版本。以下文件名以 `v0.2.0.4-Alpha` 为例。若该版本尚未发布，请使用可用版本对应的安装说明，校验文件须与安装包来自同一次发布。
 
-1. `BiliLiveCut-Portable-Full-0.2.0.3-alpha-x64.zip`
+1. `BiliLiveCut-Portable-Full-0.2.0.4-alpha-x64.zip`
 2. `SHA256SUMS.txt`
 
 不要把下面这些文件当成 Windows 小白版：
@@ -91,7 +91,7 @@ Full 版不要求系统安装 Python、FFmpeg、Visual Studio、Git 或其他编
 3. 复制并执行：
 
 ```powershell
-Get-FileHash ".\BiliLiveCut-Portable-Full-0.2.0.3-alpha-x64.zip" -Algorithm SHA256
+Get-FileHash ".\BiliLiveCut-Portable-Full-0.2.0.4-alpha-x64.zip" -Algorithm SHA256
 ```
 
 4. 将输出的 `Hash` 与 `SHA256SUMS.txt` 中同名文件前面的值比较。英文字母大小写不同不影响结果。
@@ -101,7 +101,7 @@ Get-FileHash ".\BiliLiveCut-Portable-Full-0.2.0.3-alpha-x64.zip" -Algorithm SHA2
 
 1. 新建目录，例如 `D:\BiliLiveCut`。
 2. 右键 ZIP，选择“全部解压”。
-3. 打开解压出来的 `BiliLiveCut-Portable-Full-0.2.0.3-alpha-x64` 文件夹。
+3. 打开解压出来的 `BiliLiveCut-Portable-Full-0.2.0.4-alpha-x64` 文件夹。
 4. 确认同一层能看到：
 
 ```text
@@ -129,12 +129,12 @@ Full 提供 CPU 运行环境和 Silero 语音活动检测组件。本地转写�
 GitHub Release 的九个附件不含独立模型包。离线使用时，可按[构建说明](README.md#构建-engine-pack)自行生成完整包，或采用可信分发者提供的兼容包。当前版本的独立包名为
 
 ```text
-BiliLiveCut-EnginePack-0.2.0.3-alpha.zip
+BiliLiveCut-EnginePack-0.2.0.4-alpha.zip
 ```
 
 将 ZIP 原样放到 `BiliLiveCut-Portable.exe` 同级目录，不要手动解压。Launcher 会先校验逐引擎内容身份，再把需要的模型原子安装到 `models/`。Engine Pack 内容清单仅支持 schema 5，已安装模型清单仅支持 schema 7，不迁移旧 schema。模型仓库、不可变 revision、格式、子模型/随附组件及逐文件完整性必须符合当前定义；发行版本或源码提交差异仅记录来源警告，内容相同的旧包及完整安装目录可以复用。Runtime、Payload 和数据库继续遵循各自严格身份与格式规则。
 
-如需完全离线安装，在程序目录的 PowerShell 执行 `.\BiliLiveCut-Portable.exe --offline --engine-pack ".\BiliLiveCut-EnginePack-0.2.0.3-alpha.zip"`，使用其他文件名时请替换引号内的路径。相对路径按运行命令时所在的目录解析。启动器会保留已验证的模型。显式指定的模型包校验失败时会报告错误。联网安装时可用 `--fallback-online` 允许补齐缺失的模型。
+如需完全离线安装，在程序目录的 PowerShell 执行 `.\BiliLiveCut-Portable.exe --offline --engine-pack ".\BiliLiveCut-EnginePack-0.2.0.4-alpha.zip"`，使用其他文件名时请替换引号内的路径。相对路径按运行命令时所在的目录解析。启动器会保留已验证的模型。显式指定的模型包校验失败时会报告错误。联网安装时可用 `--fallback-online` 允许补齐缺失的模型。
 
 ## 6. 第一次启动
 
@@ -515,7 +515,7 @@ Portable 的受管 Python 子进程忽略外部 `PYTHONPATH`、`PYTHONHOME`、`P
 
 - Windows 版本，例如 Windows 11 23H2；
 - 使用 Full 还是 Lite；
-- 启动器显示的版本与提交号，例如 `v0.2.0.3-Alpha` 和对应短 SHA。
+- 启动器显示的版本与提交号，例如 `v0.2.0.4-Alpha` 和对应短 SHA。
 - 解压目录；
 - 问题发生在 `[1/6]`～`[6/6]` 的哪一步；
 - 黑色窗口最后 30 行文字或截图；
@@ -527,7 +527,7 @@ Portable 的受管 Python 子进程忽略外部 `PYTHONPATH`、`PYTHONHOME`、`P
 
 ## 16. 当前 Alpha 的测试边界
 
-`v0.2.0.3-Alpha` 是预发布版本。受控试用时请重点验证以下项目。
+`v0.2.0.4-Alpha` 是预发布版本。受控试用时请重点验证以下项目。
 
 - Full ZIP 下载、校验和解压；
 - 首次离线依赖安装；
