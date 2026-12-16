@@ -23,5 +23,20 @@ export default defineConfig({
       ),
     ),
   },
-  build: { sourcemap: false },
+  build: {
+    sourcemap: false,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              // 单独缓存 React 运行时，页面依赖仍按路由加载。
+              name: "react-runtime",
+              test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
+            },
+          ],
+        },
+      },
+    },
+  },
 });
