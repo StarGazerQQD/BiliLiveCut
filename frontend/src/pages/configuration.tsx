@@ -1,4 +1,4 @@
-import { Link, useSearchParams } from "react-router";
+import { Link, useLocation, useSearchParams } from "react-router";
 import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -58,9 +58,32 @@ const common = new Set(
     " ",
   ),
 );
-common.add("asr_remote_route_id");
-common.add("storage_raw_dir");
-common.add("storage_danmaku_dir");
+for (const key of [
+  "asr_remote_route_id",
+  "storage_raw_dir",
+  "storage_danmaku_dir",
+  "review_claim_ttl_s",
+  "review_blind_mode",
+  "collect_danmaku",
+  "reconnect_max_backoff_s",
+  "recording_reconnect_max_attempts",
+  "recording_reconnect_max_elapsed_s",
+  "biliup_config",
+  "biliup_upload_cmd",
+  "ffmpeg_path",
+  "ffprobe_path",
+  "require_authorization",
+  "max_analyzing",
+  "max_rendering",
+  "max_publishing",
+  "dingtalk_webhook",
+  "wecom_webhook",
+  "disk_alert_threshold_gb",
+  "clip_cleanup_delay_hours",
+  "scoring_configuration",
+  "highlight_keywords",
+])
+  common.add(key);
 const effects: Record<string, string> = {
   new_room: "新建房间时生效",
   next_task: "下一任务生效",
@@ -80,24 +103,40 @@ export default function ConfigurationPage() {
   const cache = useQueryClient();
   const draft = useDraft<Row>("configuration", {});
   const [params, setParams] = useSearchParams();
-  const [advanced, setAdvanced] = useState(!!params.get("q"));
+  const { hash } = useLocation();
+  const rebuild = useRef<HTMLDivElement>(null);
+  const advanced = params.has("advanced")
+    ? params.get("advanced") === "1"
+    : !!params.get("q");
+  function setAdvanced(enabled: boolean) {
+    const next = new URLSearchParams(params);
+    next.set("advanced", enabled ? "1" : "0");
+    setParams(next, { replace: true, preventScrollReset: true });
+  }
   const group = params.get("group") || "all";
   function setGroup(value: string) {
     setParams((previous) => {
       const next = new URLSearchParams(previous);
       next.set("group", value);
+      next.delete("q");
       return next;
     });
   }
   const previousGroup = useRef(group);
-  const [search, setSearch] = useState(params.get("q") || "");
+  const search = params.get("q") || "";
+  function setSearch(value: string) {
+    const next = new URLSearchParams(params);
+    if (value) next.set("q", value);
+    else next.delete("q");
+    setParams(next, { replace: true, preventScrollReset: true });
+  }
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState(false);
   const view = draft.dirty ? obj(draft.value.view) : obj(query.data);
   const changes = obj(draft.value.changes) as Record<string, Change>;
   const eligible = rows(view.fields).filter(
-    (field) => advanced || common.has(String(field.key)),
+    (field) => advanced || !!search.trim() || common.has(String(field.key)),
   );
   const visible = eligible.filter(
     (field) =>
@@ -128,17 +167,24 @@ export default function ConfigurationPage() {
     };
   });
   useLayoutEffect(() => {
+    if (hash === "#rebuild" && rebuild.current) {
+      const details = rebuild.current.querySelector("details");
+      if (details) details.open = true;
+      rebuild.current.scrollIntoView({ block: "start" });
+      previousGroup.current = group;
+      return;
+    }
     if (previousGroup.current === group) return;
     previousGroup.current = group;
     window.scrollTo({ top: 0, left: 0, behavior: "instant" });
-  }, [group]);
+  }, [group, hash, query.isPending]);
   function change(key: string, next: Change) {
     setError("");
     draft.update({ view, changes: { ...changes, [key]: next } });
   }
   async function reload() {
     const result = await query.refetch();
-    if (result.data && draft.dirty) {
+    if (!result.isError && result.data && draft.dirty) {
       draft.update({ view: result.data, changes });
       setConflict(false);
       toast.info("已读取最新配置；草稿已保留，请核对当前值后再保存");
@@ -324,7 +370,7 @@ export default function ConfigurationPage() {
               </div>
               <span className="text-xs text-muted-foreground">
                 显示 {visible.length} / {eligible.length} 项
-                {advanced ? "配置" : "常用配置"}
+                {advanced || search.trim() ? "配置" : "常用配置"}
               </span>
             </div>
             {error && (
@@ -575,7 +621,15 @@ export default function ConfigurationPage() {
               </div>
             </div>
           </form>
-          {(group === "all" || group === "storage") && <StorageRebuild />}
+          {(group === "all" || group === "storage") && (
+            <div
+              ref={rebuild}
+              id="rebuild"
+              className="min-w-0 scroll-mt-24 xl:col-span-2"
+            >
+              <StorageRebuild />
+            </div>
+          )}
         </div>
       </QueryState>
     </Page>
