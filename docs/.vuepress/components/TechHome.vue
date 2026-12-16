@@ -371,9 +371,9 @@ const quickLinks = [
     to: '/development/frontend.html',
   },
   {
-    title: '插件开发入门与契约',
-    desc: '5 分钟构建并加载专属扩展模块，对接新直播平台或自定义高光评分。',
-    to: '/development/plugin-development.html',
+    title: '故障排查与排错指南',
+    desc: '快速定位录制断流、转写异常、高光未命中与导出报错等常见问题。',
+    to: '/features/troubleshooting.html',
   },
   {
     title: '当前更新与历史归档',
@@ -875,10 +875,15 @@ const quickLinks = [
               </div>
             </div>
             <div class="blc-slot-actions">
-              <RouterLink class="blc-card-link" to="/development/plugin-development.html">
-                <span>开始开发你的模块</span>
-                <span aria-hidden="true">→</span>
-              </RouterLink>
+              <a
+                class="blc-card-link"
+                :href="`${repoUrl}/tree/main/plugin`"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <span>查看官方示例模板</span>
+                <span aria-hidden="true">↗</span>
+              </a>
               <a
                 class="blc-slot-secondary-link"
                 :href="`${repoUrl}/issues`"
@@ -913,15 +918,9 @@ const quickLinks = [
               <RouterLink class="blc-btn blc-btn-secondary" to="/development/plugins.html">
                 <span>接口契约参考</span>
               </RouterLink>
-              <a
-                class="blc-btn blc-btn-secondary"
-                :href="`${repoUrl}/tree/main/plugin/example`"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <span>示例源码</span>
-                <span aria-hidden="true">↗</span>
-              </a>
+              <RouterLink class="blc-btn blc-btn-secondary" to="/development/live-sources.html">
+                <span>直播源契约</span>
+              </RouterLink>
             </div>
           </div>
 
@@ -951,9 +950,12 @@ const quickLinks = [
             </div>
             <pre><code>{{ activeSdkSnippet.code }}</code></pre>
             <div class="blc-terminal-note">
-              需要接入新直播平台时，另可参考
-              <RouterLink to="/development/live-sources.html">直播源契约</RouterLink>
-              与
+              完整 JSON Schema 见
+              <a
+                :href="`${repoUrl}/blob/main/plugin/manifest.schema.json`"
+                target="_blank"
+                rel="noopener noreferrer"
+              >manifest.schema.json ↗</a>，直播源独立示例见
               <a
                 :href="`${repoUrl}/tree/main/plugin/live-source-example`"
                 target="_blank"
@@ -965,9 +967,6 @@ const quickLinks = [
 
         <p class="blc-plugin-footnote">
           安装步骤、依赖与兼容要求见各插件仓库；Highlight 与 inaSpeech 共享高光评分插件入口，需择一启用。
-          欢迎通过
-          <RouterLink to="/development/plugin-development.html#分享你的社区模块">社区模块共建指南</RouterLink>
-          分享你的自研扩展。
         </p>
       </div>
     </section>
