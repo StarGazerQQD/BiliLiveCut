@@ -315,7 +315,7 @@ export function EditorialReanalysis({ sessionId }: { sessionId: number }) {
             作业已持久保存，刷新页面后也可在任务队列的后台作业中查看。
           </p>
           <Button asChild variant="link">
-            <Link to="/tasks">打开任务队列</Link>
+            <Link to="/tasks?tab=jobs">打开任务队列</Link>
           </Button>
         </div>
       )}

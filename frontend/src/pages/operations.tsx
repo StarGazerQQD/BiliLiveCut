@@ -1,6 +1,6 @@
 import { taskStages, statusLabels } from "@/lib/status";
-import { useState } from "react";
-import { Link } from "react-router";
+import { useEffect, useState } from "react";
+import { Link, useLocation, useSearchParams } from "react-router";
 import { Activity, Cpu, HardDrive, ListTodo, Upload } from "lucide-react";
 import { useAction, useApi, type Row } from "@/api/client";
 import { useBackgroundJob } from "@/components/background-job";
@@ -33,7 +33,13 @@ import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 
 export function TasksPage() {
-  const [kind, setKind] = useState("pipeline");
+  const [params, setParams] = useSearchParams();
+  const kind = params.get("tab") === "jobs" ? "jobs" : "pipeline";
+  function setKind(tab: "pipeline" | "jobs") {
+    const next = new URLSearchParams(params);
+    next.set("tab", tab);
+    setParams(next);
+  }
   const [stage, setStage] = useState("");
   const query = useApi(
     kind === "pipeline"
@@ -43,6 +49,13 @@ export function TasksPage() {
   const action = useAction();
   const data = obj(query.data);
   const items = rows(kind === "pipeline" ? data.tasks : data.jobs);
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (kind === "jobs" && hash.startsWith("#job-") && !query.isPending)
+      document
+        .getElementById(hash.slice(1))
+        ?.scrollIntoView({ block: "center" });
+  }, [kind, hash, query.isPending]);
   return (
     <Page
       eyebrow="OPERATIONS / QUEUE"
@@ -53,12 +66,14 @@ export function TasksPage() {
       <div className="flex flex-wrap gap-2">
         <Button
           variant={kind === "pipeline" ? "default" : "outline"}
+          aria-pressed={kind === "pipeline"}
           onClick={() => setKind("pipeline")}
         >
           分析流水线
         </Button>
         <Button
           variant={kind === "jobs" ? "default" : "outline"}
+          aria-pressed={kind === "jobs"}
           onClick={() => setKind("jobs")}
         >
           后台作业
@@ -97,7 +112,11 @@ export function TasksPage() {
               const id = item.id;
               const prefix = kind === "pipeline" ? "/api/tasks" : "/api/jobs";
               return (
-                <Card key={text(id)} className="gap-0 py-0 shadow-none">
+                <Card
+                  key={text(id)}
+                  id={kind === "jobs" ? `job-${id}` : undefined}
+                  className="scroll-mt-24 gap-0 py-0 shadow-none target:ring-2 target:ring-primary"
+                >
                   <CardContent className="p-5">
                     <div className="flex flex-wrap items-start gap-4">
                       <span className="grid size-10 place-items-center rounded-xl bg-muted">
