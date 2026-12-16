@@ -189,3 +189,10 @@ test('documentation theme follows system light/dark color scheme by default', as
   assert.match(configSource, /\bappearance:\s*true\b/)
   assert.doesNotMatch(configSource, /\bappearance:\s*['"](?:dark|force-dark)['"]/)
 })
+
+test('plugin developer quickstart guide is registered under development routes', () => {
+  assert.equal(
+    pageRoute('docs/development/plugin-development.md'),
+    '/development/plugin-development.html',
+  )
+})

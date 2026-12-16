@@ -281,22 +281,73 @@ const plugins = [
   {
     name: 'BiliLiveCut_Highlight',
     kind: 'SCORING PLUGIN',
+    capability: 'highlight_scorer',
     desc: '结合转写、弹幕与音频特征评估候选片段，支持使用人工审核反馈持续训练模型，让评分模型贴近你的专属选片偏好。',
     href: 'https://github.com/StarGazerQQD/BiliLiveCut_Highlight',
   },
   {
     name: 'BiliLiveCut_DouyinCompatibility',
     kind: 'LIVE SOURCE PLUGIN',
+    capability: 'live_source',
     desc: '提供抖音直播间解析、开播检测与取流接入，无缝复用主程序的录制、转写、高光分析与切片流水线（当前不采集抖音弹幕）。',
     href: 'https://github.com/StarGazerQQD/BiliLiveCut_DouyinCompatibility',
   },
   {
     name: 'BiliLiveCut_inaSpeech',
     kind: 'AUDIO CLASSIFIER',
+    capability: 'external_service',
     desc: '识别语音、音乐、噪声和静音的时间区间与占比，为录播分析补充结构化音频分类信息（推理服务独立部署于 Linux / Docker / WSL2）。',
     href: 'https://github.com/StarGazerQQD/BiliLiveCut_inaSpeech',
   },
 ]
+
+const openSlotTags = [
+  'live_source 新直播平台',
+  'highlight_scorer 自定义评分',
+  '独立 AI 推理桥接',
+  '自动 Web 配置页',
+  '& more...',
+]
+
+const sdkSnippets = [
+  {
+    id: 'manifest',
+    label: 'plugin.json',
+    code: `{
+  "id": "my-plugin",
+  "name": "我的扩展模块",
+  "version": "1.0.0",
+  "api_version": "1",
+  "entrypoint": "main.py:Plugin",
+  "settings_page": true,
+  "capabilities": []
+}`,
+  },
+  {
+    id: 'entry',
+    label: 'main.py',
+    code: `from app.plugins import BasePlugin, PluginContext, PluginSetting
+
+class Plugin(BasePlugin):
+    settings_schema = (
+        PluginSetting(
+            key="endpoint",
+            label="服务地址",
+            default="http://127.0.0.1:9000",
+        ),
+    )
+
+    def on_enable(self, context: PluginContext) -> None:
+        self.context = context`,
+  },
+]
+
+const activeSdkSnippetId = ref('manifest')
+const activeSdkSnippet = computed(
+  () =>
+    sdkSnippets.find((item) => item.id === activeSdkSnippetId.value) ??
+    sdkSnippets[0],
+)
 
 const quickLinks = [
   {
@@ -320,9 +371,9 @@ const quickLinks = [
     to: '/development/frontend.html',
   },
   {
-    title: '插件与直播源契约',
-    desc: '按规范扩展新直播平台接入与自定义高光评分能力。',
-    to: '/development/plugins.html',
+    title: '插件开发入门与契约',
+    desc: '5 分钟构建并加载专属扩展模块，对接新直播平台或自定义高光评分。',
+    to: '/development/plugin-development.html',
   },
   {
     title: '当前更新与历史归档',
@@ -777,14 +828,17 @@ const quickLinks = [
           <span class="blc-eyebrow">PLUGIN ECOSYSTEM</span>
           <h2 class="blc-section-title">模块化插件扩展生态</h2>
           <p class="blc-section-desc">
-            按需安装独立扩展仓库，在不修改主程序的前提下接入新直播平台、个性化高光评分或专业音频分类模型。
+            按需安装独立扩展仓库，或在开放的 Plugin API v1 上开发属于你的专属模块——无需修改主程序，即可接入新直播平台、定制高光评分或桥接专业推理服务。
           </p>
         </div>
 
         <div class="blc-plugin-grid">
           <article v-for="plugin in plugins" :key="plugin.name" class="blc-card">
             <div>
-              <span class="blc-plugin-meta">{{ plugin.kind }}</span>
+              <div class="blc-plugin-top">
+                <span class="blc-plugin-meta">{{ plugin.kind }}</span>
+                <span class="blc-plugin-cap">{{ plugin.capability }}</span>
+              </div>
               <h3 class="blc-card-title">{{ plugin.name }}</h3>
               <p class="blc-card-desc">{{ plugin.desc }}</p>
             </div>
@@ -798,14 +852,122 @@ const quickLinks = [
               <span aria-hidden="true">↗</span>
             </a>
           </article>
+
+          <!-- Open Slot: And More / Build Your Own -->
+          <article class="blc-card blc-card-slot">
+            <div>
+              <div class="blc-plugin-top">
+                <span class="blc-slot-eyebrow">OPEN SLOT // &amp; MORE</span>
+                <span class="blc-slot-plus" aria-hidden="true">+</span>
+              </div>
+              <h3 class="blc-card-title">And More · 构建你的专属模块</h3>
+              <p class="blc-card-desc">
+                开放扩展槽位面向所有使用者。无论是对接其他直播平台、训练个人高光评分模型，还是串联外部 AI 服务，都能像插拔积木一样接入主流水线。
+              </p>
+              <div class="blc-slot-tags">
+                <span
+                  v-for="tag in openSlotTags"
+                  :key="tag"
+                  class="blc-slot-tag"
+                >
+                  {{ tag }}
+                </span>
+              </div>
+            </div>
+            <div class="blc-slot-actions">
+              <RouterLink class="blc-card-link" to="/development/plugin-development.html">
+                <span>开始开发你的模块</span>
+                <span aria-hidden="true">→</span>
+              </RouterLink>
+              <a
+                class="blc-slot-secondary-link"
+                :href="`${repoUrl}/issues`"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <span>分享社区模块</span>
+                <span aria-hidden="true">↗</span>
+              </a>
+            </div>
+          </article>
+        </div>
+
+        <!-- Open Plugin SDK Quickstart Strip -->
+        <div class="blc-sdk-panel">
+          <div class="blc-sdk-copy">
+            <span class="blc-eyebrow">OPEN PLUGIN SDK · API v1</span>
+            <h3 class="blc-sdk-title">5 分钟写出并热加载你的第一个扩展</h3>
+            <p class="blc-sdk-desc">
+              主程序提供无 ORM 只读 DTO、隔离持久化存储与自动渲染的 Web 配置页，让你把精力聚焦在模块逻辑本身。
+            </p>
+            <ol class="blc-sdk-steps">
+              <li>在 <code>storage/plugins/&lt;id&gt;/</code> 放入清单 <code>plugin.json</code> 与入口 <code>main.py</code></li>
+              <li>通过 <code>PluginSetting</code> 声明参数，宿主自动生成配置表单与密码脱敏存储</li>
+              <li>在控制台「配置 → 插件」点击重新扫描并启用，配合 <code>pytest</code> 完成契约自测</li>
+            </ol>
+            <div class="blc-sdk-btns">
+              <RouterLink class="blc-btn blc-btn-primary" to="/development/plugin-development.html">
+                <span>阅读插件开发入门</span>
+                <span aria-hidden="true">→</span>
+              </RouterLink>
+              <RouterLink class="blc-btn blc-btn-secondary" to="/development/plugins.html">
+                <span>接口契约参考</span>
+              </RouterLink>
+              <a
+                class="blc-btn blc-btn-secondary"
+                :href="`${repoUrl}/tree/main/plugin/example`"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <span>示例源码</span>
+                <span aria-hidden="true">↗</span>
+              </a>
+            </div>
+          </div>
+
+          <div class="blc-terminal blc-sdk-terminal">
+            <div class="blc-terminal-head">
+              <div class="blc-sdk-tabs" role="tablist" aria-label="插件最小模板示例">
+                <button
+                  v-for="snippet in sdkSnippets"
+                  :key="snippet.id"
+                  type="button"
+                  role="tab"
+                  class="blc-sdk-tab"
+                  :class="{ 'is-active': activeSdkSnippetId === snippet.id }"
+                  :aria-selected="activeSdkSnippetId === snippet.id"
+                  @click="activeSdkSnippetId = snippet.id"
+                >
+                  {{ snippet.label }}
+                </button>
+              </div>
+              <button
+                type="button"
+                class="blc-copy-btn"
+                @click="copyCommand({ id: `sdk-${activeSdkSnippet.id}`, code: activeSdkSnippet.code })"
+              >
+                {{ copiedId === `sdk-${activeSdkSnippet.id}` ? '已复制 ✓' : '复制模板' }}
+              </button>
+            </div>
+            <pre><code>{{ activeSdkSnippet.code }}</code></pre>
+            <div class="blc-terminal-note">
+              需要接入新直播平台时，另可参考
+              <RouterLink to="/development/live-sources.html">直播源契约</RouterLink>
+              与
+              <a
+                :href="`${repoUrl}/tree/main/plugin/live-source-example`"
+                target="_blank"
+                rel="noopener noreferrer"
+              >live-source-example ↗</a>。
+            </div>
+          </div>
         </div>
 
         <p class="blc-plugin-footnote">
           安装步骤、依赖与兼容要求见各插件仓库；Highlight 与 inaSpeech 共享高光评分插件入口，需择一启用。
-          开发者可阅读
-          <RouterLink to="/development/plugins.html">插件接口文档</RouterLink>
-          与
-          <RouterLink to="/development/live-sources.html">直播源契约</RouterLink>。
+          欢迎通过
+          <RouterLink to="/development/plugin-development.html#分享你的社区模块">社区模块共建指南</RouterLink>
+          分享你的自研扩展。
         </p>
       </div>
     </section>

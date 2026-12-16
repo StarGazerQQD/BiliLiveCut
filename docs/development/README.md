@@ -11,6 +11,7 @@
 
 ## 扩展能力
 
+- [插件开发入门](plugin-development.md)：从零编写、调试、测试并分享自定义扩展模块。
 - [插件接口](../../plugin/README.md)：清单、设置、生命周期和能力注册。
 - [直播源契约](live-source-plugins.md)：房间身份、取流、可选弹幕、停用与安装。
 - [抖音直播源接入](douyin-plugin-handoff.md)：现有插件的安装入口、公共接口和开发测试。

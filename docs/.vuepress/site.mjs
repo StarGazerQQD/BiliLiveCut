@@ -165,6 +165,11 @@ export const sections = [
       {
         text: '插件开发',
         items: [
+          [
+            'docs/development/plugin-development.md',
+            '插件开发入门',
+            '/development/plugin-development.html',
+          ],
           ['plugin/README.md', '插件接口', '/development/plugins.html'],
           [
             'docs/development/live-source-plugins.md',
