@@ -211,6 +211,11 @@ export default function ConfigurationPage() {
               text(field.label, key),
               field.type === "integer",
             );
+          } else if (field?.type === "array" && typeof value === "string") {
+            values[key] = value
+              .split("\n")
+              .map((word) => word.trim())
+              .filter(Boolean);
           } else if (field?.secret && value === "") continue;
           else
             values[key] = field?.schema

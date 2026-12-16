@@ -24,6 +24,12 @@ from app.models.capacity import DEFAULT_OUTPUT_TOKENS
 from app.models.contracts import MAX_CONFIGURABLE_TOKENS
 
 
+def _default_highlight_keywords() -> list[str]:
+    from app.analysis.keywords import load_keywords
+
+    return list(load_keywords())
+
+
 class Settings(BaseSettings):
     """全局配置项。
 
@@ -242,6 +248,10 @@ class Settings(BaseSettings):
 
     # ---------- 高光阈值 ----------
     highlight_init_threshold: float = Field(default=0.28, ge=0.0, le=1.0)
+    highlight_keywords: list[str] = Field(
+        default_factory=_default_highlight_keywords,
+        description="每行一个关键词。保存后覆盖部署词表，清空仅停用全局词，房间附加词继续生效。",
+    )
     highlight_threshold: float = Field(default=0.38, ge=0.0, le=1.0)
     highlight_review_threshold: float = Field(default=0.32, ge=0.0, le=1.0)
     highlight_auto_approve_threshold: float = Field(default=0.72, ge=0.0, le=1.0)
@@ -426,6 +436,15 @@ class Settings(BaseSettings):
     notify_on_disk_alert: bool = True  # 磁盘不足时通知
     notify_on_error: bool = True  # 任务永久失败时通知
     disk_alert_threshold_gb: int = 10  # 磁盘告警阈值(GB)
+
+    @field_validator("highlight_keywords")
+    @classmethod
+    def validate_highlight_keywords(cls, value: list[str]) -> list[str]:
+        """保持部署词表原有容量，每行一个词条，按首次出现的顺序去重。"""
+        words = list(dict.fromkeys(word.strip() for word in value if word.strip()))
+        if any(len(word.splitlines()) != 1 for word in words):
+            raise ValueError("全局高光关键词不得包含换行符")
+        return words
 
     @field_validator("storage_raw_dir", "storage_danmaku_dir")
     @classmethod

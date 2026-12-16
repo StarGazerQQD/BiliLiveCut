@@ -1,6 +1,46 @@
 {
   "components": {
     "schemas": {
+      "AcceleratorStatus": {
+        "additionalProperties": true,
+        "description": "各计算模块的实际执行后端和当前线程上限。",
+        "properties": {
+          "clustering": {
+            "title": "Clustering",
+            "type": "string"
+          },
+          "danmaku": {
+            "title": "Danmaku",
+            "type": "string"
+          },
+          "matching": {
+            "title": "Matching",
+            "type": "string"
+          },
+          "max_threads": {
+            "title": "Max Threads",
+            "type": "integer"
+          },
+          "repetition": {
+            "title": "Repetition",
+            "type": "string"
+          },
+          "subtitles": {
+            "title": "Subtitles",
+            "type": "string"
+          }
+        },
+        "required": [
+          "matching",
+          "subtitles",
+          "repetition",
+          "clustering",
+          "danmaku",
+          "max_threads"
+        ],
+        "title": "AcceleratorStatus",
+        "type": "object"
+      },
       "Accumulation": {
         "additionalProperties": false,
         "description": "是否将后续成功的分段摘要作为待审知识记录。",
@@ -5783,6 +5823,9 @@
         "additionalProperties": true,
         "description": "运行状态运维面板响应。",
         "properties": {
+          "accelerators": {
+            "$ref": "#/components/schemas/AcceleratorStatus"
+          },
           "checked_at": {
             "title": "Checked At",
             "type": "number"
@@ -5814,6 +5857,10 @@
           "disk_safe_message": {
             "title": "Disk Safe Message",
             "type": "string"
+          },
+          "hf_endpoint_configured": {
+            "title": "Hf Endpoint Configured",
+            "type": "boolean"
           },
           "memory": {
             "additionalProperties": true,
@@ -5857,6 +5904,8 @@
         "required": [
           "disk",
           "raw_size_gb",
+          "accelerators",
+          "hf_endpoint_configured",
           "clips_size_gb",
           "disk_safe",
           "disk_safe_message",

@@ -73,6 +73,53 @@ def test_registry_covers_every_core_runtime_field_without_secrets(temp_db: None)
     assert fields["smtp_password"]["configured"] is True
 
 
+def test_global_keywords_keep_large_deployment_lists() -> None:
+    words = [f"关键词{index}" for index in range(501)] + ["长" * 81]
+    assert Settings(_env_file=None, highlight_keywords=words).highlight_keywords == words
+
+
+def test_global_keywords_use_task_snapshots_and_preserve_room_keywords(temp_db: None) -> None:
+    from app.analysis.keywords import match_keywords
+    from app.web.main import app
+
+    client = TestClient(app)
+    path = "/api/settings/configuration"
+    with settings_scope():
+        assert match_keywords("五杀")[1] == ["五杀"]
+        response = client.patch(path, json={"values": {"highlight_keywords": [" 星河试炼 ", "星河试炼", "666"]}})
+        assert response.status_code == 200
+        field = next(field for field in client.get(path).json()["fields"] if field["key"] == "highlight_keywords")
+        assert field["value"] == ["星河试炼", "666"] and field["type"] == "array" and field["group"] == "highlights"
+        assert match_keywords("五杀")[1] == ["五杀"]
+    assert match_keywords("五杀 星河试炼")[1] == ["星河试炼"]
+    with pytest.raises(ValueError, match="highlight_keywords"):
+        save_configuration(ConfigurationChange(values={"highlight_keywords": ["a\nb"]}))
+    assert match_keywords("星河试炼")[1] == ["星河试炼"]
+    save_configuration(ConfigurationChange(values={"highlight_keywords": []}))
+    assert match_keywords("五杀 星河试炼") == (0.0, [])
+    assert match_keywords("星河试炼", ["星河试炼"])[1] == ["星河试炼"]
+    save_configuration(ConfigurationChange(reset=["highlight_keywords"]))
+    assert match_keywords("五杀")[1] == ["五杀"]
+
+
+def test_monitor_reports_active_backends_without_exposing_download_url(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    from app.accelerators import dispatcher
+    from app.web.main import app
+
+    monkeypatch.setenv("HF_ENDPOINT", "https://example.invalid/private-mirror")
+    response = TestClient(app).get("/api/monitor")
+    assert response.status_code == 200
+    assert response.json()["hf_endpoint_configured"] is True and "private-mirror" not in response.text
+    assert response.json()["accelerators"] == {
+        "matching": dispatcher.get_backend(),
+        "subtitles": dispatcher.get_cython_backend(),
+        "repetition": dispatcher.get_repeat_backend(),
+        "clustering": dispatcher.get_cluster_backend(),
+        "danmaku": dispatcher.get_rust_backend(),
+        "max_threads": dispatcher.get_native_max_threads(),
+    }
+
+
 def test_web_encoder_settings_reach_next_render_and_preserve_existing_options(temp_db: None) -> None:
     from app.clipping.models import ClipOptions
     from app.web.main import app

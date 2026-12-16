@@ -3159,6 +3159,26 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
+         * AcceleratorStatus
+         * @description 各计算模块的实际执行后端和当前线程上限。
+         */
+        AcceleratorStatus: {
+            /** Clustering */
+            clustering: string;
+            /** Danmaku */
+            danmaku: string;
+            /** Matching */
+            matching: string;
+            /** Max Threads */
+            max_threads: number;
+            /** Repetition */
+            repetition: string;
+            /** Subtitles */
+            subtitles: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * Accumulation
          * @description 是否将后续成功的分段摘要作为待审知识记录。
          */
@@ -5504,6 +5524,7 @@ export interface components {
          * @description 运行状态运维面板响应。
          */
         MonitorOverviewResponse: {
+            accelerators: components["schemas"]["AcceleratorStatus"];
             /** Checked At */
             checked_at: number;
             /** Clips Size Gb */
@@ -5518,6 +5539,8 @@ export interface components {
             disk_safe: boolean;
             /** Disk Safe Message */
             disk_safe_message: string;
+            /** Hf Endpoint Configured */
+            hf_endpoint_configured: boolean;
             /** Memory */
             memory: {
                 [key: string]: unknown;

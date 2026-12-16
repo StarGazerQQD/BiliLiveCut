@@ -760,6 +760,7 @@ export function MonitorPage() {
   const data = obj(query.data);
   const disk = obj(data.disk);
   const memory = obj(data.memory);
+  const accelerators = obj(data.accelerators);
   return (
     <Page
       eyebrow="OPERATIONS / HEALTH"
@@ -834,6 +835,42 @@ export function MonitorPage() {
                 },
               ]}
             />
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-semibold">原生加速与模型下载</h2>
+              <Button asChild variant="outline" size="sm">
+                <Link to="/settings/performance">调节性能与线程</Link>
+              </Button>
+            </div>
+            <DetailList
+              values={[
+                { label: "关键词匹配", value: text(accelerators.matching) },
+                { label: "数值与字幕", value: text(accelerators.subtitles) },
+                { label: "重复检测", value: text(accelerators.repetition) },
+                { label: "聚类矩阵", value: text(accelerators.clustering) },
+                { label: "弹幕文本", value: text(accelerators.danmaku) },
+                {
+                  label: "原生线程上限",
+                  value: text(accelerators.max_threads),
+                },
+              ]}
+            />
+            <p className="text-sm">
+              当前服务进程的 HF_ENDPOINT ·{" "}
+              {data.hf_endpoint_configured == null
+                ? "未知"
+                : data.hf_endpoint_configured
+                  ? "已配置"
+                  : "未配置"}
+            </p>
+            <p className="text-xs leading-5 text-muted-foreground">
+              便携版在控制台启动前下载模型。如需使用可信镜像，请先在启动
+              launcher.exe 的进程环境中设置
+              HF_ENDPOINT。此处仅显示服务进程是否接收到该变量。
+            </p>
           </CardContent>
         </Card>
         <div className="grid items-start gap-5 xl:grid-cols-2">

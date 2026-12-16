@@ -107,6 +107,7 @@ LABELS: dict[str, str] = {
     "trend_retention_days": "网感资料保留天数",
     "trend_match_days": "近期网感匹配天数",
     "highlight_init_threshold": "高光初筛阈值",
+    "highlight_keywords": "全局高光关键词",
     "highlight_threshold": "高光入选阈值",
     "highlight_review_threshold": "进入人工审核阈值",
     "highlight_auto_approve_threshold": "高光自动通过阈值",

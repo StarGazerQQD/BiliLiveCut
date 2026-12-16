@@ -525,11 +525,24 @@ class PluginSettingsResponse(ApiContractModel):
     fields: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class AcceleratorStatus(ApiContractModel):
+    """各计算模块的实际执行后端和当前线程上限。"""
+
+    matching: str
+    subtitles: str
+    repetition: str
+    clustering: str
+    danmaku: str
+    max_threads: int
+
+
 class MonitorOverviewResponse(ApiContractModel):
     """运行状态运维面板响应。"""
 
     disk: dict[str, Any]
     raw_size_gb: float
+    accelerators: AcceleratorStatus
+    hf_endpoint_configured: bool
     clips_size_gb: float
     disk_safe: bool
     disk_safe_message: str
