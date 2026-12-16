@@ -515,13 +515,9 @@ export function RoomCard({
               <DropdownMenuItem asChild>
                 <Link to={`/sessions?room=${id}`}>查看场次时间线</Link>
               </DropdownMenuItem>
-              {Boolean(room.auto_threshold_enabled) && (
-                <DropdownMenuItem asChild>
-                  <Link to={`/settings/automation?room=${id}`}>
-                    查看阈值学习
-                  </Link>
-                </DropdownMenuItem>
-              )}
+              <DropdownMenuItem asChild>
+                <Link to={`/settings/automation?room=${id}`}>查看阈值学习</Link>
+              </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>

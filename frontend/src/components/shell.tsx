@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ScrollRestoration,
   NavLink,
+  matchPath,
   Outlet,
   useLocation,
   useNavigate,
@@ -58,6 +59,7 @@ import {
 import { FormDialog } from "@/components/workbench";
 import { TourTarget, useOnboarding } from "@/components/onboarding";
 import { hasDrafts } from "@/lib/drafts";
+import { settingsCatalog } from "@/features/settings-catalog";
 import { rows, text, time } from "@/lib/data";
 import { cn } from "@/lib/utils";
 
@@ -98,6 +100,15 @@ export const navigation = [
   },
 ];
 
+const settingsLinks = settingsCatalog.flatMap((section) =>
+  section.items.map(({ to, label, description }) => ({
+    to,
+    label,
+    description,
+    icon: Settings2,
+  })),
+);
+
 export function Shell() {
   const auth = useAuth();
   const intro = useOnboarding();
@@ -137,14 +148,41 @@ export function Shell() {
     auth.role === "reviewer"
       ? [{ label: "审核工作台", items: [navigation[1].items[1]] }]
       : navigation;
-  const links = groups.flatMap((group) => group.items);
-  const current = [...links]
-    .sort((a, b) => b.to.length - a.to.length)
-    .find((item) =>
-      item.to === "/"
-        ? location.pathname === "/"
-        : location.pathname.startsWith(item.to),
-    );
+  const links = [
+    ...groups.flatMap((group) =>
+      group.items.map((item) => ({ ...item, description: "" })),
+    ),
+    ...(auth.role === "admin" ? settingsLinks : []),
+  ];
+  const results = links.filter(({ label, to, description }) =>
+    [label, to, description].some((value) =>
+      value.toLowerCase().includes(search.trim().toLowerCase()),
+    ),
+  );
+  const group = new URLSearchParams(location.search).get("group");
+  const current =
+    links.find(
+      ({ to }) => to === location.pathname + location.search + location.hash,
+    ) ??
+    links.find(({ to }) => {
+      const [path, query] = to.split("?");
+      return (
+        !to.includes("#") &&
+        matchPath(path, location.pathname) &&
+        (!query || new URLSearchParams(query).get("group") === group)
+      );
+    }) ??
+    [
+      { to: "/collection/:id", label: "合集详情" },
+      { to: "/plugins/:id/settings", label: "插件设置" },
+      { to: "/review/:id", label: "人工审片" },
+    ].find(({ to }) => matchPath(to, location.pathname));
+  function openResult(to: string) {
+    navigate(to);
+    setCommand(false);
+    setSearch("");
+    setMobile(false);
+  }
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
     try {
@@ -423,35 +461,27 @@ export function Shell() {
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                const match = links.find((entry) =>
-                  entry.label.includes(search),
-                );
-                if (match) {
-                  navigate(match.to);
-                  setCommand(false);
-                }
-              }
+              if (
+                event.key === "Enter" &&
+                !event.nativeEvent.isComposing &&
+                results.length
+              )
+                openResult(results[0].to);
             }}
           />
           <div className="max-h-80 space-y-1 overflow-auto">
-            {links
-              .filter((entry) => entry.label.includes(search))
-              .map(({ to, label, icon: Icon }) => (
-                <button
-                  key={to}
-                  className="command-result"
-                  onClick={() => {
-                    navigate(to);
-                    setCommand(false);
-                    setSearch("");
-                  }}
-                >
-                  <Icon className="size-4 text-muted-foreground" />
-                  {label}
-                  <ArrowKey />
-                </button>
-              ))}
+            {results.map(({ to, label, icon: Icon }) => (
+              <button
+                key={to}
+                className="command-result"
+                onClick={() => openResult(to)}
+              >
+                <Icon className="size-4 text-muted-foreground" />
+                {label}
+                {to.startsWith("/settings/") ? " · 设置" : ""}
+                <ArrowKey />
+              </button>
+            ))}
           </div>
         </DialogContent>
       </Dialog>
