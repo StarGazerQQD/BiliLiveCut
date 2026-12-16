@@ -25,7 +25,14 @@ export function RecordingPage() {
       eyebrow="CAPTURE / SESSIONS"
       title="录制状态"
       description="查看每场录制的真实状态。启动请求被接受后，仍需确认媒体持续写入。"
-      actions={<Refresh refresh={query.refetch} busy={query.isFetching} />}
+      actions={
+        <>
+          <Refresh refresh={query.refetch} busy={query.isFetching} />
+          <Button asChild variant="outline">
+            <Link to="/schedules">录制预约</Link>
+          </Button>
+        </>
+      }
     >
       <QueryState query={progress}>
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">

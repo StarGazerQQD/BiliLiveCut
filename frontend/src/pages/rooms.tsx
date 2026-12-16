@@ -549,6 +549,9 @@ export default function RoomsPage() {
       actions={
         <>
           <Refresh refresh={query.refetch} busy={query.isFetching} />
+          <Button asChild variant="outline">
+            <Link to="/schedules">录制预约</Link>
+          </Button>
           <AddRoom />
         </>
       }
