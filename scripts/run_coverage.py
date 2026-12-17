@@ -108,16 +108,25 @@ def parse_coverage_xml() -> dict | None:
 
 
 def _preflight_options(platform: str) -> list[str]:
-    """Reuse only coverage collected by the required platform step in this job."""
+    """只复用当前平台必跑步骤留下的覆盖率，缺少任一段时拒绝排除用例。"""
     from coverage import CoverageData
 
     if platform not in PREFLIGHT_TESTS:
         raise ValueError(f"Unknown coverage preflight: {platform}")
+    expected = {platform}
+    paths = PREFLIGHT_TESTS[platform]
+    if platform in {"Windows", "Linux"}:
+        expected.add(f"unit-{platform}")
+        paths = (*paths, "tests/unit")
     data = CoverageData(basename=os.environ.get("COVERAGE_FILE", str(REPO_ROOT / ".coverage")))
     data.read()
-    if data.measured_contexts() != {platform}:
-        raise RuntimeError(f"Missing or mismatched preflight coverage for {platform}")
-    return ["--cov-append", *(f"--ignore={path}" for path in PREFLIGHT_TESTS[platform])]
+    measured = data.measured_contexts()
+    if measured != expected:
+        raise RuntimeError(
+            f"Missing or mismatched preflight coverage for {platform}: "
+            f"expected {sorted(expected)}, got {sorted(measured)}"
+        )
+    return ["--cov-append", *(f"--ignore={path}" for path in paths)]
 
 
 def run_pytest(*, application_only: bool = False, preflight: str | None = None) -> int:

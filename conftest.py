@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 
@@ -13,6 +15,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=False,
         help="fail the test session if any test is skipped",
     )
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    """在 CI 超时中断前保留失败用例、阶段和堆栈，不等待会话结束。"""
+    if report.failed and os.environ.get("GITHUB_ACTIONS") == "true":
+        print(f"\nFAILED {report.nodeid} ({report.when})\n{report.longreprtext}", flush=True)
 
 
 @pytest.hookimpl(trylast=True)

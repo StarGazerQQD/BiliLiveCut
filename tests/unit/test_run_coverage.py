@@ -10,10 +10,12 @@ import pytest
 import yaml
 from coverage import CoverageData
 
+import conftest as release_pytest
 from scripts import run_coverage
 
 if TYPE_CHECKING:
     from pathlib import Path
+    from typing import Literal
 
     from pytest import MonkeyPatch
 
@@ -157,6 +159,48 @@ def test_coverage_reuses_only_completed_platform_tests(platform: str, tmp_path: 
     data.write()
     paths = [part for part in preflight["run"].split() if part.startswith("tests/")]
     assert paths
+    if job == "test":
+        unit = next(step for step in steps if "-m pytest tests/unit " in step.get("run", ""))
+        assert steps.index(preflight) < steps.index(unit) < steps.index(suite)
+        assert "if" not in unit and not unit.get("continue-on-error", False)
+        assert unit["timeout-minutes"] == 30
+        assert "--append --context=unit-${{ runner.os }}" in unit["run"]
+        assert "--timeout=120 --fail-on-skip" in unit["run"]
+        assert "pytest-output-unit.log" in unit["run"]
+        assert "--ignore" not in unit["run"]
+        assert unit["run"].count("tests/unit") == 1
+        with pytest.raises(RuntimeError, match="preflight coverage"):
+            run_coverage._preflight_options(platform)
+        data.set_context(f"unit-{platform}")
+        data.add_lines({"app/cli.py": {2}})
+        data.write()
+        paths.append("tests/unit")
     assert run_coverage._preflight_options(platform) == ["--cov-append", *(f"--ignore={path}" for path in paths)]
     with pytest.raises(RuntimeError, match="preflight coverage"):
         run_coverage._preflight_options("Linux" if platform == "Windows" else "Windows")
+    data.set_context("stale")
+    data.add_lines({"app/cli.py": {3}})
+    data.write()
+    with pytest.raises(RuntimeError, match="preflight coverage"):
+        run_coverage._preflight_options(platform)
+
+
+@pytest.mark.parametrize("phase", ["setup", "call", "teardown"])
+def test_ci_reports_failure_before_session_finish(
+    phase: Literal["setup", "call", "teardown"], capsys: pytest.CaptureFixture[str], monkeypatch: MonkeyPatch
+) -> None:
+    report = pytest.TestReport(
+        nodeid="tests/test_capture.py::test_write[open]",
+        location=("tests/test_capture.py", 1, "test_write"),
+        keywords={},
+        outcome="failed",
+        longrepr="AssertionError: missing record",
+        when=phase,
+    )
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    release_pytest.pytest_runtest_logreport(report)
+    assert not capsys.readouterr().out
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    release_pytest.pytest_runtest_logreport(report)
+    output = capsys.readouterr().out
+    assert report.nodeid in output and phase in output and report.longreprtext in output

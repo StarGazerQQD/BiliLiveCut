@@ -211,15 +211,10 @@ async def test_journal_write_failure_preserves_prefix_and_does_not_confirm_missi
     room = SourceRoom(platform=provider, source_id="123", canonical_url="https://fixture.invalid/123")
     capture = DanmakuCapture(BilibiliSource() if socket else feed, room, 1, 1)
     send = socket.message if socket else feed.queue.put_nowait
-    await capture.start()
-    send("before")
-    await until(lambda: stored_count() == 1)
-    await capture._save()
-    await capture._flush_pending()
-    with get_session() as db:
-        confirmed = read_evidence(db, 1).confirmed_until
+    journal_file = journal_path(1)
     original = Path.open
     injected = False
+    attempted = b""
 
     class PartialWrite:
         def __init__(self, stream: BinaryIO) -> None:
@@ -234,11 +229,15 @@ async def test_journal_write_failure_preserves_prefix_and_does_not_confirm_missi
         def seek(self, offset: int, whence: int = 0) -> int:
             return self.stream.seek(offset, whence)
 
+        def tell(self) -> int:
+            return self.stream.tell()
+
         def readline(self, size: int = -1) -> bytes:
             return self.stream.readline(size)
 
         def write(self, data: bytes) -> int:
-            nonlocal injected
+            nonlocal injected, attempted
+            attempted = data
             self.stream.write(data[: len(data) // 2])
             self.stream.flush()
             injected = True
@@ -253,32 +252,62 @@ async def test_journal_write_failure_preserves_prefix_and_does_not_confirm_missi
         newline: str | None = None,
     ) -> BinaryIO | TextIO | PartialWrite:
         nonlocal injected
-        if path == journal_path(1) and mode == "a+b" and not injected:
+        if mode == "a+b" and not injected and path == journal_file:
             if failure == "open":
                 injected = True
                 raise OSError("controlled file open failure")
             return PartialWrite(original(path, mode))
         return original(path, mode, buffering, encoding, errors, newline)
 
-    monkeypatch.setattr(Path, "open", fault)
-    failed_at = datetime.now(UTC)
-    send("missing-window")
+    await capture.start()
     try:
-        await until(lambda: capture._task.done())
+        send("before")
+        await until(lambda: stored_count() == 1)
+        # 等后台回放提交这次观测，避免两个消费者争抢游标时读到旧水位。
+        async with capture._state_lock:
+            await capture._save()
+            confirmed = capture.evidence.confirmed_until
+        assert confirmed is not None
+
+        def checkpoint_committed() -> bool:
+            with get_session() as db:
+                evidence = read_evidence(db, 1)
+                return evidence is not None and evidence.confirmed_until == confirmed
+
+        await until(checkpoint_committed)
+        prefix = journal_file.read_bytes()
+        task = capture._task
+        assert task is not None and not task.done()
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "open", fault)
+            failed_at = datetime.now(UTC)
+            send("missing-window")
+            await asyncio.wait({task}, timeout=5)
+            assert task.done(), f"采集未在故障后结束，注入状态为 {injected}"
         assert injected and capture.evidence.confirmed_until == confirmed
-        original_bytes = journal_path(1).read_bytes()
+        original_bytes = journal_file.read_bytes()
+        if failure == "partial_write":
+            message = json.loads(attempted)
+            assert message["kind"] == "message" and message["content"] == "missing-window"
+            assert original_bytes == prefix + attempted[: len(attempted) // 2]
+        else:
+            assert original_bytes == prefix
     finally:
-        with pytest.raises(OSError, match="停止追加"):
+        if injected:
+            with pytest.raises(OSError, match="停止追加"):
+                await capture.stop()
+        else:
             await capture.stop()
-    assert journal_path(1).read_bytes() == original_bytes
+    assert journal_file.read_bytes() == original_bytes
     assert drain_journal(1, close=True) and drain_journal(1, close=True)
-    assert journal_path(1).read_bytes() == original_bytes
+    assert journal_file.read_bytes() == original_bytes
     with get_session() as db:
         assert [row.content for row in db.exec(select(Danmaku)).all()] == ["before"]
         evidence = read_evidence(db, 1)
         assert evidence.interrupted and evidence.confirmed_until == confirmed
         assert evidence.intervals[-1].end == confirmed
-    assert not session_has_danmaku(1, failed_at, datetime.now(UTC))
+    # 低精度系统时钟下也必须检查一段非空的缺失窗口。
+    assert not session_has_danmaku(1, failed_at, max(datetime.now(UTC), failed_at + timedelta(microseconds=1)))
     assert "missing-window" in archive_path(1).read_text(encoding="utf-8")
 
 

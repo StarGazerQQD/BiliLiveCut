@@ -174,8 +174,14 @@ jobs:
         run: python -m pytest tests/integration/test_wheel_frontend.py --fail-on-skip --durations=10 2>&1 | tee "$RUNNER_TEMP/pytest-output-wheel.log"
         timeout-minutes: 15
 
-      # Linux / Python 3.11 收集 4696 项，运行到 99% 时触及 30 分钟上限。
-      # 两个平台均为完整回归和覆盖率报告预留 40 分钟，单项仍限时 120 秒。
+      # Windows 3.11 的完整回归曾在 99% 触及 40 分钟上限。分步执行，保留单项时限和总覆盖率门禁。
+      - name: Run unit tests and append platform coverage
+        shell: bash
+        env:
+          ASR_NO_MODEL_DOWNLOAD: "1"
+        run: python -m coverage run --append --context=unit-${{ runner.os }} -m pytest tests/unit --timeout=120 --fail-on-skip --tb=short --durations=25 2>&1 | tee "$RUNNER_TEMP/pytest-output-unit.log"
+        timeout-minutes: 30
+
       - name: Run pytest with coverage (≥50%)
         shell: bash
         env:
