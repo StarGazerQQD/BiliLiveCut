@@ -74,6 +74,183 @@ async function mock(page: Page) {
 }
 test.beforeEach(async ({ page }) => mock(page));
 
+test("command search opens schedules and storage, and job links retain the selected queue", async ({
+  page,
+}) => {
+  await page.route("**/api/jobs*", (route) =>
+    route.fulfill({
+      json: { jobs: [{ id: 91, label: "示例任务", status: "running" }] },
+    }),
+  );
+  await page.goto("/");
+  await page.getByRole("link", { name: /示例任务/ }).click();
+  await expect(page).toHaveURL(/tasks\?tab=jobs#job-91/);
+  await expect(page.locator("#job-91")).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "后台作业" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await page.getByRole("button", { name: "分析流水线" }).click();
+  await expect(page).toHaveURL(/tab=pipeline/);
+  await page.goBack();
+  await expect(page.locator("#job-91")).toBeVisible();
+  for (const [word, path] of [
+    ["录制预约", "/schedules"],
+    ["/settings/llm", "/settings/llm"],
+    ["媒体库重建", "/settings/configuration?group=storage#rebuild"],
+  ]) {
+    await page.keyboard.press("Control+k");
+    await page.getByPlaceholder("搜索页面或功能…").fill(word);
+    await page.getByPlaceholder("搜索页面或功能…").press("Enter");
+    await expect(page).toHaveURL(path);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  }
+  const rebuild = page.locator("#rebuild");
+  await expect(rebuild.getByLabel("来源 storage 目录")).toBeVisible();
+  if (page.viewportSize()!.width > 1280)
+    expect((await rebuild.boundingBox())!.width).toBeGreaterThan(600);
+});
+
+test("review fields, keyword lists, route defaults and nested weights use the live configuration forms", async ({
+  page,
+}) => {
+  const fields = [
+    {
+      key: "review_claim_ttl_s",
+      group: "review",
+      type: "integer",
+      value: 900,
+      label: "领取时间",
+    },
+    {
+      key: "review_blind_mode",
+      group: "review",
+      type: "boolean",
+      value: true,
+      label: "盲审",
+    },
+    {
+      key: "asr_remote_route_id",
+      group: "asr",
+      type: "string",
+      value: "",
+      label: "远程路由",
+    },
+    {
+      key: "highlight_keywords",
+      group: "highlights",
+      type: "array",
+      value: ["五杀"],
+      label: "全局高光关键词",
+    },
+    {
+      key: "scoring_configuration",
+      group: "highlights",
+      type: "object",
+      value: { weights: { volume: 0.5 } },
+      label: "评分参数",
+      schema: {
+        type: "object",
+        properties: {
+          weights: {
+            type: "object",
+            properties: { volume: { type: "number", minimum: 0 } },
+            required: ["volume"],
+          },
+        },
+      },
+    },
+  ];
+  const writes: unknown[] = [];
+  await page.route("**/api/settings/configuration", async (route) => {
+    if (route.request().method() === "PATCH")
+      writes.push(route.request().postDataJSON().values);
+    await route.fulfill({ json: { revision: 12, fields } });
+  });
+  await page.goto("/settings/configuration?group=review");
+  await expect(page.getByLabel("领取时间")).toHaveValue("900");
+  await expect(page.getByRole("switch", { name: "盲审" })).toBeChecked();
+  await page.goto("/settings/configuration?group=asr");
+  await expect(
+    page.getByLabel("远程路由").locator("option[value='']"),
+  ).toHaveCount(1);
+  await expect(
+    page.getByLabel("远程路由").locator("option:checked"),
+  ).toHaveText("使用下方独立 API 配置");
+  await page.goto("/settings/configuration?group=highlights");
+  await page.getByLabel("全局高光关键词").fill("五杀\n 逆转 ");
+  await page.getByLabel("音量权重").fill("0.35");
+  await page.getByRole("button", { name: "保存修改" }).click();
+  await expect
+    .poll(() => writes)
+    .toEqual([
+      {
+        highlight_keywords: ["五杀", "逆转"],
+        scoring_configuration: { weights: { volume: 0.35 } },
+      },
+    ]);
+});
+
+test("threshold selector uses database room ids and variant queries use the event id only on expansion", async ({
+  page,
+}) => {
+  await page.route("**/api/dashboard", (route) =>
+    route.fulfill({
+      json: {
+        rooms: [
+          {
+            id: 3,
+            room_id: 1234,
+            uploader_name: "测试主播",
+            auto_threshold_enabled: false,
+          },
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/rooms/3/threshold-learning", (route) =>
+    route.fulfill({ json: { status: "示例学习记录" } }),
+  );
+  await page.goto("/settings/automation");
+  await page.getByLabel("选择阈值自学习房间").selectOption("3");
+  await expect(page).toHaveURL(/room=3/);
+  await expect(page.getByText("示例学习记录")).toBeVisible();
+  const requests: string[] = [];
+  await page.route("**/api/sessions/1/timeline?**", (route) =>
+    route.fulfill({
+      json: {
+        session: { session_id: 1 },
+        points: [
+          { key: "with", event_id: 42, hotspot_event_id: 88, candidate_id: 9 },
+          { key: "without", event_id: null },
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/events/*/variants", async (route) => {
+    requests.push(new URL(route.request().url()).pathname);
+    await route.fulfill({
+      json: [
+        {
+          id: 7,
+          variant_type: "archive",
+          file_hash: "abc123",
+          version_number: 2,
+          render_status: "completed",
+        },
+      ],
+    });
+  });
+  await page.goto("/sessions?session=1");
+  const versions = page.getByText(/成片版本 · 事件/);
+  await expect(versions).toHaveCount(1);
+  expect(requests).toEqual([]);
+  await versions.click();
+  await expect(page.getByText("abc123")).toBeVisible();
+  expect(requests).toEqual(["/api/events/42/variants"]);
+});
+
 test("theme works without storage permission", async ({ page }) => {
   await page.addInitScript(() => {
     for (const method of ["getItem", "setItem"] as const) {
@@ -1088,6 +1265,7 @@ test("plugin settings link requires an active loaded plugin with settings", asyn
           { ...plugin, id: "failed", loaded: false },
           { ...plugin, id: "empty", has_settings: false },
         ],
+        scan_errors: [{ directory: "broken", error: "清单格式无效" }],
       },
     }),
   );
@@ -1095,6 +1273,7 @@ test("plugin settings link requires an active loaded plugin with settings", asyn
   const link = page.getByRole("link", { name: "插件设置" });
   await expect(link).toHaveCount(1);
   await expect(link).toHaveAttribute("href", "/plugins/demo/settings");
+  await expect(page.getByRole("alert")).toContainText("broken · 清单格式无效");
 });
 
 test("plugin settings preserve input kinds and send valid typed values", async ({
@@ -1345,6 +1524,8 @@ test("running room settings omit locked flags while saving other changes", async
     expect(body).not.toHaveProperty("auto_threshold_enabled");
     expect(body).not.toHaveProperty("danmaku_sentiment_enabled");
     expect(body.auto_record).toBe(true);
+    expect(body.title).toBe("新标题");
+    expect(body).not.toHaveProperty("uploader_name");
     await route.fulfill({ json: { status: "updated" } });
   });
   await page.goto("/rooms");
@@ -1354,8 +1535,36 @@ test("running room settings omit locked flags while saving other changes", async
     dialog.getByRole("switch", { name: "允许预约录制" }),
   ).toBeDisabled();
   await dialog.getByRole("switch", { name: "开播后自动录制" }).click();
+  await dialog.getByLabel("直播间标题").fill("新标题");
   await dialog.getByRole("button", { name: "保存修改" }).click();
   await expect(dialog).toHaveCount(0);
+});
+
+test("removes a learned alias while preserving the room dictionary", async ({
+  page,
+}) => {
+  const room_config = {
+    aliases: { old: "保留" },
+    learned_aliases: { wrong: "纠错" },
+    hotwords: ["保留"],
+  };
+  await page.route("**/api/dashboard", (route) =>
+    route.fulfill({ json: { rooms: [{ id: 19, room_config }], counts: {} } }),
+  );
+  const writes: unknown[] = [];
+  await page.route("**/api/rooms/19", async (route) => {
+    writes.push(route.request().postDataJSON().room_config);
+    await route.fulfill({ json: { status: "updated" } });
+  });
+  await page.goto("/rooms");
+  await page.getByRole("button", { name: "词典", exact: true }).click();
+  await page.getByLabel("从字幕学习的别名").fill("{}");
+  await page.getByRole("button", { name: "保存修改" }).click();
+  await expect
+    .poll(() => writes)
+    .toEqual([
+      expect.objectContaining({ ...room_config, learned_aliases: {} }),
+    ]);
 });
 
 test("Lark settings save without sending and only test on explicit action", async ({

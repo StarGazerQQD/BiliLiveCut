@@ -16,6 +16,33 @@ if TYPE_CHECKING:
     from pytest import MonkeyPatch
 
 
+def test_metrics_reads_do_not_add_samples_or_count_read_transactions(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    from collections import deque
+
+    from fastapi.testclient import TestClient
+
+    from app.core import metrics
+    from app.web.main import app
+
+    monkeypatch.setattr(metrics, "_history", deque(maxlen=1440))
+    monkeypatch.setattr(metrics, "_lock_waits", deque(maxlen=100))
+    monkeypatch.setattr(telemetry, "monotonic", lambda: 0.0)
+    with get_session() as db:
+        db.exec(select(AppSetting)).all()
+    assert not metrics._lock_waits
+    metrics.snapshot()
+    with get_session() as db:
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    metrics.snapshot()
+    client = TestClient(app)
+    for _ in range(2):
+        result = client.get("/api/metrics").json()
+        assert len(result["history"]) == 2
+        assert [sample["sample_counts"]["db_lock_wait_avg_ms"] for sample in result["history"]] == [0, 1]
+        assert result["current"]["db_lock_wait_avg_ms"] == 0.0
+        assert result["current"]["sample_counts"]["db_lock_wait_avg_ms"] == 1
+
+
 @pytest.mark.parametrize("rollback", [False, True])
 def test_slow_transaction_reports_actual_outcome_without_recursive_database_log(
     temp_db: None,

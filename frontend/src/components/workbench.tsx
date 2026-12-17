@@ -317,6 +317,7 @@ export interface FieldSpec {
   max?: number;
   step?: number;
   clearOnEmpty?: boolean;
+  allowSecretClear?: boolean;
   placeholder?: string;
   description?: string;
   options?: { label: string; value: string | number }[];
@@ -374,9 +375,11 @@ export function FormField({
           disabled={inputDisabled}
           required={field.required}
         >
-          <option value="" disabled>
-            请选择
-          </option>
+          {!field.options.some((option) => option.value === "") && (
+            <option value="" disabled>
+              请选择
+            </option>
+          )}
           {field.name === "asr_primary" &&
             (value === "paraformer" || value === "whisper") && (
               <option value={value} disabled>
@@ -421,6 +424,19 @@ export function FormField({
           autoComplete={field.type === "password" ? "new-password" : undefined}
           aria-describedby={field.description ? `${id}-help` : undefined}
         />
+      )}
+      {field.type === "password" && field.allowSecretClear && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={inputDisabled}
+          aria-pressed={value === null}
+          onClick={() => onChange(value === null ? "" : null)}
+        >
+          {value === null ? "保存后将清空，点击撤销" : "清空密钥"} ·{" "}
+          {field.label}
+        </Button>
       )}
     </div>
   );
@@ -471,6 +487,7 @@ export function serializeFields(value: Row, fields: FieldSpec[]) {
             .map((entry) => entry.trim())
             .filter(Boolean);
     else if (field.type === "boolean") output[field.name] = !!item;
+    else if (item === null && field.allowSecretClear) output[field.name] = null;
     else if (item !== undefined && item !== null) output[field.name] = item;
   }
   return output;

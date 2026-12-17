@@ -3,7 +3,7 @@ import { Link } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { Check, LoaderCircle, Mail, Save, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
-import { send, useApi, type Row } from "@/api/client";
+import { ApiError, send, useApi, type Row } from "@/api/client";
 import {
   FormField,
   Page,
@@ -116,6 +116,7 @@ export default function NotificationsPage() {
   const draft = useDraft<Row>("notification-settings", {});
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [conflict, setConflict] = useState(false);
   const [code, setCode] = useState("");
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -140,6 +141,32 @@ export default function NotificationsPage() {
   const verified = state.verified === true;
   const delivery = obj(state.delivery);
 
+  function notificationField(field: FieldSpec) {
+    return {
+      ...field,
+      allowSecretClear:
+        field.type === "password" &&
+        fields.some((item) => item.key === field.name && item.configured),
+    };
+  }
+  async function reload() {
+    setBusy("reload");
+    const result = await configuration.refetch();
+    const revision = obj(result.data).revision;
+    if (
+      result.isError ||
+      typeof revision !== "number" ||
+      revision === draft.value.revision
+    ) {
+      setError("未能读取新版本，已保留草稿，请重试。");
+    } else {
+      draft.update({ revision, changes });
+      setConflict(false);
+      setError("");
+      toast.info("已读取最新配置并保留草稿，请核对修改后再保存");
+    }
+    setBusy("");
+  }
   function change(key: string, value: unknown) {
     setError("");
     draft.update({
@@ -159,6 +186,12 @@ export default function NotificationsPage() {
       await cache.invalidateQueries({ queryKey: ["api"] });
       toast.success(success);
     } catch (reason) {
+      if (
+        name === "save" &&
+        reason instanceof ApiError &&
+        reason.status === 409
+      )
+        setConflict(true);
       setError(reason instanceof Error ? reason.message : "操作失败，请重试");
     } finally {
       await cache.invalidateQueries({
@@ -169,15 +202,21 @@ export default function NotificationsPage() {
   }
   async function save(event: FormEvent) {
     event.preventDefault();
+    if (conflict || busy) return;
     await act(
       "save",
       async () => {
+        const clear = fields
+          .filter(
+            (field) => field.secret && changes[String(field.key)] === null,
+          )
+          .map((field) => String(field.key));
         const payload = Object.fromEntries(
           Object.entries(changes)
             .filter(
               ([key, value]) =>
                 !fields.find((field) => field.key === key)?.secret ||
-                value !== "",
+                (value !== "" && value !== null),
             )
             .map(([key, value]) => {
               if (["smtp_port", "notify_connection_cooldown_s"].includes(key)) {
@@ -191,6 +230,7 @@ export default function NotificationsPage() {
         await send("/api/settings/configuration", "PATCH", {
           revision: draft.value.revision,
           values: payload,
+          ...(clear.length ? { clear } : {}),
         });
         draft.reset();
         setCode("");
@@ -221,6 +261,19 @@ export default function NotificationsPage() {
           {error}
         </p>
       )}
+      {conflict && (
+        <div className="error-panel" role="alert">
+          配置已在其他页面修改。重新读取后会保留本页修改，请核对后再保存。
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!!busy}
+            onClick={() => void reload()}
+          >
+            读取最新配置并保留草稿
+          </Button>
+        </div>
+      )}
       <QueryState query={configuration}>
         <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
           <form onSubmit={(event) => void save(event)} className="space-y-5">
@@ -238,14 +291,16 @@ export default function NotificationsPage() {
                     {transportFields.map((field) => (
                       <FormField
                         key={field.name}
-                        field={field}
+                        field={notificationField(field)}
                         value={
-                          values[field.name] ??
-                          (field.name === "smtp_security"
-                            ? "ssl"
-                            : field.name === "smtp_port"
-                              ? 465
-                              : "")
+                          field.type === "password"
+                            ? values[field.name]
+                            : (values[field.name] ??
+                              (field.name === "smtp_security"
+                                ? "ssl"
+                                : field.name === "smtp_port"
+                                  ? 465
+                                  : ""))
                         }
                         onChange={(value) => change(field.name, value)}
                       />
@@ -275,14 +330,16 @@ export default function NotificationsPage() {
                     {larkFields.map((field) => (
                       <FormField
                         key={field.name}
-                        field={field}
+                        field={notificationField(field)}
                         value={
-                          values[field.name] ??
-                          (field.name === "lark_domain"
-                            ? "feishu"
-                            : field.name === "lark_receive_id_type"
-                              ? "chat_id"
-                              : "")
+                          field.type === "password"
+                            ? values[field.name]
+                            : (values[field.name] ??
+                              (field.name === "lark_domain"
+                                ? "feishu"
+                                : field.name === "lark_receive_id_type"
+                                  ? "chat_id"
+                                  : ""))
                         }
                         onChange={(value) => change(field.name, value)}
                       />
@@ -354,11 +411,18 @@ export default function NotificationsPage() {
                   type="button"
                   variant="ghost"
                   disabled={!draft.dirty || !!busy}
-                  onClick={() => draft.reset()}
+                  onClick={() => {
+                    draft.reset();
+                    setConflict(false);
+                    setError("");
+                  }}
                 >
                   放弃修改
                 </Button>
-                <Button type="submit" disabled={!draft.dirty || !!busy}>
+                <Button
+                  type="submit"
+                  disabled={!draft.dirty || !!busy || conflict}
+                >
                   {busy === "save" ? (
                     <LoaderCircle className="size-4 animate-spin" />
                   ) : (
@@ -486,7 +550,7 @@ export default function NotificationsPage() {
               </QueryState>
               <Link
                 className="text-xs text-primary underline underline-offset-4"
-                to="/settings/configuration?group=notifications"
+                to="/settings/configuration?group=notifications&advanced=1"
               >
                 Webhook、磁盘阈值及全部通知参数
               </Link>

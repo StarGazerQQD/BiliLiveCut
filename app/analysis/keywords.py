@@ -1,6 +1,6 @@
 """高光关键词匹配。
 
-从 ``config/keywords.zh.txt`` 加载关键词表(每行一个,``#`` 为注释),
+默认从 ``config/keywords.zh.txt`` 加载关键词表，可通过全局配置覆盖，
 对转写文本做命中统计,产出 0-1 的关键词维度得分。
 
 V0.1.9: 使用 Aho-Corasick 加速多模式匹配(20-50× 提速),C 扩展不可用时
@@ -14,8 +14,6 @@ from functools import lru_cache
 from pathlib import Path
 
 from loguru import logger
-
-from app.accelerators.dispatcher import fast_match_keywords
 
 _KEYWORDS_PATH = Path(__file__).resolve().parents[2] / "config" / "keywords.zh.txt"
 
@@ -50,9 +48,16 @@ def match_keywords(text: str, extra_keywords: Sequence[str] = ()) -> tuple[float
     :param extra_keywords: 当前房间的额外关键词，与全局词表合并去重，不影响其他房间。
     :returns: ``(score, hits)``,``score`` 为 0-1,``hits`` 为命中的关键词列表。
     """
+    from app.accelerators.dispatcher import fast_match_keywords
+    from app.core.config import settings
+
     if not text:
         return 0.0, []
-    words = tuple(dict.fromkeys(word.strip().lower() for word in (*load_keywords(), *extra_keywords) if word.strip()))
+    words = tuple(
+        dict.fromkeys(word.strip().lower() for word in (*settings.highlight_keywords, *extra_keywords) if word.strip())
+    )
+    if not words:
+        return 0.0, []
     hits = fast_match_keywords(text.lower(), words)
     score = min(len(hits) / _HIT_CAP, 1.0)
     return score, hits

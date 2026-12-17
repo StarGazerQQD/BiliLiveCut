@@ -1,6 +1,6 @@
 import { taskStages, statusLabels } from "@/lib/status";
-import { useState } from "react";
-import { Link } from "react-router";
+import { useEffect, useState } from "react";
+import { Link, useLocation, useSearchParams } from "react-router";
 import { Activity, Cpu, HardDrive, ListTodo, Upload } from "lucide-react";
 import { useAction, useApi, type Row } from "@/api/client";
 import { useBackgroundJob } from "@/components/background-job";
@@ -33,7 +33,13 @@ import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 
 export function TasksPage() {
-  const [kind, setKind] = useState("pipeline");
+  const [params, setParams] = useSearchParams();
+  const kind = params.get("tab") === "jobs" ? "jobs" : "pipeline";
+  function setKind(tab: "pipeline" | "jobs") {
+    const next = new URLSearchParams(params);
+    next.set("tab", tab);
+    setParams(next);
+  }
   const [stage, setStage] = useState("");
   const query = useApi(
     kind === "pipeline"
@@ -43,6 +49,13 @@ export function TasksPage() {
   const action = useAction();
   const data = obj(query.data);
   const items = rows(kind === "pipeline" ? data.tasks : data.jobs);
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (kind === "jobs" && hash.startsWith("#job-") && !query.isPending)
+      document
+        .getElementById(hash.slice(1))
+        ?.scrollIntoView({ block: "center" });
+  }, [kind, hash, query.isPending]);
   return (
     <Page
       eyebrow="OPERATIONS / QUEUE"
@@ -53,12 +66,14 @@ export function TasksPage() {
       <div className="flex flex-wrap gap-2">
         <Button
           variant={kind === "pipeline" ? "default" : "outline"}
+          aria-pressed={kind === "pipeline"}
           onClick={() => setKind("pipeline")}
         >
           分析流水线
         </Button>
         <Button
           variant={kind === "jobs" ? "default" : "outline"}
+          aria-pressed={kind === "jobs"}
           onClick={() => setKind("jobs")}
         >
           后台作业
@@ -97,7 +112,11 @@ export function TasksPage() {
               const id = item.id;
               const prefix = kind === "pipeline" ? "/api/tasks" : "/api/jobs";
               return (
-                <Card key={text(id)} className="gap-0 py-0 shadow-none">
+                <Card
+                  key={text(id)}
+                  id={kind === "jobs" ? `job-${id}` : undefined}
+                  className="scroll-mt-24 gap-0 py-0 shadow-none target:ring-2 target:ring-primary"
+                >
                   <CardContent className="p-5">
                     <div className="flex flex-wrap items-start gap-4">
                       <span className="grid size-10 place-items-center rounded-xl bg-muted">
@@ -642,6 +661,94 @@ export function AnalyticsPage() {
     </Page>
   );
 }
+const timingLabels = {
+  asr_ms: "语音转写",
+  render_ms: "渲染",
+  upload_ms: "上传",
+  db_lock_wait_avg_ms: "数据库写锁等待",
+};
+
+function timingValue(sample: Row, key: string) {
+  const value =
+    key === "db_lock_wait_avg_ms" ? sample[key] : obj(sample.avg_times)[key];
+  const count = obj(sample.sample_counts)[key];
+  if (count === 0) return "暂无样本";
+  if (typeof value !== "number" || (value === 0 && count == null))
+    return "未记录";
+  return `${value} ms${typeof count === "number" ? `（${count} 次）` : ""}`;
+}
+
+function RuntimeMetrics() {
+  const query = useApi("/api/metrics", 60000);
+  const current = obj(obj(query.data).current);
+  const history = rows(obj(query.data).history).slice(-60).reverse();
+  return (
+    <Card>
+      <CardContent className="space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-semibold">运行历史与平均耗时</h2>
+          <Refresh refresh={query.refetch} busy={query.isFetching} />
+        </div>
+        <QueryState query={query}>
+          <p className="text-xs text-muted-foreground">
+            本进程累计登记录制 {text(current.recording_hours)}{" "}
+            小时。各项耗时按最近最多 100 次采样计算。
+          </p>
+          <DetailList
+            values={Object.entries(timingLabels).map(([key, label]) => ({
+              label,
+              value: timingValue(current, key),
+            }))}
+          />
+          <details>
+            <summary className="cursor-pointer text-sm">
+              最近 {history.length} 次定时采样
+            </summary>
+            {history.length ? (
+              <div className="mt-3 max-h-80 overflow-auto">
+                <table className="w-full text-left text-xs whitespace-nowrap">
+                  <thead className="sticky top-0 bg-card">
+                    <tr>
+                      <th className="p-2">采样时间</th>
+                      <th className="p-2">累计录制（小时）</th>
+                      {Object.values(timingLabels).map((label) => (
+                        <th className="p-2" key={label}>
+                          {label}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {history.map((sample) => (
+                      <tr key={text(sample.timestamp)} className="border-t">
+                        <td className="p-2">
+                          {typeof sample.timestamp === "number"
+                            ? new Date(sample.timestamp * 1000).toLocaleString(
+                                "zh-CN",
+                              )
+                            : "未记录"}
+                        </td>
+                        <td className="p-2">{text(sample.recording_hours)}</td>
+                        {Object.keys(timingLabels).map((key) => (
+                          <td key={key} className="p-2">
+                            {timingValue(sample, key)}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="mt-2 text-sm">等待首次采样</p>
+            )}
+          </details>
+        </QueryState>
+      </CardContent>
+    </Card>
+  );
+}
+
 export function MonitorPage() {
   const query = useApi("/api/monitor", 10000);
   const models = useApi("/api/monitor/asr-models", 30000);
@@ -653,6 +760,7 @@ export function MonitorPage() {
   const data = obj(query.data);
   const disk = obj(data.disk);
   const memory = obj(data.memory);
+  const accelerators = obj(data.accelerators);
   return (
     <Page
       eyebrow="OPERATIONS / HEALTH"
@@ -700,6 +808,7 @@ export function MonitorPage() {
           />
           <Stat label="正在录制" value={number(data.running_room_count)} />
         </div>
+        <RuntimeMetrics />
         <Card>
           <CardContent className="space-y-5">
             <div className="flex justify-between">
@@ -726,6 +835,42 @@ export function MonitorPage() {
                 },
               ]}
             />
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-semibold">原生加速与模型下载</h2>
+              <Button asChild variant="outline" size="sm">
+                <Link to="/settings/performance">调节性能与线程</Link>
+              </Button>
+            </div>
+            <DetailList
+              values={[
+                { label: "关键词匹配", value: text(accelerators.matching) },
+                { label: "数值与字幕", value: text(accelerators.subtitles) },
+                { label: "重复检测", value: text(accelerators.repetition) },
+                { label: "聚类矩阵", value: text(accelerators.clustering) },
+                { label: "弹幕文本", value: text(accelerators.danmaku) },
+                {
+                  label: "原生线程上限",
+                  value: text(accelerators.max_threads),
+                },
+              ]}
+            />
+            <p className="text-sm">
+              当前服务进程的 HF_ENDPOINT ·{" "}
+              {data.hf_endpoint_configured == null
+                ? "未知"
+                : data.hf_endpoint_configured
+                  ? "已配置"
+                  : "未配置"}
+            </p>
+            <p className="text-xs leading-5 text-muted-foreground">
+              便携版在控制台启动前下载模型。如需使用可信镜像，请先在启动
+              launcher.exe 的进程环境中设置
+              HF_ENDPOINT。此处仅显示服务进程是否接收到该变量。
+            </p>
           </CardContent>
         </Card>
         <div className="grid items-start gap-5 xl:grid-cols-2">

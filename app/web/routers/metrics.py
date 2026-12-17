@@ -24,7 +24,7 @@ def get_metrics() -> dict[str, Any]:
     """
     from app.core.metrics import get_history, snapshot
 
-    snap = snapshot()
+    snap = snapshot(record_history=False)
     history = get_history(limit=60)
 
     return {
@@ -38,6 +38,7 @@ def get_metrics() -> dict[str, Any]:
             "workers": snap.active_workers,
             "recordings": snap.active_recordings,
             "recording_hours": snap.total_recording_hours,
+            "sample_counts": snap.sample_counts,
             "avg_times": {
                 "asr_ms": snap.asr_avg_ms,
                 "render_ms": snap.render_avg_ms,

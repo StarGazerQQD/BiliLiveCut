@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -29,6 +30,7 @@ from app.clipping.core import _escape_filter_value, _windows_font_file, probe_co
 from app.clipping.drafts import input_fingerprint, publication
 from app.core.config import settings
 from app.core.media_usage import media_reference_scope
+from app.core.metrics import record_render_time
 from app.core.paths import resolve_storage_path, session_clips_dir, to_storage_relative
 from app.core.process_control import ProcessCancelledError, run_cancellable
 from app.core.resource_governor import ffmpeg_thread_args
@@ -279,6 +281,7 @@ def _render_collection(
     out_dir.mkdir(parents=True, exist_ok=True)
     out_file = output
 
+    started = time.monotonic()
     normalized_paths: list[str] = []
     with tempfile.TemporaryDirectory(prefix="blc_collection_") as tmp:
         tmp_path = Path(tmp)
@@ -390,6 +393,7 @@ def _render_collection(
         out_file.unlink(missing_ok=True)
         return None
 
+    record_render_time((time.monotonic() - started) * 1000)
     # 正式结果、输入条件与作业终态在同一写事务内复验和提交。
     transaction = job_context.result_transaction() if job_context is not None else get_session()
     with transaction as db:

@@ -2,7 +2,8 @@ import { useState, type FormEvent } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { EditorialBack } from "@/components/editorial-navigation";
 import { useAction, useApi } from "@/api/client";
-import { Page, QueryState } from "@/components/workbench";
+import { ConfirmButton, Page, QueryState } from "@/components/workbench";
+import { obj } from "@/lib/data";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { CreateEntry } from "./create-entry";
@@ -60,6 +61,7 @@ export default function KnowledgePage() {
   );
   const settings = useApi("/api/knowledge/accumulation", false);
   const action = useAction();
+  const [indexed, setIndexed] = useState<number | null>(null);
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
@@ -87,8 +89,28 @@ export default function KnowledgePage() {
     <Page
       title="知识库"
       description="查找直播中的证据、说法和编辑意见，核对来源并保存修订。"
+      actions={
+        <ConfirmButton
+          title="重建知识库全文索引？"
+          description="从已有修订重新生成当前连接的检索索引，保留原始条目和历史修订。"
+          confirm="确认重建"
+          disabled={action.isPending}
+          onConfirm={async () => {
+            setIndexed(null);
+            const result = await action.mutateAsync({
+              path: "/api/knowledge/rebuild-index",
+              success: "已重建全文索引",
+            });
+            const count = obj(result).revisions;
+            if (typeof count === "number") setIndexed(count);
+          }}
+        >
+          重建全文索引
+        </ConfirmButton>
+      }
     >
       <EditorialBack />
+      {indexed !== null && <p role="status">本次重建已索引 {indexed} 条修订</p>}
       <QueryState query={settings}>
         {settings.data && (
           <label className="flex items-center gap-2">

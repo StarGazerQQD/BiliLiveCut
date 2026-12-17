@@ -21,6 +21,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -43,6 +44,7 @@ from app.clipping.models import ClipOptions, validate_card_color
 from app.core.cancellation import cancellation_requested
 from app.core.config import settings
 from app.core.ffmpeg_errors import classify_ffmpeg_error
+from app.core.metrics import record_render_time
 from app.core.paths import resolve_storage_path, session_clips_dir, to_storage_relative
 from app.core.process_control import ProcessCancelledError, run_cancellable
 from app.core.resource_governor import EncoderCapacityExceeded, acquire_hw_encoder, current_budget, ffmpeg_thread_args
@@ -979,6 +981,7 @@ def prepare_clip(
     if any(path.exists() for path in paths):
         raise FileExistsError("当前执行的成片或辅助文件已存在，拒绝覆盖")
     prepared = False
+    started = time.monotonic()
     try:
         draft = _prepare_clip(
             candidate_id,
@@ -991,6 +994,7 @@ def prepare_clip(
             cancel_check=cancel_check,
             render_variants=render_variants,
         )
+        record_render_time((time.monotonic() - started) * 1000)
         draft.artifacts = paths
         prepared = True
         return draft

@@ -93,6 +93,16 @@ export function AddRoom() {
 }
 
 const roomFields: FieldSpec[] = [
+  {
+    name: "title",
+    label: "直播间标题",
+    description: "平台刷新直播间资料时可能更新此标题。",
+  },
+  {
+    name: "uploader_name",
+    label: "主播名称",
+    description: "平台刷新直播间资料时可能更新此名称。",
+  },
   { name: "authorized", label: "已确认录制授权", type: "boolean" },
   ...[
     ["auto_record", "开播后自动录制"],
@@ -387,6 +397,8 @@ export function RoomCard({
                 }))}
                 initial={room}
                 onSubmit={async (body) => {
+                  for (const key of ["title", "uploader_name"])
+                    if (body[key] === room[key]) delete body[key];
                   await send(`/api/rooms/${id}`, "PATCH", body);
                   invalidate();
                 }}
@@ -411,6 +423,13 @@ export function RoomCard({
                     label: "别名映射",
                     type: "json",
                     description: '使用键值映射，例如 {"原称呼":"标准称呼"}。',
+                  },
+                  {
+                    name: "learned_aliases",
+                    label: "从字幕学习的别名",
+                    type: "json",
+                    description:
+                      "删除误学的键值对，清空请填 {}。若上方别名映射和热词也包含误学内容，请一并核对并删除。",
                   },
                   {
                     name: "highlight_keywords",
@@ -515,13 +534,9 @@ export function RoomCard({
               <DropdownMenuItem asChild>
                 <Link to={`/sessions?room=${id}`}>查看场次时间线</Link>
               </DropdownMenuItem>
-              {Boolean(room.auto_threshold_enabled) && (
-                <DropdownMenuItem asChild>
-                  <Link to={`/settings/automation?room=${id}`}>
-                    查看阈值学习
-                  </Link>
-                </DropdownMenuItem>
-              )}
+              <DropdownMenuItem asChild>
+                <Link to={`/settings/automation?room=${id}`}>查看阈值学习</Link>
+              </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -549,6 +564,9 @@ export default function RoomsPage() {
       actions={
         <>
           <Refresh refresh={query.refetch} busy={query.isFetching} />
+          <Button asChild variant="outline">
+            <Link to="/schedules">录制预约</Link>
+          </Button>
           <AddRoom />
         </>
       }

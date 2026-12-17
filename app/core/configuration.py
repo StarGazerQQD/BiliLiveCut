@@ -304,6 +304,8 @@ def save_registered_settings(values: dict[str, str]) -> bool:
 
 
 def _group(key: str) -> str:
+    if key == "clip_cleanup_delay_hours":
+        return "storage"
     if key == "scoring_configuration":
         return "highlights"
     for group, prefixes in {
@@ -444,19 +446,19 @@ def _configuration_view(
         "runtime_revision": revision if projected else current_revision,
         "fields": fields,
         "scopes": [
-            {"id": "rooms", "label": "房间配置与自动开播", "url": "/?tab=rooms", "persistence": "LiveRoom"},
+            {"id": "rooms", "label": "房间配置与自动开播", "url": "/rooms", "persistence": "LiveRoom"},
             {
                 "id": "providers",
                 "label": "模型服务商与密钥",
-                "url": "/?tab=models",
+                "url": "/settings/llm",
                 "persistence": "database",
             },
-            {"id": "account", "label": "Bilibili 登录与 Cookie", "url": "/?tab=login", "persistence": "database"},
-            {"id": "plugins", "label": "插件配置", "url": "/?tab=plugins", "persistence": "database"},
+            {"id": "account", "label": "Bilibili 登录与 Cookie", "url": "/settings/login", "persistence": "database"},
+            {"id": "plugins", "label": "插件配置", "url": "/settings/plugins", "persistence": "database"},
             {
                 "id": "launcher",
                 "label": "Web 端口",
-                "url": "/?tab=features",
+                "url": "/settings/automation",
                 "persistence": "launcher.json",
                 "effect": "restart",
             },

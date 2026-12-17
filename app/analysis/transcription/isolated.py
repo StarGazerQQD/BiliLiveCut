@@ -16,6 +16,7 @@ from app.analysis.transcription.audio_normalization import (
 )
 from app.analysis.transcription.models import ASRTranscriptResult, transcript_from_payload
 from app.analysis.transcription.process_pool import ASRProcessPool, get_process_pool
+from app.core.metrics import record_asr_time
 from app.core.runtime_settings import effective_settings
 from app.models.configuration import asr_call_authorizer, asr_worker_settings
 from app.pipeline.lease import LeaseLostError, TaskLease, still_owns_lease
@@ -145,6 +146,7 @@ class IsolatedPipeline:
         if checkpoint is not None and (saved := checkpoint.raw()) is not None:
             self.check_cancelled()
             return saved
+        started = time.monotonic()
         response = self._pool.execute(
             {
                 "audio_path": audio_path,
@@ -162,6 +164,7 @@ class IsolatedPipeline:
             on_checkpoint=checkpoint.save_chunk if checkpoint is not None else None,
         )
         result = transcript_from_payload(response["result"])
+        record_asr_time((time.monotonic() - started) * 1000)
         if checkpoint is not None:
             checkpoint.save_raw(result)
         return result

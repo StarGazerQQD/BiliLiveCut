@@ -33,6 +33,11 @@ export function PluginsPage() {
       }
     >
       <QueryState query={query}>
+        {rows(obj(query.data).scan_errors).map((failure, index) => (
+          <p className="error-panel break-all" role="alert" key={index}>
+            插件扫描失败 · {text(failure.directory)} · {text(failure.error)}
+          </p>
+        ))}
         {rows(obj(query.data).plugins).length ? (
           <div className="grid gap-4 md:grid-cols-2">
             {rows(obj(query.data).plugins).map((plugin) => (
@@ -128,6 +133,8 @@ export function PluginSettingsPage() {
         : text(field.description, ""),
     required:
       !!field.required && !(field.kind === "password" && field.configured),
+    allowSecretClear:
+      field.kind === "password" && !!field.configured && !field.required,
     step: field.kind === "integer" ? 1 : undefined,
     clearOnEmpty:
       !field.required && (field.kind === "number" || field.kind === "integer"),
@@ -161,7 +168,10 @@ export function PluginSettingsPage() {
               trigger={<Button>编辑设置</Button>}
               fields={specs}
               initial={Object.fromEntries(
-                fields.map((field) => [text(field.key), field.value]),
+                fields.map((field) => [
+                  text(field.key),
+                  field.kind === "password" ? "" : field.value,
+                ]),
               )}
               onSubmit={async (values) => {
                 await send(path, "PATCH", { values });

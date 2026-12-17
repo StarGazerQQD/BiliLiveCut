@@ -82,8 +82,8 @@ export function StorageRebuild() {
       </summary>
       <form onSubmit={submit} className="mt-4 space-y-4">
         <p className="text-sm text-muted-foreground">
-          填写服务主机上的离线副本路径。接受 Schema 5 和
-          6。数据库留空时按场次文件恢复。 新库保存在当前 storage 的 rebuilds
+          填写服务主机上的离线副本路径。支持 Schema 5、6 和 7。
+          数据库留空时按场次文件恢复。新库保存在当前 storage 的 rebuilds
           目录，原片和弹幕继续引用原位置。
         </p>
         <fieldset disabled={submitting || running} className="space-y-4">

@@ -8,6 +8,7 @@ commit_publish_result: 按 Attempt Token + Generation 提交结果 (状态机校
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from contextlib import nullcontext
 from datetime import UTC, datetime
@@ -18,6 +19,7 @@ from sqlmodel import Session, select
 
 from app.analysis.editorial_review_sources import media_validation_scope
 from app.core.media_usage import media_reference_scope
+from app.core.metrics import record_upload_time
 from app.core.sanitize import sanitize_diagnostic
 from app.core.settings_store import current_bool
 from app.db.entities import (
@@ -425,6 +427,7 @@ def execute_remote_upload(
         return {**base, "outcome": "failed_permanent", "error_message": str(exc), "request_may_have_been_sent": False}
     try:
         try:
+            started = time.monotonic()
             result = uploader.upload(payload)
         except Exception as exc:  # noqa: BLE001 - 第三方上传器边界必须保留未知结果，不能重发
             classified = classify_upload_error(exc)
@@ -436,6 +439,7 @@ def execute_remote_upload(
                 "request_may_have_been_sent": classified.request_may_have_been_sent,
             }
         if result.success:
+            record_upload_time((time.monotonic() - started) * 1000)
             receipt = {**base, "remote_id": result.remote_id or ""}
             if not write_remote_success(**receipt):
                 # 独立日志不可写时仍尝试保存同一成功事实，不重新调用上传器。

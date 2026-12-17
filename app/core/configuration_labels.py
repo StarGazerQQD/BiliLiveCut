@@ -48,10 +48,7 @@ LABELS: dict[str, str] = {
     "recording_pipeline_enabled": "录制后自动转写与分析",
     "require_authorization": "要求直播间授权",
     "bilibili_cookie": "Bilibili Cookie",
-    "whisper_model": "Whisper 模型",
-    "whisper_device": "Whisper 默认设备",
-    "whisper_compute_type": "Whisper 计算精度",
-    "asr_resource_policy": "模型资源不足处理",
+    "frontend_trusted_proxy_ips": "前端受信任代理 IP 与网段",
     "asr_primary": "ASR 主引擎",
     "asr_remote_base_url": "远程转写服务基础地址",
     "asr_remote_api_key": "远程转写密钥",
@@ -61,9 +58,6 @@ LABELS: dict[str, str] = {
     "asr_remote_timeout_s": "远程转写请求超时（秒）",
     "asr_remote_chunk_s": "远程转写分块时长（秒）",
     "asr_sensevoice": "加载 SenseVoice 辅助模型",
-    "asr_funasr_review": "FunASR 低质量复核",
-    "asr_fallback_whisper": "Whisper 兜底",
-    "asr_review_risk_threshold": "复核风险阈值",
     "asr_sensevoice_enabled": "使用 SenseVoice 辅助特征",
     "asr_vad_enabled": "使用 Silero 检测人声",
     "asr_vad_max_segment_s": "语音活动切句上限",
@@ -107,6 +101,7 @@ LABELS: dict[str, str] = {
     "trend_retention_days": "网感资料保留天数",
     "trend_match_days": "近期网感匹配天数",
     "highlight_init_threshold": "高光初筛阈值",
+    "highlight_keywords": "全局高光关键词",
     "highlight_threshold": "高光入选阈值",
     "highlight_review_threshold": "进入人工审核阈值",
     "highlight_auto_approve_threshold": "高光自动通过阈值",
@@ -197,8 +192,6 @@ LABELS: dict[str, str] = {
 for _role, _name in {
     "primary": "主引擎",
     "auxiliary": "辅助引擎",
-    "review": "复核引擎",
-    "fallback": "兜底引擎",
 }.items():
     LABELS[f"asr_{_role}_device"] = f"{_name}设备"
     LABELS[f"asr_{_role}_max_concurrency"] = f"{_name}最大并发"

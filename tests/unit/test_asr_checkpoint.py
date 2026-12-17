@@ -130,6 +130,11 @@ def test_raw_checkpoint_requires_actual_input_identity(
 def test_real_child_restart_only_requests_unconfirmed_chunks(
     temp_db: None, pcm_wav: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from collections import deque
+
+    from app.core import metrics
+
+    monkeypatch.setattr(metrics, "_asr_times", deque(maxlen=100))
     calls: list[str] = []
     pools: list[ASRProcessPool] = []
 
@@ -179,6 +184,7 @@ def test_real_child_restart_only_requests_unconfirmed_chunks(
         assert "第1个请求" in result.text and "第2个请求" not in result.text
         assert [part.raw_confidence for part in result.segments] == [None] * 3
         assert asdict(pipeline.transcribe(str(pcm_wav))) == asdict(result)
+        assert len(metrics._asr_times) == 1 and metrics._asr_times[0] > 0
         assert len(calls) == 4
         # 后处理前恢复原始结果仍不能提前创建最终 Transcript。
         with get_session() as db:

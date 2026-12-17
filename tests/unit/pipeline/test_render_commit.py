@@ -604,8 +604,13 @@ def test_real_render_compute_and_recovery_keep_media_checks_outside_write_transa
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from collections import deque
+
     from sqlalchemy import event
 
+    from app.core import metrics
+
+    monkeypatch.setattr(metrics, "_render_times", deque(maxlen=100))
     lease, _ = seed_render(tmp_path)
     with get_session() as db:
         engine = db.get_bind()
@@ -650,6 +655,7 @@ def test_real_render_compute_and_recovery_keep_media_checks_outside_write_transa
             task.stage, task.claimed_by, task.lease_token = TaskStatus.RENDERING, "next-worker", "next-lease"
             db.add(task)
         assert render.resume_render(TaskLease(lease.task_id, "next-worker", "next-lease", TaskStatus.RENDERING))
+        assert len(metrics._render_times) == 1 and metrics._render_times[0] > 0
     finally:
         event.remove(engine, "before_cursor_execute", observe_sql)
         event.remove(engine, "commit", closed)

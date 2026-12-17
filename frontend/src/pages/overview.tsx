@@ -92,36 +92,44 @@ export default function OverviewPage() {
       </div>
       <QueryState query={dashboard}>
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <Stat
-            label="正在录制"
-            value={number(counts.active_sessions)}
-            hint={`${rooms.length} 个已添加的直播间`}
-            icon={<Radio className="size-4" />}
-          />
-          <Stat
-            label="高光候选"
-            value={number(counts.candidates)}
-            hint="等待你发现值得保留的片刻"
-            icon={<WandSparkles className="size-4" />}
-          />
-          <Stat
-            label="成品切片"
-            value={number(counts.clips)}
-            hint="查看字幕、封面与发布状态"
-            icon={<Clapperboard className="size-4" />}
-          />
-          <Stat
-            label="进行中的作业"
-            value={
-              recent.filter((job) =>
-                ["running", "queued", "cancelling"].includes(
-                  String(job.status),
-                ),
-              ).length
-            }
-            hint="后台处理独立于当前页面"
-            icon={<Clock3 className="size-4" />}
-          />
+          <Link to="/recording">
+            <Stat
+              label="正在录制"
+              value={number(counts.active_sessions)}
+              hint={`${rooms.length} 个已添加的直播间`}
+              icon={<Radio className="size-4" />}
+            />
+          </Link>
+          <Link to="/review">
+            <Stat
+              label="高光候选"
+              value={number(counts.candidates)}
+              hint="等待你发现值得保留的片刻"
+              icon={<WandSparkles className="size-4" />}
+            />
+          </Link>
+          <Link to="/clips">
+            <Stat
+              label="成品切片"
+              value={number(counts.clips)}
+              hint="查看字幕、封面与发布状态"
+              icon={<Clapperboard className="size-4" />}
+            />
+          </Link>
+          <Link to="/tasks?tab=jobs">
+            <Stat
+              label="进行中的作业"
+              value={
+                recent.filter((job) =>
+                  ["running", "queued", "cancelling"].includes(
+                    String(job.status),
+                  ),
+                ).length
+              }
+              hint="后台处理独立于当前页面"
+              icon={<Clock3 className="size-4" />}
+            />
+          </Link>
         </div>
         <section>
           <div className="section-heading">
@@ -219,7 +227,7 @@ export default function OverviewPage() {
               <p>上传、分析与渲染的最新进展</p>
             </div>
             <Button variant="ghost" size="sm" asChild>
-              <Link to="/tasks">
+              <Link to="/tasks?tab=jobs">
                 任务中心
                 <ArrowRight className="size-3" />
               </Link>
@@ -230,7 +238,8 @@ export default function OverviewPage() {
               <Card className="gap-0 py-0 shadow-none">
                 <CardContent className="divide-y px-5">
                   {recent.slice(0, 5).map((job) => (
-                    <div
+                    <Link
+                      to={`/tasks?tab=jobs#job-${job.id}`}
                       key={text(job.id)}
                       className="flex items-center gap-3 py-4"
                     >
@@ -246,7 +255,7 @@ export default function OverviewPage() {
                         </p>
                       </div>
                       <Status value={job.status} />
-                    </div>
+                    </Link>
                   ))}
                 </CardContent>
               </Card>

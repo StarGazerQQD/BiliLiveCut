@@ -1,7 +1,7 @@
 import { Link, useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { send, useApi } from "@/api/client";
-import { obj } from "@/lib/data";
+import { obj, rows, text } from "@/lib/data";
 import { labelFor } from "@/components/schema-fields";
 import {
   DetailList,
@@ -15,8 +15,11 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Evidence } from "../review/shared";
 
 export function AutomationPage() {
-  const [params] = useSearchParams();
-  const room = params.get("room");
+  const [params, setParams] = useSearchParams();
+  const requested = params.get("room") ?? "";
+  const room = /^[1-9]\d*$/.test(requested) ? requested : "";
+  const dashboard = useApi("/api/dashboard", 30000);
+  const rooms = rows(obj(dashboard.data).rooms);
   const learning = useApi(
     `/api/rooms/${room}/threshold-learning`,
     10000,
@@ -41,16 +44,40 @@ export function AutomationPage() {
           <Link to="/settings/configuration">全部参数</Link>
         </Button>
       </div>
-      {room && (
-        <Card>
-          <CardContent className="space-y-4">
-            <h2 className="font-semibold">房间 #{room} · 阈值自学习</h2>
+      <Card>
+        <CardContent className="space-y-4">
+          <h2 className="font-semibold">房间阈值自学习</h2>
+          <QueryState query={dashboard}>
+            <select
+              className="native-select"
+              aria-label="选择阈值自学习房间"
+              value={room}
+              onChange={(event) => {
+                const next = new URLSearchParams(params);
+                if (event.target.value) next.set("room", event.target.value);
+                else next.delete("room");
+                setParams(next);
+              }}
+            >
+              <option value="">
+                {rooms.length ? "选择直播间查看学习记录" : "请先添加直播间"}
+              </option>
+              {rooms.map((item) => (
+                <option key={text(item.id)} value={text(item.id)}>
+                  #{text(item.id)} ·{" "}
+                  {text(item.uploader_name || item.title || item.source_id)}
+                  {item.auto_threshold_enabled ? "" : "（未启用）"}
+                </option>
+              ))}
+            </select>
+          </QueryState>
+          {room && (
             <QueryState query={learning}>
               <Evidence value={learning.data} />
             </QueryState>
-          </CardContent>
-        </Card>
-      )}
+          )}
+        </CardContent>
+      </Card>
       <QueryState query={query}>
         <Card>
           <CardContent className="space-y-5">
@@ -66,9 +93,13 @@ export function AutomationPage() {
                 .map(([key, value]) => ({
                   label: labelFor(key),
                   value:
-                    typeof value === "object"
-                      ? JSON.stringify(value)
-                      : String(value),
+                    typeof value === "boolean"
+                      ? value
+                        ? "是"
+                        : "否"
+                      : typeof value === "object"
+                        ? JSON.stringify(value)
+                        : String(value),
                 }))}
             />
             <FormDialog

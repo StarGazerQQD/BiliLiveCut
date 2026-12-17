@@ -12,7 +12,7 @@ export const settingsCatalog = [
       {
         to: "/settings/automation",
         label: "房间自动化与启动",
-        description: "设置各房间的自动录制、分析、渲染规则与服务端口。",
+        description: "设置自动录制、分析、渲染与服务端口，查看房间阈值自学习。",
       },
       {
         to: "/settings/configuration?group=recording",
@@ -23,6 +23,11 @@ export const settingsCatalog = [
         to: "/settings/configuration?group=storage",
         label: "存储与清理",
         description: "磁盘空间、原始录像保留与清理策略。",
+      },
+      {
+        to: "/settings/configuration?group=storage#rebuild",
+        label: "媒体库重建",
+        description: "从历史文件或离线数据库重建独立媒体库。",
       },
     ],
   },
@@ -38,7 +43,7 @@ export const settingsCatalog = [
       {
         to: "/settings/configuration?group=highlights",
         label: "高光识别",
-        description: "热点检测、评分、候选阈值和时间范围。",
+        description: "全局高光关键词、热点检测、评分、候选阈值和时间范围。",
       },
       {
         to: "/settings/configuration?group=review",

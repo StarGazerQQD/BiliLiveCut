@@ -66,7 +66,12 @@ def installed_wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
         names = archive.namelist()
         assert b"STALE FRONTEND" not in archive.read("app/web/ui/index.html")
         assert "app/web/ui/media-auth.js" in names
-        assert any(name.startswith("app/web/ui/assets/") and name.endswith(".js") for name in names)
+        scripts = [name for name in names if name.startswith("app/web/ui/assets/") and name.endswith(".js")]
+        assert scripts
+        # 按 Vite 的 500 kB 阈值核对每个脚本，使用压入 wheel 前的字节数。
+        for name in scripts:
+            size = archive.getinfo(name).file_size
+            assert size <= 500_000, f"{name} 超过 500 kB（{size} 字节）"
         assert any(name.startswith("app/web/ui/assets/") and name.endswith(".css") for name in names)
         assert not any(name.startswith(("app/web/templates/", "app/web/static/", "frontend/")) for name in names)
     environment = tmp_path / "installed"

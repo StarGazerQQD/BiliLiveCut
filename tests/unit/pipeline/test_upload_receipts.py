@@ -68,6 +68,11 @@ def prepare(tmp_path: Path, *, pipeline_task: int | None = None) -> tuple[int, s
 def test_success_receipt_exists_before_database_commit(
     temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replay: bool
 ) -> None:
+    from collections import deque
+
+    from app.core import metrics
+
+    monkeypatch.setattr(metrics, "_upload_times", deque(maxlen=100))
     settings_store.set_bool("biliup_enabled", True)
     monkeypatch.setattr(
         uploader.settings, "biliup_upload_cmd", 'biliup upload "{file}" --title "{title}" --desc "{desc}"'
@@ -107,6 +112,7 @@ def test_success_receipt_exists_before_database_commit(
     finally:
         event.remove(Session, "loaded_as_persistent", observe)
     assert loaded[:3] == ["FinalClip", "UploadTask", "UploadAttempt"]
+    assert len(metrics._upload_times) == 1 and metrics._upload_times[0] >= 0
     with get_session() as db:
         task = db.get(UploadTask, task_id)
         assert task is not None and task.status == UploadStatus.SUCCESS and task.remote_id == "BV12345678901"

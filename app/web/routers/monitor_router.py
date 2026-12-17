@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
@@ -19,6 +21,7 @@ def get_monitor_data() -> dict:
     """运维面板数据:磁盘/CPU/任务统计/录制状态。"""
     import time
 
+    from app.accelerators import dispatcher
     from app.core.config import settings
     from app.core.paths import clips_dir, raw_dir
     from app.pipeline.storage_lifecycle import (
@@ -68,6 +71,15 @@ def get_monitor_data() -> dict:
     return {
         "disk": dict(disk),
         "raw_size_gb": raw_size,
+        "accelerators": {
+            "matching": dispatcher.get_backend(),
+            "subtitles": dispatcher.get_cython_backend(),
+            "repetition": dispatcher.get_repeat_backend(),
+            "clustering": dispatcher.get_cluster_backend(),
+            "danmaku": dispatcher.get_rust_backend(),
+            "max_threads": dispatcher.get_native_max_threads(),
+        },
+        "hf_endpoint_configured": bool(os.environ.get("HF_ENDPOINT", "").strip()),
         "clips_size_gb": clips_size,
         "disk_safe": safe,
         "disk_safe_message": safe_msg,

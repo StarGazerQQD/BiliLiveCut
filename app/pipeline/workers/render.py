@@ -22,6 +22,7 @@ from app.clipping.models import ClipOptions
 from app.clipping.paths import build_final_clip_path, build_generation_clip_path, build_lease_partial_path
 from app.core.cancellation import OperationCancelledError, OperationShutdownError, shutdown_event
 from app.core.media_usage import media_reference_scope
+from app.core.metrics import record_render_time
 from app.core.paths import resolve_storage_path, storage_path_aliases, to_storage_relative
 from app.core.process_control import ProcessCancelledError
 from app.core.sanitize import safe_exception_summary
@@ -114,6 +115,7 @@ def render_compute(lease: TaskLease) -> dict[str, Any]:
     temp_path = build_lease_partial_path(lease.task_id, lease.lease_token, session_id=session_id)
     temporary = {"temp_path": temp_path}
 
+    started = time.monotonic()
     try:
         artifact = render_clip_to_file(cid, temp_path, options)
     except (OperationCancelledError, ProcessCancelledError, LeaseLostError) as exc:
@@ -140,6 +142,7 @@ def render_compute(lease: TaskLease) -> dict[str, Any]:
             verify_media(cover, cover=True)
     except (OSError, ValueError) as exc:
         return {**temporary, "error": f"OutputReadError: {safe_exception_summary(exc)}", "permanent": False}
+    record_render_time((time.monotonic() - started) * 1000)
     variant_type = ClipVariantType.SINGLE
 
     return {
