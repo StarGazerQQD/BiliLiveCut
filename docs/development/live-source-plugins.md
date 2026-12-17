@@ -261,10 +261,11 @@ python -m pytest tests/integration/test_source_runtime.py tests/integration/test
    插件自己的依赖用**运行宿主的同一 Python**执行
    `python -m pip install -r <插件目录>/requirements.txt`，然后 `python -m pip check`。
    宿主不会自动执行插件的安装脚本或 requirements；本地示例只使用宿主已有 HTTPX。
-3. 启动 Web，进入“插件”页，刷新、启用插件，再进入设置填写平台凭据。
+3. 启动 Web，进入“设置中心 → 插件中心”，点击“重新扫描”。首次安装时点击“启用”。
+   插件加载成功且提供设置页时，通过“插件设置 → 编辑设置”填写平台凭据并保存。
    设置 API 为 `GET/PATCH /api/plugins/{id}/settings`；写入格式
    `{"values":{"cookie":"平台凭据"}}`，由现有管理员会话鉴权。
-   密码空字符串保留原值，null 清空；普通设置值由声明的 Schema 校验。
+   密码传入空字符串保留原值，只有可选密码允许传入 `null` 清空。普通设置值由声明的 Schema 校验。
 4. 在直播间页按地址添加，或显式选择平台。登记授权后，分别选择自动录制、分析、渲染、审核和上传。
    停用插件前无需手动删房间；宿主会停止对应来源的活动录制。
 5. CLI 沿用同一数据库、工作目录和 `PLUGIN_DIR` 中保存的启用状态。CLI 没有独立插件启用子命令，

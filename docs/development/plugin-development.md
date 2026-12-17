@@ -10,7 +10,7 @@ BiliLiveCut 提供稳定的 **Plugin API v1**，允许任何使用者与开发�
 | --- | --- | --- | --- |
 | **直播源插件** | `["live_source"]`（另需 `live_source_api_version: "1"`） | 接入抖音、虎牙、斗鱼、Twitch、YouTube 等其他直播平台的房间解析、开播监测、取流与可选弹幕采集 | [直播源契约](live-source-plugins.md) · [live-source-example](../../plugin/live-source-example/) |
 | **高光评分插件** | `["highlight_scorer"]` | 用自研规则、机器学习模型或音频分类结果评估候选片段，支持 `off / shadow / champion` 灰度与审核反馈闭环 | [高光评分插件](../features/highlight-plugins.md) · [BiliLiveCut_Highlight](https://github.com/StarGazerQQD/BiliLiveCut_Highlight) |
-| **通用模块 / 外部服务桥接** | `[]` | 借助生命周期钩子与宿主自动渲染的配置页，对接外部推理服务（如独立容器内的音频/视觉分析）、通知或周边工具 | [插件接口](../../plugin/README.md) · [example](../../plugin/example/) |
+| **通用模块** | `[]` | 仅使用生命周期钩子和设置页，例如在启用时初始化外部服务客户端。宿主不会向此类插件发送高光评分请求 | [插件接口](../../plugin/README.md) · [example](../../plugin/example/) |
 
 同一时间可启用多个直播源或通用插件；高光评分能力（`highlight_scorer`）同一时间仅允许启用一个提供者。
 
@@ -124,19 +124,24 @@ class Plugin(BasePlugin):
 
 ### 场景 C：桥接重型 AI / 独立推理服务
 
-若模块依赖重型深度学习框架、特定 CUDA/Linux 环境或独立模型权重，建议像 [BiliLiveCut_inaSpeech](https://github.com/StarGazerQQD/BiliLiveCut_inaSpeech) 一样采用**轻量本地插件 + 独立服务进程（Docker / WSL2 / 远程 HTTP）**的架构：
+可以把依赖 CUDA、Linux 或独立模型权重的推理服务部署在单独的进程中。清单仍按宿主调用插件的方式声明能力。
 
-- 避免污染主程序 Python 虚拟环境，同时兼容 Windows Portable 便携版；
-- 所有外部 I/O 务必设置显式超时与降级回退，切勿阻塞主事件循环或评分 Worker。
+例如 [BiliLiveCut_inaSpeech](https://github.com/StarGazerQQD/BiliLiveCut_inaSpeech) 声明 `["highlight_scorer"]`，在转写后通过评分回调请求音频分类。使用 `shadow` 模式可保留宿主评分。它与 BiliLiveCut_Highlight 共用同一个评分接口，同一时间只能启用其中一个。
+
+为外部请求设置超时并处理服务不可用的情况，避免阻塞主事件循环或长时间占用评分 Worker。
 
 ## 本地加载、调试与契约自测
 
 ### 在 Web 控制台加载插件
 
-1. 将插件目录放到 `PLUGIN_DIR`（默认 `./storage/plugins/<your-plugin-id>`）。
-2. 打开控制台 → **配置 → 插件**，点击 **重新扫描**（扫描阶段仅校验 `plugin.json`，不会执行 Python 代码）。
-3. 确认插件卡片无清单报错后打开**启用开关**，再点击 **进入设置** 填写参数并保存。
-4. 更新插件代码前先关闭启用开关，替换文件后重新扫描并再次开启。
+1. 审查插件来源和代码，将插件目录放入 `PLUGIN_DIR`。使用默认路径时，本例的清单位于 `./storage/plugins/my-first-plugin/plugin.json`。
+2. 打开 **设置中心 → 插件中心**，点击 **重新扫描**。检查扫描错误和插件卡片上的加载状态。
+3. 首次安装时点击 **启用**。插件成功加载且声明了 `settings_page: true` 后，打开 **插件设置 → 编辑设置**，填写参数并点击 **保存修改**。
+4. 更新插件前点击 **停用**，确认停用成功后再替换文件、重新扫描并启用。只有代码变化时，重新扫描可能继续使用原先加载的实例。
+
+解析 `plugin.json` 本身不会导入 Python 入口。服务启动或重新扫描时，宿主可能根据保存的启用状态自动加载尚未运行的插件并执行入口代码。
+
+密码字段保存在本地数据库中，未加密。设置接口隐藏密码值和默认值，编辑时留空会保留原值。已配置的可选密码可以点击 **清空密钥**，再点击 **保存修改**。必填密码不能清空。
 
 ### 运行宿主契约测试
 

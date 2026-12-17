@@ -165,18 +165,18 @@ const deployTargets = [
     label: 'Python 源码',
     badge: '跨平台',
     title: 'Windows / macOS / Linux 源码快速启动',
-    desc: '适合开发者与自定义运行环境。准备 Python 3.12、Node.js 24、FFmpeg 与编译工具，复制 .env.example 为 .env 后按顺序执行：',
+    desc: '准备 uv、Python 3.12、Node.js 24、FFmpeg / FFprobe 和 Rust、C 编译工具。在项目根目录执行以下命令。',
     bullets: [
-      '先装 Web 控制台与录制核心依赖，几分钟即可跑通完整链路',
-      '支持按需叠加本地转写（Fun-ASR / Qwen3）与 LLM 路由依赖',
+      '仅在缺少 .env 时，从 .env.example 复制一份。远程访问前先设置 ADMIN_PASSWORD',
+      '示例安装 Web 控制台和录制依赖，转写与大模型分析依赖按需另装',
       '启动后访问 http://127.0.0.1:8000 添加直播间或导入录播',
     ],
     shellLabel: 'bash · uv + frontend',
     code: `uv sync --locked --no-dev --extra web
-uv run --no-sync blc init
 npm --prefix frontend ci
 npm --prefix frontend run build
-uv run --no-sync blc start`,
+uv run --no-sync blc init
+uv run --no-sync blc start --host 127.0.0.1 --port 8000`,
     notePrefix: '需要本地转写与 LLM 分析时，请按',
     noteLinkText: '完整安装说明',
     noteLink: '/guide/source.html#按需安装转写与分析依赖',
@@ -187,19 +187,16 @@ uv run --no-sync blc start`,
   {
     id: 'portable',
     label: 'Windows Portable',
-    badge: '开箱即用',
-    title: 'Windows 桌面一键便携版（Full / Lite）',
-    desc: '面向 Windows 桌面用户，无需手动配置环境变量与系统级 Python / FFmpeg，解压后通过启动器完成初始化与模型准备。',
+    badge: 'Full / Lite',
+    title: 'Windows 桌面便携版',
+    desc: '从 Release 选择一种安装包。Full 下载 ZIP 并完整解压，Lite 下载单个 EXE。启动后按窗口提示访问控制台。',
     bullets: [
-      'Full 便携包内置受支持版本的 Python 运行时与 FFmpeg',
-      '版本化源码与用户数据目录严格隔离，方便备份与升级回滚',
-      '支持离线引擎包导入及首次引导快速配置',
+      'Full 自带 Python、FFmpeg 和运行依赖，在解压目录运行 BiliLiveCut-Portable.exe',
+      'Lite 需自备 Python 3.11 或 3.12、FFmpeg 和 FFprobe，双击 BiliLiveCut-Portable-Lite-*.exe 联网安装依赖',
+      '本地转写模型需另行准备，可导入离线引擎包或按向导下载',
     ],
-    shellLabel: 'powershell · portable',
-    code: `# 1. 下载最新 Release 中的 BiliLiveCut Portable 压缩包并解压到独立目录
-# 2. 双击运行 BiliLiveCut-Launcher.exe，按向导完成环境与模型校验
-# 3. 启动后在浏览器自动打开本地控制台：
-http://127.0.0.1:8000`,
+    shellLabel: 'PowerShell · Full 解压目录',
+    code: '.\\BiliLiveCut-Portable.exe',
     notePrefix: '升级旧版便携包前请先停止服务并备份整个运行目录，详见',
     noteLinkText: 'Windows Portable 使用指南',
     noteLink: '/guide/portable.html',
@@ -211,19 +208,18 @@ http://127.0.0.1:8000`,
     id: 'docker',
     label: 'Docker 容器',
     badge: '持久化隔离',
-    title: 'Docker Compose 一键容器化部署',
-    desc: '开箱内置锁定摘要的运行镜像与独立 FFmpeg / libass 编译链，所有配置、数据库、模型缓存与录播文件统一持久化在 /data。',
+    title: '使用 Docker Compose 部署',
+    desc: '在项目根目录使用支持 --wait 的 Docker Compose v2。示例保留已有 .env，使用仓库提供的 Compose 文件。',
     bullets: [
-      '默认启用独立 Web 浏览器会话鉴权与 CSRF 防护，无需宿主机桌面',
-      '支持在浏览器中直接完成 Bilibili 网页扫码登录与定时录制',
-      '重建或更新镜像时完整保留宿主机持久卷数据',
+      '宿主机的 storage 目录挂载到 /data，需允许容器用户（UID/GID 1000）读写',
+      '启动后访问 http://localhost:8000，端口和目录映射在 compose.yaml 中设置',
+      '首次未设置 ADMIN_PASSWORD 时，从 app 日志获取一次性初始化码。已设密码时直接登录',
     ],
     shellLabel: 'bash · docker compose',
-    code: `cp .env.example .env
-# 在 .env 中按需调整端口、数据卷目录与鉴权策略
-docker compose up -d --build
-# 查看容器日志获取首次初始化口令与运行状态
-docker compose logs -f bililivecut`,
+    code: `test -f .env || cp .env.example .env
+mkdir -p storage
+docker compose -f packaging/docker/compose.yaml up --build -d --wait --wait-timeout 180
+docker compose -f packaging/docker/compose.yaml logs --tail=100 app`,
     notePrefix: '详细卷映射、首次管理员初始化与安全策略见',
     noteLinkText: 'Docker 容器部署说明',
     noteLink: '/guide/docker.html',
@@ -234,21 +230,21 @@ docker compose logs -f bililivecut`,
   {
     id: 'linux',
     label: 'Linux 无头服务器',
-    badge: '7×24 托管',
-    title: '无桌面 Linux 服务器常驻运行',
-    desc: '专为 7×24 小时自动监测开播与后台批量转写设计，通过 SSH 端口转发或反向代理在个人浏览器完成全部管理与审片。',
+    badge: 'SSH 隧道',
+    title: '在无桌面 Linux 服务器上启动',
+    desc: '按指南准备 uv、Python 3.12、Node.js 24、FFmpeg / FFprobe 和 Rust、C 编译工具。在项目根目录准备好 .env 后再执行命令。',
     bullets: [
-      '全程无 GUI 依赖，内置网页二维码登录取代本地桌面浏览器',
-      '可结合 systemd 托管进程与反向代理实现长期稳定值守',
-      '支持远程转写与 LLM 路由，轻量 CPU 服务器也能顺畅运行',
+      '仅在缺少 .env 时，从 .env.example 复制一份。启动前设置非空 ADMIN_PASSWORD',
+      '只需录制和管理时，可省略 --extra asr-all --extra llm',
+      '服务在前台运行。保持终端打开，在自己的电脑上建立 SSH 隧道，再访问 http://127.0.0.1:8000',
     ],
     shellLabel: 'bash · headless linux',
-    code: `# 1. 按指南准备 Python 3.12 / FFmpeg 并同步依赖
-uv sync --locked --no-dev --extra web
+    code: `uv sync --locked --no-dev --extra web --extra asr-all --extra llm
+npm --prefix frontend ci
+npm --prefix frontend run build
 uv run --no-sync blc init
-# 2. 通过 systemd 启动后台服务，在本地浏览器访问控制台完成扫码登录
 uv run --no-sync blc start --host 127.0.0.1 --port 8000`,
-    notePrefix: '反向代理、systemd 服务模板与远程安全访问清单见',
+    notePrefix: '系统依赖、模型准备与 SSH 隧道命令见',
     noteLinkText: 'Linux 无头服务器部署指南',
     noteLink: '/guide/linux.html',
     noteSuffix: '。',
@@ -295,8 +291,8 @@ const plugins = [
   {
     name: 'BiliLiveCut_inaSpeech',
     kind: 'AUDIO CLASSIFIER',
-    capability: 'external_service',
-    desc: '识别语音、音乐、噪声和静音的时间区间与占比，为录播分析补充结构化音频分类信息（推理服务独立部署于 Linux / Docker / WSL2）。',
+    capability: 'highlight_scorer',
+    desc: '转写后通过高光评分接口调用独立推理服务，识别语音、音乐、噪声和静音区间。使用 shadow 模式保留宿主评分。',
     href: 'https://github.com/StarGazerQQD/BiliLiveCut_inaSpeech',
   },
 ]
@@ -901,14 +897,14 @@ const quickLinks = [
         <div class="blc-sdk-panel">
           <div class="blc-sdk-copy">
             <span class="blc-eyebrow">OPEN PLUGIN SDK · API v1</span>
-            <h3 class="blc-sdk-title">5 分钟写出并热加载你的第一个扩展</h3>
+            <h3 class="blc-sdk-title">编写并加载你的第一个扩展</h3>
             <p class="blc-sdk-desc">
-              主程序提供无 ORM 只读 DTO、隔离持久化存储与自动渲染的 Web 配置页，让你把精力聚焦在模块逻辑本身。
+              插件与主程序在同一进程中运行。请先审查来源，重新扫描可能自动加载此前已启用的插件。
             </p>
             <ol class="blc-sdk-steps">
-              <li>在 <code>storage/plugins/&lt;id&gt;/</code> 放入清单 <code>plugin.json</code> 与入口 <code>main.py</code></li>
-              <li>通过 <code>PluginSetting</code> 声明参数，宿主自动生成配置表单与密码脱敏存储</li>
-              <li>在控制台「配置 → 插件」点击重新扫描并启用，配合 <code>pytest</code> 完成契约自测</li>
+              <li>将示例的 <code>plugin.json</code> 和 <code>main.py</code> 放入默认目录 <code>storage/plugins/my-plugin/</code></li>
+              <li>通过 <code>PluginSetting</code> 声明表单字段。密码在页面隐藏回显，在本地数据库中未加密</li>
+              <li>进入「设置中心 → 插件中心」，点击「重新扫描」。首次点击「启用」并成功加载后，打开「插件设置 → 编辑设置」</li>
             </ol>
             <div class="blc-sdk-btns">
               <RouterLink class="blc-btn blc-btn-primary" to="/development/plugin-development.html">
