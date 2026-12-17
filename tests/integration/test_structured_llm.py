@@ -600,6 +600,20 @@ def test_late_cancellation_keeps_received_usage_without_accepting_body(temp_db: 
     assert llm._today_spend() == pytest.approx(0.00005)
 
 
+def _prepare_timed_transport(monkeypatch: MonkeyPatch, transport: httpx.MockTransport) -> None:
+    # 短预算用于验证请求途中的中断。先在独立预算内加载 SDK，避免首次导入耗尽预算。
+    async def ready(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=response(), request=request)
+
+    init = httpx.AsyncClient.__init__
+    with monkeypatch.context() as setup:
+        setup.setattr(
+            httpx.AsyncClient, "__init__", partialmethod(init, transport=httpx.MockTransport(ready), trust_env=False)
+        )
+        assert call(llm.new_editorial_budget()).value == Answer(answer="有效正文")
+    monkeypatch.setattr(httpx.AsyncClient, "__init__", partialmethod(init, transport=transport, trust_env=False))
+
+
 @pytest.mark.parametrize("mode", ["cancelled", "deadline", "timeout"])
 @pytest.mark.parametrize("cleanup_fails", [False, True])
 def test_inflight_interruption_waits_for_transport_cleanup(
@@ -608,9 +622,12 @@ def test_inflight_interruption_waits_for_transport_cleanup(
     save_model_configuration(catalog())
     closed = Event()
     cancelled = Event()
+    timer = Timer(0.2, cancelled.set)
 
-    async def send(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+    async def send(request: httpx.Request) -> httpx.Response:
         try:
+            if mode == "cancelled":
+                timer.start()
             await asyncio.sleep(10)
             return httpx.Response(200, json=response(), request=request)
         except asyncio.CancelledError as exc:
@@ -620,12 +637,9 @@ def test_inflight_interruption_waits_for_transport_cleanup(
         finally:
             closed.set()
 
-    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    _prepare_timed_transport(monkeypatch, httpx.MockTransport(send))
     monkeypatch.setattr(settings, "llm_request_timeout_s", 1 if mode == "timeout" else 2)
     budget = ModelCallBudget(max_attempts=1, max_elapsed_s=0.3 if mode == "deadline" else 3, cancelled=cancelled.is_set)
-    timer = Timer(0.2, cancelled.set)
-    if mode == "cancelled":
-        timer.start()
     started = time.monotonic()
     try:
         result = call(budget)
@@ -649,23 +663,28 @@ def test_trickled_response_cannot_extend_absolute_deadline(
 ) -> None:
     save_model_configuration(catalog())
     closed = Event()
+    chunks = 0
 
     class SlowBody(httpx.AsyncByteStream):
         async def __aiter__(self) -> AsyncIterator[bytes]:
+            nonlocal chunks
             for _ in range(100):
                 await asyncio.sleep(0.03)
+                chunks += 1
                 yield b" "
 
         async def aclose(self) -> None:
             closed.set()
 
-    async def send(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+    async def send(request: httpx.Request) -> httpx.Response:
         return httpx.Response(status, stream=SlowBody(), request=request)
 
-    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    _prepare_timed_transport(monkeypatch, httpx.MockTransport(send))
     budget = ModelCallBudget(max_attempts=2, max_elapsed_s=0.5)
     assert call(budget).error == "deadline"
-    assert closed.is_set() and len(budget.attempts) == 1
+    assert 0 < chunks < 100
+    assert closed.is_set()
+    assert len(budget.attempts) == 1
     assert budget.elapsed_s < 2
 
 
