@@ -34,6 +34,9 @@ export default defineUserConfig({
   title: 'BiliLiveCut 文档',
   description: '从直播录制、转写与高光识别，到审核出片的使用、部署与开发指南。',
   base: siteBase(),
+  head: [
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: `${siteBase()}logo.svg` }],
+  ],
   pagePatterns: pages,
   clientConfigFile: path.join(here, 'client.mjs').split(path.sep).join('/'),
   dest: path.join(here, 'dist'),
@@ -60,6 +63,9 @@ export default defineUserConfig({
   }),
   plugins: [repoLinksPlugin()],
   theme: plumeTheme({
+    logo: '/logo.svg',
+    appearance: true,
+    transition: { appearance: 'circle-clip' },
     autoFrontmatter: false,
     codeHighlighter: { langAlias: { env: 'dotenv' } },
     docsRepo: `https://github.com/${sourceRepository}`,

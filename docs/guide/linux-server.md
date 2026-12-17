@@ -6,12 +6,13 @@ Web 控制台、Bilibili 扫码登录、录制、CPU 转写与剪辑可通过无
 
 ## 系统依赖
 
-准备 Python 3.12、[uv](https://docs.astral.sh/uv/getting-started/installation/)。安装编译工具、FFmpeg 和字幕字体：
+准备 Python 3.12、[uv](https://docs.astral.sh/uv/getting-started/installation/) 和构建控制台所需的 Node.js 24。默认源码安装还需要 Rust 工具链（含 Cargo）和 C 编译器，纯 Python 安装见[原生扩展安装排错](../development/environment.md#原生扩展构建与安装排错)。安装 C 编译工具、FFmpeg 和字幕字体：
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y build-essential python3.12-dev ffmpeg fonts-noto-cjk
 ffmpeg -hide_banner -version
+ffprobe -hide_banner -version
 ffmpeg -hide_banner -filters
 ```
 

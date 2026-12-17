@@ -171,3 +171,28 @@ test('client configuration uses a portable JavaScript import path', async () => 
   assert.equal(config.clientConfigFile.includes('\\'), false)
   assert.ok(existsSync(config.clientConfigFile))
 })
+
+test('home page custom TechHome block receives dynamic repository metadata', async () => {
+  const { repoLinksPlugin, repository } = await import('./site.mjs')
+  const plugin = repoLinksPlugin()
+  const page = {
+    filePathRelative: 'docs/README.md',
+    frontmatter: { config: [{ type: 'TechHome' }] },
+  }
+  plugin.extendsPage(page)
+  assert.equal(page.frontmatter.config[0].repository, repository)
+})
+
+test('documentation theme follows system light/dark color scheme by default', async () => {
+  const { readFileSync } = await import('node:fs')
+  const configSource = readFileSync(new URL('./config.mjs', import.meta.url), 'utf8')
+  assert.match(configSource, /\bappearance:\s*true\b/)
+  assert.doesNotMatch(configSource, /\bappearance:\s*['"](?:dark|force-dark)['"]/)
+})
+
+test('plugin developer quickstart guide is registered under development routes', () => {
+  assert.equal(
+    pageRoute('docs/development/plugin-development.md'),
+    '/development/plugin-development.html',
+  )
+})

@@ -165,6 +165,11 @@ export const sections = [
       {
         text: '插件开发',
         items: [
+          [
+            'docs/development/plugin-development.md',
+            '插件开发入门',
+            '/development/plugin-development.html',
+          ],
           ['plugin/README.md', '插件接口', '/development/plugins.html'],
           [
             'docs/development/live-source-plugins.md',
@@ -330,9 +335,15 @@ export function repoLinksPlugin() {
     },
     extendsPage(page) {
       if (page.filePathRelative !== 'docs/README.md') return
-      const actions = page.frontmatter.config[0].hero.actions
-      actions.find((action) => action.text === 'GitHub').link =
-        `https://github.com/${repository}`
+      const firstBlock = page.frontmatter.config?.[0]
+      if (!firstBlock) return
+      if (firstBlock.type === 'TechHome') {
+        firstBlock.repository = repository
+        return
+      }
+      const actions = firstBlock.hero?.actions
+      const github = actions?.find((action) => action.text === 'GitHub')
+      if (github) github.link = `https://github.com/${repository}`
     },
     extendsMarkdown(md) {
       md.core.ruler.after('inline', 'bili-live-cut-repo-links', (state) => {
