@@ -395,6 +395,23 @@ def test_trusted_https_proxy_preserves_public_origin(gateway: tuple[int, list[di
 
 
 @pytest.mark.parametrize("gateway", [("127.0.0.1/32",)], indirect=True)
+def test_direct_readiness_probe_from_trusted_peer_is_not_a_proxy_request(
+    gateway: tuple[int, list[dict[str, object]]],
+) -> None:
+    port, observed = gateway
+    assert request(port, "/auth/status")[0] == 200
+    headers = observed[0]["headers"]
+    assert isinstance(headers, http.client.HTTPMessage)
+    assert headers.get_all("X-Forwarded-For") == ["127.0.0.1"]
+    assert headers.get_all("X-Forwarded-Proto") == ["http"]
+    for name in ("X-Forwarded-Proto", "X-Real-IP", "Forwarded", "X-Forwarded-Host", "X-Forwarded-For"):
+        assert request(port, "/auth/status", headers={name: ""})[0] == 400
+    assert request(port, "/auth/status", "POST")[0] == 400
+    assert request(port, "/api/check")[0] == 400
+    assert len(observed) == 1
+
+
+@pytest.mark.parametrize("gateway", [("127.0.0.1/32",)], indirect=True)
 def test_trusted_proxy_without_client_identity_is_rejected(gateway: tuple[int, list[dict[str, object]]]) -> None:
     port, observed = gateway
     assert request(port, "/api/check", headers={"X-Forwarded-Proto": "https"})[0] == 400

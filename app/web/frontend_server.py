@@ -31,6 +31,7 @@ _API_TARGET = (
     r"/(?:api|auth|review/api|collection/api)(?:/[^\x00-\x20\x7f?#\\]*)?(?:\?[^\x00-\x20\x7f#\\]*)?"
     r"|/openapi\.json(?:\?[^\x00-\x20\x7f#\\]*)?"
 )
+_FORWARDING_HEADERS = {"forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip"}
 _HOP_HEADERS = {
     "connection",
     "keep-alive",
@@ -56,11 +57,7 @@ def _request_headers(headers: http.client.HTTPMessage) -> list[tuple[str, str]]:
         len(headers.get_all(name, [])) > 1 for name in single
     ):
         raise ValueError("ambiguous request headers")
-    ignored = (
-        _HOP_HEADERS
-        | fields
-        | {"cookie", "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip"}
-    )
+    ignored = _HOP_HEADERS | fields | _FORWARDING_HEADERS | {"cookie"}
     outgoing = [(name, value) for name, value in headers.items() if name.lower() not in ignored]
     if cookies := headers.get_all("Cookie", []):
         outgoing.append(("Cookie", "; ".join(cookies)))
@@ -230,7 +227,13 @@ class FrontendHandler(BaseHTTPRequestHandler):
         trusted = any(peer in network for network in self.trusted_proxies)
         forwarded_for = self.client_address[0]
         forwarded_proto = "http"
-        if trusted:
+        # 启动器直连探活不携带代理信息，管理请求仍须提供有效的客户端身份。
+        direct_probe = (
+            self.command == "GET"
+            and target == "/auth/status"
+            and not any(name in self.headers for name in _FORWARDING_HEADERS)
+        )
+        if trusted and not direct_probe:
             forwarded = ",".join(self.headers.get_all("X-Forwarded-For", []))
             proto = self.headers.get("X-Forwarded-Proto", "http")
             try:
