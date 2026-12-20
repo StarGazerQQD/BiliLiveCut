@@ -16,8 +16,10 @@ from app.core.paths import resolve_storage_path, session_raw_dir
 from app.db.entities import AppSetting, LiveRoom, RawSegment, RecordingSchedule, RecordingSession
 from app.db.session import get_session
 from app.recording import intents
+from app.recording.recorder import Recorder
 from app.recording.recovery import recover_pending_recordings
 from app.recording.segments import register_segment
+from app.recording.source_location import SegmentCoverage
 from app.recording.writer_ownership import SessionWriter
 from app.sources.rooms import register_room, room_source
 from app.web.services import rooms
@@ -36,6 +38,40 @@ async def seed_execution() -> tuple[int, int, str, SessionWriter]:
         writer = SessionWriter.create(session_raw_dir(session.id))
         intents.bind_session(db, session.id, room.id, intent.generation, writer.identity)
         return room.id, session.id, intent.generation, writer
+
+
+async def test_live_segments_use_csv_clock_across_rescan_and_reconnect(runtime: RuntimeSource, video: Path) -> None:
+    room_id, session_id, _, writer = await seed_execution()
+    directory = session_raw_dir(session_id)
+    with get_session() as db:
+        recorder = Recorder(room_source(db.get(LiveRoom, room_id)), room_id)
+    recorder._session_id = session_id
+    prefix = "part000_0123456789ab_"
+    listing = directory / f"{prefix}segments.csv"
+    first = datetime(2026, 1, 1, tzinfo=UTC)
+    try:
+        for index, mtime in enumerate((1, 9, 12)):
+            path = directory / f"{prefix}{index:05d}.ts"
+            path.write_bytes(video.read_bytes())
+            os.utime(path, (first.timestamp() + mtime,) * 2)
+            with listing.open("a", encoding="utf-8", newline="") as stream:
+                offset = 0.000001 if index < 2 else 0.5
+                csv.writer(stream).writerow([path.name, index + offset, index + 1 + offset])
+            await recorder._scan_orphan_segments(listing, directory, prefix=prefix)
+        reconnect = directory / "part003_abcdef123456_00000.ts"
+        reconnect.write_bytes(video.read_bytes())
+        os.utime(reconnect, (first.timestamp() + 30,) * 2)
+        await recorder._register_segment(f"{reconnect.name},0,1", directory)
+        with get_session() as db:
+            rows = db.exec(select(RawSegment).order_by(RawSegment.seq)).all()
+            assert len(rows) == 4
+            assert rows[0].end_ts == rows[1].start_ts
+            assert rows[2].start_ts - rows[1].end_ts == timedelta(microseconds=499999)
+            assert rows[3].start_ts.replace(tzinfo=UTC) == first + timedelta(seconds=29)
+            window = SegmentCoverage(session_id, rows, first).renderable_range(rows[1])
+            assert window == (rows[0].start_ts, rows[1].end_ts)
+    finally:
+        writer.close()
 
 
 async def test_settlement_requires_last_writer_exit_and_preserves_only_adopted_media(

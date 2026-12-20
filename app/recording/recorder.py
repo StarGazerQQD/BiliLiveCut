@@ -62,6 +62,7 @@ from app.plugins.live_source import (
 )
 from app.recording import intents
 from app.recording.danmaku import DanmakuCapture
+from app.recording.segments import SegmentTimeline, register_segment, segment_offsets
 from app.recording.session_storage import bind_new_storage
 from app.recording.stream_failover import StreamFailover
 from app.recording.stream_race import StreamAttempt, StreamRace, active_media_size
@@ -160,7 +161,8 @@ class Recorder:
         self._storage_identity: str | None = None
         self._locations = RecordingStorage()
         self._seq = 0  # 跨重连累加的全局片段序号
-        self._paths: set[str] = set()  # 已登记片段路径缓存(避免每次查全表)
+        self._paths: dict[str, datetime | None] = {}
+        self._timeline = SegmentTimeline()
         self._tail_registration_pending = False
         self._danmaku: DanmakuCapture | None = None
         self._active_process: asyncio.subprocess.Process | None = None
@@ -374,7 +376,8 @@ class Recorder:
         """
         self._emit_state(SessionStatus.STARTING)
         self._seq = 0  # 每次 run() 重新开始片段计数
-        self._paths = set()  # 重置路径缓存
+        self._paths.clear()
+        self._timeline = SegmentTimeline()
         self._stream_failover.reset()
         out_dir = (
             self._locations.session_dir(self._session_id, Path(settings.storage_root))
@@ -1225,23 +1228,18 @@ class Recorder:
             logger.debug("清单引用的文件暂不存在,跳过: {}", file_path)
             return
 
-        # 去重:同一文件不重复登记。
-        if str(file_path) in self._registered_paths():
-            return
-
-        try:
-            start_off = float(parts[1])
-            end_off = float(parts[2])
-            duration = max(0.0, end_off - start_off)
-        except (IndexError, ValueError):
+        offsets = segment_offsets(parts)
+        if offsets is None:
             # 强停可能截断清单，退出后由探测恢复真实时长。
             return
-
-        if not math.isfinite(duration) or duration <= 0:
+        duration = (offsets[1] - offsets[0]).total_seconds()
+        clock_offsets = offsets if end_ts is None else None
+        if str(file_path) in self._registered_paths():
+            self._timeline.observe(file_path, self._paths[str(file_path)], clock_offsets)
             return
-        now = end_ts or datetime.fromtimestamp(file_path.stat().st_mtime, UTC)
-        size = file_path.stat().st_size
-        from app.recording.segments import register_segment
+        stat = file_path.stat()
+        now = end_ts or self._timeline.end_time(file_path, offsets, datetime.fromtimestamp(stat.st_mtime, UTC))
+        size = stat.st_size
 
         with get_session() as db:
             if db.get_bind().dialect.name == "sqlite":
@@ -1254,14 +1252,14 @@ class Recorder:
                 ended_at=now,
                 size=size,
             )
+        self._paths[str(file_path)] = segment.end_ts
+        self._timeline.observe(file_path, segment.end_ts, clock_offsets)
         if not created:
-            self._paths.add(str(file_path))
             return
 
         add_recording_hours(duration / 3600)
         self._seq = max(self._seq, segment.seq + 1)
         self._attempt_media_seconds += duration
-        self._paths.add(str(file_path))  # 更新内存缓存,避免后续反复查表
         self._mark_stable_recording()
         logger.info(
             "片段已登记 seq={} size={}KB dur={:.1f}s -> {}",
@@ -1277,10 +1275,10 @@ class Recorder:
             except Exception as exc:  # noqa: BLE001 — 下游异常不应中断录制
                 logger.error("下游回调失败 seg={}: {}", segment.id, exc)
 
-    def _registered_paths(self) -> set[str]:
-        """返回当前会话已登记片段的路径集合(首次查询后缓存于内存,避免每段查全表)。
+    def _registered_paths(self) -> dict[str, datetime | None]:
+        """按已登记路径缓存结束时间，供重扫清单时恢复时钟。
 
-        :returns: 已登记文件路径字符串集合。
+        :returns: 已登记文件路径和结束时间的映射。
         """
         if self._paths:
             return self._paths
@@ -1289,7 +1287,7 @@ class Recorder:
         with get_session() as db:
             rows = db.exec(select(RawSegment).where(RawSegment.session_id == self._session_id)).all()
         self._seq = max(self._seq, max((row.seq + 1 for row in rows), default=0))
-        self._paths = {str(resolve_storage_path(row.file_path)) for row in rows}
+        self._paths = {str(resolve_storage_path(row.file_path)): row.end_ts for row in rows}
         return self._paths
 
     # ------------------------------------------------------------------ #

@@ -7,7 +7,7 @@ import math
 import os
 import re
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from loguru import logger
@@ -22,19 +22,21 @@ from app.db.entities import LiveRoom, RawSegment, RecordingSession, SessionStatu
 from app.db.session import get_session
 from app.recording import intents
 from app.recording.danmaku_journal import drain_journal
-from app.recording.segments import register_segment
+from app.recording.segments import SegmentTimeline, register_segment, segment_offsets
 from app.recording.session_storage import OWNER_PREFIX, get_locations, session_identity
 from app.recording.writer_ownership import SessionWriter
 
 
-def _attempt_files(attempt: intents.RecordingAttempt, directory: Path) -> tuple[list[Path], list[str]]:
+def _attempt_files(
+    attempt: intents.RecordingAttempt, directory: Path
+) -> tuple[dict[Path, tuple[timedelta, timedelta] | None], list[str]]:
     if (
         resolve_storage_path(attempt.directory) != directory
         or resolve_storage_path(attempt.segment_list).parent != directory
     ):
         raise ValueError("持久录制线路与当前场次目录不一致")
     pattern = re.compile(rf"{re.escape(attempt.prefix)}[0-9]{{5,}}\.ts")
-    files: set[Path] = set()
+    files: dict[Path, tuple[timedelta, timedelta] | None] = {}
     errors = []
     listing = resolve_storage_path(attempt.segment_list)
     if listing.exists():
@@ -48,11 +50,13 @@ def _attempt_files(attempt: intents.RecordingAttempt, directory: Path) -> tuple[
                     if candidate.resolve().parent != directory or not pattern.fullmatch(candidate.name):
                         errors.append(f"清单含不属于已接纳线路的路径：{listing.name}")
                         continue
-                    files.add(candidate)
+                    files[candidate] = segment_offsets(row)
             except (csv.Error, UnicodeError):
                 errors.append(f"清单解析失败，保留原文件：{listing.name}")
-    files.update(path for path in directory.glob(f"{attempt.prefix}*.ts") if pattern.fullmatch(path.name))
-    return sorted(files), errors
+    for path in directory.glob(f"{attempt.prefix}*.ts"):
+        if pattern.fullmatch(path.name):
+            files.setdefault(path, None)
+    return files, errors
 
 
 @media_operation()
@@ -87,10 +91,11 @@ def recover_owned_recording(
         owner = db.get(AppSetting, f"{OWNER_PREFIX}{record.session_id}")
         if owner and session_identity(directory) != owner.value:
             raise ValueError("原片目录不可用或场次身份不符，已保留待恢复记录")
-        registered = {
-            str(resolve_storage_path(value))
-            for value in db.exec(select(RawSegment.file_path).where(RawSegment.session_id == record.session_id)).all()
-        }
+        rows = db.exec(
+            select(RawSegment.file_path, RawSegment.end_ts).where(RawSegment.session_id == record.session_id)
+        )
+        registered = {resolve_storage_path(path): end for path, end in rows}
+    timeline = SegmentTimeline()
     errors = list(record.recovery_errors)
     after = record.recovery_after
     processed = 0
@@ -98,7 +103,9 @@ def recover_owned_recording(
     for index, attempt in enumerate(record.attempts):
         paths, failures = _attempt_files(attempt, directory)
         errors.extend(failure for failure in failures if failure not in errors)
-        for path in paths:
+        for path, offsets in sorted(paths.items()):
+            if path in registered:
+                timeline.observe(path, registered[path], offsets)
             key = f"{index:06d}:{path.name}"
             if key <= record.recovery_after:
                 continue
@@ -110,7 +117,7 @@ def recover_owned_recording(
             if path.is_symlink() or not path.is_file() or path.resolve().parent != directory:
                 errors.append(f"尾片缺失或路径已改变：{path.name}")
                 continue
-            canonical = str(path.resolve())
+            canonical = path.resolve()
             if canonical in registered:
                 continue
             before = path.stat()
@@ -123,22 +130,27 @@ def recover_owned_recording(
             if not math.isfinite(duration) or duration <= 0 or width <= 0 or height <= 0:
                 errors.append(f"尾片不可播放，原文件已保留：{path.name}")
                 continue
+            ended_at = datetime.fromtimestamp(before.st_mtime, UTC)
+            if offsets is not None:
+                duration = (offsets[1] - offsets[0]).total_seconds()
+                ended_at = timeline.end_time(path, offsets, ended_at)
             with get_session() as db:
                 if db.get_bind().dialect.name == "sqlite":
                     db.connection().exec_driver_sql("BEGIN IMMEDIATE")
                 if _identity(path.stat()) != _identity(before):
                     raise ValueError(f"尾片登记前文件被修改：{path.name}")
-                _, created = register_segment(
+                segment, created = register_segment(
                     db,
                     record.session_id,
                     path,
                     duration=duration,
-                    ended_at=datetime.fromtimestamp(before.st_mtime, UTC),
+                    ended_at=ended_at,
                     size=before.st_size,
                 )
             if created:
                 add_recording_hours(duration / 3600)
-            registered.add(canonical)
+            registered[canonical] = segment.end_ts
+            timeline.observe(canonical, segment.end_ts, offsets)
         if pending:
             break
     with get_session(operation="recording_settlement") as db:

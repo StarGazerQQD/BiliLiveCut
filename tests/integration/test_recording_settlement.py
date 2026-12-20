@@ -6,6 +6,7 @@ import os
 import sqlite3
 import sys
 from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -338,7 +339,9 @@ async def test_tail_registration_is_bounded_and_required_even_after_terminal_sta
         assert intents.load_execution(db, session_id).recovery_after.endswith("00019.ts")
     assert service.scan() == [session_id]
     with get_session() as db:
-        assert len(db.exec(select(RawSegment)).all()) == 21
+        segments = db.exec(select(RawSegment).order_by(RawSegment.seq)).all()
+        assert len(segments) == 21
+        assert all(previous.end_ts == following.start_ts for previous, following in pairwise(segments))
         assert intents.load_execution(db, session_id).settled
         assert intents.load_execution(db, session_id).recovery_after == ""
 
