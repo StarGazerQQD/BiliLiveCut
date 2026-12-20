@@ -16,29 +16,40 @@ from sqlalchemy.exc import StatementError
 
 # ── 脱敏模式 ──────────────────────────────────────────────────────
 
-_COOKIE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"(SESSDATA=)[^;]*(;?)", re.IGNORECASE), r"\1***\2"),
-    (re.compile(r"(bili_jct=)[^;]*(;?)", re.IGNORECASE), r"\1***\2"),
-    (re.compile(r"(DedeUserID=)[^;]*(;?)", re.IGNORECASE), r"\1***\2"),
-    (re.compile(r"(buvid3=)[^;]*(;?)", re.IGNORECASE), r"\1***\2"),
-    (re.compile(r"(buvid4=)[^;]*(;?)", re.IGNORECASE), r"\1***\2"),
-    (re.compile(r"(dedeuserid_ckmd5=)[^;]*(;?)", re.IGNORECASE), r"\1***\2"),
-    (re.compile(r"(sid=)[^;]*(;?)", re.IGNORECASE), r"\1***\2"),
-]
+# 按完整字段名匹配，避免下划线阻断词边界，同时保留 token_count、room_key 等普通字段。
+_PREFIX = r"(?:[a-z0-9_-]*[_-])?"
+_CREDENTIAL = rf"{_PREFIX}(?:password|passwd|pwd|secret|token|api[_-]?key|signature)"
+_HEADER = rf"(?:{_PREFIX}cookie|(?:proxy-)?authorization)"
+_QUOTED = r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"""
+_COOKIE_NAME = r"(?:SESSDATA|bili_jct|DedeUserID|buvid3|buvid4|dedeuserid_ckmd5|sid)"
+_FIELD_PATTERNS = tuple(
+    re.compile(
+        rf"""(?<![\w-])(["']?{name}["']?[ \t]*[:=][ \t]*)(?P<value>{_QUOTED}|["'][^\r\n]*|{plain})""",
+        re.IGNORECASE,
+    )
+    for name, plain in (
+        (_HEADER, r"[^\r\n]+"),
+        (_COOKIE_NAME, r"[^;\r\n]+"),
+        (_CREDENTIAL, r"\S+"),
+    )
+)
+
+
+def _mask_field(match: re.Match[str]) -> str:
+    """保留引号，确保二次脱敏时仍能区分相邻字段与整行请求头。"""
+    value = match["value"]
+    quote = value[0] if len(value) > 1 and value[0] in "\"'" and value[-1] == value[0] else ""
+    return f"{match[1]}{quote}***{quote}"
+
 
 _API_KEY_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    # key=... 或 KEY=... 或 api_key=... 等
-    (re.compile(r"(\b(?:api[_-]?key|apikey|key)\s*=\s*)(\S+)", re.IGNORECASE), r"\1***"),
+    (re.compile(r"(\bkey\s*=\s*)(\S+)", re.IGNORECASE), r"\1***"),
     # sk-... (OpenAI 风格的 API key)
     (re.compile(r"\b(?:sk-|hf_)[a-zA-Z0-9_-]{4,}"), "<redacted-key>"),
-    # Bearer token / Authorization header
-    (re.compile(r"(Authorization:\s*Bearer\s+)(\S+)", re.IGNORECASE), r"\1***"),
-    (re.compile(r"(Authorization:\s*Basic\s+)(\S+)", re.IGNORECASE), r"\1***"),
 ]
 
 _PASSWORD_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"(\b(?:password|passwd|pwd|secret)\s*[:=]\s*)(\S+)", re.IGNORECASE), r"\1***"),
-    (re.compile(r"(--(?:password|passwd|pwd|secret)\s+)(\S+)", re.IGNORECASE), r"\1***"),
+    (re.compile(rf"(--{_CREDENTIAL}\s+)(?:{_QUOTED}|\S+)", re.IGNORECASE), r"\1***"),
 ]
 
 _URL_TOKEN_PATTERNS: list[tuple[re.Pattern[str], str]] = [
@@ -66,9 +77,8 @@ def sanitize_text(text: str) -> str:
         return text
 
     result = text
-
-    for pattern, replacement in _COOKIE_PATTERNS:
-        result = pattern.sub(replacement, result)
+    for pattern in _FIELD_PATTERNS:
+        result = pattern.sub(_mask_field, result)
 
     for pattern, replacement in _API_KEY_PATTERNS:
         result = pattern.sub(replacement, result)
@@ -118,21 +128,6 @@ def sanitize_diagnostic(text: str, *, secrets: Iterable[str] = (), limit: int = 
         return f"<host:{host or 'unknown'}>"
 
     text = re.sub(r"(?i)\b(?:https?|wss?|rtmps?|socks5h?)://[^\s<>\"']+", host_only, text)
-    text = re.sub(
-        r"""(?i)(["']?\b(?:cookie|set-cookie|authorization|proxy-authorization|token|access_token|api[_-]?key|password|passwd|secret|signature|SESSDATA|bili_jct)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')""",
-        r"\1<redacted>",
-        text,
-    )
-    text = re.sub(
-        r"(?im)\b(cookie|set-cookie|authorization|proxy-authorization)\s*[:=][^\r\n]*",
-        r"\1: <redacted>",
-        text,
-    )
-    text = re.sub(
-        r"(?i)\b(token|access_token|api[_-]?key|password|passwd|secret|signature)\s*[:=]\s*[^\s,;]+",
-        r"\1=<redacted>",
-        text,
-    )
     return sanitize_text(text)[:limit]
 
 
