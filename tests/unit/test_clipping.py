@@ -187,8 +187,8 @@ def test_build_audio_filter() -> None:
     assert "silenceremove" not in af
     assert af.endswith("asetpts=PTS-STARTPTS")
     af2 = _build_audio_filter(ClipOptions(loudnorm=False, remove_silence=True))
-    assert "silenceremove" in af2
-    assert "areverse" in af2
+    assert "silenceremove" not in af2
+    assert "areverse" not in af2
     assert af2.endswith("asetpts=PTS-STARTPTS")
     assert _build_audio_filter(ClipOptions(loudnorm=False, remove_silence=False)) == "asetpts=PTS-STARTPTS"
 

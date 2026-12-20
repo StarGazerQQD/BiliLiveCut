@@ -130,6 +130,9 @@ def render_input_fingerprint(db: Session, task: SegmentTask, options: ClipOption
         "segments": segment_values,
         "options": asdict(options),
     }
+    if options.remove_silence:
+        # 旧成片只裁音频，不能复用到音画共用时间窗的渲染任务。
+        data["silence_trim_version"] = 2
     if options.subtitle and segments:
         data["transcripts"] = [
             _snapshot(row)

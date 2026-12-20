@@ -291,6 +291,97 @@ def test_mixed_audio_never_publishes_a_shortened_clip(
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("audio_kind", ["tone", "silent", "short_silent"])
+def test_silence_trim_shares_clip_clock_and_persists_real_bounds(
+    temp_db: None, tmp_path: Path, audio_kind: str
+) -> None:
+    start = datetime(2026, 11, 1)
+    source = tmp_path / "storage" / "raw" / "sync.mp4"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    video = "color=black:s=160x120:r=25:d=7,drawbox=color=white:t=fill:enable='between(t,2,5)'"
+    tone = audio_kind == "tone"
+    audio = {
+        "tone": "aevalsrc='if(between(t,2,5),0.5*sin(440*2*PI*t),0)':d=7",
+        "silent": "anullsrc=d=7",
+        "short_silent": "anullsrc=d=3",
+    }[audio_kind]
+    subprocess.run(
+        [
+            settings.ffmpeg_path,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            video,
+            "-f",
+            "lavfi",
+            "-i",
+            audio,
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            str(source),
+        ],
+        check=True,
+        timeout=30,
+    )
+    with get_session() as db:
+        db.add(LiveRoom(id=1, room_id=12, input_url="sync"))
+        db.add(RecordingSession(id=1, room_id=1, started_at=start))
+        db.add(
+            RawSegment(
+                id=1,
+                session_id=1,
+                seq=0,
+                file_path=to_storage_relative(source),
+                start_ts=start,
+                end_ts=start + timedelta(seconds=7),
+                duration_s=7,
+            )
+        )
+        db.add(
+            HighlightCandidate(
+                id=1,
+                session_id=1,
+                peak_ts=start + timedelta(seconds=3),
+                start_ts=start + timedelta(seconds=0.5),
+                end_ts=start + timedelta(seconds=6.5),
+                dedup_hash="sync",
+                status="approved",
+            )
+        )
+        db.flush()
+        db.add(HighlightEvent(candidate_id=1, session_id=1, segment_id=1))
+    opts = ClipOptions(video_encoder="cpu", loudnorm=False, remove_silence=True)
+    target = tmp_path / "worker.mp4"
+    result = core.render_clip_to_file(1, target, opts)
+    first, last = (1.8, 5.2) if tone else (0.5, 6.5)
+    assert (datetime.fromisoformat(result["start_ts"]) - start).total_seconds() == pytest.approx(first, abs=0.05)
+    assert (datetime.fromisoformat(result["end_ts"]) - start).total_seconds() == pytest.approx(last, abs=0.05)
+    clip = produce_clip(1, opts, render_variants=True)
+    assert clip.duration_s == pytest.approx(last - first, abs=0.1)
+    with get_session() as db:
+        variants = db.exec(select(ClipVariant)).all()
+        assert {v.variant_type for v in variants} >= {"single", "archive", "compressed"}
+        for variant in variants:
+            assert variant.start_ts == datetime.fromisoformat(result["start_ts"])
+            assert variant.end_ts == datetime.fromisoformat(result["end_ts"])
+            assert variant.duration_s == pytest.approx(last - first, abs=0.1)
+    if tone:
+        cmd = [settings.ffmpeg_path, "-v", "error", "-i", str(target)]
+        frames = subprocess.check_output(
+            cmd + ["-vf", "scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo", "-"], timeout=30
+        )
+        pcm = subprocess.check_output(cmd + ["-ar", "8000", "-ac", "1", "-f", "s16le", "-"], timeout=30)
+        flash = np.flatnonzero(np.frombuffer(frames, dtype=np.uint8) > 180)[0] / 25
+        beep = np.flatnonzero(np.abs(np.frombuffer(pcm, dtype="<i2")) > 2000)[0] / 8000
+        assert flash == pytest.approx(0.2, abs=0.06)
+        assert beep == pytest.approx(flash, abs=0.05)
+
+
+@pytest.mark.integration
 @pytest.mark.matrix
 @pytest.mark.parametrize("first_audio", [True, False])
 @pytest.mark.parametrize("profile", ["balanced", "eco"])

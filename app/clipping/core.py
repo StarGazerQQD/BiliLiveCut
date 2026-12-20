@@ -24,7 +24,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -224,10 +224,72 @@ def _checked_render(path: Path, expected: float) -> tuple[float, int, int]:
     return seconds, width, height
 
 
+def _clip_window(
+    concat_list: Path,
+    options: ClipOptions,
+    base: datetime,
+    start: datetime,
+    end: datetime,
+    cancel_check: Callable[[], bool] | None,
+) -> tuple[datetime, datetime, float, float]:
+    """仅探测已验证窗口的首尾静音，所有轨道和派生版本共用实际边界。"""
+    offset = max(0.0, (start - _as_utc_naive(base)).total_seconds())
+    duration = (end - start).total_seconds()
+    original = start, end, offset, duration
+    if not options.remove_silence or duration <= 2:
+        return original
+    cmd, sound, graph = _clip_input(concat_list, options, None, cancel_check, loglevel="info")
+    # 混合音轨会给无声视频补静音，不能把这些画面当作可删除的空白。
+    if not sound or graph:
+        return original
+    bounds = f"start={offset:.6f}:duration={duration:.6f}"
+    cmd += [
+        "-nostats",
+        "-progress",
+        "pipe:1",
+        "-vn",
+        "-sn",
+        "-dn",
+        "-map",
+        "0:a:0",
+        "-af",
+        f"asetpts=PTS-STARTPTS,atrim={bounds},asetpts=PTS-STARTPTS,silencedetect=n=-40dB:d=0.3",
+        "-f",
+        "null",
+        "-",
+    ]
+    result = run_cancellable(cmd, capture_output=True, timeout=600, cancel_check=cancel_check)
+    diagnostic = result.stderr.decode("utf-8", errors="replace")
+    if result.returncode:
+        kind = classify_ffmpeg_error(result.returncode, diagnostic)
+        raise RuntimeError(f"首尾静音探测失败 [{kind.name}]，退出码 {result.returncode}")
+    # 音轨提前结束时，末尾没有样本，不能将静音探测的结束标记当作声音起点。
+    progress = re.findall(rb"(?m)^out_time_us=(\d+)", result.stdout)
+    if not progress or int(progress[-1]) < round(duration * 1_000_000) - 1000:
+        return original
+    left, right = 0.0, duration
+    quiet_start: float | None = None
+    marker = r"(?m)^\[(?:Parsed_)?silencedetect(?:_\d+)? @ [^\]]+\] silence_(start|end): (\S+)"
+    for edge, value in re.findall(marker, diagnostic):
+        if edge == "start":
+            quiet_start = float(value)
+        elif quiet_start is not None:
+            quiet_end = float(value)
+            if quiet_start <= 0.001:
+                left = max(0.0, quiet_end - 0.2)
+            if quiet_end >= duration - 0.001:
+                right = min(duration, quiet_start + 0.2)
+            quiet_start = None
+    if right - left < 2:
+        return original
+    actual_start = start + timedelta(seconds=left)
+    actual_end = start + timedelta(seconds=right)
+    return actual_start, actual_end, offset + left, (actual_end - actual_start).total_seconds()
+
+
 def _build_audio_filter(options: ClipOptions) -> str:
     """构造音频滤镜链。
 
-    * ``silenceremove``:去掉首尾静默。配合 ``areverse`` 处理尾部。
     * ``loudnorm``:EBU R128 响度标准化(I=-16 LUFS 为流媒体常用目标)。
     * ``asetpts``:把首个保留音频采样归零，避免 TS 的 AAC 预滚污染 MP4 起点。
 
@@ -235,10 +297,6 @@ def _build_audio_filter(options: ClipOptions) -> str:
     :returns: 逗号连接的音频滤镜串;无滤镜时为空字符串。
     """
     filters: list[str] = []
-    if options.remove_silence:
-        # 去头部静默,再反转去尾部静默,最后反转回来。
-        sr = "silenceremove=start_periods=1:start_silence=0.2:start_threshold=-40dB"
-        filters += [sr, "areverse", sr, "areverse"]
     if options.loudnorm:
         filters.append("loudnorm=I=-16:TP=-1.5:LRA=11")
     # MPEG-TS 中音频和视频通常不会从完全相同的 PTS 起步。输出 MP4 前必须在
@@ -891,14 +949,14 @@ def render_clip_to_file(
     base_ts = segments[0].start_ts
     if base_ts is None:
         raise ValueError(f"原始片段 {segments[0].id} 缺少 start_ts,无法计算裁剪偏移。")
-    cut_offset = max(0.0, (resolved_start_ts - _as_utc_naive(base_ts)).total_seconds())
-    raw_duration = (resolved_end_ts - resolved_start_ts).total_seconds()
-    duration = max(2.0, min(raw_duration, float(options.max_duration_s)))
-    peak_rel = max(0.0, (peak_ts - resolved_start_ts).total_seconds())
 
     with tempfile.TemporaryDirectory(prefix="blc_clip_") as tmp:
         work_dir = _P(tmp)
         concat_list = _write_concat_list(segments, work_dir, cancellation_requested)
+        resolved_start_ts, resolved_end_ts, cut_offset, duration = _clip_window(
+            concat_list, options, base_ts, resolved_start_ts, resolved_end_ts, cancellation_requested
+        )
+        peak_rel = min(duration, max(0.0, (peak_ts - resolved_start_ts).total_seconds()))
 
         srt_path: _P | None = None
         if options.subtitle:
@@ -918,10 +976,10 @@ def render_clip_to_file(
             danmaku_path=danmaku_path,
             cancel_check=cancellation_requested,
         )
-        _checked_render(output_path, raw_duration)
+        _checked_render(output_path, duration)
         peak_rel += _attach_title_cards(candidate_id, output_path, options, cancel_check=cancellation_requested)
 
-    real_duration, width, height = _checked_render(output_path, raw_duration)
+    real_duration, width, height = _checked_render(output_path, duration)
 
     # 封面 (best-effort)
     cover_path = output_path.parent / f"{output_path.stem}.jpg"
@@ -1063,9 +1121,6 @@ def _prepare_clip(
     base_ts = segments[0].start_ts
     if base_ts is None:
         raise ValueError(f"原始片段 {segments[0].id} 缺少 start_ts,无法计算裁剪偏移。")
-    cut_offset = max(0.0, (resolved_start_ts - _as_utc_naive(base_ts)).total_seconds())
-    duration = (resolved_end_ts - resolved_start_ts).total_seconds()
-    peak_rel = max(0.0, (peak_ts - resolved_start_ts).total_seconds())
 
     output_stem = f"clip_{candidate_id}{_normalize_output_suffix(output_suffix)}"
     out_path = output_root / f"{output_stem}.mp4"
@@ -1076,6 +1131,10 @@ def _prepare_clip(
     with tempfile.TemporaryDirectory(prefix="blc_clip_") as tmp:
         work_dir = Path(tmp)
         concat_list = _write_concat_list(segments, work_dir, cancel_check)
+        resolved_start_ts, resolved_end_ts, cut_offset, duration = _clip_window(
+            concat_list, options, base_ts, resolved_start_ts, resolved_end_ts, cancel_check
+        )
+        peak_rel = min(duration, max(0.0, (peak_ts - resolved_start_ts).total_seconds()))
 
         srt_path: Path | None = None
         if options.subtitle or render_variants:
@@ -1150,6 +1209,9 @@ def _prepare_clip(
                 cancel_check=cancel_check,
                 variants=variants,
             )
+            for variant in variants:
+                variant.start_ts = resolved_start_ts
+                variant.end_ts = resolved_end_ts
         else:
             _report_progress(progress_callback, 90, "审核版本已完成")
 
@@ -1371,9 +1433,11 @@ def _clip_input(
     options: ClipOptions,
     fallback_main_file: Path | None,
     cancel_check: Callable[[], bool] | None,
+    *,
+    loglevel: str = "error",
 ) -> tuple[list[str], bool, str]:
     """同构素材走清单，混合音轨逐段归零并按原时长补静音。"""
-    cmd = [settings.ffmpeg_path, "-hide_banner", "-loglevel", "error"]
+    cmd = [settings.ffmpeg_path, "-hide_banner", "-loglevel", loglevel]
     segment_paths: list[Path] = []
     if concat_list.is_file():
         for raw_line in concat_list.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -1430,9 +1494,7 @@ def _single_clip_input(
     cancel_check: Callable[[], bool] | None,
 ) -> tuple[list[str], bool]:
     cmd, sound, graph = _clip_input(concat_list, options, None, cancel_check)
-    # 补出的静音对应真实画面，不能单独裁掉音轨首尾。
-    effective = replace(options, remove_silence=False) if graph else options
-    af, vf = _clip_filters(effective, srt_path, cut_offset, duration, danmaku_path)
+    af, vf = _clip_filters(options, srt_path, cut_offset, duration, danmaku_path)
     cmd += ["-t", f"{duration:.3f}"]
     if graph:
         cmd += ["-filter_complex", f"{graph};[jv]{vf}[v];[ja]{af}[a]", "-map", "[v]", "-map", "[a]"]
@@ -1461,8 +1523,7 @@ def _build_single_pass_variants_filtergraph(
     video, audio = ("[jv]", "[ja]") if input_graph else ("[0:v]", "[0:a]")
 
     if has_audio:
-        effective = replace(options, remove_silence=False) if input_graph else options
-        audio_chain = f"{audio}asetpts=PTS-STARTPTS,atrim={bounds},{_build_audio_filter(effective)}"
+        audio_chain = f"{audio}asetpts=PTS-STARTPTS,atrim={bounds},{_build_audio_filter(options)}"
         if n > 1:
             audio_chain += f",asplit={n}" + "".join(f"[a{i}]" for i in range(n))
         else:
