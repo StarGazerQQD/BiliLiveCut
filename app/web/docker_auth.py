@@ -133,7 +133,7 @@ async def dispatch(
     store: AuthStore,
     reviewers: dict[str, str],
     csrf_check: Callable[[Request], bool],
-    reviewer_allowed: Callable[[str], bool],
+    reviewer_allowed: Callable[[str, str], bool],
 ) -> Response:
     """将 Docker 的管理接口与媒体统一放在会话或 Basic 认证之后。"""
     path = request.url.path
@@ -176,7 +176,7 @@ async def dispatch(
                     return _csrf_required()
         else:
             return _required(request)
-        if role == "reviewer" and not reviewer_allowed(path):
+        if role == "reviewer" and not reviewer_allowed(path, request.method):
             return _json({"detail": "审核员无权访问该管理接口。"}, 403)
         if request.method in _WRITES and not csrf_check(request):
             return _json({"detail": "跨站请求被拒绝。"}, 403)

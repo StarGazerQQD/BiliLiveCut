@@ -182,8 +182,14 @@ async def test_basic_api_remains_supported_and_roles_are_enforced(browser: httpx
     reviewer = "Basic " + base64.b64encode(b"editor:reviewer-password").decode()
     assert (await browser.get("/review/api/queue", headers={"Authorization": reviewer})).status_code == 200
     assert (await browser.get("/api/settings", headers={"Authorization": reviewer})).status_code == 403
+    assert (await browser.delete("/api/jobs", headers={"Authorization": reviewer})).status_code == 403
+    assert (await browser.delete("/api/jobs", headers={"Authorization": header})).status_code == 405
     await login(browser, "editor", "reviewer-password")
     assert (await browser.get("/review/api/queue")).status_code == 200
+    assert (await browser.get("/api/jobs")).status_code == 200
+    assert (await browser.post("/review/api/queue")).status_code == 403
+    assert (await browser.get("/api/jobs/example/retry")).status_code == 403
+    assert (await browser.delete("/api/clips/1/video")).status_code == 403
     assert (await browser.get("/api/settings")).status_code == 403
     assert (
         await browser.post(

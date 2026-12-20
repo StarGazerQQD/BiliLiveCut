@@ -589,7 +589,7 @@ class _AuthMiddleware(_BaseMiddleware):
                     )
                 return _JSONResponse({"detail": "认证失败"}, status_code=403)
             role = "admin" if username == "admin" else "reviewer"
-            if role == "reviewer" and not self._reviewer_path_allowed(path):
+            if role == "reviewer" and not self._reviewer_path_allowed(path, request.method):
                 return _JSONResponse({"detail": "审核员无权访问该管理接口"}, status_code=403)
             request.state.auth_user = username
             request.state.auth_role = role
@@ -605,14 +605,28 @@ class _AuthMiddleware(_BaseMiddleware):
         return await call_next(request)
 
     @staticmethod
-    def _reviewer_path_allowed(path: str) -> bool:
-        """限制审核员只能进入审核工作台和读取审核所需媒体。"""
-        if path == "/api/events" or path.startswith("/review/"):
-            return True
-        parts = path.strip("/").split("/")
-        if len(parts) >= 2 and parts[:2] == ["api", "jobs"]:
-            return True
-        return len(parts) == 4 and parts[0] == "api" and parts[1] == "clips" and parts[3] in {"video", "cover"}
+    def _reviewer_path_allowed(path: str, method: str) -> bool:
+        """逐项授权审片操作，作业归属和候选领取仍由对应接口核验。"""
+        parts = path.removeprefix("/").removesuffix("/").split("/")
+        match method, parts:
+            case "GET", ["api", "events" | "jobs"] | ["review", "queue"] | ["review", "api", "queue"]:
+                return True
+            case "GET", ["api", "jobs", job_id]:
+                return bool(job_id)
+            case "POST", ["api", "jobs", job_id, "cancel" | "retry"]:
+                return bool(job_id)
+            case "GET", ["api", "clips", clip_id, "video" | "cover"]:
+                return clip_id.isdecimal()
+            case "GET", ["review", candidate] | ["review", "api", candidate]:
+                return candidate.isdecimal()
+            case "GET", ["review", "api", candidate, "preview" | "waveform" | "model-outputs"]:
+                return candidate.isdecimal()
+            case "PUT", ["review", "api", candidate, "draft"]:
+                return candidate.isdecimal()
+            case "POST", ["review", "api", candidate, "claim" | "release" | "undo" | "adjust" | "review" | "rerender"]:
+                return candidate.isdecimal()
+            case _:
+                return False
 
 
 app.add_middleware(_AuthMiddleware)

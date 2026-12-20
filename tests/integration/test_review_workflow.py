@@ -748,6 +748,25 @@ def test_admin_can_force_take_over_claim(review_client: TestClient) -> None:
     assert takeover.json()["claim"]["claimed_by"] == "admin"
 
 
+def test_reviewer_rejects_wrong_method_and_unlisted_actions(review_client: TestClient) -> None:
+    auth = ("alice", "alice-pass")
+    with review_client as client:
+        for method, url in (
+            ("POST", "/api/events"),
+            ("PATCH", "/api/jobs/job-1"),
+            ("GET", "/api/jobs/job-1/cancel"),
+            ("DELETE", "/api/clips/1/cover"),
+            ("POST", "/review/api/1/preview"),
+            ("PUT", "/review/api/1/review"),
+            ("POST", "/review/api/1/draft"),
+            ("GET", "/review/api/audit"),
+            ("POST", "/review/api/1/unknown"),
+        ):
+            assert client.request(method, url, auth=auth).status_code == 403, (method, url)
+        assert client.get("/api/jobs/missing", auth=auth).status_code == 404
+        assert client.get("/review/api/queue", auth=auth).status_code == 200
+
+
 def test_review_queue_api_exposes_filter_counts_and_claims(review_client: TestClient) -> None:
     """审核队列 API 保留筛选和领取数据，页面由 React 提供。"""
     with review_client as client:
