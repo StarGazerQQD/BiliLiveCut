@@ -284,7 +284,9 @@ BLC_APP_ROOT、BLC_SOURCE_DIR、BLC_PORTABLE、BLC_MODELS_DIR、BLC_MODEL_CONFIG
 
 固定模型 ID/revision 来自后端目录；复核阈值使用 asr_review_risk_threshold，上传方式使用 Web 开关 biliup_enabled。历史配置项已删除，不会迁移。业务配置统一经 `/api/settings/configuration` 保存；启动端口使用独立 `/api/settings/port`，旧联合写入接口已移除。关键词词库、topic_cluster 的内部聚类常量和 danmaku_sampling 的算法常量保留代码/资料文件管理，不将所有内部常量当作可随意调节的用户配置。
 
-磁盘参数满足 critical <= min_free <= low 且告警阈值 >= min_free。自动清理默认关闭，开启后每小时检查。手动磁盘维护也可以执行清理。清理会保护活动录制、任务、媒体操作、审核草稿、重分析和未知文件。只有单独引用的原片才允许提前清理，且主片的实际剪辑范围必须覆盖整个分段，文件可读、时长足够并与登记摘要一致。缺少这些证据的历史记录沿用正常保留期。
+磁盘参数满足 critical <= min_free <= low 且告警阈值 >= min_free。自动清理默认关闭，开启后每小时检查。手动磁盘维护也可以执行清理。清理会保护活动录制、任务、媒体操作、审核草稿、重分析和未知文件。叙事剪辑草稿跨场次引用的原片、人工保留或待修正的区段、调整边界后尚无主片完整覆盖的区段，即使超过保留期也会保留。草稿无法解析时暂停本次原片清理。
+
+只有单独引用的原片才允许提前清理，且已完成主片的实际剪辑范围必须覆盖最新剪辑边界和整个分段，文件可读、时长足够并与登记摘要一致。缺少这些证据且没有其他保护条件的历史记录沿用正常保留期。
 
 biliup_config 通过上传命令模板中的 {config} 占位符使用；不猜测第三方工具的参数形式。自动入队投稿同时要求全局 auto_upload、biliup_enabled 与房间 auto_upload 开启，且候选分数达到房间 auto_publish_threshold；缺少候选或未达阈值转人工确认。
 

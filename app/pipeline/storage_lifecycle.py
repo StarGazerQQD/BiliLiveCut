@@ -28,8 +28,10 @@ from app.core.paths import clips_dir, raw_dir, resolve_storage_path, storage_pat
 if TYPE_CHECKING:
     from sqlmodel import Session
 
-    from app.db.entities import FinalClip
+    from app.clipping.narrative import CutRange
+    from app.db.entities import ClipVariant, FinalClip, HighlightCandidate, HighlightEvent
     from app.jobs.context import JobContext
+    from app.recording.source_location import SegmentCoverage
 
 
 def _safe_unlink(disk_path: str, allowed_root: Path) -> bool:
@@ -274,10 +276,77 @@ def _usable_render(path: str, digest: str, required_seconds: float) -> bool:
         return False
 
 
+def _draft_ranges(db: Session) -> dict[int, list[CutRange]]:
+    from sqlmodel import select
+
+    from app.clipping.narrative import PREFIX, NarrativeDraft
+    from app.db.entities import AppSetting
+
+    ranges: dict[int, list[CutRange]] = {}
+    query = select(AppSetting.value).where(AppSetting.key.startswith(PREFIX, autoescape=True))
+    for value in db.exec(query.execution_options(yield_per=128)):
+        for item in NarrativeDraft.model_validate_json(value).ranges:
+            ranges.setdefault(item.session_id, []).append(item)
+    return ranges
+
+
+def _protected_raw_paths(
+    coverage: SegmentCoverage,
+    drafts: list[CutRange],
+    reviews: list[tuple[HighlightEvent, HighlightCandidate]],
+    renders: list[tuple[FinalClip, ClipVariant, int | None]],
+) -> set[str] | None:
+    """按场次时钟保护所有相交原片；无法可靠定位时保留整场。"""
+    from app.analysis.timeline import datetime_epoch
+    from app.clipping.narrative import US
+    from app.db.entities import ReviewStatus
+
+    keep = ReviewStatus.KEEP_ASSETS | {
+        ReviewStatus.START_TOO_LATE,
+        ReviewStatus.END_TOO_EARLY,
+        ReviewStatus.INSUFFICIENT_CONTEXT,
+        ReviewStatus.SUBTITLE_ERROR,
+        ReviewStatus.VISUAL_ISSUE,
+    }
+    windows: list[tuple[int, int]] = []
+    owners: set[int] = set()
+    for item in drafts:
+        origin = item.origin_us if item.origin_us is not None else round(coverage.origin * US)
+        windows.append((origin + item.start_us, origin + item.end_us))
+        if item.owner is not None:
+            owners.add(item.owner)
+    covered = {variant.event_id for _, variant, _ in renders}
+    for event, candidate in reviews:
+        adjusted = event.adjusted_start_ts is not None or event.adjusted_end_ts is not None
+        if event.review_status not in keep and (not adjusted or event.id in covered):
+            continue
+        start = event.adjusted_start_ts or candidate.start_ts
+        end = event.adjusted_end_ts or candidate.end_ts
+        if not start or not end or start >= end:
+            return None
+        windows.append((round(datetime_epoch(start) * US), round(datetime_epoch(end) * US)))
+        if event.segment_id is not None:
+            owners.add(event.segment_id)
+    if not windows:
+        return set()
+    if coverage.unknown or not owners.issubset(coverage.by_id):
+        return None
+    protected = {coverage.by_id[owner].file_path for owner in owners}
+    windows.sort()
+    index = 0
+    for start_s, end_s, segment in coverage.intervals:
+        while index < len(windows) and windows[index][1] <= round(start_s * US):
+            index += 1
+        if index < len(windows) and windows[index][0] < round(end_s * US):
+            protected.add(segment.file_path)
+    return protected
+
+
 def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext | None) -> int:
     """按数据库引用清理已结束且无活动任务的原始分段，保留未知文件。"""
     from datetime import UTC, datetime, timedelta
 
+    from sqlalchemy import func
     from sqlmodel import select
 
     from app.db.entities import (
@@ -314,6 +383,11 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
 
         # Web 作业可跨场次引用媒体，活动期间保守地停止自动原始文件清理。
         if has_blocking_active_jobs(db, maintenance.token if maintenance else None):
+            return 0
+        try:
+            draft_ranges = _draft_ranges(db)
+        except ValidationError:
+            logger.warning("无法解析叙事剪辑草稿，暂停本次原片清理")
             return 0
         protected_values = {
             value for value in db.exec(select(FinalClip.file_path).execution_options(yield_per=512)) if value
@@ -374,11 +448,11 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
             from app.web.services.review_workflow import claim_state, has_review_draft
 
             review_events = db.exec(
-                select(HighlightEvent)
+                select(HighlightEvent, HighlightCandidate)
                 .join(HighlightCandidate, HighlightEvent.candidate_id == HighlightCandidate.id)
                 .where(HighlightCandidate.session_id == recording.id)
             ).all()
-            if any(has_review_draft(event.features_json) or claim_state(event)["active"] for event in review_events):
+            if any(has_review_draft(event.features_json) or claim_state(event)["active"] for event, _ in review_events):
                 continue
             segments = db.exec(select(RawSegment).where(RawSegment.session_id == recording.id)).all()
             coverage = SegmentCoverage(recording.id, segments, recording.started_at)
@@ -400,8 +474,16 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
                     ClipVariant.file_path == FinalClip.file_path,
                     ClipVariant.variant_type == ClipVariantType.SINGLE,
                     ClipVariant.render_status == RenderStatus.DONE,
+                    ClipVariant.start_ts
+                    <= func.coalesce(HighlightEvent.adjusted_start_ts, HighlightCandidate.start_ts),
+                    ClipVariant.end_ts >= func.coalesce(HighlightEvent.adjusted_end_ts, HighlightCandidate.end_ts),
+                    FinalClip.status.in_(["generated", "ready", "published"]),
                 )
             ).all()
+            protected = _protected_raw_paths(coverage, draft_ranges.get(recording.id, []), review_events, usable_clips)
+            if protected is None:
+                continue
+            protected_values.update(protected)
             for segment in segments:
                 rendered_paths: list[tuple[str, str, float]] = []
                 if (
@@ -419,8 +501,7 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
                         rendered_paths = [
                             (clip.file_path, clip.content_hash, (variant.end_ts - variant.start_ts).total_seconds())
                             for clip, variant, owner in usable_clips
-                            if clip.status in {"generated", "ready", "published"}
-                            and clip.created_at <= clip_cutoff
+                            if clip.created_at <= clip_cutoff
                             and clip.content_hash
                             and variant.start_ts is not None
                             and variant.start_ts <= segment.start_ts

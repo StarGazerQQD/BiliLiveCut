@@ -104,6 +104,41 @@ def test_disk_settings_reach_running_recording_guard(temp_db: None, monkeypatch:
         assert storage_lifecycle.should_stop_recording() is True
 
 
+@pytest.mark.parametrize("draft_state", ["saved", "damaged"])
+def test_raw_cleanup_checks_cross_session_draft_ranges(temp_db: None, draft_state: str) -> None:
+    from app.clipping.narrative import CutRange, NarrativeDraft, narrative_key, save_draft
+    from app.core.paths import raw_dir
+    from app.db.entities import AppSetting, LiveRoom, RawSegment, RecordingSession
+    from app.db.session import get_session
+    from app.pipeline.storage_lifecycle import cleanup_old_raw_files
+
+    start = datetime.now(UTC) - timedelta(days=30)
+    files = [raw_dir() / f"part{i}.ts" for i in range(3)]
+    with get_session() as db:
+        db.add(LiveRoom(id=1, room_id=12, input_url="draft"))
+        for sid in (1, 2):
+            db.add(RecordingSession(id=sid, room_id=1, started_at=start, ended_at=start, status="stopped"))
+        for i, path in enumerate(files):
+            path.write_bytes(b"source")
+            db.add(
+                RawSegment(
+                    session_id=2,
+                    seq=i,
+                    file_path=str(path),
+                    start_ts=start + timedelta(seconds=10 * i),
+                    end_ts=start + timedelta(seconds=10 * (i + 1)),
+                )
+            )
+        db.flush()
+        if draft_state == "damaged":
+            db.add(AppSetting(key=narrative_key(1), value="{"))
+        else:
+            item = CutRange(session_id=2, start_us=10_000_000, end_us=21_000_000, label="跨段")
+            save_draft(db, 1, None, NarrativeDraft(revision=0, ranges=[item]))
+    assert cleanup_old_raw_files() == int(draft_state == "saved")
+    assert [p.exists() for p in files] == [draft_state == "damaged", True, True]
+
+
 @pytest.mark.parametrize("trimmed", [False, True])
 def test_early_cleanup_checks_persisted_render_interval(temp_db: None, trimmed: bool) -> None:
     from sqlmodel import select
@@ -171,7 +206,23 @@ def test_early_cleanup_checks_persisted_render_interval(temp_db: None, trimmed: 
 
 
 @pytest.mark.parametrize(
-    "output_state", ["usable", "missing", "rejected", "partial", "short", "empty", "legacy", "shared", "replaced"]
+    "output_state",
+    [
+        "usable",
+        "missing",
+        "rejected",
+        "partial",
+        "short",
+        "empty",
+        "legacy",
+        "shared",
+        "replaced",
+        "hold",
+        "end_too_early",
+        "subtitle_error",
+        "expanded_left",
+        "expanded_right",
+    ],
 )
 def test_completed_clip_delay_changes_raw_retention(temp_db: None, tmp_path: Path, output_state: str) -> None:
     import hashlib
@@ -232,6 +283,12 @@ def test_completed_clip_delay_changes_raw_retention(temp_db: None, tmp_path: Pat
         _synthesize_video(clip_path, width=160, height=120, duration_s=duration, with_audio=True)
         digest = hashlib.sha1(clip_path.read_bytes()).hexdigest()
         event = HighlightEvent(candidate_id=candidate.id, session_id=recording.id, segment_id=segment.id)
+        if output_state in {"hold", "end_too_early", "subtitle_error"}:
+            event.review_status = output_state
+        if output_state == "expanded_left":
+            event.adjusted_start_ts = old - timedelta(seconds=1)
+        if output_state == "expanded_right":
+            event.adjusted_end_ts = candidate.end_ts + timedelta(seconds=1)
         db.add(event)
         db.flush()
         if output_state != "legacy":
