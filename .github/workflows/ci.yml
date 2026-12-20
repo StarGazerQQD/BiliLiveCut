@@ -56,8 +56,11 @@ jobs:
       - name: Install frontend dependencies
         run: npm --prefix frontend ci
 
-      - name: Install pre-commit
-        run: python -m pip install pre-commit==4.7.0
+      - name: Install quality and source distribution tools
+        run: python -m pip install pre-commit==4.7.0 "setuptools>=84.2.1" build wheel "check-manifest>=0.51"
+
+      - name: Validate source manifest
+        run: python -m check_manifest --no-build-isolation --ignore ".cursor/*,.cursor/rules/*,.dockerignore"
 
       - name: Cache hook environments
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

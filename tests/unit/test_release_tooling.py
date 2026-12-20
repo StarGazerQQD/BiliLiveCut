@@ -465,19 +465,21 @@ def test_release_gate_audits_portable_runtime_locks() -> None:
     assert '"scripts/audit_portable_runtime_locks.py"' in source
 
 
-def test_source_manifest_job_installs_declared_backend() -> None:
+@pytest.mark.parametrize(("workflow", "job"), [("release.yml", "build-sdist"), ("ci.yml", "lint")])
+def test_source_manifest_job_installs_declared_backend(workflow: str, job: str) -> None:
     """禁用构建隔离的 source manifest 校验必须显式预装声明的 setuptools 构建后端。"""
-    release_workflow = yaml.safe_load(
-        (run_ruff.REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    spec = yaml.safe_load((run_ruff.REPO_ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8"))
+    steps = spec["jobs"][job]["steps"]
+    install_step = next(
+        step for step in steps if "pip install" in step.get("run", "") and "check-manifest" in step["run"]
     )
-    steps = release_workflow["jobs"]["build-sdist"]["steps"]
-    install_step = next(step for step in steps if step.get("name") == "Install build tools")
+    validate = next(step for step in steps if step.get("name") == "Validate source manifest")
 
+    assert steps.index(install_step) < steps.index(validate)
+    assert not validate.get("continue-on-error", False)
     assert '"setuptools>=84.2.1"' in install_step["run"]
     assert "Cython" not in install_step["run"]
-    assert "--no-build-isolation" in next(
-        step["run"] for step in steps if step.get("name") == "Validate source manifest"
-    )
+    assert "--no-build-isolation" in validate["run"]
 
 
 def test_direct_setup_builds_install_declared_backend_requirements() -> None:

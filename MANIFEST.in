@@ -36,7 +36,7 @@ prune tools/native/cython
 prune docs/node_modules
 include docs/package.json
 include docs/package-lock.json
-recursive-include docs/.vuepress *.mjs *.css
+recursive-include docs/.vuepress *.mjs *.css *.vue *.svg
 prune docs/.vuepress/.cache
 prune docs/.vuepress/.temp
 prune docs/.vuepress/dist

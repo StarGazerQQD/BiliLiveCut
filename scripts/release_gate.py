@@ -5,7 +5,7 @@
   1. release_audit (完整审计)
   2. version_consistency (版本一致性)
   3. Portable runtime lock audit
-  4. 共用 pre-commit 质量检查
+  4. 源码包清单与共用 pre-commit 质量检查
   5. Payload 构建 + Manifest/ZIP 契约验证
   6. Portable production provisioning 编排测试
   7. 主线全部测试
@@ -115,6 +115,17 @@ def main() -> int:  # noqa: D103
     )
 
     # ── Step 4: 与提交及 CI 共用轻量质量检查 ──
+    all_ok &= _run(
+        [
+            sys.executable,
+            "-m",
+            "check_manifest",
+            "--no-build-isolation",
+            "--ignore",
+            ".cursor/*,.cursor/rules/*,.dockerignore",
+        ],
+        desc="4/9 source manifest",
+    )
     all_ok &= _run(
         [sys.executable, "-m", "pre_commit", "run", "--all-files", "--show-diff-on-failure"],
         desc="4/9 pre-commit quality checks",
