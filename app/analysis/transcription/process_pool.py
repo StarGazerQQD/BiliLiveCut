@@ -67,20 +67,46 @@ def _send(connection: Connection, payload: dict[str, Any]) -> None:
     connection.send_bytes(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
 
 
-def _send_request(connection: Connection, request: dict[str, Any]) -> None:
+def _send_request(connection: Connection, request: dict[str, Any], report: Callable[[dict[str, Any]], None]) -> None:
+    """只发送子进程已准备接收的一帧，期间持续向监管线程转交控制消息。"""
     pcm = request.pop("pcm16", None)
     if pcm is None:
         _send(connection, request)
         return
-    if not isinstance(pcm, bytes) or len(pcm) != request["audio_evidence"]["sample_count"] * 2:
+    count = request["audio_evidence"]["sample_count"]
+    if type(count) is not int or count <= 0 or not isinstance(pcm, bytes) or len(pcm) != count * 2:
         raise ValueError("ASR PCM 请求与样本数不符")
     _send(connection, {**request, "pcm16_frames": True})
     view = memoryview(pcm)
-    for offset in range(0, len(view), _PCM_FRAME_BYTES):
-        connection.send_bytes(view[offset : offset + _PCM_FRAME_BYTES])
+    offset = 0
+    while offset < len(view):
+        message = _receive(connection)
+        kind = message.get("kind")
+        if kind == "idle_models":
+            report(message)
+            continue
+        if message.get("request_id") != request["request_id"]:
+            raise ValueError("ASR PCM 请求编号不匹配")
+        if kind == "error":
+            report(message)
+            return
+        if kind in {"progress", "diagnostic", "device_failure", "metric"}:
+            report(message)
+            continue
+        size = min(_PCM_FRAME_BYTES, len(view) - offset)
+        if (
+            kind != "ready_for_pcm"
+            or type(message.get("offset")) is not int
+            or type(message.get("size")) is not int
+            or message["offset"] != offset
+            or message["size"] != size
+        ):
+            raise ValueError("ASR PCM 帧请求无效")
+        connection.send_bytes(view[offset : offset + size])
+        offset += size
 
 
-def _read_pcm(connection: Connection, request: dict[str, Any]) -> NormalizedAudioBuffer:
+def _read_pcm(connection: Connection, request: dict[str, Any], emit: Callable[..., None]) -> NormalizedAudioBuffer:
     from app.analysis.transcription.audio_normalization import AudioEvidence, pcm16_buffer
 
     evidence = AudioEvidence(**request["audio_evidence"])
@@ -88,6 +114,7 @@ def _read_pcm(connection: Connection, request: dict[str, Any]) -> NormalizedAudi
     raw = bytearray()
     while remaining > 0:
         size = min(remaining, _PCM_FRAME_BYTES)
+        emit("ready_for_pcm", offset=len(raw), size=size)
         frame = connection.recv_bytes(maxlength=size)
         if len(frame) != size:
             raise ValueError("ASR PCM 帧不完整")
@@ -249,7 +276,7 @@ def _asr_child(connection: Connection) -> None:
                         request["audio_path"],
                         request.get("initial_prompt"),
                         checkpoint=checkpoint,
-                        memory_audio=_read_pcm(connection, request) if in_memory else None,
+                        memory_audio=_read_pcm(connection, request, emit) if in_memory else None,
                     )
                     result.metadata["audio_transport"] = "pcm16" if in_memory else "wav"
                     result.metadata.setdefault("audio_evidence", request["audio_evidence"])
@@ -316,7 +343,7 @@ def _slot_io(slot: _Slot) -> None:
             except queue.Empty:
                 pass
             else:
-                _send_request(slot.connection, request)
+                _send_request(slot.connection, request, slot.incoming.put)
             if slot.connection.poll(0.05):
                 slot.incoming.put(_receive(slot.connection))
     except (OSError, EOFError, ValueError, RuntimeError) as exc:

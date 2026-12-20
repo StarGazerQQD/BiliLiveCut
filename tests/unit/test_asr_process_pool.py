@@ -51,6 +51,17 @@ def sdk_process(connection: Connection) -> None:
         def send(kind: str, request_id: str = request["request_id"], **kwargs: object) -> None:
             connection.send_bytes(json.dumps({"kind": kind, "request_id": request_id, **kwargs}).encode())
 
+        if mode in {"before_pcm", "after_first_frame", "wrong_offset"}:
+            if mode == "wrong_offset":
+                send("ready_for_pcm", offset=1, size=256 * 1024)
+                connection.recv_bytes()
+            elif mode == "after_first_frame":
+                send("ready_for_pcm", offset=0, size=256 * 1024)
+                assert connection.recv_bytes() == b"\xff" * (256 * 1024)
+            # 反向控制消息大于管道容量，验证父进程没有等待下一帧写完才读错误。
+            send("progress", stage="audio_validated", models=[{"model_id": "x" * (512 * 1024)}])
+            send("error", error="invalid device", retryable=False, models=[])
+            continue
         if mode == "model_status":
             models = [{"model_id": "example-model", "active_users": 1}]
             send("progress", stage="inference_call", models=models)
@@ -125,6 +136,55 @@ def request(**context: object) -> dict[str, object]:
 
 def no_cancel() -> None:
     pass
+
+
+def _pcm_request(mode: str) -> dict[str, object]:
+    samples = 2 * 1024 * 1024
+    return {
+        **request(mode=mode),
+        "pcm16": b"\xff\xff" * samples,
+        "audio_path": "memory.wav",
+        "audio_evidence": {
+            "sample_count": samples,
+            "sample_rate": 16000,
+            "duration_s": samples / 16000,
+            "rms": 1 / 32768,
+            "peak": 1 / 32768,
+        },
+    }
+
+
+@pytest.mark.parametrize("mode", ["before_pcm", "after_first_frame"])
+def test_pcm_pipe_propagates_permanent_error_under_backpressure(mode: str) -> None:
+    pool = ASRProcessPool(sdk_process)
+    try:
+        with pytest.raises(RemoteASRError, match="invalid device") as error:
+            pool.execute(_pcm_request(mode), timeout_s=15, check_cancelled=no_cancel)
+        assert not error.value.retryable
+        assert pool.execute(request(), timeout_s=15, check_cancelled=no_cancel)["result"]["text"] == "ok"
+    finally:
+        pool.shutdown(0)
+
+
+def test_pcm_pipe_rejects_request_for_wrong_offset() -> None:
+    pool = ASRProcessPool(sdk_process)
+    try:
+        with pytest.raises(RuntimeError, match="ASR IPC failed") as error:
+            pool.execute(_pcm_request("wrong_offset"), timeout_s=15, check_cancelled=no_cancel)
+        assert isinstance(error.value.__cause__, ValueError)
+        assert "PCM" in str(error.value.__cause__)
+    finally:
+        pool.shutdown(0)
+
+
+def test_real_child_rejects_invalid_pcm_checkpoint_before_audio_transfer() -> None:
+    pool = ASRProcessPool()
+    try:
+        invalid = {**_pcm_request("checkpoint"), "checkpoint_enabled": True, "remote_chunks": [{"index": -1}]}
+        with pytest.raises(RemoteASRError, match="RemoteChunk"):
+            pool.execute(invalid, timeout_s=30, check_cancelled=no_cancel)
+    finally:
+        pool.shutdown(0)
 
 
 def test_real_sdk_process_crash_has_distinct_recovery_error() -> None:
