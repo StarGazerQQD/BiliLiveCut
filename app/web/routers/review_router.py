@@ -942,7 +942,7 @@ async def submit_review(
     :param reason: 审核原因/备注。
     :returns: 操作结果。
     """
-    from app.web.services.background_jobs import web_job_manager
+    from app.web.services.background_jobs import job_for_viewer, web_job_manager
 
     decision, reason, render_identity, actor = await run_sync(
         partial(_submit_review_sync, candidate_id, request, payload)
@@ -956,6 +956,7 @@ async def submit_review(
             owner=actor,
             dedup_key=f"candidate-render:{candidate_id}",
         )
+        job = job_for_viewer(job, request)
     return {"status": decision, "reason": reason, "job": job}
 
 
@@ -1140,7 +1141,7 @@ async def rerender_clip(candidate_id: int, request: Request) -> dict:
     :param candidate_id: 候选 id。
     :returns: 新的 clip 信息或状态。
     """
-    from app.web.services.background_jobs import web_job_manager
+    from app.web.services.background_jobs import job_for_viewer, web_job_manager
 
     event_id, start_ts, end_ts, source_label, actor, identity = await run_sync(
         partial(_prepare_rerender, candidate_id, request)
@@ -1161,7 +1162,7 @@ async def rerender_clip(candidate_id: int, request: Request) -> dict:
     )
     return {
         "status": "accepted",
-        "job": job,
+        "job": job_for_viewer(job, request),
         "version": job["payload"]["version"],
         "start_ts": job["payload"]["start_ts"],
         "end_ts": job["payload"]["end_ts"],

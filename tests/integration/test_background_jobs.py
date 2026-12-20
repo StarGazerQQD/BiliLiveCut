@@ -540,7 +540,13 @@ def test_reviewer_can_only_read_own_job(temp_db: None, monkeypatch: pytest.Monke
         status="succeeded",
         progress=100,
         message="done",
-        result={},
+        result={
+            "candidate_id": 1,
+            "clip_id": 8,
+            "version": "review-current",
+            "file_path": "C:/host-only/clip.mp4",
+            "variants": [{"file_path": "/host-only/variant.mp4"}],
+        },
         started_at=now,
         finished_at=now,
     )
@@ -552,13 +558,21 @@ def test_reviewer_can_only_read_own_job(temp_db: None, monkeypatch: pytest.Monke
     main._rate_buckets.clear()
     with TestClient(main.app) as client:
         own = client.get("/api/jobs/owned-job", auth=("alice", "alice-pass"))
+        listed = client.get("/api/jobs", auth=("alice", "alice-pass"))
         other = client.get("/api/jobs/owned-job", auth=("bob", "bob-pass"))
         admin = client.get("/api/jobs/owned-job", auth=("admin", "admin-pass"))
     main._rate_buckets.clear()
 
     assert own.status_code == 200
+    assert listed.status_code == 200
+    expected = {"candidate_id": 1, "clip_id": 8, "version": "review-current"}
+    assert own.json()["result"] == expected
+    assert [job["result"] for job in listed.json()["jobs"]] == [expected]
+    assert "host-only" not in own.text + listed.text
     assert other.status_code == 403
     assert admin.status_code == 200
+    assert admin.json()["result"] == payload["result"]
+    assert get_job("owned-job") == payload
 
 
 @pytest.mark.parametrize(

@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from app.db.job_store import get_job, list_jobs
 from app.web.contracts import WebJobItem, WebJobListResponse
-from app.web.services.background_jobs import web_job_manager
+from app.web.services.background_jobs import job_for_viewer, web_job_manager
 from app.web.services.review_workflow import review_actor
 
 router = APIRouter()
@@ -19,7 +19,8 @@ def get_jobs(request: Request, limit: int = 100, mine: bool = False) -> dict[str
     """列出后台作业；审核员只能看到自己的作业。"""
     actor, role = review_actor(request)
     owner = actor if mine or role != "admin" else None
-    return {"jobs": list_jobs(limit=limit, owner=owner), "actor": actor, "role": role}
+    jobs = [job_for_viewer(job, request) for job in list_jobs(limit=limit, owner=owner)]
+    return {"jobs": jobs, "actor": actor, "role": role}
 
 
 @router.get("/jobs/{job_id}", response_model=WebJobItem)
@@ -31,7 +32,7 @@ def get_job_detail(job_id: str, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="作业不存在")
     if role != "admin" and job.get("owner") != actor:
         raise HTTPException(status_code=403, detail="无权查看其他用户的作业")
-    return job
+    return job_for_viewer(job, request)
 
 
 @router.post("/jobs/{job_id}/cancel", response_model=WebJobItem)
@@ -39,7 +40,8 @@ def cancel_job(job_id: str, request: Request) -> dict[str, Any]:
     """请求取消排队或运行中的后台作业。"""
     actor, role = review_actor(request)
     try:
-        return web_job_manager.cancel(job_id, actor, is_admin=role == "admin")
+        job = web_job_manager.cancel(job_id, actor, is_admin=role == "admin")
+        return job_for_viewer(job, request)
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
@@ -52,7 +54,8 @@ async def retry_job(job_id: str, request: Request) -> dict[str, Any]:
     actor, role = review_actor(request)
     try:
         await web_job_manager.start()
-        return await web_job_manager.retry(job_id, actor, is_admin=role == "admin")
+        job = await web_job_manager.retry(job_id, actor, is_admin=role == "admin")
+        return job_for_viewer(job, request)
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
