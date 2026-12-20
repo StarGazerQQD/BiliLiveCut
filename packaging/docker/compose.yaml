@@ -47,6 +47,8 @@ services:
       context: ../..
       dockerfile: frontend/Dockerfile
     image: bili-live-cut-frontend:latest
+    environment:
+      FRONTEND_TRUSTED_PROXY_IPS: "${FRONTEND_TRUSTED_PROXY_IPS:-}"
     networks:
       default:
         ipv4_address: *frontend_ip

@@ -132,26 +132,17 @@ X-Forwarded-* 来源；代理与服务看到的 Origin 必须一致，否则修�
 
 默认前端按直接 HTTP 入口配置，主动覆盖来访的转发头。外层 TLS 代理通过 HTTP 连接前端时，需要为该部署单独配置可信来源，否则后端会看到 HTTP，导致 HTTPS Origin 校验失败。
 
-复制当前 `frontend/nginx.conf` 为部署专用配置，在现有 `server` 块之前加入下面的 `http` 级指令。将示例地址 `192.0.2.10/32` 替换为前端实际看到的 TLS 代理来源地址，两个位置须一致，不能填写所有客户端网段。
+在仓库根目录运行 Compose 前，将下方的示例地址换成前端实际看到的 TLS 代理地址。多个代理 IP 或 CIDR 以逗号分隔。更新配置后重新创建前端容器。
 
-```nginx
-set_real_ip_from 192.0.2.10/32;
-real_ip_header X-Forwarded-For;
-real_ip_recursive on;
-geo $realip_remote_addr $blc_trusted_tls_proxy {
-    default 0;
-    192.0.2.10/32 1;
-}
-map "$blc_trusted_tls_proxy:$http_x_forwarded_proto" $blc_request_scheme {
-    default $scheme;
-    "1:https" https;
-    "1:http" http;
-}
+```bash
+export FRONTEND_TRUSTED_PROXY_IPS=192.0.2.10/32
+docker compose -f packaging/docker/compose.yaml up --build -d --wait
+docker compose -f packaging/docker/compose.yaml exec frontend nginx -t
 ```
 
-在该副本的所有 API `location` 中，将 `proxy_set_header X-Forwarded-Proto $scheme;` 改为 `proxy_set_header X-Forwarded-Proto $blc_request_scheme;`。保留 `Host $http_host`、`X-Forwarded-For $remote_addr` 和清空 `X-Real-IP` 的规则。外层代理必须覆盖来访的 X-Forwarded-For 与 X-Forwarded-Proto，传入实际来源、单个 `https` 值和原始 Host；不要转发用户自行声明的协议。
+外层代理必须覆盖来访的 `X-Forwarded-For` 与 `X-Forwarded-Proto`，传入实际来源、单个 `https` 值和原始 Host。Nginx 使用连接对端判断协议是否可信，逐跳确定客户端地址。留空时忽略外层转发头，无需自行挂载配置文件。先前挂载过旧版配置的部署应先移除该挂载。
 
-把该完整副本只读挂载到前端容器 `/etc/nginx/conf.d/default.conf`，部署前执行 `nginx -t`。若 Docker Desktop 或 NAT 让代理和普通来访请求呈现同一个原始来源地址，应先将前端入口限制为仅 TLS 代理可访问，不能把共享地址直接当作可信代理。重建后通过真实 HTTPS 入口验证 `/auth/status`、登录和修改请求，确认 Cookie 带 Secure、同源修改成功、跨源修改被拒绝。此配置不使用 `FRONTEND_TRUSTED_PROXY_IPS`，该环境变量只作用于 Python 前端。
+若 Docker Desktop 或 NAT 让代理和普通来访请求呈现同一个原始来源地址，应先将前端入口限制为仅 TLS 代理可访问，不能把共享地址直接当作可信代理。重建后通过真实 HTTPS 入口验证 `/auth/status`、登录和修改请求，确认 Cookie 带 Secure、同源修改成功、跨源修改被拒绝。
 
 指令语义见 Nginx 官方 [realip](https://nginx.org/en/docs/http/ngx_http_realip_module.html)、[geo](https://nginx.org/en/docs/http/ngx_http_geo_module.html) 与 [map](https://nginx.org/en/docs/http/ngx_http_map_module.html) 文档。
 

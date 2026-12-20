@@ -47,7 +47,9 @@ def main() -> int:
         except HTTPError as exc:
             return exc.code
 
-    def start(name: str, *, initialize: bool = False) -> str:
+    frontend_ip = "127.0.0.1" if args.host_network else "172.30.247.3"
+
+    def start(name: str, *, initialize: bool = False, behind_frontend: bool = False) -> str:
         containers.append(name)
         network = ["--network", "host"] if args.host_network else ["--publish", "127.0.0.1::8000"]
         command = ["blc", "backend", "--host", "127.0.0.1", "--port", "8000"] if args.host_network else []
@@ -62,6 +64,7 @@ def main() -> int:
             "--name",
             name,
             *network,
+            *(["--env", f"FORWARDED_ALLOW_IPS={frontend_ip}"] if behind_frontend else []),
             "--env",
             "ADMIN_PASSWORD=" if initialize else "ADMIN_PASSWORD",
             "--env",
@@ -98,15 +101,62 @@ def main() -> int:
             time.sleep(1)
         raise RuntimeError("容器 Web 服务在 120 秒内没有就绪。")
 
+    def verify_forwarding(name: str, url: str) -> None:
+        docker("exec", name, "nginx", "-t")
+        # 从容器回环地址模拟已受信的 TLS 入口。用非 JSON 请求验证来源检查，不创建真实会话。
+        for origin, expected in (("https://console.example", "415"), ("https://other.example", "403")):
+            result = docker(
+                "exec",
+                name,
+                "curl",
+                "--noproxy",
+                "*",
+                "--max-time",
+                "10",
+                "-sS",
+                "-o",
+                "/dev/null",
+                "-w",
+                "%{http_code}",
+                "-H",
+                "Host: console.example",
+                "-H",
+                f"Origin: {origin}",
+                "-H",
+                "X-Forwarded-Proto: https",
+                "-H",
+                "X-Forwarded-For: 198.51.100.42",
+                "--data",
+                "x",
+                "http://127.0.0.1:8080/auth/login",
+            )
+            assert result.stdout == expected, (origin, result.stdout)
+        if not args.host_network:
+            headers = {
+                "Host": "console.example",
+                "Origin": "https://console.example",
+                "X-Forwarded-Proto": "https",
+                "X-Forwarded-For": "198.51.100.43",
+            }
+            try:
+                with build_opener(ProxyHandler({})).open(
+                    Request(url + "/auth/login", data=b"x", headers=headers), timeout=10
+                ) as response:
+                    raise AssertionError(f"非受信来源获得意外响应 {response.status}")
+            except HTTPError as exc:
+                assert exc.code == 403, exc.code
+        logs = docker("logs", name)
+        assert "198.51.100.42" in logs.stdout and "198.51.100.43" not in logs.stdout
+
     def start_frontend(backend: str) -> str:
         name = prefix + "-frontend"
         containers.append(name)
         if args.host_network:
             network = ["--network", "host", "--add-host", "app:127.0.0.1"]
         else:
-            docker("network", "create", network_name)
+            docker("network", "create", "--subnet", "172.30.247.0/24", network_name)
             docker("network", "connect", "--alias", "app", network_name, backend)
-            network = ["--network", network_name, "--publish", "127.0.0.1::8080"]
+            network = ["--network", network_name, "--ip", frontend_ip, "--publish", "127.0.0.1::8080"]
         docker(
             "run",
             "--detach",
@@ -117,6 +167,8 @@ def main() -> int:
             "--security-opt",
             "no-new-privileges",
             *network,
+            "--env",
+            "FRONTEND_TRUSTED_PROXY_IPS=127.0.0.1/32, ::1/128",
             args.frontend_image,
         )
         port = "8080" if args.host_network else docker("port", name, "8080/tcp").stdout.strip().rsplit(":", 1)[1]
@@ -132,6 +184,7 @@ def main() -> int:
                 ):
                     assert request(url + "/assets/missing-smoke.js") == 404
                     assert docker("exec", name, "id", "-u").stdout.strip() == "101"
+                    verify_forwarding(name, url)
                     for package, minimum in {
                         "brotli-libs": "1.2.1-r0",
                         "musl": "1.2.6-r3",
@@ -377,7 +430,7 @@ def main() -> int:
         )
         docker("stop", "--time", "60", second)
         third = prefix + "-initialized"
-        url = start(third, initialize=True)
+        start(third, initialize=True, behind_frontend=True)
         url = start_frontend(third)
         logs = docker("logs", third)
         code = re.findall(r"仅可使用一次）：([\w-]+)", logs.stdout + logs.stderr)[-1]

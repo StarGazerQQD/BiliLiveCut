@@ -46,6 +46,7 @@ recursive-include frontend *.json *.ts *.tsx *.css *.html *.js *.mjs *.svg *.md
 include frontend/e2e/source-location.mp4
 include frontend/Dockerfile
 include frontend/nginx.conf
+include frontend/15-trusted-proxy.sh
 include frontend/.oxlintrc.json
 prune frontend/node_modules
 prune frontend/dist
