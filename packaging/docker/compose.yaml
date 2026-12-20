@@ -30,7 +30,7 @@ services:
     environment:
       # 覆盖为容器内路径(优先级高于 .env)。
       DOCKER_AUTH_ENABLED: "true"
-      FORWARDED_ALLOW_IPS: "*"
+      FORWARDED_ALLOW_IPS: &frontend_ip "${BLC_DOCKER_NETWORK_PREFIX:-172.30.247}.3"
       STORAGE_ROOT: /data
       DATABASE_URL: sqlite:////data/blc.db
       PLUGIN_DIR: /data/plugins
@@ -47,6 +47,9 @@ services:
       context: ../..
       dockerfile: frontend/Dockerfile
     image: bili-live-cut-frontend:latest
+    networks:
+      default:
+        ipv4_address: *frontend_ip
     restart: unless-stopped
     depends_on:
       app:
@@ -56,3 +59,9 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: "${BLC_DOCKER_NETWORK_PREFIX:-172.30.247}.0/24"

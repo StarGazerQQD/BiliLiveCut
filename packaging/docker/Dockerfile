@@ -106,6 +106,7 @@ ENV LD_LIBRARY_PATH=/opt/ffmpeg/lib \
     PYTHONUNBUFFERED=1 \
     APP_ENV=prod \
     DOCKER_AUTH_ENABLED=true \
+    FORWARDED_ALLOW_IPS=127.0.0.1,::1 \
     STORAGE_ROOT=/data \
     DATABASE_URL=sqlite:////data/blc.db \
     PLUGIN_DIR=/data/plugins \

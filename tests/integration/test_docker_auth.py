@@ -73,6 +73,52 @@ async def test_login_cookie_and_state_do_not_leak_password(browser: httpx.AsyncC
     assert (await browser.get("/")).headers["cache-control"] == "no-store"
 
 
+@pytest.mark.parametrize("deployment", ["compose", "direct", "single-proxy"])
+async def test_docker_forwarding_only_trusts_configured_peer(
+    temp_db: None, auth_store: AuthStore, monkeypatch: pytest.MonkeyPatch, deployment: str
+) -> None:
+    import uvicorn
+    import yaml
+
+    from app.web import main
+
+    docker = Path(__file__).resolve().parents[2] / "packaging/docker"
+    gateway = "192.0.2.7"
+    if deployment == "compose":
+        config = yaml.safe_load((docker / "compose.yaml").read_text(encoding="utf-8"))
+        services = config["services"]
+        trusted = services["app"]["environment"]["FORWARDED_ALLOW_IPS"]
+        assert trusted == services["frontend"]["networks"]["default"]["ipv4_address"]
+        assert trusted.endswith(".3")
+        assert config["networks"]["default"]["ipam"]["config"][0]["subnet"] == trusted[:-1] + "0/24"
+        trusted = trusted.replace("${BLC_DOCKER_NETWORK_PREFIX:-172.30.247}", "192.0.2")
+        gateway = "192.0.2.3"
+    elif deployment == "direct":
+        trusted = "127.0.0.1,::1"
+        assert f"FORWARDED_ALLOW_IPS={trusted} " in (docker / "Dockerfile").read_text(encoding="utf-8")
+    else:
+        trusted = gateway + "/32"
+
+    monkeypatch.setenv("FORWARDED_ALLOW_IPS", trusted)
+    monkeypatch.setattr(main, "_DOCKER_AUTH", auth_store)
+    server = uvicorn.Config(main.app, log_config=None, access_log=False, lifespan="off", ws="none")
+    server.load()
+    headers = {"Origin": "https://console.example", "X-Forwarded-Proto": "https", "X-Forwarded-For": "198.51.100.9"}
+    for peer in (gateway, "192.0.2.56"):
+        transport = httpx.ASGITransport(app=server.loaded_app, client=(peer, 42100))
+        async with httpx.AsyncClient(transport=transport, base_url="http://console.example") as client:
+            payload = {"username": "admin", "password": PASSWORD}
+            result = await client.post("/auth/login", headers=headers, json=payload)
+            if peer == gateway and deployment != "direct":
+                assert result.status_code == 200 and "Secure" in result.headers["set-cookie"]
+            else:
+                assert result.status_code == 403 and "set-cookie" not in result.headers
+            other = await client.post(
+                "/auth/login", headers=headers | {"Origin": "https://other.example"}, json=payload
+            )
+            assert other.status_code == 403 and "set-cookie" not in other.headers
+
+
 async def test_https_session_cookie_is_secure(browser: httpx.AsyncClient) -> None:
     response = await browser.post(
         "https://127.0.0.1/auth/login",

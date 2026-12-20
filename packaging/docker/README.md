@@ -16,7 +16,9 @@ docker build -t bili-live-cut:latest -f "$BLC_DOCKER_CONTEXT/packaging/docker/Do
 
 Compose 同时构建后端 `app` 和前端 `frontend`。浏览器访问宿主机 `8000`，由 Nginx 提供 React 静态页面，并同源代理 API 和媒体到仅在容器网络暴露的 `app:8000`。前端镜像在构建阶段使用 Node.js 24，运行阶段只有 Nginx；后端保持 FastAPI，不返回业务页面。
 
-不要额外发布后端 8000 端口。`FORWARDED_ALLOW_IPS=*` 仅用于这个封闭的后端网络，让认证与限流取得前端传递的真实来源；后端单独对外发布时必须收紧可信代理配置。自配 HTTPS 入口时，应让后端接收到正确的 Host、Origin 与协议，保持认证 Cookie 和 CSRF 校验一致。
+不要额外发布后端 8000 端口。Compose 后端只信任前端容器的固定地址，默认在 `172.30.247.0/24` 网络使用 `172.30.247.3`。若该网段已占用，在启动 Compose 的终端设置 `BLC_DOCKER_NETWORK_PREFIX` 为可用私有网段的前三段，例如 `172.29.246`。升级已有部署时先停止并移除旧容器和旧网络（`docker compose -f packaging/docker/compose.yaml down`，请先结束录制，保留挂载目录和卷），再运行下方的启动命令。
+
+单独运行后端镜像时默认仅信任回环地址。若由网桥上的 HTTPS 代理直连后端，给代理分配固定地址，并在 `docker run` 中用 `-e FORWARDED_ALLOW_IPS=192.0.2.7/32` 指定后端实际看到的代理地址，示例地址须替换。仅允许该代理访问后端，保留外部 Host，覆盖客户端提供的 `X-Forwarded-For` 和 `X-Forwarded-Proto`，分别传递真实客户端 IP 和 `https`。不要信任整个网桥或填入 `*`。这些参数属于容器部署环境，请勿写入应用的 `.env`。
 
 ## 构建成本与资源占用
 
