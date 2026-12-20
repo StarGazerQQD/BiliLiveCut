@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 from app.recording.library_rebuild import LibraryRebuild
 from app.web.services import clips as clips_service
@@ -29,6 +29,24 @@ class WebPortRequest(BaseModel):
     web_port: int
 
 
+class MissingSubmissionConfirmation(BaseModel):
+    """确认已人工核实指定成片和投稿次数。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    clip_id: int = Field(gt=0)
+    publish_generation: int = Field(ge=0)
+    confirmed: StrictBool
+
+    @field_validator("confirmed")
+    @classmethod
+    def check_confirmation(cls, value: bool) -> bool:
+        """拒绝未勾选的确认请求。"""
+        if not value:
+            raise ValueError("必须先核实平台未收稿")
+        return value
+
+
 router = APIRouter()
 
 
@@ -47,6 +65,7 @@ from app.web.contracts import (  # noqa: E402
     JobOnlyResponse,
     NotificationItem,
     SettingsOverviewResponse,
+    StatusResponse,
     UploadTaskItem,
 )
 
@@ -126,6 +145,21 @@ async def enqueue_upload(clip_id: int, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+@router.post("/uploads/{task_id}/confirm-not-received", response_model=StatusResponse)
+def confirm_not_received(task_id: int, req: MissingSubmissionConfirmation, request: Request) -> dict[str, str]:
+    """人工确认平台未收稿，仅允许管理员操作。"""
+    from app.web.services.review_workflow import review_actor
+
+    actor, role = review_actor(request)
+    if role != "admin":
+        raise HTTPException(status_code=403, detail="只有管理员可以确认平台未收稿")
+    try:
+        publishing_service.confirm_not_received(task_id, req.clip_id, req.publish_generation, actor)
+    except clips_service.ClipConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"status": "failed_permanent"}
+
+
 @router.post("/uploads/{task_id}/retry", response_model=JobAcceptedResponse)
 async def retry_upload(task_id: int, request: Request) -> dict[str, Any]:
     """把上传重试提交到后台作业。"""
@@ -134,6 +168,8 @@ async def retry_upload(task_id: int, request: Request) -> dict[str, Any]:
     actor, _ = review_actor(request)
     try:
         return await clips_service.submit_upload_retry(task_id, actor)
+    except clips_service.ClipConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail="上传任务不存在") from exc
 

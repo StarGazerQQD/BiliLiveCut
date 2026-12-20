@@ -41,13 +41,14 @@ PUBLISH_TASK_STAGES: tuple[str, ...] = (
     TaskStatus.AWAITING_PUBLISH_CONFIRMATION,
 )
 
+UNCERTAIN_UPLOAD_STATUSES = frozenset({"remote_result_unknown", UploadStatus.RECONCILIATION_REQUIRED})
+
 # ── 阻止发起新远程尝试的 UploadAttempt 状态集合 ─────────────────────────
 BLOCKING_ATTEMPT_STATUSES: frozenset[str] = frozenset(
     {
         "prepared",
         "in_progress",
-        "remote_result_unknown",
-        UploadStatus.RECONCILIATION_REQUIRED,
+        *UNCERTAIN_UPLOAD_STATUSES,
         UploadStatus.SUCCESS,
     }
 )
@@ -107,6 +108,9 @@ UPLOAD_TASK_TRANSITIONS: dict[str, frozenset[str]] = {
     UploadStatus.FAILED: frozenset({"preparing", UploadStatus.SUCCESS, "failed_permanent"}),
     "failed_retryable": frozenset({"preparing", UploadStatus.SUCCESS, "failed_permanent"}),
     "failed_permanent": frozenset({"preparing", UploadStatus.SUCCESS, "failed_permanent"}),
+    "remote_result_unknown": frozenset(
+        {UploadStatus.RECONCILIATION_REQUIRED, UploadStatus.SUCCESS, "failed_permanent"}
+    ),
     UploadStatus.RECONCILIATION_REQUIRED: frozenset(
         {UploadStatus.SUCCESS, "failed_permanent", UploadStatus.RECONCILIATION_REQUIRED}
     ),
@@ -126,7 +130,9 @@ UPLOAD_ATTEMPT_TRANSITIONS: dict[str, frozenset[str]] = {
             UploadStatus.RECONCILIATION_REQUIRED,
         }
     ),
-    "remote_result_unknown": frozenset({UploadStatus.RECONCILIATION_REQUIRED, UploadStatus.SUCCESS}),
+    "remote_result_unknown": frozenset(
+        {UploadStatus.RECONCILIATION_REQUIRED, UploadStatus.SUCCESS, "failed_permanent"}
+    ),
     UploadStatus.RECONCILIATION_REQUIRED: frozenset({UploadStatus.SUCCESS, "failed_permanent"}),
     "failed_retryable": frozenset({"prepared"}),
 }

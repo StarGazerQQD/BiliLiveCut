@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { Activity, Cpu, HardDrive, ListTodo, Upload } from "lucide-react";
 import { useAction, useApi, type Row } from "@/api/client";
+import { useAuth } from "@/api/auth";
 import { useBackgroundJob } from "@/components/background-job";
 import {
   obj,
@@ -206,6 +207,7 @@ export function TasksPage() {
   );
 }
 export function UploadsPage() {
+  const auth = useAuth();
   const query = useApi("/api/uploads?limit=200");
   const action = useAction();
   return (
@@ -261,6 +263,31 @@ export function UploadsPage() {
                         查看平台稿件
                       </ExternalLink>
                     ) : null}
+                    {auth.role === "admin" &&
+                      item.uploader !== "manual" &&
+                      [
+                        "reconciliation_required",
+                        "remote_result_unknown",
+                      ].includes(text(item.status)) && (
+                        <ConfirmButton
+                          key={`${item.id}-${item.publish_generation}`}
+                          title="确认平台未收稿？"
+                          description={`请先在平台核实成片 #${item.clip_id} 的本次投稿（任务 #${item.id}，${item.publish_generation ? `第 ${item.publish_generation} 次` : "旧版记录"}）。误判可能导致重复投稿。确认后可手动重试或淘汰，不会自动上传。`}
+                          confirm="已核实未收稿"
+                          onConfirm={() =>
+                            action.mutateAsync({
+                              path: `/api/uploads/${item.id}/confirm-not-received`,
+                              body: {
+                                clip_id: item.clip_id,
+                                publish_generation: item.publish_generation,
+                                confirmed: true,
+                              },
+                            })
+                          }
+                        >
+                          确认平台未收稿
+                        </ConfirmButton>
+                      )}
                     {[
                       "failed",
                       "failed_retryable",

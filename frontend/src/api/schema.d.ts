@@ -2773,6 +2773,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/uploads/{task_id}/confirm-not-received": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Not Received
+         * @description 人工确认平台未收稿，仅允许管理员操作。
+         */
+        post: operations["confirm_not_received_api_uploads__task_id__confirm_not_received_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/uploads/{task_id}/retry": {
         parameters: {
             query?: never;
@@ -5187,6 +5207,18 @@ export interface components {
             }[];
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * MissingSubmissionConfirmation
+         * @description 确认已人工核实指定成片和投稿次数。
+         */
+        MissingSubmissionConfirmation: {
+            /** Clip Id */
+            clip_id: number;
+            /** Confirmed */
+            confirmed: boolean;
+            /** Publish Generation */
+            publish_generation: number;
         };
         /**
          * ModelAttempt
@@ -12158,6 +12190,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UploadTaskItem"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_not_received_api_uploads__task_id__confirm_not_received_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MissingSubmissionConfirmation"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusResponse"];
                 };
             };
             /** @description Validation Error */

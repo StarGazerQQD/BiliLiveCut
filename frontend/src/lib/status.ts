@@ -92,6 +92,9 @@ export const statusLabels: Record<string, string> = {
   transient_failed: "临时失败",
   manual_export_ready: "已导出手动投稿材料",
   reconciliation_required: "需核对平台结果",
+  remote_result_unknown: "需核对平台结果",
+  failed_permanent: "上传失败，需人工处理",
+  failed_retryable: "上传失败，可重试",
   waiting_live: "等待开播",
 };
 

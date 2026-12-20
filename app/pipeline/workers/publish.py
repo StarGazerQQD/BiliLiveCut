@@ -103,7 +103,8 @@ def _atomic_claim_upload_task(
                    SELECT 1 FROM upload_tasks other
                    WHERE other.clip_id = upload_tasks.clip_id AND other.id != upload_tasks.id
                    AND other.uploader != 'manual'
-                   AND other.status IN ('preparing', 'uploading', 'success', 'reconciliation_required')
+                   AND other.status IN ('preparing', 'uploading', 'success',
+                                        'reconciliation_required', 'remote_result_unknown')
                )
                RETURNING publish_generation"""
         ),

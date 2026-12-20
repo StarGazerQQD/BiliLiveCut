@@ -21,6 +21,7 @@ from app.db.entities import (
     UploadTask,
 )
 from app.pipeline.stage_result import request_cancellation
+from app.publishing.state_machine import UNCERTAIN_UPLOAD_STATUSES
 
 
 def publication_protected(db: Session, clip: FinalClip) -> bool:
@@ -44,7 +45,7 @@ def publication_protected(db: Session, clip: FinalClip) -> bool:
         select(UploadTask.id).where(
             UploadTask.clip_id == clip.id,
             UploadTask.uploader != "manual",
-            UploadTask.status.in_(["preparing", "uploading", "success", UploadStatus.RECONCILIATION_REQUIRED]),
+            UploadTask.status.in_(["preparing", "uploading", "success", *UNCERTAIN_UPLOAD_STATUSES]),
         )
     ).first()
     return upload is not None

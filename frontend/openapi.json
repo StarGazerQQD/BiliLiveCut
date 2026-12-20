@@ -4913,6 +4913,33 @@
         "title": "MetricsOverviewResponse",
         "type": "object"
       },
+      "MissingSubmissionConfirmation": {
+        "additionalProperties": false,
+        "description": "确认已人工核实指定成片和投稿次数。",
+        "properties": {
+          "clip_id": {
+            "exclusiveMinimum": 0.0,
+            "title": "Clip Id",
+            "type": "integer"
+          },
+          "confirmed": {
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "publish_generation": {
+            "minimum": 0.0,
+            "title": "Publish Generation",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "clip_id",
+          "publish_generation",
+          "confirmed"
+        ],
+        "title": "MissingSubmissionConfirmation",
+        "type": "object"
+      },
       "ModelAttempt": {
         "additionalProperties": false,
         "description": "单次实际请求的诊断，不保存地址、凭据、原始正文或异常。",
@@ -17940,6 +17967,56 @@
           }
         },
         "summary": "Get Uploads"
+      }
+    },
+    "/api/uploads/{task_id}/confirm-not-received": {
+      "post": {
+        "description": "人工确认平台未收稿，仅允许管理员操作。",
+        "operationId": "confirm_not_received_api_uploads__task_id__confirm_not_received_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MissingSubmissionConfirmation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm Not Received"
       }
     },
     "/api/uploads/{task_id}/retry": {

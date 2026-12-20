@@ -116,6 +116,10 @@ async def test_room_deletion_requires_admin_and_csrf(browser: httpx.AsyncClient)
     assert (await browser.delete(path)).status_code == 401
     await login(browser, "editor", "reviewer-password")
     assert (await browser.delete(path)).status_code == 403
+    confirmation = await browser.post(
+        "/api/uploads/1/confirm-not-received", json={"clip_id": 1, "publish_generation": 1, "confirmed": True}
+    )
+    assert confirmation.status_code == 403
     await login(browser)
     csrf = browser.headers.pop("X-BLC-CSRF")
     assert (await browser.delete(path)).status_code == 403

@@ -132,10 +132,14 @@ async def submit_publication(item_id: int, owner: str, *, candidate: bool = Fals
 
 def _check_upload_task(task_id: int) -> None:
     from app.db.entities import UploadTask
+    from app.publishing.state_machine import UNCERTAIN_UPLOAD_STATUSES
 
     with get_session() as db:
-        if db.get(UploadTask, task_id) is None:
+        upload = db.get(UploadTask, task_id)
+        if upload is None:
             raise ValueError(f"上传任务不存在: id={task_id}")
+        if upload.status in UNCERTAIN_UPLOAD_STATUSES:
+            raise ClipConflict("请先核对平台是否收到稿件")
 
 
 async def submit_upload_retry(task_id: int, owner: str) -> dict[str, Any]:

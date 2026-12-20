@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 import subprocess
 from contextlib import closing
@@ -8,11 +9,12 @@ from threading import Event
 from uuid import uuid4
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from app.core import settings_store
 from app.db import job_store
-from app.db.entities import AppSetting, FinalClip, SegmentTask, UploadAttempt, UploadTask
+from app.db.entities import AppSetting, FinalClip, SegmentTask, SystemLog, UploadAttempt, UploadTask
 from app.db.session import get_session
 from app.jobs.context import JobContext
 from app.jobs.contracts import JobAttempt, JobData, JobSuperseded, now_iso
@@ -89,6 +91,139 @@ def seed(tmp_path: Path) -> tuple[int, JobContext]:
     token = JobAttempt(registered["id"], 1)
     assert job_store.claim(token) is not None
     return clip_id, JobContext(token.job_id, Event(), token.number)
+
+
+@pytest.mark.parametrize("next_action", ["retry", "reject"])
+def test_admin_confirms_missing_submission_before_explicit_action(
+    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, next_action: str
+) -> None:
+    from app.web.main import app
+
+    settings_store.set_bool("biliup_enabled", True)
+    monkeypatch.setattr(journal, "_JOURNAL_DIR", tmp_path / "journal")
+    monkeypatch.setattr(uploader.settings, "biliup_upload_cmd", 'biliup upload "{file}"')
+    calls: list[list[str]] = []
+
+    def external_upload(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        calls.append(args)
+        if len(calls) == 1:
+            return subprocess.CompletedProcess(args, 1, b"", b"connection lost")
+        return subprocess.CompletedProcess(args, 0, b"BV12345678901", b"")
+
+    clip_id, context = seed(tmp_path)
+    monkeypatch.setattr(uploader.subprocess, "run", external_upload)
+    with pytest.raises(RuntimeError, match="reconciliation_required"):
+        _upload_clip(context, {"clip_id": clip_id})
+    with get_session() as db:
+        task_id = db.exec(select(UploadTask.id)).one()
+        original_error = db.exec(select(UploadAttempt)).one().error_message
+        db.add(SegmentTask(segment_id=1, session_id=1, clip_id=clip_id, stage="awaiting_publish_confirmation"))
+    path = f"/api/uploads/{task_id}/confirm-not-received"
+    body = {"clip_id": clip_id, "publish_generation": 1, "confirmed": True}
+    with closing(TestClient(app)) as client:
+        assert client.post(path, json=body).status_code == 409
+        job_store.fail(context.token, "connection lost")
+        assert client.post(f"/api/uploads/{task_id}/retry").status_code == 409
+        assert client.post(f"/api/clips/{clip_id}/reject").status_code == 409
+        for invalid in (False, "true", 1):
+            assert client.post(path, json={**body, "confirmed": invalid}).status_code == 422
+        assert client.post(path, json={**body, "clip_id": clip_id + 1}).status_code == 409
+        assert client.post(path, json={**body, "publish_generation": 0}).status_code == 409
+        response = client.post(path, json=body)
+        assert response.status_code == 200 and response.json() == {"status": "failed_permanent"}
+        assert client.post(path, json=body).status_code == 409
+        assert uploader.process_upload_task(task_id).status == "failed_permanent"
+        assert len(calls) == 1
+        with get_session() as db:
+            attempt = db.exec(select(UploadAttempt)).one()
+            assert attempt.status == "failed_permanent" and attempt.error_message == original_error
+            assert db.exec(select(SegmentTask)).one().stage == "failed"
+            log = db.exec(select(SystemLog).where(SystemLog.event == "upload_not_received_confirmed")).one()
+            assert json.loads(log.context_json) == {
+                "actor": "local-admin",
+                "clip_id": clip_id,
+                "task_id": task_id,
+                "publish_generation": 1,
+            }
+        if next_action == "reject":
+            assert client.post(f"/api/clips/{clip_id}/reject").status_code == 200
+            assert len(calls) == 1
+        else:
+            retried = uploader.process_upload_task(task_id, explicit_retry=True)
+            assert retried.status == "success" and retried.publish_generation == 2
+            assert len(calls) == 2
+            assert client.post(path, json=body).status_code == 409
+
+
+def test_legacy_uncertain_upload_blocks_another_uploader_until_confirmed(
+    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.web.main import app
+
+    monkeypatch.setattr(journal, "_JOURNAL_DIR", tmp_path / "journal")
+    clip_id, context = seed(tmp_path)
+    job_store.fail(context.token, "interrupted")
+    with get_session() as db:
+        old = UploadTask(clip_id=clip_id, uploader="legacy", status="remote_result_unknown")
+        queued = UploadTask(clip_id=clip_id, uploader="biliup")
+        db.add_all([old, queued])
+        db.flush()
+        task_id, queued_id = old.id, queued.id
+    assert task_id is not None and queued_id is not None
+    prepare_upload_attempt(queued_id, "worker")
+    with get_session() as db:
+        assert db.get(UploadTask, queued_id).status == "queued"
+        assert not db.exec(select(UploadAttempt)).all()
+    with closing(TestClient(app)) as client:
+        response = client.post(
+            f"/api/uploads/{task_id}/confirm-not-received",
+            json={"clip_id": clip_id, "publish_generation": 0, "confirmed": True},
+        )
+        assert response.status_code == 200
+    prepare_upload_attempt(queued_id, "worker")
+    with get_session() as db:
+        assert db.exec(select(UploadAttempt)).one().upload_task_id == queued_id
+
+
+@pytest.mark.parametrize("evidence", ["journal", "remote_id", "another_attempt", "legacy"])
+def test_negative_confirmation_preserves_receipts_and_checks_attempt_ownership(
+    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, evidence: str
+) -> None:
+    from app.web.main import app
+
+    monkeypatch.setattr(journal, "_JOURNAL_DIR", tmp_path / "journal")
+    clip_id, context = seed(tmp_path)
+    job_store.fail(context.token, "interrupted")
+    with get_session() as db:
+        upload = UploadTask(clip_id=clip_id, uploader="biliup", status="reconciliation_required")
+        if evidence == "remote_id":
+            upload.remote_id = "BV12345678901"
+        db.add(upload)
+        db.flush()
+        task_id = upload.id
+        assert task_id is not None
+        if evidence == "another_attempt":
+            db.add(
+                UploadAttempt(
+                    upload_task_id=task_id,
+                    clip_id=clip_id,
+                    publish_generation=1,
+                    attempt_token="newer",
+                    status="remote_result_unknown",
+                )
+            )
+    if evidence == "journal":
+        assert journal.write_remote_success("known", 0, task_id, clip_id, "BV12345678901")
+    with closing(TestClient(app)) as client:
+        response = client.post(
+            f"/api/uploads/{task_id}/confirm-not-received",
+            json={"clip_id": clip_id, "publish_generation": 0, "confirmed": True},
+        )
+        assert response.status_code == (200 if evidence == "legacy" else 409)
+    with get_session() as db:
+        assert db.get(UploadTask, task_id).status == (
+            "failed_permanent" if evidence == "legacy" else "reconciliation_required"
+        )
 
 
 def test_only_explicit_retry_can_reclaim_permanent_failure(
