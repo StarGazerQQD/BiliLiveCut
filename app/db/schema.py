@@ -79,11 +79,22 @@ _INDEX_TRANSCRIPTS = f"""INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, 
     FROM transcripts t JOIN raw_segments s ON s.id = t.segment_id WHERE coalesce(t.final_text, '') != ''"""
 _INDEX_KNOWLEDGE = f"""INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
     SELECT 'knowledge', key, '',
-           coalesce(json_extract(value, '$.statement.topic'), json_extract(value, '$.title'), '') || ' ' ||
-           coalesce(json_extract(value, '$.summary'), '') || ' ' ||
-           coalesce(json_extract(value, '$.statement.body'), json_extract(value, '$.body'), ''),
+           coalesce(json_extract(value, '$.statement.topic'), json_extract(value, '$.title'), '') || char(10) ||
+           coalesce(json_extract(value, '$.summary'), '') || char(10) ||
+           coalesce(json_extract(value, '$.statement.body'), json_extract(value, '$.body'), '') || char(10) ||
+           coalesce(json_extract(value, '$.statement.vocabulary.term'), '') || char(10) ||
+           coalesce(json_extract(value, '$.statement.vocabulary.variant'), ''),
            coalesce(json_extract(value, '$.actor'), '')
       FROM app_settings WHERE key GLOB 'knowledge:v1:revision:*'"""
+
+
+def rebuild_knowledge_index(conn: Connection) -> int:
+    """在调用方事务内重建共享知识库索引，其他文档分区保持不变。"""
+    if not conn.connection.driver_connection.in_transaction:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+    conn.exec_driver_sql(f"DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = 'knowledge'")
+    conn.exec_driver_sql(_INDEX_KNOWLEDGE)
+    return conn.exec_driver_sql("SELECT changes()").scalar_one()
 
 
 def _upgrade_fts_triggers() -> None:
@@ -112,7 +123,11 @@ def _upgrade_fts_triggers() -> None:
     }
 
     def installed(conn: Connection) -> set[str]:
-        return set(conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='trigger'").scalars())
+        return {
+            name
+            for name, sql in conn.exec_driver_sql("SELECT name, sql FROM sqlite_master WHERE type='trigger'")
+            if name not in {"trg_fts_knowledge_ai", "trg_fts_knowledge_au"} or _INDEX_KNOWLEDGE in sql
+        }
 
     with _get_engine().connect() as conn:
         names = installed(conn)

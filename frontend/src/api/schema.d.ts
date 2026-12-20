@@ -652,7 +652,7 @@ export interface paths {
         put?: never;
         /**
          * Regenerate Index
-         * @description 从仍保留的权威记录重建当前数据库连接的全文索引。
+         * @description 从保留的修订重建所有连接共用的知识库全文索引。
          */
         post: operations["regenerate_index_api_knowledge_rebuild_index_post"];
         delete?: never;

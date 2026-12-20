@@ -92,7 +92,7 @@ export default function KnowledgePage() {
       actions={
         <ConfirmButton
           title="重建知识库全文索引？"
-          description="从已有修订重新生成当前连接的检索索引，保留原始条目和历史修订。"
+          description="从已有修订重新生成所有连接共用的知识库索引，保留原始条目和历史修订。"
           confirm="确认重建"
           disabled={action.isPending}
           onConfirm={async () => {

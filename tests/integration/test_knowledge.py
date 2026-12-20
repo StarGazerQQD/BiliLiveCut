@@ -44,6 +44,60 @@ def _media(db: Session, public: int, uid: str) -> tuple[int, int, int]:
     return session.id, segment.id, chat.id
 
 
+@pytest.mark.parametrize("legacy_trigger", [False, True])
+def test_rebuild_repairs_shared_knowledge_only_and_indexes_vocabulary(temp_db: None, legacy_trigger: bool) -> None:
+    from app.analysis.knowledge import VocabularyTerm
+    from app.db.session import engine, init_db
+
+    if legacy_trigger:
+        with engine.begin() as conn:
+            conn.exec_driver_sql("DROP TRIGGER trg_fts_knowledge_ai")
+            conn.exec_driver_sql("""
+                CREATE TRIGGER trg_fts_knowledge_ai AFTER INSERT ON app_settings
+                WHEN new.key GLOB 'knowledge:v1:revision:*' BEGIN
+                    INSERT INTO fts_search_index(doc_type,source_key,body)
+                    VALUES ('knowledge',new.key,json_extract(new.value,'$.statement.body'));
+                END""")
+    with get_session() as db:
+        sid, _, _ = _media(db, 101, "001")
+        owner = scope_for(db, "creator", sid, "admin", initialize=True)
+        create_entry(
+            db,
+            owner,
+            Statement(topic="专有词", body="现场别名", vocabulary=VocabularyTerm(term="正确名", variant="误写")),
+            [],
+            actor="editor_only",
+        )
+    if legacy_trigger:
+        with engine.connect() as conn:
+            assert (
+                conn.exec_driver_sql("SELECT body FROM fts_search_index WHERE doc_type='knowledge'").scalar_one()
+                == "现场别名"
+            )
+        init_db()
+        init_db()
+    with engine.connect() as conn:
+        conn.exec_driver_sql("VACUUM")
+    api = FastAPI()
+    api.include_router(router, prefix="/api")
+    with engine.connect() as reader, Session(reader) as db, TestClient(api) as client:
+        assert search(db, "admin", query="正确名").total == 1
+        assert search(db, "admin", query="误写").total == 1
+        assert search(db, "admin", query="editor_only").total == 0
+        assert not reader.exec_driver_sql("SELECT 1 FROM sqlite_temp_master WHERE name='knowledge_fts'").first()
+        with engine.begin() as writer:
+            writer.exec_driver_sql("DELETE FROM fts_search_index WHERE doc_type='knowledge'")
+        assert search(db, "admin", query="正确名").total == 0
+        for _ in range(2):
+            assert client.post("/api/knowledge/rebuild-index").json()["revisions"] == 1
+            assert search(db, "admin", query="正确名").total == 1
+            assert search(db, "admin", query="误写").total == 1
+            assert (
+                reader.exec_driver_sql("SELECT count(*) FROM fts_search_index WHERE doc_type='transcript'").scalar_one()
+                == 1
+            )
+
+
 def test_web_scope_search_conflicts_revision_and_meme_sources(temp_db: None) -> None:
     with get_session() as db:
         a, raw, chat = _media(db, 101, "001")
