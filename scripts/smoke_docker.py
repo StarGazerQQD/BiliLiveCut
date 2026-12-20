@@ -101,10 +101,10 @@ def main() -> int:
             time.sleep(1)
         raise RuntimeError("容器 Web 服务在 120 秒内没有就绪。")
 
-    def verify_forwarding(name: str, url: str) -> None:
+    def verify_forwarding(name: str, backend: str, url: str) -> None:
         docker("exec", name, "nginx", "-t")
-        # 从容器回环地址模拟已受信的 TLS 入口。用非 JSON 请求验证来源检查，不创建真实会话。
-        for origin, expected in (("https://console.example", "415"), ("https://other.example", "403")):
+
+        def from_proxy(ip: str, origin: str, *, json_body: bool = True) -> int:
             result = docker(
                 "exec",
                 name,
@@ -125,12 +125,21 @@ def main() -> int:
                 "-H",
                 "X-Forwarded-Proto: https",
                 "-H",
-                "X-Forwarded-For: 198.51.100.42",
-                "--data",
-                "x",
+                f"X-Forwarded-For: {ip}",
+                "--json" if json_body else "--data",
+                "{}" if json_body else "x",
                 "http://127.0.0.1:8080/auth/login",
             )
-            assert result.stdout == expected, (origin, result.stdout)
+            return int(result.stdout)
+
+        # 从容器回环地址模拟已受信的 TLS 入口，确认同源请求通过来源校验，跨源请求被拒绝。
+        origin = "https://console.example"
+        assert from_proxy("198.51.100.42", origin, json_body=False) == 415
+        assert from_proxy("198.51.100.42", "https://other.example", json_body=False) == 403
+        # 仅在隔离容器完成初始化后使用空表单核验每个来源的独立计数。
+        statuses = [from_proxy("198.51.100.42", origin) for _ in range(6)]
+        assert statuses == [401] * 5 + [429], statuses
+        assert from_proxy("198.51.100.44", origin) == 401
         if not args.host_network:
             headers = {
                 "Host": "console.example",
@@ -138,15 +147,26 @@ def main() -> int:
                 "X-Forwarded-Proto": "https",
                 "X-Forwarded-For": "198.51.100.43",
             }
-            try:
-                with build_opener(ProxyHandler({})).open(
-                    Request(url + "/auth/login", data=b"x", headers=headers), timeout=10
-                ) as response:
-                    raise AssertionError(f"非受信来源获得意外响应 {response.status}")
-            except HTTPError as exc:
-                assert exc.code == 403, exc.code
-        logs = docker("logs", name)
-        assert "198.51.100.42" in logs.stdout and "198.51.100.43" not in logs.stdout
+            headers["Content-Type"] = "application/json"
+            for scheme, expected in (("https", 403), ("http", 401)):
+                headers["Origin"] = f"{scheme}://console.example"
+                try:
+                    with build_opener(ProxyHandler({})).open(
+                        Request(url + "/auth/login", data=b"{}", headers=headers), timeout=10
+                    ) as response:
+                        raise AssertionError(f"非受信来源获得意外响应 {response.status}")
+                except HTTPError as exc:
+                    assert exc.code == expected, exc.code
+        docker(
+            "exec",
+            backend,
+            "python",
+            "-c",
+            "import sqlite3; db=sqlite3.connect('file:/data/config/web-auth.sqlite3?mode=ro', uri=True); "
+            "counts=dict(db.execute('SELECT ip, count FROM failures')); db.close(); "
+            "assert counts.get('198.51.100.42') == 5; assert counts.get('198.51.100.44') == 1; "
+            "assert '198.51.100.43' not in counts",
+        )
 
     def start_frontend(backend: str) -> str:
         name = prefix + "-frontend"
@@ -184,7 +204,6 @@ def main() -> int:
                 ):
                     assert request(url + "/assets/missing-smoke.js") == 404
                     assert docker("exec", name, "id", "-u").stdout.strip() == "101"
-                    verify_forwarding(name, url)
                     for package, minimum in {
                         "brotli-libs": "1.2.1-r0",
                         "musl": "1.2.6-r3",
@@ -458,6 +477,7 @@ def main() -> int:
             ) as result:
                 assert result.status == 200
         assert request(url + "/api/dashboard", authenticated=True) == 200
+        verify_forwarding(prefix + "-frontend", third, url)
         docker(
             "exec",
             third,
