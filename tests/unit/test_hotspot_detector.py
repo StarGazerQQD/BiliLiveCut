@@ -335,6 +335,93 @@ def test_builder_compensates_danmaku_receive_lag(
     assert drafts and all(draft.features.get("peak_segment_seq") == 0 for draft in drafts)
 
 
+def _timed_buckets(
+    words: str | None, sentences: list[dict[str, object]], *, scope: str = "full_segment"
+) -> list[SignalBucket]:
+    from app.analysis.room_config import merge_room_config
+    from app.db.entities import LiveRoom, RawSegment, Transcript
+    from app.db.session import get_session
+
+    session_id, room_id = _create_recording()
+    with get_session() as db:
+        room = db.get(LiveRoom, room_id)
+        assert room is not None
+        room.room_config_json = json.dumps(
+            merge_room_config(room, {"aliases": {"star gate": "星门"}, "highlight_keywords": ["星门"]})
+        )
+        segment = RawSegment(
+            session_id=session_id, seq=0, file_path="timed.ts", start_ts=_START, end_ts=_START + timedelta(seconds=120)
+        )
+        db.add(segment)
+        db.flush()
+        segment_id = segment.id
+        assert segment_id is not None
+        db.add(
+            Transcript(
+                segment_id=segment_id,
+                final_text="星门开启，准备进入下一关。",
+                words_json=words,
+                auxiliary_json=json.dumps(
+                    {
+                        "asr_quality": {"state": "available"},
+                        "asr_timing": {"scope": scope, "coordinate": "source_segment_seconds", "sentences": sentences},
+                    }
+                ),
+            )
+        )
+    return build_segment_signal_buckets(segment_id, config=_CONFIG)[0]
+
+
+@pytest.mark.parametrize("words", [None, "[]", "{", '[{"w":"未定位"}]'])
+def test_timed_asr_sentence_maps_once_and_distributes_rate_by_overlap(temp_db: None, words: str | None) -> None:
+    buckets = _timed_buckets(words, [{"text": "Star Gate 开启！", "start": 8, "end": 16}])
+    assert [b.asr_text for b in buckets if b.asr_text is not None] == ["星门 开启！"]
+    assert buckets[1].asr_keyword_score == pytest.approx(1 / 3)
+    assert buckets[0].asr_speech_rate == pytest.approx(0.1)
+    assert buckets[1].asr_speech_rate == pytest.approx(0.3)
+    assert all(b.asr_speech_rate is None and b.asr_keyword_score is None for b in buckets[2:])
+
+
+def test_timed_asr_mixed_sentences_and_words_retain_spaces_without_duplicate_text(temp_db: None) -> None:
+    words = json.dumps(
+        [
+            {"w": "Star", "start": 1, "end": 2},
+            {"w": "Gate", "start": 2, "end": 3},
+            {"w": "round", "start": 10, "end": 11},
+            {"w": "two", "start": 11, "end": 13},
+        ]
+    )
+    buckets = _timed_buckets(
+        words,
+        [
+            {"text": "Star Gate", "start": 1, "end": 3},
+            {"text": "开启", "start": 5, "end": 7},
+        ],
+    )
+    assert buckets[0].asr_text == "星门开启"
+    assert buckets[0].asr_keyword_score == pytest.approx(1 / 3)
+    assert buckets[0].asr_speech_rate == pytest.approx(0.4)
+    assert buckets[1].asr_text == "round two" and buckets[1].asr_speech_rate == pytest.approx(0.2)
+    assert buckets[2].asr_text is None
+
+
+@pytest.mark.parametrize("scope", ["hotspot_window", "full_segment"])
+def test_untimed_asr_matches_missing_modality_in_detector(temp_db: None, scope: str) -> None:
+    start = 20 if scope == "hotspot_window" else 120
+    buckets = _timed_buckets("[]", [{"text": "不能越界", "start": start, "end": start + 1}], scope=scope)
+    assert all(b.asr_text is None and b.asr_keyword_score is None and b.asr_speech_rate is None for b in buckets)
+    detector = HotspotDetector(_CONFIG)
+    burst = [_danmaku_bucket(i, count=10, users=8) for i in range(12)]
+    burst[7] = _danmaku_bucket(7, count=90, users=70, intensity=0.95, high_emotion=0.9)
+    expected = detector.detect(7, burst)
+    assert expected
+    combined = [
+        replace(b, asr_text=a.asr_text, asr_speech_rate=a.asr_speech_rate, asr_keyword_score=a.asr_keyword_score)
+        for b, a in zip(burst, buckets, strict=True)
+    ]
+    assert detector.detect(7, combined) == expected
+
+
 def test_builder_excludes_degraded_asr_but_keeps_sensevoice(temp_db: None) -> None:
     """低质量正文不能污染语义信号，但同次识别的非语义音频事件仍可用。"""
     from app.db.entities import RawSegment, Transcript
