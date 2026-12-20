@@ -39,6 +39,38 @@ def seed_media() -> tuple[int, int, Path]:
     return 7, 1, path
 
 
+async def test_web_maintenance_respects_other_readers_then_removes_expired_media(temp_db: None) -> None:
+    from app.core.media_usage import media_operation
+    from app.db.job_store import get_job
+    from app.web.services.background_jobs import WebJobManager
+    from tests.integration.test_rejected_cleanup_batches import _seed
+
+    _, _, raw = seed_media()
+    rejected = _seed(1)[0]
+    manager = WebJobManager()
+
+    async def maintain() -> tuple[int, int]:
+        job = await manager.enqueue(
+            "disk_maintenance", {}, label="磁盘维护", owner="admin", dedup_key="disk-maintenance"
+        )
+        await asyncio.gather(*tuple(manager._tasks.values()))
+        finished = get_job(job["id"])
+        assert finished is not None and finished["status"] == "succeeded", finished
+        result = finished["result"]
+        assert isinstance(result, dict)
+        return result["cleaned_raw"], result["cleaned_rejected"]
+
+    try:
+        with media_operation():
+            assert await maintain() == (0, 0)
+            assert raw.exists() and rejected.exists()
+        assert await maintain() == (1, 1)
+        assert not raw.exists() and not rejected.exists()
+        assert await maintain() == (0, 0)
+    finally:
+        await manager.stop()
+
+
 def test_disk_maintenance_only_excludes_its_own_running_attempt(temp_db: None) -> None:
     from app.db import job_store
     from app.jobs.context import JobContext

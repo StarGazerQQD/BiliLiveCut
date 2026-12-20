@@ -243,31 +243,34 @@ async def async_settings_scope(
         yield
 
 
-def configured_task(function: Callable[P, R], *, fresh: bool = False) -> Callable[P, R]:
+def configured_task(function: Callable[P, R], *, fresh: bool = False, track_media_usage: bool = True) -> Callable[P, R]:
     """让同步业务入口及其调用链使用同一配置快照。"""
 
     @wraps(function)
     def wrapped(*args: P.args, **kwargs: P.kwargs) -> R:
-        with configured_execution(fresh=fresh):
+        with configured_execution(fresh=fresh, track_media_usage=track_media_usage):
             return function(*args, **kwargs)
 
     return wrapped
 
 
 @contextmanager
-def configured_execution(*, fresh: bool = False, snapshot: ConfigurationSnapshot | None = None) -> Iterator[None]:
+def configured_execution(
+    *, fresh: bool = False, snapshot: ConfigurationSnapshot | None = None, track_media_usage: bool = True
+) -> Iterator[None]:
     """在有效配置、媒体使用登记和物理资源清理范围内执行业务。"""
     from app.core.config import get_settings
     from app.core.execution import resource_scope
     from app.core.media_usage import media_operation
 
     state = _published
-    usage = media_operation() if state is not None and state.base is get_settings() else nullcontext()
+    track = track_media_usage and state is not None and state.base is get_settings()
+    usage = media_operation() if track else nullcontext()
     configuration = use_configuration(snapshot) if snapshot is not None else settings_scope(fresh=fresh)
     with configuration, usage, resource_scope():
         yield
 
 
-def configured_entry(function: Callable[P, R]) -> Callable[P, R]:
+def configured_entry(function: Callable[P, R], *, track_media_usage: bool = True) -> Callable[P, R]:
     """后台调度的独立入口始终取得最新快照，不继承上游录制设置。"""
-    return configured_task(function, fresh=True)
+    return configured_task(function, fresh=True, track_media_usage=track_media_usage)

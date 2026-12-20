@@ -27,7 +27,8 @@ def register_job_handlers(manager: JobManager) -> None:
     manager.register("trend_collect", _collect_trends)
     manager.register("topic_cluster", _cluster_session_topics)
     manager.register("collection_copywriter", _generate_collection_copywriter)
-    manager.register("disk_maintenance", _run_disk_maintenance)
+    # 清理函数自行申请媒体独占锁，入口持有共享锁会令每次清理都跳过。
+    manager.register("disk_maintenance", _run_disk_maintenance, track_media_usage=False)
     from app.analysis.editorial_reanalysis import run_editorial_reanalysis
 
     manager.register("editorial_reanalysis", run_editorial_reanalysis)

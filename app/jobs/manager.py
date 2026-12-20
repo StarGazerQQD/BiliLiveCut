@@ -58,10 +58,15 @@ class JobManager:
         self._release_ownership: Callable[[], None] | None = None
 
     def register(
-        self, job_type: str, handler: JobHandler, *, recover: Callable[[JobAttempt], JobData] | None = None
+        self,
+        job_type: str,
+        handler: JobHandler,
+        *,
+        recover: Callable[[JobAttempt], JobData] | None = None,
+        track_media_usage: bool = True,
     ) -> None:
         """在组合入口注册业务处理器。"""
-        self._handlers[job_type] = handler
+        self._handlers[job_type] = configured_entry(handler, track_media_usage=track_media_usage)
         if recover is not None:
             self._recoveries[job_type] = recover
         else:
@@ -293,7 +298,7 @@ class JobManager:
             def execute() -> dict[str, JsonValue] | None:
                 with cancellation_scope(context.cancelled):
                     context.check_cancelled()
-                    return configured_entry(handler)(context, job["payload"])
+                    return handler(context, job["payload"])
 
             execution = start_thread(execute)
             # 等待结束后读取异常，领域异常由任务边界记录，状态写入异常继续向外传播。
