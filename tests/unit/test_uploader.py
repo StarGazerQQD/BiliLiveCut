@@ -82,22 +82,42 @@ def test_precheck_frequency_limit(temp_db: None, tmp_path: Path) -> None:
     assert any("频率" in r for r in result.reasons)
 
 
-def test_manual_upload_success_and_publish(temp_db: None, tmp_path: Path) -> None:
-    """V0.1.12.7: manual 上传成功:导出清单、任务 success, 不再标记 PUBLISHED (需人工确认)。"""
+def test_manual_export_does_not_consume_upload_quota_or_block_same_content(temp_db: None, tmp_path: Path) -> None:
     from app.core.paths import ready_to_upload_dir
-    from app.db.entities import ClipStatus, FinalClip, UploadStatus
+    from app.db.entities import ClipStatus, FinalClip, UploadStatus, UploadTask
     from app.db.session import get_session
-    from app.publishing.uploader import enqueue_and_upload
+    from app.publishing.uploader import _recent_success_count, enqueue_and_upload, precheck_clip, process_upload_task
+    from app.web.services.publishing import list_uploads
 
     cid = _make_clip(tmp_path)
     task = enqueue_and_upload(cid)
-    assert task.status == UploadStatus.SUCCESS
+    assert task.status == UploadStatus.MANUAL_EXPORT_READY
+    assert task.remote_id is None and task.claimed_by is None
     assert task.uploader == "manual"
     assert (ready_to_upload_dir() / "unassigned" / f"clip_{cid}.json").exists()
     # V0.1.12.7: ManualUploader 不再标记 FinalClip 为 PUBLISHED
     with get_session() as db:
         clip = db.get(FinalClip, cid)
         assert clip.status != ClipStatus.PUBLISHED, "ManualUploader 不应自动标记 PUBLISHED"
+    other = _make_clip(tmp_path)
+    assert _recent_success_count(1) == 0 and precheck_clip(other).ok
+    with get_session() as db:
+        legacy = db.get_one(UploadTask, task.id)
+        legacy.status = UploadStatus.SUCCESS
+        legacy.remote_id = "manual"
+    assert _recent_success_count(1) == 0 and precheck_clip(other).ok
+    assert list_uploads()[0]["status"] == UploadStatus.MANUAL_EXPORT_READY
+    assert list_uploads()[0]["remote_id"] is None
+    assert enqueue_and_upload(cid).status == UploadStatus.MANUAL_EXPORT_READY
+    assert process_upload_task(task.id).status == UploadStatus.MANUAL_EXPORT_READY
+    with get_session() as db:
+        assert db.get_one(UploadTask, task.id).remote_id == "manual"
+        db.get_one(FinalClip, cid).status = ClipStatus.PUBLISHED
+    assert _recent_success_count(1) == 1
+    assert any("查重" in reason for reason in precheck_clip(other).reasons)
+    with get_session() as db:
+        db.add(UploadTask(clip_id=cid, uploader="biliup", status=UploadStatus.SUCCESS, remote_id="BV12345678901"))
+    assert _recent_success_count(1) == 1
 
 
 def test_manual_confirmation_persists_receipt_and_generation(temp_db: None, tmp_path: Path) -> None:
@@ -112,7 +132,7 @@ def test_manual_confirmation_persists_receipt_and_generation(temp_db: None, tmp_
 
     cid = _make_clip(tmp_path)
     task = enqueue_and_upload(cid)
-    assert task.remote_id == "manual"
+    assert task.remote_id is None
     with get_session() as db:
         db.get_one(UploadTask, task.id).publish_generation = 2
     with closing(TestClient(app)) as http:
@@ -120,6 +140,7 @@ def test_manual_confirmation_persists_receipt_and_generation(temp_db: None, tmp_
             response = http.post(f"/api/clips/{cid}/confirm-manual-upload", params={"submission_id": receipt})
             assert response.status_code == 200
             item = http.get("/api/uploads").json()[0]
+            assert item["status"] == "success"
             assert item["remote_id"] == "BV12345678901"
             assert item["publish_generation"] == 2 and item["created_at"] and item["updated_at"]
 

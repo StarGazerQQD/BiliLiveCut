@@ -18,9 +18,12 @@ import subprocess
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
+from sqlalchemy import func, or_
+from sqlalchemy.orm import aliased
+from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import select
 
 from app.core import settings_store
@@ -30,6 +33,7 @@ from app.core.paths import resolve_storage_path
 from app.core.runtime_settings import configured_task
 from app.core.sanitize import safe_exception_summary, sanitize_diagnostic
 from app.db.entities import (
+    ClipStatus,
     FinalClip,
     UploadAttempt,
     UploadStatus,
@@ -38,6 +42,9 @@ from app.db.entities import (
 )
 from app.db.session import get_session
 from app.jobs.contracts import JobAttempt
+
+if TYPE_CHECKING:
+    from sqlmodel import Session
 
 
 @dataclass(slots=True)
@@ -139,6 +146,19 @@ def precheck_clip(clip_id: int) -> PrecheckResult:
     return PrecheckResult(ok=not reasons, reasons=reasons)
 
 
+def confirmed_upload() -> ColumnElement[bool]:
+    """关联成片后只统计已确认的投稿，同一成片有平台回执时不再计入手动导出。"""
+    remote = aliased(UploadTask)
+    sent = (
+        select(remote.id)
+        .where(remote.clip_id == UploadTask.clip_id, remote.uploader != "manual", remote.status == UploadStatus.SUCCESS)
+        .exists()
+    )
+    return (UploadTask.status == UploadStatus.SUCCESS) & or_(
+        UploadTask.uploader != "manual", (FinalClip.status == ClipStatus.PUBLISHED) & ~sent
+    )
+
+
 def _hash_already_uploaded(content_hash: str, exclude_clip_id: int) -> bool:
     """判断某内容指纹是否已有成功上传记录。
 
@@ -147,20 +167,13 @@ def _hash_already_uploaded(content_hash: str, exclude_clip_id: int) -> bool:
     :returns: 已上传返回 ``True``。
     """
     with get_session() as db:
-        clip_ids = [
-            c.id
-            for c in db.exec(select(FinalClip).where(FinalClip.content_hash == content_hash)).all()
-            if c.id != exclude_clip_id
-        ]
-        if not clip_ids:
-            return False
-        tasks = db.exec(
-            select(UploadTask).where(
-                UploadTask.clip_id.in_(clip_ids),  # type: ignore[attr-defined]
-                UploadTask.status == UploadStatus.SUCCESS,
-            )
-        ).all()
-    return len(tasks) > 0
+        match = db.exec(
+            select(UploadTask.id)
+            .join(FinalClip, FinalClip.id == UploadTask.clip_id)
+            .where(FinalClip.content_hash == content_hash, FinalClip.id != exclude_clip_id, confirmed_upload())
+            .limit(1)
+        ).first()
+    return match is not None
 
 
 def _recent_success_count(hours: int) -> int:
@@ -171,13 +184,11 @@ def _recent_success_count(hours: int) -> int:
     """
     since = utcnow() - timedelta(hours=hours)
     with get_session() as db:
-        rows = db.exec(
-            select(UploadTask).where(
-                UploadTask.status == UploadStatus.SUCCESS,
-                UploadTask.updated_at >= since,  # type: ignore[arg-type]
-            )
-        ).all()
-    return len(rows)
+        return db.exec(
+            select(func.count(UploadTask.id))
+            .outerjoin(FinalClip, FinalClip.id == UploadTask.clip_id)
+            .where(confirmed_upload(), UploadTask.updated_at >= since)
+        ).one()
 
 
 # --------------------------------------------------------------------------- #
@@ -215,14 +226,14 @@ class ManualUploader(Uploader):
         只有用户在后台确认后才标记 PUBLISHED。
 
         :param clip: 切片字典。
-        :returns: :class:`UploadResult` (success=True 表示导出成功, 但 remote_id="manual" 区分)。
+        :returns: 手动导出就绪，不生成平台稿件号。
         """
         from app.publishing.copywriter import export_manifest
 
         export_manifest(clip["id"])
         msg = "manual 模式:已导出待上传清单,请在 B 站官方渠道手动投稿(未调用任何平台接口)。"
         logger.info("[manual] clip={} {}", clip["id"], msg)
-        return UploadResult(success=True, outcome="success", remote_id="manual", message=msg)
+        return UploadResult(success=False, outcome=UploadStatus.MANUAL_EXPORT_READY, message=msg)
 
 
 class BiliupUploader(Uploader):
@@ -390,6 +401,18 @@ def enqueue_upload(clip_id: int) -> UploadTask:
     return task
 
 
+def _upload_view(db: Session, task: UploadTask) -> UploadTask:
+    """按同一事务的确认记录解释旧版清单，不改写历史任务。"""
+    if task.uploader == "manual" and task.status == UploadStatus.SUCCESS:
+        confirmed = db.exec(
+            select(UploadTask.id).join(FinalClip).where(UploadTask.id == task.id, confirmed_upload())
+        ).first()
+        if confirmed is None:
+            db.expunge(task)
+            task.status, task.remote_id = UploadStatus.MANUAL_EXPORT_READY, None
+    return task
+
+
 def _resume_skipped_upload(task_id: int) -> UploadTask:
     """重新预检确定尚未发送的跳过任务，以写锁和条件更新防止重复领取。"""
     import json
@@ -408,7 +431,7 @@ def _resume_skipped_upload(task_id: int) -> UploadTask:
         if task is None:
             raise ValueError(f"上传任务不存在: id={task_id}")
         if task.status != UploadStatus.SKIPPED or task.claimed_by or task.remote_id:
-            return task
+            return _upload_view(db, task)
         blocked = db.exec(
             select(UploadAttempt.id).where(
                 UploadAttempt.clip_id == task.clip_id,
@@ -450,6 +473,7 @@ def process_upload_task(
         begin_publish_write_transaction,
         is_claimable_upload_task,
         load_publish_upload,
+        transition_upload_task,
     )
 
     _resume_skipped_upload(task_id)
@@ -464,7 +488,7 @@ def process_upload_task(
             else None
         )
         if not is_claimable_upload_task(task, retry_generation=retry_generation):
-            if job_attempt is not None and task.status == UploadStatus.SUCCESS:
+            if job_attempt is not None and task.status in {UploadStatus.SUCCESS, UploadStatus.MANUAL_EXPORT_READY}:
                 from app.publishing.job_recovery import bind_upload_job
 
                 previous = db.exec(
@@ -475,7 +499,7 @@ def process_upload_task(
                     )
                 ).first()
                 bind_upload_job(db, job_attempt, task, previous)
-            return task
+            return _upload_view(db, task)
         if clip is None:
             if job_attempt is not None:
                 from app.db.job_store import require_running
@@ -507,11 +531,7 @@ def process_upload_task(
                 db.refresh(current)
                 bind_upload_job(db, job_attempt, current, None)
             result = ManualUploader().upload(payload)
-            current.status = UploadStatus.SUCCESS if result.success else UploadStatus.FAILED
-            current.remote_id = result.remote_id
-            current.last_error = None if result.success else result.message
-            current.claimed_by = None
-            current.updated_at = utcnow()
+            transition_upload_task(current, result.outcome)
             db.add(current)
             return current
     worker_id = f"upload-{uuid4().hex}"

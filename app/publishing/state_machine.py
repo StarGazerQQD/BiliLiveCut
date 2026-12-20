@@ -87,6 +87,7 @@ UPLOAD_TASK_TRANSITIONS: dict[str, frozenset[str]] = {
     "preparing": frozenset(
         {
             UploadStatus.UPLOADING,
+            UploadStatus.MANUAL_EXPORT_READY,
             UploadStatus.FAILED,
             "failed_retryable",
             "failed_permanent",

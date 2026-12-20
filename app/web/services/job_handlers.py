@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from app.core.sanitize import sanitize_diagnostic
+from app.db.entities import UploadStatus
 
 if TYPE_CHECKING:
     from app.jobs.context import JobContext
@@ -125,7 +126,7 @@ def _upload_clip(context: JobContext, payload: dict[str, Any]) -> dict[str, Any]
     context.check_cancelled()
     task = enqueue_and_upload(int(payload["clip_id"]), job_attempt=context.token)
     context.check_cancelled()
-    if task.status != "success":
+    if task.status not in {UploadStatus.SUCCESS, UploadStatus.MANUAL_EXPORT_READY}:
         raise RuntimeError(
             f"上传未完成 upload_task_id={task.id} status={task.status}: "
             f"{sanitize_diagnostic(task.last_error or '请核对平台结果')}"
@@ -140,7 +141,7 @@ def _retry_upload(context: JobContext, payload: dict[str, Any]) -> dict[str, Any
     context.check_cancelled()
     task = process_upload_task(int(payload["upload_task_id"]), job_attempt=context.token, explicit_retry=True)
     context.check_cancelled()
-    if task.status != "success":
+    if task.status not in {UploadStatus.SUCCESS, UploadStatus.MANUAL_EXPORT_READY}:
         raise RuntimeError(
             f"上传未完成 upload_task_id={task.id} status={task.status}: "
             f"{sanitize_diagnostic(task.last_error or '请核对平台结果')}"

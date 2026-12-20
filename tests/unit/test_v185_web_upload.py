@@ -136,7 +136,7 @@ def test_restored_file_can_retry_skipped_upload_without_resending_unknown(
     assert renewed.id == task.id
     assert renewed.status == ("skipped" if unknown_result else "queued")
     processed = process_upload_task(task.id)
-    assert processed.status == ("skipped" if unknown_result else "success")
+    assert processed.status == ("skipped" if unknown_result else "manual_export_ready")
 
 
 def test_manual_export_exception_rolls_back_claim_and_allows_retry(temp_db: None, tmp_path: Path) -> None:
@@ -160,7 +160,7 @@ def test_manual_export_exception_rolls_back_claim_and_allows_retry(temp_db: None
         clip = db.get(FinalClip, clip_id)
         clip.tags_json = "[]"
         db.add(clip)
-    assert process_upload_task(task.id).status == "success"
+    assert process_upload_task(task.id).status == "manual_export_ready"
 
 
 @pytest.mark.parametrize("template", ['biliup "{file}', "biliup {file.missing}", "biliup {unknown}"])

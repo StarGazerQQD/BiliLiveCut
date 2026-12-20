@@ -164,7 +164,7 @@ async def test_manager_recovers_only_exact_confirmed_upload_without_repeating_ef
     monkeypatch.setattr(uploader.subprocess, "run", external_upload)
     clip_id, context = seed(tmp_path)
     result = _upload_clip(context, {"clip_id": clip_id})
-    assert result["status"] == "success"
+    assert result["status"] == ("manual_export_ready" if manual else "success")
     if confirm:
         from app.web.routers.clips import confirm_manual_upload
 
