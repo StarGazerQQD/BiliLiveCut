@@ -105,6 +105,7 @@ def _downgrade_current_db_to_v6_fixture(db_path: Path) -> None:
         ):
             conn.execute(f"DROP TRIGGER IF EXISTS {trig}")
         conn.execute(f"DROP TABLE IF EXISTS {FTS5_VIRTUAL_TABLE}")
+        conn.execute("DROP TABLE IF EXISTS fts_doc_rowid")
         for tbl in (
             "web_jobs",
             "interaction_index_states",
@@ -285,6 +286,8 @@ def test_incremental_migration_v6_to_v7_migrates_blobs_backfills_fts_and_preserv
         # 验证 FTS5 对既有转写、弹幕、互动事件与知识库的全文检索回填
         hits = fts_search_documents(db, "五杀")
         assert {h.doc_type for h in hits} >= {"transcript", "danmaku", "interaction_event", "knowledge"}
+    with closing(sqlite3.connect(db_path)) as conn:
+        _assert_fts_mapping(conn)
 
 
 @pytest.mark.parametrize("fail_validation", [False, True])
@@ -393,6 +396,153 @@ def test_fts_repairs_missing_interaction_trigger_and_reindexes_chat_changes(temp
         message.content = ""
         db.flush()
         assert not fts_search_documents(db, "再次更新")
+
+
+def _assert_fts_mapping(conn: sqlite3.Connection) -> None:
+    documents = conn.execute("SELECT doc_type,source_key,rowid FROM fts_search_index ORDER BY 1,2").fetchall()
+    assert conn.execute("SELECT doc_type,source_key,fts_rowid FROM fts_doc_rowid ORDER BY 1,2").fetchall() == documents
+
+
+@pytest.mark.parametrize("has_mapping", [False, True])
+def test_v7_repairs_missing_fts_triggers_and_snapshots_only_before_new_table(temp_db: None, has_mapping: bool) -> None:
+    path = _db_path()
+    with get_session() as db:
+        db.add(Danmaku(id=4, session_id=1, room_id=1, content="历史弹幕"))
+    with closing(sqlite3.connect(path)) as conn, conn:
+        names = conn.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'trg_fts_*'").fetchall()
+        for (name,) in names:
+            conn.execute(f'DROP TRIGGER "{name}"')
+        if not has_mapping:
+            conn.execute("DROP TABLE fts_doc_rowid")
+        conn.execute("UPDATE danmaku SET content='更新弹幕' WHERE id=4")
+    init_db()
+    init_db()
+    snapshots = list(path.parent.glob("*_before_fts_map_*.bak"))
+    assert len(snapshots) == int(not has_mapping)
+    if snapshots:
+        with closing(sqlite3.connect(snapshots[0])) as backup:
+            assert not backup.execute("SELECT 1 FROM sqlite_master WHERE name='fts_doc_rowid'").fetchone()
+            assert backup.execute("SELECT content FROM danmaku").fetchone() == ("更新弹幕",)
+            assert backup.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT body FROM fts_search_index WHERE doc_type='danmaku'").fetchall() == [("更新弹幕",)]
+        _assert_fts_mapping(conn)
+        conn.execute("DELETE FROM danmaku")
+        assert not conn.execute("SELECT 1 FROM fts_search_index WHERE doc_type='danmaku'").fetchone()
+        _assert_fts_mapping(conn)
+
+
+def test_failed_mapping_backfill_rolls_back_ddl_and_preserves_snapshot(temp_db: None) -> None:
+    path = _db_path()
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("DROP TRIGGER trg_fts_knowledge_ai")
+        conn.execute("DROP TABLE fts_doc_rowid")
+        conn.execute(
+            "INSERT INTO app_settings(key,value,updated_at) VALUES ('knowledge:v1:revision:bad','{',CURRENT_TIMESTAMP)"
+        )
+        before = list(conn.iterdump())
+    from sqlalchemy.exc import OperationalError
+
+    with pytest.raises(OperationalError, match="malformed JSON"):
+        init_db()
+    (snapshot,) = path.parent.glob("*_before_fts_map_*.bak")
+    for source in (path, snapshot):
+        with closing(sqlite3.connect(source)) as conn:
+            assert list(conn.iterdump()) == before
+
+
+@pytest.mark.parametrize("foreign", ["TABLE", "VIEW"])
+def test_v7_rejects_foreign_fts_mapping_without_rewriting_it(temp_db: None, foreign: str) -> None:
+    with closing(sqlite3.connect(_db_path())) as conn, conn:
+        conn.execute("DROP TABLE fts_doc_rowid")
+        if foreign == "TABLE":
+            conn.execute("CREATE TABLE fts_doc_rowid(personal_data TEXT)")
+            conn.execute("INSERT INTO fts_doc_rowid VALUES ('保留')")
+        else:
+            conn.execute("CREATE VIEW fts_doc_rowid AS SELECT '保留'")
+    with pytest.raises(RuntimeError):
+        init_db()
+    assert not list(_db_path().parent.glob("*_before_fts_map_*.bak"))
+    with closing(sqlite3.connect(_db_path())) as conn:
+        assert conn.execute("SELECT * FROM fts_doc_rowid").fetchall() == [("保留",)]
+
+
+def test_fts_updates_and_deletes_isolate_equal_source_ids_after_vacuum(temp_db: None) -> None:
+    with get_session() as db:
+        db.add(Danmaku(id=6, session_id=1, room_id=1, content="同步弹幕"))
+        db.add(
+            InteractionEventRow(
+                id=6,
+                session_id=1,
+                event_id="evt",
+                digest="dig",
+                kind="chat",
+                source="archive",
+                body_text="同步互动",
+                record_json="{}",
+            )
+        )
+        db.add(RawSegment(id=7, session_id=1, seq=0, file_path="raw/1.ts"))
+        db.flush()
+        db.add(Transcript(id=6, segment_id=7, final_text="同步转写"))
+    with closing(sqlite3.connect(_db_path())) as conn:
+        conn.execute("VACUUM")
+    with get_session() as db:
+        assert {hit.doc_type for hit in fts_search_documents(db, "同步")} == {
+            "danmaku",
+            "interaction_event",
+            "transcript",
+        }
+        interaction = db.get_one(InteractionEventRow, 6)
+        interaction.id = 9
+        interaction.body_text = "更正互动"
+        db.delete(db.get_one(RawSegment, 7))
+        db.flush()
+        assert [hit.doc_type for hit in fts_search_documents(db, "同步")] == ["danmaku"]
+        assert [hit.source_key for hit in fts_search_documents(db, "更正互动")] == ["9"]
+        db.delete(interaction)
+        db.add(RawSegment(id=7, session_id=2, seq=0, file_path="raw/2.ts"))
+        db.flush()
+        assert not fts_search_documents(db, "更正互动")
+        assert [hit.session_id for hit in fts_search_documents(db, "同步转写")] == ["2"]
+    with closing(sqlite3.connect(_db_path())) as conn:
+        _assert_fts_mapping(conn)
+
+
+def test_chat_deletion_work_does_not_scale_with_unrelated_fts_rows(temp_db: None) -> None:
+    def delete_cost(conn: sqlite3.Connection) -> int:
+        steps = 0
+
+        def count_steps() -> int:
+            nonlocal steps
+            steps += 1
+            return 0
+
+        conn.execute("BEGIN IMMEDIATE")
+        conn.set_progress_handler(count_steps, 100)
+        try:
+            conn.execute("DELETE FROM danmaku WHERE session_id=1")
+        finally:
+            conn.set_progress_handler(None, 0)
+        assert conn.execute("SELECT count(*) FROM fts_search_index WHERE session_id='1'").fetchone() == (0,)
+        conn.rollback()
+        return steps
+
+    with get_session() as db:
+        db.add_all(Danmaku(session_id=1, room_id=1, content="目标弹幕") for _ in range(32))
+    with closing(sqlite3.connect(_db_path())) as conn:
+        small = delete_cost(conn)
+        conn.executemany(
+            "INSERT INTO danmaku(session_id,room_id,ts,msg_type,content,value) "
+            "VALUES (2,2,CURRENT_TIMESTAMP,'danmaku',?,1)",
+            [("其他弹幕",)] * 2048,
+        )
+        conn.commit()
+        large = delete_cost(conn)
+        assert conn.execute("SELECT count(*) FROM fts_search_index WHERE session_id='2'").fetchone() == (2048,)
+        assert conn.execute("SELECT count(*) FROM fts_search_index WHERE session_id='1'").fetchone() == (32,)
+        _assert_fts_mapping(conn)
+        assert 0 < large < small * 4
 
 
 def test_fts5_triggers_keep_realtime_writes_and_deletes_synchronized(temp_db: None) -> None:

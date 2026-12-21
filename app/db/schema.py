@@ -49,9 +49,15 @@ def _get_settings():
 CURRENT_SCHEMA_VERSION = 7
 SCHEMA_V6_FINGERPRINT = "6e4a6f1ccec875bba432b620f38d87444ee98d0d44d61a39cb113486def71525"
 FTS5_VIRTUAL_TABLE = "fts_search_index"
+_FTS_MAP = "fts_doc_rowid"
+_MAP_DEFINITION = f"""{_FTS_MAP}(
+    doc_type TEXT NOT NULL, source_key TEXT NOT NULL, fts_rowid INTEGER NOT NULL,
+    PRIMARY KEY(doc_type, source_key)
+) WITHOUT ROWID"""
 _MANAGED_FTS_TABLES = frozenset(
     {
         FTS5_VIRTUAL_TABLE,
+        _FTS_MAP,
         f"{FTS5_VIRTUAL_TABLE}_data",
         f"{FTS5_VIRTUAL_TABLE}_idx",
         f"{FTS5_VIRTUAL_TABLE}_content",
@@ -88,13 +94,36 @@ _INDEX_KNOWLEDGE = f"""INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, se
       FROM app_settings WHERE key GLOB 'knowledge:v1:revision:*'"""
 
 
+_MAP_ROWS = f"""INSERT INTO {_FTS_MAP}(doc_type, source_key, fts_rowid)
+    SELECT doc_type, source_key, rowid FROM {FTS5_VIRTUAL_TABLE}"""
+# 来源主键和 transcripts.segment_id 均唯一。无正文时前一条语句插入零行，不能沿用旧行号。
+_MAP_INSERT = f"{_MAP_ROWS} WHERE rowid = last_insert_rowid() AND changes() = 1"
+
+
+def _delete_fts(kind: str, key: str = "CAST(old.id AS TEXT)") -> str:
+    """仅使用触发器定义中的固定表达式，按复合主键定位并核对文档身份。"""
+    identity = f"doc_type = '{kind}' AND source_key = {key}"
+    return f"""DELETE FROM {FTS5_VIRTUAL_TABLE}
+        WHERE rowid = (SELECT fts_rowid FROM {_FTS_MAP} WHERE {identity}) AND {identity};
+        DELETE FROM {_FTS_MAP} WHERE {identity};"""
+
+
+_DELETE_SEGMENT_FTS = _delete_fts("transcript", "(SELECT CAST(id AS TEXT) FROM transcripts WHERE segment_id = old.id)")
+
+
+def _rebuild_fts_partition(conn: Connection, kind: str, insert: str) -> int:
+    conn.exec_driver_sql(f"DELETE FROM {_FTS_MAP} WHERE doc_type = ?", (kind,))
+    conn.exec_driver_sql(f"DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = ?", (kind,))
+    conn.exec_driver_sql(insert)
+    conn.exec_driver_sql(f"{_MAP_ROWS} WHERE doc_type = ?", (kind,))
+    return conn.exec_driver_sql("SELECT changes()").scalar_one()
+
+
 def rebuild_knowledge_index(conn: Connection) -> int:
     """在调用方事务内重建共享知识库索引，其他文档分区保持不变。"""
     if not conn.connection.driver_connection.in_transaction:
         conn.exec_driver_sql("BEGIN IMMEDIATE")
-    conn.exec_driver_sql(f"DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = 'knowledge'")
-    conn.exec_driver_sql(_INDEX_KNOWLEDGE)
-    return conn.exec_driver_sql("SELECT changes()").scalar_one()
+    return _rebuild_fts_partition(conn, "knowledge", _INDEX_KNOWLEDGE)
 
 
 def _upgrade_fts_triggers() -> None:
@@ -122,26 +151,41 @@ def _upgrade_fts_triggers() -> None:
         ),
     }
 
-    def installed(conn: Connection) -> set[str]:
+    def installed(conn: Connection) -> set[str] | None:
+        if not _has_fts_map(conn):
+            return None
         return {
             name
             for name, sql in conn.exec_driver_sql("SELECT name, sql FROM sqlite_master WHERE type='trigger'")
-            if name not in {"trg_fts_knowledge_ai", "trg_fts_knowledge_au"} or _INDEX_KNOWLEDGE in sql
+            if _FTS_MAP in sql
+            and (name not in {"trg_fts_knowledge_ai", "trg_fts_knowledge_au"} or _INDEX_KNOWLEDGE in sql)
         }
 
     with _get_engine().connect() as conn:
         names = installed(conn)
-        if all(names.issuperset(required) for required, _ in revisions.values()):
+        if names is not None and all(names.issuperset(required) for required, _ in revisions.values()):
             return
         conn.exec_driver_sql("BEGIN IMMEDIATE")
         names = installed(conn)
+        if names is None:
+            path = _db_path()
+            snapshot = path.with_name(f"{path.stem}_before_fts_map_{uuid4().hex}.bak")
+            with closing(sqlite3.connect(path)) as source, closing(sqlite3.connect(snapshot)) as backup:
+                source.backup(backup)
+            logger.info("全文索引映射升级前已生成快照: {}", snapshot)
+            conn.exec_driver_sql(f"CREATE TABLE {_MAP_DEFINITION}")
+            # 旧库首次升级统一回填，避免逐个分区扫描全库。
+            conn.exec_driver_sql(f"DELETE FROM {FTS5_VIRTUAL_TABLE}")
+            for _, insert in revisions.values():
+                conn.exec_driver_sql(insert)
+            conn.exec_driver_sql(_MAP_ROWS)
         for kind, (required, insert) in revisions.items():
-            if names.issuperset(required):
+            if names is not None and names.issuperset(required):
                 continue
             for trigger in required:
                 conn.exec_driver_sql(f"DROP TRIGGER IF EXISTS {trigger}")
-            conn.exec_driver_sql(f"DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = ?", (kind,))
-            conn.exec_driver_sql(insert)
+            if names is not None:
+                _rebuild_fts_partition(conn, kind, insert)
         ensure_fts5_schema(conn)
         conn.commit()
 
@@ -157,6 +201,7 @@ def ensure_fts5_schema(conn: object) -> None:
                 actor,
                 tokenize='trigram'
             )""",
+        f"CREATE TABLE IF NOT EXISTS {_MAP_DEFINITION}",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_interaction_events_ai
             AFTER INSERT ON interaction_events BEGIN
                 INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
@@ -164,51 +209,51 @@ def ensure_fts5_schema(conn: object) -> None:
                     'interaction_event', CAST(new.id AS TEXT),
                     CAST(new.session_id AS TEXT), new.body_text, new.actor
                 );
+                {_MAP_INSERT};
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_interaction_events_au
             AFTER UPDATE ON interaction_events BEGIN
-                DELETE FROM {FTS5_VIRTUAL_TABLE}
-                 WHERE doc_type = 'interaction_event' AND source_key = CAST(old.id AS TEXT);
+                {_delete_fts("interaction_event")}
                 INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
                 VALUES(
                     'interaction_event', CAST(new.id AS TEXT),
                     CAST(new.session_id AS TEXT), new.body_text, new.actor
                 );
+                {_MAP_INSERT};
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_interaction_events_ad
             AFTER DELETE ON interaction_events BEGIN
-                DELETE FROM {FTS5_VIRTUAL_TABLE}
-                 WHERE doc_type = 'interaction_event' AND source_key = CAST(old.id AS TEXT);
+                {_delete_fts("interaction_event")}
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_transcripts_ai
             AFTER INSERT ON transcripts BEGIN
                 {_INDEX_TRANSCRIPTS} AND t.id = new.id;
+                {_MAP_INSERT};
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_transcripts_au
             AFTER UPDATE OF final_text, segment_id, id ON transcripts BEGIN
-                DELETE FROM {FTS5_VIRTUAL_TABLE}
-                 WHERE doc_type = 'transcript' AND source_key = CAST(old.id AS TEXT);
+                {_delete_fts("transcript")}
                 {_INDEX_TRANSCRIPTS} AND t.id = new.id;
+                {_MAP_INSERT};
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_segments_ai
             AFTER INSERT ON raw_segments BEGIN
                 {_INDEX_TRANSCRIPTS} AND t.segment_id = new.id;
+                {_MAP_INSERT};
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_segments_au
             AFTER UPDATE OF session_id, id ON raw_segments BEGIN
-                DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = 'transcript'
-                 AND source_key IN (SELECT CAST(id AS TEXT) FROM transcripts WHERE segment_id = old.id);
+                {_DELETE_SEGMENT_FTS}
                 {_INDEX_TRANSCRIPTS} AND t.segment_id = new.id;
+                {_MAP_INSERT};
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_segments_ad
             AFTER DELETE ON raw_segments WHEN EXISTS(SELECT 1 FROM transcripts WHERE segment_id = old.id) BEGIN
-                DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = 'transcript'
-                 AND source_key IN (SELECT CAST(id AS TEXT) FROM transcripts WHERE segment_id = old.id);
+                {_DELETE_SEGMENT_FTS}
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_transcripts_ad
             AFTER DELETE ON transcripts BEGIN
-                DELETE FROM {FTS5_VIRTUAL_TABLE}
-                 WHERE doc_type = 'transcript' AND source_key = CAST(old.id AS TEXT);
+                {_delete_fts("transcript")}
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_danmaku_ai
             AFTER INSERT ON danmaku WHEN coalesce(new.content, '') != '' BEGIN
@@ -217,31 +262,33 @@ def ensure_fts5_schema(conn: object) -> None:
                     'danmaku', CAST(new.id AS TEXT),
                     CAST(new.session_id AS TEXT), coalesce(new.content, ''), coalesce(new.user, '')
                 );
+                {_MAP_INSERT};
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_danmaku_au
             AFTER UPDATE OF id, session_id, content, user ON danmaku BEGIN
-                DELETE FROM {FTS5_VIRTUAL_TABLE}
-                 WHERE doc_type = 'danmaku' AND source_key = CAST(old.id AS TEXT);
+                {_delete_fts("danmaku")}
                 {_INDEX_DANMAKU} AND id = new.id;
+                {_MAP_INSERT};
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_danmaku_ad
             AFTER DELETE ON danmaku BEGIN
-                DELETE FROM {FTS5_VIRTUAL_TABLE}
-                 WHERE doc_type = 'danmaku' AND source_key = CAST(old.id AS TEXT);
+                {_delete_fts("danmaku")}
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_knowledge_ai
             AFTER INSERT ON app_settings WHEN new.key GLOB 'knowledge:v1:revision:*' BEGIN
                 {_INDEX_KNOWLEDGE} AND key = new.key;
+                {_MAP_INSERT};
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_knowledge_au
             AFTER UPDATE OF key, value ON app_settings
             WHEN old.key GLOB 'knowledge:v1:revision:*' OR new.key GLOB 'knowledge:v1:revision:*' BEGIN
-                DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = 'knowledge' AND source_key = old.key;
+                {_delete_fts("knowledge", "old.key")}
                 {_INDEX_KNOWLEDGE} AND key = new.key;
+                {_MAP_INSERT};
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_knowledge_ad
             AFTER DELETE ON app_settings WHEN old.key GLOB 'knowledge:v1:revision:*' BEGIN
-                DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = 'knowledge' AND source_key = old.key;
+                {_delete_fts("knowledge", "old.key")}
             END""",
     )
     for sql in statements:
@@ -767,6 +814,20 @@ def _verify_critical_indexes(connection: Connection | None = None) -> bool:
     return all_ok
 
 
+def _has_fts_map(conn: Connection) -> bool:
+    """只允许本项目的派生表，不接管同名对象或带额外触发器的表。"""
+    rows = conn.exec_driver_sql(
+        "SELECT type, sql FROM sqlite_master WHERE name=? COLLATE NOCASE "
+        "OR (type='trigger' AND tbl_name=? COLLATE NOCASE)",
+        (_FTS_MAP, _FTS_MAP),
+    ).all()
+    if not rows:
+        return False
+    if rows != [("table", f"CREATE TABLE {_MAP_DEFINITION}")]:
+        raise ValueError("全文索引映射表结构不符")
+    return True
+
+
 def _verify_actual_structure(connection: Connection | None = None) -> tuple[bool, str]:
     """验证实际数据库与当前模型具有完全一致的表和列。
 
@@ -787,6 +848,7 @@ def _verify_actual_structure(connection: Connection | None = None) -> tuple[bool
             raw_actual_tables = {row[0] for row in tables}
             if FTS5_VIRTUAL_TABLE not in raw_actual_tables:
                 return False, f"缺少全文索引虚拟表: {FTS5_VIRTUAL_TABLE}"
+            _has_fts_map(conn)
             actual_tables = raw_actual_tables - _MANAGED_FTS_TABLES
 
         # 检查预期表都存在
@@ -1105,6 +1167,7 @@ def _migrate_v6_to_v7_data(conn: sqlite3.Connection) -> None:
     conn.execute(_INDEX_TRANSCRIPTS)
     conn.execute(_INDEX_DANMAKU)
     conn.execute(_INDEX_KNOWLEDGE)
+    conn.execute(f"{_MAP_ROWS} WHERE doc_type != 'interaction_event'")
 
 
 def migrate_schema_incremental(
