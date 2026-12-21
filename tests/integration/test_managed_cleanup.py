@@ -102,3 +102,48 @@ def test_older_generation_needs_checkpoint_digest_and_no_live_references(temp_db
     assert run_disk_maintenance()["cleaned_generations"] == 1
     assert not cover.exists()
     assert run_disk_maintenance()["cleaned_generations"] == 0
+
+
+def test_writer_cleanup_requires_settlement_original_identity_and_exclusive_lock(temp_db: None) -> None:
+    from app.core.paths import resolve_storage_path, storage_root
+    from app.db.entities import AppSetting, LiveRoom, RecordingSession
+    from app.recording import intents
+    from app.recording.writer_ownership import SessionWriter
+
+    root = storage_root() / ".recording_writers"
+    old = datetime.now(UTC) - timedelta(days=95)
+    paths: dict[int, Path] = {}
+    with get_session() as db:
+        db.add(LiveRoom(id=1, input_url="writer", room_id=12))
+        for sid in range(1, 5):
+            db.add(RecordingSession(id=sid, room_id=1, started_at=old, ended_at=old, status="stopped"))
+            with SessionWriter.create(root) as writer:
+                record = intents.RecordingExecution(
+                    session_id=sid,
+                    room_id=1,
+                    generation=None,
+                    writer=writer.identity,
+                    finalized=True,
+                    settled=sid != 2,
+                )
+                intents.save(db, record)
+                paths[sid] = resolve_storage_path(writer.identity.path)
+            _expire(paths[sid])
+            db.flush()
+            if sid != 4:
+                db.get_one(AppSetting, f"{intents.SESSION_PREFIX}{sid}").updated_at = old
+    paths[3].rename(root / "original.lock")
+    paths[3].touch()
+    _expire(paths[3])
+    with get_session() as db:
+        ready = intents.load_execution(db, 1)
+        assert ready is not None
+    with SessionWriter.recover(ready.writer):
+        run_disk_maintenance()
+    assert all(path.exists() for path in paths.values())
+    run_disk_maintenance()
+    assert not paths[1].exists()
+    assert all(paths[sid].exists() for sid in (2, 3, 4))
+    assert run_disk_maintenance()["cleaned_writer_locks"] == 0
+    with get_session() as db:
+        assert intents.load_execution(db, 1) == ready

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import stat
 import time
@@ -20,7 +21,7 @@ from sqlmodel import select
 from app.core.cancellation import cancellation_requested
 from app.core.config import settings
 from app.core.media_usage import media_cleanup_scope, media_in_use
-from app.core.paths import clips_dir, storage_path_aliases
+from app.core.paths import clips_dir, storage_path_aliases, storage_root
 from app.db.entities import (
     AppSetting,
     ClipVariant,
@@ -29,9 +30,13 @@ from app.db.entities import (
     HighlightCandidate,
     HighlightEvent,
     RawSegment,
+    RecordingSession,
+    SessionStatus,
 )
 from app.db.session import get_session
+from app.recording import intents
 from app.recording.session_storage import get_locations
+from app.recording.writer_ownership import SessionWriter, WriterIdentity
 
 if TYPE_CHECKING:
     from app.jobs.context import JobContext
@@ -218,4 +223,73 @@ def cleanup_generations(maintenance: JobContext | None) -> int:
             removed += _remove_expired(proofs, cutoff, maintenance, proofs=proofs, limit=100 - removed)
             if removed >= 100:
                 break
+        return removed
+
+
+def _settled_writers(rows: list[AppSetting]) -> list[WriterIdentity]:
+    writers: list[WriterIdentity] = []
+    terminal = {SessionStatus.STOPPED, SessionStatus.INTERRUPTED, SessionStatus.PAUSED, SessionStatus.ERROR}
+    with get_session(operation="writer_cleanup_snapshot") as db:
+        for row in rows:
+            try:
+                execution = intents.RecordingExecution.model_validate_json(row.value)
+            except ValidationError:
+                logger.warning("跳过无法校验的录制执行记录")
+                continue
+            sid = execution.session_id
+            if row.key != f"{intents.SESSION_PREFIX}{sid}" or not execution.finalized or not execution.settled:
+                continue
+            session = db.get(RecordingSession, sid)
+            if (
+                session is not None
+                and session.room_id == execution.room_id
+                and session.ended_at is not None
+                and session.status in terminal
+                and get_locations(db, sid).source_session_id is None
+            ):
+                writers.append(execution.writer)
+    return writers
+
+
+def _remove_writer(root: Path, identity: WriterIdentity, cutoff: float) -> bool:
+    path = root / Path(identity.path).name
+    if not re.fullmatch(r"\.writer-[a-f0-9]{32}\.lock", path.name):
+        return False
+    try:
+        before = _expired_file(path, cutoff)
+        if before is None or before.st_size != 0 or identity.path not in storage_path_aliases(path):
+            return False
+        with SessionWriter.recover(identity) as writer:
+            # Windows 的独占句柄不共享删除权限，关闭后再次核对原文件身份。
+            if os.name == "nt":
+                writer.close()
+            current = _expired_file(path, cutoff)
+            if current is None or current.st_size != 0 or not samestat(current, before):
+                return False
+            path.unlink()
+            return True
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, RuntimeError) as exc:
+        logger.debug("录制锁仍被占用或身份无法确认，暂缓清理 error={}", type(exc).__name__)
+        return False
+
+
+def cleanup_writer_locks(maintenance: JobContext | None) -> int:
+    """只回收已结算且无实际录制进程持有的过期证明文件，保留执行历史。"""
+    with media_cleanup_scope() as acquired:
+        if not acquired or media_in_use():
+            return 0
+        root = storage_root() / ".recording_writers"
+        if not root.is_dir() or root.resolve() != root:
+            return 0
+        cutoff = time.time() - settings.raw_retention_days * 86400
+        removed = 0
+        for rows in _old_settings(intents.SESSION_PREFIX, cutoff):
+            if maintenance is not None:
+                maintenance.check_cancelled()
+            for writer in _settled_writers(rows):
+                if removed >= 100 or cancellation_requested():
+                    return removed
+                removed += int(_remove_writer(root, writer, cutoff))
         return removed

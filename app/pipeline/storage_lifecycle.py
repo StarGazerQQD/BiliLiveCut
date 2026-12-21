@@ -648,6 +648,7 @@ def run_disk_maintenance(*, cleanup: bool = True, maintenance: JobContext | None
         "cleaned_rejected": 0,
         "cleaned_previews": 0,
         "cleaned_generations": 0,
+        "cleaned_writer_locks": 0,
         "safe": True,
     }
 
@@ -661,7 +662,7 @@ def run_disk_maintenance(*, cleanup: bool = True, maintenance: JobContext | None
     # 清理。
     if cleanup:
         from app.db.runtime_logs import prune_runtime_logs
-        from app.pipeline.managed_cleanup import cleanup_generations, cleanup_previews
+        from app.pipeline.managed_cleanup import cleanup_generations, cleanup_previews, cleanup_writer_locks
 
         result["cleaned_logs"] = prune_runtime_logs()
         result["cleaned_raw"] = cleanup_old_raw_files(maintenance=maintenance)
@@ -670,6 +671,7 @@ def run_disk_maintenance(*, cleanup: bool = True, maintenance: JobContext | None
         result["cleaned_rejected"] = cleanup_rejected_candidates()
         result["cleaned_previews"] = cleanup_previews(maintenance)
         result["cleaned_generations"] = cleanup_generations(maintenance)
+        result["cleaned_writer_locks"] = cleanup_writer_locks(maintenance)
 
     # 安全检查。
     safe, msg = check_disk_safe()
