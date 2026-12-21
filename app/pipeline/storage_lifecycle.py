@@ -362,6 +362,7 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
         RecordingSession,
         RenderStatus,
         SegmentTask,
+        SessionStatus,
         TaskStatus,
     )
     from app.db.session import get_session
@@ -424,7 +425,8 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
             select(RecordingSession.id, RecordingSession.started_at, RecordingSession.ended_at)
             .where(
                 RecordingSession.ended_at.is_not(None),
-                RecordingSession.status.in_(["stopped", "paused", "error"]),
+                RecordingSession.status.in_([SessionStatus.STOPPED, SessionStatus.PAUSED, SessionStatus.ERROR])
+                | ((RecordingSession.status == SessionStatus.INTERRUPTED) & (RecordingSession.ended_at <= age_cutoff)),
                 source,
                 ~active_task,
                 ~review,

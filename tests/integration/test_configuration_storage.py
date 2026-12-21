@@ -91,6 +91,39 @@ def test_raw_cleanup_preserves_live_references_and_unknown_files(temp_db: None, 
     assert unknown.read_bytes() == b"user owned"
 
 
+def test_interrupted_cleanup_requires_ended_settled_and_expired_session(temp_db: None, tmp_path: Path) -> None:
+    from app.core.paths import raw_dir
+    from app.db.entities import LiveRoom, RawSegment, RecordingSession, SessionStatus
+    from app.db.session import get_session
+    from app.pipeline.storage_lifecycle import cleanup_old_raw_files
+    from app.recording import intents
+    from app.recording.writer_ownership import SessionWriter
+
+    old = datetime.now(UTC) - timedelta(days=10)
+    media = raw_dir() / "interrupted.ts"
+    media.write_bytes(b"interrupted")
+    with SessionWriter.create(tmp_path) as writer, get_session() as db:
+        db.add(LiveRoom(id=1, input_url="interrupted", room_id=12))
+        db.add(RecordingSession(id=1, room_id=1, started_at=old, status=SessionStatus.INTERRUPTED))
+        db.add(
+            RawSegment(id=1, session_id=1, seq=0, file_path=str(media), start_ts=old, end_ts=old + timedelta(seconds=5))
+        )
+        execution = intents.RecordingExecution(session_id=1, room_id=1, writer=writer.identity, generation=None)
+        intents.save(db, execution)
+    assert cleanup_old_raw_files(7) == 0
+    with get_session() as db:
+        db.get_one(RecordingSession, 1).ended_at = old + timedelta(hours=1)
+    assert cleanup_old_raw_files(7) == 0
+    with get_session() as db:
+        execution.finalized = execution.settled = True
+        intents.save(db, execution)
+    assert cleanup_old_raw_files(12) == 0
+    assert media.is_file()
+    assert cleanup_old_raw_files(7) == 1
+    assert not media.exists()
+    assert cleanup_old_raw_files(7) == 0
+
+
 def test_disk_settings_reach_running_recording_guard(temp_db: None, monkeypatch: MonkeyPatch) -> None:
     from app.core.runtime_settings import settings_scope
     from app.pipeline import storage_lifecycle
