@@ -553,13 +553,16 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
     return cleaned
 
 
-def _clip_is_protected(db: Session, clip: FinalClip, *, aliases: tuple[str, ...] | None = None) -> bool:
+def _clip_is_protected(
+    db: Session, clip: FinalClip, *, aliases: tuple[str, ...] | None = None, owned_variant_ids: tuple[int, ...] = ()
+) -> bool:
     """保留发布、审核、任务、上传及其它成片正在引用的资源。"""
     from sqlmodel import select
 
     from app.db.entities import ClipStatus, ClipVariant, FinalClip, SegmentTask, TaskStatus, UploadTask
+    from app.pipeline.rejection import publication_protected
 
-    if clip.status in {ClipStatus.PUBLISHED, ClipStatus.READY, ClipStatus.REVIEWING}:
+    if clip.status in {ClipStatus.PUBLISHED, ClipStatus.READY, ClipStatus.REVIEWING} or publication_protected(db, clip):
         return True
     if (
         db.exec(
@@ -577,7 +580,7 @@ def _clip_is_protected(db: Session, clip: FinalClip, *, aliases: tuple[str, ...]
         db.exec(
             select(SegmentTask.id)
             .where(
-                SegmentTask.clip_id == clip.id,
+                (SegmentTask.clip_id == clip.id) | (SegmentTask.candidate_id == clip.candidate_id),
                 SegmentTask.stage.not_in([TaskStatus.FAILED, TaskStatus.CANCELLED, TaskStatus.COMPLETED]),
             )
             .limit(1)
@@ -592,7 +595,12 @@ def _clip_is_protected(db: Session, clip: FinalClip, *, aliases: tuple[str, ...]
     )
     if (
         db.exec(
-            select(ClipVariant.id).where(ClipVariant.file_path.in_(paths) | ClipVariant.cover_path.in_(paths)).limit(1)
+            select(ClipVariant.id)
+            .where(
+                ClipVariant.id.not_in(owned_variant_ids),
+                ClipVariant.file_path.in_(paths) | ClipVariant.cover_path.in_(paths),
+            )
+            .limit(1)
         ).first()
         is not None
     ):
@@ -603,7 +611,6 @@ def _clip_is_protected(db: Session, clip: FinalClip, *, aliases: tuple[str, ...]
             .where(
                 FinalClip.id != clip.id,
                 (FinalClip.file_path.in_(paths)) | (FinalClip.cover_path.in_(paths)),
-                FinalClip.status != ClipStatus.REJECTED,
             )
             .limit(1)
         ).first()

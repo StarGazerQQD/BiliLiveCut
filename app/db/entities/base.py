@@ -158,6 +158,7 @@ class RenderStatus:
     RENDERING = "rendering"
     DONE = "done"
     FAILED = "failed"
+    CLEANED = "cleaned"
 
 
 class UploadStatus:

@@ -20,6 +20,7 @@ export const statusLabels: Record<string, string> = {
   succeeded: "已完成",
   completed: "已完成",
   done: "已完成",
+  cleaned: "已清理",
   cancelled: "已取消",
   ready: "就绪",
   generated: "已生成",
