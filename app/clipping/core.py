@@ -23,7 +23,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -39,7 +39,7 @@ from app.analysis.transcription.timing import stored_sentences
 from app.clipping.approved_sources import ApprovedSources, for_render, subtitle_rows
 from app.clipping.cover import export_clip_cover
 from app.clipping.danmaku import write_danmaku_ass
-from app.clipping.drafts import ClipDraft, input_fingerprint, publication, publish_draft
+from app.clipping.drafts import ClipDraft, input_fingerprint, publication, publish_draft, version_fingerprint
 from app.clipping.models import ClipOptions, validate_card_color
 from app.core.cancellation import cancellation_requested
 from app.core.config import settings
@@ -1097,6 +1097,7 @@ def _prepare_clip(
         if cand is None:
             raise ValueError(f"候选不存在: id={candidate_id}")
         source_fingerprint = input_fingerprint(db, candidate_id)
+        published_fingerprint = input_fingerprint(db, candidate_id, after_publication=True)
         session_id = cand.session_id
         if output_root != session_clips_dir(session_id):
             raise ValueError("候选所属场次已变化，拒绝写入其他场次目录")
@@ -1216,7 +1217,13 @@ def _prepare_clip(
             _report_progress(progress_callback, 90, "审核版本已完成")
 
     _raise_if_cancelled(cancel_check)
-    return ClipDraft(clip=clip, variants=variants, input_fingerprint=source_fingerprint)
+    for variant in variants:
+        variant.render_config_hash = version_fingerprint(
+            variant, {"source": source_fingerprint, "options": asdict(options), "content": content_hash}
+        )
+    return ClipDraft(
+        clip=clip, variants=variants, input_fingerprint=source_fingerprint, published_fingerprint=published_fingerprint
+    )
 
 
 @configured_task

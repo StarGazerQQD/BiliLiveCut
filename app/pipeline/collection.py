@@ -27,7 +27,7 @@ from loguru import logger
 from sqlmodel import select
 
 from app.clipping.core import _escape_filter_value, _windows_font_file, probe_concat_media
-from app.clipping.drafts import input_fingerprint, publication
+from app.clipping.drafts import input_fingerprint, publication, register_variant, version_fingerprint
 from app.core.config import settings
 from app.core.media_usage import media_reference_scope
 from app.core.metrics import record_render_time
@@ -430,7 +430,19 @@ def _render_collection(
             render_status=RenderStatus.DONE,
             version_number=1,
         )
-        db.add(variant)
+        variant.render_config_hash = version_fingerprint(
+            variant,
+            {
+                "topic": topic_id,
+                "events": event_ids,
+                "sources": list(input_snapshots.values()),
+                "clips": list(clip_snapshots),
+                "cards": include_chapter_cards,
+                "titles": titles,
+                "content": digest.hexdigest(),
+            },
+        )
+        variant = register_variant(db, variant)
         db.flush()
         db.refresh(variant)
 

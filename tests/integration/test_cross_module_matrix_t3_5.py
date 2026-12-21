@@ -291,6 +291,48 @@ def test_mixed_audio_never_publishes_a_shortened_clip(
 
 
 @pytest.mark.integration
+def test_draft_replay_reuses_registration_and_preserves_distinct_versions(temp_db: None, tmp_path: Path) -> None:
+    from copy import deepcopy
+
+    from app.clipping.drafts import publish_draft
+
+    source = tmp_path / "storage" / "raw" / "draft.mp4"
+    _synthesize_video(source, width=160, height=120, duration_s=4, with_audio=True)
+    start = datetime(2026, 11, 1)
+    end = start + timedelta(seconds=4)
+    with get_session() as db:
+        db.add(LiveRoom(id=1, room_id=12, input_url="draft"))
+        db.add(RecordingSession(id=1, room_id=1, started_at=start))
+        db.add(RawSegment(id=1, session_id=1, seq=0, file_path=str(source), start_ts=start, end_ts=end, duration_s=4))
+        db.add(
+            HighlightCandidate(
+                id=1, session_id=1, peak_ts=start, start_ts=start, end_ts=end, dedup_hash="draft", status="approved"
+            )
+        )
+        db.flush()
+        db.add(HighlightEvent(candidate_id=1, session_id=1, segment_id=1))
+    options = ClipOptions(video_encoder="cpu", loudnorm=False)
+    draft = core.prepare_clip(1, options)
+    replay = deepcopy(draft)
+    with get_session() as db:
+        first = publish_draft(db, draft)
+    with get_session() as db:
+        assert publish_draft(db, replay).id == first.id
+        assert db.exec(select(FinalClip)).one().id == first.id
+        assert len(db.exec(select(ClipVariant)).all()) == len(draft.variants)
+    other = produce_clip(1, options)
+    assert other.id != first.id and other.file_path != first.file_path
+    with get_session() as db:
+        variants = db.exec(select(ClipVariant)).all()
+        assert len(variants) == len(draft.variants) * 2
+        assert all(v.render_config_hash and len(v.render_config_hash) == 64 for v in variants)
+        assert len({v.render_config_hash for v in variants}) == len(variants)
+        db.get_one(HighlightEvent, 1).adjusted_end_ts = end - timedelta(seconds=1)
+    with get_session() as db, pytest.raises(ValueError, match="审核内容已改变"):
+        publish_draft(db, replay)
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize("audio_kind", ["tone", "silent", "short_silent"])
 def test_silence_trim_shares_clip_clock_and_persists_real_bounds(
     temp_db: None, tmp_path: Path, audio_kind: str
@@ -626,6 +668,7 @@ def test_extreme_media_matrix_no_audio_odd_res_cross_segment_title_cards_variant
     )
     assert collection_variant is not None
     assert collection_variant.variant_type == ClipVariantType.COLLECTION_CHAPTER
+    assert collection_variant.render_config_hash and len(collection_variant.render_config_hash) == 64
     col_file = resolve_storage_path(collection_variant.file_path)
     assert col_file.is_file()
     col_dur, col_w, col_h, col_audio = probe_concat_media(str(col_file), None)

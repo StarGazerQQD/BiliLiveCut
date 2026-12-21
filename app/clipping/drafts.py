@@ -18,7 +18,7 @@ from sqlmodel import Session, SQLModel, select
 from app.core.cancellation import OperationCancelledError
 from app.core.paths import storage_path_aliases
 from app.core.process_control import ProcessCancelledError
-from app.db.entities import CandidateStatus, ClipVariant, FinalClip, HighlightCandidate, HighlightEvent
+from app.db.entities import CandidateStatus, ClipStatus, ClipVariant, FinalClip, HighlightCandidate, HighlightEvent
 from app.jobs.contracts import JobCancelled
 
 
@@ -30,6 +30,7 @@ class ClipDraft:
     variants: list[ClipVariant]
     input_fingerprint: str
     artifacts: tuple[Path, ...] = ()
+    published_fingerprint: str | None = None
 
 
 @contextmanager
@@ -76,24 +77,74 @@ def _snapshot(model: SQLModel) -> dict[str, JsonValue]:
     return values
 
 
-def input_fingerprint(db: Session, candidate_id: int) -> str:
+def input_fingerprint(db: Session, candidate_id: int, *, after_publication: bool = False) -> str:
     """记录领域输入快照，提交时拒绝人工修改后的迟到计算。"""
     candidate = db.get(HighlightCandidate, candidate_id)
     if candidate is None:
         raise ValueError(f"候选不存在: id={candidate_id}")
     event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate_id)).first()
+    values = _snapshot(candidate)
+    if after_publication:
+        values["status"] = CandidateStatus.CLIPPED
     data = {
-        "candidate": _snapshot(candidate),
+        "candidate": values,
         "event": _snapshot(event) if event is not None else None,
     }
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
+def _version_fields(variant: ClipVariant) -> dict[str, JsonValue]:
+    return {k: v for k, v in _snapshot(variant).items() if k not in {"id", "created_at", "render_config_hash"}}
+
+
+def version_fingerprint(variant: ClipVariant, inputs: dict[str, JsonValue]) -> str:
+    """绑定输入、渲染选项和独占产物，区分主动再生成与同一次登记重放。"""
+    data = {"inputs": inputs, "output": _version_fields(variant)}
+    return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def register_variant(db: Session, variant: ClipVariant, *, replay: bool = False) -> ClipVariant:
+    """仅复用同一事件、类型和版本的完整记录，禁止覆盖已有产物。"""
+    if not variant.render_config_hash:
+        raise ValueError("缺少渲染版本指纹")
+    existing = db.exec(
+        select(ClipVariant).where(
+            ClipVariant.event_id == variant.event_id,
+            ClipVariant.variant_type == variant.variant_type,
+            ClipVariant.render_config_hash == variant.render_config_hash,
+        )
+    ).one_or_none()
+    if existing is not None:
+        if _version_fields(existing) != _version_fields(variant):
+            raise ValueError("已登记的渲染版本与本次产物不一致")
+        return existing
+    if replay:
+        raise ValueError("重放的成片缺少已登记的渲染版本")
+    db.add(variant)
+    return variant
+
+
 def publish_draft(db: Session, draft: ClipDraft) -> FinalClip:
     """在调用方写事务内验证输入并登记全部正式结果，不自行提交。"""
     clip = draft.clip
-    if input_fingerprint(db, clip.candidate_id) != draft.input_fingerprint:
+    fingerprint = input_fingerprint(db, clip.candidate_id)
+    existing = db.exec(
+        select(FinalClip).where(FinalClip.candidate_id == clip.candidate_id, FinalClip.file_path == clip.file_path)
+    ).one_or_none()
+    if existing is not None and fingerprint == draft.published_fingerprint:
+        if (
+            existing.status != ClipStatus.GENERATED
+            or existing.content_hash != clip.content_hash
+            or existing.cover_path != clip.cover_path
+        ):
+            raise ValueError("已登记的成片与本次草稿不一致")
+        for variant in draft.variants:
+            register_variant(db, variant, replay=True)
+        return existing
+    if fingerprint != draft.input_fingerprint:
         raise ValueError("候选或审核内容已改变，拒绝发布旧输入生成的成片")
+    if existing is not None:
+        raise ValueError("成片路径已经登记，拒绝覆盖")
     candidate = db.get(HighlightCandidate, clip.candidate_id)
     assert candidate is not None
     if candidate.status == CandidateStatus.REJECTED:
@@ -101,7 +152,7 @@ def publish_draft(db: Session, draft: ClipDraft) -> FinalClip:
     db.add(clip)
     db.flush()
     for variant in draft.variants:
-        db.add(variant)
+        register_variant(db, variant)
     candidate.status = CandidateStatus.CLIPPED
     db.add(candidate)
     db.flush()
