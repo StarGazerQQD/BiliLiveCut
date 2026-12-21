@@ -80,6 +80,7 @@ def test_nested_transaction_notifications_follow_outer_commit(temp_db: None, bus
             raise RuntimeError("rollback")
     assert stream.read(cursor) == ()
     with get_session() as db:
+        assert db.get(AppSetting, "nested-rollback") is None
         db.add(AppSetting(key="outer", value="safe"))
         db.flush()
         with pytest.raises(RuntimeError, match="savepoint"):

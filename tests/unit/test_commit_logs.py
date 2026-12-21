@@ -48,7 +48,10 @@ def test_failed_actual_database_commit_does_not_emit_success_log(temp_db: None) 
 
 
 @pytest.mark.parametrize("rollback", [False, True])
-def test_hotspot_created_log_matches_persisted_outer_transaction(temp_db: None, rollback: bool) -> None:
+@pytest.mark.parametrize("explicit_begin", [False, True])
+def test_hotspot_created_log_matches_persisted_outer_transaction(
+    temp_db: None, rollback: bool, explicit_begin: bool
+) -> None:
     with get_session() as db:
         db.add(LiveRoom(id=1, input_url="commit-log"))
         db.add(RecordingSession(id=1, room_id=1))
@@ -63,7 +66,8 @@ def test_hotspot_created_log_matches_persisted_outer_transaction(temp_db: None, 
         def create() -> None:
             nonlocal identity
             with get_session() as db:
-                db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+                if explicit_begin:
+                    db.connection().exec_driver_sql("BEGIN IMMEDIATE")
                 row, created = get_or_create_hotspot_event(
                     db,
                     event_key="commit-log",

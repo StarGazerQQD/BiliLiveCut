@@ -22,7 +22,7 @@ from uuid import uuid4
 
 from loguru import logger
 from sqlalchemy import event
-from sqlalchemy.engine import URL, Engine, make_url
+from sqlalchemy.engine import URL, Connection, Engine, make_url
 from sqlmodel import Session, create_engine
 
 from app.core.config import settings
@@ -67,6 +67,13 @@ if _db_url.get_backend_name() == "sqlite":
         cursor.execute("PRAGMA synchronous=NORMAL")
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
+
+    @event.listens_for(engine, "savepoint")
+    def _ensure_outer_transaction(connection: Connection, _name: str | None) -> None:
+        """在首次写入使用保存点时，确保释放保存点后仍可由外层事务回滚。"""
+        # SQLite 旧式事务控制下，查询会开启 SQLAlchemy 事务，但驱动可能尚未发送 BEGIN。
+        if not connection.connection.driver_connection.in_transaction:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
 
 
 def init_db() -> None:

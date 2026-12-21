@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from sqlmodel import select
 
 from app.analysis.hotspot_lifecycle import HotspotLifecycleConfig, reconcile_hotspot_events
@@ -97,6 +98,17 @@ def _payload(
         "evidence_json": json.dumps(evidence, ensure_ascii=False),
         "transcript_text": text,
     }
+
+
+def test_inconsistent_batch_rolls_back_first_hotspot_after_savepoint_release(temp_db: None) -> None:
+    sid = _seed_session()
+    first = _payload(sid, "batch:first", _START, _START + timedelta(seconds=10), text="测试热点")
+    invalid = {**first, "event_key": "batch:invalid", "session_id": sid + 1}
+    with pytest.raises(ValueError, match="source mismatch"):
+        with get_session() as db:
+            reconcile_hotspot_events(db, [first, invalid], expected_session_id=sid, config=_CONFIG)
+    with get_session() as db:
+        assert db.exec(select(HotspotEvent).where(HotspotEvent.session_id == sid)).all() == []
 
 
 def test_same_event_crossing_contiguous_segments_merges_to_one_active_event(temp_db: None) -> None:

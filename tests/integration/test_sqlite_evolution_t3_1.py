@@ -304,8 +304,10 @@ def test_incremental_migration_fault_atomically_rolls_back_to_v6_snapshot(
         before_dump = tuple(conn.iterdump())
 
     def boom(conn: sqlite3.Connection) -> None:
+        assert conn.in_transaction
         if fail_validation:
             conn.execute("CREATE TABLE unexpected_after_migration(id INTEGER PRIMARY KEY)")
+            assert conn.in_transaction
             return
         raise RuntimeError("simulated disk full mid-migration")
 
