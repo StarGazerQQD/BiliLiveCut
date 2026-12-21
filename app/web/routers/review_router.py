@@ -219,7 +219,10 @@ def _review_preview_root() -> Path:
     """返回受控的审片预览缓存根目录。"""
     from app.core.paths import clips_dir
 
-    return (Path(clips_dir()).resolve() / "review_previews").resolve()
+    root = Path(clips_dir()).resolve() / "review_previews"
+    if root.resolve() != root:
+        raise RuntimeError("审片预览缓存目录不能重定向")
+    return root
 
 
 def _review_preview_key(candidate_id: int, start_ts: datetime, end_ts: datetime) -> tuple[str, str]:
@@ -237,8 +240,8 @@ def _review_preview_path(candidate_id: int, start_ts: datetime, end_ts: datetime
     """返回受控目录内、仅由十六进制缓存键组成的预览路径。"""
     candidate_key, boundary_key = _review_preview_key(candidate_id, start_ts, end_ts)
     preview_root = _review_preview_root()
-    output_path = (preview_root / f"{candidate_key}_{boundary_key}.mp4").resolve()
-    if output_path.parent != preview_root:
+    output_path = preview_root / f"{candidate_key}_{boundary_key}.mp4"
+    if output_path.resolve() != output_path:
         raise RuntimeError("审片预览缓存路径越界")
     return output_path
 
@@ -246,7 +249,7 @@ def _review_preview_path(candidate_id: int, start_ts: datetime, end_ts: datetime
 @media_reference_scope()
 def _ensure_review_preview(candidate_id: int, start_ts: datetime, end_ts: datetime) -> Path:
     """按需渲染候选预览，并以原子替换方式写入专用缓存目录。"""
-    from loguru import logger
+    import os
 
     from app.clipping.core import render_clip_to_file
     from app.clipping.models import ClipOptions
@@ -255,11 +258,9 @@ def _ensure_review_preview(candidate_id: int, start_ts: datetime, end_ts: dateti
     preview_root = _review_preview_root()
     preview_root.mkdir(parents=True, exist_ok=True)
     output_path = _review_preview_path(candidate_id, start_ts, end_ts)
-    if output_path.is_file() and output_path.stat().st_size > 0:
-        return output_path
-
     with _preview_lock(candidate_id):
         if output_path.is_file() and output_path.stat().st_size > 0:
+            os.utime(output_path, None)
             return output_path
         temp_path = preview_root / f"{uuid4().hex}.partial.mp4"
         try:
@@ -283,13 +284,6 @@ def _ensure_review_preview(candidate_id: int, start_ts: datetime, end_ts: dateti
             temp_path.unlink(missing_ok=True)
             temp_path.with_suffix(".jpg").unlink(missing_ok=True)
 
-        candidate_key, _ = _review_preview_key(candidate_id, start_ts, end_ts)
-        for stale in preview_root.glob(f"{candidate_key}_*.mp4"):
-            if stale != output_path:
-                try:
-                    stale.unlink(missing_ok=True)
-                except OSError as exc:
-                    logger.debug("旧审片预览正在使用，暂缓清理 path={} error={}", stale, exc)
         return output_path
 
 

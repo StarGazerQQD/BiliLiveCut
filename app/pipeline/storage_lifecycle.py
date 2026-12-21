@@ -642,7 +642,7 @@ def run_disk_maintenance(*, cleanup: bool = True, maintenance: JobContext | None
 
     :returns: 维护报告。
     """
-    result = {"disk": {}, "cleaned_raw": 0, "cleaned_rejected": 0, "safe": True}
+    result = {"disk": {}, "cleaned_raw": 0, "cleaned_rejected": 0, "cleaned_previews": 0, "safe": True}
 
     # 磁盘使用。
     result["disk"] = get_disk_usage()
@@ -654,12 +654,14 @@ def run_disk_maintenance(*, cleanup: bool = True, maintenance: JobContext | None
     # 清理。
     if cleanup:
         from app.db.runtime_logs import prune_runtime_logs
+        from app.pipeline.managed_cleanup import cleanup_previews
 
         result["cleaned_logs"] = prune_runtime_logs()
         result["cleaned_raw"] = cleanup_old_raw_files(maintenance=maintenance)
         if maintenance is not None:
             maintenance.check_cancelled()
         result["cleaned_rejected"] = cleanup_rejected_candidates()
+        result["cleaned_previews"] = cleanup_previews(maintenance)
 
     # 安全检查。
     safe, msg = check_disk_safe()
