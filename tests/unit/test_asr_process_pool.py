@@ -907,6 +907,62 @@ def test_lower_budget_allows_reserved_work_then_retires_idle_process(monkeypatch
         pool.shutdown(0)
 
 
+def test_worker_priority_tracks_recording_and_recovers_afterwards(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core.resource_governor import recording_activity_scope
+
+    monkeypatch.setattr(settings, "performance_profile", "turbo")
+    monkeypatch.setattr(settings, "performance_auto_eco_on_recording", True)
+    monkeypatch.setattr(settings, "performance_process_priority", "auto")
+    parent_priority = psutil.Process().nice()
+    pool = ASRProcessPool(sdk_process)
+    try:
+
+        def run() -> int:
+            return pool.execute(request(), timeout_s=15, check_cancelled=no_cancel)["pid"]
+
+        original = run()
+        baseline = psutil.Process(original).nice()
+        with recording_activity_scope():
+            assert run() == original
+            expected = psutil.BELOW_NORMAL_PRIORITY_CLASS if sys.platform == "win32" else max(10, baseline)
+            assert psutil.Process(original).nice() == expected
+            if sys.platform == "linux":
+                for thread in psutil.Process(original).threads():
+                    assert os.getpriority(os.PRIO_PROCESS, thread.id) == expected
+            assert psutil.Process().nice() == parent_priority
+        restored = run()
+        assert psutil.Process(restored).nice() == baseline
+        if restored != original:
+            assert sys.platform != "win32" and not psutil.pid_exists(original)
+        assert run() == restored
+        monkeypatch.setattr(settings, "performance_process_priority", "idle")
+        assert run() == restored
+        assert psutil.Process(restored).nice() == (psutil.IDLE_PRIORITY_CLASS if sys.platform == "win32" else 19)
+    finally:
+        pool.shutdown(0)
+
+
+def test_priority_restore_denied_replaces_only_idle_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "performance_process_priority", "idle")
+    pool = ASRProcessPool(sdk_process)
+    try:
+        first = pool.execute(request(), timeout_s=15, check_cancelled=no_cancel)["pid"]
+        nice = psutil.Process.nice
+
+        def deny_restore(process: psutil.Process, value: int | None = None) -> int | None:
+            if process.pid == first and value is not None:
+                raise psutil.AccessDenied(first)
+            return nice(process, value)
+
+        monkeypatch.setattr(psutil.Process, "nice", deny_restore)
+        monkeypatch.setattr(settings, "performance_process_priority", "normal")
+        second = pool.execute(request(), timeout_s=15, check_cancelled=no_cancel)["pid"]
+        assert first != second and not psutil.pid_exists(first)
+        assert pool.execute(request(), timeout_s=15, check_cancelled=no_cancel)["pid"] == second
+    finally:
+        pool.shutdown(0)
+
+
 def test_real_child_returns_silence_with_cpu_vad_without_model_download(
     pcm_wav: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -916,6 +972,8 @@ def test_real_child_returns_silence_with_cpu_vad_without_model_download(
     monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
     monkeypatch.setattr(settings, "performance_profile", "turbo")
     monkeypatch.setattr(settings, "performance_auto_eco_on_recording", True)
+    # 固定 OS 优先级以验证无须提权时，录制前后始终复用同一模型进程。
+    monkeypatch.setattr(settings, "performance_process_priority", "below_normal")
     pool = ASRProcessPool()
     try:
         result = IsolatedPipeline(pool=pool, context={"task_id": 159, "session_id": 1}).transcribe(str(pcm_wav))
@@ -926,6 +984,7 @@ def test_real_child_returns_silence_with_cpu_vad_without_model_download(
         assert result.metadata["audio_transport"] == "pcm16"
         process = pool._slots[0].process
         assert result.metadata["worker_budget"]["profile"] == "turbo"
+        assert result.metadata["worker_budget"]["torch_threads"] is None
         pipeline = IsolatedPipeline(pool=pool, context={"task_id": 160})
         window = pipeline.transcribe_window(str(pcm_wav), 1, 3)
         assert window.result_type == "no_speech" and window.metadata["audio_transport"] == "pcm16"
@@ -940,6 +999,25 @@ def test_real_child_returns_silence_with_cpu_vad_without_model_download(
     finally:
         pool.shutdown(0)
     assert process.exitcode == 0
+
+
+def test_resident_torch_threads_follow_next_request_budget(pcm_wav: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.analysis.transcription.isolated import IsolatedPipeline
+
+    monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
+    monkeypatch.setattr(settings, "performance_profile", "turbo")
+    pool = ASRProcessPool(cpu_torch_child)
+    try:
+        pipeline = IsolatedPipeline(pool=pool, context={"task_id": 161})
+        workers = set()
+        for limit in (1, 3, 1):
+            monkeypatch.setattr(settings, "performance_max_cpu_threads", limit)
+            budget = pipeline.transcribe(str(pcm_wav)).metadata["worker_budget"]
+            assert budget["torch_threads"] == budget["cpu_threads"] == min(limit, os.cpu_count() or 1)
+            workers.add(pool._slots[0].process)
+        assert len(workers) == 1
+    finally:
+        pool.shutdown(0)
 
 
 def test_real_child_preserves_permanent_device_failure_across_requests(

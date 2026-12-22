@@ -230,19 +230,34 @@ def apply_subprocess_priority(pid: int, priority: ProcessPriorityLevel | None = 
     if pid <= 0 or is_current_context_recording():
         return False
     target = current_budget(sync_native=False).process_priority if priority is None else priority
-    if target == "normal":
+    # 新进程默认继承父进程优先级，常驻进程则需要显式恢复先前调低的优先级。
+    if target == "normal" and priority is None:
         return True
     try:
         proc = psutil.Process(pid)
         if sys.platform == "win32":
-            win_class = (
-                getattr(psutil, "IDLE_PRIORITY_CLASS", 0x00000040)
-                if target == "idle"
-                else getattr(psutil, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000)
-            )
-            proc.nice(win_class)
+            classes = {
+                "normal": psutil.NORMAL_PRIORITY_CLASS,
+                "below_normal": psutil.BELOW_NORMAL_PRIORITY_CLASS,
+                "idle": psutil.IDLE_PRIORITY_CLASS,
+            }
+            proc.nice(classes[target])
         else:
-            proc.nice(19 if target == "idle" else 10)
+            value = {"normal": 0, "below_normal": 10, "idle": 19}[target]
+            if priority is not None:
+                inherited = psutil.Process().nice()
+                value = inherited if target == "normal" else max(value, inherited)
+            proc.nice(value)
+            if sys.platform == "linux" and priority is not None:
+                # Linux 的 nice 按线程生效，常驻推理进程已有的工作线程也要同步。
+                for thread in proc.threads():
+                    if thread.id == pid:
+                        continue
+                    try:
+                        os.setpriority(os.PRIO_PROCESS, thread.id, value)
+                    except ProcessLookupError:
+                        # 取到线程列表后，短命线程可能已经退出。
+                        continue
         return True
     except (psutil.Error, OSError, ValueError):
         return False

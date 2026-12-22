@@ -113,6 +113,8 @@ def test_real_remote_process_reuses_slot_or_stops_blocked_request(
             first_pid = pool._slots[0].process.pid
             again = pipeline.transcribe(str(pcm_wav))
             assert result.text == again.text == "远程转写已经通过真实子进程返回。"
+            assert result.metadata["worker_budget"]["torch_threads"] is None
+            assert again.metadata["worker_budget"]["torch_threads"] is None
             assert result.backend == "openai_compatible" and result.audio_duration == 8.336
             assert result.model_id == "fixture-only-model"
             assert result.segments[0].words == [] and result.segments[0].raw_confidence is None

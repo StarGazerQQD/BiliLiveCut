@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 
     from app.analysis.transcription.audio_normalization import NormalizedAudioBuffer
     from app.core.config import Settings
+    from app.core.resource_governor import ProcessPriorityLevel
 
 _PCM_FRAME_BYTES = 256 * 1024
 
@@ -163,6 +164,15 @@ def _request_emitter(connection: Connection, request_id: str) -> Callable[..., N
     return emit
 
 
+def _sync_torch_threads(threads: int) -> int:
+    """仅在本地推理需要 PyTorch 或已有常驻实例时设置进程内线程数。"""
+    import torch
+
+    if torch.get_num_threads() != threads:
+        torch.set_num_threads(threads)
+    return torch.get_num_threads()
+
+
 def _asr_child(connection: Connection) -> None:
     """每个槽仅执行一个纯 ASR 请求；模块入口可供 Windows spawn 导入。"""
     os.environ["DATABASE_URL"] = "sqlite:///:memory:"
@@ -205,6 +215,7 @@ def _asr_child(connection: Connection) -> None:
             model_pool.cleanup_idle(force=True)
             return
         emit = _request_emitter(connection, request["request_id"])
+        torch_threads: int | None = None
 
         def progress(
             stage: str,
@@ -212,6 +223,9 @@ def _asr_child(connection: Connection) -> None:
             emit: Callable[..., None] = emit,
             request_id: str = request["request_id"],
         ) -> None:
+            nonlocal torch_threads
+            if stage in {"model_load", "inference_call"} and details.get("role") == "primary":
+                torch_threads = _sync_torch_threads(current_budget(sync_native=False).cpu_threads)
             if stage == "remote_request":
                 emit("authorization_required")
                 permit = _receive(connection)
@@ -261,6 +275,8 @@ def _asr_child(connection: Connection) -> None:
                 ),
             ):
                 budget = current_budget()
+                if "torch" in sys.modules:
+                    torch_threads = _sync_torch_threads(budget.cpu_threads)
                 model_pool.cleanup_idle()
                 if request.get("operation") == "preload":
                     preload_models(refresh=False)
@@ -290,6 +306,7 @@ def _asr_child(connection: Connection) -> None:
                         "recording_active": budget.recording_active,
                         "batch_size": budget.asr_batch_size,
                         "cpu_threads": budget.cpu_threads,
+                        "torch_threads": torch_threads,
                         "gpu_duty_cycle_pct": budget.gpu_duty_cycle_pct,
                     }
                 model_pool.cleanup_idle()
@@ -332,6 +349,21 @@ class _Slot:
     io_thread: threading.Thread | None = None
     reserved_roles: tuple[str, ...] = ()
     quarantined: bool = False
+    priority: ProcessPriorityLevel | None = "normal"
+
+    def set_priority(self, target: ProcessPriorityLevel) -> bool:
+        """仅调整转写子进程，部分线程设置失败时下次须重新同步。"""
+        from app.core.resource_governor import apply_subprocess_priority
+
+        if self.priority == target:
+            return True
+        pid = self.process.pid
+        if pid is None or not apply_subprocess_priority(pid, target):
+            logger.warning("转写进程无法调整调度优先级 pid={} 当前={} 目标={}", pid, self.priority, target)
+            self.priority = None
+            return False
+        self.priority = target
+        return True
 
     @property
     def public_context(self) -> dict[str, object]:
@@ -496,7 +528,7 @@ class ASRProcessPool:
         from app.analysis.asr_metrics import measure_time
         from app.core.config import Settings
         from app.core.resource_budget import asr_has_reservation, asr_slot_limit
-        from app.core.resource_governor import is_recording_active
+        from app.core.resource_governor import is_recording_active, resolve_budget
         from app.core.runtime_settings import process_settings
 
         config = Settings.model_validate(request["settings"])
@@ -536,7 +568,18 @@ class ASRProcessPool:
             for item in list(self._slots):
                 if not item.busy and (not item.process.is_alive() or item.device_scope != scope):
                     self._retire(item)
-            slot = next((item for item in self._slots if not item.busy), None)
+            recording = is_recording_active()
+            priority = resolve_budget(latest, recording_active=recording).process_priority
+            for item in list(self._slots):
+                if item.busy:
+                    continue
+                previous = item.priority
+                if not item.set_priority(priority) and previous != "normal":
+                    # 普通用户可能无法调高已降低的优先级，仅替换空闲进程。
+                    self._retire(item)
+                    continue
+                slot = item
+                break
             if slot is None:
                 parent, child = multiprocessing.get_context("spawn").Pipe()
                 process = multiprocessing.get_context("spawn").Process(
@@ -595,15 +638,21 @@ class ASRProcessPool:
                     if message.get("kind") != "ready":
                         raise RuntimeError("ASR child readiness handshake failed")
                     slot.ready = True
+                    latest = process_settings()
+                    recording = is_recording_active()
+                    slot.set_priority(resolve_budget(latest, recording_active=recording).process_priority)
                 elif not slot.process.is_alive():
                     raise ASRProcessExitError(f"ASR child startup failed exitcode={slot.process.exitcode}")
             # 排队期间档位和录制状态可能变化，仅刷新性能选项，保留原任务模型与连接快照。
-            latest = process_settings().model_dump(mode="json")
             request["settings"] = {
                 **request["settings"],
-                **{key: value for key, value in latest.items() if key.startswith("performance_")},
+                **{
+                    key: value
+                    for key, value in latest.model_dump(mode="json").items()
+                    if key.startswith("performance_")
+                },
             }
-            request["recording_active"] = is_recording_active()
+            request["recording_active"] = recording
             slot.outgoing.put(request)
             while True:
                 self._check(deadline, check_cancelled, slot.stage)
