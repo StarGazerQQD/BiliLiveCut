@@ -17,6 +17,7 @@ from app.analysis.transcription.models import ASRTranscriptResult
 from app.analysis.transcription.progress import report_progress
 from app.analysis.transcription.speech_evidence import confirmed_no_speech
 from app.core import resource_governor
+from app.core.asr_failures import ASRRequestError
 from app.core.config import settings
 
 if TYPE_CHECKING:
@@ -241,7 +242,7 @@ def transcribe_local_audio(
             languages.add(item.language)
             result.segments.extend(item.segments)
         if not texts:
-            raise RuntimeError(f"ASREmptyOutput: {backend} 全部 {len(chunk_specs)} 个识别窗口均返回空文本")
+            raise ASRRequestError(f"ASREmptyOutput: {backend} 全部 {len(chunk_specs)} 个识别窗口均返回空文本")
         if empty_windows:
             result.metadata["asr_empty_windows"] = empty_windows
         result.text = result.base_text = result.final_text = "\n".join(texts)

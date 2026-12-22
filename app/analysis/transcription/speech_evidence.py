@@ -9,6 +9,7 @@ from app.analysis.transcription.audio_normalization import AudioEvidence, inspec
 from app.analysis.transcription.models import ASRTranscriptResult
 from app.analysis.transcription.progress import report_progress
 from app.analysis.transcription.vad import read_pcm, speech_spans
+from app.core.asr_failures import ASRRequestError
 from app.core.config import settings
 
 
@@ -42,9 +43,9 @@ def confirmed_no_speech(evidence: AudioEvidence, backend: str) -> ASRTranscriptR
 def require_final_result(result: ASRTranscriptResult) -> ASRTranscriptResult:
     """没有显式无语音证据的空结果不得作为成功落库。"""
     if result.result_type == "no_speech" and not has_no_speech_evidence(result):
-        raise RuntimeError("ASRNoSpeechEvidence: 无语音结果缺少有效 PCM 与 VAD 证据")
+        raise ASRRequestError("ASRNoSpeechEvidence: 无语音结果缺少有效 PCM 与 VAD 证据")
     if result.result_type != "no_speech" and not (result.final_text or result.text).strip():
-        raise RuntimeError(
+        raise ASRRequestError(
             f"ASREmptyOutput: backend={result.backend} "
             f"primary_error={result.primary_error_type}: {result.primary_error_message}"
         )

@@ -95,6 +95,12 @@ def sdk_process(connection: Connection) -> None:
             send("error", error="all enabled devices blocked", retryable=False, models=[])
         elif mode == "invalid_retryable":
             send("error", error="bad protocol", retryable="false", models=[])
+        elif mode == "invalid_reusable":
+            send("error", error="bad protocol", reusable="true", models=[])
+        elif mode == "invalid_models":
+            send("error", error="bad protocol", reusable=True, models=[None])
+        elif mode == "request_error":
+            send("error", error="ASREmptyOutput", retryable=True, reusable=True, models=[{"active_users": 1}])
         elif mode == "inspect_failures":
             send("result", result={"failures": request["device_failures"]}, pid=os.getpid(), models=[])
         elif mode == "diagnostic":
@@ -183,6 +189,11 @@ def test_real_child_rejects_invalid_pcm_checkpoint_before_audio_transfer() -> No
         invalid = {**_pcm_request("checkpoint"), "checkpoint_enabled": True, "remote_chunks": [{"index": -1}]}
         with pytest.raises(RemoteASRError, match="RemoteChunk"):
             pool.execute(invalid, timeout_s=30, check_cancelled=no_cancel)
+        worker = pool._slots[0].process
+        assert worker.is_alive() and not any(pool._roles.values())
+        valid = pool.execute(_pcm_request("speech"), timeout_s=30, check_cancelled=no_cancel)
+        assert valid["pid"] == worker.pid
+        assert valid["result"]["result_type"] == "no_speech"
     finally:
         pool.shutdown(0)
 
@@ -691,11 +702,26 @@ def test_device_failure_survives_worker_exit_and_configuration_change_rechecks(m
         pool.shutdown(0)
 
 
-def test_invalid_remote_retryability_does_not_change_failure_policy() -> None:
+def test_completed_request_error_releases_roles_and_reuses_worker() -> None:
+    pool = ASRProcessPool(sdk_process)
+    try:
+        first = pool.execute(request(), timeout_s=15, check_cancelled=no_cancel)
+        with pytest.raises(RemoteASRError, match="ASREmptyOutput") as caught:
+            pool.execute(request(mode="request_error"), timeout_s=15, check_cancelled=no_cancel)
+        assert caught.value.retryable and not any(pool._roles.values())
+        assert not pool._slots[0].busy and pool._slots[0].models[0]["active_users"] == 0
+        next_result = pool.execute(request(), timeout_s=15, check_cancelled=no_cancel)
+        assert next_result["pid"] == first["pid"] and next_result["result"]["text"] == "ok"
+    finally:
+        pool.shutdown(0)
+
+
+@pytest.mark.parametrize("mode", ["invalid_retryable", "invalid_reusable", "invalid_models"])
+def test_invalid_remote_retryability_does_not_change_failure_policy(mode: str) -> None:
     pool = ASRProcessPool(sdk_process)
     try:
         with pytest.raises(ValueError, match="错误协议无效"):
-            pool.execute(request(mode="invalid_retryable"), timeout_s=15, check_cancelled=no_cancel)
+            pool.execute(request(mode=mode), timeout_s=15, check_cancelled=no_cancel)
         assert pool._slots == []
     finally:
         pool.shutdown(0)

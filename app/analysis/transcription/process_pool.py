@@ -22,9 +22,11 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from loguru import logger
+from pydantic import ValidationError
 
 from app.analysis.transcription.process_tree import ProcessTree
 from app.core.asr_failures import (
+    ASRRequestError,
     DeviceFailure,
     device_failure_context,
     device_failure_scope,
@@ -267,9 +269,12 @@ def _asr_child(connection: Connection) -> None:
                     progress("audio_validated", request["audio_evidence"])
                     checkpoint = None
                     if request.get("checkpoint_enabled") is True:
-                        chunks = [RemoteChunk.model_validate(item) for item in request.get("remote_chunks", [])]
+                        try:
+                            chunks = [RemoteChunk.model_validate(item) for item in request.get("remote_chunks", [])]
+                        except ValidationError as exc:
+                            raise ASRRequestError("ASR 断点数据无效") from exc
                         if len({chunk.index for chunk in chunks}) != len(chunks):
-                            raise ValueError("ASR checkpoint contains duplicate chunk indices")
+                            raise ASRRequestError("ASR checkpoint contains duplicate chunk indices")
                         checkpoint = RemoteCheckpoint({chunk.index: chunk for chunk in chunks}, save_chunk)
                     in_memory = request.get("pcm16_frames") is True
                     result = get_default_pipeline()._transcribe_normalized(
@@ -297,6 +302,7 @@ def _asr_child(connection: Connection) -> None:
                 "error",
                 error=sanitize_diagnostic(f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}", limit=16000),
                 retryable=not permanent_device_error(exc),
+                reusable=isinstance(exc, ASRRequestError),
                 models=model_pool.infos(),
             )
         finally:
@@ -675,8 +681,21 @@ class ASRProcessPool:
                     self._check(deadline, check_cancelled, slot.stage)
                     if message["kind"] == "error":
                         retryable = message.get("retryable", True)
-                        if type(retryable) is not bool or not isinstance(message.get("error"), str):
+                        reusable = message.get("reusable", False)
+                        models = message.get("models")
+                        if (
+                            type(retryable) is not bool
+                            or type(reusable) is not bool
+                            or not isinstance(message.get("error"), str)
+                            or not message["error"].strip()
+                            or (
+                                reusable
+                                and (not isinstance(models, list) or not all(isinstance(m, dict) for m in models))
+                            )
+                        ):
                             raise ValueError("ASR 子进程错误协议无效")
+                        # 只有明确标记的请求级错误完成了协议交换。设备和旧协议错误仍销毁进程。
+                        finished = reusable
                         raise RemoteASRError(message["error"], retryable=retryable)
                     finished = True
                     return message
