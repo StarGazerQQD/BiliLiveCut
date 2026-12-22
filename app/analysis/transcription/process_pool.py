@@ -514,7 +514,11 @@ class ASRProcessPool:
                     if self._closed:
                         raise ASRShutdownError("ASR pool is stopping")
                     latest = process_settings()
-                    limit = latest.asr_task_max_concurrency if asr_has_reservation() else asr_slot_limit(config, latest)
+                    limit = (
+                        latest.asr_task_max_concurrency
+                        if asr_has_reservation()
+                        else asr_slot_limit(config, latest, require_slot=True)
+                    )
                     active = sum(item.busy for item in self._slots) + len(self._starting)
                     task_id = request["context"].get("task_id")
                     same_task_active = task_id is not None and any(

@@ -101,17 +101,19 @@ def background_task_cost(stage: str, config: Settings) -> dict[str, int | float]
     return get_task_cost(stage, "gpu" if stage == "render" and config.clip_video_encoder != "cpu" else "cpu")
 
 
-def asr_slot_limit(config: Settings, limits: Settings) -> int:
-    """按模型所需额度计算池的容量，设备配置与当前资源上限分别取值。"""
+def asr_slot_limit(config: Settings, limits: Settings, *, require_slot: bool = False) -> int:
+    """按配置计算可容纳的任务数，直接请求可要求至少容纳一个任务。"""
     cost = background_task_cost("asr", config)
     capacity = limits.asr_task_max_concurrency
-    for resource, limit in (
-        ("cpu", limits.worker_cpu_slots),
-        ("gpu", limits.worker_gpu_slots),
-        ("memory_mb", limits.worker_memory_budget_mb),
-        ("vram_mb", limits.worker_vram_budget_mb),
+    for resource, field, limit in (
+        ("cpu", "worker_cpu_slots", limits.worker_cpu_slots),
+        ("gpu", "worker_gpu_slots", limits.worker_gpu_slots),
+        ("memory_mb", "worker_memory_budget_mb", limits.worker_memory_budget_mb),
+        ("vram_mb", "worker_vram_budget_mb", limits.worker_vram_budget_mb),
     ):
         if cost[resource]:
+            if require_slot and limit < cost[resource]:
+                raise ValueError(f"ASR 资源预算不足，{field}={limit}，当前模型每个任务至少需要 {cost[resource]}")
             capacity = min(capacity, int(limit // cost[resource]))
     return capacity
 

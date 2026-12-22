@@ -863,13 +863,40 @@ def test_idle_configuration_change_discards_old_process(monkeypatch: pytest.Monk
         pool.shutdown(0)
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "required"),
+    [("worker_gpu_slots", 0, 1), ("worker_vram_budget_mb", 4095, 4096), ("worker_memory_budget_mb", 5631, 5632)],
+)
+def test_impossible_preload_reports_the_insufficient_resource_before_waiting(
+    monkeypatch: pytest.MonkeyPatch, field: str, value: int, required: int
+) -> None:
+    monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
+    monkeypatch.setattr(settings, "asr_primary_device", "cuda:0")
+    monkeypatch.setattr(settings, field, value)
+    pool = ASRProcessPool(sdk_process)
+    checks = 0
+
+    def check() -> None:
+        nonlocal checks
+        checks += 1
+        assert checks == 1
+
+    try:
+        with pytest.raises(ValueError, match=rf"{field}={value}.*至少需要 {required}"):
+            pool.execute({**request(), "operation": "preload"}, timeout_s=15, check_cancelled=check)
+        assert checks == 1
+        assert not pool._slots and not pool._starting and not any(pool._roles.values())
+    finally:
+        pool.shutdown(0)
+
+
 def test_lower_budget_allows_reserved_work_then_retires_idle_process(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.core.resource_budget import reserved_asr_scope
 
     pool = ASRProcessPool(sdk_process)
     try:
         monkeypatch.setattr(settings, "worker_memory_budget_mb", 1)
-        with pytest.raises(ASRTimeoutError, match="resource_wait"):
+        with pytest.raises(ValueError, match="ASR 资源预算不足.*worker_memory_budget_mb=1"):
             pool.execute(request(), timeout_s=0.1, check_cancelled=no_cancel)
         assert not pool.infos()
         with reserved_asr_scope():
