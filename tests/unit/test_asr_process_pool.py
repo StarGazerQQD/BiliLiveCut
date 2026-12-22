@@ -806,6 +806,68 @@ def test_shutdown_reaps_parent_decoder_before_returning(tmp_path: Path) -> None:
     decoder.wait(timeout=5)
 
 
+@pytest.mark.parametrize(("configured", "expires"), [(0, 180), (900, 180), (15, 15)])
+def test_recording_eco_retires_resident_worker_at_shorter_timeout(
+    monkeypatch: pytest.MonkeyPatch, configured: int, expires: int
+) -> None:
+    from app.core.resource_governor import recording_activity_scope
+    from app.models.configuration import asr_worker_settings
+
+    monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
+    monkeypatch.setattr(settings, "asr_primary_keep_loaded", True)
+    monkeypatch.setattr(settings, "asr_model_idle_unload_seconds", configured)
+    monkeypatch.setattr(settings, "performance_profile", "turbo")
+    monkeypatch.setattr(settings, "performance_auto_eco_on_recording", True)
+    pool = ASRProcessPool(sdk_process)
+    try:
+        pool.execute({"settings": asr_worker_settings(), "context": {}}, timeout_s=15, check_cancelled=no_cancel)
+        (slot,) = pool._slots
+        slot.last_used = time.monotonic() - 1000
+        pool.cleanup_idle()
+        assert slot.process.is_alive()
+        with recording_activity_scope():
+            slot.last_used = time.monotonic() - (expires - 2)
+            pool.cleanup_idle()
+            assert slot.process.is_alive()
+            slot.last_used = time.monotonic() - expires
+            pool.cleanup_idle()
+            assert not pool._slots and slot.process.exitcode == 0
+            pool.cleanup_idle()
+    finally:
+        pool.shutdown(0)
+
+
+def test_eco_cleanup_ignores_busy_process_and_counts_from_completion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.models.configuration import asr_worker_settings
+
+    monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
+    monkeypatch.setattr(settings, "performance_profile", "eco")
+    release = tmp_path / "release"
+    pool = ASRProcessPool(sdk_process)
+    payload = {"settings": asr_worker_settings(), "context": {"mode": "model_status", "release_file": str(release)}}
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(pool.execute, payload, timeout_s=30, check_cancelled=no_cancel)
+            try:
+                deadline = time.monotonic() + 15
+                while not pool.infos() and not future.done() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                (slot,) = pool._slots
+                assert slot.busy and pool.infos()
+                slot.last_used = time.monotonic() - 1000
+                pool.cleanup_idle()
+                assert slot.process.is_alive() and slot.busy
+            finally:
+                release.touch()
+            assert future.result(timeout=15)["pid"] == slot.process.pid
+        pool.cleanup_idle()
+        assert not slot.busy and slot.process.is_alive()
+    finally:
+        pool.shutdown(0)
+
+
 def test_idle_cleanup_reuses_worker_with_unrelated_remote_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.models.configuration import asr_worker_settings
 

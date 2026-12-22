@@ -817,12 +817,21 @@ class ASRProcessPool:
         """回收闲置过期槽，正在推理的进程不受影响。"""
         from app.core.config import Settings
         from app.core.resource_budget import asr_slot_limit
+        from app.core.resource_governor import current_budget
         from app.core.runtime_settings import effective_settings, settings_scope
         from app.models.configuration import asr_worker_settings
 
         # 不继承调用方的旧任务快照，也不在持有进程池锁时解析模型连接。
         with settings_scope(fresh=True, refresh=False):
             config = effective_settings()
+            # 空闲子进程已退出请求的录制上下文，需由父进程读取实时避让状态。
+            budget = current_budget(sync_native=False)
+            timeout = config.asr_model_idle_unload_seconds
+            if budget.effective_profile == "eco":
+                cap = budget.idle_model_unload_cap_s
+                timeout = min(timeout, cap) if timeout > 0 else cap
+            elif any(getattr(config, f"asr_{role}_keep_loaded") for role in _roles(config)):
+                timeout = 0
             try:
                 latest_settings = _worker_snapshot(Settings.model_validate(asr_worker_settings()))
             except ValueError:
@@ -852,14 +861,10 @@ class ASRProcessPool:
                     slot.models = message["models"]
                 if slot not in self._slots:
                     continue
-                expired = (
-                    config.asr_model_idle_unload_seconds > 0
-                    and time.monotonic() - slot.last_used >= config.asr_model_idle_unload_seconds
-                )
                 if (
                     slot.settings != latest_settings
                     or len(self._slots) > asr_slot_limit(config, config)
-                    or (expired and not any(getattr(config, f"asr_{role}_keep_loaded") for role in _roles(config)))
+                    or (timeout > 0 and time.monotonic() - slot.last_used >= timeout)
                 ):
                     self._retire(slot)
 
