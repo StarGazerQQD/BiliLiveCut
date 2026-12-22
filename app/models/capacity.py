@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from app.models.contracts import MAX_CONFIGURABLE_TOKENS, ModelCapacity
 
 CAPACITY_POLICY_VERSION = "model-capacity-2026-10-29-v1"
-UNKNOWN_OUTPUT_TOKENS = 65_536
+UNKNOWN_OUTPUT_TOKENS = 4_096
 DEFAULT_OUTPUT_TOKENS = 1_048_576
 _FRAME_PREFIX = "data:image/jpeg;base64,"
 _FRAME_INPUT_TOKENS = 1_536
@@ -25,6 +25,37 @@ MODEL_CAPACITIES = (
             "https://api-docs.deepseek.com/api/create-chat-completion/",
         ),
         note="上下文原文为 1M，按 1000000 保守取值；384K 输出包含思考。",
+    ),
+    ModelCapacity(
+        id="deepseek-v4-pro",
+        base_urls=("https://api.deepseek.com", "https://api.deepseek.com/v1"),
+        models=("deepseek-v4-pro",),
+        context_window_tokens=1_000_000,
+        max_output_tokens=393_216,
+        sources=("https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",),
+        checked_on="2026-12-23",
+        note="上下文按 1000000 保守取值，384K 输出包含思考。",
+    ),
+    ModelCapacity(
+        id="openai-gpt-4o",
+        base_urls=("https://api.openai.com/v1",),
+        models=("gpt-4o",),
+        context_window_tokens=128_000,
+        max_output_tokens=16_384,
+        sources=("https://developers.openai.com/api/docs/models/gpt-4o",),
+        checked_on="2026-12-23",
+        note="仅适用于官方 GPT-4o 路由。",
+    ),
+    ModelCapacity(
+        id="bailian-qwen-max",
+        base_urls=("https://dashscope.aliyuncs.com/compatible-mode/v1",),
+        models=("qwen-max", "qwen-max-2025-01-25"),
+        context_window_tokens=32_768,
+        max_input_tokens=30_720,
+        max_output_tokens=8_192,
+        sources=("https://help.aliyun.com/zh/model-studio/qwen-max",),
+        checked_on="2026-12-23",
+        note="输入与输出共享 32768 token 上下文。",
     ),
     ModelCapacity(
         id="bailian",
@@ -92,7 +123,7 @@ MODEL_CAPACITIES = (
         context_window_tokens=163_840,
         reasoning_reserve_tokens=32_768,
         sources=("https://www.siliconflow.cn/models", "https://docs.siliconflow.cn/docs/api/chat-completions-post"),
-        note="独立回答上限未核实，留空沿用 65536 本地预算；可依据账户模型卡手动设置。",
+        note=f"独立回答上限未核实，留空使用 {UNKNOWN_OUTPUT_TOKENS} 本地预算。可依据账户模型卡手动设置。",
     ),
     ModelCapacity(
         id="minimax",
@@ -175,8 +206,11 @@ def model_capacity(base_url: str, model: str) -> ModelCapacity | None:
 def capacity_identity(route: CapacityRoute) -> dict[str, object]:
     """让已保存结果随手动限制及已核实能力变化失效，不保存服务地址。"""
     profile = model_capacity(route.base_url, route.model)
+    policy = CAPACITY_POLICY_VERSION
+    if route.max_output_tokens is None and (profile is None or profile.max_output_tokens is None):
+        policy = f"{policy}-default-{UNKNOWN_OUTPUT_TOKENS}"
     return {
-        "policy": CAPACITY_POLICY_VERSION,
+        "policy": policy,
         "profile": profile.id if profile else None,
         "context": route.context_window_tokens,
         "input": route.max_input_tokens,

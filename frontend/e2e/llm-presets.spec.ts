@@ -190,6 +190,9 @@ test("large custom limits persist and official capacity follows the edited endpo
   const writes = await fixture(page);
   await page.goto("/settings/llm");
   await expect(page.getByLabel("模型容量")).toContainText("型号容量未核实");
+  await expect(page.getByLabel("模型容量")).toContainText(
+    "4096 token 本地预算",
+  );
   await page
     .getByLabel("路由上下文 Token 上限", { exact: true })
     .fill("1048576");
@@ -213,6 +216,9 @@ test("large custom limits persist and official capacity follows the edited endpo
     .getByLabel("API 地址", { exact: false })
     .fill("https://API.DEEPSEEK.COM:443");
   await expect(page.getByLabel("模型容量")).toContainText("输出包含思考");
+  await expect(page.getByLabel("模型容量")).not.toContainText(
+    "4096 token 本地预算",
+  );
   await page.getByLabel("路由输出 Token 上限", { exact: true }).fill("4096");
   await expect(page.getByLabel("模型容量")).toContainText("4,096");
   await page

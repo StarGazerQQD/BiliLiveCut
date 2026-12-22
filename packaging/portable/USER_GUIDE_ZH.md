@@ -248,7 +248,7 @@ TREND_ENABLED=false
 - `ASR_VAD_MAX_SEGMENT_S=30` 控制单次本地识别的最长音频。独立 Silero VAD 随基础依赖安装。
 - `ASR_TASK_MAX_CONCURRENCY=1`：同时转写的录制分段数。CUDA 可在“配置 → 功能开关”中逐步提高到 2～8，但每个独立 ASR worker 进程会加载模型，显存占用通常近似线性增加；CPU 或显存不足时保持 1。
 - `TRANSCRIPT_LLM_REFINE_ENABLED=true`：每个切片完成 ASR 后，用已配置的大模型整理正文并生成概括；失败时保留原始 ASR，不中断分析。
-- `TRANSCRIPT_LLM_REFINE_MAX_TOKENS=1048576` 与 `HIGHLIGHT_LLM_MAX_TOKENS=1048576`：分别控制转写整理和高光复核的业务输出预算。实际请求取业务预算、路由限制、型号上限与剩余上下文的较小值；未知输出能力的路由默认沿用 `65536`，已保存设置不自动覆盖。实际消耗以服务商返回为准。
+- `TRANSCRIPT_LLM_REFINE_MAX_TOKENS=1048576` 与 `HIGHLIGHT_LLM_MAX_TOKENS=1048576` 分别控制转写整理和高光复核的业务输出预算。实际请求取业务预算、路由限制、型号上限与剩余上下文的较小值。输出上限未核实且路由留空时使用 `4096`，已保存设置不自动覆盖。实际消耗以服务商返回为准。
 - 高光默认初筛/候选/人工审核阈值为 `0.28/0.38/0.32`，自动批准/发布阈值为 `0.72/0.80`。阈值越低越容易产生候选；房间级值可在“功能开关”中调整。
 - `HIGHLIGHT_MAX_CANDIDATES_PER_SEGMENT=4` 与 `HIGHLIGHT_PEAK_MIN_DISTANCE_S=25`：每个原始分段最多分析 4 个分散窗口；真实峰值优先，不足时补充均匀探针，相邻窗口至少间隔 25 秒，跨分段分析仍按场次统一去簇。
 - `HIGHLIGHT_MIN_PRE_ROLL_S=20` 与 `HIGHLIGHT_MIN_POST_ROLL_S=30`：动态切片至少保留的前文和后文，LLM 与静音吸附仍可继续向外扩展。活动直播会等待下一相邻分段完成转写，避免断点附近的后半段尚未落盘就提前定界。

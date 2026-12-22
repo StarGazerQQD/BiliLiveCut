@@ -1,10 +1,13 @@
 # 大模型容量与请求预算
 
-核查日期：2026-10-29。单一能力来源为 `app/models/capacity.py`，管理界面从后端读取。只有准确的官方 HTTPS 端点和型号匹配时才采用目录；代理及自定义型号不会继承同名原厂能力。官方仅写 K/M 且没有精确整数时，以下使用十进制保守取值。
+容量目录于 2026-10-29 核查，2026-12-23 补充 DeepSeek V4 Pro、GPT-4o 和千问 Max。管理界面从后端读取 `app/models/capacity.py` 中的能力。只有准确的官方 HTTPS 端点和型号匹配时才采用目录。代理及自定义型号不会继承同名原厂能力。
 
 | 预设型号 | 共享上下文 | 独立输入 | 最大输出参数 | 官方依据 |
 | --- | ---: | ---: | ---: | --- |
 | DeepSeek `deepseek-flash` | 1000000 | 未单列 | 393216 | [规格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)、[API](https://api-docs.deepseek.com/api/create-chat-completion/) |
+| DeepSeek `deepseek-v4-pro` | 1000000 | 未单列 | 393216 | [规格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) |
+| OpenAI `gpt-4o` | 128000 | 未单列 | 16384 | [规格](https://developers.openai.com/api/docs/models/gpt-4o) |
+| 百炼 `qwen-max`、`qwen-max-2025-01-25` | 32768 | 30720 | 8192 | [规格](https://help.aliyun.com/zh/model-studio/qwen-max) |
 | 百炼 `qwen-plus` | 1000000 | 997952 | 32768 | [默认非思考规格](https://help.aliyun.com/zh/model-studio/qwen-plus) |
 | 豆包 `doubao-seed-2-1-pro-260915` | 1024000 | 1024000 | 256000 | [具体型号表](https://docs.volcengine.com/docs/ark/model-list?lang=zh)、[上下文](https://docs.volcengine.com/docs/ark/context-management?lang=zh) |
 | Kimi `kimi-k3` | 1048576 | 受共享窗口限制 | 1048576 | [API](https://platform.kimi.com/docs/api/chat)、[剩余窗口规则](https://www.kimi.com/help/kimi-api/api-troubleshooting) |
@@ -23,7 +26,7 @@ Kimi、MiMo、MiniMax 发送 `max_completion_tokens`，其余已核实型号使�
 
 ## 实际生效规则
 
-- 共享上下文、独立输入和输出均可手动配置，最高 2097152 token。已核实型号仍受官方上限约束；手动小值保留，清空后恢复自动额度。未知输出留空沿用原 65536 本地预算，这不是供应商能力承诺。
+- 共享上下文、独立输入和输出均可手动配置，最高 2097152 token。已核实型号仍受官方上限约束。输出上限未核实且路由留空时，本地预算由 65536 调整为 4096 token。长回答可能提前结束，请依据当前模型卡设置路由输出上限。已保存的显式值保留，清空后恢复自动额度。
 - 转写整理、高光分析、热点解释默认业务预算为 1048576；总结、投稿文案和热点采集也使用扩大的业务预算。实际输出取业务预算、路由限制、型号限制及剩余上下文的较小值。连接测试仍仅用 4096。
 - 本地按消息、修复说明和 `response_format` 序列化后的 UTF-8 字节数加 512 协议余量估算输入。云端关键帧的内联 JPEG 数据每张按 1536 token 估算，图像参数、正文和远程 URL 仍按字节计算。实际请求保留原图，计费和容量以服务端为准。
 - 超过限制时保留完整来源，记录未发送原因并尝试后续路由，不在调用层静默裁剪。未发送的请求不消耗实际请求次数。

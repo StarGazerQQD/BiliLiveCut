@@ -62,6 +62,9 @@ def test_default_https_port_and_case_preserve_official_model_cap() -> None:
     ("endpoint", "model", "expected"),
     [
         ("https://api.deepseek.com", "deepseek-flash", 393216),
+        ("https://api.deepseek.com/v1", "deepseek-v4-pro", 393216),
+        ("https://api.openai.com/v1", "gpt-4o", 16384),
+        ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-max-2025-01-25", 8192),
         ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", 32768),
         ("https://api.minimax.cn/v1", "MiniMax-M3.1-Flash", 524288),
         ("https://api.xiaomimimo.com/v1", "mimo-v2.6-pro", 131072),
@@ -106,11 +109,15 @@ def test_inline_frames_count_once_each_without_discounting_text_remote_urls_or_s
     assert json.dumps(messages) == original
 
 
-def test_custom_capacity_preserves_old_defaults_and_allows_large_explicit_limits() -> None:
+def test_custom_capacity_bounds_automatic_output_and_allows_large_explicit_limits() -> None:
     provider = route()
-    assert output_budget(provider, DEFAULT_OUTPUT_TOKENS, []) == 65536
+    assert output_budget(provider, DEFAULT_OUTPUT_TOKENS, []) == 4096
+    assert output_budget(provider, 128, []) == 128
     before = capacity_identity(provider)
     provider.max_output_tokens = 800000
+    assert capacity_identity(provider)["policy"] != before["policy"]
+    official = route("https://api.openai.com/v1", "gpt-4o")
+    assert capacity_identity(provider)["policy"] == capacity_identity(official)["policy"]
     assert output_budget(provider, DEFAULT_OUTPUT_TOKENS, []) == 800000
     provider.context_window_tokens = 1048576
     provider.max_input_tokens = 800000
