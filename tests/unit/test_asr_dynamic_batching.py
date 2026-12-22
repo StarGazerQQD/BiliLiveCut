@@ -17,6 +17,7 @@ from app.analysis import model_pool as model_pool_mod
 from app.analysis.model_pool import ModelPool
 from app.analysis.transcription import vad
 from app.analysis.transcription.local_audio import SpeechChunkSpec, build_duration_bucketed_batches
+from app.analysis.transcription.models import recognition_evidence
 from app.analysis.transcription.pipeline import ASRPipeline
 from app.analysis.transcription.qwen import QwenASRBackend
 from app.core import resource_governor
@@ -69,6 +70,89 @@ def test_funasr_incomplete_batch_is_not_assigned_to_first_chunk(tmp_path: Path, 
     with pytest.raises(ValueError, match="批量识别返回条数与输入不一致"):
         ASRPipeline().transcribe(str(wav_path))
     assert calls == [2]
+
+
+@pytest.mark.parametrize("batch_size", [1, 3])
+@pytest.mark.parametrize("empty", ["middle", "all", "missing"])
+def test_local_asr_keeps_nonempty_windows_only_for_valid_partial_output(
+    tmp_path: Path, monkeypatch: MonkeyPatch, batch_size: int, empty: str
+) -> None:
+    from silero_vad import sequence_vad
+
+    path = tmp_path / "speech.wav"
+    _write_wav(path, 16000 * 11)
+    monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
+    monkeypatch.setattr(settings, "asr_vad_enabled", True)
+    monkeypatch.setattr(settings, "asr_sensevoice", False)
+    monkeypatch.setattr(settings, "performance_profile", "custom")
+    monkeypatch.setattr(settings, "performance_asr_batch_size", batch_size)
+
+    def detect(audio: np.ndarray, model: object, **options: object) -> list[dict[str, int]]:
+        assert options["min_speech_duration_ms"] == 150
+        return [{"start": start * 16000, "end": end * 16000} for start, end in [(0, 4), (5, 6), (8, 11)]]
+
+    def generate(**options: object) -> list[dict[str, str]]:
+        inputs = options["input"]
+        assert isinstance(inputs, list)
+        output: list[dict[str, str]] = []
+        for tensor in inputs:
+            if tensor.numel() == 16000 or empty == "all":
+                output.append({} if empty == "missing" else {"text": " "})
+            else:
+                output.append({"text": "主播介绍了挑战规则。" if tensor.numel() == 64000 else "最后完成了挑战。"})
+        return output
+
+    monkeypatch.setattr(sequence_vad, "get_speech_timestamps_sequence", detect)
+    sdk = SimpleNamespace(generate=generate)
+    monkeypatch.setitem(sys.modules, "funasr", SimpleNamespace(AutoModel=lambda **kwargs: sdk))
+    if empty == "all":
+        with pytest.raises(RuntimeError, match="ASREmptyOutput"):
+            ASRPipeline().transcribe(str(path))
+    elif empty == "missing":
+        with pytest.raises(ValueError, match="无效的转写文本"):
+            ASRPipeline().transcribe(str(path))
+    else:
+        result = ASRPipeline().transcribe(str(path))
+        assert result.text == "主播介绍了挑战规则。\n最后完成了挑战。"
+        assert [(segment.start, segment.end) for segment in result.segments] == [(0, 4), (8, 11)]
+        assert recognition_evidence(result)["asr_empty_windows"] == [{"start_s": 5, "end_s": 6}]
+        assert result.result_type == "speech"
+
+
+@pytest.mark.parametrize(
+    ("count", "sizes"),
+    [(399, [400]), (80000, [80000]), (80001, [40000, 40001]), (163999, [80000, 41999, 42000]), (84000, [80000, 4000])],
+)
+def test_nano_and_sensevoice_avoid_tiny_tails_and_preserve_source_time(
+    tmp_path: Path, monkeypatch: MonkeyPatch, count: int, sizes: list[int]
+) -> None:
+    path = tmp_path / "short-tail.wav"
+    _write_wav(path, count)
+    monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
+    monkeypatch.setattr(settings, "asr_vad_enabled", False)
+    monkeypatch.setattr(settings, "asr_vad_max_segment_s", 5)
+    monkeypatch.setattr(settings, "asr_sensevoice", True)
+    monkeypatch.setattr(settings, "asr_sensevoice_enabled", True)
+    monkeypatch.setattr(settings, "performance_profile", "eco")
+    primary: list[int] = []
+    auxiliary: list[int] = []
+
+    def generate(**options: object) -> list[dict[str, str]]:
+        inputs = options["input"]
+        if isinstance(inputs, list):
+            primary.append(inputs[0].numel())
+            return [{"text": f"第{len(primary)}次尝试顺利完成。"}]
+        assert isinstance(inputs, np.ndarray)
+        auxiliary.append(len(inputs))
+        return [{"text": "<|Laughter|>"}]
+
+    sdk = SimpleNamespace(generate=generate)
+    monkeypatch.setitem(sys.modules, "funasr", SimpleNamespace(AutoModel=lambda **kwargs: sdk))
+    result = ASRPipeline().transcribe(str(path))
+    assert primary == auxiliary == sizes
+    assert result.metadata["audio_evidence"]["sample_count"] == count
+    assert result.segments[-1].end == result.emotions[-1].end == count / 16000
+    assert all(left.end == right.start for left, right in zip(result.segments, result.segments[1:], strict=False))
 
 
 def test_funasr_turbo_batched_order_vs_eco_duty_cycle_throttling(

@@ -638,7 +638,11 @@ def test_persisted_rounded_attention_end_recovers_before_real_asr(
             for samples in inputs:
                 assert isinstance(samples, torch.Tensor) and samples.ndim == 1
                 observed_durations.append(samples.numel() / 16000)
-                marker = round(samples[0].item() * 32768)
+                # 末窗必须覆盖源文件最后的 10 个采样点，且不能把它们单独送入模型。
+                marker = round(samples[-1].item() * 32768)
+                if len(batch_sizes) > 1 and marker == 5:
+                    assert torch.all(samples[-10:] == 5 / 32768)
+                    assert torch.all(samples[:-10] == 4 / 32768)
                 outputs.append({"text": words[0 if len(batch_sizes) == 1 else marker]})
             return outputs
 
@@ -677,7 +681,9 @@ def test_persisted_rounded_attention_end_recovers_before_real_asr(
     background = transcribe_compute(task_id, pipeline=pipeline)
     assert background["transcribed"] is True
     assert batch_sizes == [1, 4, 1]
-    assert observed_durations == pytest.approx([duration - 110, duration - 120, 30, 30, 30, 30], abs=1 / 16000)
+    final_window = (duration - 90) / 2
+    assert observed_durations == pytest.approx([duration - 110, final_window, final_window, 30, 30, 30], abs=1 / 16000)
+    assert sum(round(seconds * 16000) for seconds in observed_durations[1:]) == 1920010
     commit_transcript(TaskLease(task_id, claimed.claimed_by, claimed.lease_token, claimed.stage), background, 1)
     with get_session() as db:
         task = db.get(SegmentTask, task_id)

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING
@@ -50,6 +50,25 @@ def build_duration_bucketed_batches(
     return [ordered[pos : pos + eff_batch] for pos in range(0, len(ordered), eff_batch)]
 
 
+def sample_windows(begin: int, end: int, limit: int) -> Iterator[tuple[int, int]]:
+    """按 16 kHz 采样点切窗，末尾不足 250 ms 时与前一窗重新均分，保持上限和原时间轴。"""
+    if limit <= 0:
+        raise ValueError("识别窗口长度必须为正数")
+    while begin < end:
+        stop = min(begin + limit, end)
+        if 0 < end - stop < min(4000, limit):
+            stop = begin + (end - begin) // 2
+        yield begin, stop
+        begin = stop
+
+
+def frame_input(samples: NDArray[np.float32]) -> NDArray[np.float32]:
+    """独立短片不足一帧时仅给模型输入补零，时间和采样证据仍以原片为准。"""
+    if len(samples) < 400:
+        return np.pad(samples, (0, 400 - len(samples)))
+    return np.require(samples, dtype=np.float32, requirements=["C", "W"])
+
+
 def _stage_batch_slices(
     samples: NDArray[np.float32],
     batch: Sequence[SpeechChunkSpec],
@@ -57,7 +76,7 @@ def _stage_batch_slices(
     """在后台生产者线程中预先物化下一批次的连续 ``float32`` 切片。"""
     return [
         (
-            np.require(samples[spec.begin : spec.stop], dtype=np.float32, requirements=["C", "W"]),
+            frame_input(samples[spec.begin : spec.stop]),
             spec.start_s,
             spec.end_s,
         )
@@ -89,7 +108,7 @@ def transcribe_local_audio(
     limit = settings.asr_vad_max_segment_s * evidence.sample_rate
     if settings.asr_vad_enabled:
         report_progress("vad", backend=backend, duration_s=evidence.duration_s, samples=len(samples))
-        spans = vad.speech_spans(samples, max_seconds=settings.asr_vad_max_segment_s)
+        spans = vad.speech_spans(samples, max_seconds=settings.asr_vad_max_segment_s, min_speech_ms=150)
     else:
         spans = [(0, len(samples))]
     if not spans:
@@ -104,8 +123,7 @@ def transcribe_local_audio(
             if not 0 <= previous_end <= left < right <= len(samples):
                 raise ValueError("Silero 返回了无效的人声采样范围")
             previous_end = right
-            for begin in range(left, right, limit):
-                stop = min(begin + limit, right)
+            for begin, stop in sample_windows(left, right, limit):
                 chunk_specs.append(
                     SpeechChunkSpec(
                         index=len(chunk_specs),
@@ -137,10 +155,6 @@ def transcribe_local_audio(
                         f"ASRBatchMismatch: {backend} 期望返回 {len(batch_specs)} 条分片结果，实际 {len(batch_outputs)}"
                     )
                 for spec, chunk_res in zip(batch_specs, batch_outputs, strict=True):
-                    if not chunk_res.text.strip():
-                        raise RuntimeError(
-                            f"ASREmptyOutput: {backend} 在 {spec.start_s:.3f} 至 {spec.end_s:.3f} 秒返回空文本"
-                        )
                     ordered_chunks[spec.index] = chunk_res
                 succeeded = True
                 return time.monotonic() - call_started
@@ -174,11 +188,19 @@ def transcribe_local_audio(
         result = ASRTranscriptResult(text="", backend=backend, audio_duration=evidence.duration_s)
         texts: list[str] = []
         languages: set[str | None] = set()
-        for item in ordered_chunks:
+        empty_windows: list[dict[str, float]] = []
+        for spec, item in zip(chunk_specs, ordered_chunks, strict=True):
             assert item is not None
+            if not item.text.strip():
+                empty_windows.append({"start_s": spec.start_s, "end_s": spec.end_s})
+                continue
             texts.append(item.text.strip())
             languages.add(item.language)
             result.segments.extend(item.segments)
+        if not texts:
+            raise RuntimeError(f"ASREmptyOutput: {backend} 全部 {len(chunk_specs)} 个识别窗口均返回空文本")
+        if empty_windows:
+            result.metadata["asr_empty_windows"] = empty_windows
         result.text = result.base_text = result.final_text = "\n".join(texts)
         result.language = next(iter(languages)) if len(languages) == 1 else None
         result.metadata["audio_evidence"] = asdict(evidence)

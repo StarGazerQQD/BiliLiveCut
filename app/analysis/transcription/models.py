@@ -138,6 +138,7 @@ def recognition_evidence(result: ASRTranscriptResult) -> dict[str, object]:
         "primary_invoked",
         "vad_backend",
         "vad_speech_segments",
+        "asr_empty_windows",
         "sensevoice_status",
         "sensevoice_error_type",
         "repetition_repair",

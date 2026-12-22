@@ -12,6 +12,8 @@
 
 默认本地转写使用 Fun-ASR-Nano-2512 和独立的 Silero VAD。源码安装执行 `uv sync --extra asr-funasr`；选择 Qwen3-ASR-0.6B 时使用 `--extra asr-qwen`，同时需要两种主引擎时使用 `--extra asr-all`。SenseVoiceSmall 与 Nano 共用 FunASR，权重单独选装。
 
+本地 Silero 切句的最短语音时长为 150 毫秒。按时长切窗时，不足 250 毫秒的尾段与前一窗重新均分，保留全部采样点和原始时间。独立片段不足 25 毫秒时，仅给模型输入补零到一帧。部分窗口返回空文本时，保留其他窗口的正文和时间，在识别证据 `asr_empty_windows` 中记录空窗口的起止秒数。所有已识别窗口均为空时报告 `ASREmptyOutput`。只有 VAD 未检测出语音时才记录 `no_speech`，该状态无法证明原片物理静音。
+
 ```powershell
 # 对已录制的片段
 blc process <segment_id>
