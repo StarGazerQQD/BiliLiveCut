@@ -25,6 +25,7 @@
     "css-what": "8.1.0",
     "katex": "$katex",
     "gray-matter": "npm:@11ty/gray-matter@3.0.0",
+    "parse5": "8.1.1",
     "undici": "7.30.3"
   }
 }

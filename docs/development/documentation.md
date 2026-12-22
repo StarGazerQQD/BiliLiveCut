@@ -37,6 +37,8 @@ KaTeX 统一锁定为已修复 [GHSA-238p-pmpm-9mq7](https://github.com/advisori
 
 `css-what` 固定为官方修复版 `8.1.0`。`@vuepress/helper` 经由 Cheerio 使用的 `cheerio-select` 和 `css-select` 仍声明依赖 6.x，因此文档测试通过 VuePress 的实际接口验证正文提取、属性选择器和位置筛选。两个上游依赖都支持修复版本后，可移除覆盖并重新运行审计与测试。
 
+文档站通过 `overrides.parse5` 统一使用 [GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84) 的修复版 `8.1.1`。Cheerio、`parse5-htmlparser2-tree-adapter` 和 `parse5-parser-stream` 仍声明依赖 7.x。升级时需检查锁文件中的全部副本，并验证 HTML 表格解析、片段序列化、跨块字符与实体解码。待上游均支持安全版本后，再移除覆盖并复验审计、兼容性测试和站点构建。
+
 `gray-matter` 通过 npm 别名统一使用 [Eleventy 维护的 `@11ty/gray-matter`](https://github.com/11ty/gray-matter) `3.0.0`（MIT）。该发行版保留文档所需的 YAML/JSON frontmatter 接口，使用新的 `js-yaml`，从依赖图移除受 [GHSA-hp3w-g68c-fv3c](https://github.com/advisories/GHSA-hp3w-g68c-fv3c) 影响的 `sprintf-js`，不需要本地补丁。文档元数据使用 YAML/JSON；可执行 JavaScript frontmatter 会被明确拒绝。
 
 回归检查覆盖 frontmatter 往返、YAML 命令行帮助、版本和解析、所有 KaTeX 副本的正常公式与继承信任属性防护，以及 JavaScript frontmatter 拒绝行为。后续升级或移除依赖覆盖仍须通过这些检查。

@@ -23,6 +23,31 @@ test('VuePress extracts page text and Cheerio selects matching links in document
   assert.equal(page('article > a[href]').length, 0)
 })
 
+test('the documentation lock uses the patched HTML parser throughout the tree', () => {
+  const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'))
+  const parsers = Object.entries(lock.packages).filter(([name]) => name.endsWith('/parse5'))
+  assert.ok(parsers.length > 0)
+  for (const [name, parser] of parsers) assert.equal(parser.version, '8.1.1', name)
+})
+
+test('VuePress Cheerio preserves HTML across streaming and fragment parsing', async () => {
+  // VuePress 仅导出已绑定文档的选择器，流式接口从它实际使用的 Cheerio 包读取。
+  const { stringStream } = createRequire(import.meta.resolve('@vuepress/helper'))('cheerio')
+  const chunks = ['<article><a href="/guide?a=1&am', 'p;b=2">指南\uD83C', '\uDF1F &amp; 目录</a></article>']
+  const document = await new Promise((resolve, reject) => {
+    const stream = stringStream({}, (error, page) => error ? reject(error) : resolve(page))
+    for (const chunk of chunks) stream.write(chunk)
+    stream.end()
+  })
+  assert.equal(document('article > a').text(), '指南🌟 & 目录')
+  assert.equal(document('a').attr('href'), '/guide?a=1&b=2')
+  const fragment = cheerio.load(chunks.join(''), {}, false)
+  assert.equal(fragment.html(), '<article><a href="/guide?a=1&amp;b=2">指南🌟 &amp; 目录</a></article>')
+  assert.equal(document('body').html(), fragment.html())
+  const table = cheerio.load('<table><tr><td>单元格</td></tr></table>')
+  assert.equal(table('table > tbody > tr > td').text(), '单元格')
+})
+
 // Exercise the actual parser used by the theme, including its command-line API.
 test('frontmatter metadata survives parsing and serialization', () => {
   const input = '---\ntitle: 文档\nsidebar: false\ntags:\n  - 安全\n  - YAML\n---\n正文\n'
