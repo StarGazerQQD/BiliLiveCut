@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 from pydantic import ValidationError
-from sqlmodel import select
+from sqlmodel import select, update
 
 from app.core.cancellation import cancellation_requested
 from app.core.config import settings
@@ -29,17 +29,20 @@ from app.db.entities import (
     FinalClip,
     HighlightCandidate,
     HighlightEvent,
+    LiveRoom,
     RawSegment,
     RecordingSession,
     SessionStatus,
 )
+from app.db.import_records import IMPORT_PREFIX, ImportRecord
 from app.db.session import get_session
 from app.recording import intents
-from app.recording.session_storage import get_locations
+from app.recording.session_storage import OWNER_PREFIX, get_locations, session_identity
 from app.recording.writer_ownership import SessionWriter, WriterIdentity
 
 if TYPE_CHECKING:
     from app.jobs.context import JobContext
+    from app.jobs.contracts import JobData
     from app.pipeline.render_checkpoint import MediaFacts, RenderCheckpoint
 
 _PREVIEW = re.compile(r"(?:[0-9a-f]{16}_[0-9a-f]{16}\.mp4|[0-9a-f]{32}\.partial\.(?:mp4|jpg))")
@@ -292,4 +295,148 @@ def cleanup_writer_locks(maintenance: JobContext | None) -> int:
                 if removed >= 100 or cancellation_requested():
                     return removed
                 removed += int(_remove_writer(root, writer, cutoff))
+        return removed
+
+
+def _import_snapshot(row: AppSetting, import_id: str) -> ImportRecord | None:
+    """取得导入锁后复核清单和已发布场次，排除引用原库的素材。"""
+    record = ImportRecord.model_validate_json(row.value)
+    locations = record.locations
+    if (
+        record.id != import_id
+        or locations.import_id != import_id
+        or locations.source_session_id is not None
+        or locations.source_clips is not None
+        or locations.detached_import
+    ):
+        return None
+    sid = record.session_id
+    with get_session(operation="import_cleanup_snapshot") as db:
+        current = db.get(AppSetting, row.key)
+        if current is None or current.value != row.value or current.updated_at != row.updated_at:
+            return None
+        if sid is None:
+            if db.exec(select(LiveRoom.id).where(LiveRoom.input_url == f"import:{import_id}")).first() is not None:
+                return None
+            return record
+        session = db.get(RecordingSession, sid)
+        room = db.get(LiveRoom, session.room_id) if session else None
+        owner = db.get(AppSetting, f"{OWNER_PREFIX}{sid}")
+        if (
+            room is None
+            or room.platform != "local"
+            or room.input_url != f"import:{import_id}"
+            or get_locations(db, sid) != locations
+            or owner is None
+        ):
+            return None
+    for base in {locations.raw, locations.danmaku}:
+        if session_identity(locations.base(base, storage_root()) / f"session_{sid}") != owner.value:
+            return None
+    return record
+
+
+def _import_artifacts(record: ImportRecord, copies: dict[str, Path]) -> Iterator[Path]:
+    """只枚举分段器和上传接口约定的文件名，已发布的分段目录完全不参与。"""
+    from app.recording.imports import unpublished_parts
+
+    yield from unpublished_parts(copies["video"].parent / "segments", record)
+    for copy in copies.values():
+        yield copy.with_suffix(copy.suffix + ".part")
+        yield copy
+
+
+def _refresh_uploads(row: AppSetting, record: ImportRecord, copies: dict[str, Path]) -> None:
+    """恢复缺失输入的上传入口，包括上轮删除后、写回清单前断电的情况。"""
+    changed = False
+    for kind, path in copies.items():
+        uploaded = record.video_uploaded if kind == "video" else record.comments_uploaded
+        if not uploaded or not path.parent.is_dir():
+            continue
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            if kind == "video":
+                record.video_uploaded = False
+            else:
+                record.comments_uploaded = False
+            changed = True
+    if changed:
+        record.sealed = False
+        with get_session(operation="import_cleanup_reopen") as db:
+            # 清理不延长其他临时文件的保留期，也不能覆盖新的上传进度。
+            db.exec(
+                update(AppSetting)
+                .where(
+                    AppSetting.key == row.key, AppSetting.value == row.value, AppSetting.updated_at == row.updated_at
+                )
+                .values(value=record.storage_json())
+            )
+
+
+def cleanup_import_files(maintenance: JobContext | None) -> int:
+    """按原片保留期回收服务端暂存文件，保留上传记录、作业和正式素材。"""
+    from app.db.job_store import has_blocking_active_jobs
+    from app.recording.import_comments import COMMENT_SUFFIXES
+    from app.recording.imports import VIDEO_SUFFIXES, import_lock, upload_path
+
+    cutoff = time.time() - settings.raw_retention_days * 86400
+    protected: set[str] = set()
+    jobs: dict[str, tuple[str, str]] = {}
+
+    def remember(job: JobData) -> None:
+        # 入队和回写作业编号分属两个事务，清单可能还未绑定作业。
+        if job["type"] != "local_import":
+            return
+        import_id = job["payload"]["import_id"]
+        if not isinstance(import_id, str):
+            return
+        jobs[job["id"]] = (import_id, job["owner"])
+        times = [datetime.fromisoformat(value) for value in (job["updated_at"], job["finished_at"]) if value]
+        if job["status"] == "succeeded" or any(t.tzinfo is None or t.timestamp() > cutoff for t in times):
+            protected.add(import_id)
+
+    with media_cleanup_scope() as acquired:
+        if not acquired or media_in_use():
+            return 0
+        with get_session(operation="import_cleanup_jobs") as db:
+            if db.exec(select(AppSetting.key).where(AppSetting.key_prefix(IMPORT_PREFIX)).limit(1)).first() is None:
+                return 0
+            if has_blocking_active_jobs(db, maintenance.token if maintenance else None, on_terminal=remember):
+                return 0
+        removed = 0
+        for rows in _old_settings(IMPORT_PREFIX, cutoff):
+            if maintenance is not None:
+                maintenance.check_cancelled()
+            for row in rows:
+                if removed >= 100 or cancellation_requested():
+                    return removed
+                import_id = row.key.removeprefix(IMPORT_PREFIX)
+                if not re.fullmatch("[0-9a-f]{32}", import_id):
+                    continue
+                lock = import_lock(import_id)
+                if not lock.acquire(blocking=False):
+                    continue
+                try:
+                    record = _import_snapshot(row, import_id)
+                    if record is None or (record.session_id is None and import_id in protected):
+                        continue
+                    if record.job_id and jobs.get(record.job_id) != (import_id, record.owner):
+                        continue
+                    if Path(record.video_name).suffix.lower() not in VIDEO_SUFFIXES:
+                        continue
+                    copies = {"video": upload_path(record, "video")}
+                    if record.comments_name:
+                        if Path(record.comments_name).suffix.lower() not in COMMENT_SUFFIXES:
+                            continue
+                        copies["comments"] = upload_path(record, "comments")
+                    removed += _remove_expired(
+                        _import_artifacts(record, copies), cutoff, maintenance, limit=100 - removed
+                    )
+                    if record.session_id is None:
+                        _refresh_uploads(row, record, copies)
+                except (OSError, ValueError) as exc:
+                    logger.warning("暂缓清理导入副本 import_id={} error={}", import_id, type(exc).__name__)
+                finally:
+                    lock.release()
         return removed

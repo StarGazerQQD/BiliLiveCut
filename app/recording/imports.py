@@ -5,14 +5,15 @@ from __future__ import annotations
 import csv
 import json
 import math
+import re
 import shutil
 import threading
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session, select
 
 from app.core.config import settings
@@ -21,6 +22,7 @@ from app.core.paths import to_storage_relative
 from app.core.process_control import run_cancellable
 from app.core.recording_storage import RecordingStorage
 from app.db.entities import AppSetting, Danmaku, LiveRoom, RawSegment, RecordingSession, SegmentTask, SessionStatus
+from app.db.import_records import IMPORT_PREFIX, ImportRecord, ImportRequest, get_import
 from app.db.session import get_session
 from app.jobs.context import JobContext
 from app.pipeline.stage_result import make_pipeline_key, make_stage_key
@@ -29,39 +31,8 @@ from app.recording.session_storage import bind_new_storage
 
 VIDEO_SUFFIXES = {".mp4", ".mkv", ".flv", ".ts", ".mov", ".webm", ".m4v"}
 _INPUT_FORMATS = "mov,matroska,webm,flv,mpegts"
-_PREFIX = "recording_import:"
 _LOCKS: dict[str, threading.Lock] = {}
 _LOCK_GUARD = threading.Lock()
-
-
-class ImportRequest(BaseModel):
-    """创建导入时的文件声明；服务端从不接受客户端本地路径。"""
-
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    title: str = Field(min_length=1, max_length=200)
-    video_name: str = Field(min_length=1, max_length=255)
-    comments_name: str | None = Field(default=None, min_length=1, max_length=255)
-    offset_s: float = Field(default=0, ge=-604800, le=604800)
-    request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
-
-
-class ImportRecord(ImportRequest):
-    """版本化导入清单；session_id 与全部分析输入同事务提交。"""
-
-    version: Literal[1] = 1
-    id: str
-    owner: str
-    created_at: datetime
-    video_uploaded: bool = False
-    comments_uploaded: bool = False
-    sealed: bool = False
-    job_id: str | None = None
-    session_id: int | None = None
-    segment_count: int | None = None
-    comment_count: int | None = None
-    duration_s: float | None = None
-    warnings: list[str] = Field(default_factory=list)
-    locations: RecordingStorage = Field(default_factory=RecordingStorage, exclude=True)
 
 
 def import_lock(import_id: str) -> threading.Lock:
@@ -79,32 +50,17 @@ def import_directory(import_id: str, locations: RecordingStorage | None = None, 
 
 def save_import(db: Session, record: ImportRecord) -> None:
     """在调用方事务内保存清单。"""
-    key = _PREFIX + record.id
+    key = IMPORT_PREFIX + record.id
     row = db.get(AppSetting, key) or AppSetting(key=key)
-    row.value = json.dumps(
-        {**record.model_dump(mode="json"), "locations": record.locations.model_dump()}, ensure_ascii=False
-    )
+    row.value = record.storage_json()
     row.updated_at = datetime.now(UTC)
     db.add(row)
-
-
-def get_import(import_id: str, db: Session | None = None) -> ImportRecord:
-    """读取严格格式的导入记录，不对缺失或损坏数据伪造成功。"""
-    if len(import_id) != 32 or any(char not in "0123456789abcdef" for char in import_id):
-        raise ValueError("导入编号无效")
-    if db is None:
-        with get_session() as connection:
-            return get_import(import_id, connection)
-    row = db.get(AppSetting, _PREFIX + import_id)
-    if row is None:
-        raise LookupError("导入记录不存在")
-    return ImportRecord.model_validate_json(row.value)
 
 
 def list_imports() -> list[ImportRecord]:
     """按创建时间倒序列出独立录播来源。"""
     with get_session() as db:
-        rows = db.exec(select(AppSetting).where(AppSetting.key_prefix(_PREFIX))).all()
+        rows = db.exec(select(AppSetting).where(AppSetting.key_prefix(IMPORT_PREFIX))).all()
         records = [ImportRecord.model_validate_json(row.value) for row in rows]
     return sorted(records, key=lambda item: item.created_at, reverse=True)
 
@@ -261,7 +217,7 @@ def prepare_import(context: JobContext, import_id: str) -> dict[str, object]:
         if record.session_id is not None:
             upload_path(record, "video").unlink(missing_ok=True)
             return {"import_id": import_id, "session_id": record.session_id}
-        if not record.sealed or not record.video_uploaded or (record.comments_name and not record.comments_uploaded):
+        if not record.sealed or not record.uploads_complete():
             raise ValueError("文件尚未上传完整")
         context.check_cancelled()
         context.report(5, "正在检查视频媒体流与时长")
@@ -291,19 +247,27 @@ def prepare_import(context: JobContext, import_id: str) -> dict[str, object]:
             published = True
         finally:
             if not published:
-                _remove_unpublished_parts(directory, record)
+                # 事务回滚不会撤销内存清单上的场次编号，必须按数据库的实际发布状态判断。
+                _remove_unpublished_parts(directory, get_import(import_id))
         video.unlink(missing_ok=True)
         return {"import_id": import_id, "session_id": record.session_id}
 
 
-def _remove_unpublished_parts(directory: Path, record: ImportRecord) -> None:
-    """只清理已验证导入目录中尚未发布的本次分段文件。"""
+def unpublished_parts(directory: Path, record: ImportRecord) -> Iterator[Path]:
+    """只列出未发布且与分段器命名规则一致的本次临时文件。"""
+    if record.session_id is not None:
+        return
     if directory.resolve() != directory or directory != import_directory(record.id, record.locations) / "segments":
         raise ValueError("分段目录无效")
     if directory.exists():
         for path in directory.iterdir():
-            if path.name == "segments.csv" or (path.name.startswith("part_") and path.suffix == ".mkv"):
-                path.unlink()
+            if path.name == "segments.csv" or re.fullmatch(r"part_[0-9]{6}\.mkv", path.name):
+                yield path
+
+
+def _remove_unpublished_parts(directory: Path, record: ImportRecord) -> None:
+    for path in unpublished_parts(directory, record):
+        path.unlink()
 
 
 def _publish_import(

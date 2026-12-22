@@ -140,7 +140,9 @@ def iter_active_jobs_in_session(db: Session) -> Iterator[JobData]:
             yield job
 
 
-def has_blocking_active_jobs(db: Session, maintenance: JobAttempt | None = None) -> bool:
+def has_blocking_active_jobs(
+    db: Session, maintenance: JobAttempt | None = None, *, on_terminal: Callable[[JobData], None] | None = None
+) -> bool:
     """检查是否存在活动或损坏的 Web 作业（供原片自动清理快照安全拦截使用）。"""
     authorized = maintenance is None
     for row in db.exec(select(WebJobRecord).execution_options(yield_per=128)):
@@ -166,6 +168,8 @@ def has_blocking_active_jobs(db: Session, maintenance: JobAttempt | None = None)
             authorized = True
         elif row.status in ACTIVE:
             return True
+        elif on_terminal is not None:
+            on_terminal(payload)
     if not authorized:
         return True
     for legacy in db.exec(select(AppSetting).where(AppSetting.key_prefix(_PREFIX)).execution_options(yield_per=128)):
@@ -176,6 +180,8 @@ def has_blocking_active_jobs(db: Session, maintenance: JobAttempt | None = None)
             return True
         if payload["status"] in ACTIVE or legacy.key != _PREFIX + payload["id"]:
             return True
+        if on_terminal is not None:
+            on_terminal(payload)
     return False
 
 
@@ -506,6 +512,20 @@ def retry(job_id: str, actor: str, *, is_admin: bool = False) -> JobData:
         _authorize(job, actor, is_admin)
         if job["status"] not in {"failed", "cancelled"}:
             raise ValueError("只有失败或已取消的作业可以重试")
+        if job["type"] == "local_import":
+            from app.db.import_records import get_import
+
+            import_id = job["payload"]["import_id"]
+            if not isinstance(import_id, str):
+                raise ValueError("导入编号无效")
+            try:
+                record = get_import(import_id, db)
+            except LookupError as exc:
+                raise ValueError("导入记录不存在") from exc
+            if record.owner != job["owner"] or record.job_id not in (None, job_id):
+                raise ValueError("录播导入与作业不匹配")
+            if record.session_id is None and (not record.sealed or not record.uploads_complete()):
+                raise ValueError("请在录播导入页继续上传缺失的文件并重新启动")
         if _active_match(db, job) is not None:
             raise ValueError("已有使用相同去重键的活动作业，请等待原操作结束")
         if not _candidate_matches(db, job):

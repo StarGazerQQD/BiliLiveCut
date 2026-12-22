@@ -11,7 +11,9 @@ from sqlalchemy import func
 from sqlmodel import select
 
 from app.core.config import settings
+from app.core.media_usage import media_upload_scope
 from app.db.entities import RawSegment, SegmentTask, TaskStatus, Transcript
+from app.db.import_records import IMPORT_PREFIX
 from app.db.job_store import get_job
 from app.db.session import get_session
 from app.pipeline.task_context import event_first_context
@@ -137,7 +139,12 @@ def _mark_uploaded(import_id: str, kind: Literal["video", "comments"]) -> Import
 @router.put("/{import_id}/files/{kind}")
 async def put_file(import_id: str, kind: Literal["video", "comments"], request: Request) -> ImportRecord:
     """限制真实读取字节数，流式落盘并在完整上传后原子替换。"""
-    record = await asyncio.to_thread(_owned, import_id, request)
+    await asyncio.to_thread(_owned, import_id, request)
+    async with media_upload_scope():
+        return await _receive_file(import_id, kind, request)
+
+
+async def _receive_file(import_id: str, kind: Literal["video", "comments"], request: Request) -> ImportRecord:
     lock = import_lock(import_id)
     if not lock.acquire(blocking=False):
         raise HTTPException(409, "该导入正在处理，请稍后重试")
@@ -210,7 +217,7 @@ def discard_import(import_id: str, request: Request) -> dict[str, str]:
         from app.db.job_store import delete_job_record
 
         with get_session() as db:
-            row = db.get(AppSetting, f"recording_import:{import_id}")
+            row = db.get(AppSetting, IMPORT_PREFIX + import_id)
             if row:
                 db.delete(row)
             delete_job_record(db, record.job_id)
@@ -222,7 +229,7 @@ def discard_import(import_id: str, request: Request) -> dict[str, str]:
 def _seal(import_id: str) -> ImportRecord:
     with get_session() as db:
         record = get_import(import_id, db)
-        if not record.video_uploaded or (record.comments_name and not record.comments_uploaded):
+        if not record.uploads_complete():
             raise ValueError("请先完整上传视频和已选择的弹幕文件")
         record.sealed = True
         save_import(db, record)
@@ -248,6 +255,19 @@ async def start_import(import_id: str, request: Request) -> dict[str, object]:
         if record.job_id:
             existing = await asyncio.to_thread(get_job, record.job_id)
             if existing is not None:
+                if not record.sealed and record.session_id is None and existing["status"] in {"failed", "cancelled"}:
+                    if (
+                        existing["type"] != "local_import"
+                        or existing["payload"]["import_id"] != import_id
+                        or existing["owner"] != record.owner
+                    ):
+                        raise HTTPException(409, "录播导入与作业不匹配")
+                    try:
+                        await asyncio.to_thread(_seal, import_id)
+                        await web_job_manager.start()
+                        existing = await web_job_manager.retry(record.job_id, record.owner)
+                    except ValueError as exc:
+                        raise HTTPException(409, str(exc)) from exc
                 return {"job": existing, "session_id": record.session_id}
         try:
             record = await asyncio.to_thread(_seal, import_id)

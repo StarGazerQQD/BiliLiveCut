@@ -4,6 +4,10 @@ import os
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+from sqlmodel import select
 
 from app.core.config import settings
 from app.core.media_usage import media_reference_scope
@@ -12,6 +16,9 @@ from app.db.entities import FinalClip
 from app.db.session import get_session
 from app.pipeline.storage_lifecycle import run_disk_maintenance
 from app.web.routers.review_router import _ensure_review_preview, _review_preview_path
+
+if TYPE_CHECKING:
+    from pytest import MonkeyPatch
 
 
 def _expire(path: Path) -> None:
@@ -47,8 +54,6 @@ def test_maintenance_reclaims_only_expired_unused_preview_cache(temp_db: None) -
 
 
 def test_older_generation_needs_checkpoint_digest_and_no_live_references(temp_db: None, tmp_path: Path) -> None:
-    from sqlmodel import select
-
     from app.clipping.paths import build_generation_clip_path
     from app.db.entities import AppSetting, ClipVariant
     from app.pipeline.render_checkpoint import save_checkpoint, verify_media
@@ -147,3 +152,198 @@ def test_writer_cleanup_requires_settlement_original_identity_and_exclusive_lock
     assert run_disk_maintenance()["cleaned_writer_locks"] == 0
     with get_session() as db:
         assert intents.load_execution(db, 1) == ready
+
+
+def test_import_maintenance_rechecks_busy_uploads_and_published_copies(
+    temp_db: None, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    from threading import Event
+
+    from app.db.entities import AppSetting, Danmaku, RawSegment, RecordingSession, SegmentTask, TaskStatus
+    from app.jobs.context import JobContext
+    from app.recording.imports import get_import, import_lock, prepare_import, upload_path
+    from tests.integration.test_recording_imports import _ready_import
+
+    monkeypatch.setattr(settings, "storage_danmaku_dir", str(tmp_path / "comments"))
+    import_id = _ready_import(monkeypatch)
+    record = get_import(import_id)
+    video = upload_path(record, "video")
+    comments = upload_path(record, "comments")
+    assert video.parent != comments.parent
+    partial = comments.with_suffix(".xml.part")
+    unknown = video.parent / "user.mp4.part"
+    for file in (partial, unknown):
+        file.write_bytes(b"old")
+        _expire(file)
+    with get_session() as db:
+        db.get_one(AppSetting, f"recording_import:{import_id}").updated_at = datetime.now(UTC) - timedelta(days=95)
+    run_disk_maintenance()
+    assert partial.exists() and video.exists()
+    prepare_import(JobContext(import_id, Event()), import_id)
+    record = get_import(import_id)
+    assert record.session_id and not video.exists()
+    video.write_bytes(b"interrupted after registration")
+    _expire(video)
+    with get_session() as db:
+        db.get_one(AppSetting, f"recording_import:{import_id}").updated_at = datetime.now(UTC) - timedelta(days=95)
+    with import_lock(import_id):
+        run_disk_maintenance()
+    assert partial.exists() and video.exists()
+    run_disk_maintenance()
+    assert not partial.exists() and not video.exists()
+    assert comments.exists() and unknown.exists() and list((video.parent / "segments").glob("*.mkv"))
+    assert run_disk_maintenance()["cleaned_import_files"] == 0
+    segments = list((video.parent / "segments").iterdir())
+    for path in [comments, *segments]:
+        _expire(path)
+    old = datetime.now(UTC) - timedelta(days=95)
+    with get_session() as db:
+        session = db.get_one(RecordingSession, record.session_id)
+        session.started_at = old - timedelta(hours=1)
+        session.ended_at = old
+        for task in db.exec(select(SegmentTask)):
+            task.stage = TaskStatus.COMPLETED
+            task.completed_at = old
+    report = run_disk_maintenance()
+    assert report["cleaned_import_files"] == 1 and report["cleaned_raw"] == 0
+    assert not comments.exists() and all(path.is_file() for path in segments)
+    assert get_import(import_id) == record
+    with get_session() as db:
+        assert len(db.exec(select(Danmaku)).all()) == record.comment_count == 2
+        assert len(db.exec(select(RawSegment)).all()) == record.segment_count == 3
+
+
+@pytest.mark.parametrize("error", ["分段失败", None])
+async def test_expired_import_reopens_only_missing_upload_then_retries_original_job(
+    temp_db: None, tmp_path: Path, monkeypatch: MonkeyPatch, error: str | None
+) -> None:
+    import httpx
+
+    from app.db import job_store
+    from app.db.entities import AppSetting, RecordingSession
+    from app.jobs.contracts import JobAttempt
+    from app.recording.imports import get_import, save_import, upload_path
+    from app.web.main import _rate_buckets, app
+    from app.web.routers import jobs, recording_imports
+    from app.web.services.background_jobs import WebJobManager
+    from tests.integration.test_background_jobs import _wait_for_status
+    from tests.integration.test_recording_imports import _ready_import
+
+    import_id = _ready_import(monkeypatch)
+    record = get_import(import_id)
+    video = upload_path(record, "video")
+    comments = upload_path(record, "comments")
+    original = tmp_path / "original.mp4"
+    original.write_bytes(video.read_bytes())
+    directory = video.parent / "segments"
+    directory.mkdir()
+    part = directory / "part_000001.mkv"
+    manifest = directory / "segments.csv"
+    unrelated = directory / "part_personal.mkv"
+    for path in (part, manifest, unrelated):
+        path.write_bytes(b"old")
+        _expire(path)
+    _expire(video)
+    _expire(original)
+    old = datetime.now(UTC) - timedelta(days=95)
+    with get_session() as db:
+        record.job_id = import_id
+        save_import(db, record)
+        db.get_one(AppSetting, f"recording_import:{import_id}").updated_at = old
+    job_store.fail(JobAttempt(import_id, 1), error)
+    assert run_disk_maintenance()["cleaned_import_files"] == 0
+    assert video.exists() and part.exists()
+    with monkeypatch.context() as clock:
+        clock.setattr(job_store, "now_iso", old.isoformat)
+        job_store.retry(import_id, record.owner)
+        job_store.claim(JobAttempt(import_id, 2))
+        job_store.fail(JobAttempt(import_id, 2), error)
+    assert run_disk_maintenance()["cleaned_import_files"] == 3
+    assert not video.exists() and not part.exists() and not manifest.exists()
+    assert unrelated.exists() and original.exists() and comments.exists()
+    manager = WebJobManager()
+    monkeypatch.setattr(jobs, "web_job_manager", manager)
+    monkeypatch.setattr(recording_imports, "web_job_manager", manager)
+    _rate_buckets.clear()
+    endpoint = f"/api/recording-imports/{import_id}"
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+            listing = await client.get("/api/recording-imports")
+            assert listing.status_code == 200
+            item = listing.json()["imports"][0]
+            assert not item["sealed"] and not item["video_uploaded"] and item["comments_uploaded"]
+            assert item["job"]["id"] == import_id
+            assert item["job"]["status"] == ("failed" if error else "cancelled")
+            retry = await client.post(f"/api/jobs/{import_id}/retry")
+            assert retry.status_code == 409 and "继续上传" in retry.text
+            assert (await client.post(endpoint + "/start")).status_code == 409
+            assert (await client.put(endpoint + "/files/video", content=original.read_bytes())).status_code == 200
+            result = await client.post(endpoint + "/start")
+            assert result.status_code == 202 and result.json()["job"]["id"] == import_id
+            done = await _wait_for_status(import_id, {"succeeded"}, timeout_s=20)
+            assert done["attempt"] == 3 and done["result"]["session_id"] == get_import(import_id).session_id
+            assert (await client.post(endpoint + "/start")).json()["job"]["attempt"] == 3
+    finally:
+        await manager.stop()
+    with get_session() as db:
+        assert len(db.exec(select(RecordingSession)).all()) == 1
+    assert original.is_file() and unrelated.is_file()
+
+
+async def test_abandoned_uploads_protect_active_transfers_shared_media_and_external_sources(
+    temp_db: None, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    from app.core.media_usage import media_upload_scope
+    from app.db.entities import AppSetting, RawSegment
+    from app.recording.imports import ImportRequest, create_import, get_import, save_import, upload_path
+
+    monkeypatch.setattr(settings, "storage_raw_dir", str(tmp_path / "other-volume"))
+    request = ImportRequest(title="尚未开始", video_name="video.mp4", comments_name="comments.xml")
+    record = create_import(request, "local-admin")
+    external = create_import(request, "local-admin")
+    external.locations = external.locations.model_copy(update={"source_session_id": 17, "detached_import": True})
+    video = upload_path(record, "video")
+    partial = video.with_suffix(".mp4.part")
+    shared = upload_path(record, "comments")
+    source = upload_path(external, "video")
+    for path in (video, partial, shared, source):
+        path.write_bytes(b"old")
+        _expire(path)
+    assert run_disk_maintenance()["cleaned_import_files"] == 0
+    with get_session() as db:
+        db.add(RawSegment(session_id=37, seq=0, file_path=to_storage_relative(shared)))
+        for item in (record, external):
+            item.video_uploaded = item.comments_uploaded = True
+            save_import(db, item)
+            db.get_one(AppSetting, f"recording_import:{item.id}").updated_at = datetime.now(UTC) - timedelta(days=95)
+    async with media_upload_scope():
+        assert run_disk_maintenance()["cleaned_import_files"] == 0
+    assert all(path.exists() for path in (video, partial, shared, source))
+    assert run_disk_maintenance()["cleaned_import_files"] == 2
+    assert not video.exists() and not partial.exists()
+    assert shared.is_file() and source.is_file()
+    assert not get_import(record.id).video_uploaded and get_import(record.id).comments_uploaded
+    assert get_import(external.id).video_uploaded
+    assert run_disk_maintenance()["cleaned_import_files"] == 0
+
+
+def test_crashed_import_drains_in_batches_and_reopens_missing_copy(temp_db: None) -> None:
+    from app.db.entities import AppSetting
+    from app.recording.imports import ImportRequest, create_import, get_import, save_import, upload_path
+
+    record = create_import(ImportRequest(title="中断", video_name="original.mkv"), "local-admin")
+    directory = upload_path(record, "video").parent / "segments"
+    directory.mkdir()
+    for index in range(103):
+        path = directory / f"part_{index:06d}.mkv"
+        path.write_bytes(b"unfinished")
+        _expire(path)
+    record.sealed = record.video_uploaded = True
+    with get_session() as db:
+        save_import(db, record)
+        db.get_one(AppSetting, f"recording_import:{record.id}").updated_at = datetime.now(UTC) - timedelta(days=95)
+    assert run_disk_maintenance(cleanup=False)["cleaned_import_files"] == 0
+    assert run_disk_maintenance()["cleaned_import_files"] == 100
+    assert not get_import(record.id).sealed and not get_import(record.id).video_uploaded
+    assert run_disk_maintenance()["cleaned_import_files"] == 3
+    assert not list(directory.iterdir())
