@@ -225,9 +225,70 @@ def test_funasr_turbo_batched_order_vs_eco_duty_cycle_throttling(
     assert eco_res.text == turbo_res.text
 
 
+@pytest.mark.parametrize("failure", ["recover", "persistent", "other"])
+def test_nano_retries_only_the_failed_batch_and_remaining_windows_after_oom(
+    tmp_path: Path, monkeypatch: MonkeyPatch, failure: str
+) -> None:
+    path = tmp_path / "retry.wav"
+    _write_wav(path, 16000 * 29)
+    monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
+    monkeypatch.setattr(settings, "asr_vad_enabled", False)
+    monkeypatch.setattr(settings, "asr_vad_max_segment_s", 5)
+    monkeypatch.setattr(settings, "asr_sensevoice", False)
+    monkeypatch.setattr(settings, "performance_profile", "custom")
+    monkeypatch.setattr(settings, "performance_asr_batch_size", 2)
+    widths: list[int] = []
+    lines = iter(
+        [
+            "尾声准备结束直播。",
+            "开场介绍挑战规则。",
+            "抽取第一个任务。",
+            "展示新的装备。",
+            "进入下一段挑战。",
+            "宣布最后的成绩。",
+        ]
+    )
+
+    def generate(**options: object) -> list[dict[str, str]]:
+        inputs = options["input"]
+        assert isinstance(inputs, list) and options["batch_size"] == len(inputs)
+        assert options["hotwords"] == ["第一关", "第二关"]
+        widths.append(len(inputs))
+        if len(widths) == 2:
+            if failure == "other":
+                raise RuntimeError("模型输出异常")
+            inputs[0].zero_()
+            raise torch.cuda.OutOfMemoryError("batch")
+        if len(widths) == 3 and failure == "persistent":
+            raise torch.cuda.OutOfMemoryError("single")
+        assert all(tensor.count_nonzero() for tensor in inputs)
+        return [{"text": next(lines)} for _ in inputs]
+
+    sdk = SimpleNamespace(generate=generate)
+    monkeypatch.setitem(sys.modules, "funasr", SimpleNamespace(AutoModel=lambda **kwargs: sdk))
+    pipeline = ASRPipeline()
+    if failure == "persistent":
+        with pytest.raises(torch.cuda.OutOfMemoryError, match="single"):
+            pipeline.transcribe(str(path), "第一关,第二关")
+        assert widths == [2, 2, 1]
+    elif failure == "other":
+        with pytest.raises(RuntimeError, match="模型输出异常"):
+            pipeline.transcribe(str(path), "第一关,第二关")
+        assert widths == [2, 2]
+    else:
+        result = pipeline.transcribe(str(path), "第一关,第二关")
+        assert widths == [2, 2, 1, 1, 1, 1]
+        assert result.metadata["asr_batches_executed"] == len(widths)
+        assert recognition_evidence(result)["asr_batch_oom_fallback"] is True
+        assert [seg.start for seg in result.segments] == [0, 5, 10, 15, 20, 25]
+        assert result.text.startswith("开场介绍挑战规则。") and result.text.endswith("尾声准备结束直播。")
+
+
+@pytest.mark.parametrize("batch_oom", [False, True])
 def test_qwen_backend_requests_sdpa_and_supports_batched_decode(
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
+    batch_oom: bool,
 ) -> None:
     model_dir = tmp_path / "qwen3_asr"
     model_dir.mkdir()
@@ -299,6 +360,8 @@ def test_qwen_backend_requests_sdpa_and_supports_batched_decode(
 
         def generate(self, **inputs: torch.Tensor) -> torch.Tensor:
             bsz = inputs["input_ids"].shape[0]
+            if batch_oom and bsz > 1:
+                raise torch.cuda.OutOfMemoryError("batch")
             out = torch.full((bsz, 5), 9, dtype=torch.long)
             out[:, :3] = 1
             out[:, 3] = 7
@@ -312,7 +375,8 @@ def test_qwen_backend_requests_sdpa_and_supports_batched_decode(
 
     result = QwenASRBackend().transcribe(str(wav_path))
     assert seen_attn == ["sdpa"]
-    assert seen_batch_widths == [2]
+    assert seen_batch_widths == ([2, 1, 1] if batch_oom else [2])
+    assert result.metadata.get("asr_batch_oom_fallback", False) is batch_oom
     assert len(result.segments) == 2
     assert result.language == "Chinese"
 

@@ -367,6 +367,7 @@ class FunASRBackend:
         generate_kwargs: dict[str, object] = {
             "input": [audio_path if isinstance(audio_path, str) else torch.from_numpy(audio_path)],
             "cache": {},
+            "batch_size": 1,
             "batch_size_s": 0,
             "sentence_timestamp": True,
         }
@@ -421,6 +422,8 @@ class FunASRBackend:
 
         import torch
 
+        from app.analysis.transcription.local_audio import batch_memory_guard
+
         hotwords_list = [term.strip() for term in hotword.split(",") if term.strip()] if hotword else None
         tensors = [item if isinstance(item, str) else torch.from_numpy(item) for item, _s, _e in items]
         generate_kwargs: dict[str, object] = {
@@ -435,7 +438,7 @@ class FunASRBackend:
 
         t0 = time.time()
         with model_pool.use("primary", self.nano_identity, self._load_funasr) as model:
-            with measure_time("funasr_nano_generate"):
+            with batch_memory_guard(), measure_time("funasr_nano_generate"):
                 raw_result = model.generate(**generate_kwargs)
         elapsed = time.time() - t0
 
