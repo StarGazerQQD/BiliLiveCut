@@ -11,6 +11,8 @@ from app.models.contracts import MAX_CONFIGURABLE_TOKENS, ModelCapacity
 CAPACITY_POLICY_VERSION = "model-capacity-2026-10-29-v1"
 UNKNOWN_OUTPUT_TOKENS = 65_536
 DEFAULT_OUTPUT_TOKENS = 1_048_576
+_FRAME_PREFIX = "data:image/jpeg;base64,"
+_FRAME_INPUT_TOKENS = 1_536
 MODEL_CAPACITIES = (
     ModelCapacity(
         id="deepseek",
@@ -187,19 +189,41 @@ def _minimum(*values: int | None) -> int | None:
     return min(present) if present else None
 
 
+def _estimated_input(messages: Sequence[object], response_format: object) -> int:
+    """只在预算副本中折算云端关键帧，正文、图片参数和响应模式仍完整计入。"""
+    estimated: list[object] = []
+    frame_tokens = 0
+    for message in messages:
+        content = message.get("content") if isinstance(message, dict) and message.get("role") == "user" else None
+        if not isinstance(content, list):
+            estimated.append(message)
+            continue
+        parts = content.copy()
+        for index, part in enumerate(parts):
+            if not isinstance(part, dict) or part.get("type") != "image_url":
+                continue
+            image = part.get("image_url")
+            url = image.get("url") if isinstance(image, dict) else None
+            if isinstance(url, str) and url.startswith(_FRAME_PREFIX) and len(url) > len(_FRAME_PREFIX):
+                parts[index] = {**part, "image_url": {**image, "url": _FRAME_PREFIX}}
+                frame_tokens += _FRAME_INPUT_TOKENS
+        estimated.append({**message, "content": parts})
+    encoded = json.dumps([estimated, response_format], ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    return len(encoded.encode("utf-8")) + 512 + frame_tokens
+
+
 def output_budget(
     route: CapacityRoute, requested: int, messages: Sequence[object], response_format: object = None
 ) -> int:
     """给全部消息和响应模式预留空间，按保守估算收缩输出，绝不截断证据。
 
-    UTF-8 字节数加协议余量是本地保守估算，非供应商 tokenizer 的精确计数。
+    本地按文本 UTF-8 字节数、关键帧预算和协议余量估算。
     服务端的实际 usage 和上下文校验仍为最终依据。
     """
     if type(requested) is not int or not 1 <= requested <= MAX_CONFIGURABLE_TOKENS:
         raise ValueError("模型输出 token 上限无效")
     profile = model_capacity(route.base_url, route.model)
-    encoded = json.dumps([messages, response_format], ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-    estimated_input = len(encoded.encode("utf-8")) + 512
+    estimated_input = _estimated_input(messages, response_format)
     input_limit = _minimum(route.max_input_tokens, profile.max_input_tokens if profile else None)
     context_limit = _minimum(route.context_window_tokens, profile.context_window_tokens if profile else None)
     output_limit = _minimum(route.max_output_tokens, profile.max_output_tokens if profile else None)

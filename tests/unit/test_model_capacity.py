@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 
 import pytest
@@ -79,6 +80,30 @@ def test_shared_context_accounts_for_multibyte_messages_and_full_response_schema
     estimate = len(json.dumps([messages, schema], ensure_ascii=False, separators=(",", ":")).encode()) + 512
     assert output_budget(provider, 1048576, messages, schema) == 1048576 - estimate
     assert output_budget(provider, 1048576, messages, schema) < output_budget(provider, 1048576, messages)
+
+
+def test_inline_frames_count_once_each_without_discounting_text_remote_urls_or_schema() -> None:
+    provider = route()
+    prefix = "data:image/jpeg;base64,"
+    data = base64.b64encode(bytes(262144)).decode("ascii")
+    frame = {"type": "image_url", "image_url": {"url": prefix + data, "detail": "low"}}
+    text = {"type": "text", "text": "保留正文 " + prefix + data[:200]}
+    remote = {"type": "image_url", "image_url": {"url": "https://example.invalid/frame.jpg"}}
+    messages = [{"role": "user", "content": [text, frame, remote, frame]}]
+    schema = {"type": "json_schema", "json_schema": {"description": prefix + data[:300]}}
+    compact = {"type": "image_url", "image_url": {"url": prefix, "detail": "low"}}
+    expected = [{"role": "user", "content": [text, compact, remote, compact]}]
+    size = len(json.dumps([expected, schema], ensure_ascii=False, separators=(",", ":")).encode()) + 512 + 2 * 1536
+    original = json.dumps(messages)
+    provider.context_window_tokens = 128000
+    provider.max_input_tokens = size
+    assert output_budget(provider, 4096, messages, schema) == 4096
+    provider.context_window_tokens = size + 128
+    assert output_budget(provider, 4096, messages, schema) == 128
+    provider.max_input_tokens = size - 1
+    with pytest.raises(ModelCapacityError, match="超过输入限制"):
+        output_budget(provider, 4096, messages, schema)
+    assert json.dumps(messages) == original
 
 
 def test_custom_capacity_preserves_old_defaults_and_allows_large_explicit_limits() -> None:
