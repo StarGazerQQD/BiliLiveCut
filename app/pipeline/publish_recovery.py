@@ -20,6 +20,7 @@ from app.publishing.state_machine import (
     can_transition_clip,
     can_transition_upload_task,
     load_publish_attempt,
+    schedule_upload_notification,
     transition_clip_published,
     transition_upload_task,
 )
@@ -110,6 +111,8 @@ def recover_publish_results() -> int:
                     and upload_task.publish_generation == generation
                     and can_transition_upload_task(upload_task.status, UploadStatus.SUCCESS)
                 ):
+                    if newly_recovered:
+                        schedule_upload_notification(db, clip, upload_task, remote_id)
                     transition_upload_task(
                         upload_task,
                         UploadStatus.SUCCESS,

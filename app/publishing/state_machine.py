@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import UTC, datetime
+from functools import partial
 
 from loguru import logger
 from sqlmodel import Session, select
@@ -271,6 +272,16 @@ def transition_clip_published(clip: FinalClip) -> bool:
         return False
     clip.status = ClipStatus.PUBLISHED
     return True
+
+
+def schedule_upload_notification(db: Session, clip: FinalClip | None, task: UploadTask, remote_id: str | None) -> None:
+    """在当前代次首次成功的事务内登记提醒，提交后才投递。"""
+    from app.db.notifications import log_after_commit
+    from app.notify.webhook import notify_upload_complete
+
+    if clip is None or clip.id != task.clip_id or task.uploader == "manual" or task.status == UploadStatus.SUCCESS:
+        return
+    log_after_commit(db, partial(notify_upload_complete, task.clip_id, clip.title or "", remote_id))
 
 
 def transition_upload_task(

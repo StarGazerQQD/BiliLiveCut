@@ -50,6 +50,7 @@ from app.publishing.state_machine import (
     load_publish_attempt,
     load_publish_upload,
     normalize_attempt_outcome,
+    schedule_upload_notification,
     transition_clip_published,
     transition_upload_task,
 )
@@ -533,6 +534,8 @@ def commit_publish_result(attempt_token: str, publish_generation: int, compute_r
             and upload_task.publish_generation == publish_generation
             and can_transition_upload_task(upload_task.status, target)
         ):
+            if not already_success and target == UploadStatus.SUCCESS:
+                schedule_upload_notification(db, clip, upload_task, attempt.remote_id)
             transition_upload_task(
                 upload_task,
                 target,

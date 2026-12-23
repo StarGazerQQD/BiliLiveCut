@@ -23,7 +23,7 @@ from app.core.cancellation import OperationShutdownError, shutdown_event
 from app.core.config import settings
 from app.core.execution import run_sync
 from app.core.runtime_settings import configured_task
-from app.db.entities import FinalClip, HighlightCandidate, RawSegment, UploadStatus
+from app.db.entities import FinalClip, HighlightCandidate, RawSegment
 
 if TYPE_CHECKING:
     from app.jobs.context import JobContext
@@ -177,11 +177,8 @@ def produce_clip(
         try:
             from app.publishing.uploader import enqueue_and_upload
 
-            task = enqueue_and_upload(clip.id)
-            if task.status == UploadStatus.SUCCESS and task.uploader != "manual":
-                from app.notify.webhook import notify_upload_complete
-
-                notify_upload_complete(clip.id, clip.title, task.remote_id)
+            # 实际投稿与回执恢复共用事务提交后的通知，避免重复投递。
+            enqueue_and_upload(clip.id)
         except Exception as exc:  # noqa: BLE001
             logger.error("切片 {} 自动上传失败: {}", clip.id, exc)
     return clip
