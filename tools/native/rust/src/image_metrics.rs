@@ -4,9 +4,9 @@
 //! - 单遍缓存友好行扫描同时计算平均亮度（0~255）与 3×3 拉普拉斯方差（`[0,1,0; 1,-4,1; 0,1,0]`，
 //!   边界采用与 OpenCV `BORDER_DEFAULT` 一致的 Reflect-101 镜像规则）。
 //! - 内部行主循环完全无分支、无浮点中间矩阵分配，便于编译器生成 AVX2/NEON 整数向量指令。
-//! - 批量帧评分自动接入受 `T2.0` `Performance Governor` 线程上限管控的 `run_in_native_pool`。
+//! - 批量帧评分仅在资源预算允许时使用私有线程池。
 
-use crate::{effective_native_threads, run_in_native_pool};
+use crate::native_pool;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rayon::prelude::*;
@@ -153,9 +153,9 @@ pub fn batch_grayscale_frame_metrics(
         return Ok(Vec::new());
     }
     let frame_count = raw_stream.len() / frame_bytes;
-    let results = py.detach(|| {
-        if frame_count >= 8 && effective_native_threads() > 1 {
-            run_in_native_pool(|| {
+    py.detach(|| {
+        let results = if let Some(pool) = native_pool(frame_count >= 8)? {
+            pool.install(|| {
                 raw_stream
                     .par_chunks_exact(frame_bytes)
                     .map(|frame| compute_grayscale_metrics(frame, width, height))
@@ -166,7 +166,7 @@ pub fn batch_grayscale_frame_metrics(
                 .chunks_exact(frame_bytes)
                 .map(|frame| compute_grayscale_metrics(frame, width, height))
                 .collect()
-        }
-    });
-    Ok(results)
+        };
+        Ok(results)
+    })
 }

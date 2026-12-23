@@ -32,6 +32,7 @@ from app.accelerators.dispatcher import (
     fast_char_bigrams,
     fast_cosine_similarity,
 )
+from app.core.resource_governor import sync_native_threads
 from app.db.entities import (
     HighlightCandidate,
     HighlightEvent,
@@ -261,6 +262,7 @@ def cluster_candidates(session_id: int) -> list[dict[str, object]]:
         )
 
     # 矩阵和簇内统计留在 CPU 内核，只返回分组；数据库状态仍由当前事务维护。
+    sync_native_threads()
     groups = cluster_candidate_groups(items, TOPIC_CONFIDENCE_HIGH)
 
     # 写入数据库。

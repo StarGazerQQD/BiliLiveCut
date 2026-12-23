@@ -24,7 +24,7 @@ from loguru import logger
 from app.accelerators.dispatcher import batch_grayscale_frame_metrics
 from app.core.config import settings
 from app.core.process_control import run_cancellable
-from app.core.resource_governor import ffmpeg_thread_args
+from app.core.resource_governor import ffmpeg_thread_args, sync_native_threads
 from app.core.sanitize import safe_exception_summary
 
 _RAW_BATCH_SIZE = 12
@@ -316,6 +316,7 @@ def _score_frames(
     if not raw_frames:
         return []
     packed_stream = b"".join(frame for _, _, frame in raw_frames)
+    sync_native_threads()
     metrics = batch_grayscale_frame_metrics(packed_stream, analysis_w, analysis_h)
     scored_candidates: list[tuple[float, int, float, float, float]] = []
     for (orig_idx, ts, gray_bytes), (brightness, blur) in zip(raw_frames, metrics, strict=True):

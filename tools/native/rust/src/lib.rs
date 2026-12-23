@@ -72,14 +72,19 @@ pub(crate) fn effective_native_threads() -> usize {
     }
 }
 
-fn bounded_pool_for(threads: usize) -> PyResult<Option<Arc<rayon::ThreadPool>>> {
-    let host = host_parallelism();
-    if threads <= 1 || threads >= host {
+/// 在同一把锁下确定本次调用的预算和私有池，计算期间不持锁。
+fn native_pool(parallel: bool) -> PyResult<Option<Arc<rayon::ThreadPool>>> {
+    if !parallel {
         return Ok(None);
     }
     let mut guard = BOUNDED_POOL.lock().map_err(|_| {
         pyo3::exceptions::PyRuntimeError::new_err("native thread pool lock poisoned")
     })?;
+    let threads = effective_native_threads();
+    if threads == 1 {
+        *guard = None;
+        return Ok(None);
+    }
     if let Some((cached_threads, ref pool)) = *guard {
         if cached_threads == threads {
             return Ok(Some(Arc::clone(pool)));
@@ -96,57 +101,43 @@ fn bounded_pool_for(threads: usize) -> PyResult<Option<Arc<rayon::ThreadPool>>> 
     Ok(Some(pool))
 }
 
-pub(crate) fn run_in_native_pool<R: Send>(op: impl FnOnce() -> R + Send) -> R {
-    let threads = effective_native_threads();
-    if threads <= 1 {
-        return op();
-    }
-    if threads < host_parallelism() {
-        if let Ok(guard) = BOUNDED_POOL.lock() {
-            if let Some((cached_threads, ref pool)) = *guard {
-                if cached_threads == threads {
-                    let pool = Arc::clone(pool);
-                    drop(guard);
-                    return pool.install(op);
-                }
-            }
-        }
-        if let Ok(built) = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .thread_name(|index| format!("blc-native-{index}"))
-            .build()
-        {
-            let pool = Arc::new(built);
-            if let Ok(mut guard) = BOUNDED_POOL.lock() {
-                *guard = Some((threads, Arc::clone(&pool)));
-            }
-            return pool.install(op);
-        }
-    }
-    op()
-}
-
 /// 动态调节 Rust 原生并行核的最大工作线程数（0 恢复跟随宿主并发，>=1 按宿主核数封顶）。
 #[pyfunction]
 fn set_native_max_threads(threads: usize) -> PyResult<usize> {
     ensure_env_threads_loaded();
     let host = host_parallelism();
-    if threads == 0 {
-        MAX_NATIVE_THREADS.store(0, Ordering::Release);
-        if let Ok(mut guard) = BOUNDED_POOL.lock() {
-            *guard = None;
-        }
-        return Ok(host);
+    let mut guard = BOUNDED_POOL.lock().map_err(|_| {
+        pyo3::exceptions::PyRuntimeError::new_err("native thread pool lock poisoned")
+    })?;
+    let configured = threads.min(host);
+    let effective = if configured == 0 { host } else { configured };
+    if guard.as_ref().is_some_and(|(size, _)| *size != effective) {
+        *guard = None;
     }
-    let effective = threads.min(host).max(1);
-    let _ = bounded_pool_for(effective)?;
-    if effective <= 1 || effective >= host {
-        if let Ok(mut guard) = BOUNDED_POOL.lock() {
-            *guard = None;
-        }
-    }
-    MAX_NATIVE_THREADS.store(effective, Ordering::Release);
+    MAX_NATIVE_THREADS.store(configured, Ordering::Release);
     Ok(effective)
+}
+
+#[test]
+fn parallel_calls_share_a_private_pool_until_budget_changes() -> PyResult<()> {
+    let host = set_native_max_threads(0)?;
+    assert!(native_pool(false)?.is_none());
+    if host > 1 {
+        let first = std::thread::spawn(|| native_pool(true));
+        let second = native_pool(true)?.unwrap();
+        assert!(Arc::ptr_eq(&first.join().unwrap()?.unwrap(), &second));
+        second.install(|| {
+            assert_eq!(rayon::current_num_threads(), host);
+            assert!(std::thread::current()
+                .name()
+                .unwrap()
+                .starts_with("blc-native-"));
+        });
+    }
+    set_native_max_threads(1)?;
+    assert!(native_pool(true)?.is_none());
+    set_native_max_threads(0)?;
+    Ok(())
 }
 
 /// 查询当前生效的 Rust 原生并行线程数上限。
@@ -309,7 +300,7 @@ fn cluster_similarity_matrix(
         ));
     }
 
-    Ok(py.detach(move || similarity_matrix(&texts, keywords, &timestamps)))
+    py.detach(move || similarity_matrix(&texts, keywords, &timestamps))
 }
 
 /// 计算和消费矩阵均留在 Rust 内，避免为聚类创建 N² 个 Python 浮点对象。
@@ -317,11 +308,11 @@ fn similarity_matrix(
     texts: &[String],
     keywords: Vec<Vec<String>>,
     timestamps: &[Option<i64>],
-) -> Vec<Vec<f64>> {
+) -> PyResult<Vec<Vec<f64>>> {
     let n = texts.len();
     // 快速路径: 0 或 1 个元素
     if n < 2 {
-        return vec![vec![0.0; n]; n];
+        return Ok(vec![vec![0.0; n]; n]);
     }
 
     let bigrams: Vec<HashMap<u64, f64>> = texts.iter().map(|t| char_bigrams(t)).collect();
@@ -346,19 +337,19 @@ fn similarity_matrix(
         }
     };
     // 更轻的成对运算提高并行分界，单线程限流或小矩阵直接串行执行避免线程唤醒开销。
-    if n < 128 || effective_native_threads() <= 1 {
-        matrix.iter_mut().enumerate().for_each(compute);
-    } else {
-        run_in_native_pool(|| {
+    if let Some(pool) = native_pool(n >= 128)? {
+        pool.install(|| {
             matrix.par_iter_mut().enumerate().for_each(compute);
         });
+    } else {
+        matrix.iter_mut().enumerate().for_each(compute);
     }
     for i in 0..n {
         for j in (i + 1)..n {
             matrix[j][i] = matrix[i][j];
         }
     }
-    matrix
+    Ok(matrix)
 }
 
 /// 一次完成相似度、并查集和簇内统计，仅返回最终分组。
@@ -380,8 +371,10 @@ fn cluster_candidate_groups(
             "threshold must be finite",
         ));
     }
-    Ok(py
-        .detach(move || group_matrix(&similarity_matrix(&texts, keywords, &timestamps), threshold)))
+    py.detach(move || {
+        let matrix = similarity_matrix(&texts, keywords, &timestamps)?;
+        Ok(group_matrix(&matrix, threshold))
+    })
 }
 
 /// 单遍汇总弹幕文本特征。
