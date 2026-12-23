@@ -65,6 +65,15 @@ class FfmpegError:
     error_type: FfmpegErrorType
 
 
+class FfmpegRenderError(RuntimeError):
+    """将实际退出码和分类传递到渲染任务，不依赖诊断文案的格式。"""
+
+    def __init__(self, message: str, return_code: int, error_type: FfmpegErrorType) -> None:
+        super().__init__(message)
+        self.return_code = return_code
+        self.error_type = error_type
+
+
 def classify_ffmpeg_error(return_code: int, stderr: str) -> FfmpegErrorType:
     """根据退出码和 stderr 分类 FFmpeg 错误。
 

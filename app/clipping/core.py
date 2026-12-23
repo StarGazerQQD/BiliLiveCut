@@ -45,7 +45,7 @@ from app.clipping.subtitles import break_settings, default_template, styled_subt
 from app.clipping.title_cards import title_card_inputs
 from app.core.cancellation import cancellation_requested
 from app.core.config import settings
-from app.core.ffmpeg_errors import FfmpegErrorType, classify_ffmpeg_error
+from app.core.ffmpeg_errors import FfmpegErrorType, FfmpegRenderError, classify_ffmpeg_error
 from app.core.metrics import record_render_time
 from app.core.paths import resolve_storage_path, session_clips_dir, to_storage_relative
 from app.core.process_control import ProcessCancelledError, run_cancellable
@@ -272,7 +272,7 @@ def _clip_window(
     diagnostic = result.stderr.decode("utf-8", errors="replace")
     if result.returncode:
         kind = classify_ffmpeg_error(result.returncode, diagnostic)
-        raise RuntimeError(f"首尾静音探测失败 [{kind.name}]，退出码 {result.returncode}")
+        raise FfmpegRenderError(f"首尾静音探测失败 [{kind.name}]，退出码 {result.returncode}", result.returncode, kind)
     # 音轨提前结束时，末尾没有样本，不能将静音探测的结束标记当作声音起点。
     progress = re.findall(rb"(?m)^out_time_us=(\d+)", result.stdout)
     if not progress or int(progress[-1]) < round(duration * 1_000_000) - 1000:
@@ -656,7 +656,9 @@ def _render_text_card(
         stderr = exc.stderr.decode("utf-8", errors="ignore") if exc.stderr else ""
         error_type = classify_ffmpeg_error(exc.returncode, stderr)
         logger.warning("标题卡渲染失败 [{}]: {}", error_type.name, stderr)
-        raise RuntimeError(f"标题卡渲染失败（{error_type.name}，退出码 {exc.returncode}）") from exc
+        raise FfmpegRenderError(
+            f"标题卡渲染失败（{error_type.name}，退出码 {exc.returncode}）", exc.returncode, error_type
+        ) from exc
 
 
 def _resolve_variables(text: str, vars_dict: dict[str, str]) -> str:
@@ -1336,7 +1338,11 @@ def _run_ffmpeg_clip(
     if result.returncode != 0:
         stderr = result.stderr.decode("utf-8", errors="ignore")
         error_type = classify_ffmpeg_error(result.returncode, stderr)
-        raise RuntimeError(f"FFmpeg 切片失败 [encoder={options.video_encoder} {error_type.name}]: {stderr}")
+        raise FfmpegRenderError(
+            f"FFmpeg 切片失败 [encoder={options.video_encoder} {error_type.name}]: {stderr}",
+            result.returncode,
+            error_type,
+        )
 
 
 def _grab_cover(
@@ -1668,7 +1674,7 @@ def _render_variants_single_pass(
             raise EncoderCapacityExceeded(
                 f"{options.video_encoder} 无法同时分配 {len(specs)} 个编码会话，退出码 {result.returncode}"
             )
-        raise RuntimeError(f"单遍派生变体渲染失败 [{error_type.name}]: {stderr}")
+        raise FfmpegRenderError(f"单遍派生变体渲染失败 [{error_type.name}]: {stderr}", result.returncode, error_type)
 
     with get_session() as db:
         event_id = _resolve_event_id(db, clip.candidate_id)
@@ -1900,7 +1906,9 @@ def _render_single_variant(
     if result.returncode != 0:
         stderr = result.stderr.decode("utf-8", errors="replace")
         error_type = classify_ffmpeg_error(result.returncode, stderr)
-        raise RuntimeError(f"变体 {variant_type} 渲染失败 [{error_type.name}]: {stderr}")
+        raise FfmpegRenderError(
+            f"变体 {variant_type} 渲染失败 [{error_type.name}]: {stderr}", result.returncode, error_type
+        )
     real_dur, width, height = _checked_render(out_path, cards.total(duration) if cards else duration)
     return ClipVariant(
         event_id=event_id,

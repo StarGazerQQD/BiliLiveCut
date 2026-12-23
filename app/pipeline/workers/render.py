@@ -515,10 +515,12 @@ def _is_render_error_permanent(exc: Exception) -> bool:
     """从渲染异常提取 FFmpeg 错误类型, 判断是否永久失败。"""
     import re
 
-    from app.core.ffmpeg_errors import FfmpegErrorType, classify_ffmpeg_error, is_retryable
+    from app.core.ffmpeg_errors import FfmpegErrorType, FfmpegRenderError, classify_ffmpeg_error, is_retryable
 
+    if isinstance(exc, FfmpegRenderError):
+        return not is_retryable(exc.error_type)
     msg = str(exc)
-    m = re.search(r"\[([A-Z_]+)\]", msg)
+    m = re.search(r"\[(?:encoder=[^\s\]]+\s+)?([A-Z_]+)\]", msg)
     if m:
         type_name = m.group(1)
         try:

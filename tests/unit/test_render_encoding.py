@@ -47,6 +47,30 @@ def test_clip_command_uses_selected_encoder_and_backend_quality(
     assert command[-1] == str(tmp_path / "clip.mp4")
 
 
+@pytest.mark.parametrize(
+    ("code", "stderr", "permanent"),
+    [(139, b"", True), (-11, b"Connection timed out", True), (1, b"Connection timed out", False), (1, b"", True)],
+)
+def test_render_worker_preserves_encoder_exit_classification(
+    tmp_path: Path, monkeypatch: MonkeyPatch, code: int, stderr: bytes, permanent: bool
+) -> None:
+    from app.core.ffmpeg_errors import FfmpegRenderError
+    from app.pipeline.workers.render import _is_render_error_permanent
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(command, code, b"", stderr)
+
+    monkeypatch.setattr(core, "run_cancellable", run)
+    with pytest.raises(RuntimeError, match="encoder=nvidia") as caught:
+        core._run_ffmpeg_clip(
+            tmp_path / "list.txt", tmp_path / "clip.mp4", 0, 3, ClipOptions(video_encoder="nvidia"), None
+        )
+    assert isinstance(caught.value, FfmpegRenderError) and caught.value.return_code == code
+    assert _is_render_error_permanent(caught.value) is permanent
+    assert _is_render_error_permanent(RuntimeError(str(caught.value))) is permanent
+    assert _is_render_error_permanent(RuntimeError("变体失败 [PROCESS_CRASH]: Connection timed out"))
+
+
 def test_missing_hardware_encoder_fails_without_cpu_retry(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
     calls: list[list[str]] = []
 
