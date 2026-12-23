@@ -71,6 +71,8 @@ print(dispatcher.get_cluster_backend())
 
 Windows x64 便携包使用 `build_rust.py --abi3` 生成 `_rust_speedups.abi3.pyd`，并随包提供 `libsais` 许可证。发布流程在 Python 3.11 和 3.12 分别加载同一份 Payload 中的扩展并运行重复检测。清单的 `python_abi` 记录构建解释器，扩展使用 PyO3 的 `abi3-py311`。
 
+Lite 打包前会核验已有的 ZIP 和清单。只有原生文件仅包含该稳定 ABI 扩展，且构建、激活和当前解释器都属于发行配置支持的 Windows x64 CPython 版本时，才允许跨版本复用。其他载荷要求三个 ABI 一致。各解释器仍使用各自的依赖锁文件。
+
 Docker 同样构建 Rust 弹幕与矩阵内核，并在真实容器验收中确认加载成功。PCM 内核只读取主机内存中的小端 PCM16 字节，返回 Python 整数统计；不接收 CUDA 张量，不修改样本、设备配置或模型加载路径。没有编译扩展时使用等价 Python 参考实现。
 
 Rust Python 绑定固定为 PyO3 0.30.1，构建使用 Rust 1.85 或更新版本并遵守 Cargo.lock。扩展显式要求 GIL。
