@@ -13,12 +13,21 @@ from pathlib import Path
 from loguru import logger
 from pydantic import JsonValue
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.sql.selectable import Exists
 from sqlmodel import Session, SQLModel, select
 
 from app.core.cancellation import OperationCancelledError
 from app.core.paths import storage_path_aliases
 from app.core.process_control import ProcessCancelledError
-from app.db.entities import CandidateStatus, ClipStatus, ClipVariant, FinalClip, HighlightCandidate, HighlightEvent
+from app.db.entities import (
+    CandidateStatus,
+    ClipStatus,
+    ClipVariant,
+    ClipVariantType,
+    FinalClip,
+    HighlightCandidate,
+    HighlightEvent,
+)
 from app.jobs.contracts import JobCancelled
 
 
@@ -101,6 +110,21 @@ def version_fingerprint(variant: ClipVariant, inputs: dict[str, JsonValue]) -> s
     """绑定输入、渲染选项和独占产物，区分主动再生成与同一次登记重放。"""
     data = {"inputs": inputs, "output": _version_fields(variant)}
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def is_collection_clip() -> Exists:
+    """合集通过首章候选追溯场次，按版本路径与该候选自身的成片区分。"""
+    return (
+        select(ClipVariant.id)
+        .join(HighlightEvent, HighlightEvent.id == ClipVariant.event_id)
+        .where(
+            HighlightEvent.candidate_id == FinalClip.candidate_id,
+            ClipVariant.variant_type == ClipVariantType.COLLECTION_CHAPTER,
+            ClipVariant.file_path == FinalClip.file_path,
+        )
+        .correlate(FinalClip)
+        .exists()
+    )
 
 
 def register_variant(db: Session, variant: ClipVariant, *, replay: bool = False) -> ClipVariant:

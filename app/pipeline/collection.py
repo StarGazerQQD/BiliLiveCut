@@ -27,7 +27,13 @@ from loguru import logger
 from sqlmodel import select
 
 from app.clipping.core import _escape_filter_value, _windows_font_file, probe_concat_media
-from app.clipping.drafts import input_fingerprint, publication, register_variant, version_fingerprint
+from app.clipping.drafts import (
+    input_fingerprint,
+    is_collection_clip,
+    publication,
+    register_variant,
+    version_fingerprint,
+)
 from app.core.config import settings
 from app.core.media_usage import media_reference_scope
 from app.core.metrics import record_render_time
@@ -36,6 +42,7 @@ from app.core.process_control import ProcessCancelledError, run_cancellable
 from app.core.resource_governor import ffmpeg_thread_args
 from app.core.sanitize import safe_exception_summary
 from app.db.entities import (
+    CandidateStatus,
     ClipStatus,
     ClipVariant,
     ClipVariantType,
@@ -49,7 +56,25 @@ from app.db.entities import (
 from app.db.session import get_session
 
 if TYPE_CHECKING:
+    from sqlmodel import Session
+
     from app.jobs.context import JobContext
+
+
+def _source_clip(db: Session, candidate: HighlightCandidate) -> FinalClip | None:
+    """选取最新的可用单片，避免把上次的合集作为本次的输入。"""
+    if candidate.status in {CandidateStatus.REJECTED, CandidateStatus.CLEANED}:
+        return None
+    return db.exec(
+        select(FinalClip)
+        .where(
+            FinalClip.candidate_id == candidate.id,
+            FinalClip.status.in_([ClipStatus.GENERATED, ClipStatus.REVIEWING, ClipStatus.READY, ClipStatus.PUBLISHED]),
+            ~is_collection_clip(),
+        )
+        .order_by(FinalClip.created_at.desc(), FinalClip.id.desc())
+        .limit(1)
+    ).first()
 
 
 def get_collection_events(topic_id: int) -> list[dict[str, object]]:
@@ -74,18 +99,9 @@ def get_collection_events(topic_id: int) -> list[dict[str, object]]:
             cand = db.get(HighlightCandidate, event.candidate_id) if event else None
             if cand is None:
                 continue
-            # 查找已有成品。
-            clips = db.exec(
-                select(FinalClip)
-                .where(
-                    FinalClip.candidate_id == cand.id,
-                    FinalClip.status.in_([ClipStatus.GENERATED, ClipStatus.READY]),
-                )
-                .order_by(FinalClip.created_at.desc())
-            ).all()
+            c = _source_clip(db, cand)
             clip_info = None
-            if clips:
-                c = clips[0]
+            if c is not None:
                 clip_info = {
                     "id": c.id,
                     "file_path": c.file_path,
@@ -243,15 +259,7 @@ def _render_collection(
                 return None
             if event.session_id != topic.session_id or cand.session_id != topic.session_id:
                 raise ValueError("合集事件与候选必须属于主题的同一场次")
-            clips = db.exec(
-                select(FinalClip)
-                .where(
-                    FinalClip.candidate_id == cand.id,
-                    FinalClip.status.in_([ClipStatus.GENERATED, ClipStatus.READY]),
-                )
-                .order_by(FinalClip.created_at.desc())
-                .limit(1)
-            ).first()
+            clips = _source_clip(db, cand)
             if clips is None or not clips.file_path or not resolve_storage_path(clips.file_path).exists():
                 logger.warning("事件 {} 没有可用成品文件。", eid)
                 return None

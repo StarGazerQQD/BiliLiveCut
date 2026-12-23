@@ -221,12 +221,33 @@ def test_collection_copy_uses_adjusted_duration_and_rejects_invalid_response(
     assert get_collection_events(1)[0]["duration_s"] == 20
 
 
+def test_collection_excludes_rejected_clips_and_previous_collections(topic_media: Path) -> None:
+    from app.db.entities import ClipVariant, ClipVariantType
+    from app.pipeline.collection import get_collection_events
+
+    with get_session() as db:
+        original = db.exec(select(FinalClip).where(FinalClip.candidate_id == 1001)).one()
+        original.status = "published"
+        original_id = original.id
+        db.exec(select(FinalClip).where(FinalClip.candidate_id == 1002)).one().status = "rejected"
+        path = str(topic_media / "old-collection.mp4")
+        db.add(FinalClip(candidate_id=1001, file_path=path, status="ready"))
+        db.add(ClipVariant(event_id=707, variant_type=ClipVariantType.COLLECTION_CHAPTER, file_path=path))
+    first, second = get_collection_events(1)
+    assert first["clip"]["id"] == original_id
+    assert second["clip"] is None
+
+
 def test_collection_reads_and_renders_correct_candidates(topic_media: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.clipping import core
     from app.pipeline import collection
 
+    with get_session() as db:
+        for cid, status in ((1001, "reviewing"), (1002, "published")):
+            db.exec(select(FinalClip).where(FinalClip.candidate_id == cid)).one().status = status
     events = collection.get_collection_events(1)
     assert [(event["event_id"], event["candidate_id"]) for event in events] == [(707, 1001), (708, 1002)]
+    assert all(event["clip"] is not None for event in events)
     inputs: list[str] = []
 
     def ffmpeg(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
