@@ -16,6 +16,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -634,9 +635,15 @@ def test_extreme_media_matrix_no_audio_odd_res_cross_segment_title_cards_variant
         ev1_id, ev2_id, topic_id = int(ev1.id), int(ev2.id), int(topic.id)
 
     opts = ClipOptions(video_encoder="cpu", crf=28, preset="ultrafast", subtitle=True, danmaku=False)
-    clip1 = produce_clip(cand1_id, options=opts, render_variants=True)
-    clip2 = produce_clip(cand2_id, options=opts, render_variants=True)
+    with patch.object(core, "run_cancellable", wraps=core.run_cancellable) as commands:
+        clip1 = produce_clip(cand1_id, options=opts, render_variants=True)
+        clip2 = produce_clip(cand2_id, options=opts, render_variants=True)
     assert clip1 is not None and clip2 is not None
+    # 每个候选各编码一次主片和一批变体，片头片尾在分流前各绘制一次。
+    renders = [call.args[0] for call in commands.call_args_list if "-c:v" in call.args[0]]
+    assert len(renders) == 4
+    for command in renders:
+        assert command[command.index("-filter_complex") + 1].count("drawtext=") == 2
 
     clip1_path = resolve_storage_path(clip1.file_path)
     clip2_path = resolve_storage_path(clip2.file_path)

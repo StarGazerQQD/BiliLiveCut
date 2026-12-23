@@ -149,7 +149,6 @@ def test_render_variants_uses_single_pass_split_in_balanced_and_serializes_in_ec
 
     monkeypatch.setattr(core, "run_cancellable", fake_run)
     monkeypatch.setattr(core, "_media_has_audio_stream", lambda *_a, **_k: True)
-    monkeypatch.setattr(core, "_attach_title_cards", lambda *_a, **_k: 0.0)
     monkeypatch.setattr(core, "probe_media", lambda _p: (3.0, 1920, 1080))
     monkeypatch.setattr(core, "resolve_storage_path", lambda p: Path(p))
     monkeypatch.setattr(core, "to_storage_relative", lambda p: str(p))

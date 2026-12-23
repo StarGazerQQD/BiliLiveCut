@@ -13,10 +13,10 @@ import pytest
 
 from app.clipping.core import (
     ClipOptions,
-    _attach_title_cards,
     _build_audio_filter,
     _build_video_filter,
     _group_srt,
+    _prepare_cards,
     _render_text_card,
     _run_ffmpeg_clip,
     _write_concat_list,
@@ -96,7 +96,13 @@ def test_title_cards_pad_odd_silent_video_and_allow_cancellation(temp_db: None, 
             options=ClipOptions(),
             cancel_check=lambda: True,
         )
-    assert _attach_title_cards(1, main, ClipOptions()) == pytest.approx(1, abs=0.1)
+    concat = tmp_path / "concat.txt"
+    concat.write_text(f"file '{main.as_posix()}'\n", encoding="utf-8")
+    cards = _prepare_cards(1, tmp_path)
+    assert cards is not None
+    assert cards.intro_s == pytest.approx(1, abs=0.1)
+    main = tmp_path / "with_cards.mp4"
+    _run_ffmpeg_clip(concat, main, 0, 2, ClipOptions(), None, cards=cards)
     duration, width, height = probe_media(str(main))
     assert (width, height) == (162, 92)
     assert duration == pytest.approx(4, abs=0.2)
