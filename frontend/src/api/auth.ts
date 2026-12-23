@@ -26,6 +26,7 @@ let state: AuthState = {
 };
 let basic = "";
 let booting: Promise<void> | undefined;
+let restoreGeneration = 0;
 const listeners = new Set<() => void>();
 export const getAuth = () => state;
 const subscribe = (listener: () => void) => {
@@ -35,6 +36,13 @@ const subscribe = (listener: () => void) => {
 export const useAuth = () => useSyncExternalStore(subscribe, getAuth);
 
 function update(next: Partial<AuthState>) {
+  restoreGeneration++;
+  if (
+    (Object.keys(next) as (keyof AuthState)[]).every(
+      (key) => state[key] === next[key],
+    )
+  )
+    return;
   state = { ...state, ...next };
   listeners.forEach((listener) => listener());
 }
@@ -60,24 +68,36 @@ async function read(response: Response) {
 }
 
 async function restore() {
+  const generation = ++restoreGeneration;
   try {
-    const status = await read(
-      await fetch("/auth/status", {
-        credentials: "same-origin",
-        headers: { Accept: "application/json" },
-      }),
-    );
-    if (status.enabled) {
+    const reply = await fetch("/auth/status", {
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    });
+    if (generation !== restoreGeneration) return;
+    if (reply.status === 401 && state.mode === "session") {
+      expireAuth();
+      return;
+    }
+    const status = await read(reply);
+    if (generation !== restoreGeneration) return;
+    if (status?.enabled === true && typeof status.authenticated === "boolean") {
       const changed =
         state.username &&
         status.authenticated &&
         status.username !== state.username;
-      update({ ...status, mode: "session", ready: true, error: "" });
+      update({
+        ...status,
+        csrf_token: status.authenticated ? (status.csrf_token ?? "") : "",
+        mode: "session",
+        ready: true,
+        error: "",
+      });
       if (changed)
         window.dispatchEvent(
           new CustomEvent("blc:identity", { detail: { clear: true } }),
         );
-    } else {
+    } else if (status?.enabled === false) {
       const response = await fetch(
         state.role === "reviewer" && basic
           ? "/review/api/queue?limit=1"
@@ -87,10 +107,12 @@ async function restore() {
           headers: { Accept: "application/json", ...authHeaders() },
         },
       );
+      if (generation !== restoreGeneration) return;
       if (response.status === 401)
         update({ ready: true, authenticated: false, mode: "basic", error: "" });
       else {
         await read(response);
+        if (generation !== restoreGeneration) return;
         update({
           ready: true,
           authenticated: true,
@@ -99,8 +121,13 @@ async function restore() {
           error: "",
         });
       }
-    }
+    } else throw new Error("无法识别认证状态，请检查后端连接");
   } catch (error) {
+    if (
+      generation !== restoreGeneration ||
+      (state.mode === "session" && state.authenticated)
+    )
+      return;
     update({
       ready: true,
       authenticated: false,
@@ -125,10 +152,12 @@ export async function refreshAuth() {
 }
 
 export function expireAuth() {
+  restoreGeneration++;
   basic = "";
   if (state.authenticated)
     update({
       authenticated: false,
+      csrf_token: "",
       error: "登录已失效，草稿已保留。请重新登录后手动重试刚才的操作。",
     });
 }
