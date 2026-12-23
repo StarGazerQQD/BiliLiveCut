@@ -395,6 +395,8 @@ class DanmakuConnection:
         self._connection_failure_kind: str | None = None
         self._login_failure_kind: str | None = None
         self._login_alerts: set[str] = set()
+        self._using_cookie = False
+        self._anonymous_task: asyncio.Task[None] | None = None
 
     def stop(self) -> None:
         """请求停止采集。"""
@@ -403,33 +405,29 @@ class DanmakuConnection:
     async def run(self) -> None:
         """启动采集主循环，登录失败时匿名兜底并定时恢复登录。"""
         backoff = 1
-        access: DanmakuAccess | None = None
         while not self._stop.is_set():
+            self._using_cookie = False
             try:
                 await self._report_state(DanmakuStatus.CONNECTING)
-                if access is None:
-                    access = await self._select_access()
-                replacement = await self._consume_access(access)
-                access = replacement
+                access = await self._select_access()
+                self._using_cookie = access.uses_cookie
+                await self._consume_access(access)
                 backoff = 1
             except asyncio.CancelledError:
                 raise
             except DanmakuProtocolError as exc:
                 await self._report_state(DanmakuStatus.FAILED)
-                if access is not None and access.uses_cookie:
+                if self._using_cookie:
                     if isinstance(exc, DanmakuAuthenticationError):
                         self._record_login_failure(exc)
                     else:
                         self._schedule_login_recovery(exc)
-                    access = None
                     continue
-                access = None
                 self._log_connection_failure(exc, self._login_retry_interval_s)
                 await self._sleep_or_stop(self._login_retry_interval_s)
                 continue
             except BilibiliRateLimitError as exc:
                 await self._report_state(DanmakuStatus.FAILED)
-                access = None
                 server_delay = exc.retry_after_seconds
                 if exc.error_type in {HttpErrorType.COOKIE_EXPIRED, HttpErrorType.RISK_CONTROL}:
                     self._log_connection_failure(exc, max(self._login_retry_interval_s, server_delay))
@@ -456,9 +454,8 @@ class DanmakuConnection:
                     await self._report_state(DanmakuStatus.FAILED)
                     return
                 await self._report_state(DanmakuStatus.FAILED)
-                if access is not None and access.uses_cookie:
+                if self._using_cookie:
                     self._schedule_login_recovery(exc)
-                access = None
                 self._log_connection_failure(exc, backoff)
             except Exception as exc:  # noqa: BLE001 — 本地持久化/实现错误不能无限重连
                 logger.opt(exception=exc).error("弹幕采集停止 room={} session={}", self.room_id, self.session_id)
@@ -607,48 +604,56 @@ class DanmakuConnection:
             safe_exception_summary(exc),
         )
 
-    async def _consume_access(self, access: DanmakuAccess) -> DanmakuAccess | None:
-        """消费当前连接；匿名模式下并行等待下一次登录探测。"""
+    async def _consume_access(self, access: DanmakuAccess) -> None:
+        """登录探测期间匿名连接继续消费，鉴权成功后由同一条新连接接管。"""
         if access.uses_cookie or self.login_disabled or self._next_login_retry_at == 0:
             await self._connect_and_consume(access)
-            return None
-        return await self._consume_anonymous_with_login_retry(access)
-
-    async def _consume_anonymous_with_login_retry(self, access: DanmakuAccess) -> DanmakuAccess | None:
-        """保持匿名连接，同时按配置间隔探测登录链路。"""
-        consume_task = asyncio.create_task(self._connect_and_consume(access))
-        timer_task: asyncio.Task[None] | None = None
+            return
+        anonymous = self._anonymous_task = asyncio.create_task(self._connect_and_consume(access))
+        login = asyncio.create_task(self._retry_logged_socket())
+        stopped = asyncio.create_task(self._stop.wait())
+        tasks = {anonymous, login, stopped}
         try:
-            while not self._stop.is_set():
-                if self.login_disabled:
-                    await consume_task
-                    return None
-                delay = max(0.0, self._next_login_retry_at - time.monotonic())
-                timer_task = asyncio.create_task(self._sleep_or_stop(delay))
-                done, _pending = await asyncio.wait(
-                    {consume_task, timer_task},
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                if consume_task in done:
-                    timer_task.cancel()
-                    await asyncio.gather(timer_task, return_exceptions=True)
-                    await consume_task
-                    return None
-                await timer_task
-                if self._stop.is_set():
-                    return None
-                logged = await self._try_logged_access()
-                if logged is not None:
-                    logger.debug("已取得登录弹幕凭据 room={}，准备验证登录连接。", self.room_id)
-                    return logged
-            return None
+            pending = tasks.copy()
+            while pending:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                if anonymous in done and not (self._using_cookie and anonymous.cancelled()):
+                    await anonymous
+                    return
+                if login in done:
+                    await login
+                    if self._using_cookie:
+                        return
+                if stopped in done:
+                    return
         finally:
-            if timer_task is not None:
-                timer_task.cancel()
-                await asyncio.gather(timer_task, return_exceptions=True)
-            if not consume_task.done():
-                consume_task.cancel()
-            await asyncio.gather(consume_task, return_exceptions=True)
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            self._anonymous_task = None
+
+    async def _retry_logged_socket(self) -> None:
+        """登录候选失败只更新登录预算，不打断正在工作的匿名连接。"""
+        while not self.login_disabled and not self._stop.is_set():
+            await self._sleep_or_stop(max(0.0, self._next_login_retry_at - time.monotonic()))
+            if self._stop.is_set():
+                return
+            logged = await self._try_logged_access()
+            if logged is None:
+                continue
+            try:
+                await self._connect_and_consume(logged)
+                return
+            except (BilibiliError, OSError, TimeoutError, WebSocketException) as exc:
+                if self._using_cookie or _local_resource_error(exc):
+                    raise
+                if isinstance(exc, DanmakuAuthenticationError):
+                    self._record_login_failure(exc)
+                elif isinstance(exc, BilibiliTransportError) and not exc.retryable:
+                    self._block_logged_access(exc)
+                else:
+                    self._schedule_login_recovery(exc)
 
     async def _connect_and_consume(self, access: DanmakuAccess) -> None:
         """按顺序尝试候选节点并消费弹幕。
@@ -715,6 +720,11 @@ class DanmakuConnection:
             ping_interval=None,
         ) as ws:
             first_frame = await self._authenticate(ws, access.server.token, uid=access.uid)
+            if access.uses_cookie and not self._using_cookie and self._anonymous_task is not None:
+                # 先等匿名连接完成在途帧，再处理登录连接的鉴权首帧及其合并消息。
+                self._using_cookie = True
+                self._anonymous_task.cancel()
+                await asyncio.gather(self._anonymous_task, return_exceptions=True)
             self._endpoint_failures.pop((host, port), None)
             if access.uses_cookie:
                 if self._login_failure_kind is not None:
@@ -749,7 +759,8 @@ class DanmakuConnection:
                     await self._process_frame(frame)
             finally:
                 try:
-                    await self._report_state(DanmakuStatus.CONNECTING)
+                    if access.uses_cookie or not self._using_cookie:
+                        await self._report_state(DanmakuStatus.CONNECTING)
                 finally:
                     heartbeat.cancel()
                     await asyncio.gather(heartbeat, return_exceptions=True)
