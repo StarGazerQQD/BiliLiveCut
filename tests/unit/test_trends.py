@@ -6,6 +6,9 @@ import json
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
+import pytest
+from sqlmodel import select
+
 from app.analysis import llm as llm_mod
 from app.db.entities import TrendItem, utcnow
 from app.db.session import get_session
@@ -15,6 +18,58 @@ from app.trends.collector import TrendRecord, collect_trends
 
 if TYPE_CHECKING:
     from _pytest.monkeypatch import MonkeyPatch
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        None,
+        12,
+        "file:///local",
+        "javascript:void(0)",
+        "//host",
+        "https://a:99999/",
+        "https://user@example.invalid",
+        "https://bad\nhost",
+        "https://a\\b",
+    ],
+)
+def test_invalid_trend_urls_leave_readable_content(url: object) -> None:
+    record = collector_mod._coerce_record({"title": "话题", "summary": "摘要", "url": url})
+    assert record is not None and record.url is None and record.summary == "摘要"
+
+
+def test_trend_url_rules_cover_storage_and_legacy_search_sources(temp_db: None) -> None:
+    from app.web.services.trends import trends_overview
+
+    invalid = "file:///invalid"
+    valid = "https://example.invalid/path?q=left%20right"
+    item = TrendRecord(source="web", title="测试", url=invalid)
+    assert store.save_trends([item]) == 1
+    with get_session() as db:
+        row = db.exec(select(TrendItem)).one()
+        assert row.url is None and json.loads(row.raw_json or "{}")["url"] is None
+        row.url = invalid
+        row.raw_json = json.dumps(
+            {
+                "search": {
+                    "collected_at": utcnow().isoformat(),
+                    "sources": [
+                        {"source_id": str(i), "title": "来源", "site_name": None, "published_at": None, "url": url}
+                        for i, url in enumerate([invalid, valid])
+                    ],
+                }
+            }
+        )
+        db.add(row)
+    overview = trends_overview()["items"][0]
+    assert overview["url"] is None
+    assert [source["url"] for source in overview["search"]["sources"]] == [valid]
+    item.url = valid
+    store.save_trends([item])
+    item.url = invalid
+    store.save_trends([item])
+    assert trends_overview()["items"][0]["url"] == valid
 
 
 def test_relevance_score_pure() -> None:

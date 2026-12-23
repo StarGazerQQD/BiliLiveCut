@@ -17,7 +17,7 @@ from sqlmodel import select
 from app.accelerators.dispatcher import fast_match_keywords
 from app.db.entities import TrendItem, utcnow
 from app.db.session import get_session
-from app.trends.collector import TrendRecord, trend_to_dict
+from app.trends.collector import TrendRecord, trend_to_dict, trend_url
 
 
 def _hash(source: str, title: str) -> str:
@@ -58,6 +58,7 @@ def save_trends(records: list[TrendRecord]) -> int:
     with get_session() as db:
         for rec in records:
             h = _hash(rec.source, rec.title)
+            url = trend_url(rec.url)
             existing = db.exec(select(TrendItem).where(TrendItem.content_hash == h)).first()
             keywords = _keywords_from(rec)
             if existing is not None:
@@ -67,8 +68,7 @@ def save_trends(records: list[TrendRecord]) -> int:
                 existing.collected_at = now
                 if rec.summary:
                     existing.summary = rec.summary
-                if rec.url is not None:
-                    existing.url = rec.url
+                existing.url = url or trend_url(existing.url)
                 existing.raw_json = json.dumps(trend_to_dict(rec), ensure_ascii=False)
                 merged_tags = list(dict.fromkeys(json.loads(existing.tags_json) + rec.tags))
                 existing.tags_json = json.dumps(merged_tags, ensure_ascii=False)
@@ -82,7 +82,7 @@ def save_trends(records: list[TrendRecord]) -> int:
                         category=rec.category,
                         title=rec.title,
                         summary=rec.summary,
-                        url=rec.url,
+                        url=url,
                         tags_json=json.dumps(rec.tags, ensure_ascii=False),
                         keywords_json=json.dumps(keywords, ensure_ascii=False),
                         heat=rec.heat,

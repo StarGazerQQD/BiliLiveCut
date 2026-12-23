@@ -8,6 +8,7 @@ from typing import Any
 
 from app.analysis.search_contracts import SearchEvidence
 from app.core.config import settings
+from app.trends.collector import trend_search_metadata, trend_url
 from app.web.services.notifications import push_notification
 
 
@@ -15,7 +16,7 @@ def _search_evidence(raw_json: str | None) -> dict[str, object] | None:
     """读取本次来源元数据；旧资料没有搜索证据时保留未知状态。"""
     raw = json.loads(raw_json or "{}")
     evidence = raw.get("search") if isinstance(raw, dict) else None
-    return SearchEvidence.model_validate(evidence).model_dump(mode="json") if evidence is not None else None
+    return trend_search_metadata(SearchEvidence.model_validate(evidence)) if evidence is not None else None
 
 
 def trends_overview(limit: int = 30, days: int = 7) -> dict[str, Any]:
@@ -42,7 +43,7 @@ def trends_overview(limit: int = 30, days: int = 7) -> dict[str, Any]:
                 "category": it.category,
                 "title": it.title,
                 "summary": it.summary,
-                "url": it.url,
+                "url": trend_url(it.url),
                 "tags": json.loads(it.tags_json or "[]"),
                 "heat": round(it.heat, 1),
                 "seen_count": it.seen_count,

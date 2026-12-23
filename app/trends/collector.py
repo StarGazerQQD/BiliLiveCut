@@ -19,6 +19,7 @@ from app.analysis.model_execution import ModelCallBudget
 from app.analysis.search_contracts import SearchEvidence
 from app.core.config import settings
 from app.core.runtime_settings import configured_task
+from app.plugins.live_source import http_url
 
 # 默认采集主题(可由调用方覆盖)。
 _DEFAULT_TOPIC = "B 站、抖音、微博热搜等平台近期(最近几天)适合做直播切片/短视频的高热度话题、热梗、热门内容、热门标签"
@@ -63,6 +64,24 @@ class TrendRecord:
     search: SearchEvidence | None = None
 
 
+def trend_url(value: object) -> str | None:
+    """保留合法来源的原始地址，无可用链接时仍允许展示文字。"""
+    if not isinstance(value, str) or not value or any(char.isspace() for char in value):
+        return None
+    try:
+        return http_url(value)
+    except ValueError:
+        return None
+
+
+def trend_search_metadata(evidence: SearchEvidence | None) -> dict[str, object] | None:
+    """旧记录和直接入库的搜索来源也遵守链接限制。"""
+    if evidence is None:
+        return None
+    sources = [source for source in evidence.sources if trend_url(source.url) is not None]
+    return evidence.model_copy(update={"sources": sources}).model_dump(mode="json") if sources else None
+
+
 def _coerce_record(item: object) -> TrendRecord | None:
     """把模型返回的单个 JSON 对象转为 :class:`TrendRecord`(健壮容错)。
 
@@ -93,7 +112,7 @@ def _coerce_record(item: object) -> TrendRecord | None:
         summary=(str(item.get("summary", "")).strip() or None),
         tags=tags[:12],
         heat=heat,
-        url=(str(item.get("url", "")).strip() or None),
+        url=trend_url(item.get("url")),
     )
 
 
@@ -166,7 +185,7 @@ def collect_and_save(topic: str = "", *, budget: ModelCallBudget | None = None) 
     return saved
 
 
-def trend_to_dict(rec: TrendRecord) -> dict:
+def trend_to_dict(rec: TrendRecord) -> dict[str, object]:
     """把记录转为可序列化字典(留档用)。
 
     :param rec: 记录。
@@ -179,8 +198,8 @@ def trend_to_dict(rec: TrendRecord) -> dict:
         "summary": rec.summary,
         "tags": rec.tags,
         "heat": rec.heat,
-        "url": rec.url,
-        "search": rec.search.model_dump(mode="json") if rec.search is not None else None,
+        "url": trend_url(rec.url),
+        "search": trend_search_metadata(rec.search),
     }
 
 
