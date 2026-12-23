@@ -23,6 +23,7 @@ from pydantic import ValidationError
 from app.core import config
 from app.core.sanitize import safe_exception_summary, safe_exception_trace
 from app.core.settings_store import get_bool, get_setting, set_bool, set_setting
+from app.core.supervisor import remaining_shutdown
 from app.plugins.contracts import (
     PLUGIN_API_VERSION,
     BiliLiveCutPlugin,
@@ -75,6 +76,7 @@ class _PluginRecord:
     error: str | None = None
     hook_lock: Lock = field(default_factory=Lock)
     running_hooks: int = 0
+    notify_drained: Callable[[], None] | None = None
     stopping: bool = False
 
     @contextmanager
@@ -89,6 +91,8 @@ class _PluginRecord:
         finally:
             with self.hook_lock:
                 self.running_hooks -= 1
+                if not self.running_hooks and self.notify_drained is not None:
+                    self.notify_drained()
 
     @property
     def module_name(self) -> str | None:
@@ -455,24 +459,36 @@ class PluginManager:
             raise PluginStateError(f"插件 {record.manifest.id} 启用失败: {detail}") from exc
 
     async def _deactivate(self, record: _PluginRecord) -> None:
+        loop = asyncio.get_running_loop()
+        drained = asyncio.Event()
         with record.hook_lock:
-            if record.running_hooks:
-                raise PluginStateError("插件仍在执行同步钩子，请稍后重试停用")
             record.stopping = True
             instance = record.instance
+            if record.running_hooks:
+                record.notify_drained = lambda: loop.call_soon_threadsafe(drained.set)
+            else:
+                drained.set()
         try:
+            if not drained.is_set():
+                budget = remaining_shutdown(config.settings.worker_shutdown_timeout_seconds)
+                await asyncio.wait_for(drained.wait(), timeout=budget)
             await self.sources.unregister_owner(record.manifest.id)
         except (SourceError, TimeoutError) as exc:
             with record.hook_lock:
                 record.stopping = False
-            record.error = "直播源尚未完成收尾，插件模块保留，请重试停用"
+            subject = "直播源" if drained.is_set() else "同步钩子"
+            record.error = f"{subject}尚未完成收尾，插件模块保留，请重试停用"
             raise PluginStateError(record.error) from exc
         except asyncio.CancelledError:
             with record.hook_lock:
                 record.stopping = False
             raise
+        finally:
+            with record.hook_lock:
+                record.notify_drained = None
         with record.hook_lock:
             record.instance = None
+            record.error = None
         record.schema = ()
         try:
             if instance is not None:
