@@ -212,7 +212,10 @@ def run_provisioner(command: list[str], *, cwd: str, env: dict[str, str]) -> sub
         finally:
             enqueue(channel, None)
 
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env=env) as child:
+    from app.core.process_spawn import spawn_owned
+
+    child, tree = spawn_owned(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env=env)
+    with child:
         threads = [
             threading.Thread(target=reader, args=(channel, pipe), name=f"model-progress-{channel}", daemon=True)
             for channel, pipe in (("stdout", child.stdout), ("stderr", child.stderr))
@@ -227,6 +230,9 @@ def run_provisioner(command: list[str], *, cwd: str, env: dict[str, str]) -> sub
                 try:
                     channel, line = events.get(timeout=1)
                 except queue.Empty:
+                    # 下载器退出后仍有后代持有管道时，先回收进程树才能收到 EOF。
+                    if child.poll() is not None:
+                        tree.terminate()
                     display.render()
                     continue
                 if line is None:
@@ -255,13 +261,8 @@ def run_provisioner(command: list[str], *, cwd: str, env: dict[str, str]) -> sub
                 raise RuntimeError("模型准备输出读取失败，无法确认子进程完整结果") from read_errors.get()
         finally:
             stopped.set()
-            if child.poll() is None:
-                child.terminate()
-                try:
-                    child.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait(timeout=5)
+            tree.terminate()
+            child.wait(timeout=5)
             for thread in threads:
                 if thread.ident is not None:
                     thread.join(timeout=5)

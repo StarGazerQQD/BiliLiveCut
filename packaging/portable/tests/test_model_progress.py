@@ -7,12 +7,17 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import psutil
 import pytest
-from blc_portable.launcher import progress
+
+_src_dir = Path(__file__).resolve().parents[1] / "src"
+if str(_src_dir) not in sys.path:
+    sys.path.insert(0, str(_src_dir))
+from blc_portable.launcher import progress  # noqa: E402
 
 if TYPE_CHECKING:
     from pytest import CaptureFixture, MonkeyPatch
@@ -130,6 +135,38 @@ def test_interrupted_display_stops_real_child(tmp_path: Path, monkeypatch: Monke
         progress.run_provisioner([sys.executable, "-u", "-c", code], cwd=str(tmp_path), env=dict(os.environ))
     assert len(child_processes) == 1
     child_processes[0].wait(timeout=5)
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_progress_reaps_nested_process_holding_output_pipes(
+    tmp_path: Path, monkeypatch: MonkeyPatch, interrupt: bool
+) -> None:
+    descendants: list[psutil.Process] = []
+
+    class ChildOutput(io.StringIO):
+        def write(self, text: str) -> int:
+            if text.startswith("CHILD:"):
+                descendants.append(psutil.Process(int(text.removeprefix("CHILD:"))))
+                if interrupt:
+                    raise KeyboardInterrupt
+            return super().write(text)
+
+    monkeypatch.setattr(sys, "stdout", ChildOutput())
+    code = (
+        "import subprocess,sys,time; "
+        "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(9)'],stdout=sys.stdout,stderr=sys.stderr); "
+        "print('CHILD:'+str(child.pid),flush=True); time.sleep(float(sys.argv[1]))"
+    )
+    command = [sys.executable, "-u", "-c", code, "9" if interrupt else "0.4"]
+    started = time.monotonic()
+    if interrupt:
+        with pytest.raises(KeyboardInterrupt):
+            progress.run_provisioner(command, cwd=str(tmp_path), env=dict(os.environ))
+    else:
+        assert progress.run_provisioner(command, cwd=str(tmp_path), env=dict(os.environ)).returncode == 0
+    (descendant,) = descendants
+    descendant.wait(timeout=3)
+    assert time.monotonic() - started < 8
 
 
 def test_sdk_progress_gc_during_thread_start_cannot_deadlock(tmp_path: Path) -> None:
