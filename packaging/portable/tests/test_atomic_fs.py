@@ -47,6 +47,29 @@ def test_replace_retries_transient_windows_errors(monkeypatch: MonkeyPatch) -> N
     assert sleeps == [0.05, 0.1]
 
 
+def test_cleanup_retries_locked_directory(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    import shutil
+
+    remove = shutil.rmtree
+    backup = tmp_path / ".backup-123"
+    backup.mkdir()
+    calls = 0
+
+    def locked(path: Path) -> None:
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            raise _WindowsReplaceError(32)
+        remove(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(atomic_fs.sys, "platform", "win32")
+        patch.setattr(shutil, "rmtree", locked)
+        atomic_fs.rmtree_with_retry(backup)
+    assert calls == 3
+    assert not backup.exists()
+
+
 def test_replace_does_not_retry_permanent_error(monkeypatch: MonkeyPatch) -> None:
     calls = 0
 

@@ -6,7 +6,6 @@ import datetime as dt
 import json
 import os
 import re
-import shutil
 import uuid
 import zipfile
 import zlib
@@ -14,7 +13,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from blc_portable.atomic_fs import replace_with_retry
+from blc_portable.atomic_fs import replace_with_retry, rmtree_with_retry
 from blc_portable.payload.manifest import RELEASE_VERSION, SOURCE_COMMIT_FULL
 
 from .identity import (
@@ -428,7 +427,7 @@ def _install_engine_directory(
     target = models_dir / engine_id
     incoming = models_dir / f".{engine_id}.incoming-{uuid.uuid4().hex[:8]}"
     backup = models_dir / f".{engine_id}.backup-{uuid.uuid4().hex[:8]}"
-    shutil.move(str(source_dir), str(incoming))
+    replace_with_retry(source_dir, incoming)
     backed_up = published = committed = False
     try:
         if target.exists():
@@ -455,9 +454,9 @@ def _install_engine_directory(
             if backed_up:
                 replace_with_retry(backup, target)
             if not source_dir.exists():
-                shutil.move(str(incoming), str(source_dir))
+                replace_with_retry(incoming, source_dir)
     if backed_up:
-        shutil.rmtree(backup, ignore_errors=True)
+        rmtree_with_retry(backup)
 
 
 def install_engine_from_staging(
@@ -603,7 +602,7 @@ def install_from_engine_pack(
                 )
                 installed_now.append(engine_id)
         finally:
-            shutil.rmtree(staging_dir, ignore_errors=True)
+            rmtree_with_retry(staging_dir)
     complete, errors = check_installed_models(app_root / "models", full_rehash=True, desired_engines=selected)
     if not complete:
         raise RuntimeError("Post-install model verification failed: " + "; ".join(errors[:5]))
