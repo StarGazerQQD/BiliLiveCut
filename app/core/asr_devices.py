@@ -127,10 +127,16 @@ def device_report(backend: str, device: str) -> dict[str, str | bool | None]:
             selected = select_onnx_providers(device, available_providers=providers)
             report.update(
                 version=str(ort.__version__),
-                cuda_build="DirectML" if "DmlExecutionProvider" in providers else None,
-                cuda_available=("CUDAExecutionProvider" in providers or "DmlExecutionProvider" in providers),
+                cuda_available="CUDAExecutionProvider" in providers,
                 active_provider=selected[0],
             )
+            requested = device.strip().lower()
+            if selected[0] not in providers:
+                raise ASRDeviceError("ONNX Runtime 未提供所选执行提供程序")
+            if requested not in {"", "cpu", "auto"} and selected[0] == "CPUExecutionProvider":
+                raise ASRDeviceError("ONNX 请求的设备不可用，执行提供程序已回退至 CPU")
+            if cuda_device_index(requested) is not None and selected[0] != "CUDAExecutionProvider":
+                raise ASRDeviceError("ONNX 未提供 CUDA，已改选 DirectML")
         else:
             raise ValueError("不支持的 ASR 后端")
         report["ok"] = True

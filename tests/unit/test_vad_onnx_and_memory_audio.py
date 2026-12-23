@@ -166,8 +166,49 @@ def test_vad_respects_performance_governor_threads_and_runs_without_torch(monkey
     assert vad.speech_spans(silence) == []
 
     report = device_report("onnx", "dml")
-    assert report["ok"] is True
     assert report["active_provider"] in {"DmlExecutionProvider", "CPUExecutionProvider"}
+    assert report["ok"] is (report["active_provider"] == "DmlExecutionProvider")
+    if not report["ok"]:
+        assert "回退至 CPU" in str(report["error"])
+
+
+@pytest.mark.parametrize("device", ["cuda", "CUDA:1", "gpu", "dml", "directml", "cpu", "auto"])
+def test_onnx_cpu_only_diagnostics_distinguish_automatic_and_explicit_devices(
+    monkeypatch: MonkeyPatch, device: str
+) -> None:
+    import onnxruntime as ort
+
+    monkeypatch.setattr(ort, "get_available_providers", lambda: ["CPUExecutionProvider"])
+    report = device_report("onnx", device)
+    assert report["requested"] == device
+    assert report["active_provider"] == "CPUExecutionProvider"
+    assert report["cuda_available"] is False
+    if device in {"cpu", "auto"}:
+        assert report["ok"] is True and "error" not in report
+    else:
+        assert report["ok"] is False and "回退至 CPU" in str(report["error"])
+
+
+def test_onnx_diagnostics_distinguish_cuda_from_directml(monkeypatch: MonkeyPatch) -> None:
+    import onnxruntime as ort
+
+    from app.analysis.transcription import onnx_runtime
+
+    monkeypatch.setattr(ort, "get_available_providers", lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
+    cuda = device_report("onnx", "cuda:0")
+    assert cuda["ok"] is True and cuda["active_provider"] == "CUDAExecutionProvider"
+    assert cuda["cuda_available"] is True
+    monkeypatch.setattr(ort, "get_available_providers", lambda: ["DmlExecutionProvider", "CPUExecutionProvider"])
+    monkeypatch.setattr(onnx_runtime, "os", SimpleNamespace(name="nt"))
+    for device in ("dml", "gpu", "auto", "cuda"):
+        report = device_report("onnx", device)
+        assert report["ok"] is (device != "cuda")
+        assert report["active_provider"] == "DmlExecutionProvider"
+        assert report["cuda_available"] is False
+    monkeypatch.setattr(onnx_runtime, "os", SimpleNamespace(name="posix"))
+    assert device_report("onnx", "dml")["ok"] is False
+    monkeypatch.setattr(ort, "get_available_providers", lambda: [])
+    assert device_report("onnx", "auto")["ok"] is False
 
 
 def test_local_asr_pipeline_shares_memory_audio_with_zero_temp_files_or_memmap(

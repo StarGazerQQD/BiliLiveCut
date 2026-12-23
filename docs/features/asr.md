@@ -116,6 +116,8 @@ uv pip install --python .venv/Scripts/python.exe --no-deps --require-hashes -r p
 
 在「设置中心 → ASR」选择主引擎设备和 SenseVoice 辅助设备。活动任务保留启动时的配置。安装器在每块可见显卡上执行并同步一次 Torch 运算，随后保存通过验证的运行时。实际识别可再使用本地媒体验证。
 
+可用 `python -m app.core.asr_devices onnx cuda` 检查 ONNX Runtime 提供的设备选项。显式请求 GPU 却只能使用 CPU，或指定 CUDA 却改选 DirectML 时，诊断返回 `ok=false`，并列出选中的 `active_provider` 和原因。使用 `auto` 时允许选择 CPU。这项检查不创建推理会话，实际运行设备以会话记录为准。
+
 ```powershell
 python scripts/check_local_asr.py --audio <本地媒体> --models-dir <模型目录> --engine funasr_nano --device cuda --output .local/asr-check/report.json
 ```
