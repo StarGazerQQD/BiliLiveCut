@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Event
 
 import httpx
 import pytest
@@ -240,6 +243,54 @@ async def test_daily_schedule_has_one_successor_after_each_outcome(
         assert rows[1].scheduled_at.replace(tzinfo=UTC) > datetime.now(UTC)
         assert len(db.exec(select(SystemLog).where(SystemLog.event == "schedule:1")).all()) == 1
     assert len(calls) == int(not running)
+
+
+@pytest.mark.parametrize("operation", ["patch", "pause", "arm"])
+def test_room_writes_merge_concurrent_transcript_learning(platform: dict[str, object], operation: str) -> None:
+    from app.analysis.room_config import learn_room_aliases, load_room_config
+    from app.db.session import engine
+    from app.web.services.rooms import RecorderManager, update_room
+
+    started = Event()
+    manager = RecorderManager()
+
+    def observe(_conn: object, _cursor: object, sql: str, *_args: object) -> None:
+        if sql == "BEGIN IMMEDIATE" or "FROM live_rooms" in sql:
+            started.set()
+
+    def write_room() -> None:
+        if operation == "patch":
+            update_room(1, {"room_config": {"highlight_keywords": ["星河"]}})
+        elif operation == "pause":
+            manager._set_recording_flags(1, paused=True)
+        else:
+            asyncio.run(manager.arm_auto_recording(1))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        event.listen(engine, "before_cursor_execute", observe)
+        try:
+            with get_session() as db:
+                room = db.get(LiveRoom, 1)
+                assert room is not None
+                room.room_config_json = json.dumps(learn_room_aliases(room, {"新河": "星河"}))
+                db.flush()
+                started.clear()
+                future = pool.submit(write_room)
+                assert started.wait(5)
+            future.result(timeout=5)
+        finally:
+            event.remove(engine, "before_cursor_execute", observe)
+    with get_session() as db:
+        room = db.get(LiveRoom, 1)
+        assert room is not None
+        config = load_room_config(room)
+        assert config["learned_aliases"] == {"新河": "星河"}
+        if operation == "patch":
+            assert config["highlight_keywords"] == ["星河"]
+        elif operation == "pause":
+            assert config["recording_paused"]
+        else:
+            assert room.auto_record and room.auto_analyze
 
 
 async def test_arm_auto_explicitly_resumes_but_plain_switch_keeps_pause(platform: dict[str, object]) -> None:

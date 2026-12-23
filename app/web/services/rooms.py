@@ -135,6 +135,12 @@ class RecordingRecovery:
         return max(0.0, self.ready_at - time.monotonic())
 
 
+def _begin_room_write(db: Session) -> None:
+    """读取房间配置前取得写锁，避免其他事务刚保存的词典或录制状态被覆盖。"""
+    if db.get_bind().dialect.name == "sqlite":
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+
+
 class RecorderManager:
     """管理多个直播间的并发录制任务(asyncio)。
 
@@ -240,6 +246,7 @@ class RecorderManager:
         from app.analysis.room_config import merge_room_config
 
         with get_session() as db:
+            _begin_room_write(db)
             room = db.get(LiveRoom, db_id)
             if room is None:
                 return
@@ -275,8 +282,9 @@ class RecorderManager:
         """显式开启自动录制和分析并解除人工暂停，等待监控检测开播。"""
         from app.analysis.room_config import merge_room_config
 
-        async with self._controls.setdefault(db_id, asyncio.Lock()):
+        def arm(running: bool) -> None:
             with get_session() as db:
+                _begin_room_write(db)
                 room = db.get(LiveRoom, db_id)
                 if room is None or room_is_removed(db, db_id):
                     raise ValueError("房间不存在")
@@ -285,7 +293,7 @@ class RecorderManager:
                     raise SourceUnavailable("来源不可用，请安装并启用对应直播源插件")
                 if settings.require_authorization and not room.authorized:
                     raise ValueError("该直播间尚未确认授权")
-                if self.is_running(db_id):
+                if running:
                     raise ValueError("正在录制，请先完成当前场次再修改自动化模式")
                 room.auto_record = True
                 room.auto_analyze = True
@@ -302,6 +310,9 @@ class RecorderManager:
                 )
                 db.add(room)
                 intents.stop_intent(db, db_id, "用户重新开启自动录制，等待新的开播")
+
+        async with self._controls.setdefault(db_id, asyncio.Lock()):
+            await run_sync(partial(arm, self.is_running(db_id)))
             self._set_state(db_id, "waiting_live")
             self._recoveries.pop(db_id, None)
 
@@ -1027,6 +1038,7 @@ def update_room(db_id: int, fields: dict[str, Any]) -> LiveRoom:
         "room_config",
     }
     with get_session() as db:
+        _begin_room_write(db)
         room = db.get(LiveRoom, db_id)
         if room is None or room_is_removed(db, db_id):
             raise RoomNotFoundError(f"房间不存在: db_id={db_id}")
