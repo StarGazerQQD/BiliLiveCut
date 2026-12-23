@@ -499,6 +499,24 @@ class TestCythonRound2Parity:
             words, max_chars=20, line_gap_ms=200
         )
 
+    @pytest.mark.parametrize("dtype", [">f8", "<f8", "=f8", "f4"])
+    def test_audio_buckets_respect_buffer_byte_order_and_strides(self, dtype: str) -> None:
+        import numpy as np
+
+        from app.accelerators import dispatcher
+
+        times = np.arange(12, dtype=float) * 10 + 0.5
+        expected = dispatcher.danmaku_baseline_rate(times.tolist(), 10.0)
+        assert dispatcher.danmaku_baseline_rate(times.astype(dtype), 10.0) == expected
+        native = self._native_module()
+        if native is None:
+            return
+        values = np.array([0.5, 1.5, 2.5], dtype=dtype)
+        assert native.audio_bucket_indices(values, 3.0, 1.0, 3) == [[0], [1], [2]]
+        assert native.audio_bucket_indices(memoryview(values)[::-2], 3.0, 1.0, 3) == [[1], [], [0]]
+        with pytest.raises(ValueError, match="one-dimensional"):
+            native.audio_bucket_indices(values.reshape(3, 1), 3.0, 1.0, 3)
+
     def test_audio_peak_selection_matches_fallback(self) -> None:
         """局部峰值筛选必须与 Python 参考实现一致。"""
         import numpy as np

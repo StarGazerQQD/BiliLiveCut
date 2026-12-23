@@ -1,13 +1,13 @@
 //! 面向过程音频特征、PCM16 精确能量、滚动稳健基线、弹幕基线与 SRT 字幕块聚合核。
 //!
 //! 迁移自 `tools/native/cython/_cython_speedups.pyx` 的全部数值/音频/字幕热点：
-//! - 优先通过 PyO3 `PyBuffer<f64>` 零拷贝读取连续 NumPy / memoryview 内存并释放 GIL
+//! - 按缓冲区声明的字节序读取一维 NumPy 数组与 memoryview
 //! - 严格对齐非有限值异常、偶数舍入、大数/负值时间轴回退及 Unicode 码点计数
 
-use pyo3::buffer::PyBuffer;
+use pyo3::buffer::PyUntypedBuffer;
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError, PyZeroDivisionError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PySequence, PyString};
+use pyo3::types::{PyBytes, PyMemoryView, PySequence, PyString};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
@@ -31,10 +31,47 @@ fn py_max(a: f64, b: f64) -> f64 {
     }
 }
 
-/// 优先走 Buffer Protocol 零拷贝读取 `f64`，非缓冲区序列退化为逐元素提取。
+/// 显式检查格式，避免 PyO3 0.30.1 在小端平台把大端数值当成本机数值。
 pub(crate) fn extract_f64_vec(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
-    if let Ok(buffer) = PyBuffer::<f64>::get(obj) {
-        return buffer.to_vec(py);
+    match PyMemoryView::from(obj) {
+        Ok(view) => {
+            let buffer = PyUntypedBuffer::get(&view)?;
+            if buffer.dimensions() != 1 {
+                return Err(PyValueError::new_err("expected a one-dimensional buffer"));
+            }
+            let decode: Option<fn([u8; 8]) -> f64> = match buffer.format().to_bytes() {
+                b"d" | b"@d" | b"=d" => {
+                    if let Ok(native) = buffer.as_typed::<f64>() {
+                        return native.to_vec(py);
+                    }
+                    Some(f64::from_ne_bytes)
+                }
+                b"<d" => Some(f64::from_le_bytes),
+                b">d" | b"!d" => Some(f64::from_be_bytes),
+                _ => None,
+            };
+            if let Some(decode) = decode {
+                if buffer.item_size() != size_of::<f64>() {
+                    return Err(PyValueError::new_err("invalid double buffer item size"));
+                }
+                // 使用同一视图按逻辑顺序复制，兼容负步长和未对齐的内存。
+                let bytes = view.call_method0("tobytes")?.cast_into::<PyBytes>()?;
+                return bytes
+                    .as_bytes()
+                    .chunks(8)
+                    .map(|chunk| {
+                        chunk
+                            .try_into()
+                            .map(decode)
+                            .map_err(|_| PyValueError::new_err("incomplete double buffer element"))
+                    })
+                    .collect();
+            }
+            // NumPy 一维数组可以迭代，但不一定注册为 Python Sequence。
+            return obj.try_iter()?.map(|item| item?.extract::<f64>()).collect();
+        }
+        Err(err) if err.is_instance_of::<PyTypeError>(py) => {}
+        Err(err) => return Err(err),
     }
     let seq = obj.extract::<Bound<'_, PySequence>>()?;
     let len = seq.len()?;
