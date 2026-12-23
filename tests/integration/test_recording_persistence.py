@@ -457,6 +457,95 @@ async def test_schedule_acceptance_commits_intent_and_one_successor_together(
     assert runtime.stream_calls == 0
 
 
+async def test_schedule_respects_protection_and_requires_a_live_signal(
+    runtime: RuntimeSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.analysis.room_config import load_room_config
+    from app.plugins.live_source import LiveStatus
+    from app.recording.schedule_runner import ScheduleRunner
+
+    room = await register_room("123", True, "external")
+    with get_session() as db:
+        saved = db.get(LiveRoom, room.id)
+        saved.auto_record = False
+        saved.schedule_enabled = True
+        db.add(saved)
+        db.add(RecordingSchedule(room_id=room.id, scheduled_at=datetime.now(UTC) - timedelta(seconds=1)))
+    manager = rooms.RecorderManager()
+    notices: list[str] = []
+    runner = ScheduleRunner(manager, notices.append)
+    calls = runtime.info_calls
+    try:
+        manager._set_recording_flags(room.id, paused=True)
+        await runner.run_due()
+        assert manager.is_paused(room.id)
+        manager._set_recording_flags(room.id, paused=False, suppress_auto_restart=True)
+        await runner.run_due()
+        assert runtime.info_calls == calls
+        with get_session() as db:
+            assert load_room_config(db.get(LiveRoom, room.id))["recording_auto_restart_suppressed"]
+        manager._set_recording_flags(room.id, suppress_auto_restart=False, wait_for_next_live=True)
+        for status, waiting in (
+            (LiveStatus.UNKNOWN, True),
+            (LiveStatus.LIVE, True),
+            (LiveStatus.OFFLINE, False),
+            (LiveStatus.OFFLINE, False),
+            (LiveStatus.UNKNOWN, False),
+        ):
+            runtime.status = status
+            if status == LiveStatus.OFFLINE:
+                monkeypatch.setattr(runtime, "title", None)
+            await runner.run_due()
+            with get_session() as db:
+                assert not db.exec(select(RecordingSchedule)).one().triggered
+                assert not db.exec(select(RecordingSession)).all()
+                assert intents.load_intent(db, room.id) is None
+                assert load_room_config(db.get(LiveRoom, room.id))["recording_wait_for_next_live"] == waiting
+        assert not notices and not runtime.stream_calls
+        runtime.status = LiveStatus.LIVE
+        await runner.run_due()
+        assert len(notices) == 1
+        with get_session() as db:
+            assert db.exec(select(RecordingSchedule)).one().triggered
+            assert intents.load_intent(db, room.id).origin == "schedule"
+    finally:
+        await manager.stop_all()
+
+
+@pytest.mark.parametrize("shutdown", [True, False])
+async def test_schedule_preserved_when_shutdown_or_pause_during_probe(runtime: RuntimeSource, shutdown: bool) -> None:
+    from app.core.cancellation import shutdown_event
+    from app.recording.schedule_runner import ScheduleRunner
+
+    room = await register_room("123", True, "external")
+    with get_session() as db:
+        saved = db.get(LiveRoom, room.id)
+        saved.schedule_enabled = True
+        db.add(saved)
+        db.add(RecordingSchedule(room_id=room.id, scheduled_at=datetime.now(UTC) - timedelta(seconds=1)))
+    runtime.requested.clear()
+    runtime.info_gate = asyncio.Event()
+    manager = rooms.RecorderManager()
+    notices: list[str] = []
+    task = asyncio.create_task(ScheduleRunner(manager, notices.append).run_due())
+    try:
+        await asyncio.wait_for(runtime.requested.wait(), 3)
+        if shutdown:
+            shutdown_event.set()
+        else:
+            manager._set_recording_flags(room.id, paused=True)
+        runtime.info_gate.set()
+        await asyncio.wait_for(task, 5)
+        assert not notices and not manager.is_running(room.id)
+        with get_session() as db:
+            assert not db.exec(select(RecordingSchedule)).one().triggered
+            assert intents.load_intent(db, room.id) is None
+    finally:
+        shutdown_event.clear()
+        runtime.info_gate.set()
+        await manager.stop_all()
+
+
 @pytest.mark.parametrize("deleted", [False, True])
 async def test_schedule_revoked_during_metadata_does_not_start_or_notify(
     runtime: RuntimeSource,

@@ -38,7 +38,7 @@ from app.db.entities import (
     utcnow,
 )
 from app.db.session import get_session
-from app.plugins.live_source import SourceRoom, SourceUnavailable
+from app.plugins.live_source import LiveStatus, SourceRoom, SourceUnavailable
 from app.recording import intents
 from app.recording.danmaku_journal import drain_journal, journal_closed
 from app.recording.metadata import refresh_room_metadata
@@ -332,6 +332,17 @@ class RecorderManager:
             self._runtime.pop(db_id, None)
             self._recoveries.pop(db_id, None)
 
+    def _automatic_allowed(self, room: LiveRoom, db_id: int, schedule_id: int | None) -> bool:
+        from app.analysis.room_config import load_room_config
+
+        config = load_room_config(room)
+        if config.get("recording_paused") or config.get("recording_auto_restart_suppressed"):
+            return False
+        # 仅启用预约的房间也需要查询下播状态，才能解除等待下次开播的限制。
+        if schedule_id is not None:
+            return True
+        return (room.auto_record or self.recovery_requested(db_id)) and not config.get("recording_wait_for_next_live")
+
     async def start(
         self,
         db_id: int,
@@ -345,26 +356,17 @@ class RecorderManager:
     ) -> bool:
         """同房间启动、停录串行执行，等待期间也不能重复创建录制器。"""
         async with self._controls.setdefault(db_id, asyncio.Lock()):
+            # 预约有独立的启用开关，仍需遵守人工暂停、重连冷却和错误保护。
+            automatic = automatic or schedule_id is not None
             if automatic:
-                from app.analysis.room_config import load_room_config
-
                 if self._recoveries.get(db_id) is not recovery or (recovery is not None and recovery.remaining() > 0):
                     return False
                 with get_session() as db:
                     room = db.get(LiveRoom, db_id)
-                    config = load_room_config(room)
                     if (
                         room is None
                         or room_is_removed(db, db_id)
-                        or (not room.auto_record and not self.recovery_requested(db_id))
-                        or any(
-                            config.get(key, False)
-                            for key in (
-                                "recording_paused",
-                                "recording_auto_restart_suppressed",
-                                "recording_wait_for_next_live",
-                            )
-                        )
+                        or not self._automatic_allowed(room, db_id, schedule_id)
                     ):
                         return False
             return await self._start_locked(
@@ -419,7 +421,7 @@ class RecorderManager:
             if not source_registry.available(identity.platform):
                 raise SourceUnavailable("来源不可用，请安装并启用对应直播源插件")
 
-        await refresh_room_metadata(db_id)
+        status = await refresh_room_metadata(db_id, check_live=schedule_id is not None)
 
         if shutdown_event.is_set():
             raise RuntimeError("服务正在关闭，不能启动录制")
@@ -437,26 +439,20 @@ class RecorderManager:
             if room is None or room_is_removed(db, db_id):
                 raise ValueError(f"房间不存在: db_id={db_id}")
             if automatic:
-                from app.analysis.room_config import load_room_config
-
-                config = load_room_config(room)
-                if (not room.auto_record and not self.recovery_requested(db_id)) or any(
-                    config.get(key, False)
-                    for key in (
-                        "recording_paused",
-                        "recording_auto_restart_suppressed",
-                        "recording_wait_for_next_live",
-                    )
-                ):
+                if not self._automatic_allowed(room, db_id, schedule_id):
                     return False
                 pipeline_enabled = room.auto_analyze
                 produce = room.auto_render
             if settings.require_authorization and not room.authorized:
                 raise ValueError("该直播间未确认授权,拒绝录制。")
             if room_source(room, db) != identity:
+                if schedule_id is not None:
+                    return False
                 raise ValueError("启动期间来源身份已发生变化，请重新启动")
             if not source_registry.available(identity.platform):
                 raise SourceUnavailable("来源已停用，请重新启用对应直播源插件")
+            from app.analysis.room_config import load_room_config, merge_room_config
+
             if schedule_id is not None:
                 scheduled = db.get(RecordingSchedule, schedule_id)
                 if (
@@ -467,6 +463,15 @@ class RecorderManager:
                     or not room.schedule_enabled
                     or scheduled.scheduled_at.replace(tzinfo=UTC) > datetime.now(UTC)
                 ):
+                    return False
+                if load_room_config(room).get("recording_wait_for_next_live"):
+                    if status == LiveStatus.OFFLINE:
+                        room.room_config_json = json.dumps(
+                            merge_room_config(room, {"recording_wait_for_next_live": False}), ensure_ascii=False
+                        )
+                        db.add(room)
+                    return False
+                if status != LiveStatus.LIVE:
                     return False
             previous = intents.load_intent(db, db_id) if recovery is not None else None
             if recovery is not None and recovery.generation is not None:
@@ -479,8 +484,6 @@ class RecorderManager:
                 room.auto_analyze = True
             if produce:
                 room.auto_render = True
-            from app.analysis.room_config import merge_room_config
-
             room.room_config_json = json.dumps(
                 merge_room_config(
                     room,
