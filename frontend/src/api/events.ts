@@ -3,12 +3,14 @@ import { createParser } from "eventsource-parser";
 let connected = false;
 export const eventsConnected = () => connected;
 
+export type EventTopic = "state" | "review" | "jobs";
+
 export interface EventCallbacks {
   signal: AbortSignal;
   headers: () => Record<string, string>;
   pausedUntil: () => number;
   rateLimited: (retryAfter: string | null) => void;
-  refresh: () => void;
+  refresh: (topics?: EventTopic[]) => void;
   expired: () => void;
 }
 
@@ -129,7 +131,8 @@ export async function watchEvents(callbacks: EventCallbacks): Promise<void> {
             invalid = true;
             throw new Error("未知的通知版本或范围");
           }
-          if (event.event === "resync" || cursor !== event.id) refresh();
+          if (event.event === "resync") refresh();
+          else if (cursor !== event.id) refresh(data.topics);
           cursor = event.id;
           connected = true;
           failures = 0;

@@ -41,24 +41,24 @@ def observe_commits(session: Session) -> None:
         for item in (*db.new, *db.dirty, *db.deleted):
             if item in db.dirty and not db.is_modified(item, include_collections=False):
                 continue
-            changes.add(Change("state"))
             if isinstance(item, WebJobRecord):
-                try:
-                    owner = decode_job(item.payload_json)["owner"]
-                except ValueError:
-                    logger.warning("作业通知缺少有效身份，需通过 HTTP 核查持久记录")
-                else:
-                    changes.add(Change("jobs", owner))
+                payload = item.payload_json
             elif isinstance(item, AppSetting) and item.key.startswith("web_job:"):
-                try:
-                    owner = decode_job(item.value)["owner"]
-                except ValueError:
-                    # 损坏记录不能确定所属身份；不扩大发送范围，HTTP 仍报告原存储错误。
-                    logger.warning("作业通知缺少有效身份，需通过 HTTP 核查持久记录")
-                else:
-                    changes.add(Change("jobs", owner))
+                payload = item.value
             elif getattr(item, "__tablename__", "") in _REVIEW_TABLES:
                 changes.add(Change("review"))
+                continue
+            else:
+                changes.add(Change("state"))
+                continue
+            try:
+                owner = decode_job(payload)["owner"]
+            except ValueError:
+                # 身份不明时只让管理员核对，不向审核员扩大发送范围。
+                changes.add(Change("state"))
+                logger.warning("作业通知缺少有效身份，需通过 HTTP 核查持久记录")
+            else:
+                changes.add(Change("jobs", owner))
 
     def committed(db: Session) -> None:
         transaction = db.get_nested_transaction() or db.get_transaction()

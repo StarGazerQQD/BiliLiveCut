@@ -54,6 +54,9 @@ it("parses split frames, deduplicates notifications and resumes with a header", 
   await task;
   // 两次重同步与一次新通知，连接尝试和重复游标均不请求刷新。
   expect(callbacks.refresh).toHaveBeenCalledTimes(3);
+  expect(callbacks.refresh).toHaveBeenNthCalledWith(1);
+  expect(callbacks.refresh).toHaveBeenNthCalledWith(2, ["state"]);
+  expect(callbacks.refresh).toHaveBeenNthCalledWith(3);
   expect(fetch.mock.calls[1][0]).toBe("/api/events");
   expect(fetch.mock.calls[1][1].headers).toMatchObject({
     "Last-Event-ID": `${epoch}:1`,
