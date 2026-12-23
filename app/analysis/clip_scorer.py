@@ -841,7 +841,8 @@ def _candidate_features(
         },
         "timeline": {
             "dynamic_bounds": True,
-            "cross_segment": start_ts < context.segment.start_ts or end_ts > context.segment.end_ts,
+            "cross_segment": datetime_epoch(start_ts) < datetime_epoch(context.segment.start_ts)
+            or datetime_epoch(end_ts) > datetime_epoch(context.segment.end_ts),
             "recording_block_start": context.block_start.isoformat(),
             "recording_block_end": context.block_end.isoformat(),
             "source_segment_id": context.segment.id,

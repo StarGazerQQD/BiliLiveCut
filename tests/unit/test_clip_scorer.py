@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -191,6 +191,41 @@ def test_missing_asr_with_strong_multisignal_creates_candidate_draft(temp_db: No
     assert features["hotspot_event_id"] == event_id
     assert features["signal_scores"]["danmaku"] == 0.9
     assert features["representative_danmaku"][0]["text"] == "太精彩了"
+
+
+def test_cross_segment_compares_absolute_times_across_timezones(temp_db: None) -> None:
+    from app.analysis.clip_scorer import _candidate_features, _load_event_context
+
+    session_id, _ = _seed_session()
+    _add_segment(session_id, seq=0, start_s=0.0, end_s=300.0)
+    event_id = _add_event(
+        session_id,
+        key="tz",
+        start_s=100,
+        peak_s=110,
+        end_s=120,
+        heat=0.9,
+        detector_clip=0.8,
+        modalities={"danmaku": 0.9},
+    )
+    cfg = ClipScorerConfig.from_settings()
+    with get_session() as db:
+        event = db.get(HotspotEvent, event_id)
+        assert event is not None
+        context = _load_event_context(db, event, "tz", config=cfg)
+        start = _START.astimezone(timezone(timedelta(hours=8)))
+        for seconds, crossed in [(300, False), (301, True)]:
+            features = _candidate_features(
+                context,
+                components={},
+                clip_score=0.8,
+                decision="candidate",
+                start_ts=start,
+                end_ts=start + timedelta(seconds=seconds),
+                config=cfg,
+            )
+            timeline = features["timeline"]
+            assert isinstance(timeline, dict) and timeline["cross_segment"] is crossed
 
 
 def test_semantic_only_event_is_kept_but_not_forced_into_candidate(temp_db: None) -> None:
