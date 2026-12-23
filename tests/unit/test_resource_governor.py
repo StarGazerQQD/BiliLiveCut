@@ -83,6 +83,9 @@ def test_profile_budgets_scale_with_host_cores() -> None:
     assert custom.gpu_duty_cycle_pct == 70
     assert custom.process_priority == "idle"
     assert ffmpeg_thread_args(custom) == ["-threads", "3"]
+    assert ffmpeg_thread_args(turbo_12, streams=3) == ["-threads", "4"]
+    assert ffmpeg_thread_args(turbo_12, streams=12) == ["-threads", "1"]
+    assert ffmpeg_thread_args(eco_2, streams=3) == ["-threads", "1"]
 
 
 def test_auto_eco_backoff_during_active_recording_and_restore(temp_db: None) -> None:

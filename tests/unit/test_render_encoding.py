@@ -162,10 +162,13 @@ def test_render_variants_uses_single_pass_split_in_balanced_and_serializes_in_ec
     core._render_variants(clip, opts, tmp_path / "concat.txt", 1.5, 3.0, srt, variants=balanced_variants)
     assert len(calls) == 1
     assert "-filter_complex" in calls[0]
+    threads = core.current_budget().ffmpeg_threads
+    assert int(calls[0][calls[0].index("-filter_complex_threads") + 1]) == threads
     outputs = calls[0][calls[0].index("-filter_complex") + 2 :]
     for _ in range(3):
         end = next(index for index, arg in enumerate(outputs) if arg.endswith(".mp4"))
         assert outputs[:end].count("-threads") == 1
+        assert int(outputs[outputs.index("-threads") + 1]) == max(1, threads // 3)
         outputs = outputs[end + 1 :]
     fg = calls[0][calls[0].index("-filter_complex") + 1]
     assert "asplit=3" in fg

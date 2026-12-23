@@ -39,7 +39,7 @@ from app.core.media_usage import media_reference_scope
 from app.core.metrics import record_render_time
 from app.core.paths import resolve_storage_path, session_clips_dir, to_storage_relative
 from app.core.process_control import ProcessCancelledError, run_cancellable
-from app.core.resource_governor import ffmpeg_thread_args
+from app.core.resource_governor import current_budget, ffmpeg_filter_args, ffmpeg_thread_args
 from app.core.sanitize import safe_exception_summary
 from app.db.entities import (
     CandidateStatus,
@@ -360,7 +360,6 @@ def _render_collection(
                     "-v",
                     "warning",
                     *inputs,
-                    *ffmpeg_thread_args(),
                     "-c:v",
                     "libx264",
                     "-crf",
@@ -526,7 +525,8 @@ def _collection_inputs(
     """统一画幅和采样率，按实测输入和实际插入的标题卡记录各章起点。"""
     font_file = _windows_font_file("Microsoft YaHei") or _windows_font_file("Arial")
     font = f"fontfile={_escape_filter_value(font_file.as_posix())}" if font_file else "font=sans"
-    command: list[str] = []
+    budget = current_budget()
+    command = ffmpeg_filter_args(budget)
     filters: list[str] = []
     pairs: list[str] = []
     starts: list[float] = []
@@ -537,7 +537,7 @@ def _collection_inputs(
         duration, source_width, source_height, audio = probe_concat_media(path, cancel_check)
         if i == 0:
             width, height = source_width, source_height
-        command.extend([*ffmpeg_thread_args(), "-i", path])
+        command.extend([*ffmpeg_thread_args(budget, streams=len(paths)), "-i", path])
         starts.append(elapsed)
         elapsed += duration
         if i < len(titles) and titles[i].strip():
@@ -563,4 +563,5 @@ def _collection_inputs(
         )
         pairs.append(f"[v{i}][a{i}]")
     filters.append(f"{''.join(pairs)}concat=n={len(pairs)}:v=1:a=1[v][a]")
-    return [*command, "-filter_complex", ";".join(filters), "-map", "[v]", "-map", "[a]", "-fps_mode", "vfr"], starts
+    command.extend(["-filter_complex", ";".join(filters), "-map", "[v]", "-map", "[a]", "-fps_mode", "vfr"])
+    return [*command, *ffmpeg_thread_args(budget)], starts

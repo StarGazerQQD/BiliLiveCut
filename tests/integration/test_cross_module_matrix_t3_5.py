@@ -644,6 +644,14 @@ def test_extreme_media_matrix_no_audio_odd_res_cross_segment_title_cards_variant
     assert len(renders) == 4
     for command in renders:
         assert command[command.index("-filter_complex") + 1].count("drawtext=") == 2
+        threads = int(command[command.index("-filter_complex_threads") + 1])
+        inputs = command[: command.index("-filter_complex")]
+        assert inputs.count("-i") == inputs.count("-threads") >= 1
+        assert all(
+            int(inputs[i + 1]) == max(1, threads // inputs.count("-i"))
+            for i, arg in enumerate(inputs)
+            if arg == "-threads"
+        )
 
     clip1_path = resolve_storage_path(clip1.file_path)
     clip2_path = resolve_storage_path(clip2.file_path)

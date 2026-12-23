@@ -24,7 +24,7 @@ from loguru import logger
 from app.accelerators.dispatcher import batch_grayscale_frame_metrics
 from app.core.config import settings
 from app.core.process_control import run_cancellable
-from app.core.resource_governor import ffmpeg_thread_args, sync_native_threads
+from app.core.resource_governor import current_budget, ffmpeg_filter_args, ffmpeg_thread_args, sync_native_threads
 from app.core.sanitize import safe_exception_summary
 
 _RAW_BATCH_SIZE = 12
@@ -150,15 +150,17 @@ def _extract_raw_grayscale_candidates(
     for offset in range(0, len(timestamps), _RAW_BATCH_SIZE):
         batch = timestamps[offset : offset + _RAW_BATCH_SIZE]
         m = len(batch)
+        budget = current_budget()
         cmd = [
             settings.ffmpeg_path,
             "-hide_banner",
             "-v",
             "error",
+            *ffmpeg_filter_args(budget),
         ]
         filter_parts: list[str] = []
         for idx, (_orig_idx, ts) in enumerate(batch):
-            cmd += [*ffmpeg_thread_args(), "-ss", f"{ts:.3f}", "-i", str(video_path)]
+            cmd += [*ffmpeg_thread_args(budget, streams=m), "-ss", f"{ts:.3f}", "-i", str(video_path)]
             filter_parts.append(
                 f"[{idx}:v:0]trim=start=0,setpts=PTS-STARTPTS,trim=end_frame=1,"
                 f"scale={width}:{height}:flags=fast_bilinear,format=gray[v{idx}]"
@@ -174,7 +176,7 @@ def _extract_raw_grayscale_candidates(
             ";".join(filter_parts),
             "-map",
             out_label,
-            *ffmpeg_thread_args(),
+            *ffmpeg_thread_args(budget),
             "-fps_mode",
             "passthrough",
             "-f",

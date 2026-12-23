@@ -49,7 +49,13 @@ from app.core.ffmpeg_errors import classify_ffmpeg_error
 from app.core.metrics import record_render_time
 from app.core.paths import resolve_storage_path, session_clips_dir, to_storage_relative
 from app.core.process_control import ProcessCancelledError, run_cancellable
-from app.core.resource_governor import EncoderCapacityExceeded, acquire_hw_encoder, current_budget, ffmpeg_thread_args
+from app.core.resource_governor import (
+    EncoderCapacityExceeded,
+    acquire_hw_encoder,
+    current_budget,
+    ffmpeg_filter_args,
+    ffmpeg_thread_args,
+)
 from app.core.runtime_settings import configured_task
 from app.db.entities import (
     ClipStatus,
@@ -66,6 +72,7 @@ from app.db.session import get_session
 from app.recording.source_location import SegmentCoverage, can_concat_sections
 
 if TYPE_CHECKING:
+    from app.core.resource_governor import ResourceBudget
     from app.pipeline.lease import TaskLease
 
 # 竖屏目标分辨率(适合手机端短视频)。
@@ -239,7 +246,9 @@ def _clip_window(
     original = start, end, offset, duration
     if not options.remove_silence or duration <= 2:
         return original
-    cmd, sound, graph, _ = _clip_input(concat_list, options, None, cancel_check, loglevel="info")
+    cmd, sound, graph, _ = _clip_input(
+        concat_list, options, None, cancel_check, budget=current_budget(), loglevel="info"
+    )
     # 混合音轨会给无声视频补静音，不能把这些画面当作可删除的空白。
     if not sound or graph:
         return original
@@ -1308,12 +1317,13 @@ def _run_ffmpeg_clip(
     :param cancel_check: 可选的取消检查。
     :raises RuntimeError: FFmpeg 失败时。
     """
+    budget = current_budget()
     cmd, has_audio = _single_clip_input(
-        concat_list, options, srt_path, cut_offset, duration, danmaku_path, cancel_check, cards
+        concat_list, options, srt_path, cut_offset, duration, danmaku_path, cancel_check, cards, budget
     )
     cmd += [
         *options.video_encoding_args(),
-        *ffmpeg_thread_args(),
+        *ffmpeg_thread_args(budget),
         *(["-c:a", "aac", "-b:a", "160k"] if has_audio else ["-an"]),
         "-movflags",
         "+faststart",
@@ -1373,10 +1383,11 @@ def _clip_input(
     fallback_main_file: Path | None,
     cancel_check: Callable[[], bool] | None,
     *,
+    budget: ResourceBudget,
     loglevel: str = "error",
 ) -> tuple[list[str], bool, str, tuple[int, int] | None]:
     """同构素材走清单，混合音轨逐段归零并按原时长补静音。"""
-    cmd = [settings.ffmpeg_path, "-hide_banner", "-loglevel", loglevel]
+    cmd = [settings.ffmpeg_path, "-hide_banner", "-loglevel", loglevel, *ffmpeg_filter_args(budget)]
     segment_paths: list[Path] = []
     if concat_list.is_file():
         for raw_line in concat_list.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -1392,7 +1403,7 @@ def _clip_input(
     audio = {item[3] for item in media}
     if len(audio) <= 1:
         cmd += [
-            *ffmpeg_thread_args(),
+            *ffmpeg_thread_args(budget),
             *options.hardware_decode_args(),
             "-f",
             "concat",
@@ -1408,7 +1419,12 @@ def _clip_input(
     _, w, h, _ = media[0]
     chains: list[str] = []
     for i, (path, (seconds, _, _, sound)) in enumerate(zip(segment_paths, media, strict=True)):
-        cmd += [*ffmpeg_thread_args(), *options.hardware_decode_args(), "-i", str(path)]
+        cmd += [
+            *ffmpeg_thread_args(budget, streams=len(segment_paths)),
+            *options.hardware_decode_args(),
+            "-i",
+            str(path),
+        ]
         chains.append(
             f"[{i}:v:0]scale={w}:{h}:force_original_aspect_ratio=decrease,"
             f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS[segv{i}]"
@@ -1442,8 +1458,9 @@ def _single_clip_input(
     danmaku_path: Path | None,
     cancel_check: Callable[[], bool] | None,
     cards: _TitleCards | None,
+    budget: ResourceBudget,
 ) -> tuple[list[str], bool]:
-    cmd, sound, graph, size = _clip_input(concat_list, options, None, cancel_check)
+    cmd, sound, graph, size = _clip_input(concat_list, options, None, cancel_check, budget=budget)
     af, vf = _clip_filters(options, srt_path, cut_offset, duration, danmaku_path)
     if cards:
         video, audio = ("[jv]", "[ja]") if graph else ("[0:v:0]", "[0:a:0]")
@@ -1564,7 +1581,8 @@ def _render_variants_single_pass(
 ) -> list[ClipVariant]:
     """在单次 FFmpeg 解码与前处理流水线中同时编码全部派生变体。"""
     main_file = resolve_storage_path(clip.file_path)
-    cmd, has_audio, graph, size = _clip_input(concat_list, options, main_file, cancel_check)
+    budget = current_budget()
+    cmd, has_audio, graph, size = _clip_input(concat_list, options, main_file, cancel_check, budget=budget)
     filtergraph = _build_single_pass_variants_filtergraph(
         specs,
         options,
@@ -1599,7 +1617,7 @@ def _render_variants_single_pass(
             "-t",
             f"{expected:.3f}",
             *var_opts.video_encoding_args(),
-            *ffmpeg_thread_args(),
+            *ffmpeg_thread_args(budget, streams=len(specs)),
             "-movflags",
             "+faststart",
             "-y",
@@ -1822,12 +1840,13 @@ def _render_single_variant(
         hardware_quality=base_options.hardware_quality if hardware_quality is None else hardware_quality,
     )
 
+    budget = current_budget()
     cmd, has_audio = _single_clip_input(
-        concat_list, var_opts, srt_path, cut_offset, duration, danmaku_path, cancel_check, cards
+        concat_list, var_opts, srt_path, cut_offset, duration, danmaku_path, cancel_check, cards, budget
     )
     cmd += [
         *var_opts.video_encoding_args(),
-        *ffmpeg_thread_args(),
+        *ffmpeg_thread_args(budget),
         *(["-c:a", "aac", "-b:a", audio_bitrate] if has_audio else ["-an"]),
         "-movflags",
         "+faststart",

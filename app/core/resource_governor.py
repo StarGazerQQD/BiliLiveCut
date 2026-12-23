@@ -219,10 +219,17 @@ def current_budget(*, sync_native: bool = True) -> ResourceBudget:
     return budget
 
 
-def ffmpeg_thread_args(budget: ResourceBudget | None = None) -> list[str]:
-    """生成受当前主机预算约束的 FFmpeg 线程参数列表。"""
+def ffmpeg_thread_args(budget: ResourceBudget | None = None, *, streams: int = 1) -> list[str]:
+    """同一进程的并行输入或输出分别均分线程预算，每路至少一个线程。"""
+    if streams < 1:
+        raise ValueError("并行流数必须为正整数")
     resolved = current_budget() if budget is None else budget
-    return ["-threads", str(max(1, resolved.ffmpeg_threads))]
+    return ["-threads", str(max(1, resolved.ffmpeg_threads // streams))]
+
+
+def ffmpeg_filter_args(budget: ResourceBudget) -> list[str]:
+    """显式限制复杂滤镜的线程池，避免默认按主机全部核心调度。"""
+    return ["-filter_complex_threads", str(max(1, budget.ffmpeg_threads))]
 
 
 def apply_subprocess_priority(
