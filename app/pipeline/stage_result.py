@@ -38,6 +38,7 @@ _VALID_TRANSITIONS: dict[str, set[str]] = {
     TaskStatus.TRANSCRIBED: {TaskStatus.QUEUED_FOR_ANALYSIS},
     TaskStatus.QUEUED_FOR_ANALYSIS: {TaskStatus.ANALYZING},
     TaskStatus.ANALYZING: {
+        TaskStatus.QUEUED_FOR_ANALYSIS,
         TaskStatus.CANDIDATE_CREATED,
         TaskStatus.COMPLETED,
         TaskStatus.QUEUED_FOR_TRANS,
@@ -82,6 +83,7 @@ _VALID_TRANSITIONS: dict[str, set[str]] = {
         TaskStatus.AWAITING_PUBLISH_CONFIRMATION,
     },
     TaskStatus.PUBLISHING: {
+        TaskStatus.QUEUED_FOR_PUBLISH,
         TaskStatus.COMPLETED,
         TaskStatus.TRANSIENT_FAILED,
         TaskStatus.FAILED,
@@ -242,6 +244,19 @@ def release_lease(task: SegmentTask) -> None:
     task.claimed_at = None
     task.heartbeat_at = None
     task.lease_token = None
+
+
+def requeue_interrupted(task: SegmentTask, queued_stage: str) -> None:
+    """退还当前领取消耗的一次尝试，保留该阶段先前的累计次数。"""
+    if active_stage(queued_stage) != task.stage:
+        raise ValueError(f"任务与回退队列不匹配: {task.stage} -> {queued_stage}")
+    # 领取时 started_at 与 attempts 在同一条 UPDATE 中写入。未登记启动的任务不额外扣减。
+    attempts = task.attempts
+    if task.started_at is not None:
+        attempts = max(0, attempts - 1)
+    enqueue_next(task, queued_stage)
+    task.attempts = attempts
+    task.started_at = None
 
 
 def request_cancellation(task: SegmentTask) -> bool:

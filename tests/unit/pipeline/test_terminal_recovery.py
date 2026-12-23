@@ -20,6 +20,7 @@ from app.analysis import session_summary
 from app.db.entities import AppSetting, LiveRoom, RawSegment, RecordingSession, SegmentTask, TaskStatus, Transcript
 from app.db.session import get_session
 from app.pipeline import heartbeat, scheduler, stale_recovery, task_worker
+from app.pipeline.claiming import pop_and_claim
 from app.pipeline.lease import TaskLease
 from app.pipeline.stage_result import mark_failed
 
@@ -696,6 +697,74 @@ def test_shutdown_does_not_consume_task_retry_budget(
         task = db.get(SegmentTask, task_id)
         assert task.stage == stale_recovery.resume_stage(stage) and task.attempts == attempts
         assert task.lease_token is None
+
+
+@pytest.mark.parametrize("attempts", [0, 2])
+@pytest.mark.parametrize(
+    "stage",
+    [
+        TaskStatus.QUEUED_FOR_TRANS,
+        TaskStatus.QUEUED_FOR_ANALYSIS,
+        TaskStatus.QUEUED_FOR_RENDER,
+        TaskStatus.QUEUED_FOR_PUBLISH,
+    ],
+)
+def test_shutdown_after_real_claim_refunds_only_current_attempt(temp_db: None, stage: str, attempts: int) -> None:
+    from app.core.cancellation import shutdown_event
+
+    task_id, _, _ = seed(stage)
+    with get_session() as db:
+        task = db.get(SegmentTask, task_id)
+        assert task is not None
+        task.attempts = attempts
+    for _ in range(2):
+        claim = pop_and_claim(stage)
+        assert claim is not None and claim.attempts == attempts + 1
+        shutdown_event.set()
+        try:
+            scheduler.execute_task(task_id, claim.stage, claim.lease_token, claim=claim)
+        finally:
+            shutdown_event.clear()
+        with get_session() as db:
+            task = db.get(SegmentTask, task_id)
+            assert task is not None and task.stage == stage and task.attempts == attempts
+            assert task.lease_token is task.claimed_by is task.started_at is task.heartbeat_at is None
+
+
+async def test_render_only_shutdown_fences_old_execution_without_spending_attempt(temp_db: None) -> None:
+    from app.core.supervisor import shutdown_scope
+    from app.pipeline.lease import still_owns_lease
+
+    task_id, _, _ = seed(TaskStatus.QUEUED_FOR_RENDER)
+    with get_session() as db:
+        task = db.get(SegmentTask, task_id)
+        assert task is not None
+        task.attempts = 2
+    claim = pop_and_claim(TaskStatus.QUEUED_FOR_RENDER)
+    assert claim is not None and claim.attempts == 3
+    old = TaskLease(task_id, claim.claimed_by, claim.lease_token, claim.stage)
+    worker = task_worker.TaskWorker()
+    pending = asyncio.get_running_loop().create_future()
+    worker._rendering.add(pending)
+    try:
+        with shutdown_scope(0), pytest.raises(ExceptionGroup, match="关闭期间发现异常"):
+            await worker.stop()
+        async with asyncio.timeout(3):
+            while True:
+                with get_session() as db:
+                    if not still_owns_lease(db, old):
+                        break
+                await asyncio.sleep(0.01)
+        assert not pending.done()
+        assert stale_recovery.release_stopped_computations(claim.claimed_by) == 0
+        with get_session() as db:
+            task = db.get(SegmentTask, task_id)
+            assert task is not None and task.stage == TaskStatus.QUEUED_FOR_RENDER
+            assert task.attempts == 2 and task.started_at is None
+    finally:
+        pending.set_result(None)
+        await worker.stop()
+        task_worker.shutdown_event.clear()
 
 
 @pytest.mark.parametrize("summary", [False, True])

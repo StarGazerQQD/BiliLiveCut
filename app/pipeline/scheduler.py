@@ -16,7 +16,7 @@ from app.analysis.editorial_review_sources import media_validation_scope
 from app.analysis.media_validation_windows import task_media_windows
 from app.analysis.transcription.process_pool import ASRProcessExitError, ASRShutdownError, RemoteASRError
 from app.core.asr_failures import permanent_device_error
-from app.core.cancellation import OperationCancelledError, OperationShutdownError, cancellation_scope
+from app.core.cancellation import OperationCancelledError, OperationShutdownError, cancellation_scope, check_shutdown
 from app.core.config import settings
 from app.core.execution import resource_scope
 from app.core.media_usage import media_reference_scope
@@ -44,6 +44,7 @@ from app.pipeline.stage_result import (
     enqueue_next,
     mark_failed,
     record_queue_entry,
+    requeue_interrupted,
 )
 from app.pipeline.stale_recovery import resume_stage
 from app.pipeline.task_context import update_event_first_context
@@ -576,6 +577,7 @@ def _execute_task(task_id: int, active_stage_val: str, lease_token: str | None, 
                 return not still_owns_lease(db, lease)
 
         with resource_scope(), cancellation_scope(cancelled, poll_interval_s=0.5):
+            check_shutdown()
             if active_stage_val == TaskStatus.TRANSCRIBING:
                 run_transcribe(lease)
             elif active_stage_val == TaskStatus.ANALYZING:
@@ -586,22 +588,13 @@ def _execute_task(task_id: int, active_stage_val: str, lease_token: str | None, 
                 run_publish(lease)
     except (ASRShutdownError, ProcessShutdownError, OperationShutdownError):
         with get_session() as db:
-            if db.get_bind().dialect.name == "sqlite":
-                db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            begin_task_write(db)
             task = db.get(SegmentTask, task_id)
-            if task is not None and lease is not None and still_owns_lease(db, lease):
-                attempts = task.attempts
-                enqueue_next(task, resume_stage(active_stage_val))
-                # 服务关闭不增加失败次数，也不能清零先前已有的重试计数。
-                task.attempts = attempts
-                db.add(task)
-        _logger.info(
-            "execution_shutdown_requeued task=%s stage=%s worker=%s lease=%s",
-            task_id,
-            active_stage_val,
-            _WORKER_ID,
-            lease_token,
-        )
+            if task is None or lease is None or not still_owns_lease(db, lease):
+                return
+            requeue_interrupted(task, resume_stage(active_stage_val))
+            db.add(task)
+        _logger.info("execution_shutdown_requeued task=%s stage=%s worker=%s", task_id, active_stage_val, _WORKER_ID)
     except (LeaseLostError, OperationCancelledError):
         with get_session() as db:
             task = db.get(SegmentTask, task_id)
