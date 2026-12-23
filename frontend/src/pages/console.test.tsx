@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { refreshAuth } from "@/api/auth";
 import { clearDrafts, hasDrafts } from "@/lib/drafts";
 import { PasswordButton } from "@/components/shell";
+import { FormDialog } from "@/components/workbench";
 import NotificationsPage from "./notifications";
 import { PluginSettingsPage } from "./admin/plugins-page";
 import { TemplatesPage } from "./admin/templates-page";
@@ -131,6 +132,70 @@ it("never adds either admin password to global drafts and clears them on close",
   await userEvent.type(screen.getByLabelText(/当前密码/), "another");
   await userEvent.click(screen.getByRole("button", { name: "放弃修改" }));
   expect(screen.getByLabelText(/当前密码/)).toHaveValue("");
+});
+
+it("rebases untouched and reverted dialog fields on refreshed room data", async () => {
+  const submit = vi.fn(async () => undefined);
+  const dialog = (title: string) => (
+    <FormDialog
+      id="room-19"
+      title="直播间设置"
+      trigger={<button>打开</button>}
+      fields={[
+        { name: "title", label: "直播间标题" },
+        { name: "aliases", type: "json", label: "别名" },
+        { name: "threshold", type: "number", label: "阈值" },
+      ]}
+      initial={{ title, aliases: { key: title }, threshold: 0.4 }}
+      onSubmit={submit}
+    />
+  );
+  const view = render(dialog("旧"));
+  await userEvent.click(screen.getByText("打开"));
+  const title = screen.getByLabelText("直播间标题");
+  await userEvent.type(title, "改{Backspace}");
+  expect(hasDrafts()).toBe(false);
+  const threshold = screen.getByLabelText("阈值");
+  await userEvent.clear(threshold);
+  await userEvent.type(threshold, "0.7");
+  view.rerender(dialog("新"));
+  expect(title).toHaveValue("新");
+  await userEvent.click(screen.getByText("保存修改"));
+  expect(submit).toHaveBeenCalledWith(
+    { title: "新", aliases: { key: "新" }, threshold: 0.7 },
+    expect.anything(),
+  );
+});
+
+it("retains the original revision until the user checks the new transcript", async () => {
+  const submit = vi.fn(
+    async (_body: unknown, draft: Record<string, unknown>) => {
+      if (draft.expected_revision !== 2) throw new Error("版本冲突");
+    },
+  );
+  const dialog = (revision: number) => (
+    <FormDialog
+      id="transcript-21"
+      title="转写"
+      trigger={<button>校正</button>}
+      fields={[{ name: "corrected_text", label: "正文" }]}
+      initial={{ corrected_text: "原文", expected_revision: revision }}
+      revisionText={"版本" + revision}
+      onSubmit={submit}
+    />
+  );
+  const view = render(dialog(1));
+  await userEvent.click(screen.getByText("校正"));
+  await userEvent.type(screen.getByLabelText("正文"), "校正");
+  view.rerender(dialog(2));
+  await userEvent.click(screen.getByText("保存修改"));
+  expect(submit.mock.calls[0][1].expected_revision).toBe(1);
+  await userEvent.click(await screen.findByText("已核对新版，保留我的校正"));
+  await userEvent.click(screen.getByText("保存修改"));
+  expect(submit.mock.calls[1][1]).toMatchObject({
+    expected_revision: 2,
+    corrected_text: "原文校正",
+  });
 });
 
 it("clears only optional configured plugin secrets with explicit null", async () => {

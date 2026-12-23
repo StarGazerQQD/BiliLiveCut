@@ -323,6 +323,13 @@ export interface FieldSpec {
   options?: { label: string; value: string | number }[];
 }
 
+function fieldText(field: FieldSpec, value: unknown) {
+  if (field.type === "lines" && Array.isArray(value)) return value.join("\n");
+  if (value !== null && typeof value === "object")
+    return JSON.stringify(value, null, 2);
+  return String(value ?? "");
+}
+
 export function FormField({
   field,
   value,
@@ -395,13 +402,7 @@ export function FormField({
       ) : ["textarea", "json", "lines"].includes(field.type || "") ? (
         <Textarea
           id={id}
-          value={
-            value !== null && typeof value === "object"
-              ? field.type === "lines" && Array.isArray(value)
-                ? value.join("\n")
-                : JSON.stringify(value, null, 2)
-              : String(value ?? "")
-          }
+          value={fieldText(field, value)}
           onChange={(e) => onChange(e.target.value)}
           rows={field.type === "json" ? 6 : 3}
           disabled={inputDisabled}
@@ -519,9 +520,35 @@ export function FormDialog({
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const draft = useDraft<Row>(id, initial);
+  const draft = useDraft<Row>(id, {});
   const [secrets, setSecrets] = useState<Row>({});
-  const values = { ...draft.value, ...secrets };
+  const values = { ...initial, ...draft.value, ...secrets };
+  function change(field: FieldSpec, next: unknown) {
+    const key = field.name;
+    if (field.type === "password") {
+      setSecrets((previous) => ({ ...previous, [key]: next }));
+      return;
+    }
+    const changes = { ...draft.value };
+    const original = initial[key];
+    if (
+      field.type === "boolean"
+        ? next === !!original
+        : next === fieldText(field, original)
+    ) {
+      delete changes[key];
+    } else {
+      changes[key] = next;
+    }
+    if (revisionText !== undefined) {
+      // 校正必须携带首次编辑时的修订号，直到用户主动核对新版本。
+      delete changes.expected_revision;
+      if (Object.keys(changes).length)
+        changes.expected_revision = values.expected_revision;
+    }
+    if (Object.keys(changes).length) draft.update(changes);
+    else draft.reset();
+  }
   function discard() {
     draft.reset();
     setSecrets({});
@@ -571,16 +598,7 @@ export function FormDialog({
                 key={field.name}
                 field={field}
                 value={values[field.name]}
-                onChange={(next) => {
-                  if (field.type === "password") {
-                    setSecrets((previous) => ({
-                      ...previous,
-                      [field.name]: next,
-                    }));
-                    return;
-                  }
-                  draft.update({ ...draft.value, [field.name]: next });
-                }}
+                onChange={(next) => change(field, next)}
               />
             ))}
           </fieldset>
