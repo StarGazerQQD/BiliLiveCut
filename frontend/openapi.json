@@ -5858,8 +5858,15 @@
             "type": "number"
           },
           "clips_size_gb": {
-            "title": "Clips Size Gb",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clips Size Gb"
           },
           "cpu_percent": {
             "anyOf": [
@@ -5900,8 +5907,15 @@
             "type": "object"
           },
           "raw_size_gb": {
-            "title": "Raw Size Gb",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Size Gb"
           },
           "recent_failures": {
             "items": {

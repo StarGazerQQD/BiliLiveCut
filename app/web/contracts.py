@@ -540,10 +540,10 @@ class MonitorOverviewResponse(ApiContractModel):
     """运行状态运维面板响应。"""
 
     disk: dict[str, Any]
-    raw_size_gb: float
+    raw_size_gb: float | None
     accelerators: AcceleratorStatus
     hf_endpoint_configured: bool
-    clips_size_gb: float
+    clips_size_gb: float | None
     disk_safe: bool
     disk_safe_message: str
     cpu_percent: float | None = None

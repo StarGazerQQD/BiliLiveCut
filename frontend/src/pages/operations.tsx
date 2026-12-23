@@ -829,8 +829,16 @@ export function MonitorPage() {
           />
           <Stat
             label="磁盘可用"
-            value={`${number(disk.free_gb).toFixed(1)} GB`}
-            hint={`共 ${number(disk.total_gb).toFixed(1)} GB`}
+            value={
+              disk.free_gb == null
+                ? "不可用"
+                : `${number(disk.free_gb).toFixed(1)} GB`
+            }
+            hint={
+              disk.total_gb == null
+                ? undefined
+                : `共 ${number(disk.total_gb).toFixed(1)} GB`
+            }
             icon={<HardDrive className="size-4" />}
           />
           <Stat label="正在录制" value={number(data.running_room_count)} />
@@ -842,7 +850,9 @@ export function MonitorPage() {
               <h2 className="font-semibold">存储状态</h2>
               <Status value={data.disk_safe ? "success" : "warning"} />
             </div>
-            <Progress value={100 - number(disk.free_percent)} />
+            {disk.free_percent != null && (
+              <Progress value={100 - number(disk.free_percent)} />
+            )}
             <p className="text-sm text-muted-foreground">
               {text(data.disk_safe_message, "磁盘检查已完成")}
             </p>
@@ -850,11 +860,17 @@ export function MonitorPage() {
               values={[
                 {
                   label: "原始媒体",
-                  value: `${number(data.raw_size_gb).toFixed(2)} GB`,
+                  value:
+                    data.raw_size_gb == null
+                      ? "待统计"
+                      : `${number(data.raw_size_gb).toFixed(2)} GB`,
                 },
                 {
                   label: "成品切片",
-                  value: `${number(data.clips_size_gb).toFixed(2)} GB`,
+                  value:
+                    data.clips_size_gb == null
+                      ? "待统计"
+                      : `${number(data.clips_size_gb).toFixed(2)} GB`,
                 },
                 {
                   label: "最长任务等待",

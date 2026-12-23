@@ -13,9 +13,11 @@ from __future__ import annotations
 import hashlib
 import math
 import shutil
+import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -74,6 +76,10 @@ def get_disk_usage(path: str | Path | None = None) -> dict:
     p = Path(path) if path else clips_dir()
     if not p.exists():
         p.mkdir(parents=True, exist_ok=True)
+    return _volume_usage(p)
+
+
+def _volume_usage(p: Path) -> dict[str, float]:
     usage = shutil.disk_usage(p)
     return {
         "total_gb": round(usage.total / (1024**3), 1),
@@ -108,13 +114,19 @@ def check_disk_safe(min_free_gb: float | None = None) -> tuple[bool, str]:
     except Exception as exc:
         return False, f"无法检测磁盘空间: {exc}"
 
+    safe, message = _disk_safety(usage, threshold)
+    if not safe:
+        logger.warning(message)
+    return safe, message
+
+
+def _disk_safety(usage: dict[str, float], threshold: float) -> tuple[bool, str]:
     free = usage["free_gb"]
     if free < threshold:
         msg = (
             f"磁盘剩余空间不足: {free:.1f}GB < {threshold:.1f}GB "
             f"(总 {usage['total_gb']:.1f}GB, 已用 {usage['used_gb']:.1f}GB)"
         )
-        logger.warning(msg)
         return False, msg
     return True, f"磁盘剩余 {free:.1f}GB,安全。"
 
@@ -638,6 +650,50 @@ def _cleanup_rejected_candidates() -> int:
     return cleanup_batch(clips_dir())
 
 
+_alert_lock = Lock()
+_disk_alert: tuple[str, float, bool] | None = None
+
+
+def monitor_disk_status() -> tuple[dict[str, float], bool, str]:
+    """查询当前切片卷的实时容量，页面轮询不创建目录或写入告警。"""
+    try:
+        root = Path(settings.storage_root).expanduser().resolve()
+        target = (root / "clips").resolve(strict=True)
+        if not target.is_relative_to(root) or not target.is_dir():
+            return {}, False, "切片目录无效"
+        disk = _volume_usage(target)
+    except (OSError, RuntimeError) as exc:
+        return {}, False, f"无法读取切片卷容量（{type(exc).__name__}）"
+    return disk, *_disk_safety(disk, settings.min_free_disk_gb)
+
+
+def queue_disk_alert(free: float, raw: float | None, clips: float | None) -> None:
+    """采样和维护共享入队冷却，首次进入紧急状态时立即升级提醒。"""
+    from app.core.runtime_settings import process_settings
+    from app.notify.webhook import notify_disk_alert
+
+    global _disk_alert
+    current = process_settings()
+    root = str(current.storage_root)
+    critical = free < current.critical_disk_threshold_gb
+    threshold = current.critical_disk_threshold_gb if critical else current.disk_alert_threshold_gb
+    if free >= threshold:
+        return
+    with _alert_lock:
+        now = time.monotonic()
+        if _disk_alert is not None:
+            previous_root, queued_at, was_critical = _disk_alert
+            if root == previous_root and now - queued_at < 1800 and (was_critical or not critical):
+                return
+        try:
+            accepted = notify_disk_alert(free, threshold, raw, clips)
+        except (OSError, RuntimeError) as exc:
+            logger.warning("磁盘通知入队失败（{}），下一次采样将重试", type(exc).__name__)
+            return
+        if accepted:
+            _disk_alert = root, now, critical
+
+
 def run_disk_maintenance(*, cleanup: bool = True, maintenance: JobContext | None = None) -> dict:
     """执行一次磁盘维护(清理 + 检查)。
 
@@ -692,18 +748,8 @@ def run_disk_maintenance(*, cleanup: bool = True, maintenance: JobContext | None
     level, free_gb = check_disk_level()
     result["disk_level"] = level
     if level == "critical":
-        logger.warning("磁盘进入 critical 状态 (剩余 {:.1f}GB),触发通知。", free_gb)
-        try:
-            from app.notify.webhook import notify_disk_alert
-
-            notify_disk_alert(
-                free_gb=free_gb,
-                threshold_gb=int(settings.critical_disk_threshold_gb),
-                raw_gb=result.get("raw_size_gb", 0.0),
-                clips_gb=result.get("clips_size_gb", 0.0),
-            )
-        except Exception:
-            logger.exception("磁盘 critical 通知发送失败")
+        logger.warning("磁盘进入 critical 状态 (剩余 {:.1f}GB)", free_gb)
+    queue_disk_alert(free_gb, result["raw_size_gb"], result["clips_size_gb"])
 
     logger.info(
         "磁盘维护完成: raw={:.2f}GB clips={:.2f}GB free={:.1f}GB cleaned_raw={} cleaned_rej={} safe={} level={}",

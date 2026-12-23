@@ -470,6 +470,8 @@ it("distinguishes missing samples from a measured zero and caps history at 60", 
           ? {
               accelerators: { matching: "Rust" },
               hf_endpoint_configured: false,
+              raw_size_gb: null,
+              clips_size_gb: 0,
             }
           : {},
     ),
@@ -477,6 +479,8 @@ it("distinguishes missing samples from a measured zero and caps history at 60", 
   await screen.findByText("0 ms（1 次）", { selector: "dd" });
   expect(screen.getByText("暂无样本", { selector: "dd" })).toBeInTheDocument();
   expect(screen.getByText("Rust")).toBeInTheDocument();
+  expect(screen.getByText("待统计")).toBeInTheDocument();
+  expect(screen.getByText("0.00 GB")).toBeInTheDocument();
   await userEvent.click(screen.getByText("最近 60 次定时采样"));
   expect(screen.getAllByRole("row")).toHaveLength(61);
 });

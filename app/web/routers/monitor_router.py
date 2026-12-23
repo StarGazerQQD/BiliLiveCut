@@ -12,9 +12,6 @@ from app.web.contracts import JobAcceptedResponse, MonitorOverviewResponse
 
 monitor_router = APIRouter(prefix="/api/monitor", tags=["monitor"])
 
-# V0.1.8.2: 模块级冷却状态变量,替代模块对象动态属性挂载。
-_last_disk_alert: float = 0.0
-
 
 @monitor_router.get("", response_model=MonitorOverviewResponse)
 def get_monitor_data() -> dict:
@@ -22,34 +19,11 @@ def get_monitor_data() -> dict:
     import time
 
     from app.accelerators import dispatcher
-    from app.core.config import settings
-    from app.core.paths import clips_dir, raw_dir
-    from app.pipeline.storage_lifecycle import (
-        check_disk_safe,
-        get_directory_size,
-        get_disk_usage,
-    )
+    from app.core.metrics import snapshot
+    from app.pipeline.storage_lifecycle import monitor_disk_status
 
-    # 磁盘。
-    disk = get_disk_usage()
-    raw_size = get_directory_size(raw_dir())
-    clips_size = get_directory_size(clips_dir())
-    safe, safe_msg = check_disk_safe()
-
-    # V0.1.8 P2:磁盘不足告警通知(带冷却:每30分钟最多发一次)。
-    if disk["free_gb"] < settings.disk_alert_threshold_gb:
-        from app.notify.webhook import notify_disk_alert
-
-        global _last_disk_alert
-        free_gb = disk.get("free_gb", 0) if isinstance(disk, dict) else getattr(disk, "free_gb", 0)
-        if time.time() - _last_disk_alert > 1800:  # 30 分钟冷却
-            notify_disk_alert(
-                free_gb,
-                settings.disk_alert_threshold_gb,
-                raw_size,
-                clips_size,
-            )
-            _last_disk_alert = time.time()
+    disk, safe, safe_msg = monitor_disk_status()
+    sample = snapshot(record_history=False)
 
     # 系统资源。
     cpu = _get_cpu_percent()
@@ -70,7 +44,7 @@ def get_monitor_data() -> dict:
 
     return {
         "disk": dict(disk),
-        "raw_size_gb": raw_size,
+        "raw_size_gb": sample.disk_raw_gb,
         "accelerators": {
             "matching": dispatcher.get_backend(),
             "subtitles": dispatcher.get_cython_backend(),
@@ -80,7 +54,7 @@ def get_monitor_data() -> dict:
             "max_threads": dispatcher.get_native_max_threads(),
         },
         "hf_endpoint_configured": bool(os.environ.get("HF_ENDPOINT", "").strip()),
-        "clips_size_gb": clips_size,
+        "clips_size_gb": sample.disk_clips_gb,
         "disk_safe": safe,
         "disk_safe_message": safe_msg,
         "cpu_percent": cpu,

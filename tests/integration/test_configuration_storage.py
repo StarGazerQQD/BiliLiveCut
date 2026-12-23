@@ -385,17 +385,109 @@ def test_media_use_lock_blocks_cleanup_and_releases_after_failure(temp_db: None)
 
 
 def test_alert_threshold_controls_notification_independently(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
     from app.notify import webhook
     from app.pipeline import storage_lifecycle
-    from app.web.routers import monitor_router
 
     notifications: list[tuple[object, ...]] = []
-    monkeypatch.setattr(storage_lifecycle, "get_disk_usage", lambda: {"free_gb": 15.0})
-    monkeypatch.setattr(storage_lifecycle, "check_disk_safe", lambda: (True, "safe"))
-    monkeypatch.setattr(storage_lifecycle, "get_directory_size", lambda _path: 0)
-    monkeypatch.setattr(webhook, "notify_disk_alert", lambda *args: notifications.append(args))
-    monkeypatch.setattr(monitor_router, "_last_disk_alert", 0)
+    usage = SimpleNamespace(free=15 * 1024**3, total=100 * 1024**3, used=85 * 1024**3)
+
+    def enqueue(*args: object) -> bool:
+        notifications.append(args)
+        return True
+
+    monkeypatch.setattr(storage_lifecycle.shutil, "disk_usage", lambda _path: usage)
+    monkeypatch.setattr(webhook, "notify_disk_alert", enqueue)
+    monkeypatch.setattr(storage_lifecycle, "_disk_alert", None)
     save_configuration(ConfigurationChange(values={"disk_alert_threshold_gb": 20}))
-    monitor_router.get_monitor_data()
+    assert storage_lifecycle.run_disk_maintenance(cleanup=False)["safe"]
+    storage_lifecycle.run_disk_maintenance(cleanup=False)
     assert len(notifications) == 1
     assert notifications[0][:2] == (15.0, 20)
+    usage.free = 2 * 1024**3
+    usage.used = 98 * 1024**3
+    monkeypatch.setattr(webhook, "notify_disk_alert", lambda *_args: False)
+    assert storage_lifecycle.run_disk_maintenance(cleanup=False)["disk_level"] == "critical"
+    monkeypatch.setattr(webhook, "notify_disk_alert", enqueue)
+    storage_lifecycle.run_disk_maintenance(cleanup=False)
+    storage_lifecycle.run_disk_maintenance(cleanup=False)
+    assert len(notifications) == 2
+    assert notifications[-1][:2] == (2.0, settings.critical_disk_threshold_gb)
+
+
+def test_dashboard_reads_only_background_directory_samples(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    from collections import deque
+
+    from fastapi.testclient import TestClient
+
+    from app.core import metrics
+    from app.notify import webhook
+    from app.pipeline import storage_lifecycle
+    from app.web.main import app
+
+    scans: list[Path] = []
+    measure = storage_lifecycle.get_directory_size
+
+    def record_scan(path: Path) -> float:
+        scans.append(path)
+        return measure(path)
+
+    monkeypatch.setattr(metrics, "_history", deque(maxlen=60))
+    monkeypatch.setattr(metrics, "_disk_sample_key", None)
+    monkeypatch.setattr(storage_lifecycle, "get_directory_size", record_scan)
+    monkeypatch.setattr(webhook, "notify_disk_alert", lambda *_args: pytest.fail("页面读取触发告警"))
+    client = TestClient(app)
+    clips = Path(settings.storage_root) / "clips"
+    assert not clips.exists()
+    assert client.get("/api/monitor").json()["raw_size_gb"] is None
+    assert client.get("/api/metrics").json()["current"]["disk"]["clips_gb"] is None
+    assert not clips.exists() and not scans
+    metrics.snapshot()
+    assert len(scans) == 2
+    dashboard = client.get("/api/monitor").json()
+    assert dashboard["raw_size_gb"] == dashboard["clips_size_gb"] == 0.0
+    assert "free_gb" in dashboard["disk"]
+    assert client.get("/api/metrics").json()["current"]["disk"]["raw_gb"] == 0.0
+    save_configuration(ConfigurationChange(values={"storage_raw_dir": "other-raw"}))
+    assert client.get("/api/monitor").json()["raw_size_gb"] is None
+    assert len(scans) == 2 and len(metrics.get_history()) == 1
+
+
+def test_disk_alert_survives_unreadable_raw_directory(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    from collections import deque
+    from threading import Event
+    from types import SimpleNamespace
+
+    from app.core import metrics, paths
+    from app.notify import delivery
+    from app.pipeline import storage_lifecycle
+
+    sent = Event()
+    bodies: list[str] = []
+
+    def unavailable() -> Path:
+        raise PermissionError("raw")
+
+    def enqueue(_title: str, body: str, *, rule: str) -> bool:
+        bodies.append(body)
+        sent.set()
+        return True
+
+    usage = SimpleNamespace(free=2 * 1024**3, total=100 * 1024**3, used=98 * 1024**3)
+    monkeypatch.setattr(storage_lifecycle.shutil, "disk_usage", lambda _path: usage)
+    monkeypatch.setattr(storage_lifecycle, "_disk_alert", None)
+    monkeypatch.setattr(metrics, "_history", deque(maxlen=60))
+    monkeypatch.setattr(metrics, "_disk_sample_key", None)
+    monkeypatch.setattr(metrics, "_disk_error", None)
+    monkeypatch.setattr(paths, "raw_dir", unavailable)
+    monkeypatch.setattr(delivery, "publish_notification", enqueue)
+    metrics.start_metrics_collector()
+    try:
+        assert sent.wait(5)
+    finally:
+        metrics.stop_metrics_collector()
+    sample = metrics.snapshot(record_history=False)
+    assert sample.disk_error and "PermissionError" in sample.disk_error
+    assert sample.disk_free_gb == 2 and sample.disk_raw_gb is None and sample.disk_clips_gb == 0
+    assert "原始录像: 未知" in bodies[0] and "成品切片: 0.0GB" in bodies[0]

@@ -201,7 +201,7 @@ def send_email(subject: str, body: str) -> bool:
 # --------------------------------------------------------------------------- #
 
 
-def notify(title: str, body: str, *, rule: NotificationRule | None = None) -> None:
+def notify(title: str, body: str, *, rule: NotificationRule | None = None) -> bool:
     """通过所有已配置通道发送通知。
 
     :param title: 通知标题。
@@ -209,7 +209,7 @@ def notify(title: str, body: str, *, rule: NotificationRule | None = None) -> No
     """
     from app.notify.delivery import publish_notification
 
-    publish_notification(title, body, rule=rule)
+    return publish_notification(title, body, rule=rule)
 
 
 def notify_clip_complete(candidate_id: int, clip_path: str, duration_s: float) -> None:
@@ -226,7 +226,7 @@ def notify_clip_complete(candidate_id: int, clip_path: str, duration_s: float) -
     )
 
 
-def notify_disk_alert(free_gb: float, threshold_gb: int, raw_gb: float, clips_gb: float) -> None:
+def notify_disk_alert(free_gb: float, threshold_gb: float, raw_gb: float | None, clips_gb: float | None) -> bool:
     """磁盘空间不足告警。
 
     :param free_gb: 剩余空间(GB)。
@@ -234,11 +234,13 @@ def notify_disk_alert(free_gb: float, threshold_gb: int, raw_gb: float, clips_gb
     :param raw_gb: 原始录像占用(GB)。
     :param clips_gb: 成品占用(GB)。
     """
-    notify(
+    raw = f"{raw_gb:.1f}GB" if raw_gb is not None else "未知"
+    clips = f"{clips_gb:.1f}GB" if clips_gb is not None else "未知"
+    return notify(
         f"磁盘空间不足 ({free_gb:.1f}GB)",
         f"**磁盘剩余空间仅 {free_gb:.1f}GB**,低于阈值 {threshold_gb}GB。\n"
-        f"- 原始录像: {raw_gb:.1f}GB\n"
-        f"- 成品切片: {clips_gb:.1f}GB\n"
+        f"- 原始录像: {raw}\n"
+        f"- 成品切片: {clips}\n"
         f"- 建议清理旧文件或释放空间。",
         rule="notify_on_disk_alert",
     )

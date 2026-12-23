@@ -5560,7 +5560,7 @@ export interface components {
             /** Checked At */
             checked_at: number;
             /** Clips Size Gb */
-            clips_size_gb: number;
+            clips_size_gb: number | null;
             /** Cpu Percent */
             cpu_percent?: number | null;
             /** Disk */
@@ -5582,7 +5582,7 @@ export interface components {
                 [key: string]: unknown;
             };
             /** Raw Size Gb */
-            raw_size_gb: number;
+            raw_size_gb: number | null;
             /** Recent Failures */
             recent_failures: {
                 [key: string]: unknown;

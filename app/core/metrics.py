@@ -27,6 +27,7 @@ _collector_lock = threading.Lock()
 _data_lock = threading.Lock()
 _collector_thread: threading.Thread | None = None
 _collector_stop = threading.Event()
+_disk_sample_key: tuple[str, str] | None = None
 
 
 @dataclass
@@ -186,7 +187,19 @@ def snapshot(*, record_history: bool = True) -> MetricsSnapshot:
 
     :returns: :class:`MetricsSnapshot`。
     """
-    global _disk_error
+    from app.core.runtime_settings import settings_scope
+
+    if not record_history:
+        return _snapshot(record_history=False)
+    with settings_scope(refresh=False):
+        return _snapshot(record_history=True)
+
+
+def _snapshot(*, record_history: bool) -> MetricsSnapshot:
+    from app.core.config import settings
+
+    global _disk_error, _disk_sample_key
+    key = str(settings.storage_root), str(settings.storage_raw_dir)
     snap = MetricsSnapshot(timestamp=time.time())
     with _data_lock:
         snap.tasks_queued = _latest_snapshot.tasks_queued
@@ -206,7 +219,9 @@ def snapshot(*, record_history: bool = True) -> MetricsSnapshot:
             "upload_ms": len(_upload_times),
             "db_lock_wait_avg_ms": len(_lock_waits),
         }
-        if not record_history and _history:
+        if not record_history:
+            if not _history or key != _disk_sample_key:
+                return snap
             # 媒体目录扫描由采集器执行，读取面板时复用最近一次磁盘采样。
             latest = _history[-1]
             snap.disk_free_gb = latest.disk_free_gb
@@ -215,23 +230,28 @@ def snapshot(*, record_history: bool = True) -> MetricsSnapshot:
             snap.disk_error = latest.disk_error
             return snap
 
-    # 磁盘信息
+    from app.core.paths import clips_dir, raw_dir
+    from app.pipeline.storage_lifecycle import get_directory_size, get_disk_usage
+
+    errors: list[str] = []
     try:
-        from app.pipeline.storage_lifecycle import get_directory_size, get_disk_usage
-
-        disk = get_disk_usage()
-        snap.disk_free_gb = disk.get("free_gb")
-        from app.core.paths import clips_dir, raw_dir
-
+        snap.disk_free_gb = get_disk_usage().get("free_gb")
+    except (OSError, RuntimeError, ValueError) as exc:
+        errors.append(safe_exception_summary(exc))
+    try:
         snap.disk_clips_gb = get_directory_size(clips_dir())
+    except (OSError, RuntimeError, ValueError) as exc:
+        errors.append(safe_exception_summary(exc))
+    try:
         snap.disk_raw_gb = get_directory_size(raw_dir())
-    except Exception as exc:  # noqa: BLE001 — 指标采样失败不应阻断业务
-        snap.disk_error = safe_exception_summary(exc)
+    except (OSError, RuntimeError, ValueError) as exc:
+        errors.append(safe_exception_summary(exc))
+    snap.disk_error = "，".join(errors) or None
     with _data_lock:
         previous_error = _disk_error
         _disk_error = snap.disk_error
-        if record_history:
-            _history.append(snap)
+        _disk_sample_key = key
+        _history.append(snap)
     if snap.disk_error is not None and snap.disk_error != previous_error:
         logger.warning("磁盘指标采集失败: {}", snap.disk_error)
     if previous_error is not None and snap.disk_error is None:
@@ -259,7 +279,11 @@ def start_metrics_collector(interval_s: float = 60.0) -> None:
         def _collect_loop() -> None:
             while not stop.is_set():
                 try:
-                    snapshot()
+                    from app.pipeline.storage_lifecycle import queue_disk_alert
+
+                    sample = snapshot()
+                    if sample.disk_free_gb is not None:
+                        queue_disk_alert(sample.disk_free_gb, sample.disk_raw_gb, sample.disk_clips_gb)
                 except Exception as exc:  # noqa: BLE001 — 采集线程隔离边界
                     logger.opt(exception=exc).error("运行指标采集失败")
                 stop.wait(interval_s)
