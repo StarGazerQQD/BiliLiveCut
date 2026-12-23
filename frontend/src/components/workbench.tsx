@@ -505,6 +505,7 @@ export function FormDialog({
   submit = "保存修改",
   onSaved,
   revisionText,
+  changedOnly = false,
 }: {
   id: string;
   title: string;
@@ -516,6 +517,7 @@ export function FormDialog({
   submit?: string;
   onSaved?: () => void;
   revisionText?: string;
+  changedOnly?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -559,7 +561,13 @@ export function FormDialog({
     setBusy(true);
     setError("");
     try {
-      const result = await onSubmit(serializeFields(values, fields), values);
+      const submitted = changedOnly
+        ? fields.filter(
+            ({ name }) =>
+              Object.hasOwn(draft.value, name) || Object.hasOwn(secrets, name),
+          )
+        : fields;
+      const result = await onSubmit(serializeFields(values, submitted), values);
       discard();
       if (!acceptedJobId(result))
         toast.success(submit === "保存修改" ? "修改已保存" : "请求已提交");

@@ -1556,18 +1556,21 @@ test("removes a learned alias while preserving the room dictionary", async ({
   );
   const writes: unknown[] = [];
   await page.route("**/api/rooms/19", async (route) => {
-    writes.push(route.request().postDataJSON().room_config);
+    const patch = route.request().postDataJSON().room_config;
+    writes.push(patch);
     await route.fulfill({ json: { status: "updated" } });
   });
   await page.goto("/rooms");
   await page.getByRole("button", { name: "词典", exact: true }).click();
   await page.getByLabel("从字幕学习的别名").fill("{}");
   await page.getByRole("button", { name: "保存修改" }).click();
-  await expect
-    .poll(() => writes)
-    .toEqual([
-      expect.objectContaining({ ...room_config, learned_aliases: {} }),
-    ]);
+  await expect.poll(() => writes).toEqual([{ learned_aliases: {} }]);
+  const latest = { ...room_config, hotwords: ["保留", "新词"] };
+  expect({ ...latest, ...(writes[0] as object) }).toEqual({
+    ...room_config,
+    hotwords: ["保留", "新词"],
+    learned_aliases: {},
+  });
 });
 
 test("Lark settings save without sending and only test on explicit action", async ({
