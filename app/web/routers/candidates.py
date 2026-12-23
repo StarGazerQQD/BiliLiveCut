@@ -64,23 +64,32 @@ def get_candidates(limit: int = 50, status: str | None = None) -> list[dict[str,
     return candidates_service.list_candidates(limit=limit, status=status)
 
 
-@router.post("/candidates/{candidate_id}/approve", response_model=JobAcceptedResponse)
-async def approve_candidate(candidate_id: int, request: Request, note: DecisionNote | None = None) -> dict[str, Any]:
-    """把候选批准出片提交到后台作业。"""
+def _approval_context(candidate_id: int) -> tuple[str, str] | None:
     from app.db.entities import HighlightCandidate
     from app.db.session import get_session
-    from app.web.services.background_jobs import web_job_manager
-    from app.web.services.review_workflow import review_actor
     from app.web.services.source_identity import source_identities_for_sessions, unknown_source_identity
 
     with get_session() as db:
         candidate = db.get(HighlightCandidate, candidate_id)
         if candidate is None:
-            raise HTTPException(status_code=404, detail="候选不存在")
+            return None
         identity = require_candidate_identity(db, candidate_id)
         source_label = source_identities_for_sessions(db, [candidate.session_id]).get(
             candidate.session_id, unknown_source_identity()
         )["source_label"]
+        return identity, source_label
+
+
+@router.post("/candidates/{candidate_id}/approve", response_model=JobAcceptedResponse)
+async def approve_candidate(candidate_id: int, request: Request, note: DecisionNote | None = None) -> dict[str, Any]:
+    """把候选批准出片提交到后台作业。"""
+    from app.web.services.background_jobs import web_job_manager
+    from app.web.services.review_workflow import review_actor
+
+    context = await run_sync(partial(_approval_context, candidate_id))
+    if context is None:
+        raise HTTPException(status_code=404, detail="候选不存在")
+    identity, source_label = context
     actor, _ = review_actor(request)
     job = await web_job_manager.enqueue(
         "candidate_render",
@@ -137,20 +146,13 @@ async def batch_candidates(request: BatchRequest, http_request: Request) -> dict
     for cid in request.candidate_ids:
         try:
             if request.action == "approve":
-                from app.db.entities import HighlightCandidate
-                from app.db.session import get_session
                 from app.web.services.background_jobs import web_job_manager
                 from app.web.services.review_workflow import review_actor
-                from app.web.services.source_identity import source_identities_for_sessions, unknown_source_identity
 
-                with get_session() as db:
-                    candidate = db.get(HighlightCandidate, cid)
-                    if candidate is None:
-                        raise ValueError(f"候选不存在: id={cid}")
-                    identity = require_candidate_identity(db, cid)
-                    source_label = source_identities_for_sessions(db, [candidate.session_id]).get(
-                        candidate.session_id, unknown_source_identity()
-                    )["source_label"]
+                context = await run_sync(partial(_approval_context, cid))
+                if context is None:
+                    raise ValueError(f"候选不存在: id={cid}")
+                identity, source_label = context
                 actor, _ = review_actor(http_request)
                 job = await web_job_manager.enqueue(
                     "candidate_render",

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
+from app.core.execution import run_sync
 from app.web.contracts import (
     CollectionDetailResponse,
     JobAcceptedResponse,
@@ -76,7 +79,7 @@ async def render_collection(
     from app.web.services.background_jobs import web_job_manager
     from app.web.services.review_workflow import review_actor
 
-    if get_topic(topic_id) is None:
+    if await run_sync(partial(get_topic, topic_id)) is None:
         raise HTTPException(status_code=404, detail="主题不存在")
     actor, _ = review_actor(request)
     job = await web_job_manager.enqueue(
@@ -101,7 +104,7 @@ async def generate_copywriter(topic_id: int, request: Request, req: RenderCollec
     from app.web.services.background_jobs import web_job_manager
     from app.web.services.review_workflow import review_actor
 
-    if get_topic(topic_id) is None:
+    if await run_sync(partial(get_topic, topic_id)) is None:
         raise HTTPException(status_code=404, detail="主题不存在")
     actor, _ = review_actor(request)
     job = await web_job_manager.enqueue(
