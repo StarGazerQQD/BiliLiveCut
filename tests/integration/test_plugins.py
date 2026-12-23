@@ -96,6 +96,45 @@ def test_plugin_center_api_and_settings_page(
         assert client.get("/api/plugins/web-demo/settings").status_code == 409
 
 
+def test_plugin_management_keeps_settings_io_off_event_loop(
+    temp_db: None, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    import asyncio
+
+    from sqlalchemy import event
+
+    from app.core.config import settings
+    from app.db.session import engine
+    from app.web.main import app
+
+    _write_web_plugin(tmp_path)
+    monkeypatch.setattr(settings, "plugin_dir", str(tmp_path))
+    observed: list[bool] = []
+
+    def observe(parameters: object, **_kwargs: object) -> None:
+        if "plugin.web-demo." not in str(parameters):
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            observed.append(False)
+        else:
+            observed.append(True)
+
+    path = "/api/plugins/web-demo"
+    with TestClient(app) as client:
+        event.listen(engine, "before_cursor_execute", observe, named=True)
+        try:
+            assert client.post("/api/plugins/refresh").status_code == 200
+            assert client.patch(path, json={"enabled": True}).json()["loaded"]
+            assert client.patch(path + "/settings", json={"values": {"notice": "已保存"}}).status_code == 200
+            assert client.get(path + "/settings").json()["fields"][0]["value"] == "已保存"
+            assert not client.patch(path, json={"enabled": False}).json()["loaded"]
+        finally:
+            event.remove(engine, "before_cursor_execute", observe)
+    assert observed and not any(observed)
+
+
 def test_plugin_scan_reports_only_public_manifest_diagnostics(
     temp_db: None, tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:

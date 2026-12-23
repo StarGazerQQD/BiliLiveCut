@@ -12,6 +12,7 @@ import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from threading import Lock
 from types import ModuleType
@@ -21,6 +22,7 @@ from loguru import logger
 from pydantic import ValidationError
 
 from app.core import config
+from app.core.execution import run_sync
 from app.core.sanitize import safe_exception_summary, safe_exception_trace
 from app.core.settings_store import get_bool, get_setting, set_bool, set_setting
 from app.core.supervisor import remaining_shutdown
@@ -129,7 +131,7 @@ class PluginManager:
 
     async def start(self) -> None:
         """创建目录、发现插件并恢复持久化启用状态。"""
-        self.root.mkdir(parents=True, exist_ok=True)
+        await run_sync(lambda: self.root.mkdir(parents=True, exist_ok=True))
         self._started = True
         await self.refresh()
 
@@ -152,7 +154,7 @@ class PluginManager:
     async def refresh(self, *, activate: bool = True) -> list[dict[str, object]]:
         """重新扫描目录，并按已保存状态装载新出现的插件。"""
         async with self._lock:
-            discovery = self._discover()
+            discovery = await run_sync(self._discover)
             previous = self._records
             merged: dict[str, _PluginRecord] = {}
 
@@ -182,10 +184,9 @@ class PluginManager:
                     continue
                 old = previous.get(plugin_id)
                 if old is not None and old.manifest == record.manifest and old.directory == record.directory:
-                    old.enabled = self._enabled_setting(plugin_id)
+                    old.enabled = record.enabled
                     merged[plugin_id] = old
                 else:
-                    record.enabled = self._enabled_setting(plugin_id)
                     merged[plugin_id] = record
 
             self._records = merged
@@ -202,7 +203,9 @@ class PluginManager:
 
     async def set_enabled(self, plugin_id: str, enabled: bool) -> dict[str, object]:
         """显式启用或停用插件，并持久化用户选择。"""
-        await self.refresh(activate=False)
+        # 停用已登记的实例时立即阻止新钩子进入，不等待磁盘扫描和配置读取。
+        if enabled or plugin_id not in self._records:
+            await self.refresh(activate=False)
         async with self._lock:
             record = self._require_record(plugin_id)
             if enabled:
@@ -210,17 +213,27 @@ class PluginManager:
                     try:
                         await self._activate(record)
                     except PluginError:
-                        set_bool(self._enabled_key(plugin_id), False)
-                        record.enabled = False
+                        await run_sync(partial(self._persist_enabled, record, False))
                         raise
-                set_bool(self._enabled_key(plugin_id), True)
-                record.enabled = True
-            else:
-                if record.loaded:
-                    await self._deactivate(record)
-                set_bool(self._enabled_key(plugin_id), False)
-                record.enabled = False
+            elif record.loaded:
+                await self._deactivate(record)
+            await run_sync(partial(self._persist_enabled, record, enabled))
             return self._serialize_record(record)
+
+    def _persist_enabled(self, record: _PluginRecord, enabled: bool) -> None:
+        # 请求取消时 run_sync 仍等待这两步一起完成，避免内存开关与持久化结果分离。
+        set_bool(self._enabled_key(record.manifest.id), enabled)
+        record.enabled = enabled
+
+    async def read_settings(self, plugin_id: str) -> dict[str, object]:
+        """读取设置期间保持插件实例与字段定义稳定。"""
+        async with self._lock:
+            return await run_sync(partial(self.settings_payload, plugin_id))
+
+    async def save_settings(self, plugin_id: str, values: dict[str, object]) -> dict[str, object]:
+        """串行执行设置校验、持久化和回读，避免与启停交错。"""
+        async with self._lock:
+            return await run_sync(partial(self.update_settings, plugin_id, values))
 
     def list_payload(self) -> dict[str, object]:
         """返回 UI 可消费的插件与扫描错误。"""
@@ -345,7 +358,9 @@ class PluginManager:
             if isinstance(manifest, str):
                 result.errors.append({"directory": directory.name, "error": manifest})
             elif manifest is not None:
-                result.records[manifest.id] = _PluginRecord(manifest=manifest, directory=directory)
+                result.records[manifest.id] = _PluginRecord(
+                    manifest=manifest, directory=directory, enabled=self._enabled_setting(manifest.id)
+                )
         return result
 
     @staticmethod

@@ -67,7 +67,7 @@ async def toggle_plugin(plugin_id: str, body: PluginToggleBody) -> dict[str, obj
 async def get_plugin_settings(plugin_id: str) -> dict[str, object]:
     """读取一个已启用插件的设置 Schema 与值。"""
     try:
-        return plugin_manager.settings_payload(plugin_id)
+        return await plugin_manager.read_settings(plugin_id)
     except PluginError as exc:
         raise _http_error(exc) from exc
 
@@ -76,6 +76,6 @@ async def get_plugin_settings(plugin_id: str) -> dict[str, object]:
 async def save_plugin_settings(plugin_id: str, body: PluginSettingsBody) -> dict[str, object]:
     """校验并保存一个已启用插件的设置。"""
     try:
-        return plugin_manager.update_settings(plugin_id, body.values)
+        return await plugin_manager.save_settings(plugin_id, body.values)
     except PluginError as exc:
         raise _http_error(exc) from exc
