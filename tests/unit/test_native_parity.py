@@ -55,6 +55,23 @@ def test_missing_extension_can_fall_back_but_invalid_binary_fails(
     assert not isinstance(failure.value, ModuleNotFoundError)
 
 
+def test_rejected_extension_is_removed_from_both_import_caches(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.accelerators
+    from app.accelerators import dispatcher
+
+    name = "app.accelerators._rust_speedups"
+    obsolete = ModuleType(name)
+    obsolete.__spec__ = importlib.machinery.ModuleSpec(name, None, origin="_rust_speedups.abi3.pyd")
+    monkeypatch.setitem(sys.modules, name, obsolete)
+    monkeypatch.setattr(app.accelerators, "_rust_speedups", obsolete, raising=False)
+    namespace = runpy.run_path(dispatcher.__file__)
+    assert namespace["get_backend"]() == "python"
+    with pytest.raises(RuntimeError, match="Rust"):
+        namespace["require_native_backend"]()
+    assert name not in sys.modules
+    assert not hasattr(app.accelerators, "_rust_speedups")
+
+
 def test_native_automaton_releases_input_collection() -> None:
     from app.accelerators import dispatcher
 
@@ -570,12 +587,12 @@ class TestRustHotspotParity:
     """Rust 弹幕文本特征必须与 Python 参考实现保持一致。"""
 
     def test_danmaku_text_features_match_fallback(self) -> None:
-        try:
-            from app.accelerators import _rust_speedups
-        except ImportError:
-            return
+        from app.accelerators import dispatcher
         from app.accelerators.python_fallback import speedups_round2 as fallback
 
+        if dispatcher.get_backend() != "Rust":
+            return
+        _rust_speedups = dispatcher.require_native_backend()
         texts = ["高能!", "日常", "高能!", "笑死", "日常"]
         tokens = ["高能", "笑死"]
         native = _rust_speedups.danmaku_text_features(texts, tokens)
@@ -585,12 +602,12 @@ class TestRustHotspotParity:
 
     def test_cluster_matrix_matches_fallback_for_whitespace(self) -> None:
         """Rust bigram 必须与当前跳过空白的文本语义一致。"""
-        try:
-            from app.accelerators import _rust_speedups
-        except ImportError:
-            return
+        from app.accelerators import dispatcher
         from app.accelerators.python_fallback import speedups_round2 as fallback
 
+        if dispatcher.get_backend() != "Rust":
+            return
+        _rust_speedups = dispatcher.require_native_backend()
         items = [
             {"asr_text": "a b", "keywords": ["x"], "start_ts": None},
             {"asr_text": "ab", "keywords": ["x"], "start_ts": None},

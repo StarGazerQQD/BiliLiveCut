@@ -20,6 +20,18 @@ if TYPE_CHECKING:
     from pytest import MonkeyPatch
 
 
+def test_coverage_reports_only_the_runtime_accepted_extension(monkeypatch: MonkeyPatch) -> None:
+    from app.accelerators import dispatcher
+
+    monkeypatch.setenv("BLC_SKIP_C_EXTENSIONS", "1")
+    assert run_coverage.check_native_extension()[0] is False
+    monkeypatch.delenv("BLC_SKIP_C_EXTENSIONS")
+    loaded, description = run_coverage.check_native_extension()
+    assert loaded == (dispatcher.get_backend() == "Rust")
+    if loaded:
+        assert dispatcher.get_native_abi_info()["artifact_name"] in description
+
+
 def test_main_fails_when_pytest_fails_even_if_coverage_passes(monkeypatch) -> None:
     monkeypatch.setattr(run_coverage, "check_native_extension", lambda: (True, "loaded"))
     monkeypatch.setattr(run_coverage, "run_pytest", lambda **kwargs: 2)

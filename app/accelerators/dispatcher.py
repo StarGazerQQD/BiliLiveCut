@@ -17,6 +17,7 @@ from functools import lru_cache
 from importlib.util import find_spec, module_from_spec, spec_from_loader
 from math import isfinite
 from pathlib import Path
+from types import ModuleType
 from typing import Any, TypedDict
 
 from rapidfuzz.distance import Levenshtein
@@ -93,12 +94,14 @@ def _native_incompatibility(module: object) -> str | None:
 # 统一 Rust 原生扩展（PyO3 abi3-py311 稳定 ABI）：承载全部文本匹配、精确重复检测（静态链接 libsais）、
 # 音频数值/基线/SRT、Unicode ASR 规范化、词项新颖度、代表弹幕统计、灰度图像指标、弹幕 ASS 排版与有界 rayon 并行核。
 _rust_origin: str | None = None
+_rust_blocked = False
 try:
     _rust_spec = find_spec("app.accelerators._rust_speedups")
 except ModuleNotFoundError as exc:
     if exc.name != "app.accelerators._rust_speedups":
         raise
     _rust_spec = None
+    _rust_blocked = True
 
 if _rust_spec is not None and Path(_rust_spec.origin or "").name.lower() not in {
     "_rust_speedups.pyd",
@@ -108,7 +111,7 @@ if _rust_spec is not None and Path(_rust_spec.origin or "").name.lower() not in 
 
     _rust_origin = str(_rust_spec.origin or "")
 else:
-    _win_abi3 = _find_windows_abi3_pyd()
+    _win_abi3 = None if _rust_blocked else _find_windows_abi3_pyd()
     if _win_abi3 is not None:
         _rust_backend = _load_windows_abi3_module(_win_abi3)
         _rust_origin = str(_win_abi3)
@@ -123,10 +126,22 @@ if _rust_backend is not None:
     _reason = _native_incompatibility(_rust_backend)
     if _reason:
         _logger.warning("忽略旧扩展 %s，%s，使用 Python 参考实现，请重新构建", _rust_origin, _reason)
+        if sys.modules.get("app.accelerators._rust_speedups") is _rust_backend:
+            del sys.modules["app.accelerators._rust_speedups"]
+        _package = sys.modules.get("app.accelerators")
+        if _package is not None and getattr(_package, "_rust_speedups", None) is _rust_backend:
+            del _package._rust_speedups
         _rust_backend = None
         _rust_origin = None
     else:
         _logger.info("加速模块(Rust): 已加载 %s", _rust_origin)
+
+
+def require_native_backend() -> ModuleType:
+    """为必须运行原生代码的工具提供已经通过业务接口校验的扩展。"""
+    if _rust_backend is None:
+        raise RuntimeError("未加载兼容的 Rust 扩展，请先运行 tools/native/build_rust.py")
+    return _rust_backend
 
 
 def get_native_abi_info() -> dict[str, Any]:
@@ -817,6 +832,7 @@ __all__ = [
     "grayscale_frame_metrics",
     "group_srt_blocks",
     "render_danmaku_ass_content",
+    "require_native_backend",
     "robust_relative_uplift",
     "set_native_max_threads",
     "unpack_bilibili_danmaku_frames",
