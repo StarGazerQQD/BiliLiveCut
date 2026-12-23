@@ -9,11 +9,13 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlmodel import Session, select
 
+from app.accelerators.dispatcher import group_subtitle_rows
 from app.analysis.interaction_index import active_records, current_index
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.timing import stored_sentences
 from app.clipping.approved_sources import for_render, subtitle_rows
+from app.clipping.subtitles import break_settings, default_template
 from app.db.entities import AppSetting, HighlightCandidate, HighlightEvent, RawSegment, Transcript
 from app.recording.registered_media import TranscriptMediaError, TranscriptMediaIdentityError, registered_media
 from app.recording.source_location import SessionMedia, session_maps
@@ -167,7 +169,14 @@ def _source_time(origin_us: int, offset_us: int) -> datetime:
 
 
 def _captions(
-    t: Transcript, raw: RawSegment, left_s: float, right_s: float, clock_us: int, at: int, length: int
+    t: Transcript,
+    raw: RawSegment,
+    left_s: float,
+    right_s: float,
+    clock_us: int,
+    at: int,
+    length: int,
+    settings: tuple[int, int, int, int],
 ) -> list[TimelineCue]:
     duration = raw.duration_s
     if not duration and raw.end_ts and raw.start_ts:
@@ -182,14 +191,24 @@ def _captions(
         duration_s=duration,
         sentences=stored_sentences(t.auxiliary_json),
     )
-    rows = [(s["text"], s["start"], s["end"]) for s in window.sentences]
-    rows.extend((str(w["w"]), float(w["start"]), float(w["end"])) for w in window.words)
-    if not rows and window.text and left_s == 0 and right_s >= duration:
-        rows.append((window.text, 0.0, duration))
+    rows = [(s["start"], s["end"], s["text"]) for s in window.sentences]
+    rows.extend((float(w["start"]), float(w["end"]), str(w["w"])) for w in window.words)
+    if window.words:
+        # 仅在当前剪辑范围内断句，不把相邻或重排的片段拼成同一句。
+        local = [
+            (max(left, left_s) - left_s, min(right, right_s) - left_s, text)
+            for left, right, text in sorted(rows, key=lambda row: row[0])
+            if text.strip()
+        ]
+        rows = group_subtitle_rows(local, *settings, duration_s=right_s - left_s)
+    elif not rows and window.text and left_s == 0 and right_s >= duration:
+        rows.append((0.0, duration, window.text))
+    else:
+        rows = [(left - left_s, right - left_s, text) for left, right, text in rows]
     cues = []
-    for text, left, right in rows:
-        begin = max(0, frame(clock_us + round((left - left_s) * US)) - frame(clock_us))
-        finish = min(length, max(begin + 1, frame(clock_us + round((right - left_s) * US)) - frame(clock_us)))
+    for left, right, text in rows:
+        begin = max(0, frame(clock_us + round(left * US)) - frame(clock_us))
+        finish = min(length, max(begin + 1, frame(clock_us + round(right * US)) - frame(clock_us)))
         if finish > begin and text.strip():
             cues.append(TimelineCue(kind="subtitle", start=at + begin, end=at + finish, text=text))
     return cues
@@ -204,6 +223,7 @@ def compile_timeline(
     view = NarrativeView(draft=draft)
     paths: dict[int, Path] = {}
     captions: dict[int, Transcript | None] = {}
+    settings = break_settings(default_template(db))
     markers: dict[int, list[tuple[int, str]]] = {}
     for source_sid, media in maps.items():
         points = []
@@ -276,7 +296,9 @@ def compile_timeline(
                     captions[seg.id] = db.exec(select(Transcript).where(Transcript.segment_id == seg.id)).first()
                 t = approved.get(seg.id) if approved is not None else captions.get(seg.id)
                 if t and span.source_start_s is not None and span.source_end_s is not None:
-                    view.cues.extend(_captions(t, seg, span.source_start_s, span.source_end_s, clock_us, begin, length))
+                    view.cues.extend(
+                        _captions(t, seg, span.source_start_s, span.source_end_s, clock_us, begin, length, settings)
+                    )
             view.pieces.append(
                 TimelinePiece(
                     item=index,

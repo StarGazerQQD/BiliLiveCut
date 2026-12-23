@@ -20,6 +20,7 @@ from app.db.entities import (
     HighlightEvent,
     InteractionIndexStateRow,
     RawSegment,
+    SubtitleTemplate,
     Transcript,
 )
 from app.db.session import get_session
@@ -38,6 +39,40 @@ def _client() -> TestClient:
     app.include_router(router)
     app.include_router(interactions)
     return TestClient(app)
+
+
+def test_word_captions_group_within_each_cut_and_round_trip_to_shotcut(temp_db: None, tmp_path: Path) -> None:
+    sid = _session(tmp_path, _room(), START, [], playable=True)
+    with get_session() as db:
+        t = db.exec(select(Transcript)).one()
+        t.final_text = "甲乙丙丁戊己"
+        t.words_json = json.dumps(
+            [
+                {"w": word, "start": i / 10, "end": (i + 1) / 10}
+                for word, i in zip(t.final_text, [10, 11, 15, 16, 17, 18], strict=True)
+            ]
+        )
+        db.add(t)
+        db.add(SubtitleTemplate(name="test", is_default=True, max_chars_per_line=3, line_gap_ms=200))
+    path = f"/sessions/{sid}/narrative"
+    edit = {"revision": 0, "ranges": [_range(sid, 1, 2, "第一段"), _range(sid, 1, 1.2, "重放")]}
+    with _client() as client:
+        preview = NarrativeView.model_validate(client.post(path + "/preview", json=edit).json())
+        assert [(c.text, c.start, c.end) for c in preview.cues if c.kind == "subtitle"] == [
+            ("甲乙", 0, 15),
+            ("丙丁戊", 15, 24),
+            ("己", 24, 30),
+            ("甲乙", 30, 36),
+        ]
+        saved = NarrativeView.model_validate(client.put(path, json=edit).json())
+        assert preview.cues == saved.cues == NarrativeView.model_validate(client.get(path).json()).cues
+        with ZipFile(io.BytesIO(client.get(path + "/project?revision=1").content)) as z:
+            assert json.loads(z.read("timeline.json")) == saved.model_dump(mode="json")
+            subtitles = z.read("subtitles.srt").decode()
+            assert "00:00:00,500 --> 00:00:00,800\n丙丁戊" in subtitles
+            assert "00:00:01,000 --> 00:00:01,200\n甲乙" in subtitles
+            tree = ET.fromstring(z.read("timeline.mlt"))
+            assert subtitles in [n.text for n in tree.findall("./tractor/filter/property[@name='text']")]
 
 
 def test_three_ordered_cuts_share_media_subtitle_and_marker_frames(temp_db: None, tmp_path: Path) -> None:
