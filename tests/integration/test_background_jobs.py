@@ -54,6 +54,54 @@ async def test_cancelled_async_wrapper_cannot_release_slot_while_handler_thread_
         await manager.stop()
 
 
+@pytest.mark.parametrize("origin", ["loop", "thread", "store"])
+async def test_cancel_waiting_job_can_retry_before_slot_is_free(temp_db: None, origin: str) -> None:
+    from app.db import job_store
+
+    manager = WebJobManager(max_concurrency=1)
+    entered, release = Event(), Event()
+    attempts: list[int] = []
+
+    def occupy(context: JobContext, payload: dict[str, object]) -> None:
+        entered.set()
+        assert release.wait(10)
+
+    def queued(context: JobContext, payload: dict[str, object]) -> None:
+        context.check_cancelled()
+        attempts.append(context.attempt)
+
+    manager.register("occupy", occupy)
+    manager.register("waiting", queued)
+    try:
+        await manager.enqueue("occupy", {}, label="占用并发名额", owner="tester")
+        assert await asyncio.to_thread(entered.wait, 3)
+        waiting = await manager.enqueue(
+            "waiting", {}, label="等待执行", owner="tester", cancellable_while_running=False
+        )
+        job_id = waiting["id"]
+        old = manager._tasks[job_id]
+        await asyncio.sleep(0)
+        if origin == "thread":
+            cancelled = await asyncio.to_thread(manager.cancel, job_id, "tester")
+        elif origin == "store":
+            cancelled = await asyncio.to_thread(job_store.cancel, job_id, "tester")
+        else:
+            cancelled = manager.cancel(job_id, "tester")
+        assert cancelled["status"] == "cancelled"
+        async with asyncio.timeout(3):
+            retry = await manager.retry(job_id, "tester")
+        assert old.done() and not attempts
+        assert retry["attempt"] == 2 and retry["status"] == "queued"
+        assert manager._tasks[job_id] is not old
+        release.set()
+        await _wait_for_status(job_id, {"succeeded"})
+        assert attempts == [2]
+    finally:
+        release.set()
+        await manager.stop()
+    assert not manager._cancel_events
+
+
 @pytest.mark.parametrize("cancellable", [False, True])
 async def test_shutdown_timeout_keeps_handler_and_blocks_new_work(temp_db: None, cancellable: bool) -> None:
     manager = WebJobManager(max_concurrency=1)
