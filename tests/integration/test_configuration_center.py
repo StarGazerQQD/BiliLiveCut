@@ -98,6 +98,30 @@ def test_global_keywords_keep_large_deployment_lists() -> None:
     assert Settings(_env_file=None, highlight_keywords=words).highlight_keywords == words
 
 
+def test_global_keyword_limits_preserve_existing_rows_until_edited(temp_db: None) -> None:
+    from app.core.configuration import reload_configuration
+    from app.db.entities import AppSetting
+    from app.db.session import get_session
+
+    words = [f"关键词{index}" for index in range(1023)] + ["长" * 128]
+    assert Settings(_env_file=None, highlight_keywords=words).highlight_keywords == words
+    previous = words + ["旧版"]
+    with get_session() as db:
+        db.add(AppSetting(key="highlight_keywords", value=json.dumps(previous)))
+    reload_configuration()
+    assert settings.highlight_keywords == previous
+    save_configuration(ConfigurationChange(values={"highlight_threshold": 0.4}))
+    for invalid in (previous, ["长" * 129]):
+        with pytest.raises(ValueError, match="highlight_keywords"):
+            Settings(_env_file=None, highlight_keywords=invalid)
+        with pytest.raises(ValueError, match="highlight_keywords"):
+            save_configuration(ConfigurationChange(values={"highlight_keywords": invalid}))
+        assert settings.highlight_keywords == previous
+        assert json.loads(get_setting("highlight_keywords") or "[]") == previous
+    save_configuration(ConfigurationChange(values={"highlight_keywords": words}))
+    assert settings.highlight_keywords == words
+
+
 def test_global_keywords_use_task_snapshots_and_preserve_room_keywords(temp_db: None) -> None:
     from app.analysis.keywords import match_keywords
     from app.web.main import app

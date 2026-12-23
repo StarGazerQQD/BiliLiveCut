@@ -107,13 +107,20 @@ def _decode(key: str, value: str) -> JsonValue:
         return value
 
 
-def _validated(stored: dict[str, str]) -> tuple[Settings, RuntimeOptions]:
+class _StoredSettings(Settings):
+    """允许读取旧版已保存的超长词表，用户再次编辑词表时执行新限制。"""
+
+    _read_legacy_keywords = True
+
+
+def _validated(stored: dict[str, str], *, updating_keywords: bool = False) -> tuple[Settings, RuntimeOptions]:
     values = {
         key: _decode(key, value) for key, value in stored.items() if key in _known_keys() and key not in BOOTSTRAP
     }
     core = get_settings().model_dump()
     core.update({key: value for key, value in values.items() if key in Settings.model_fields})
-    return Settings.model_validate(core), RuntimeOptions.model_validate(
+    schema = _StoredSettings if not updating_keywords and "highlight_keywords" in values else Settings
+    return schema.model_validate(core), RuntimeOptions.model_validate(
         {key: value for key, value in values.items() if key in RuntimeOptions.model_fields}
     )
 
@@ -245,7 +252,7 @@ def save_configuration(change: ConfigurationChange) -> dict[str, JsonValue]:
             for key in change.reset:
                 stored.pop(key, None)
             try:
-                core, runtime = _validated(stored)
+                core, runtime = _validated(stored, updating_keywords="highlight_keywords" in requested)
             except ValidationError as exc:
                 # 不返回 ValidationError.input 或包含用户输入的 ValueError 文案。
                 errors = [
