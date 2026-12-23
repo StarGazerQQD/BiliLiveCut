@@ -123,6 +123,15 @@ def test_launcher_uses_persisted_port_for_command_and_runtime_env(
     venv_python.write_bytes(b"fixture")
     save_launcher_config(tmp_path, web_port=8080)
     captured: dict[str, object] = {}
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "ffmpeg.exe").touch()
+    probe = tmp_path / "media tools" / "probe.exe"
+    probe.parent.mkdir()
+    probe.touch()
+    (tmp_path / ".env").write_text('FFMPEG_PATH=ffmpeg\nFFPROBE_PATH="media tools/probe.exe"\n', encoding="utf-8")
+    monkeypatch.delenv("FFMPEG_PATH", raising=False)
+    monkeypatch.delenv("FFPROBE_PATH", raising=False)
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:8080")
     monkeypatch.setenv("ALL_PROXY", "http://fallback.invalid:8081")
     monkeypatch.setenv("NO_PROXY", ".internal")
@@ -190,6 +199,8 @@ def test_launcher_uses_persisted_port_for_command_and_runtime_env(
     env = captured["env"]
     assert isinstance(env, dict)
     assert env["BLC_WEB_PORT"] == "8080"
+    assert env["FFMPEG_PATH"] == str(bin_dir / "ffmpeg.exe")
+    assert env["FFPROBE_PATH"] == str(probe)
     assert env["BLC_APP_ROOT"] == str(tmp_path)
     assert env["BLC_SOURCE_DIR"] == str(source_dir)
     assert env["_BLC_PARENT_STDIN"] == "1"
@@ -506,7 +517,8 @@ def test_doctor_returns_nonzero_when_checks_fail(tmp_path: Path, monkeypatch: Mo
     assert launcher_module._run_doctor(tmp_path) == 1
 
 
-def test_doctor_returns_zero_when_required_checks_pass(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+@pytest.mark.parametrize("layout", ["full", "path", "mixed", "missing-probe", "broken-override"])
+def test_doctor_checks_both_media_tools(tmp_path: Path, monkeypatch: MonkeyPatch, layout: str) -> None:
     from blc_portable.launcher import main as launcher_module
 
     release = tmp_path / "runtime" / "releases" / "current"
@@ -522,9 +534,22 @@ def test_doctor_returns_zero_when_required_checks_pass(tmp_path: Path, monkeypat
 
     manifest_path = tmp_path / "models" / "engine-pack-installed.json"
     manifest_path.write_text(json.dumps(installed_manifest(tmp_path / "models")), encoding="utf-8")
-    ffmpeg = tmp_path / "bin" / "ffmpeg.exe"
-    ffmpeg.parent.mkdir(parents=True)
-    ffmpeg.write_bytes(b"fixture")
+    tools = tmp_path / "system"
+    tools.mkdir()
+    bundled = tmp_path / "bin"
+    bundled.mkdir()
+    for name in ("ffmpeg", "ffprobe"):
+        if layout == "missing-probe" and name == "ffprobe":
+            continue
+        folder = tools if layout == "path" or (layout == "mixed" and name == "ffprobe") else bundled
+        program = folder / f"{name}.exe"
+        program.write_bytes(b"fixture")
+        program.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tools))
+    monkeypatch.delenv("FFMPEG_PATH", raising=False)
+    monkeypatch.delenv("FFPROBE_PATH", raising=False)
+    if layout == "broken-override":
+        monkeypatch.setenv("FFMPEG_PATH", str(tmp_path / "missing.exe"))
 
     monkeypatch.setattr(launcher_module, "get_current_release_dir", lambda: release)
     monkeypatch.setattr(launcher_module, "get_payload_manifest", lambda: {"release_version": "test"})
@@ -533,7 +558,8 @@ def test_doctor_returns_zero_when_required_checks_pass(tmp_path: Path, monkeypat
     monkeypatch.setattr(launcher_module, "_python_version", lambda _python: (3, 12))
     monkeypatch.setattr(launcher_module, "_find_system_python", lambda: None)
 
-    assert launcher_module._run_doctor(tmp_path) == 0
+    assert launcher_module._run_doctor(tmp_path) == int(layout in {"missing-probe", "broken-override"})
+    assert not (tmp_path / ".env").exists()
 
 
 def test_unresolved_engine_pack_reports_error_before_chdir(

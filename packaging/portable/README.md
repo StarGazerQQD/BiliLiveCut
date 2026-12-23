@@ -318,6 +318,8 @@ FFMPEG_PATH=ffmpeg    # Full 会使用随包 bin/ffmpeg.exe；Lite 需自行准�
 FFPROBE_PATH=ffprobe  # Full 会使用随包 bin/ffprobe.exe；Lite 可使用系统 PATH
 ```
 
+启动器与 `--doctor` 分别查找 FFmpeg 和 FFprobe。自定义程序路径优先读取进程环境变量，其次读取程序目录的 `.env`，相对路径以程序目录为基准。使用默认命令名时先查 `bin/`，再查系统 `PATH`。可以分别使用不同来源。指定路径无效时自检会报告缺失项，启动工作台时也会显示警告。
+
 ### 录制 / 分片
 
 ```ini

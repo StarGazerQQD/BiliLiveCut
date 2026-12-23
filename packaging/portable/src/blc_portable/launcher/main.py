@@ -26,6 +26,8 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from dotenv import dotenv_values
+
 from blc_portable.console import configure_console_encoding
 from blc_portable.diagnostics import exception_summary, redact_diagnostic
 from blc_portable.payload.manifest import RELEASE_VERSION as RELEASE_VERSION
@@ -973,6 +975,28 @@ def _fail(msg: str) -> None:
     sys.exit(1)
 
 
+def _media_tools(app_root: Path, env: dict[str, str]) -> dict[str, Path | None]:
+    """分别解析两个程序的位置，显式指定的文件缺失时不切换到另一份程序。"""
+    settings = {key.upper(): value for key, value in dotenv_values(app_root / ".env", encoding="utf-8-sig").items()}
+    result: dict[str, Path | None] = {}
+    for name in ("ffmpeg", "ffprobe"):
+        key = f"{name.upper()}_PATH"
+        configured = (env.get(key) or settings.get(key) or name).strip()
+        bundled = app_root / "bin" / f"{name}.exe"
+        if configured.lower() in (name, f"{name}.exe") and bundled.is_file():
+            result[key] = bundled
+        elif configured != Path(configured).name:
+            path = app_root / configured
+            result[key] = path if path.is_file() else None
+        else:
+            search = env.get("PATH", "")
+            resolved = shutil.which(configured, path=search)
+            if not resolved and configured == name:
+                resolved = shutil.which(f"{name}.exe", path=search)
+            result[key] = Path(resolved).absolute() if resolved else None
+    return result
+
+
 def _run_doctor(app_root: Path) -> int:
     """Run System Diagnostics check。
 
@@ -1106,9 +1130,11 @@ def _run_doctor(app_root: Path) -> int:
     models_ok, model_errors = check_installed_models(models_dir, desired_engines=selected_engines(models_dir))
     _check("models", models_ok, "; ".join(model_errors) if model_errors else "current release verified")
 
-    # 6. FFmpeg
-    ffmpeg = app_root / "bin" / "ffmpeg.exe"
-    _check("FFmpeg", ffmpeg.exists(), str(ffmpeg) if ffmpeg.exists() else "not found")
+    tools = _media_tools(app_root, _python_environment())
+    for name in ("FFmpeg", "FFprobe"):
+        key = f"{name.upper()}_PATH"
+        program = tools[key]
+        _check(name, program is not None, str(program) if program else f"未找到，请检查 {key}、bin 目录和 PATH")
 
     # 7. 平台信息
     print()
@@ -1514,11 +1540,11 @@ def _run_launcher(args: argparse.Namespace) -> int:
         print()
 
         env = _python_environment()
-        bin_dir = app_root / "bin"
-        if (bin_dir / "ffmpeg.exe").exists():
-            env["FFMPEG_PATH"] = str(bin_dir / "ffmpeg.exe")
-            env["FFPROBE_PATH"] = str(bin_dir / "ffprobe.exe")
-            env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+        for key, program in _media_tools(app_root, env).items():
+            if program is None:
+                print(f"[WARN] 未找到媒体工具，请检查 {key}、bin 目录和 PATH。")
+            else:
+                env[key] = str(program)
 
         env["BLC_PORTABLE"] = "1"
         env[APP_ROOT_ENV] = str(app_root)
