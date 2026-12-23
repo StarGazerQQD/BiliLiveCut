@@ -16,9 +16,10 @@
 
 from __future__ import annotations
 
+import math
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from threading import Lock
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -60,7 +61,6 @@ _RATE_FIELDS = {
 }
 
 
-@dataclass
 class DanmakuSampler:
     """弹幕分级采样器。
 
@@ -69,10 +69,31 @@ class DanmakuSampler:
     :param window_s: 采样窗口长度 (秒)。
     """
 
-    window_s: float = 60.0
-    policy: DanmakuSamplingPolicy = field(default_factory=DanmakuSamplingPolicy)
-    _timestamps: deque[float] = field(default_factory=deque)
-    _seq: int = 0  # 确定性 hash seed 序列号
+    def __init__(self, window_s: float = 60.0, policy: DanmakuSamplingPolicy | None = None) -> None:
+        if not math.isfinite(window_s) or window_s <= 0:
+            raise ValueError("弹幕采样窗口必须为有限正数")
+        self.window_s = window_s
+        self._policy = policy if policy is not None else DanmakuSamplingPolicy()
+        self._timestamps: deque[float] = deque()
+        self._seq = 0
+        self._lock = Lock()
+
+    @property
+    def policy(self) -> DanmakuSamplingPolicy:
+        """获取本房间当前生效的不可变采样规则。"""
+        with self._lock:
+            return self._policy
+
+    @policy.setter
+    def policy(self, policy: DanmakuSamplingPolicy) -> None:
+        with self._lock:
+            self._policy = policy
+
+    def sample(self, dm_type: DanmakuType) -> bool:
+        """在同一房间锁内记录消息并按包含该消息的窗口判定是否入库。"""
+        with self._lock:
+            self._record_locked()
+            return self._should_keep_locked(dm_type)
 
     def should_keep(self, dm_type: DanmakuType) -> bool:
         """判断一条弹幕是否应被保留入库。
@@ -80,6 +101,11 @@ class DanmakuSampler:
         :param dm_type: 弹幕类型。
         :returns: True 表示保留。
         """
+        with self._lock:
+            self._prune(time.monotonic())
+            return self._should_keep_locked(dm_type)
+
+    def _should_keep_locked(self, dm_type: DanmakuType) -> bool:
         # 确定性 hash (基于序列号, 避免 random 的不可复现)
         self._seq += 1
         # 简单分桶: 用 seq % 100 作为 0-99 的均匀分布
@@ -94,41 +120,35 @@ class DanmakuSampler:
         :returns: 实际保留率 (0.0-1.0)。
         """
         field_name = _RATE_FIELDS.get(dm_type)
-        base = getattr(self.policy, field_name) if field_name else 0.50
+        base = getattr(self._policy, field_name) if field_name else 0.50
         if dm_type != DanmakuType.DANMAKU:
             return base
-        # 仅普通弹幕受密度影响
-        density = self._density_per_minute()
-        if self.policy.high_density_enabled and density > self.policy.high_density_threshold:
-            return self.policy.high_density_rate
+        # 窗口内的空闲时间也计入分母，避免把短时突发外推到整分钟。
+        density = len(self._timestamps) * 60 / self.window_s
+        if self._policy.high_density_enabled and density > self._policy.high_density_threshold:
+            return self._policy.high_density_rate
         return base
 
     def record(self) -> None:
         """记录一条弹幕进入窗口 (无论最终是否入库)。"""
-        now = time.time()
+        with self._lock:
+            self._record_locked()
+
+    def _record_locked(self) -> None:
+        now = time.monotonic()
+        self._prune(now)
         self._timestamps.append(now)
-        self._prune()
 
-    def _density_per_minute(self) -> float:
-        """计算滑动窗口内每分钟弹幕数。
-
-        :returns: 每分钟弹幕数。
-        """
-        self._prune()
-        if not self._timestamps:
-            return 0.0
-        elapsed = max(self._timestamps[-1] - self._timestamps[0], 1.0)
-        return len(self._timestamps) / elapsed * 60
-
-    def _prune(self) -> None:
+    def _prune(self, now: float) -> None:
         """丢弃窗口外的旧时间戳。"""
-        cutoff = time.time() - self.window_s
-        while self._timestamps and self._timestamps[0] < cutoff:
+        cutoff = now - self.window_s
+        while self._timestamps and self._timestamps[0] <= cutoff:
             self._timestamps.popleft()
 
 
 # 按房间维护采样器实例
 _room_samplers: dict[int, DanmakuSampler] = {}
+_room_samplers_lock = Lock()
 
 
 def get_sampler(room_id: int) -> DanmakuSampler:
@@ -137,6 +157,7 @@ def get_sampler(room_id: int) -> DanmakuSampler:
     :param room_id: Bilibili 房间号。
     :returns: 该房间的 :class:`DanmakuSampler` 实例。
     """
-    if room_id not in _room_samplers:
-        _room_samplers[room_id] = DanmakuSampler()
-    return _room_samplers[room_id]
+    with _room_samplers_lock:
+        if room_id not in _room_samplers:
+            _room_samplers[room_id] = DanmakuSampler()
+        return _room_samplers[room_id]

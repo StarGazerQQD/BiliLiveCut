@@ -5,13 +5,13 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 from loguru import logger
 from sqlmodel import select
 
+from app.analysis.danmaku_sampling import DanmakuSampler, DanmakuSamplingPolicy
 from app.analysis.source_policy import session_danmaku_view
 from app.core.config import settings
 from app.db.entities import Danmaku, RecordingSession
@@ -51,7 +51,7 @@ def test_archives_append_unicode_and_keep_sessions_separate(temp_db: None) -> No
 def test_raw_archive_precedes_sampling_and_excludes_auth_packets(temp_db: None) -> None:
     archive = DanmakuArchive(1, _room())
     client = DanmakuClient(room_id=123, session_id=1, cookie="SESSDATA=private-cookie", archive=archive)
-    client._sampler = SimpleNamespace(record=lambda: None, should_keep=lambda _: False)
+    client._sampler = DanmakuSampler(policy=DanmakuSamplingPolicy(danmaku_rate=0))
     messages = [
         {"cmd": "DANMU_MSG", "info": [[], "保留的正文", [1, "用户"]]},
         {"cmd": "UNKNOWN_EVENT", "data": {"text": "未解析消息也保留"}},

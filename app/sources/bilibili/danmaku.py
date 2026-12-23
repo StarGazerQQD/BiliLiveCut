@@ -976,9 +976,7 @@ class DanmakuClient(DanmakuConnection):
                     continue
                 msg_type, user, content, value = result
 
-                # V0.1.13: Sampling — always record for density, check if keep
-                self._sampler.record()
-                if not self._sampler.should_keep(msg_type):
+                if not self._sampler.sample(msg_type):
                     continue
 
                 row = Danmaku(

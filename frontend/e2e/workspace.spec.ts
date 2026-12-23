@@ -577,6 +577,9 @@ test("room sampling rules retain defaults, preserve errors and only update the s
   const buttons = page.getByRole("button", { name: "弹幕保留", exact: true });
   await buttons.nth(0).click();
   const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText(
+    "秒内已识别的消息总数计算，包括本条和未入库的消息",
+  );
   const ordinary = dialog
     .getByLabel("普通弹幕保留率（%）", { exact: false })
     .first();
