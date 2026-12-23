@@ -21,6 +21,7 @@ from multiprocessing.process import BaseProcess
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+import psutil
 from loguru import logger
 from pydantic import ValidationError
 
@@ -350,6 +351,7 @@ class _Slot:
     reserved_roles: tuple[str, ...] = ()
     quarantined: bool = False
     priority: ProcessPriorityLevel | None = "normal"
+    windows_baseline: int | None = None
 
     def set_priority(self, target: ProcessPriorityLevel) -> bool:
         """仅调整转写子进程，部分线程设置失败时下次须重新同步。"""
@@ -358,10 +360,19 @@ class _Slot:
         if self.priority == target:
             return True
         pid = self.process.pid
-        if pid is None or not apply_subprocess_priority(pid, target):
+        if sys.platform == "win32" and pid is not None and self.windows_baseline is None:
+            # Windows 宿主可能已将子进程降级，调度档位 normal 只应恢复调整前的值。
+            try:
+                self.windows_baseline = psutil.Process(pid).nice()
+            except (psutil.Error, OSError, ValueError) as exc:
+                logger.warning("无法读取转写进程的初始优先级 pid={} 原因={}", pid, type(exc).__name__)
+                return False
+        if pid is None or not apply_subprocess_priority(pid, target, windows_baseline=self.windows_baseline):
             logger.warning("转写进程无法调整调度优先级 pid={} 当前={} 目标={}", pid, self.priority, target)
             self.priority = None
             return False
+        if target == "normal":
+            self.windows_baseline = None
         self.priority = target
         return True
 

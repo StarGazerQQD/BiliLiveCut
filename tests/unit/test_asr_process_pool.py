@@ -987,6 +987,8 @@ def test_worker_priority_tracks_recording_and_recovers_afterwards(monkeypatch: p
         with recording_activity_scope():
             assert run() == original
             expected = psutil.BELOW_NORMAL_PRIORITY_CLASS if sys.platform == "win32" else max(10, baseline)
+            if sys.platform == "win32" and baseline == psutil.IDLE_PRIORITY_CLASS:
+                expected = psutil.IDLE_PRIORITY_CLASS
             assert psutil.Process(original).nice() == expected
             if sys.platform == "linux":
                 for thread in psutil.Process(original).threads():
@@ -1000,6 +1002,38 @@ def test_worker_priority_tracks_recording_and_recovers_afterwards(monkeypatch: p
         monkeypatch.setattr(settings, "performance_process_priority", "idle")
         assert run() == restored
         assert psutil.Process(restored).nice() == (psutil.IDLE_PRIORITY_CLASS if sys.platform == "win32" else 19)
+    finally:
+        pool.shutdown(0)
+
+
+def test_worker_restores_priority_in_effect_before_first_downgrade(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "performance_process_priority", "normal")
+    pool = ASRProcessPool(sdk_process)
+    try:
+
+        def run() -> int:
+            return pool.execute(request(), timeout_s=15, check_cancelled=no_cancel)["pid"]
+
+        pid = run()
+        child = psutil.Process(pid)
+        if sys.platform == "win32":
+            # 模拟宿主将新进程置于较低调度档位，不调整测试进程本身。
+            child.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
+        baseline = child.nice()
+        monkeypatch.setattr(settings, "performance_process_priority", "idle")
+        assert run() == pid
+        assert child.nice() == (psutil.IDLE_PRIORITY_CLASS if sys.platform == "win32" else 19)
+        monkeypatch.setattr(settings, "performance_process_priority", "normal")
+        restored = run()
+        assert psutil.Process(restored).nice() == baseline
+        if sys.platform == "win32":
+            assert restored == pid
+            # 再次降级应重新采集宿主的优先级，不得将 idle 提升到 below_normal。
+            child.nice(psutil.IDLE_PRIORITY_CLASS)
+            for priority in ("below_normal", "normal"):
+                monkeypatch.setattr(settings, "performance_process_priority", priority)
+                assert run() == pid
+                assert child.nice() == psutil.IDLE_PRIORITY_CLASS
     finally:
         pool.shutdown(0)
 

@@ -225,7 +225,9 @@ def ffmpeg_thread_args(budget: ResourceBudget | None = None) -> list[str]:
     return ["-threads", str(max(1, resolved.ffmpeg_threads))]
 
 
-def apply_subprocess_priority(pid: int, priority: ProcessPriorityLevel | None = None) -> bool:
+def apply_subprocess_priority(
+    pid: int, priority: ProcessPriorityLevel | None = None, *, windows_baseline: int | None = None
+) -> bool:
     """对后台媒体/推理子进程施加 OS 调度优先级避让；直播录制上下文跳过降级。"""
     if pid <= 0 or is_current_context_recording():
         return False
@@ -237,8 +239,12 @@ def apply_subprocess_priority(pid: int, priority: ProcessPriorityLevel | None = 
         proc = psutil.Process(pid)
         if sys.platform == "win32":
             classes = {
-                "normal": psutil.NORMAL_PRIORITY_CLASS,
-                "below_normal": psutil.BELOW_NORMAL_PRIORITY_CLASS,
+                "normal": windows_baseline if windows_baseline is not None else psutil.NORMAL_PRIORITY_CLASS,
+                "below_normal": (
+                    psutil.IDLE_PRIORITY_CLASS
+                    if windows_baseline == psutil.IDLE_PRIORITY_CLASS
+                    else psutil.BELOW_NORMAL_PRIORITY_CLASS
+                ),
                 "idle": psutil.IDLE_PRIORITY_CLASS,
             }
             proc.nice(classes[target])
