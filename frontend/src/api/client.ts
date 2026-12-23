@@ -45,6 +45,24 @@ export function allowsAutomaticRefresh(error: unknown): boolean {
 let pauseUntil = 0;
 export const getPauseUntil = () => pauseUntil;
 
+export function pauseRequests(value: string | null, fallbackSeconds = 60) {
+  const now = Date.now();
+  const seconds =
+    value && /^\d+$/.test(value)
+      ? Number(value)
+      : value
+        ? (Date.parse(value) - now) / 1000
+        : fallbackSeconds;
+  const delay = Number.isFinite(seconds * 1000)
+    ? Math.max(1, seconds)
+    : fallbackSeconds;
+  pauseUntil = Math.max(pauseUntil, now + delay * 1000);
+  window.dispatchEvent(
+    new CustomEvent("blc:rate-limit", { detail: pauseUntil }),
+  );
+  return (pauseUntil - now) / 1000;
+}
+
 function message(data: unknown, status: number) {
   if (data && typeof data === "object" && "detail" in data) {
     const detail = (data as { detail: unknown }).detail;
@@ -127,21 +145,7 @@ async function httpError(
     expireAuth();
   if (status === 403 && header("X-BLC-CSRF-Required") === "1")
     await refreshAuth();
-  let retryAfter = 0;
-  if (status === 429) {
-    const value = header("Retry-After");
-    const seconds =
-      value && /^\d+$/.test(value)
-        ? Number(value)
-        : value
-          ? (Date.parse(value) - Date.now()) / 1000
-          : 60;
-    retryAfter = Number.isFinite(seconds) ? Math.max(1, seconds) : 60;
-    pauseUntil = Date.now() + retryAfter * 1000;
-    window.dispatchEvent(
-      new CustomEvent("blc:rate-limit", { detail: pauseUntil }),
-    );
-  }
+  const retryAfter = status === 429 ? pauseRequests(header("Retry-After")) : 0;
   return new ApiError(message(data, status), status, retryAfter);
 }
 

@@ -1,7 +1,11 @@
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { authHeaders, expireAuth, useAuth } from "@/api/auth";
-import { allowsAutomaticRefresh, getPauseUntil } from "@/api/client";
+import {
+  allowsAutomaticRefresh,
+  getPauseUntil,
+  pauseRequests,
+} from "@/api/client";
 import { watchEvents } from "@/api/events";
 
 export function StateEvents() {
@@ -38,6 +42,7 @@ export function StateEvents() {
       signal: controller.signal,
       headers: authHeaders,
       pausedUntil: getPauseUntil,
+      rateLimited: (value) => pauseRequests(value, 30),
       refresh,
       expired: expireAuth,
     });
