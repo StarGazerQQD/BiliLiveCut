@@ -161,6 +161,7 @@ def test_launcher_uses_persisted_port_for_command_and_runtime_env(
         def __init__(self, command: list[str], **kwargs: object) -> None:
             captured.update(command=command, **kwargs)
             self.stdin = io.BytesIO()
+            self.stdout = None
             if os.name != "nt":
                 captured["command"] = command[8:]
                 os.write(kwargs["pass_fds"][-1], b'{"kind":"ready","guardian":987654321}\n')
@@ -802,6 +803,69 @@ def test_console_cleanup_failure_reaches_launcher_without_restarting(tmp_path: P
         ]
         assert _run_service(command, env=env, cwd=str(tmp_path)) == 75
     assert counter.read_text(encoding="utf-8") == "1"
+
+
+@pytest.mark.parametrize("reason", ["break", "close", "force", "deadline"])
+def test_launcher_stops_after_service_eof_or_reaps_unresponsive_child(
+    tmp_path: Path, reason: str, monkeypatch: MonkeyPatch
+) -> None:
+    import signal
+    import threading
+    import time
+
+    from blc_portable.launcher.main import _supervise_service
+    from blc_portable.launcher.service_stop import service_signals
+
+    marker = tmp_path / "service"
+    command = [
+        sys.executable,
+        "-c",
+        (
+            "import pathlib,sys,time; p=pathlib.Path('service');"
+            "p.write_text('ready');sys.stdin.buffer.read();"
+            "time.sleep(float(sys.argv[1]));p.write_text('closed')"
+        ),
+        "20" if reason in {"force", "deadline"} else "0.15",
+    ]
+    before = signal.getsignal(signal.SIGBREAK) if os.name == "nt" else None
+    sleep = time.sleep
+    callback = None
+    with service_signals() as stop:
+        assert not stop.on_console(0)
+
+        def request(delay: float) -> None:
+            nonlocal callback
+            if delay != 0.25 or not marker.exists() or stop.requested:
+                sleep(delay)
+                return
+            if reason in {"close", "deadline"}:
+                callback = threading.Thread(target=stop.on_console, args=(2,))
+                callback.start()
+            else:
+                if os.name == "nt":
+                    import _thread
+
+                    assert signal.getsignal(signal.SIGBREAK) == stop.on_break
+                    _thread.interrupt_main(signal.SIGBREAK)
+                else:
+                    stop.on_break(0, None)
+                if reason == "force":
+                    stop.on_break(0, None)
+
+        monkeypatch.setattr(time, "sleep", request)
+        started = time.monotonic()
+        code = _supervise_service(command, env=dict(os.environ), cwd=str(tmp_path), stop=stop)
+        assert stop.requested
+        if reason in {"deadline", "force"}:
+            assert code != 0 and marker.read_text() == "ready"
+            assert time.monotonic() - started < 12
+        else:
+            assert code == 0 and marker.read_text() == "closed"
+    if callback is not None:
+        callback.join(timeout=1)
+        assert not callback.is_alive()
+    if os.name == "nt":
+        assert signal.getsignal(signal.SIGBREAK) == before
 
 
 def test_launcher_manual_interrupt_preserves_clean_child_exit(

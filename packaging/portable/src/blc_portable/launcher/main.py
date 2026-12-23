@@ -20,16 +20,18 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import traceback
 from collections.abc import Sequence
 from contextlib import ExitStack
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, BinaryIO
 
 from dotenv import dotenv_values
 
 from blc_portable.console import configure_console_encoding
 from blc_portable.diagnostics import exception_summary, redact_diagnostic
+from blc_portable.launcher.service_stop import ServiceStop, service_signals
 from blc_portable.payload.manifest import RELEASE_VERSION as RELEASE_VERSION
 from blc_portable.payload.manifest import SOURCE_COMMIT_SHORT
 from blc_portable.payload.manifest import VERSION_LABEL as VERSION
@@ -1293,7 +1295,24 @@ def _wait_for_service_members(members: list[psutil.Process], *, timeout: float) 
         raise RuntimeError(f"健康故障清理未确认，所属子进程仍在执行：{active}")
 
 
+def _relay_console(output: BinaryIO, stop: ServiceStop) -> None:
+    """子服务与启动器的控制台隔离，由启动器转发日志。"""
+    with output:
+        for line in output:
+            if stop.close_deadline is None:
+                try:
+                    print(line.decode("utf-8", errors="replace"), end="", flush=True)
+                except OSError:
+                    if stop.close_deadline is None:
+                        raise
+
+
 def _run_service(command: list[str], *, env: dict[str, str], cwd: str) -> int:
+    with service_signals() as stop:
+        return _supervise_service(command, env=env, cwd=cwd, stop=stop)
+
+
+def _supervise_service(command: list[str], *, env: dict[str, str], cwd: str, stop: ServiceStop) -> int:
     """Portable 独占有限恢复预算；人工退出不重启，上一代清理失败不启动下一代。"""
     import time
 
@@ -1312,10 +1331,18 @@ def _run_service(command: list[str], *, env: dict[str, str], cwd: str) -> int:
         ServiceReadiness,
     )
 
-    options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
+    options: dict[str, int] = {}
+    if os.name == "nt":
+        # 新进程组仍会收到共享控制台的关闭事件，需隔离子服务的控制台。
+        options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+        if sys.stdout.isatty() or sys.stderr.isatty():
+            options.update(stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            env = {**env, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
     budget = RestartBudget()
     web_port = validate_web_port(env[WEB_PORT_ENV]) if WEB_PORT_ENV in env else None
     while True:
+        if stop.requested:
+            return 130
         process, tree = spawn_owned(
             command,
             env={**env, "_BLC_PARENT_STDIN": "1", RESTART_OWNER_ENV: "launcher"},
@@ -1327,11 +1354,17 @@ def _run_service(command: list[str], *, env: dict[str, str], cwd: str) -> int:
         health_failed = False
         health_deadline: float | None = None
         health_members: list[psutil.Process] = []
+        relay = None
         try:
+            if process.stdout is not None:
+                relay = threading.Thread(target=_relay_console, args=(process.stdout, stop), daemon=True)
+                relay.start()
             next_probe = 0.0
             readiness = ServiceReadiness(time.monotonic())
             try:
                 while process.poll() is None:
+                    if stop.requested:
+                        raise KeyboardInterrupt
                     if web_port is not None and time.monotonic() >= next_probe:
                         ready = _service_http_ready(web_port)
                         observed_at = time.monotonic()
@@ -1346,31 +1379,24 @@ def _run_service(command: list[str], *, env: dict[str, str], cwd: str) -> int:
                             print(f"[ERROR] {failure}，开始有界回收所属服务进程。", flush=True)
                             assert process.stdin is not None
                             process.stdin.close()
-                            try:
-                                process.wait(
-                                    timeout=max(
-                                        0.0,
-                                        health_deadline
-                                        - time.monotonic()
-                                        - min(5.0, UNRESPONSIVE_SHUTDOWN_LIMIT_S / 2),
-                                    )
-                                )
-                            except subprocess.TimeoutExpired:
-                                pass
+                            stop.wait_for_exit(
+                                process,
+                                health_deadline - time.monotonic() - min(5.0, UNRESPONSIVE_SHUTDOWN_LIMIT_S / 2),
+                            )
                             break
                         next_probe = time.monotonic() + 1
                     time.sleep(0.25)
             except KeyboardInterrupt:
                 manual_stop = True
+                stop.requested = True
                 # 健康故障回收期间人工停止不能重新开始长时间业务等待。
                 if not health_failed:
                     assert process.stdin is not None
                     process.stdin.close()
                     try:
-                        process.wait(timeout=OUTER_SHUTDOWN_LIMIT_S)
-                    except (KeyboardInterrupt, subprocess.TimeoutExpired):
-                        tree.terminate()
-                        process.wait(timeout=5)
+                        stop.wait_for_exit(process, OUTER_SHUTDOWN_LIMIT_S)
+                    except KeyboardInterrupt:
+                        stop.force = True
             budget.ended()
         finally:
             if process.stdin is not None and not process.stdin.closed:
@@ -1387,11 +1413,15 @@ def _run_service(command: list[str], *, env: dict[str, str], cwd: str) -> int:
                         break
                     except KeyboardInterrupt:
                         manual_stop = True
+            if relay is not None and relay.ident is not None:
+                relay.join(timeout=2)
+                if relay.is_alive():
+                    raise RuntimeError("服务输出转发线程未退出")
         code = process.returncode
         if code == MANUAL_STOP_FAILED_EXIT:
             print("[ERROR] 人工关闭期间后台收尾失败，已停止自动恢复，请检查服务日志。")
             return 1
-        if manual_stop:
+        if manual_stop or stop.requested:
             return code if code is not None and code >= 0 else 130
         if health_failed and code == 0:
             code = 1
@@ -1406,7 +1436,10 @@ def _run_service(command: list[str], *, env: dict[str, str], cwd: str) -> int:
             return code if code is not None and code > 0 else 1
         print(f"[WARNING] 服务异常退出，{delay:g} 秒后恢复，第 {budget.failures} 次。")
         try:
-            time.sleep(delay)
+            while delay > 0 and not stop.requested:
+                interval = min(delay, 1.0)
+                time.sleep(interval)
+                delay -= interval
         except KeyboardInterrupt:
             return 130
 
