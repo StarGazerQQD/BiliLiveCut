@@ -10,6 +10,7 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +39,9 @@ from app.db.entities import (
     SegmentTask,
     TaskStatus,
 )
+from app.db.notifications import log_after_commit
 from app.db.session import get_session
+from app.notify.webhook import notify_clip_complete
 from app.pipeline.approval import render_approval_error
 from app.pipeline.lease import LeaseLostError, TaskLease, approved_task_candidate, still_owns_lease
 from app.pipeline.render_checkpoint import (
@@ -205,6 +208,8 @@ def _clip_for_variant(db: Session, variant: ClipVariant, candidate_id: int, medi
         )
         db.add(clip)
         db.flush()
+        # 新登记和断点恢复共用此处，复用已登记的成片无需再次提醒。
+        log_after_commit(db, partial(notify_clip_complete, candidate_id, clip.file_path, media.facts.duration))
     if clip.status == ClipStatus.REJECTED:
         raise ValueError("成片已被拒绝")
     if clip.cover_path is None and variant.cover_path and resolve_storage_path(variant.cover_path).is_file():

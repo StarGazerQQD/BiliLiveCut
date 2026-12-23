@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -191,7 +192,9 @@ def seed_render(tmp_path: Path) -> tuple[TaskLease, dict[str, Any]]:
     return lease, result
 
 
-def test_render_and_reuse_reference_actual_final_clip(temp_db: None, tmp_path: Path) -> None:
+def test_render_and_reuse_reference_actual_final_clip(
+    temp_db: None, tmp_path: Path, completion_messages: Callable[[], list[str]]
+) -> None:
     lease, result = seed_render(tmp_path)
     render.commit_render(lease, result, 1)
     with get_session() as db:
@@ -216,6 +219,9 @@ def test_render_and_reuse_reference_actual_final_clip(temp_db: None, tmp_path: P
         assert len(db.exec(select(FinalClip)).all()) == 2
         assert content_hash(db.get(FinalClip, clip_id).cover_path) == result["cover_hash"]
     assert not Path(result["temp_path"]).exists() and not Path(result["cover_path"]).exists()
+    (message,) = completion_messages()
+    assert f"切片完成 #cand{result['candidate_id']}" in message
+    assert Path(clip.file_path).name in message
 
 
 @pytest.mark.parametrize("interrupted", [False, True])
@@ -306,7 +312,9 @@ def test_wrong_clip_cannot_prepare_upload(temp_db: None, tmp_path: Path) -> None
     assert "来源不一致" in prepared["error"] and not prepared.get("ready")
 
 
-def test_recovered_variant_creates_clip_and_updates_candidate(temp_db: None, tmp_path: Path) -> None:
+def test_recovered_variant_creates_clip_and_updates_candidate(
+    temp_db: None, tmp_path: Path, completion_messages: Callable[[], list[str]]
+) -> None:
     lease, result = seed_render(tmp_path)
     media = tmp_path / "recovered.mp4"
     media.write_bytes(Path(result["temp_path"]).read_bytes())
@@ -332,6 +340,8 @@ def test_recovered_variant_creates_clip_and_updates_candidate(temp_db: None, tmp
         task = db.get(SegmentTask, lease.task_id)
         assert db.get(FinalClip, task.clip_id).file_path == str(media)
         assert db.get(FinalClip, task.clip_id).cover_path == str(cover)
+    (message,) = completion_messages()
+    assert media.name in message
 
 
 @pytest.mark.parametrize("during_cover", [False, True])
@@ -409,6 +419,7 @@ def test_uncertain_database_commit_checks_actual_pair_references(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     committed: bool,
+    completion_messages: Callable[[], list[str]],
 ) -> None:
     from sqlmodel import Session
 
@@ -429,6 +440,7 @@ def test_uncertain_database_commit_checks_actual_pair_references(
     monkeypatch.setattr(Session, "commit", commit)
     with pytest.raises(SQLAlchemyError):
         render.commit_render(lease, result, 1)
+    assert len(completion_messages()) == int(committed)
     with get_session() as db:
         clip = db.exec(select(FinalClip).where(FinalClip.candidate_id == result["candidate_id"])).first()
         variant = db.exec(select(ClipVariant)).one()

@@ -89,8 +89,12 @@ def _enqueue(key: str, deliver: Callable[[], bool]) -> bool:
             return False
         if _executor is None:
             _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="blc-notify")
+        try:
+            future = _executor.submit(deliver)
+        except RuntimeError:
+            logger.warning("运行提醒线程无法接受投递，已提交的业务结果不受影响")
+            return False
         _pending.add(key)
-        future = _executor.submit(deliver)
 
     def finished(result: Future[bool]) -> None:
         with _lock:
