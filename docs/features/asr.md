@@ -128,6 +128,8 @@ python scripts/check_local_asr.py --audio <本地媒体> --models-dir <模型目
 
 ## OpenAI 兼容远程转写
 
+切换到本地引擎后，上次选择的远程路由 ID 会保留，模型管理页解除该路由的使用限制。删除或停用它不会阻止本地转写启动。再次切换到远程转写时，需选择仍可用的路由，或清空选择并填写独立服务配置。
+
 在「模型连接与业务路由」保存远程语音转写路由，然后到「设置中心 → ASR」选择该路由，并将主引擎切换为 `openai_compatible` 后保存。也可将路由留空，继续填写独立的远程转写基础地址、模型 ID 和密钥。默认继续使用本地 Fun-ASR-Nano。基础地址包含服务需要的 `/v1` 等前缀，程序追加 `/audio/transcriptions`；不接受 URL 凭据、查询参数和重定向。本机 HTTP 服务可不填密钥，公网服务使用 HTTPS。模型 ID 由服务提供方确定，程序不替换或猜测模型名称。只添加远程路由不会自动上传音频。
 
 远程转写独立于 LLM 服务商：选择它会将标准化音频上传到所配服务。默认 `json` 接收正文，字幕使用明确的估算时间；仅在服务支持时选择 `verbose_json`，同时请求词与句的时间戳。程序校验时间戳范围、顺序、句段不重叠、响应格式、单块 2 MiB 及整次任务累计 8 MiB 响应上限，不把服务未提供的置信度当作零或满分。接口格式参考 [OpenAI 官方转写接口](https://developers.openai.com/api/reference/resources/audio/subresources/transcriptions/methods/create)。

@@ -208,6 +208,10 @@ def _core(db: Session) -> tuple[Settings, int]:
     return core, revision
 
 
+def _active_asr_route(core: Settings) -> str:
+    return core.asr_remote_route_id if core.asr_primary == "openai_compatible" else ""
+
+
 def _view(
     config: ModelConfiguration,
     core: Settings,
@@ -220,7 +224,7 @@ def _view(
     return ModelConfigurationView(
         revision=revision,
         source="legacy" if legacy else "routes",
-        asr_selection=core.asr_remote_route_id,
+        asr_selection=_active_asr_route(core),
         model_capacities=list(MODEL_CAPACITIES),
         probe_diagnostics=diagnostics or [],
         connections=[
@@ -375,7 +379,7 @@ def save_model_configuration(change: ModelConfigurationChange) -> ModelConfigura
             {item.id: (item.base_url, item.api_key, item.enabled) for item in merged.connections},
             revision,
         )
-        _validate_selection(merged, core.asr_remote_route_id)
+        _validate_selection(merged, _active_asr_route(core))
         _invalidate_probe_diagnostics(db, previous, merged)
         row = db.get(AppSetting, MODEL_CONFIGURATION_KEY) or AppSetting(key=MODEL_CONFIGURATION_KEY, value="")
         row.value = merged.model_dump_json()
@@ -420,9 +424,9 @@ def _validate_selection(config: ModelConfiguration | None, selected: str) -> tup
 
 
 def validate_asr_selection(db: Session, core: Settings) -> None:
-    """配置事务提交前验证远程转写选择，不允许留下不可用的引用。"""
+    """校验模型目录及当前使用的路由，切回本地后允许保留上次的远程选择。"""
     value = _stored(db, MODEL_CONFIGURATION_KEY)
-    _validate_selection(_parse(value) if value else None, core.asr_remote_route_id)
+    _validate_selection(_parse(value) if value else None, _active_asr_route(core))
 
 
 def asr_worker_settings() -> dict[str, object]:

@@ -231,6 +231,29 @@ def test_competing_catalog_writes_cannot_overwrite_rotated_credentials(temp_db: 
     assert model_configuration_view().revision == 2
 
 
+@pytest.mark.parametrize("primary", ["funasr_nano", "qwen3_asr"])
+def test_local_asr_can_remove_previous_route_and_restart(temp_db: None, primary: str) -> None:
+    from app.db.session import init_db
+
+    save_model_configuration(change())
+    save_configuration(
+        ConfigurationChange(values={"asr_remote_route_id": "remote", "asr_primary": "openai_compatible"})
+    )
+    save_configuration(ConfigurationChange(values={"asr_primary": primary}))
+    previous = model_configuration_view()
+    assert previous.asr_selection == ""
+    candidate = change(previous.revision)
+    candidate.routes = [route for route in candidate.routes if route.capability != "asr"]
+    saved = save_model_configuration(candidate)
+    init_db()
+    assert settings.asr_remote_route_id == "remote"
+    assert not any(key.startswith("asr_remote_") for key in asr_worker_settings())
+    with pytest.raises(ValueError, match="远程转写路由不存在"):
+        save_configuration(ConfigurationChange(values={"asr_primary": "openai_compatible"}))
+    assert settings.asr_primary == primary
+    assert model_configuration_view().revision == saved.revision
+
+
 @pytest.mark.parametrize("invalid", ["missing-reference", "duplicate-connection", "duplicate-route", "selected-asr"])
 def test_invalid_catalog_preserves_entire_previous_version(temp_db: None, invalid: str) -> None:
     save_model_configuration(change())
