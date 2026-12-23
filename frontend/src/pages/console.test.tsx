@@ -9,6 +9,7 @@ import { clearDrafts, hasDrafts } from "@/lib/drafts";
 import { PasswordButton } from "@/components/shell";
 import { FormDialog } from "@/components/workbench";
 import NotificationsPage from "./notifications";
+import ConfigurationPage from "./configuration";
 import { PluginSettingsPage } from "./admin/plugins-page";
 import { TemplatesPage } from "./admin/templates-page";
 import { ReviewPage } from "./review";
@@ -219,6 +220,64 @@ it("clears only optional configured plugin secrets with explicit null", async ()
   );
   await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
   expect(writes).toEqual([{ values: { fixed: "", other: null } }]);
+});
+
+it("keeps unrelated configuration updates and asks before overwriting a changed field", async () => {
+  let revision = 1;
+  const writes: unknown[] = [];
+  await openPage(<ConfigurationPage />, (path, init) => {
+    if (path !== "/api/settings/configuration") return Response.json({});
+    if (init?.method === "PATCH") {
+      writes.push(JSON.parse(String(init.body)));
+      if (revision === 2) {
+        revision = 3;
+        return Response.json({ detail: "配置变更" }, { status: 409 });
+      }
+    }
+    return Response.json({
+      revision,
+      fields: [
+        {
+          key: "segment_duration_s",
+          label: "分段时长",
+          group: "recording",
+          type: "integer",
+          value: revision === 3 ? 120 : 60,
+        },
+        {
+          key: "live_poll_interval_s",
+          label: "轮询间隔",
+          group: "recording",
+          type: "integer",
+          value: revision === 1 ? 5 : 8,
+        },
+      ],
+    });
+  });
+  const input = await screen.findByLabelText(/分段时长/);
+  await userEvent.clear(input);
+  await userEvent.type(input, "90");
+  revision = 2;
+  await userEvent.click(screen.getByText("读取最新配置"));
+  await waitFor(() => expect(screen.getByLabelText(/轮询间隔/)).toHaveValue(8));
+  const save = screen.getByRole("button", { name: "保存修改" });
+  await userEvent.click(save);
+  expect(writes).toEqual([
+    { revision: 2, values: { segment_duration_s: 90 }, reset: [], clear: [] },
+  ]);
+  await userEvent.click(await screen.findByText("读取最新值并核对"));
+  expect(await screen.findByText(/分段时长.*120/)).toBeInTheDocument();
+  expect(input).toHaveValue(90);
+  expect(save).toBeDisabled();
+  await userEvent.click(screen.getByText("已核对最新值，保留我的修改"));
+  await userEvent.click(save);
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toEqual({
+    revision: 3,
+    values: { segment_duration_s: 90 },
+    reset: [],
+    clear: [],
+  });
 });
 
 it("protects chapter edits before changing the event list", async () => {
