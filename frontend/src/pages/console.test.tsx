@@ -5,7 +5,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { refreshAuth } from "@/api/auth";
-import { clearDrafts } from "@/lib/drafts";
+import { clearDrafts, hasDrafts } from "@/lib/drafts";
+import { PasswordButton } from "@/components/shell";
 import NotificationsPage from "./notifications";
 import { PluginSettingsPage } from "./admin/plugins-page";
 import { TemplatesPage } from "./admin/templates-page";
@@ -114,6 +115,22 @@ it("reloads conflicting notification settings without losing edits or silently c
       })),
     ),
   );
+});
+
+it("never adds either admin password to global drafts and clears them on close", async () => {
+  await openPage(<PasswordButton />, () => Response.json({}));
+  const trigger = screen.getByRole("button", { name: "修改后台密码" });
+  await userEvent.click(trigger);
+  await userEvent.type(screen.getByLabelText(/当前密码/), "oldValue");
+  await userEvent.type(screen.getByLabelText(/新密码/), "replacementValue");
+  expect(hasDrafts()).toBe(false);
+  await userEvent.keyboard("{Escape}");
+  await userEvent.click(trigger);
+  expect(screen.getByLabelText(/当前密码/)).toHaveValue("");
+  expect(screen.getByLabelText(/新密码/)).toHaveValue("");
+  await userEvent.type(screen.getByLabelText(/当前密码/), "another");
+  await userEvent.click(screen.getByRole("button", { name: "放弃修改" }));
+  expect(screen.getByLabelText(/当前密码/)).toHaveValue("");
 });
 
 it("clears only optional configured plugin secrets with explicit null", async () => {

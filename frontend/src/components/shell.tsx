@@ -532,7 +532,7 @@ export function PasswordButton() {
     <FormDialog
       id="admin-password"
       title="修改后台密码"
-      description="修改后所有旧会话会退出，需要使用新密码重新登录。"
+      description="关闭弹窗会清空密码输入。修改后所有旧会话会退出，需要使用新密码重新登录。"
       trigger={<Button variant="outline">修改后台密码</Button>}
       fields={[
         {
