@@ -425,7 +425,7 @@ def test_prepare_venv_rebuilds_when_interpreter_home_is_missing(
 
     monkeypatch.setattr(launcher_module, "_python_version", lambda python: versions.get(python))
     monkeypatch.setattr(launcher_module, "_find_portable_python", lambda _root: portable_python)
-    monkeypatch.setattr(launcher_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(launcher_module, "_run_setup", fake_run)
 
     assert launcher_module.prepare_venv(tmp_path) == venv_python
     assert venv_python.read_bytes() == b"rebuilt"
@@ -466,7 +466,7 @@ def test_prepare_venv_rebuilds_incomplete_or_unreadable_managed_environment(
 
     monkeypatch.setattr(launcher_module, "_python_version", lambda python: versions.get(python))
     monkeypatch.setattr(launcher_module, "_find_portable_python", lambda _root: portable_python)
-    monkeypatch.setattr(launcher_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(launcher_module, "_run_setup", fake_run)
 
     assert launcher_module.prepare_venv(tmp_path) == venv_python
     assert venv_python.read_bytes() == b"rebuilt"

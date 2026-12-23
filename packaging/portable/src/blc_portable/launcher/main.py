@@ -323,6 +323,25 @@ def _managed_venv_metadata_valid(
     return expected_version is None or parsed_version == expected_version
 
 
+def _run_setup(
+    command: list[str], *, env: dict[str, str], timeout: float, check: bool = False
+) -> subprocess.CompletedProcess[str]:
+    """在受管进程树中执行环境安装，保留超时与安装错误。"""
+    from app.core.process_spawn import spawn_owned
+
+    child, tree = spawn_owned(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    with child:
+        try:
+            stdout, stderr = child.communicate(timeout=timeout)
+        finally:
+            tree.terminate()
+            child.wait(timeout=5)
+    result = subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
+    if check:
+        result.check_returncode()
+    return result
+
+
 def prepare_venv(app_root: Path) -> Path:
     """Prepare the application-managed virtual environment.
 
@@ -387,7 +406,7 @@ def prepare_venv(app_root: Path) -> Path:
     print("  creating venv...")
     command = [str(system_py), "-m", "venv", str(venv_dir)]
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=120, env=_python_environment())
+        result = _run_setup(command, timeout=120, env=_python_environment())
     except (OSError, subprocess.SubprocessError) as exc:
         if venv_dir.exists():
             _remove_managed_venv(app_root, venv_dir)
@@ -678,10 +697,8 @@ def install_dependencies(
     # Read installed metadata: pip freeze records direct wheel URLs instead of versions.
     # pip list includes bootstrap tools and preserves CUDA local-version suffixes.
     try:
-        raw_inventory = subprocess.run(
+        raw_inventory = _run_setup(
             [str(venv_python), "-m", "pip", "list", "--format=json"],
-            capture_output=True,
-            text=True,
             timeout=30,
             check=True,
             env=_python_environment(),
@@ -747,7 +764,7 @@ def install_dependencies(
         if selected_runtime != "cpu" and not offline:
             print("  CUDA wheels: official hash-locked URLs; other Full dependencies remain in the local wheelhouse")
         with install_lock(lock_file, selected_runtime, app_root, offline=offline) as requirements:
-            subprocess.run(
+            _run_setup(
                 [
                     str(venv_python),
                     "-m",
@@ -760,8 +777,6 @@ def install_dependencies(
                 ]
                 + install_source_flags,
                 check=True,
-                capture_output=True,
-                text=True,
                 timeout=1800 if selected_runtime != "cpu" else 600,
                 env=_python_environment(),
             )

@@ -178,6 +178,7 @@ def test_selected_gpu_restart_does_not_reinstall_cpu(
         return subprocess.CompletedProcess(args, 0, stdout=output, stderr="")
 
     monkeypatch.setattr(main.subprocess, "run", run)
+    monkeypatch.setattr(main, "_run_setup", run)
     main.install_dependencies(Path("python.exe"), tmp_path, source_dir=REPO)
     assert not any("install" in args for args in commands)
     assert any("check" in args for args in commands)
@@ -198,6 +199,7 @@ def test_invalid_inventory_cannot_trigger_cpu_replacement(
         return subprocess.CompletedProcess(args, 0, stdout=inventory, stderr="")
 
     monkeypatch.setattr(main.subprocess, "run", run)
+    monkeypatch.setattr(main, "_run_setup", run)
     with pytest.raises(RuntimeError, match="refusing to overwrite"):
         main.install_dependencies(Path("python.exe"), tmp_path)
     assert not any("install" in args for args in commands)
@@ -230,6 +232,7 @@ def test_gpu_preflight_failure_does_not_commit_new_choice(
         return subprocess.CompletedProcess(args, 0, stdout=output, stderr="")
 
     monkeypatch.setattr(main.subprocess, "run", run)
+    monkeypatch.setattr(main, "_run_setup", run)
     with pytest.raises(subprocess.CalledProcessError):
         main.install_dependencies(Path("python.exe"), tmp_path, source_dir=REPO, torch_runtime="cu126")
     assert runtime.load_torch_runtime(tmp_path) == "cpu"
@@ -263,6 +266,7 @@ def test_offline_missing_gpu_wheels_stop_before_pip_install(
         )
 
     monkeypatch.setattr(main.subprocess, "run", run)
+    monkeypatch.setattr(main, "_run_setup", run)
     with pytest.raises(RuntimeError, match="离线 CUDA 安装缺少"):
         main.install_dependencies(Path("python.exe"), tmp_path, torch_runtime="cu126")
     assert not any("install" in args for args in commands)
@@ -380,6 +384,7 @@ def test_missing_selected_cuda_package_is_installed(
         )
 
     monkeypatch.setattr(main.subprocess, "run", run)
+    monkeypatch.setattr(main, "_run_setup", run)
     main.install_dependencies(Path("python.exe"), tmp_path, source_dir=REPO, torch_runtime="cu130")
     assert len(installs) == 1 and f"{missing} @ file:" in installs[0]
 
