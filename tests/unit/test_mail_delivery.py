@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import smtplib
+import socket
 import threading
 from dataclasses import replace
 from email import policy
@@ -16,8 +17,9 @@ from app.core.configuration import ConfigurationChange, save_configuration
 from app.notify import mail
 
 
-def test_plain_smtp_uses_real_loopback_transport():
+def test_plain_smtp_uses_real_loopback_transport(monkeypatch: pytest.MonkeyPatch) -> None:
     recipients, messages = [], []
+    greetings: list[str] = []
 
     class Handler(StreamRequestHandler):
         def handle(self):
@@ -25,6 +27,7 @@ def test_plain_smtp_uses_real_loopback_transport():
             while line := self.rfile.readline():
                 command = line.decode().strip()
                 if command.upper().startswith("EHLO"):
+                    greetings.append(command)
                     self.wfile.write(b"250 test\r\n")
                 elif command.upper().startswith("MAIL"):
                     self.wfile.write(b"250 OK\r\n")
@@ -43,6 +46,7 @@ def test_plain_smtp_uses_real_loopback_transport():
                     return
 
     with ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
+        monkeypatch.setattr(socket, "getfqdn", lambda: pytest.fail("SMTP 不应反查本机域名"))
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
@@ -53,6 +57,7 @@ def test_plain_smtp_uses_real_loopback_transport():
         finally:
             server.shutdown()
             thread.join(5)
+    assert [command.casefold() for command in greetings] == ["ehlo localhost"]
     assert len(recipients) == 1
     command, address = recipients[0].split(":", 1)
     assert command.casefold() == "rcpt to"
@@ -62,11 +67,12 @@ def test_plain_smtp_uses_real_loopback_transport():
 
 
 @pytest.mark.parametrize("security", ["ssl", "starttls", "plain"])
-def test_smtp_security_and_explicit_recipient(monkeypatch, security):
+def test_smtp_security_and_explicit_recipient(monkeypatch: pytest.MonkeyPatch, security: str) -> None:
     calls = []
 
     class SMTP:
-        def __init__(self, host, port, **kwargs):
+        def __init__(self, host: str, port: int, **kwargs: object) -> None:
+            assert kwargs["local_hostname"] == "localhost"
             calls.append(("connect", host, port, "context" in kwargs))
 
         def ehlo(self):
