@@ -133,7 +133,7 @@ def cmd_check(
 @click.option(
     "--pipeline/--no-pipeline",
     default=None,
-    help="覆盖录制实时转写/高光分析默认值；未指定时读取运行时开关或 RECORDING_PIPELINE_ENABLED",
+    help="启用时启动共享任务队列，处理录制分析和已有待办任务。默认读取运行时开关或 RECORDING_PIPELINE_ENABLED",
     show_default=True,
 )
 @click.option(
@@ -221,6 +221,13 @@ def cmd_record(
             Service("recording_settlement", settlement.start, finish_recording, settlement.request_stop),
             Service("recording_configuration", partial(run_sync, prepare_room)),
         ]
+        if pipeline_enabled:
+            from app.analysis.llm import close_clients
+            from app.pipeline.task_worker import get_worker
+
+            worker = get_worker()
+            services.insert(0, Service("model_connections", stop=partial(run_sync, close_clients)))
+            services.append(Service("worker", worker.start, worker.stop, worker.request_stop))
         supervisor = Supervisor(
             services, shutdown_event.set, shutdown_timeout_s=lambda: settings.worker_shutdown_timeout_seconds
         )

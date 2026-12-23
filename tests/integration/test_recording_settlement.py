@@ -438,6 +438,73 @@ def test_cli_record_preserves_room_switch_during_and_after_recording(
     ServiceOwnership(tmp_path, engine).release()
 
 
+@pytest.mark.parametrize("pipeline", [True, False])
+def test_cli_only_runs_worker_for_pipeline_and_drains_it_on_exit(
+    runtime: RuntimeSource, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, video: Path, pipeline: bool
+) -> None:
+    from click.testing import CliRunner
+
+    from app import cli
+    from app.db.entities import SegmentTask, TaskStatus
+    from app.db.service_ownership import ServiceOwnership
+    from app.db.session import engine
+    from app.pipeline.task_worker import get_worker
+    from app.plugins.manager import PluginManager
+    from app.sources.rooms import register_room
+    from tests.integration.test_recording_progress import _ACTOR
+
+    room = asyncio.run(register_room("123", True, "external"))
+    manager = PluginManager(tmp_path / "plugins", registry=source_registry)
+    monkeypatch.setattr("app.plugins.runtime.plugin_manager", manager)
+    monkeypatch.setattr(cli, "setup_logging", lambda: None)
+    monkeypatch.setattr("app.core.osutil.open_path", lambda path: None)
+    monkeypatch.setattr(settings, "recording_stream_race_parallel", 1)
+    monkeypatch.setattr(settings, "reconnect_max_backoff_s", 1)
+    # 通过真实磁盘保护让任务留在排队状态，不启动推理。
+    monkeypatch.setattr(settings, "low_disk_threshold_gb", 100_000_000.0)
+    worker = get_worker()
+    spawn = asyncio.create_subprocess_exec
+    observations: list[tuple[bool, str | None]] = []
+    monitors: list[asyncio.Task[None]] = []
+
+    def read_state() -> tuple[bool, str | None]:
+        with get_session() as db:
+            return db.exec(select(RawSegment.id)).first() is not None, db.exec(select(SegmentTask.stage)).first()
+
+    async def stop_source_after_progress(process: asyncio.subprocess.Process) -> None:
+        try:
+            async with asyncio.timeout(15):
+                while True:
+                    registered, stage = await asyncio.to_thread(read_state)
+                    if registered and (not pipeline or stage == TaskStatus.QUEUED_FOR_ANALYSIS):
+                        observations.append((worker._running, stage))
+                        return
+                    await asyncio.sleep(0.05)
+        finally:
+            assert process.stdin is not None
+            process.stdin.write(b"q\n")
+            await process.stdin.drain()
+
+    async def launch(*args: str, **options: object) -> asyncio.subprocess.Process:
+        listing = args[args.index("-segment_list") + 1]
+        command = [sys.executable, "-c", _ACTOR, "stable", "2", listing, args[-1], str(video)]
+        if os.name != "nt":
+            command = [*args[:7], sys.executable, *command]
+        process = await spawn(*command, **options)
+        runtime.stream_failure = SourceUnavailable("测试外部来源已结束")
+        monitors.append(asyncio.create_task(stop_source_after_progress(process)))
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    result = CliRunner().invoke(cli.app, ["record", str(room.id), "--pipeline" if pipeline else "--no-pipeline"])
+    assert result.exit_code == 0, result.output
+    assert len(monitors) == 1
+    monitors[0].result()
+    assert observations == [(pipeline, TaskStatus.QUEUED_FOR_ANALYSIS if pipeline else None)]
+    assert not worker._running and all(task.done() for task in worker._executions())
+    ServiceOwnership(tmp_path, engine).release()
+
+
 def test_cli_restores_old_session_before_activating_new_recording(
     runtime: RuntimeSource,
     monkeypatch: pytest.MonkeyPatch,
