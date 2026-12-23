@@ -429,6 +429,32 @@ def test_clean_main_and_subtitled_counterpart_share_covering_segments(
             assert max(pixels[: 320 * 120]) > 150 and max(pixels[320 * 120 :]) < 150
         duration = 2 + int(with_intro) + int(with_outro)
         assert counterpart.duration_s == pytest.approx(duration, abs=0.15)
+        if with_intro and not with_outro:
+            # 25 帧片头接 30 帧正文，逐个复核实际展示时间，不能靠补音或复制尾帧通过。
+            outputs = [clip_path, *(resolve_storage_path(v.file_path) for v in db.exec(select(ClipVariant)).all())]
+            for path in outputs:
+                packets = subprocess.run(
+                    [
+                        settings.ffprobe_path,
+                        "-v",
+                        "error",
+                        "-select_streams",
+                        "v:0",
+                        "-show_entries",
+                        "packet=pts_time:stream=duration",
+                        "-of",
+                        "json",
+                        str(path),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    timeout=30,
+                )
+                probe = json.loads(packets.stdout)
+                times = sorted(float(row["pts_time"]) for row in probe["packets"])
+                expected = [i / 25 for i in range(25)] + [1 + i / 15 for i in range(30)]
+                assert times == pytest.approx(expected, abs=0.001)
+                assert float(probe["streams"][0]["duration"]) >= 2.9
         if with_outro:
             assert _bright_pixels(counterpart_path, duration - 0.5) > 20
             # 48 像素字号的片尾在 4:3 成片上仍应清晰，避免先画到宽屏卡片再整体缩小。

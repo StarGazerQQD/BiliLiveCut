@@ -1424,6 +1424,15 @@ def _clip_input(
     return cmd, True, ";".join(chains), size
 
 
+def _title_timing_args(options: ClipOptions) -> list[str]:
+    # 标题卡和正文可使用不同帧率。显式保留展示时间，避免按片头帧率取整。
+    args = ["-fps_mode", "vfr"]
+    if options.video_encoder == "cpu":
+        # 旧版 MP4 封装器在混合帧率和 B 帧重排时可能低估视频轨的尾帧时间。
+        args += ["-enc_time_base:v", "1:90000", "-bf:v", "0"]
+    return args
+
+
 def _single_clip_input(
     concat_list: Path,
     options: ClipOptions,
@@ -1450,8 +1459,7 @@ def _single_clip_input(
             "[cv0]",
             "-map",
             "[ca0]",
-            "-fps_mode",
-            "vfr",
+            *_title_timing_args(options),
             "-t",
             f"{cards.total(duration):.6f}",
         ]
@@ -1582,7 +1590,7 @@ def _render_variants_single_pass(
         prefix = "c" if cards else ""
         cmd += ["-map", f"[{prefix}v{idx}]"]
         if cards:
-            cmd += ["-fps_mode", "vfr"]
+            cmd += _title_timing_args(var_opts)
         if has_audio or cards:
             cmd += ["-map", f"[{prefix}a{idx}]", "-c:a", "aac", "-b:a", spec.audio_bitrate]
         else:

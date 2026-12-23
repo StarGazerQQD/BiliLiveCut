@@ -155,7 +155,7 @@ def render_input_fingerprint(db: Session, task: SegmentTask, options: ClipOption
     cards = title_card_inputs(db, candidate)
     if cards is not None:
         template, variables = cards
-        data["title_cards"] = {"render_version": 4, "template": _snapshot(template), "variables": variables}
+        data["title_cards"] = {"render_version": 5, "template": _snapshot(template), "variables": variables}
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
 
 
