@@ -182,8 +182,10 @@ class Plugin(BasePlugin):
     assert feedback_fallback.delivered is False
     assert feedback_fallback.error == "RuntimeError: 反馈故障"
 
-    assert "scorer_impl" in sys.modules
+    assert "_bililivecut_plugin_scorer.scorer_impl" in sys.modules
+    assert "scorer_impl" not in sys.modules
     await manager.stop()
+    assert "_bililivecut_plugin_scorer.scorer_impl" not in sys.modules
     assert "scorer_impl" not in sys.modules
 
 

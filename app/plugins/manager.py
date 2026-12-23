@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
+import importlib
 import inspect
 import json
 import math
 import re
-import stat
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -41,6 +40,7 @@ from app.plugins.highlight import (
     HighlightScoringRequest,
     HighlightScoringResult,
 )
+from app.plugins.imports import PluginImports, redirected
 from app.plugins.live_source import LiveSource, SourceError
 from app.sources.registry import SourceRegistry, source_registry
 
@@ -71,8 +71,7 @@ class _PluginRecord:
     enabled: bool = False
     instance: BiliLiveCutPlugin | None = None
     schema: tuple[PluginSetting, ...] = ()
-    module_name: str | None = None
-    module_names: tuple[str, ...] = ()
+    imports: PluginImports | None = None
     error: str | None = None
     hook_lock: Lock = field(default_factory=Lock)
     running_hooks: int = 0
@@ -92,6 +91,10 @@ class _PluginRecord:
                 self.running_hooks -= 1
 
     @property
+    def module_name(self) -> str | None:
+        return self.imports.name if self.imports is not None else None
+
+    @property
     def loaded(self) -> bool:
         return self.instance is not None
 
@@ -100,13 +103,6 @@ class _PluginRecord:
 class _Discovery:
     records: dict[str, _PluginRecord] = field(default_factory=dict)
     errors: list[dict[str, str]] = field(default_factory=list)
-
-
-def _redirected(path: Path) -> bool:
-    metadata = path.lstat()
-    return stat.S_ISLNK(metadata.st_mode) or bool(
-        getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-    )
 
 
 class PluginManager:
@@ -352,10 +348,10 @@ class PluginManager:
     def _read_manifest(directory: Path, root: Path) -> PluginManifest | str | None:
         """返回清单或可公开的检查提示，跳过没有常规清单文件的目录。"""
         try:
-            if _redirected(directory) or directory.resolve(strict=True).parent != root:
+            if redirected(directory) or directory.resolve(strict=True).parent != root:
                 return "插件目录不能使用符号链接或目录联接"
             manifest_path = directory / "plugin.json"
-            if not manifest_path.is_file() or _redirected(manifest_path):
+            if not manifest_path.is_file() or redirected(manifest_path):
                 return None
             if manifest_path.stat().st_size > _MAX_MANIFEST_BYTES:
                 return "plugin.json 超过 64 KiB"
@@ -389,8 +385,6 @@ class PluginManager:
         return manifest
 
     async def _activate(self, record: _PluginRecord) -> None:
-        module_name: str | None = None
-        module_names: tuple[str, ...] = ()
         instance: BiliLiveCutPlugin | None = None
         pending_sources: list[LiveSource] = []
         accepting_sources = True
@@ -401,7 +395,7 @@ class PluginManager:
             pending_sources.append(source)
 
         try:
-            instance, module_name, module_names = self._load_instance(record)
+            instance = self._load_instance(record)
             self._validate_capabilities(record, instance)
             schema = self._validate_schema(instance.settings_schema)
             outcome = instance.on_enable(self._context(record, register_source))
@@ -414,8 +408,6 @@ class PluginManager:
                 record.stopping = False
                 record.instance = instance
             record.schema = schema
-            record.module_name = module_name
-            record.module_names = module_names
             record.error = None
             logger.info("插件已启用: {} {}", record.manifest.id, record.manifest.version)
         except (Exception, asyncio.CancelledError) as exc:
@@ -454,9 +446,7 @@ class PluginManager:
                 record.manifest.version,
                 safe_exception_trace(exc, trusted_message=False),
             )
-            self._unload_modules(record.directory)
-            record.module_name = None
-            record.module_names = ()
+            self._unload_record(record)
             if isinstance(exc, asyncio.CancelledError):
                 raise
             if isinstance(exc, PluginError):
@@ -495,19 +485,26 @@ class PluginManager:
                 "插件 {} 停用钩子失败: {}", record.manifest.id, safe_exception_trace(exc, trusted_message=False)
             )
         finally:
-            self._unload_modules(record.directory)
-            record.module_name = None
-            record.module_names = ()
+            self._unload_record(record)
 
-    def _load_instance(self, record: _PluginRecord) -> tuple[BiliLiveCutPlugin, str, tuple[str, ...]]:
+    def _unload_record(self, record: _PluginRecord) -> None:
+        if record.imports is not None:
+            registered = record.imports in sys.meta_path
+            record.imports.close()
+            record.imports = None
+            # 兼容插件通过自有搜索路径加载的旧式共享命名空间。
+            if registered:
+                self._unload_modules(record.directory)
+
+    def _load_instance(self, record: _PluginRecord) -> BiliLiveCutPlugin:
         relative_path, _, symbol = record.manifest.entrypoint.partition(":")
         root = record.directory
-        if _redirected(root) or root.resolve(strict=True).parent != self.root:
+        if redirected(root) or root.resolve(strict=True).parent != self.root:
             raise PluginValidationError("插件目录已重定向")
         candidate = root
         for part in Path(relative_path).parts:
             candidate = candidate / part
-            if _redirected(candidate):
+            if redirected(candidate):
                 raise PluginValidationError("插件入口不能使用符号链接或目录联接")
         module_path = candidate.resolve(strict=True)
         try:
@@ -521,34 +518,13 @@ class PluginManager:
         # 标识必须以字母开头，额外的前导下划线将两种命名空间分开。
         suffix = "_" + plugin_id.encode("ascii").hex() if "_" in plugin_id else plugin_id.replace("-", "_")
         module_name = f"_bililivecut_plugin_{suffix}"
-        spec = importlib.util.spec_from_file_location(module_name, module_path)
-        if spec is None or spec.loader is None:
-            raise PluginValidationError("无法创建插件模块加载器")
-        module = importlib.util.module_from_spec(spec)
-        previous_modules = set(sys.modules)
-        sys.modules[module_name] = module
-        root_entry = str(root)
-        sys.path.insert(0, root_entry)
-        try:
-            self._execute_module(spec.loader, module)
-            factory = getattr(module, symbol)
-            instance = factory()
-        except Exception:
-            self._unload_modules(root)
-            raise
-        finally:
-            if sys.path and sys.path[0] == root_entry:
-                sys.path.pop(0)
-            else:
-                try:
-                    sys.path.remove(root_entry)
-                except ValueError:
-                    pass
-        module_names = self._module_names_from_root(root, previous_modules)
+        record.imports = PluginImports(module_name, root)
+        module = record.imports.load(module_path)
+        factory = getattr(module, symbol)
+        instance = factory()
         if not isinstance(instance, BiliLiveCutPlugin):
-            self._unload_modules(record.directory)
             raise PluginValidationError("入口对象不满足 BiliLiveCutPlugin 契约")
-        return cast(BiliLiveCutPlugin, instance), module_name, module_names
+        return cast(BiliLiveCutPlugin, instance)
 
     @staticmethod
     def _module_names_from_root(root: Path, previous_modules: set[str]) -> tuple[str, ...]:
@@ -584,7 +560,7 @@ class PluginManager:
     @classmethod
     def _unload_modules(cls, root: Path) -> None:
         """清除插件生命周期内加载的全部本地模块及其字节码缓存。"""
-        if root.exists() and (_redirected(root) or root.resolve() != root.absolute()):
+        if root.exists() and (redirected(root) or root.resolve() != root.absolute()):
             logger.warning("插件目录已重定向，跳过模块及缓存清理 {}", root.name)
             return
         root = root.resolve()
@@ -624,13 +600,6 @@ class PluginManager:
         )
         if conflict is not None:
             raise PluginStateError(f"高光评分提供者已启用: {conflict}")
-
-    @staticmethod
-    def _execute_module(loader: object, module: ModuleType) -> None:
-        exec_module = getattr(loader, "exec_module", None)
-        if not callable(exec_module):
-            raise PluginValidationError("插件模块加载器不支持 exec_module")
-        exec_module(module)
 
     @staticmethod
     def _validate_schema(raw_schema: object) -> tuple[PluginSetting, ...]:
