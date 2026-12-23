@@ -157,6 +157,8 @@ class Recorder:
         self.shutdown_requested = False
         self._writer: SessionWriter | None = None
         self._stop = asyncio.Event()
+        self._session_started_at: float | None = None
+        self._duration_limit_reached = False
         self._session_id: int | None = None
         self._storage_identity: str | None = None
         self._locations = RecordingStorage()
@@ -197,12 +199,22 @@ class Recorder:
         self._stop.set()
         self._update_session(status=SessionStatus.STOPPING)
 
+    def _remaining_duration(self) -> float:
+        limit = float(settings.recording_max_duration_s)
+        if self._session_started_at is None:
+            return limit
+        return max(0.0, limit - (time.monotonic() - self._session_started_at))
+
     def _stopping(self) -> bool:
         """应用关闭与房间停止共用停止闸门，关闭期间不能重新取流。"""
         from app.pipeline.lifecycle import shutdown_event
 
         if shutdown_event.is_set():
             self._stop.set()
+        elif not self._stop.is_set() and self._session_started_at is not None and self._remaining_duration() <= 0:
+            self._duration_limit_reached = True
+            self._stop.set()
+            logger.info("达到单场录制时长上限，正在收尾 room={} session={}", self.db_room_id, self._session_id)
         return self._stop.is_set()
 
     def force_stop(self) -> None:
@@ -320,6 +332,8 @@ class Recorder:
         cancelled = await wait_for_completion(creation)
         self._session_id = creation.result()
         begin_session_metadata(self._session_id)
+        # 从同一场次开始计时，重连和换源均不重置。取流、退避和进程停止共用此期限。
+        self._session_started_at = time.monotonic()
         metadata_task = asyncio.create_task(self._refresh_metadata_loop())
         failed: str | None = None
         try:
@@ -341,6 +355,7 @@ class Recorder:
             self._recording_action_required = True
             raise
         finally:
+            self._session_started_at = None
 
             async def cleanup() -> None:
                 metadata_task.cancel()
@@ -409,11 +424,15 @@ class Recorder:
                 break
             reconnect_budget.begin(time.monotonic())
             _, max_elapsed = self._reconnect_limits()
-            remaining = self._retry_delay(float(max_elapsed), reconnect_budget) if max_elapsed else None
+            remaining = self._remaining_duration()
+            if max_elapsed:
+                remaining = min(remaining, self._retry_delay(float(max_elapsed), reconnect_budget))
             try:
                 async with asyncio.timeout(remaining):
                     stream = await self._fetch_stream()
             except TimeoutError:
+                if self._stopping():
+                    break
                 self._source_error = "取流超过连续重连剩余期限"
                 stream = None
             if self._stopping():
@@ -1452,10 +1471,12 @@ class Recorder:
                 intents.finish(
                     db,
                     self._session_id,
-                    reason=error_message or status or "录制已结束",
+                    reason=error_message
+                    or ("达到单场录制时长上限" if self._duration_limit_reached else status or "录制已结束"),
                     blocked=self.recording_action_required or self.source_action_required,
                     cooldown=self.retry_budget_exhausted and not self.stop_requested,
-                    shutdown=shutdown_event.is_set() or self.shutdown_requested,
+                    shutdown=(shutdown_event.is_set() or self.shutdown_requested) and not self._duration_limit_reached,
+                    duration_limit_reached=self._duration_limit_reached,
                     cooldown_seconds=max(settings.reconnect_max_backoff_s, settings.live_poll_interval_s),
                 )
             if reconnected:
