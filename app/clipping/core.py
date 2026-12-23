@@ -41,6 +41,7 @@ from app.clipping.cover import export_clip_cover
 from app.clipping.danmaku import write_danmaku_ass
 from app.clipping.drafts import ClipDraft, input_fingerprint, publication, publish_draft, version_fingerprint
 from app.clipping.models import ClipOptions, validate_card_color
+from app.clipping.subtitles import break_settings, default_template, styled_subtitles
 from app.clipping.title_cards import title_card_inputs
 from app.core.cancellation import cancellation_requested
 from app.core.config import settings
@@ -667,6 +668,23 @@ def _resolve_variables(text: str, vars_dict: dict[str, str]) -> str:
 def _build_srt(
     segments: list[RawSegment], cut_offset: float, duration: float, snapshot: ApprovedSources | None = None
 ) -> str:
+    return _subtitle_content(segments, cut_offset, duration, snapshot, styled=False)[1]
+
+
+def _write_subtitles(
+    work_dir: Path, segments: list[RawSegment], cut_offset: float, duration: float, snapshot: ApprovedSources | None
+) -> Path | None:
+    name, text = _subtitle_content(segments, cut_offset, duration, snapshot, styled=True)
+    if not text:
+        return None
+    path = work_dir / name
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _subtitle_content(
+    segments: list[RawSegment], cut_offset: float, duration: float, snapshot: ApprovedSources | None, *, styled: bool
+) -> tuple[str, str]:
     """从转写构造剪辑相对字幕，无词级时间戳时按正文长度与片段时长估时。
 
     片段内时间戳相对各自起点(录制时 reset),需按片段在拼接流中的累计偏移换算,
@@ -675,7 +693,7 @@ def _build_srt(
     :param segments: 覆盖片段(按序)。
     :param cut_offset: 剪辑起点相对拼接流起点的偏移(秒)。
     :param duration: 剪辑时长(秒)。
-    :returns: SRT 文本(可能为空)。
+    :returns: 字幕文件名与文本，未选择模板时使用 SRT。
     """
     seg_ids = [s.id for s in segments if s.id is not None]
     with get_session() as db:
@@ -685,22 +703,8 @@ def _build_srt(
         else:
             by_seg = subtitle_rows(db, segments, snapshot)
 
-    # V0.1.8 P1.3:加载字幕模板断句配置。
-    max_chars = 14
-    min_ms = 800
-    max_ms = 5000
-    line_gap = 200
-    with get_session() as db:
-        from app.db.entities import SubtitleTemplate
-
-        tmpl = db.exec(
-            select(SubtitleTemplate).where(SubtitleTemplate.is_default == True)  # noqa: E712
-        ).first()
-        if tmpl:
-            max_chars = tmpl.max_chars_per_line
-            min_ms = tmpl.min_display_ms
-            max_ms = tmpl.max_display_ms
-            line_gap = tmpl.line_gap_ms
+        tmpl = default_template(db)
+    max_chars, min_ms, max_ms, line_gap = break_settings(tmpl)
 
     entries: list[tuple[float, float, str]] = []
     cumulative = 0.0
@@ -758,9 +762,12 @@ def _build_srt(
     if estimated:
         logger.info("字幕使用正文估时：部分转写无词级时间戳，字幕时间近似定位")
 
-    # 把词聚合成短句字幕(每约 N 个字或遇到停顿断行)。 V0.1.10: 使用加速版 SRT 组装。
-    return group_srt_blocks(
-        sorted(entries, key=lambda entry: entry[0]),
+    entries.sort(key=lambda entry: entry[0])
+    if styled and tmpl is not None:
+        family, _ = _resolve_font(tmpl.font_name)
+        return "sub.ass", styled_subtitles(tmpl, entries, duration, family)
+    return "sub.srt", group_srt_blocks(
+        entries,
         max_chars=max_chars,
         min_display_ms=min_ms,
         max_display_ms=max_ms,
@@ -885,10 +892,7 @@ def render_clip_to_file(
 
         srt_path: _P | None = None
         if options.subtitle:
-            srt_text = _build_srt(segments, cut_offset, duration, subtitle_snapshot)
-            if srt_text:
-                srt_path = work_dir / "sub.srt"
-                srt_path.write_text(srt_text, encoding="utf-8")
+            srt_path = _write_subtitles(work_dir, segments, cut_offset, duration, subtitle_snapshot)
 
         danmaku_path = _write_clip_danmaku(segments, resolved_start_ts, duration, options, work_dir)
         cards = _prepare_cards(candidate_id, work_dir)
@@ -1066,10 +1070,7 @@ def _prepare_clip(
 
         srt_path: Path | None = None
         if options.subtitle or render_variants:
-            srt_text = _build_srt(segments, cut_offset, duration, subtitle_snapshot)
-            if srt_text:
-                srt_path = work_dir / "sub.srt"
-                srt_path.write_text(srt_text, encoding="utf-8")
+            srt_path = _write_subtitles(work_dir, segments, cut_offset, duration, subtitle_snapshot)
 
         danmaku_path = _write_clip_danmaku(segments, resolved_start_ts, duration, options, work_dir)
         cards = _prepare_cards(candidate_id, work_dir)

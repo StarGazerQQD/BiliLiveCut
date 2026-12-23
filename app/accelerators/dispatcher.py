@@ -599,6 +599,9 @@ def detect_hotspot_ticks_soa(
     )
 
 
+group_subtitle_rows = _fallback_round2.group_subtitle_rows
+
+
 def group_srt_blocks(
     words: list[tuple[float, float, str]],
     max_chars: int = 14,
@@ -831,6 +834,7 @@ __all__ = [
     "get_repeat_backend",
     "grayscale_frame_metrics",
     "group_srt_blocks",
+    "group_subtitle_rows",
     "render_danmaku_ass_content",
     "require_native_backend",
     "robust_relative_uplift",

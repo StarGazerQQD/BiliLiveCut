@@ -1,12 +1,12 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
-import re
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator, model_validator
 
 from app.clipping.models import validate_card_color
+from app.clipping.subtitles import validate_ass_color, validate_ass_text
 
 PositiveInt = Annotated[int, Field(strict=True, gt=0)]
 NonNegativeInt = Annotated[int, Field(strict=True, ge=0)]
@@ -83,9 +83,7 @@ class SubtitleTemplateUpdate(TemplateUpdate):
     @classmethod
     def validate_ass_text(cls, value: str) -> str:
         """ASS 样式的文本列不能跨越列或行边界。"""
-        if "," in value or "\r" in value or "\n" in value:
-            raise ValueError("ASS 样式名称和字体不能包含逗号或换行")
-        return value
+        return validate_ass_text(value)
 
     @field_validator("bold", "italic", "underline", "strikeout")
     @classmethod
@@ -107,11 +105,7 @@ class SubtitleTemplateUpdate(TemplateUpdate):
     @classmethod
     def validate_ass_color(cls, value: str) -> str:
         """验证 ASS 颜色的十六进制及整数表示。"""
-        if re.fullmatch(r"&[Hh][0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?&?", value):
-            return value
-        if re.fullmatch(r"-?[0-9]+", value) and -(2**31) <= int(value) <= 2**32 - 1:
-            return value
-        raise ValueError("ASS 颜色必须为 ABGR 十六进制或有效的颜色整数")
+        return validate_ass_color(value)
 
     @model_validator(mode="after")
     def validate_display_interval(self) -> SubtitleTemplateUpdate:

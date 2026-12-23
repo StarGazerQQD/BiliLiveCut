@@ -356,12 +356,28 @@ def group_srt_blocks(
     *,
     duration_s: float | None = None,
 ) -> str:
-    """把词级条目聚合成 SRT 字幕块 — V0.1.10 优化版。
+    """按同一断句和时间边界规则生成 SRT 字幕块。"""
+    rows = group_subtitle_rows(words, max_chars, min_display_ms, max_display_ms, line_gap_ms, duration_s=duration_s)
+    if duration_s is None:
+        return "\n".join(f"{i}\n{_fmt_time(s)} --> {_fmt_time(e)}\n{text}\n" for i, (s, e, text) in enumerate(rows, 1))
+    return "\n".join(
+        f"{i}\n{_fmt_milliseconds(round(s * 1000))} --> {_fmt_milliseconds(round(e * 1000))}\n{text}\n"
+        for i, (s, e, text) in enumerate(rows, 1)
+    )
 
-    优化: 单遍聚合 + 手动 fmt,避免 Python divmod+f-string 热点。
-    """
+
+def group_subtitle_rows(
+    words: list[tuple[float, float, str]],
+    max_chars: int,
+    min_display_ms: int,
+    max_display_ms: int,
+    line_gap_ms: int,
+    *,
+    duration_s: float | None,
+) -> list[tuple[float, float, str]]:
+    """将词级条目聚合为起止秒和正文，指定时长时限制到下一句和片尾。"""
     if not words:
-        return ""
+        return []
 
     bs: list[float] = []  # blocks_start
     be: list[float] = []  # blocks_end
@@ -391,7 +407,7 @@ def group_srt_blocks(
         be.append(cur_end)
         bt.append(cur_text)
 
-    lines: list[str] = []
+    rows: list[tuple[float, float, str]] = []
     limit = None if duration_s is None else round(duration_s * 1000)
     for i in range(len(bs)):
         s, e = bs[i], be[i]
@@ -401,17 +417,15 @@ def group_srt_blocks(
         elif dur_ms > max_display_ms:
             e = s + max_display_ms / 1000.0
         if limit is None:
-            lines.append(f"{i + 1}\n{_fmt_time(s)} --> {_fmt_time(e)}\n{bt[i]}\n")
+            rows.append((s, e, bt[i]))
         else:
             start_ms = _time_milliseconds(s)
             end_ms = min(_time_milliseconds(e), limit, _time_milliseconds(bs[i + 1]) if i + 1 < len(bs) else limit)
             if start_ms < end_ms:
                 content = bt[i].rstrip() if i + 1 == len(bs) else bt[i]
-                lines.append(
-                    f"{len(lines) + 1}\n{_fmt_milliseconds(start_ms)} --> {_fmt_milliseconds(end_ms)}\n{content}\n"
-                )
+                rows.append((start_ms / 1000, end_ms / 1000, content))
 
-    return "\n".join(lines)
+    return rows
 
 
 def _time_milliseconds(t: float) -> int:

@@ -15,6 +15,7 @@ from app.clipping.core import probe_media
 from app.clipping.danmaku import render_danmaku_rows
 from app.clipping.drafts import _snapshot
 from app.clipping.models import ClipOptions
+from app.clipping.subtitles import default_template
 from app.clipping.title_cards import title_card_inputs
 from app.core.paths import resolve_storage_path
 from app.db.entities import (
@@ -23,7 +24,6 @@ from app.db.entities import (
     HighlightEvent,
     RawSegment,
     SegmentTask,
-    SubtitleTemplate,
     Transcript,
 )
 from app.pipeline.lease import TaskLease, approved_task_candidate
@@ -139,11 +139,9 @@ def render_input_fingerprint(db: Session, task: SegmentTask, options: ClipOption
                 .order_by(Transcript.segment_id)
             ).all()
         ]
-        subtitle_template = db.exec(
-            select(SubtitleTemplate).where(
-                SubtitleTemplate.is_default == True,  # noqa: E712
-            )
-        ).first()
+        subtitle_template = default_template(db)
+        if subtitle_template is not None:
+            data["subtitle_format"] = "ass-v1"
         data["subtitle_template"] = _snapshot(subtitle_template) if subtitle_template is not None else None
     if options.danmaku and options.danmaku_opacity > 0:
         lag, rows = render_danmaku_rows(
