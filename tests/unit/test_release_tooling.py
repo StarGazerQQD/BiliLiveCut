@@ -5,6 +5,8 @@ from __future__ import annotations
 import ast
 import hashlib
 import io
+import os
+import subprocess
 import sys
 import sysconfig
 from pathlib import Path
@@ -111,6 +113,36 @@ def test_ci_gate_runs_shared_checks_with_current_python(monkeypatch: MonkeyPatch
         "--all-files",
         "--show-diff-on-failure",
     ]
+
+
+@pytest.mark.parametrize("release", [False, True])
+def test_gates_isolate_wheel_build_and_disable_downloads(monkeypatch: MonkeyPatch, release: bool) -> None:
+    from scripts import ci_gate, release_gate
+
+    gate = release_gate if release else ci_gate
+    wheel = "tests/integration/test_wheel_frontend.py"
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], *, cwd: str, env: dict[str, str] | None) -> subprocess.CompletedProcess[bytes]:
+        if cmd[1:3] == ["-m", "pytest"]:
+            assert env is not None and env["ASR_NO_MODEL_DOWNLOAD"] == "1"
+            assert "--fail-on-skip" in cmd
+            calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, int(wheel in cmd))
+
+    monkeypatch.setenv("ASR_NO_MODEL_DOWNLOAD", "0")
+    monkeypatch.setattr(sys, "argv", [gate.__file__])
+    monkeypatch.setattr(subprocess, "run", run)
+    assert gate.main() == 1
+    assert os.environ["ASR_NO_MODEL_DOWNLOAD"] == "0"
+    [wheel_cmd] = [cmd for cmd in calls if cmd[3] == wheel]
+    assert "--timeout=900" in wheel_cmd and not any(arg.startswith("--cov") for arg in wheel_cmd)
+    [main_cmd] = [cmd for cmd in calls if cmd[3] == "tests/"]
+    assert f"--ignore={wheel}" in main_cmd
+    assert ("--cov=app" in main_cmd) == (not release)
+    assert all("--timeout=120" in cmd for cmd in calls if cmd[3] != wheel)
+    assert len({next(arg for arg in cmd if arg.startswith("--basetemp=")) for cmd in calls}) == len(calls)
+    assert not gate._pytest(wheel)
 
 
 def test_ci_gate_uses_workspace_local_pytest_directories(monkeypatch: MonkeyPatch) -> None:

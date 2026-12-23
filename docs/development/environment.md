@@ -130,6 +130,8 @@ python scripts/release_gate.py
 
 `dev` extra 包含门禁使用的 `pytest-timeout`。本地 CI 门禁和发布门禁均拒绝测试跳过；本地 CI 门禁先构建 Windows Payload，再执行 Portable 测试，构建失败时拒绝复用旧产物。完整 Portable 检查需要 Windows 和相应原生构建工具；其他平台可运行 `python scripts/ci_gate.py --skip-portable`。所有 `--skip-*` 模式都会明确标记为部分检查通过，不代表完整 CI 门禁通过。
 
+两套本地门禁的 pytest 子进程固定设置 `ASR_NO_MODEL_DOWNLOAD=1`。构建和安装 wheel 的 `tests/integration/test_wheel_frontend.py` 单独执行，单项超时 900 秒，不重复计入主测试及其覆盖率。其余测试保持单项 120 秒超时。任一组失败都会关闭门禁。
+
 真实高光插件联调需要单独提供插件仓库，命令见[使用指南](../features/highlight-plugins.md)，不属于宿主默认测试集。
 
 受监管进程树的终止操作在锁内保持幂等：成功发送终止信号后，重复清理不会再次使用可能已回收的 PID/PGID；首次权限错误继续上报并保留重试能力。调用方仍须等待直接子进程退出并排空管道，不能将发出信号等同于服务已退出。
