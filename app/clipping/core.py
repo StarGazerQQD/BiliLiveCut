@@ -41,6 +41,7 @@ from app.clipping.cover import export_clip_cover
 from app.clipping.danmaku import write_danmaku_ass
 from app.clipping.drafts import ClipDraft, input_fingerprint, publication, publish_draft, version_fingerprint
 from app.clipping.models import ClipOptions, validate_card_color
+from app.clipping.title_cards import title_card_inputs
 from app.core.cancellation import cancellation_requested
 from app.core.config import settings
 from app.core.ffmpeg_errors import classify_ffmpeg_error
@@ -56,7 +57,6 @@ from app.db.entities import (
     FinalClip,
     HighlightCandidate,
     HighlightEvent,
-    IntroTemplate,
     RawSegment,
     RenderStatus,
     Transcript,
@@ -460,44 +460,15 @@ def _render_intro_outro_cards(
     :param output_path: 已渲染的主片或派生视频，用于确定标题卡尺寸。
     :returns: 片头与片尾路径、主片时长及音轨状态，未启用标题卡时返回 None。
     """
-    from datetime import date
-
-    from app.db.entities import HighlightCandidate, LiveRoom, RecordingSession
-
     intro: Path | None = None
     outro: Path | None = None
 
     # 查找默认模板。
     with get_session() as db:
-        tmpl = db.exec(
-            select(IntroTemplate).where(IntroTemplate.is_default == True)  # noqa: E712
-        ).first()
-        if tmpl is None:
-            tmpl = db.exec(select(IntroTemplate)).first()
-        if tmpl is None or not ((tmpl.intro_enabled and tmpl.intro_text) or (tmpl.outro_enabled and tmpl.outro_text)):
+        inputs = title_card_inputs(db, db.get(HighlightCandidate, candidate_id))
+        if inputs is None:
             return None
-
-        # 构建模板变量。
-        cand = db.get(HighlightCandidate, candidate_id)
-        vars_dict: dict[str, str] = {
-            "date": date.today().isoformat(),
-            "time": "",
-            "streamer_name": "",
-            "game_name": "",
-            "room_title": "",
-        }
-        if cand and cand.session_id:
-            session = db.get(RecordingSession, cand.session_id)
-            if session and session.room_id:
-                room = db.get(LiveRoom, session.room_id)
-                if room:
-                    vars_dict["streamer_name"] = room.uploader_name or ""
-                    vars_dict["game_name"] = ""
-                    from app.recording.metadata import session_title_at
-
-                    vars_dict["room_title"] = session_title_at(db, cand.session_id, cand.start_ts) or ""
-        if cand:
-            vars_dict["time"] = cand.start_ts.strftime("%H:%M") if cand.start_ts else ""
+        tmpl, vars_dict = inputs
 
     duration, width, height, has_audio = probe_concat_media(str(output_path), cancel_check)
 

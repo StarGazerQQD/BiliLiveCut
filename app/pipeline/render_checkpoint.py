@@ -5,7 +5,7 @@ import hashlib
 import json
 import math
 from dataclasses import asdict, dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session, select
@@ -15,21 +15,18 @@ from app.clipping.core import probe_media
 from app.clipping.danmaku import render_danmaku_rows
 from app.clipping.drafts import _snapshot
 from app.clipping.models import ClipOptions
+from app.clipping.title_cards import title_card_inputs
 from app.core.paths import resolve_storage_path
 from app.db.entities import (
     AppSetting,
     ClipVariant,
     HighlightEvent,
-    IntroTemplate,
-    LiveRoom,
     RawSegment,
-    RecordingSession,
     SegmentTask,
     SubtitleTemplate,
     Transcript,
 )
 from app.pipeline.lease import TaskLease, approved_task_candidate
-from app.recording.metadata import session_title_at
 
 
 class MediaFacts(BaseModel):
@@ -157,21 +154,10 @@ def render_input_fingerprint(db: Session, task: SegmentTask, options: ClipOption
             options.danmaku_duration_s,
         )
         data["danmaku"] = {"lag_s": lag, "rows": [(timestamp.isoformat(), content) for timestamp, content in rows]}
-    template = db.exec(select(IntroTemplate).where(IntroTemplate.is_default == True)).first()  # noqa: E712
-    if template is None:
-        template = db.exec(select(IntroTemplate)).first()
-    if template is not None and (
-        (template.intro_enabled and template.intro_text) or (template.outro_enabled and template.outro_text)
-    ):
-        session = db.get(RecordingSession, task.session_id)
-        room = db.get(LiveRoom, session.room_id) if session is not None and session.room_id else None
-        data["title_cards"] = {
-            "render_version": 3,
-            "template": _snapshot(template),
-            "date": date.today().isoformat(),
-            "streamer_name": room.uploader_name if room is not None else "",
-            "room_title": session_title_at(db, task.session_id, candidate.start_ts),
-        }
+    cards = title_card_inputs(db, candidate)
+    if cards is not None:
+        template, variables = cards
+        data["title_cards"] = {"render_version": 4, "template": _snapshot(template), "variables": variables}
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
 
 

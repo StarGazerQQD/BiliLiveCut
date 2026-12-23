@@ -715,6 +715,36 @@ def test_process_exit_after_move_recovers_once_without_rerender(
     assert recover_pending_clips() == 0
 
 
+def test_render_uses_only_default_cards_and_recording_date(temp_db: None, tmp_path: Path) -> None:
+    from app.clipping.title_cards import title_card_inputs
+    from app.db.entities import IntroTemplate
+
+    lease, _ = seed_render(tmp_path)
+    with get_session() as db:
+        task = db.get(SegmentTask, lease.task_id)
+        assert task is not None
+        candidate = db.get(HighlightCandidate, task.candidate_id)
+        assert candidate is not None
+        original = render_input_fingerprint(db, task)
+        template = IntroTemplate(name="历史模板", is_default=False)
+        db.add(template)
+        db.flush()
+        assert title_card_inputs(db, candidate) is None
+        assert render_input_fingerprint(db, task) == original
+        template.is_default = True
+        db.flush()
+        assert render_input_fingerprint(db, task) != original
+        template.is_default = False
+        db.flush()
+        assert render_input_fingerprint(db, task) == original
+        template.is_default = True
+        candidate.start_ts = datetime(2024, 2, 29, 23, 59, 59)
+        db.flush()
+        cards = title_card_inputs(db, candidate)
+        assert cards is not None
+        assert (cards[1]["date"], cards[1]["time"]) == ("2024-02-29", "23:59")
+
+
 @pytest.mark.parametrize(
     "change", ["transcript", "subtitle_template", "intro_template", "outro_template", "danmaku", "danmaku_lag"]
 )
