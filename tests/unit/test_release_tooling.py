@@ -346,6 +346,9 @@ def test_rust_build_streams_cargo_output(monkeypatch: MonkeyPatch, tmp_path: Pat
     target_dir.mkdir()
     for suffix in (".pyd", ".so", ".another-abi.so"):
         (target_dir / f"_rust_speedups{suffix}").touch()
+    legacy = ["_cython_speedups.cp311-win_amd64.pyd", "_c_speedups.abi3.so", "_repeat_speedups.so"]
+    for name in [*legacy, "_c_speedups.py", "unrelated.pyd"]:
+        (target_dir / name).touch()
 
     observed_kwargs: dict[str, object] = {}
 
@@ -371,6 +374,9 @@ def test_rust_build_streams_cargo_output(monkeypatch: MonkeyPatch, tmp_path: Pat
     assert not (target_dir / "_rust_speedups.pyd").exists()
     assert not (target_dir / "_rust_speedups.so").exists()
     assert (target_dir / "_rust_speedups.another-abi.so").exists()
+    assert all(not (target_dir / name).exists() for name in legacy)
+    assert (target_dir / "_c_speedups.py").exists()
+    assert (target_dir / "unrelated.pyd").exists()
 
 
 def test_payload_checksum_gate_requires_exact_files_and_hashes(tmp_path: Path) -> None:

@@ -110,9 +110,8 @@ class NativeBuildExt(build_ext):
             if require_native:
                 raise RuntimeError("BLC_REQUIRE_NATIVE=1 但当前环境未检测到可用的 Rust/cargo 工具链")
             return
-        destination = (
-            repo_root / "app" / "accelerators" if self.inplace else Path(self.build_lib) / "app" / "accelerators"
-        )
+        output_root = repo_root if self.inplace or self.editable_mode else Path(self.build_lib)
+        destination = output_root / "app" / "accelerators"
         if not build_rust_fn(destination):
             raise RuntimeError("Rust 原生加速扩展构建失败")
 

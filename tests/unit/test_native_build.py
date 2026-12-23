@@ -121,3 +121,13 @@ def test_native_build_ext_invokes_rust_builder_for_wheel_and_inplace(
     cmd_inplace.extensions = []
     cmd_inplace.run()
     assert targets[-1] == ROOT / "app" / "accelerators"
+
+    cmd_editable = native_build(dist)
+    cmd_editable.ensure_finalized()
+    cmd_editable.build_lib = str(tmp_path / "temporary_wheel_lib")
+    cmd_editable.inplace = False
+    cmd_editable.editable_mode = True
+    cmd_editable.extensions = []
+    cmd_editable.run()
+    assert len(targets) == 3
+    assert targets[-1] == ROOT / "app" / "accelerators"

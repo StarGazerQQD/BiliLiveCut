@@ -4,7 +4,7 @@
 
 在 Web 控制台打开「运行状态 → 原生加速与模型下载」，可查看匹配、字幕、重复检测、聚类和弹幕各自使用的后端。若日志报告业务接口版本不匹配，请停止使用该源码目录的进程，备份原有扩展后，在项目根目录执行 `uv run --no-sync python tools/native/build_rust.py --prune-stale`。此命令需要 Rust 工具链，会清理该目录内过时的扩展。重新启动后再确认实际后端。
 
-无 ABI 后缀的旧 `_rust_speedups.pyd` 或 `_rust_speedups.so` 会被跳过，运行时使用 Python 实现。使用当前解释器成功构建 Rust 扩展后，构建工具会移除这两个旧文件。带当前 ABI 后缀的文件加载失败时仍会报错。
+可编辑安装会把原生扩展写入源码目录的 `app/accelerators`，普通 wheel 只写入构建目录。构建成功后，工具会移除目标目录中已淘汰的 C、Cython 和无 ABI 后缀的 Rust 扩展。默认保留其他解释器的 Rust 扩展，只有显式使用 `--prune-stale` 才会一并清理。带当前 ABI 后缀的文件加载失败时仍会报错。
 
 源码默认构建读取当前 Python 的 `EXT_SUFFIX` 和 Cargo 的目标目录，按解释器分别命名。原生验证任务设置 `BLC_REQUIRE_NATIVE=1`，检查统一 Rust 扩展（`app.accelerators._rust_speedups`）的实际后端与文件名。源码运行时，缺少原生扩展或旧扩展的接口版本不匹配时会使用 Python 参考实现，二进制加载失败会报告错误。
 
