@@ -40,14 +40,39 @@ def _report(*, vulnerabilities: list[dict[str, object]] | None = None) -> str:
 
 
 def test_default_audit_covers_both_cpu_abis_and_standalone_vad() -> None:
-    assert {path.name for path in lock_audit.DEFAULT_LOCKS} == {
+    assert {path.name for path in lock_audit.CPU_LOCKS} == {
         "requirements-runtime-py311-win-x64.lock",
         "requirements-runtime-py312-win-x64.lock",
     }
-    for lock in lock_audit.DEFAULT_LOCKS:
+    assert set(lock_audit.CPU_LOCKS) <= set(lock_audit.DEFAULT_LOCKS)
+    for lock in lock_audit.CPU_LOCKS:
         dependencies = dict(lock_audit.locked_dependencies(lock))
         assert dependencies["silero-vad"] == "6.3"
         assert "faster-whisper" not in dependencies
+
+
+def test_default_audit_covers_all_portable_and_docker_locks() -> None:
+    locks = set(lock_audit.LOCK_DIR.glob("*.lock"))
+    locks.update((lock_audit.REPO_ROOT / "packaging" / "docker").glob("*.lock"))
+    assert len(locks) == len(lock_audit.DEFAULT_LOCKS) == 8
+    assert set(lock_audit.parse_args([]).locks) == locks
+    for lock in locks:
+        locked = lock_audit.locked_dependencies(lock)
+        assert len(lock_audit._audit_versions(locked)) == len(locked)
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        {("other", "1+cpu")},
+        {("torch", "2+unknown")},
+        {("torch", "bad")},
+        {("torch", "2+cpu"), ("torch", "2+cu126")},
+    ],
+)
+def test_audit_rejects_ambiguous_or_unknown_builds(entries: set[tuple[str, str]]) -> None:
+    with pytest.raises(AuditReportError):
+        lock_audit._audit_versions(frozenset(entries))
 
 
 @pytest.mark.parametrize(
@@ -68,10 +93,11 @@ def test_invalid_direct_audit_entry_fails_closed(tmp_path: Path, requirement: st
 
 def test_direct_wheel_audit_uses_version_inventory_without_downloading_wheel(monkeypatch: MonkeyPatch) -> None:
     lock = lock_audit.LOCK_DIR / "requirements-torch-cu130-py312-win-x64.lock"
+    assert dict(lock_audit.locked_dependencies(lock)) == {"torch": "2.14.1+cu130", "torchaudio": "2.11.0+cu130"}
 
     def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         normalized = Path(command[command.index("--requirement") + 1]).read_text()
-        assert normalized == "torch==2.14.1+cu130\ntorchaudio==2.11.0+cu130\n"
+        assert normalized == "torch==2.14.1\ntorchaudio==2.11.0\n"
         return subprocess.CompletedProcess(
             command,
             0,
@@ -79,7 +105,7 @@ def test_direct_wheel_audit_uses_version_inventory_without_downloading_wheel(mon
                 {
                     "dependencies": [
                         {"name": name, "version": version, "vulns": []}
-                        for name, version in lock_audit.locked_dependencies(lock)
+                        for name, version in (("torch", "2.14.1"), ("torchaudio", "2.11.0"))
                     ],
                     "fixes": [],
                 }

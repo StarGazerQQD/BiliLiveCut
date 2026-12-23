@@ -57,6 +57,8 @@ jobs:
         run: uv run --no-sync python scripts/export_openapi.py --check
       - name: Install frontend dependencies
         run: npm --prefix frontend ci
+      - name: Audit runtime and development dependencies
+        run: npm --prefix frontend audit --include=dev --audit-level=low
       - name: Check generated API types
         run: |
           npm --prefix frontend run api:generate

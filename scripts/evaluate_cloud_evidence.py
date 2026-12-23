@@ -5,7 +5,6 @@ import argparse
 import asyncio
 import base64
 import hashlib
-import io
 import json
 import sqlite3
 import sys
@@ -57,8 +56,43 @@ def fixture(index: int) -> tuple[dict[str, object], Finding]:
     )
 
 
+def _color_card(color: str) -> bytes:
+    """通过项目的 FFmpeg 生成固定尺寸的 RGB 色卡。"""
+    from app.core.config import settings
+    from app.core.process_control import run_cancellable
+
+    if color not in COLORS:
+        raise ValueError("未知评测色卡")
+    result = run_cancellable(
+        [
+            settings.ffmpeg_path,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c={color}:s=128x128,format=rgb24",
+            "-frames:v",
+            "1",
+            "-threads",
+            "1",
+            "-c:v",
+            "png",
+            "-f",
+            "image2pipe",
+            "pipe:1",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=10,
+    )
+    if not isinstance(result.stdout, bytes) or not result.stdout.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("FFmpeg 未返回 PNG 色卡")
+    return result.stdout
+
+
 def messages_for(
-    route: LLMProvider, index: int, layout: str, vision: bool
+    route: LLMProvider, index: int, layout: str, card: bytes | None
 ) -> tuple[list[ChatCompletionMessageParam], Finding]:
     """保持两组的规则、材料、模式和输出预算相同。"""
     from app.analysis import llm
@@ -72,12 +106,8 @@ def messages_for(
         ]
     else:
         messages = llm.structured_messages(route, RULES, schema, payload)
-    if vision:
-        from PIL import Image
-
-        buffer = io.BytesIO()
-        Image.new("RGB", (128, 128), COLORS[index]).save(buffer, format="PNG")
-        encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+    if card is not None:
+        encoded = base64.b64encode(card).decode("ascii")
         messages.append(
             {
                 "role": "user",
@@ -153,12 +183,13 @@ async def compare(db: sqlite3.Connection, route: LLMProvider, limit: int, rates:
     from app.analysis.cloud_evidence import can_receive_frames
     from app.models.capacity import output_arguments, output_budget
 
-    visions = (False, True) if can_receive_frames(route) else (False,)
-    for index in range(4):
-        for vision in visions:
+    # 先确认所有视觉输入可用，避免在色卡生成失败前已产生文本请求费用。
+    cards = [await asyncio.to_thread(_color_card, color) for color in COLORS] if can_receive_frames(route) else []
+    for index in range(len(COLORS)):
+        for card in (None, cards[index]) if cards else (None,):
             for layout in ("original", "shared") if index % 2 == 0 else ("shared", "original"):
-                messages, expected = messages_for(route, index, layout, vision)
-                label = f"{layout}/{'vision' if vision else 'text'}/{index}"
+                messages, expected = messages_for(route, index, layout, card)
+                label = f"{layout}/{'vision' if card is not None else 'text'}/{index}"
                 response_format = {"type": "json_object"}
                 output = output_budget(route, 512, messages, response_format)
                 identity = [route.id, route.model, messages, output_arguments(route, output), rates]

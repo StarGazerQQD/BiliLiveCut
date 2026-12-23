@@ -151,9 +151,10 @@ def _synthesize_video(
 
 @pytest.mark.unit
 @pytest.mark.release
-def test_dockerfile_external_base_images_are_100_percent_digest_pinned() -> None:
-    """Dockerfile 中所有外部基础镜像（含前端 node:24-bookworm-slim）必须 100% 绑定 @sha256 摘要。"""
-    dockerfile = (REPO_ROOT / "packaging" / "docker" / "Dockerfile").read_text(encoding="utf-8")
+@pytest.mark.parametrize("directory", ["packaging/docker", "frontend"])
+def test_dockerfile_external_base_images_are_100_percent_digest_pinned(directory: str) -> None:
+    """应用和独立前端的外部基础镜像必须全部绑定 SHA-256 摘要。"""
+    dockerfile = (REPO_ROOT / directory / "Dockerfile").read_text(encoding="utf-8")
     stage_aliases: set[str] = set()
     external_images: list[str] = []
     digest_pattern = re.compile(r"^[^\s@]+@sha256:[0-9a-f]{64}$")
@@ -172,8 +173,13 @@ def test_dockerfile_external_base_images_are_100_percent_digest_pinned() -> None
         if alias:
             stage_aliases.add(alias)
 
-    assert any(img.startswith("node:24-bookworm-slim@sha256:") for img in external_images)
-    assert len(external_images) >= 3
+    if directory == "frontend":
+        assert any(img.startswith("node:24-alpine@sha256:") for img in external_images)
+        assert any(img.startswith("nginx/nginx-unprivileged:") for img in external_images)
+        assert "USER 101" in dockerfile
+    else:
+        assert any(img.startswith("node:24-bookworm-slim@sha256:") for img in external_images)
+        assert len(external_images) >= 3
 
 
 @pytest.mark.integration

@@ -37,6 +37,7 @@ prune docs/node_modules
 include docs/package.json
 include docs/package-lock.json
 recursive-include docs/.vuepress *.mjs *.css *.vue *.svg
+include docs/.vuepress/domutils-compat/package.json
 prune docs/.vuepress/.cache
 prune docs/.vuepress/.temp
 prune docs/.vuepress/dist

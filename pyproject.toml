@@ -71,7 +71,6 @@ dev = [
     "pre-commit==4.7.0",
     "pip-audit>=2.7",
     "ruff==0.17.6", # 与 .pre-commit-config.yaml 保持一致
-    "Pillow>=10.0",
     "build>=1.2",
     "check-manifest>=0.51",
     "markdown-it-py>=4.2,<5", # 鸣谢检查器使用正式 Markdown 解析器，避免把代码示例误认为名单

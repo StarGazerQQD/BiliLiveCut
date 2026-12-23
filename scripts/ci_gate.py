@@ -110,7 +110,7 @@ def main() -> int:
     if not args.skip_audit:
         all_ok &= _run(
             [sys.executable, "scripts/audit_portable_runtime_locks.py"],
-            desc="Portable runtime lock audit",
+            desc="Portable and Docker runtime lock audit",
         )
 
     # 主测试与可选的覆盖率测量。

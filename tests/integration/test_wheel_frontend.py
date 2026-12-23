@@ -60,6 +60,9 @@ def installed_wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
             Path("packaging/docker/uv.toml"),
             Path("docs/.vuepress/components/TechHome.vue"),
             Path("docs/.vuepress/public/logo.svg"),
+            Path("docs/.vuepress/domutils-compat/package.json"),
+            Path("docs/.vuepress/domutils-compat/index.mjs"),
+            Path("docs/package-lock.json"),
         ):
             [member] = [entry for entry in sdist.getmembers() if Path(entry.name).parts[1:] == fixture.parts]
             stream = sdist.extractfile(member)

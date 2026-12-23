@@ -349,7 +349,7 @@ def check_distribution_config(audit: AuditResult) -> None:
     pyproject = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
     optional = pyproject["project"]["optional-dependencies"]
     web = {requirement.split(">=", 1)[0].lower() for requirement in optional["web"]}
-    dev = {requirement.split(">=", 1)[0].lower() for requirement in optional["dev"]}
+    locked = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))["package"]
     setuptools_config = pyproject["tool"]["setuptools"]
     package_data = set(setuptools_config["package-data"]["app.web"])
     license_text = license_path.read_text(encoding="utf-8") if license_path.is_file() else ""
@@ -388,7 +388,15 @@ def check_distribution_config(audit: AuditResult) -> None:
     )
 
     audit.check("web extra 包含 python-multipart", "python-multipart" in web)
-    audit.check("dev extra 覆盖 Pillow", "pillow" in dev)
+    audit.check(
+        "封面和评测使用 FFmpeg，开发依赖及锁文件不再包含 Pillow",
+        not any(req.lower().startswith("pillow") for req in optional["dev"])
+        and not any(pkg["name"].lower() == "pillow" for pkg in locked)
+        and all(
+            "settings.ffmpeg_path" in (REPO_ROOT / path).read_text(encoding="utf-8")
+            for path in ("app/clipping/cover.py", "scripts/evaluate_cloud_evidence.py")
+        ),
+    )
     audit.check(
         "wheel 包含构建后的 React 前端",
         {"ui/*", "ui/**/*"} <= package_data

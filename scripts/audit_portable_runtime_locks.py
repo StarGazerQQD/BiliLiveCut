@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit both Portable Windows runtime locks and fail closed on scan errors."""
+"""Audit Portable and Docker runtime locks and fail closed on scan errors."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from urllib.parse import unquote, urlsplit
 
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import InvalidWheelFilename, parse_wheel_filename
+from packaging.version import InvalidVersion, Version
 
 if __package__:
     from scripts.check_pip_audit_exemptions import (
@@ -36,9 +37,19 @@ else:
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LOCK_DIR = REPO_ROOT / "packaging" / "portable" / "locks"
-DEFAULT_LOCKS = (
+CPU_LOCKS = (
     LOCK_DIR / "requirements-runtime-py311-win-x64.lock",
     LOCK_DIR / "requirements-runtime-py312-win-x64.lock",
+)
+DEFAULT_LOCKS = (
+    *CPU_LOCKS,
+    *(
+        LOCK_DIR / f"requirements-torch-{cuda}-{abi}-win-x64.lock"
+        for cuda in ("cu126", "cu130")
+        for abi in ("py311", "py312")
+    ),
+    REPO_ROOT / "packaging" / "docker" / "requirements-cpu.lock",
+    REPO_ROOT / "packaging" / "docker" / "requirements-system.lock",
 )
 LOCK_ENTRY_PATTERN = re.compile(r"^(?P<name>[^=\s]+)==(?P<version>\S+)\s+--hash=sha256:[0-9a-f]{64}")
 AUDIT_ATTEMPTS = 3
@@ -120,9 +131,28 @@ def _run_audit_with_retries(
     return None
 
 
+def _audit_versions(locked: frozenset[tuple[str, str]]) -> frozenset[tuple[str, str]]:
+    """仅将已知 PyTorch 构建后缀映射到公开公告版本，保留完整安装锁。"""
+    public: dict[str, str] = {}
+    for name, raw in locked:
+        try:
+            version = Version(raw)
+        except InvalidVersion as exc:
+            raise AuditReportError(f"Invalid locked version: {name}=={raw}") from exc
+        if version.local and not (name in {"torch", "torchaudio"} and version.local in {"cpu", "cu126", "cu130"}):
+            raise AuditReportError(f"Unsupported local version: {name}=={raw}")
+        if name in public:
+            raise AuditReportError(f"Multiple locked versions for {name}")
+        public[name] = version.public
+    return frozenset(public.items())
+
+
 def audit_lock(lock_path: Path) -> bool:
     """Run pip-audit for one lock and validate complete, exempted results."""
-    expected = locked_dependencies(lock_path)
+    locked = locked_dependencies(lock_path)
+    expected = _audit_versions(locked)
+    for name, version in sorted(locked - expected):
+        print(f"INFO {lock_path.name}: {name}=={version} -> public version {dict(expected)[name]}")
     command = [
         sys.executable,
         "-m",
@@ -194,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         results = [audit_lock(path.resolve()) for path in args.locks]
     except (AuditReportError, FileNotFoundError, OSError, subprocess.SubprocessError) as exc:
-        print(f"Portable runtime lock audit failed: {exc}", file=sys.stderr)
+        print(f"Runtime lock audit failed: {exc}", file=sys.stderr)
         return 2
     return 0 if results and all(results) else 1
 

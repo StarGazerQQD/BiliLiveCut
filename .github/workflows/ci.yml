@@ -3,7 +3,7 @@
 #
 # Job 结构:
 #   lint       — 与本地提交共用 pre-commit 配置
-#   audit      — Portable Windows runtime lock pip-audit (阻断式)
+#   audit      — uv.lock、便携版及 Docker 运行依赖审计（阻断式）
 #   test       — Linux/Windows 多 Python → pytest + coverage (≥50%)
 #   uv-test    — Linux/Windows 锁文件、源码安装和原生扩展验证
 #   test-macos — 分支推送、PR 或手动验收时运行 macOS py3.12
@@ -72,7 +72,7 @@ jobs:
         run: python -m pre_commit run --all-files --show-diff-on-failure
 
 # ═══════════════════════════════════════════════════════════════════
-# Job 2: Audit — Portable Windows runtime locks (fail-closed)
+# Job 2: Audit — Portable and Docker runtime locks (fail-closed)
 # ═══════════════════════════════════════════════════════════════════
   audit:
     name: "audit"
@@ -88,10 +88,17 @@ jobs:
         with:
           python-version: "3.12"
 
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          enable-cache: false
+      - name: Audit locked Python dependencies
+        run: uv audit --locked
+
       - name: Install pip-audit
         run: python -m pip install --upgrade pip pip-audit
 
-      - name: Audit Portable runtime locks
+      - name: Audit Portable and Docker runtime locks
         run: python scripts/audit_portable_runtime_locks.py
 
 # ═══════════════════════════════════════════════════════════════════

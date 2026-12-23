@@ -4,7 +4,7 @@
 按顺序执行 Release 发布前的全部检查:
   1. release_audit (完整审计)
   2. version_consistency (版本一致性)
-  3. Portable runtime lock audit
+  3. Portable and Docker runtime lock audit
   4. 源码包清单与共用 pre-commit 质量检查
   5. Payload 构建 + Manifest/ZIP 契约验证
   6. Portable production provisioning 编排测试
@@ -108,10 +108,10 @@ def main() -> int:  # noqa: D103
     # ── Step 2: version_consistency ──
     all_ok &= _run([sys.executable, "scripts/check_version_consistency.py"], desc="2/9 version_consistency")
 
-    # ── Step 3: Portable runtime lock audit ──
+    # 第 3 步检查便携版及 Docker 的运行锁。
     all_ok &= _run(
         [sys.executable, "scripts/audit_portable_runtime_locks.py"],
-        desc="3/9 Portable runtime lock audit",
+        desc="3/9 Portable and Docker runtime lock audit",
     )
 
     # ── Step 4: 与提交及 CI 共用轻量质量检查 ──

@@ -3,20 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
 from pathlib import Path
 
 import pytest
 
+from app.clipping.cover import (
+    _decode_image_to_gray,
+    _detect_face_score,
+    _probe_duration,
+)
 from app.clipping.cover import (
     _detect_blur as detect_blur,
 )
 from app.clipping.cover import (
     _detect_brightness as detect_brightness,
 )
-from app.clipping.cover import (
-    _detect_face_score,
-    _probe_duration,
-)
+from app.core.config import settings
 from app.pipeline.storage_lifecycle import (
     check_disk_safe,
     get_directory_size,
@@ -72,55 +75,37 @@ class TestDiskSafe:
 # ======================== 封面评分 ========================
 
 
+def _make_jpeg(output: Path, source: str) -> None:
+    subprocess.run(
+        [settings.ffmpeg_path, "-v", "error", "-f", "lavfi", "-i", source, "-frames:v", "1", str(output)],
+        check=True,
+        capture_output=True,
+        timeout=10,
+    )
+
+
 class TestBlurDetection:
     """模糊检测。"""
 
     @staticmethod
-    def test_detect_blur_on_test_image() -> None:
-        """在一张小图片上测试模糊检测(不抛异常)。"""
-        try:
-            import cv2  # noqa: F401
-        except ImportError:
-            try:
-                from PIL import Image  # noqa: F401
-            except ImportError:
-                import pytest
-
-                pytest.skip("No image library available")
-        # 创建一个简单的测试图片。
-        try:
-            from PIL import Image as PILImage
-
-            img = PILImage.new("RGB", (100, 100), color=(128, 128, 128))
-            tmp_path = Path(__file__).parent / "_test_blur.jpg"
-            img.save(str(tmp_path))
-            score = detect_blur(tmp_path)
-            assert score >= 0
-        finally:
-            tmp = Path(__file__).parent / "_test_blur.jpg"
-            if tmp.exists():
-                tmp.unlink()
+    def test_detect_blur_on_test_image(tmp_path: Path) -> None:
+        flat, detailed = tmp_path / "flat.jpg", tmp_path / "detail.jpg"
+        _make_jpeg(flat, "color=c=0x808080:s=100x100")
+        _make_jpeg(detailed, "testsrc=s=100x100")
+        assert detect_blur(detailed) > detect_blur(flat) >= 0
 
     @staticmethod
-    def test_detect_brightness_on_test_image() -> None:
-        """亮度检测(3 色块:黑/灰/白)。"""
-        try:
-            import numpy as np  # noqa: F401
-            from PIL import Image as PILImage
-        except ImportError:
-            import pytest
+    @pytest.mark.parametrize("level", [0, 128, 200, 255])
+    def test_detect_brightness_on_test_image(tmp_path: Path, level: int) -> None:
+        image = tmp_path / "亮度.jpg"
+        _make_jpeg(image, f"color=c=0x{level:02x}{level:02x}{level:02x}:s=100x100")
+        assert detect_brightness(image) == pytest.approx(level, abs=2)
 
-            pytest.skip("No image library available")
-
-        tmp_path = Path(__file__).parent / "_test_bright.jpg"
-        try:
-            img = PILImage.new("RGB", (100, 100), color=(200, 200, 200))
-            img.save(str(tmp_path))
-            brightness = detect_brightness(tmp_path)
-            assert 100 <= brightness <= 255
-        finally:
-            if tmp_path.exists():
-                tmp_path.unlink()
+    @staticmethod
+    def test_corrupt_image_has_no_gray_frame(tmp_path: Path) -> None:
+        image = tmp_path / "invalid.jpg"
+        image.write_bytes(b"invalid")
+        assert _decode_image_to_gray(image) is None
 
     @staticmethod
     def test_detect_blur_nonexistent_file() -> None:
