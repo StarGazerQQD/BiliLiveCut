@@ -5,11 +5,13 @@ from __future__ import annotations
 import errno
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
+from typing import Protocol
 from unittest.mock import Mock
 
 import pytest
 
 from app.analysis.transcription import process_tree
+from app.core.supervisor import shutdown_scope
 
 
 @pytest.fixture()
@@ -85,6 +87,52 @@ def test_concurrent_cleanup_sends_one_group_termination(posix_signals: tuple[Moc
             result.result(timeout=5)
     killpg.assert_called_once_with(1234, 9)
     kill.assert_not_called()
+
+
+def test_posix_inaccessible_process_does_not_block_owned_group_cleanup(
+    posix_signals: tuple[Mock, Mock], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    killpg, _ = posix_signals
+    member = SimpleNamespace(pid=4321, info={"status": "running"})
+    leader = SimpleNamespace(pid=1234, info={"status": "running"})
+    scans = iter([[SimpleNamespace(pid=1), member], [leader], []])
+    getpgid = Mock(side_effect=[PermissionError(errno.EPERM, "restricted"), 1234])
+    monkeypatch.setattr(process_tree.os, "getpgid", getpgid, raising=False)
+    monkeypatch.setattr(process_tree.psutil, "process_iter", lambda **kwargs: iter(next(scans)))
+    with shutdown_scope(0):
+        process_tree.ProcessTree(1234).terminate()
+    assert next(scans, None) is None
+    assert getpgid.call_count == 2
+    killpg.assert_called_once_with(1234, 9)
+
+
+def test_expired_shutdown_still_confirms_and_closes_windows_job(
+    posix_signals: tuple[Mock, Mock], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = process_tree.ProcessTree(1234)
+    active = iter([1, 0])
+
+    class Accounting(Protocol):
+        ActiveProcesses: int
+
+    class Reference(Protocol):
+        _obj: Accounting
+
+    def query(handle: int, kind: int, data: Reference, size: int, returned: None) -> bool:
+        data._obj.ActiveProcesses = next(active)
+        return True
+
+    kernel = SimpleNamespace(
+        TerminateJobObject=Mock(return_value=True), QueryInformationJobObject=query, CloseHandle=Mock(return_value=True)
+    )
+    monkeypatch.setattr(process_tree, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(tree, "_kernel", kernel, raising=False)
+    tree._handle = 32
+    with shutdown_scope(0):
+        tree.terminate()
+        tree.terminate()
+    kernel.CloseHandle.assert_called_once_with(32)
+    assert tree._handle is None
 
 
 def test_posix_signal_requires_physical_exit_confirmation_without_signalling_again(
