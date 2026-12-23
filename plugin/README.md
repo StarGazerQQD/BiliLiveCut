@@ -84,7 +84,7 @@ value = context.get_setting("endpoint", "http://127.0.0.1:9000")
 context.set_setting("last_cursor", "abc123")
 ```
 
-插件不得依赖 `app.plugins.manager` 的私有实现。跨 API 主版本不保证兼容；发布新主版本时插件应更新清单并重新验证。
+设置保存后，新任务和新录制会使用已提交的设置。正在执行的任务仍使用开始时的快照。插件不得依赖 `app.plugins.manager` 的私有实现。跨 API 主版本不保证兼容。发布新主版本时插件应更新清单并重新验证。
 
 入口按插件根目录作为独立的包加载。建议通过 `from .my_plugin import service` 导入本地模块，也兼容原有的 `from my_plugin import service`。宿主不会把插件目录加入全局搜索路径。插件子包、模块和入口路径均禁止使用符号链接或目录联接。停用时宿主会卸载该包及延迟导入的子模块。插件在宿主进程内执行，请仅安装可信代码。
 

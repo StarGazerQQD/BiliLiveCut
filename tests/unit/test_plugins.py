@@ -362,6 +362,42 @@ async def test_plugin_settings_are_validated_namespaced_and_secrets_are_hidden(
 
 
 @pytest.mark.asyncio
+async def test_plugin_changes_reach_new_task_snapshots_only(temp_db: None, tmp_path: Path) -> None:
+    from app.core.configuration import reload_configuration
+    from app.core.runtime_settings import capture_configuration, use_configuration
+    from app.core.settings_store import get_bool
+
+    _write_plugin(tmp_path)
+    manager = PluginManager(tmp_path)
+    await manager.start()
+    reload_configuration()
+    try:
+        before = capture_configuration()
+        await manager.set_enabled("demo", True)
+        manager.update_settings("demo", {"mode": "safe", "limit": 3})
+        first = capture_configuration()
+        manager.update_settings("demo", {"mode": "fast", "limit": 5})
+        with use_configuration(first):
+            assert get_bool("plugin.demo.enabled")
+            assert manager._read_setting("demo", "mode", None) == "safe"
+            assert manager._read_setting("demo", "limit", None) == 3
+            manager._write_setting("demo", "cursor", "next")
+            assert manager._read_setting("demo", "cursor", None) is None
+        with use_configuration(capture_configuration("recording")):
+            assert manager._read_setting("demo", "mode", None) == "fast"
+            assert manager._read_setting("demo", "limit", None) == 5
+            assert manager._read_setting("demo", "cursor", None) == "next"
+        with use_configuration(before):
+            assert not get_bool("plugin.demo.enabled")
+            assert manager._read_setting("demo", "mode", None) is None
+        await manager.set_enabled("demo", False)
+        with use_configuration(capture_configuration()):
+            assert not get_bool("plugin.demo.enabled")
+    finally:
+        await manager.stop()
+
+
+@pytest.mark.asyncio
 async def test_invalid_manifest_is_reported_without_import(temp_db: None, tmp_path: Path) -> None:
     directory = tmp_path / "bad-name"
     directory.mkdir()

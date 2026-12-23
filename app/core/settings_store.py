@@ -67,7 +67,7 @@ def set_setting(key: str, value: str) -> None:
 
 def set_settings(values: dict[str, str]) -> None:
     """把已由对应业务 schema 验证的键值作为同一事务写入。"""
-    from app.core.configuration import save_registered_settings
+    from app.core.configuration import reload_configuration, save_registered_settings
     from app.db.entities import utcnow
 
     if save_registered_settings(values):
@@ -81,6 +81,9 @@ def set_settings(values: dict[str, str]) -> None:
                 row.value = value
                 row.updated_at = utcnow()
             db.add(row)
+    if any(key.startswith("plugin.") for key in values):
+        # 提交后一次性发布整批设置，不改变已开始任务持有的快照。
+        reload_configuration()
 
 
 def get_bool(key: str) -> bool:
