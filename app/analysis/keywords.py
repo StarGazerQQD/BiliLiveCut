@@ -3,8 +3,7 @@
 默认从 ``config/keywords.zh.txt`` 加载关键词表，可通过全局配置覆盖，
 对转写文本做命中统计,产出 0-1 的关键词维度得分。
 
-V0.1.9: 使用 Aho-Corasick 加速多模式匹配(20-50× 提速),C 扩展不可用时
-自动回退纯 Python 实现。
+使用 Aho-Corasick 查找命中，按起点从左到右选取不重叠的关键词。
 """
 
 from __future__ import annotations
@@ -41,8 +40,7 @@ def load_keywords() -> tuple[str, ...]:
 def match_keywords(text: str, extra_keywords: Sequence[str] = ()) -> tuple[float, list[str]]:
     """统计文本中的关键词命中并给出得分。
 
-    V0.1.9: 使用 Aho-Corasick 一次扫描完成多模式匹配,
-    比逐词 O(k*n) 遍历快 20-50 倍。
+    同一起点优先选择最长词，独立出现的相同关键词可以重复计分。
 
     :param text: 转写文本。
     :param extra_keywords: 当前房间的额外关键词，与全局词表合并去重，不影响其他房间。
@@ -58,6 +56,26 @@ def match_keywords(text: str, extra_keywords: Sequence[str] = ()) -> tuple[float
     )
     if not words:
         return 0.0, []
-    hits = fast_match_keywords(text.lower(), words)
+    normalized = text.lower()
+    matches = fast_match_keywords(normalized, words)
+    if len(matches) < 2:
+        return len(matches) / _HIT_CAP, matches
+
+    # 两种后端都按命中终点返回词条。每个词从上次起点的下一字符继续定位，保留重叠候选。
+    next_start: dict[str, int] = {}
+    longest: dict[int, str] = {}
+    for word in matches:
+        start = normalized.index(word, next_start.get(word, 0))
+        next_start[word] = start + 1
+        if len(word) > len(longest.get(start, "")):
+            longest[start] = word
+
+    hits: list[str] = []
+    end = 0
+    for start in sorted(longest):
+        if start >= end:
+            word = longest[start]
+            hits.append(word)
+            end = start + len(word)
     score = min(len(hits) / _HIT_CAP, 1.0)
     return score, hits

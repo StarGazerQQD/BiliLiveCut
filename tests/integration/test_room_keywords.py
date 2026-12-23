@@ -117,3 +117,22 @@ def test_keyword_merge_is_case_insensitive_unique_and_keeps_global_terms() -> No
     assert hits.count("alpha") == hits.count("五杀") == 1
     assert "星河试炼" in hits
     assert score == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "extra", "expected"),
+    [
+        ("66666", (), ["666"]),
+        ("666666", (), ["666", "666"]),
+        ("666 666 666", (), ["666"] * 3),
+        ("星河试炼星河", ("星河", "星河试炼", "河试", "试炼"), ["星河试炼", "星河"]),
+        ("AbaBaBA", ("ABA", "ba"), ["aba", "ba", "ba"]),
+        ("甲乙丙丁", ("甲乙", "乙丙丁"), ["甲乙"]),
+    ],
+)
+def test_only_non_overlapping_keyword_spans_contribute_to_score(
+    text: str, extra: tuple[str, ...], expected: list[str]
+) -> None:
+    score, hits = match_keywords(text, extra)
+    assert hits == expected
+    assert score == pytest.approx(len(expected) / 3)
