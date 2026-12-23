@@ -4,7 +4,7 @@ import json
 import sqlite3
 import subprocess
 from contextlib import closing
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from os import stat_result
 from pathlib import Path
 
@@ -32,6 +32,7 @@ from app.db.entities import (
 )
 from app.db.session import get_session
 from app.pipeline.approval import approve_event_and_task, render_approval_error
+from app.pipeline.claiming import pop_and_claim
 from app.pipeline.lease import TaskLease
 from app.pipeline.scheduler import advance_approved, advance_rendered
 from app.pipeline.workers.publish import (
@@ -75,6 +76,75 @@ def test_missing_publish_clip_only_fails_for_current_owner(temp_db: None, curren
         else:
             assert task.model_dump() == before
         assert not db.exec(select(UploadAttempt)).all()
+
+
+@pytest.mark.parametrize("invalid_title", [False, True])
+def test_publish_quota_defers_only_valid_clip_and_resumes_once(
+    temp_db: None, pcm_wav: Path, monkeypatch: pytest.MonkeyPatch, invalid_title: bool
+) -> None:
+    from app.pipeline import claiming
+
+    stage = TaskStatus.QUEUED_FOR_PUBLISH
+    task_id = seed_automatic_task(pcm_wav, monkeypatch, stage=stage)
+    settings_store.set_bool("biliup_enabled", True)
+    settings_store.set_bool("auto_upload", True)
+    monkeypatch.setattr(uploader.settings, "biliup_upload_cmd", 'biliup upload "{file}"')
+    monkeypatch.setattr(uploader.settings, "upload_max_per_hour", 2)
+    now = datetime.now(UTC)
+    monkeypatch.setattr(uploader, "utcnow", lambda: now)
+    monkeypatch.setattr(claiming, "now_utc", lambda: now)
+    with get_session() as db:
+        task = db.get(SegmentTask, task_id)
+        assert task is not None
+        clip = FinalClip(
+            candidate_id=task.candidate_id,
+            file_path=str(pcm_wav),
+            title="" if invalid_title else "标题",
+            description="说明",
+        )
+        db.add(clip)
+        db.flush()
+        task.clip_id = clip.id
+        task.attempts = 2
+        for minutes in (50, 30, 10):
+            sent = FinalClip(candidate_id=task.candidate_id, file_path=f"sent-{minutes}.mp4")
+            db.add(sent)
+            db.flush()
+            db.add(
+                UploadTask(
+                    clip_id=sent.id, uploader="biliup", status="success", updated_at=now - timedelta(minutes=minutes)
+                )
+            )
+
+    calls: list[list[str]] = []
+
+    def send(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, b"BV12345678901", b"")
+
+    monkeypatch.setattr(uploader.subprocess, "run", send)
+    first = pop_and_claim(stage)
+    assert first is not None
+    run_publish(TaskLease(task_id, first.claimed_by, first.lease_token, first.stage))
+    with get_session() as db:
+        task = db.get(SegmentTask, task_id)
+        assert task is not None and not calls and not db.exec(select(UploadAttempt)).all()
+        if invalid_title:
+            assert task.stage == TaskStatus.FAILED and "标题为空" in task.last_error
+            return
+        assert task.stage == stage and task.attempts == 2 and task.lease_token is None
+        assert task.next_retry_at is not None and "频率" in task.last_error
+        assert task.next_retry_at.replace(tzinfo=UTC) == now + timedelta(minutes=30, microseconds=1)
+    now += timedelta(minutes=30)
+    assert pop_and_claim(stage) is None
+    now += timedelta(microseconds=1)
+    second = pop_and_claim(stage)
+    assert second is not None and second.attempts == 3
+    run_publish(TaskLease(task_id, second.claimed_by, second.lease_token, second.stage))
+    with get_session() as db:
+        assert db.get(SegmentTask, task_id).stage == TaskStatus.COMPLETED
+        assert db.exec(select(UploadAttempt)).one().status == "success"
+        assert len(calls) == 1
 
 
 def test_receipt_arriving_during_media_preflight_precedes_revoked_send_authorization(

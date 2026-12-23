@@ -7,6 +7,7 @@ commit_publish_result: 按 Attempt Token + Generation 提交结果 (状态机校
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 import uuid
@@ -36,7 +37,7 @@ from app.db.entities import (
 from app.db.session import get_session
 from app.jobs.contracts import JobAttempt
 from app.pipeline.lease import TaskLease, approved_task_candidate, still_owns_lease
-from app.pipeline.stage_result import enqueue_next, mark_completed, mark_failed
+from app.pipeline.stage_result import enqueue_next, mark_completed, mark_failed, requeue_interrupted
 from app.publishing.execution import UploadFile, bind_execution, read_execution
 from app.publishing.state_machine import (
     BLOCKING_ATTEMPT_STATUSES,
@@ -229,7 +230,13 @@ def prepare_upload_attempt(
             and upload_task.publish_generation == retry_generation
             and not upload_task.remote_id
         )
-        if not is_claimable_upload_task(upload_task, retry_generation=retry_generation):
+        recheck_skipped = (
+            task_lease is not None
+            and upload_task.status == UploadStatus.SKIPPED
+            and not upload_task.claimed_by
+            and not upload_task.remote_id
+        )
+        if not recheck_skipped and not is_claimable_upload_task(upload_task, retry_generation=retry_generation):
             return {"error": f"上传任务不能领取: {upload_task.status}", "permanent": True}
         if clip is None:
             upload_task.status = "failed_permanent"
@@ -238,16 +245,23 @@ def prepare_upload_attempt(
             return {"error": "切片不存在", "permanent": True}
         if clip.status in {ClipStatus.REJECTED, ClipStatus.PUBLISHED}:
             return {"error": "成片已被拒绝或发布", "permanent": True}
+        if precheck is not None:
+            upload_task.precheck_json = json.dumps({"ok": precheck.ok, "reasons": precheck.reasons}, ensure_ascii=False)
         if precheck is None or not precheck.ok:
             if not retry_permanent:
                 upload_task.status = UploadStatus.SKIPPED
             upload_task.last_error = ";".join(precheck.reasons) if precheck is not None else "切片不存在"
             db.add(upload_task)
+            if task_lease is not None and precheck is not None and precheck.retry_at is not None:
+                return {"error": upload_task.last_error, "permanent": False, "retry_at": precheck.retry_at}
             return {"error": upload_task.last_error, "permanent": True}
         assert file_proof is not None
         fingerprint = file_proof.fingerprint(clip)
         if fingerprint != prepared_fingerprint:
             return {"error": "上传预检期间成片内容或文案发生改变", "permanent": True}
+        if recheck_skipped:
+            transition_upload_task(upload_task, UploadStatus.QUEUED)
+            db.flush()
         generation = _atomic_claim_upload_task(db, upload_task_id, worker_id, retry_generation=retry_generation)
         if generation is None:
             return {"error": "同一成片的上传已被占用", "permanent": False}
@@ -600,13 +614,22 @@ def run_publish(lease: TaskLease) -> None:
     """
     prepared = prepare_publish_attempt(lease)
     if "error" in prepared:
+        retry_at = prepared.get("retry_at")
         with get_session() as db:
             begin_publish_write_transaction(db)
             task = db.get(SegmentTask, lease.task_id)
             if task is None or not still_owns_lease(db, lease):
                 return
-            mark_failed(task, prepared["error"], permanent=prepared.get("permanent", True))
+            if retry_at is not None:
+                requeue_interrupted(task, TaskStatus.QUEUED_FOR_PUBLISH)
+                task.next_retry_at = retry_at
+                task.last_error = prepared["error"]
+            else:
+                mark_failed(task, prepared["error"], permanent=prepared.get("permanent", True))
             db.add(task)
+        if retry_at is not None:
+            _logger.info("投稿达到频率上限，等待重新预检 task=%s retry_at=%s", lease.task_id, retry_at)
+            return
         _logger.warning("publish_prepare_failed: task=%s %s", lease.task_id, prepared["error"])
         return
     if prepared.get("already_success"):

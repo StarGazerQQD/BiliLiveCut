@@ -17,7 +17,7 @@ import shlex
 import subprocess
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
@@ -53,10 +53,12 @@ class PrecheckResult:
 
     :param ok: 是否通过全部校验。
     :param reasons: 未通过的原因列表。
+    :param retry_at: 仅受频率限制时最早可重新预检的 UTC 时间。
     """
 
     ok: bool
     reasons: list[str] = field(default_factory=list)
+    retry_at: datetime | None = None
 
 
 @dataclass(slots=True)
@@ -140,10 +142,14 @@ def precheck_clip(clip_id: int) -> PrecheckResult:
         reasons.append("相同内容已成功上传(查重命中)")
 
     # 4) 投稿频率限制
-    if _recent_success_count(hours=1) >= settings.upload_max_per_hour:
-        reasons.append(f"超过投稿频率上限(每小时 {settings.upload_max_per_hour})")
+    limit = settings.upload_max_per_hour
+    retry_at = _quota_retry_at(limit)
+    if retry_at is not None:
+        if reasons:
+            retry_at = None
+        reasons.append(f"超过投稿频率上限(每小时 {limit})")
 
-    return PrecheckResult(ok=not reasons, reasons=reasons)
+    return PrecheckResult(ok=not reasons, reasons=reasons, retry_at=retry_at)
 
 
 def confirmed_upload() -> ColumnElement[bool]:
@@ -174,6 +180,25 @@ def _hash_already_uploaded(content_hash: str, exclude_clip_id: int) -> bool:
             .limit(1)
         ).first()
     return match is not None
+
+
+def _quota_retry_at(limit: int) -> datetime | None:
+    """上限下调后可能已有超额投稿，以最近第 limit 条确认记录离开窗口为准。"""
+    with get_session() as db:
+        boundary = db.exec(
+            select(UploadTask.updated_at)
+            .outerjoin(FinalClip, FinalClip.id == UploadTask.clip_id)
+            .where(confirmed_upload(), UploadTask.updated_at >= utcnow() - timedelta(hours=1))
+            .order_by(UploadTask.updated_at.desc())
+            .offset(limit - 1)
+            .limit(1)
+        ).first()
+    if boundary is None:
+        return None
+    if boundary.tzinfo is None:
+        boundary = boundary.replace(tzinfo=UTC)
+    # 统计条件包含左端点，恰满一小时仍计入上限。
+    return boundary + timedelta(hours=1, microseconds=1)
 
 
 def _recent_success_count(hours: int) -> int:
