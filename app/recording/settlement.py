@@ -41,7 +41,7 @@ def settle_exited_recording(record: intents.RecordingExecution, finalize: Callab
             return False
         raise
     with writer:
-        return recover_owned_recording(record, finalize)
+        return recover_owned_recording(record, finalize, writer=writer)
 
 
 class RecordingSettlement:

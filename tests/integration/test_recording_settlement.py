@@ -537,6 +537,96 @@ def test_cli_restores_old_session_before_activating_new_recording(
         assert not db.get(LiveRoom, room_id).enabled
 
 
+@pytest.mark.parametrize("stage", ["adoption", "metadata"])
+async def test_race_winner_survives_database_failure_before_supervision(
+    runtime: RuntimeSource, monkeypatch: pytest.MonkeyPatch, video: Path, stage: str
+) -> None:
+    from app.db.session import engine
+    from app.plugins.live_source import SourceRoom, StreamPreference, StreamSpec
+    from app.recording.recovery import recover_pending_recordings
+    from app.sources.rooms import register_room
+    from tests.process_fixtures import ExternalProcess, install_process_boundary
+
+    room = await register_room("123", True, "external")
+    recorder = Recorder(room_source(room), room.id, metadata_prepared=True)
+    media: list[Path] = []
+    stopped: list[int] = []
+
+    class Process(ExternalProcess):
+        def __init__(self, index: int) -> None:
+            self.index = index
+            self.stdout, self.stderr = asyncio.StreamReader(), asyncio.StreamReader()
+            if index == 1:
+                self.stdout.feed_data(
+                    b"frame=1\nout_time_us=0\nprogress=continue\nframe=20\nout_time_us=1000000\nprogress=continue\n"
+                )
+
+        def kill(self) -> None:
+            stopped.append(self.index)
+            self.returncode = -9
+            self.stdout.feed_eof()
+            self.stderr.feed_eof()
+
+    async def streams(room: SourceRoom, preference: StreamPreference) -> list[StreamSpec]:
+        return [
+            StreamSpec(url=f"https://{name}.invalid/live", transport="flv", container="flv", quality_label=name)
+            for name in ("slow", "winner")
+        ]
+
+    async def spawn(*args: str, **options: object) -> Process:
+        output = Path(args[-1].replace("%05d", "00000"))
+        output.write_bytes(video.read_bytes())
+        Path(args[args.index("-segment_list") + 1]).write_text(f"{output.name},0,1\n", encoding="utf-8")
+        media.append(output)
+        return Process(len(media) - 1)
+
+    def fail_write(
+        connection: Connection,
+        cursor: object,
+        statement: str,
+        parameters: object,
+        context: ExecutionContext,
+        executemany: bool,
+    ) -> None:
+        if not context.isupdate or len(media) != 2:
+            return
+        if stage == "adoption" and media[1].name.removesuffix("00000.ts") in str(parameters):
+            assert not stopped
+        elif stage == "metadata" and "session_stream:" in str(parameters) and "winner" in str(parameters):
+            assert stopped == [0]
+        else:
+            return
+        raise OperationalError(statement, parameters, sqlite3.OperationalError("database is locked"))
+
+    monkeypatch.setattr(runtime, "get_streams", streams)
+    monkeypatch.setattr(settings, "recording_stream_race_parallel", 2)
+    install_process_boundary(monkeypatch, spawn)
+    event.listen(engine, "before_cursor_execute", fail_write)
+    try:
+        with pytest.raises(OperationalError, match="database is locked"):
+            await asyncio.wait_for(recorder.run(), 15)
+    finally:
+        event.remove(engine, "before_cursor_execute", fail_write)
+    assert sorted(stopped) == [0, 1]
+    assert not media[0].exists() and media[1].is_file()
+    assert recorder._tail_registration_pending
+    with get_session() as db:
+        execution = intents.load_execution(db, recorder.session_id)
+        assert execution.finalized and not execution.settled
+        assert len(execution.attempts) == (0 if stage == "adoption" else 1)
+        assert not db.exec(select(RawSegment)).all()
+    if stage == "adoption":
+        assert recover_pending_recordings(rooms.finalize_recording_requests) == [recorder.session_id]
+    else:
+        assert RecordingSettlement(rooms.finalize_recording_requests).scan() == [recorder.session_id]
+    assert recover_pending_recordings(rooms.finalize_recording_requests) == []
+    with get_session() as db:
+        execution = intents.load_execution(db, recorder.session_id)
+        assert execution.settled and len(execution.attempts) == 1
+        [segment] = db.exec(select(RawSegment)).all()
+        assert resolve_storage_path(segment.file_path) == media[1]
+
+
 async def test_orphan_registration_sql_failure_defers_final_analysis_until_recovered(
     runtime: RuntimeSource,
     monkeypatch: pytest.MonkeyPatch,

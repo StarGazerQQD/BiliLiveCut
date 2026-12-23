@@ -848,8 +848,16 @@ class Recorder:
         with get_session() as db:
             intents.adopt_attempt(db, self._session_id, out_dir, prefix, segment_list)
 
+    def _adopt_winner(self, attempt: StreamAttempt) -> None:
+        with self._require_writer().staging_winner(attempt.prefix):
+            self._adopt_recording_attempt(attempt.out_dir, attempt.prefix, attempt.segment_list)
+
+    def _save_winner(self, stream: StreamSpec) -> None:
+        self._update_session(stream_format=stream.transport)
+        self._save_stream_selection(stream)
+
     async def _record_race(self, out_dir: Path) -> int:
-        """竞争期间没有入库回调，胜出后复用原进程及已经写入的视频。"""
+        """只登记胜出流，清理其他进程前持久化其文件范围。"""
         race = StreamRace(
             self._stream_candidates,
             out_dir,
@@ -861,6 +869,7 @@ class Recorder:
             timeout_s=settings.recording_stream_race_timeout_s,
             budget_s=self._race_budget_s,
             writer=self._require_writer(),
+            adopt=self._adopt_winner,
         )
         logger.info(
             "并发录制选线 room={} session={} candidates={} parallel={}",
@@ -920,9 +929,7 @@ class Recorder:
             self._selected_stream = attempt.stream
             self._adopt_attempt_diagnostics(attempt)
             self._diagnostic_secrets = tuple(attempt.stream.headers.values())
-            self._update_session(stream_format=attempt.stream.transport)
-            self._save_stream_selection(attempt.stream)
-            self._adopt_recording_attempt(out_dir, attempt.prefix, attempt.segment_list)
+            await run_sync(partial(self._save_winner, attempt.stream))
             logger.info(
                 "录制线路胜出 room={} session={} endpoint={} transport={} container={} pid={} reuse=True",
                 self.db_room_id,
@@ -953,7 +960,8 @@ class Recorder:
                 await asyncio.gather(selection, disk_guard, return_exceptions=True)
                 try:
                     if not supervised:
-                        # 交接前停止或保存线路信息失败：没有候选进入登记流程。
+                        if race.retained is not None:
+                            self._tail_registration_pending = True
                         race.winner = None
                     await race.close()
                 finally:
@@ -1041,9 +1049,10 @@ class Recorder:
                     )
                     try:
                         # 兜底:登记可能尚未从清单读到的最后片段。
+                        previous_pending = self._tail_registration_pending
                         self._tail_registration_pending = True
                         await self._scan_orphan_segments(segment_list, out_dir, prefix=prefix)
-                        self._tail_registration_pending = False
+                        self._tail_registration_pending = previous_pending
                         if race_attempt is not None:
                             # watcher 和进程均已退出，末片登记成功后才删除清单。
                             # 登记异常时保留 CSV 与录像，避免破坏恢复依据。
