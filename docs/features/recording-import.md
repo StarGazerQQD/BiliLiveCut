@@ -63,7 +63,7 @@ JSON 示例：
 
 1. `POST /api/recording-imports`：JSON 声明 `title`、`video_name`、可选 `comments_name` 与 `offset_s`，返回导入编号。可选 `request_id` 为 32 位小写十六进制随机标识；相同账号及相同声明的重试返回已有记录，冲突声明会被拒绝。网页自动携带该标识，避免创建响应丢失造成重复记录。
 2. `PUT /api/recording-imports/{id}/files/video`：请求体为原始视频二进制。若已声明弹幕，同样上传到 `/files/comments`。不要使用 multipart 包装。
-3. `POST /api/recording-imports/{id}/start`：完整上传后创建持久预处理作业，返回 `job`。
+3. `POST /api/recording-imports/{id}/start` 在完整上传后创建持久预处理作业，返回 `job`。已失败或取消的作业会沿用原编号重新排队，`attempt` 增加一次。正在排队、执行中或已成功的作业直接复用。上传副本过期时需先补传缺失文件。
 4. `GET /api/recording-imports`：查询导入、预处理作业及 `analysis` 分段进度（`total`、`done`、`failed`、`retrying`、`asr_unavailable`、`transcripts`）；作业取消、重试沿用 `/api/jobs/{job_id}/cancel`、`/retry`。
 5. `DELETE /api/recording-imports/{id}`：清理未登记场次且无活动作业的导入。
 

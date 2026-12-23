@@ -255,15 +255,16 @@ async def start_import(import_id: str, request: Request) -> dict[str, object]:
         if record.job_id:
             existing = await asyncio.to_thread(get_job, record.job_id)
             if existing is not None:
-                if not record.sealed and record.session_id is None and existing["status"] in {"failed", "cancelled"}:
-                    if (
-                        existing["type"] != "local_import"
-                        or existing["payload"]["import_id"] != import_id
-                        or existing["owner"] != record.owner
-                    ):
-                        raise HTTPException(409, "录播导入与作业不匹配")
+                if (
+                    existing["type"] != "local_import"
+                    or existing["payload"].get("import_id") != import_id
+                    or existing["owner"] != record.owner
+                ):
+                    raise HTTPException(409, "录播导入与作业不匹配")
+                if existing["status"] in {"failed", "cancelled"}:
                     try:
-                        await asyncio.to_thread(_seal, import_id)
+                        if not record.sealed and record.session_id is None:
+                            await asyncio.to_thread(_seal, import_id)
                         await web_job_manager.start()
                         existing = await web_job_manager.retry(record.job_id, record.owner)
                     except ValueError as exc:
