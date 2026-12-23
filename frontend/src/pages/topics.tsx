@@ -174,6 +174,7 @@ function CollectionEditor({ id }: { id: string }) {
     if (copyJob.result != null) setCopy(copyJob.result);
   }, [copyJob.result]);
   const events = draft.value ?? rows(query.data?.events);
+  const membershipLocked = draft.dirty || action.isPending;
   const eventId = (entry: Row) => number(entry.id || entry.event_id);
   const chapterTitle = (entry: Row) =>
     text(entry.chapter_title, "").trim() ||
@@ -270,6 +271,7 @@ function CollectionEditor({ id }: { id: string }) {
         {selected.length > 0 && (
           <ConfirmButton
             title="拆分选中的事件？"
+            disabled={membershipLocked}
             description="这些事件将从当前主题提取到新主题。"
             onConfirm={async () => {
               await action.mutateAsync({
@@ -277,7 +279,6 @@ function CollectionEditor({ id }: { id: string }) {
                 body: { event_ids: selected },
               });
               setSelected([]);
-              draft.reset();
             }}
           >
             拆分 {selected.length} 个事件为新主题
@@ -316,7 +317,7 @@ function CollectionEditor({ id }: { id: string }) {
                     variant="ghost"
                     size="icon"
                     aria-label="向上移动"
-                    disabled={index === 0}
+                    disabled={action.isPending || index === 0}
                     onClick={() => move(index, -1)}
                   >
                     <ArrowUp className="size-4" />
@@ -325,7 +326,7 @@ function CollectionEditor({ id }: { id: string }) {
                     variant="ghost"
                     size="icon"
                     aria-label="向下移动"
-                    disabled={index === events.length - 1}
+                    disabled={action.isPending || index === events.length - 1}
                     onClick={() => move(index, 1)}
                   >
                     <ArrowDown className="size-4" />
@@ -337,6 +338,7 @@ function CollectionEditor({ id }: { id: string }) {
                     label: "章节标题",
                   }}
                   value={entry.chapter_title || ""}
+                  disabled={action.isPending}
                   onChange={(next) =>
                     draft.update(
                       events.map((event, i) =>
@@ -354,7 +356,7 @@ function CollectionEditor({ id }: { id: string }) {
                   <ConfirmButton
                     title="从主题移除此事件？"
                     description="事件本身和已生成的成品保留。请先保存其他排序修改。"
-                    disabled={draft.dirty}
+                    disabled={membershipLocked}
                     onConfirm={() =>
                       action.mutateAsync({
                         path: `/api/topics/${id}/events/${eventId(entry)}`,
@@ -378,7 +380,11 @@ function CollectionEditor({ id }: { id: string }) {
         <FormDialog
           id={`topic-add-${id}`}
           title="添加事件"
-          trigger={<Button variant="outline">按事件 ID 添加</Button>}
+          trigger={
+            <Button disabled={membershipLocked} variant="outline">
+              按事件 ID 添加
+            </Button>
+          }
           fields={[
             {
               name: "event_id",
@@ -395,9 +401,18 @@ function CollectionEditor({ id }: { id: string }) {
           }
         />
         {draft.dirty && (
-          <Button variant="ghost" onClick={() => draft.reset()}>
-            放弃章节修改
-          </Button>
+          <>
+            <p className="text-sm text-muted-foreground">
+              请先保存或放弃章节修改，再添加、移出或拆分事件。
+            </p>
+            <Button
+              variant="ghost"
+              disabled={action.isPending}
+              onClick={() => draft.reset()}
+            >
+              放弃章节修改
+            </Button>
+          </>
         )}
         {copy !== null && (
           <Card>

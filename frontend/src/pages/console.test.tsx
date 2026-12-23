@@ -12,6 +12,7 @@ import NotificationsPage from "./notifications";
 import { PluginSettingsPage } from "./admin/plugins-page";
 import { TemplatesPage } from "./admin/templates-page";
 import { ReviewPage } from "./review";
+import { CollectionPage } from "./topics";
 import KnowledgePage from "./knowledge";
 import { MonitorPage } from "./operations";
 
@@ -218,6 +219,28 @@ it("clears only optional configured plugin secrets with explicit null", async ()
   );
   await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
   expect(writes).toEqual([{ values: { fixed: "", other: null } }]);
+});
+
+it("protects chapter edits before changing the event list", async () => {
+  const events = [{ id: 1, chapter_title: "片头" }];
+  await openPage(<CollectionPage />, (path) => {
+    if (path === "/api/topics/24/events/2")
+      events.push({ id: 2, chapter_title: "片尾" });
+    return Response.json({ events });
+  });
+  const input = await screen.findByLabelText("章节标题");
+  const add = screen.getByRole("button", { name: "按事件 ID 添加" });
+  await userEvent.click(screen.getByLabelText("选择事件 1"));
+  await userEvent.type(input, "修改");
+  expect(add).toBeDisabled();
+  expect(screen.getByText("移出主题")).toBeDisabled();
+  expect(screen.getByText("拆分 1 个事件为新主题")).toBeDisabled();
+  await userEvent.click(screen.getByText("放弃章节修改"));
+  expect(input).toHaveValue("片头");
+  await userEvent.click(add);
+  await userEvent.type(screen.getByLabelText(/事件 ID/), "2");
+  await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
+  await screen.findByDisplayValue("片尾");
 });
 
 it("sends ASS enums as allowed integers", async () => {
