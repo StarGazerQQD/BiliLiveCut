@@ -122,7 +122,7 @@ def test_publish_quota_defers_only_valid_clip_and_resumes_once(
         calls.append(args)
         return subprocess.CompletedProcess(args, 0, b"BV12345678901", b"")
 
-    monkeypatch.setattr(uploader.subprocess, "run", send)
+    monkeypatch.setattr(uploader, "run_cancellable", send)
     first = pop_and_claim(stage)
     assert first is not None
     run_publish(TaskLease(task_id, first.claimed_by, first.lease_token, first.stage))
@@ -164,7 +164,7 @@ def test_receipt_arriving_during_media_preflight_precedes_revoked_send_authoriza
         calls.append(args)
         return subprocess.CompletedProcess(args, 0, b"BV12345678901", b"")
 
-    monkeypatch.setattr(uploader.subprocess, "run", send)
+    monkeypatch.setattr(uploader, "run_cancellable", send)
     result = execute_remote_upload(token, task_lease=lease)
     assert result["outcome"] == "success"
     injected_paths: list[Path] = []
@@ -211,7 +211,7 @@ def test_remote_success_recovers_without_new_authorization_or_send(
         calls.append(args)
         return subprocess.CompletedProcess(args, 0, b"BV12345678901", b"")
 
-    monkeypatch.setattr(uploader.subprocess, "run", send)
+    monkeypatch.setattr(uploader, "run_cancellable", send)
     result = execute_remote_upload(token, task_lease=lease)
     assert result["outcome"] == "success" and len(calls) == 1
     commit_publish_result(token, generation, result)
@@ -500,7 +500,7 @@ def test_queued_upload_rechecks_authorization_inside_old_task_snapshot(
     def forbidden(*args: object, **kwargs: object) -> None:
         pytest.fail("撤销授权后不能发送外部上传请求")
 
-    monkeypatch.setattr(uploader.subprocess, "run", forbidden)
+    monkeypatch.setattr(uploader, "run_cancellable", forbidden)
     with settings_scope():
         with get_session() as db:
             if change in {"auto_upload", "biliup_enabled"}:
@@ -537,7 +537,7 @@ def test_manual_upload_requires_current_biliup_but_not_automatic_switch(
         calls.append(args)
         return subprocess.CompletedProcess(args, 0, b"BV12345678901", b"")
 
-    monkeypatch.setattr(uploader.subprocess, "run", send)
+    monkeypatch.setattr(uploader, "run_cancellable", send)
     assert execute_remote_upload(token)["outcome"] == "success"
     assert len(calls) == 1
 
@@ -626,7 +626,7 @@ def test_manual_upload_obeys_biliup_revocation_inside_old_snapshot(
     def forbidden(*args: object, **kwargs: object) -> None:
         pytest.fail("人工上传也必须遵守当前全局上传授权")
 
-    monkeypatch.setattr(uploader.subprocess, "run", forbidden)
+    monkeypatch.setattr(uploader, "run_cancellable", forbidden)
     with settings_scope():
         with get_session() as db:
             row = db.get(AppSetting, "biliup_enabled")

@@ -30,6 +30,7 @@ from app.core import settings_store
 from app.core.config import settings
 from app.core.media_usage import media_reference_scope
 from app.core.paths import resolve_storage_path
+from app.core.process_control import ProcessCancelledError, run_cancellable
 from app.core.runtime_settings import configured_task
 from app.core.sanitize import safe_exception_summary, sanitize_diagnostic
 from app.db.entities import (
@@ -312,7 +313,15 @@ class BiliupUploader(Uploader):
         except (ValueError, KeyError, IndexError) as exc:
             return UploadResult(False, message=f"BILIUP_UPLOAD_CMD 模板无效: {exc}", outcome="failed_permanent")
         try:
-            proc = subprocess.run(args, capture_output=True, timeout=1800, shell=False)
+            proc = run_cancellable(args, capture_output=True, timeout=1800, shell=False, governed=False)
+        except ProcessCancelledError as exc:
+            # 服务停止时命令可能已经把稿件发送到平台，不能按普通媒体任务重新排队。
+            return UploadResult(
+                success=False,
+                message=f"biliup 命令中断，请核对平台结果。{safe_exception_summary(exc)}",
+                outcome="remote_result_unknown",
+                request_may_have_been_sent=True,
+            )
         except (OSError, subprocess.TimeoutExpired) as exc:
             classified = classify_upload_error(exc)
             return UploadResult(

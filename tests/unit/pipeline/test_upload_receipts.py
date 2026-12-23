@@ -85,7 +85,7 @@ def test_success_receipt_exists_before_database_commit(
         assert kwargs["shell"] is False
         return subprocess.CompletedProcess(args, 0, b"BV12345678901", b"")
 
-    monkeypatch.setattr(uploader.subprocess, "run", upload)
+    monkeypatch.setattr(uploader, "run_cancellable", upload)
     task_id, token, generation = prepare(tmp_path)
     result = execute_remote_upload(token)
     assert result["outcome"] == "success" and len(calls) == 1
@@ -213,7 +213,7 @@ def test_prepared_upload_revalidates_exact_request_before_sending(
     def unexpected_upload(*args: object, **kwargs: object) -> None:
         pytest.fail("失效准备记录不得触发外部命令")
 
-    monkeypatch.setattr(uploader.subprocess, "run", unexpected_upload)
+    monkeypatch.setattr(uploader, "run_cancellable", unexpected_upload)
     result = execute_remote_upload(token)
     assert result["outcome"] == "failed_permanent" and not result["request_may_have_been_sent"]
     with get_session() as db:

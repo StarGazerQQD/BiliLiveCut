@@ -111,7 +111,7 @@ def test_admin_confirms_missing_submission_before_explicit_action(
         return subprocess.CompletedProcess(args, 0, b"BV12345678901", b"")
 
     clip_id, context = seed(tmp_path)
-    monkeypatch.setattr(uploader.subprocess, "run", external_upload)
+    monkeypatch.setattr(uploader, "run_cancellable", external_upload)
     with pytest.raises(RuntimeError, match="reconciliation_required"):
         _upload_clip(context, {"clip_id": clip_id})
     with get_session() as db:
@@ -242,7 +242,7 @@ def test_only_explicit_retry_can_reclaim_permanent_failure(
             raise PermissionError("permission")
         return subprocess.CompletedProcess(args, 0, b"BV12345678901", b"")
 
-    monkeypatch.setattr(uploader.subprocess, "run", external_upload)
+    monkeypatch.setattr(uploader, "run_cancellable", external_upload)
     clip_id, context = seed(tmp_path)
     with pytest.raises(RuntimeError, match="failed_permanent"):
         _upload_clip(context, {"clip_id": clip_id})
@@ -296,7 +296,7 @@ async def test_manager_recovers_only_exact_confirmed_upload_without_repeating_ef
         calls.append(args)
         return subprocess.CompletedProcess(args, 0, b"BV12345678901", b"")
 
-    monkeypatch.setattr(uploader.subprocess, "run", external_upload)
+    monkeypatch.setattr(uploader, "run_cancellable", external_upload)
     clip_id, context = seed(tmp_path)
     result = _upload_clip(context, {"clip_id": clip_id})
     assert result["status"] == ("manual_export_ready" if manual else "success")
@@ -343,7 +343,7 @@ async def test_receipt_replay_precedes_job_recovery(
         calls.append(args)
         return subprocess.CompletedProcess(args, 0, b"BV12345678901", b"")
 
-    monkeypatch.setattr(uploader.subprocess, "run", external_upload)
+    monkeypatch.setattr(uploader, "run_cancellable", external_upload)
     clip_id, context = seed(tmp_path)
     upload = uploader.enqueue_upload(clip_id)
     assert upload.id is not None

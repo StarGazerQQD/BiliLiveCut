@@ -197,7 +197,7 @@ async def test_upload_job_reflects_actual_upload_terminal_status(
         assert status == "success"
         return subprocess.CompletedProcess(args, 0, b"BV12345678901", b"")
 
-    monkeypatch.setattr(uploader.subprocess, "run", external_upload)
+    monkeypatch.setattr(uploader, "run_cancellable", external_upload)
     manager = WebJobManager()
     await manager.start()
     try:

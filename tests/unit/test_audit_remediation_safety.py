@@ -123,7 +123,7 @@ def test_pipeline_after_manual_export_records_remote_result(
             raise subprocess.TimeoutExpired(command, 1800)
         return subprocess.CompletedProcess(command, 0, b"BV12345678901", b"")
 
-    monkeypatch.setattr(uploader.subprocess, "run", execute)
+    monkeypatch.setattr(uploader, "run_cancellable", execute)
     run_publish(TaskLease(task_id, "audit", "token", "publishing"))
     with get_session() as db:
         task = db.get(SegmentTask, task_id)
@@ -211,6 +211,7 @@ def test_publish_claim_is_atomic(temp_db: None, tmp_path: Path) -> None:
     "response,expected,count",
     [
         ("timeout", "reconciliation_required", 1),
+        ("shutdown", "reconciliation_required", 1),
         ("nonzero", "reconciliation_required", 1),
         ("success", "success", 1),
         ("missing", "failed_permanent", 1),
@@ -236,6 +237,10 @@ def test_upload_persists_attempt_and_retries_only_unsent_results(
         calls.append(command)
         if response == "timeout":
             raise subprocess.TimeoutExpired(command, 1800)
+        if response == "shutdown":
+            from app.core.process_control import ProcessShutdownError
+
+            raise ProcessShutdownError("服务关闭，中止上传")
         if response == "missing":
             raise FileNotFoundError("missing executable")
         if response == "refused":
@@ -245,7 +250,7 @@ def test_upload_persists_attempt_and_retries_only_unsent_results(
     settings_store.set_bool("biliup_enabled", True)
     monkeypatch.setattr(uploader.settings, "upload_max_retries", 2)
     monkeypatch.setattr(uploader.settings, "biliup_upload_cmd", "biliup upload {file}")
-    monkeypatch.setattr(uploader.subprocess, "run", execute)
+    monkeypatch.setattr(uploader, "run_cancellable", execute)
     task = uploader.enqueue_upload(seed_clip(tmp_path))
     assert task.id is not None
     result = uploader.process_upload_task(task.id)

@@ -74,11 +74,12 @@ def test_biliup_preserves_exact_argv(
     def execute(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
         received.append(args)
         assert kwargs["shell"] is False
+        assert kwargs["timeout"] == 1800 and kwargs["capture_output"] is True
         return subprocess.CompletedProcess(args, 0, b"BV12345678901", b"")
 
     monkeypatch.setattr(uploader.settings, "storage_root", str(tmp_path))
     monkeypatch.setattr(uploader.settings, "biliup_upload_cmd", template)
-    monkeypatch.setattr(uploader.subprocess, "run", execute)
+    monkeypatch.setattr(uploader, "run_cancellable", execute)
     assert uploader.BiliupUploader().upload(clip).success
     assert len(received) == 1
     assert received[0][0] == (r"C:\Program Files\biliup.exe" if template.startswith('"') else "biliup")
@@ -168,6 +169,19 @@ def test_invalid_upload_template_is_definitely_unsent(monkeypatch: pytest.Monkey
     from app.publishing import uploader
 
     monkeypatch.setattr(uploader.settings, "biliup_upload_cmd", template)
-    monkeypatch.setattr(uploader.subprocess, "run", lambda *args, **kwargs: pytest.fail("invalid command executed"))
+    monkeypatch.setattr(uploader, "run_cancellable", lambda *args, **kwargs: pytest.fail("invalid command executed"))
     result = uploader.BiliupUploader().upload({"id": 1, "file_path": "sample.mp4"})
     assert result.outcome == "failed_permanent" and not result.request_may_have_been_sent
+
+
+def test_biliup_reaps_inherited_output_pipes_after_parent_exit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.publishing import uploader
+    from tests.unit.test_process_control import _assert_descendant_stopped, _descendant_command
+
+    pid_file = tmp_path / "child.pid"
+    executable, _, script = _descendant_command(pid_file, parent_exit=True)
+    command = f'''"{executable}" -c "print('BV12345678901'); {script}"'''
+    monkeypatch.setattr(uploader.settings, "biliup_upload_cmd", command)
+    result = uploader.BiliupUploader().upload({"id": 1, "file_path": "sample.mp4"})
+    assert result.success and result.remote_id == "BV12345678901"
+    _assert_descendant_stopped(pid_file)
