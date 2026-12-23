@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import func, or_
 from sqlmodel import Session, select
 
+from app.clipping.drafts import is_collection_clip
 from app.core import settings_store
 from app.core.execution import run_sync
 from app.core.media_usage import media_reference_scope
@@ -72,7 +73,9 @@ def publish_candidate(candidate_id: int) -> dict[str, Any]:
             CandidateStatus.MERGED,
         ):
             raise ValueError("候选不存在或当前状态不可发布")
-        clips = db.exec(select(FinalClip).where(FinalClip.candidate_id == candidate_id).limit(2)).all()
+        clips = db.exec(
+            select(FinalClip).where(FinalClip.candidate_id == candidate_id, ~is_collection_clip()).limit(2)
+        ).all()
         if len(clips) != 1:
             raise ValueError("候选尚无成品" if not clips else "候选有多个成品，请选择具体成品发布")
         clip = clips[0]

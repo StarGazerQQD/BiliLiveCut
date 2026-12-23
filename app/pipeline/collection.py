@@ -211,7 +211,7 @@ def _render_collection(
     2. 对每个 clip 做响度标准化(EBU R128)。
     3. 生成章节标题卡(可选,纯色背景+白色文字,2秒)。
     4. 用 FFmpeg concat 滤镜拼接。
-    5. 输出到主题所属场次的成品目录并写入 ClipVariant 表。
+    5. 在同一事务中登记合集版本和待审核成片，保留每个来源单片的状态。
 
     :param topic_id: 主题 id。
     :param event_ids: 按顺序排列的事件 id 列表。
@@ -458,28 +458,27 @@ def _render_collection(
         topic.is_collection = True
         db.add(topic)
 
-        # 更新事件状态。
-        for eid in event_ids:
-            event_link = db.exec(
-                select(HighlightTopic).where(
-                    HighlightTopic.topic_id == topic_id,
-                    HighlightTopic.event_id == eid,
-                )
-            ).first()
-            if event_link:
-                from app.db.entities import CandidateStatus
-
-                event = db.get(HighlightEvent, eid)
-                cand = db.get(HighlightCandidate, event.candidate_id) if event else None
-                if cand:
-                    cand.status = CandidateStatus.MERGED
-                    db.add(cand)
+        # 与合集版本使用同一首章追溯场次，投稿和审核仍以独立成片编号为准。
+        collection = FinalClip(
+            candidate_id=clip_files[0]["candidate_id"],
+            file_path=variant.file_path,
+            title=topic.title or f"主题合集 #{topic_id}",
+            description=topic.summary,
+            content_hash=file_hash,
+            duration_s=variant.duration_s,
+            width=width,
+            height=height,
+            status=ClipStatus.REVIEWING,
+        )
+        db.add(collection)
+        db.flush()
 
         if job_context is not None:
             job_context.complete(
                 db,
                 {
                     "variant_id": variant.id,
+                    "clip_id": collection.id,
                     "file_path": variant.file_path,
                     "duration_s": variant.duration_s,
                 },

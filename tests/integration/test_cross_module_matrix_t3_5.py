@@ -689,6 +689,28 @@ def test_extreme_media_matrix_no_audio_odd_res_cross_segment_title_cards_variant
     assert col_w % 2 == 0 and col_h % 2 == 0
     assert col_dur >= dur1 + dur2 + 3.0
 
+    from app.pipeline.rejection import reject_candidate_and_outputs
+    from app.web.services.clips import publish_candidate, publish_clip
+    from app.web.services.review_workflow import pop_history, push_history
+
+    with get_session() as db:
+        output = db.exec(select(FinalClip).where(FinalClip.file_path == collection_variant.file_path)).one()
+        assert output.id is not None and output.status == "reviewing"
+        collection_id = output.id
+        event = db.get_one(HighlightEvent, ev1_id)
+        push_history(db, event, db.get_one(HighlightCandidate, cand1_id), actor="admin", action="adjust")
+    assert publish_clip(collection_id)["clip_id"] == collection_id
+    with get_session() as db:
+        history = pop_history(db, db.get_one(HighlightEvent, ev1_id))
+        assert [item["id"] for item in history["clip_statuses"]] == [clip1.id]
+    assert publish_candidate(cand1_id)["clip_id"] == clip1.id
+    assert publish_candidate(cand2_id)["clip_id"] == clip2.id
+    with get_session() as db:
+        reject_candidate_and_outputs(db, cand1_id, rejected_by="admin")
+        assert db.get_one(FinalClip, clip1.id).status == "rejected"
+        assert db.get_one(FinalClip, collection_id).status == "ready"
+        assert db.get_one(FinalClip, clip2.id).status == "ready"
+
 
 @pytest.mark.integration
 @pytest.mark.matrix

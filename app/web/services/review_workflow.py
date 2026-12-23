@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import HTTPException, Request
 from sqlmodel import select
 
+from app.clipping.drafts import is_collection_clip
 from app.core.config import settings
 from app.db.entities import (
     ClipStatus,
@@ -231,7 +232,7 @@ def push_history(
     tasks = db.exec(
         select(SegmentTask).where(SegmentTask.candidate_id == candidate.id).order_by(SegmentTask.created_at.desc())
     ).all()
-    clips = db.exec(select(FinalClip).where(FinalClip.candidate_id == candidate.id)).all()
+    clips = db.exec(select(FinalClip).where(FinalClip.candidate_id == candidate.id, ~is_collection_clip())).all()
     snapshot = {
         "action": action,
         "actor": actor,
@@ -260,7 +261,7 @@ def pop_history(db: Session, event: HighlightEvent) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail="没有可撤销的审核操作")
     snapshot = history[-1]
     tasks = db.exec(select(SegmentTask).where(SegmentTask.candidate_id == event.candidate_id)).all()
-    clips = db.exec(select(FinalClip).where(FinalClip.candidate_id == event.candidate_id)).all()
+    clips = db.exec(select(FinalClip).where(FinalClip.candidate_id == event.candidate_id, ~is_collection_clip())).all()
     if {task.id for task in tasks} != {state["id"] for state in snapshot["task_states"]} or {
         clip.id for clip in clips
     } != {state["id"] for state in snapshot["clip_statuses"]}:

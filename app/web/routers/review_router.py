@@ -21,6 +21,7 @@ from app.analysis.model_outputs import ModelOutput, read_outputs
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.timing import stored_sentences
+from app.clipping.drafts import is_collection_clip
 from app.core.execution import run_sync
 from app.core.media_usage import media_reference_scope
 from app.db.job_store import require_candidate_identity
@@ -544,6 +545,7 @@ def get_review_data(request: Request, candidate_id: int) -> dict:
             _sql_select(FinalClip)
             .where(
                 FinalClip.candidate_id == candidate_id,
+                ~is_collection_clip(),
             )
             .order_by(FinalClip.created_at.desc())
         ).all()

@@ -269,9 +269,15 @@ def test_collection_reads_and_renders_correct_candidates(topic_media: Path, monk
     assert Path(variant.file_path).parent == topic_media / "session_1"
     assert [Path(path).name for path in inputs] == ["candidate-1002.mp4", "candidate-1001.mp4"]
     with get_session() as db:
-        assert db.get(HighlightCandidate, 1001).status == "merged"
-        assert db.get(HighlightCandidate, 1002).status == "merged"
+        assert db.get(HighlightCandidate, 1001).status == "approved"
+        assert db.get(HighlightCandidate, 1002).status == "approved"
         assert db.get(HighlightCandidate, 707).status == "rejected"
+        output = db.exec(select(FinalClip).where(FinalClip.file_path == variant.file_path)).one()
+        assert output.candidate_id == 1002 and output.title == "已选主题"
+        assert output.status == "reviewing" and output.content_hash == variant.file_hash
+    second = collection.render_collection(1, [708, 707], include_chapter_cards=False)
+    assert second is not None and second.file_path != variant.file_path
+    assert inputs[2:] == inputs[:2]
 
 
 def test_topic_membership_rejects_foreign_or_duplicate_ids(topic_media: Path) -> None:
