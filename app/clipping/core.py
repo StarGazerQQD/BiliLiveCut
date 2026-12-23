@@ -45,7 +45,7 @@ from app.clipping.subtitles import break_settings, default_template, styled_subt
 from app.clipping.title_cards import title_card_inputs
 from app.core.cancellation import cancellation_requested
 from app.core.config import settings
-from app.core.ffmpeg_errors import classify_ffmpeg_error
+from app.core.ffmpeg_errors import FfmpegErrorType, classify_ffmpeg_error
 from app.core.metrics import record_render_time
 from app.core.paths import resolve_storage_path, session_clips_dir, to_storage_relative
 from app.core.process_control import ProcessCancelledError, run_cancellable
@@ -1566,6 +1566,21 @@ def _build_single_pass_variants_filtergraph(
     return ";".join(chains)
 
 
+def _encoder_sessions_exhausted(stderr: str) -> bool:
+    """只识别编码会话分配失败，普通内存不足和编码器不可用不触发串行重试。"""
+    message = stderr.casefold()
+    return any(
+        marker in message
+        for marker in (
+            "openencodesessionex failed: out of memory",
+            "maximum number of concurrent encoding sessions reached",
+            "too many concurrent encode sessions",
+            "encoder session limit reached",
+            "no free encoding sessions",
+        )
+    )
+
+
 def _render_variants_single_pass(
     specs: list[_VariantSpec],
     clip: FinalClip,
@@ -1644,6 +1659,15 @@ def _render_variants_single_pass(
             spec.out_path.unlink(missing_ok=True)
         stderr = result.stderr.decode("utf-8", errors="replace")
         error_type = classify_ffmpeg_error(result.returncode, stderr)
+        if (
+            options.video_encoder != "cpu"
+            and len(specs) > 1
+            and error_type in {FfmpegErrorType.UNKNOWN, FfmpegErrorType.INVALID_ARGUMENT}
+            and _encoder_sessions_exhausted(stderr)
+        ):
+            raise EncoderCapacityExceeded(
+                f"{options.video_encoder} 无法同时分配 {len(specs)} 个编码会话，退出码 {result.returncode}"
+            )
         raise RuntimeError(f"单遍派生变体渲染失败 [{error_type.name}]: {stderr}")
 
     with get_session() as db:
@@ -1747,7 +1771,7 @@ def _render_variants(
                 cards=cards,
             )
         except EncoderCapacityExceeded as exc:
-            logger.info("等待期间硬件编码配额降低，改为串行渲染，{}", exc)
+            logger.info("硬件编码并发容量不足，改用同一编码器逐个渲染变体，{}", exc)
         else:
             variants.extend(rendered)
             _report_progress(
