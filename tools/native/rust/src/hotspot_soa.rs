@@ -247,6 +247,10 @@ pub fn detect_hotspot_ticks_soa(
     if n <= min_baseline_buckets {
         return Ok(Vec::new());
     }
+    // 对外保留词表长度参数，实际空间只取决于输入桶和出现过的消息。
+    let _ = msg_vocab_size;
+    let baseline_count = baseline_count.min(n);
+    let tick_count = tick_count.min(n);
 
     // 在进入无 GIL 数值扫描前，一次性将每桶 ASR 文本分词并映射为紧凑 u32 Token ID。
     let mut lex_intern: HashMap<String, u32> = HashMap::new();
@@ -308,8 +312,7 @@ pub fn detect_hotspot_ticks_soa(
         let mut out: Vec<TriggeredTickRow> = Vec::new();
         let mut lex_stamps = TokenStampTable::new(lex_vocab_len);
         let mut ent_stamps = TokenStampTable::new(ent_vocab_len);
-        let mut msg_stamps = vec![0u32; msg_vocab_size];
-        let mut msg_gen: u32 = 0;
+        let mut last_seen: HashMap<u32, usize> = HashMap::new();
 
         let mut observed_cur: Vec<usize> = Vec::with_capacity(tick_count);
         let mut history_base: Vec<usize> = Vec::with_capacity(baseline_count);
@@ -319,14 +322,11 @@ pub fn detect_hotspot_ticks_soa(
 
         let mut index = min_baseline_buckets;
         while index < n {
-            let cur_end = (index + tick_count).min(n);
-            if cur_end <= index {
-                break;
-            }
+            let cur_end = index.saturating_add(tick_count).min(n);
             let base_start = index.saturating_sub(baseline_count);
             let base_len = index - base_start;
             if base_len < min_baseline_buckets {
-                index += tick_count;
+                index = cur_end;
                 continue;
             }
             let cur_len = cur_end - index;
@@ -625,20 +625,11 @@ pub fn detect_hotspot_ticks_soa(
             } else {
                 let mut total_msgs = 0usize;
                 let mut unique_msgs = 0usize;
-                if !msg_stamps.is_empty() {
-                    msg_gen = msg_gen.wrapping_add(1);
-                    if msg_gen == 0 {
-                        msg_stamps.fill(0);
-                        msg_gen = 1;
-                    }
-                    for &i in &observed_cur {
-                        for &mid in &rep_msg_ids[i] {
-                            total_msgs += 1;
-                            let slot = &mut msg_stamps[mid as usize];
-                            if *slot != msg_gen {
-                                *slot = msg_gen;
-                                unique_msgs += 1;
-                            }
+                for &i in &observed_cur {
+                    for &mid in &rep_msg_ids[i] {
+                        total_msgs += 1;
+                        if last_seen.insert(mid, index) != Some(index) {
+                            unique_msgs += 1;
                         }
                     }
                 }
@@ -677,7 +668,7 @@ pub fn detect_hotspot_ticks_soa(
                 ));
             }
 
-            index += tick_count;
+            index = cur_end;
         }
         out
     });

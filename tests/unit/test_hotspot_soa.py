@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import random
+import sys
 from array import array
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
@@ -142,6 +143,21 @@ def test_soa_hotspot_kernel_matches_python_fallback_and_oop_reference() -> None:
         assert d_soa.evidence_coverage == pytest.approx(d_oop.evidence_coverage, abs=1e-12)
         assert d_soa.transcript_text == d_oop.transcript_text
         assert len(d_soa.evidence) == len(d_oop.evidence)
+
+
+@pytest.mark.parametrize("vocab_size", [0, 1, sys.maxsize])
+@pytest.mark.parametrize("window", [2, sys.maxsize])
+def test_soa_sparse_message_ids_use_observed_values_only(vocab_size: int, window: int) -> None:
+    buckets = _build_mixed_buckets(36, seed=42)
+    columns = _pack_signal_buckets_soa(buckets)
+    ids = [[2**32 - 1, i % 2, 2**32 - 1] for i in range(len(buckets))]
+    args = (*columns[:6], ids, vocab_size, *columns[8:], sys.maxsize, window, 3, 0.0)
+    expected = reference.detect_hotspot_ticks_soa(*args)
+    actual = dispatcher.detect_hotspot_ticks_soa(*args)
+    assert expected
+    for row, reference_row in zip(actual, expected, strict=True):
+        assert row[0] == reference_row[0]
+        assert row[2] == pytest.approx(reference_row[2], abs=1e-12)
 
 
 def test_soa_hotspot_kernel_handles_lone_surrogates_and_validation() -> None:
