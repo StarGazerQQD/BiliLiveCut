@@ -395,6 +395,47 @@ def test_accounting_write_failure_does_not_trigger_another_paid_provider(
     assert calls == ["model.example"]
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "file:///tmp/model",
+        "https://",
+        "https://model.example:65536",
+        "https://bad host",
+        "https://x/?q=hidden",
+        "https://user:hidden@model.example",
+        "https://model.example/" + "x" * 2048,
+    ],
+    ids=["scheme", "missing-host", "port", "space", "query", "credentials", "length"],
+)
+def test_legacy_endpoint_rejected_before_save_and_probe(temp_db: None, url: str) -> None:
+    from app.web.main import app
+
+    client = TestClient(app)
+    item = {"id": "first", "name": "服务", "model": "model", "base_url": url}
+    body = {"providers": [item]}
+    for result in (client.post("/api/llm-providers/test", json=body), client.put("/api/llm-providers", json=body)):
+        assert result.status_code == 400
+        assert "hidden" not in result.text
+    assert not get_setting("llm_providers")
+    assert client.get("/api/model-configuration").json()["revision"] == 0
+
+
+def test_invalid_legacy_address_can_be_corrected_without_disclosure(temp_db: None) -> None:
+    from app.core.settings_store import set_setting
+    from app.web.main import app
+
+    client = TestClient(app)
+    item = llm_providers.LLMProvider("first", "服务", "https://example.invalid/?q=hidden", "", "model")
+    set_setting("llm_providers", json.dumps([item.to_dict()]))
+    for path in ("/api/model-configuration", "/api/llm-providers"):
+        response = client.get(path)
+        assert response.status_code == 400 and "hidden" not in response.text
+    item.base_url = "http://127.0.0.1:9999/v1"
+    assert client.put("/api/llm-providers", json={"providers": [item.to_dict()]}).status_code == 200
+    assert client.get("/api/model-configuration").json()["connections"][0]["base_url"] == item.base_url
+
+
 def test_model_api_redacts_invalid_payload_and_enforces_selected_route(temp_db: None) -> None:
     from app.web.main import app
 

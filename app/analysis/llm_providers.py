@@ -32,6 +32,7 @@ from app.models.authorization_revision import authorization_revisions, update_au
 from app.models.configuration import MODEL_CONFIGURATION_KEY, authorize_model_call, configured_models
 from app.models.contracts import (
     DEEPSEEK_SEARCH_BASE_URLS,
+    MAX_ENDPOINT_LENGTH,
     TEXT_CAPABILITIES,
     ModelConnection,
     ModelRoute,
@@ -130,6 +131,12 @@ _PROVIDER_FIELDS = {
 }
 
 
+def _validated_endpoint(value: str) -> str:
+    if len(value) > MAX_ENDPOINT_LENGTH:
+        raise ValueError(f"服务地址不能超过 {MAX_ENDPOINT_LENGTH} 个字符")
+    return ModelConnection.validate_endpoint(value)
+
+
 def _coerce(raw: dict) -> LLMProvider:
     """严格解析当前格式的持久化 LLM 配置。
 
@@ -154,6 +161,7 @@ def _coerce(raw: dict) -> LLMProvider:
     name = raw["name"].strip()
     if not provider_id or not name or not base_url or not model:
         raise ValueError("LLM provider id/name/base_url/model 不能为空")
+    base_url = _validated_endpoint(raw["base_url"])
     if not isinstance(raw["enabled"], bool):
         raise ValueError("LLM provider enabled 必须是布尔值")
     if not isinstance(raw.get("deepseek_search_enabled", False), bool):
@@ -306,6 +314,8 @@ def save_providers(items: list[LLMProvider]) -> None:
 def _save_legacy(db: Session, items: list[LLMProvider], revision: int) -> None:
     if db.get(AppSetting, MODEL_CONFIGURATION_KEY) is not None:
         raise ValueError("已启用独立业务路由，请使用模型连接与路由页面；旧整表接口不能覆盖新配置")
+    for item in items:
+        _validated_endpoint(item.base_url)
     update_authorization_revisions(
         db,
         {f"legacy-{item['id']}": (item["base_url"], item["api_key"], item["enabled"]) for item in _read_raw(db)},
