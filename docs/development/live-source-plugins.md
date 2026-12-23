@@ -138,6 +138,7 @@ async def collect_danmaku(self, room: SourceRoom, emit: DanmakuSink, state: Danm
 宿主区分 `DanmakuStatus` 的 unsupported、disabled、connecting、available、failed。
 采集器只能向 `state` 报告 connecting、available、failed；是否支持和是否启用由宿主决定。
 available 必须在实际连接完成后报告，零条事件仍可 available；采集暂时失败与不支持能力不同。
+弹幕插件抛出 `SourceTemporaryError` 时，宿主按连续故障计数，连续三次失败后停止本场弹幕采集。前两次分别等待至少 1 秒和 2 秒，并遵守更长的 `retry_after`。连续可用满 30 秒后重置计数，重复上报可用状态不影响计时。视频录制独立继续。
 宿主控制任务取消；方法退出前应关闭连接。来源自身 `aclose()` 还须能够幂等释放残余资源。
 
 ## 契约测试

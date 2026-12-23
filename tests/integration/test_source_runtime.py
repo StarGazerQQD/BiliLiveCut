@@ -1544,6 +1544,56 @@ async def test_optional_comments_have_distinct_evidence_and_utc_mapping(
     assert view["sessions"][0]["count"] == (int(mode == "text") if expected == "available" else None)
 
 
+@pytest.mark.parametrize("mode,expected", [("brief", 3), ("quiet", 5), ("message", 5), ("stop", 1)])
+async def test_plugin_danmaku_retries_only_reset_after_stable_connection(
+    runtime: RuntimeSource, monkeypatch: pytest.MonkeyPatch, mode: str, expected: int
+) -> None:
+    from types import SimpleNamespace
+
+    from app.recording import danmaku as capture_module
+
+    clock = 0.0
+    calls = 0
+
+    class UnstableSource(CommentSource):
+        async def collect_danmaku(self, room: SourceRoom, emit: DanmakuSink, state: DanmakuStateSink) -> None:
+            nonlocal calls, clock
+            calls += 1
+            clock += 60  # 连接等待不属于可用时段。
+            if mode == "message" and calls == 3:
+                await emit(DanmakuEvent(occurred_at=datetime.now(UTC), content="测试"))
+            else:
+                await state(DanmakuStatus.AVAILABLE)
+            clock += 20
+            await state(DanmakuStatus.AVAILABLE)
+            clock += 10 if calls == 3 and mode in {"quiet", "message"} else 9
+            if mode != "message":
+                await state(DanmakuStatus.FAILED)
+            self.connected.set()
+            raise SourceTemporaryError("transport interrupted", retry_after=3600 if mode == "stop" else 0)
+
+    room = await register_room("123", True, "external")
+    with get_session() as db:
+        db.add(RecordingSession(id=1, room_id=room.id))
+    monkeypatch.setattr(settings, "collect_danmaku", True)
+    monkeypatch.setattr(capture_module, "time", SimpleNamespace(monotonic=lambda: clock))
+    source = UnstableSource()
+    capture = DanmakuCapture(source, room_source(room), room.id, 1)
+    await capture.start()
+    try:
+        if mode == "stop":
+            await asyncio.wait_for(source.connected.wait(), 3)
+            await asyncio.sleep(0)
+            assert not capture._task.done()
+        else:
+            await asyncio.wait_for(capture._task, 15)
+    finally:
+        await asyncio.wait_for(capture.stop(), 5)
+    assert calls == expected
+    assert capture.evidence.status == DanmakuStatus.FAILED
+    assert all(interval.end is not None for interval in capture.evidence.intervals)
+
+
 async def test_disconnection_retains_old_coverage_but_not_missing_window(runtime: RuntimeSource) -> None:
     from app.recording.danmaku import CaptureInterval, DanmakuEvidence
 
