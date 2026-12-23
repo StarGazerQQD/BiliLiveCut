@@ -540,7 +540,7 @@ def create_schema(db: Session) -> None:
 # ── Schema 校验 ───────────────────────────────────────────
 
 
-def validate_schema(connection: Connection | None = None) -> bool:
+def validate_schema(connection: Connection | None = None, *, allow_legacy_trend_index: bool = False) -> bool:
     """校验数据库是否精确符合当前程序 Schema。
 
     校验项:
@@ -597,6 +597,11 @@ def validate_schema(connection: Connection | None = None) -> bool:
         if not _verify_critical_indexes(connection):
             logger.error("关键索引校验失败")
             return False
+        if not allow_legacy_trend_index:
+            with _schema_connection(connection) as conn:
+                if ("content_hash",) not in _unique_keys(conn, "trend_items"):
+                    logger.error("网感资料库缺少 content_hash 唯一索引")
+                    return False
 
         # 6. 校验外键
         if not _verify_foreign_keys(connection):
@@ -669,9 +674,14 @@ def assure_schema() -> None:
         logger.info("数据库创建并校验成功: {}", db_path)
         return
 
-    if validate_schema():
+    if validate_schema(allow_legacy_trend_index=True):
         from app.db.library_identity import media_library_id
 
+        with _get_engine().connect() as conn:
+            if ("content_hash",) not in _unique_keys(conn, "trend_items"):
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
+                _ensure_trend_index(conn)
+                conn.commit()
         _upgrade_fts_triggers()
         with Session(_get_engine()) as db:
             media_library_id(db, create=True)
@@ -957,6 +967,35 @@ def _unique_keys(conn: Connection, name: str) -> set[tuple[str, ...]]:
     }
 
 
+def _ensure_trend_index(conn: Connection) -> None:
+    """持有 SQLite 写锁后复查，仅替换原版单列普通索引。"""
+    if ("content_hash",) in _unique_keys(conn, "trend_items"):
+        return
+    name = "ix_trend_items_content_hash"
+    existing = conn.exec_driver_sql(
+        """SELECT "unique", origin, partial FROM pragma_index_list('trend_items') WHERE name=?""", (name,)
+    ).first()
+    if existing is not None:
+        columns = conn.exec_driver_sql(
+            """SELECT name, "desc", coll FROM pragma_index_xinfo(?) WHERE "key" ORDER BY seqno""", (name,)
+        ).all()
+        if existing != (0, "c", 0) or columns != [("content_hash", 0, "BINARY")]:
+            raise RuntimeError("网感资料库同名索引定义不符，已停止升级，请先检查索引")
+    duplicates = conn.exec_driver_sql(
+        "SELECT count(*) FROM (SELECT 1 FROM trend_items GROUP BY content_hash HAVING count(*) > 1)"
+    ).scalar_one()
+    if duplicates:
+        raise RuntimeError(
+            f"网感资料库 trend_items 存在 {duplicates} 组重复 content_hash，无法建立唯一索引。"
+            "请先备份原库，在副本中核对和整理重复条目后再升级。"
+        )
+    if existing is not None:
+        conn.exec_driver_sql("DROP INDEX ix_trend_items_content_hash")
+    conn.exec_driver_sql("CREATE UNIQUE INDEX ix_trend_items_content_hash ON trend_items(content_hash)")
+    if ("content_hash",) not in _unique_keys(conn, "trend_items"):
+        raise RuntimeError("网感资料库唯一索引校验失败")
+
+
 def _v6_structure_error(conn: Connection) -> str | None:
     """对照 v6 沿用的实体定义校验源库，不能让 create_all 补建缺失的业务表。"""
     from app.db import entities  # noqa: F401
@@ -979,7 +1018,12 @@ def _v6_structure_error(conn: Connection) -> str | None:
                     wanted = set(ref.exec_driver_sql(query, (name,)))
                     if actual != wanted:
                         return f"{name} 的 {pragma} 不符，缺失或变更 {wanted - actual}"
-                if _unique_keys(conn, name) != _unique_keys(ref, name):
+                actual_keys = _unique_keys(conn, name)
+                expected_keys = _unique_keys(ref, name)
+                # 旧版只按普通索引查询内容指纹，迁移事务会补齐这一项。
+                if name == "trend_items" and ("content_hash",) not in actual_keys:
+                    expected_keys.discard(("content_hash",))
+                if actual_keys != expected_keys:
                     return f"{name} 的唯一约束不符"
                 if actual_schema.get_check_constraints(name) != ref_schema.get_check_constraints(name):
                     return f"{name} 的检查约束不符"
@@ -1202,6 +1246,7 @@ def migrate_schema_incremental(
 
         try:
             SQLModel.metadata.create_all(conn)
+            _ensure_trend_index(conn)
             ensure_fts5_schema(conn)
             _migrate_v6_to_v7_data(raw_conn)
             if inject_fault is not None:

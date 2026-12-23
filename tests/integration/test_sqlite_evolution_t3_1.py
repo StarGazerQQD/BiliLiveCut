@@ -39,6 +39,7 @@ from app.db.entities import (
     RawSegment,
     RecordingSession,
     Transcript,
+    TrendItem,
     WebJobRecord,
 )
 from app.db.schema import (
@@ -330,6 +331,60 @@ def test_incremental_migration_fault_atomically_rolls_back_to_v6_snapshot(
         ver_row = conn.execute("SELECT schema_version, schema_fingerprint FROM schema_meta WHERE id=1").fetchone()
     assert ver_row == (6, SCHEMA_V6_FINGERPRINT)
     assert after_dump == before_dump
+
+
+def _legacy_trend_index(path: Path) -> None:
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("DROP INDEX ix_trend_items_content_hash")
+        conn.execute("CREATE INDEX ix_trend_items_content_hash ON trend_items(content_hash)")
+
+
+@pytest.mark.parametrize("definition", ["(title)", "(content_hash DESC)", "(content_hash) WHERE id>0"])
+def test_trend_index_upgrade_preserves_unrecognized_index(temp_db: None, definition: str) -> None:
+    path = _db_path()
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("DROP INDEX ix_trend_items_content_hash")
+        conn.execute(f"CREATE INDEX ix_trend_items_content_hash ON trend_items{definition}")
+        original = tuple(conn.iterdump())
+    with pytest.raises(RuntimeError, match="同名索引定义不符"):
+        init_db()
+    with closing(sqlite3.connect(path)) as conn:
+        assert tuple(conn.iterdump()) == original
+
+
+@pytest.mark.parametrize("version", [6, 7])
+def test_duplicate_trends_leave_legacy_database_intact(temp_db: None, version: int) -> None:
+    path = _db_path()
+    _legacy_trend_index(path)
+    with get_session() as db:
+        db.add_all([TrendItem(title="同题", content_hash="same", seen_count=count) for count in (1, 4)])
+    if version == 6:
+        _downgrade_current_db_to_v6_fixture(path)
+    with closing(sqlite3.connect(path)) as conn:
+        original = tuple(conn.iterdump())
+    with pytest.raises(RuntimeError, match="1 组重复 content_hash"):
+        init_db()
+    with closing(sqlite3.connect(path)) as conn:
+        assert tuple(conn.iterdump()) == original
+
+
+@pytest.mark.parametrize("version", [6, 7])
+def test_legacy_trend_index_upgrades_once_without_changing_singletons(temp_db: None, version: int) -> None:
+    path = _db_path()
+    _legacy_trend_index(path)
+    with get_session() as db:
+        db.add(TrendItem(id=31, title="保留原条目", content_hash="first", seen_count=9))
+    if version == 6:
+        _downgrade_current_db_to_v6_fixture(path)
+    assert not validate_schema()
+    init_db()
+    init_db()
+    assert validate_schema()
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT id, seen_count FROM trend_items").fetchall() == [(31, 9)]
+        assert conn.execute(
+            """SELECT "unique", partial FROM pragma_index_list('trend_items') WHERE name='ix_trend_items_content_hash'"""
+        ).fetchall() == [(1, 0)]
 
 
 @pytest.mark.parametrize("version", [6, 7])

@@ -53,9 +53,11 @@ def save_trends(records: list[TrendRecord]) -> int:
     """
     if not records:
         return 0
-    now = utcnow()
     saved = 0
-    with get_session() as db:
+    with get_session(operation="trends.save") as db:
+        # 先取得写锁再读取累计值，避免定时采集与手动采集互相覆盖。
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        now = utcnow()
         for rec in records:
             h = _hash(rec.source, rec.title)
             url = trend_url(rec.url)
