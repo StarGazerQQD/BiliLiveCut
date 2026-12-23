@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta, timezone
 
@@ -29,6 +30,8 @@ from app.db.entities import (
 )
 from app.db.session import get_session
 from app.jobs.contracts import JobData, decode_job
+from app.pipeline import scheduler
+from app.pipeline.claiming import pop_and_claim
 from app.plugins.live_source import DanmakuStatus
 from app.recording.danmaku import CaptureInterval, DanmakuEvidence
 from app.web.services.dashboard import danmaku_overview
@@ -437,3 +440,53 @@ def test_disabled_auto_approval_uses_one_aggregate_query_without_writes(temp_db:
         assert (
             len(db.exec(select(SegmentTask).where(SegmentTask.stage == TaskStatus.AWAITING_REVIEW)).all()) == task_count
         )
+
+
+@pytest.mark.parametrize(
+    ("stage", "expected"),
+    [
+        (TaskStatus.RECORDED, TaskStatus.QUEUED_FOR_ANALYSIS),
+        (TaskStatus.TRANSCRIBED, TaskStatus.QUEUED_FOR_ANALYSIS),
+        (TaskStatus.CANDIDATE_CREATED, TaskStatus.AWAITING_REVIEW),
+        (TaskStatus.APPROVED, TaskStatus.APPROVED_WAITING_RENDER),
+        (TaskStatus.RENDERED, TaskStatus.AWAITING_PUBLISH_CONFIRMATION),
+        (TaskStatus.QUEUED_FOR_TRANS, TaskStatus.TRANSCRIBING),
+    ],
+)
+def test_sqlite_queue_write_locks_before_decision_read(temp_db: None, stage: str, expected: str) -> None:
+    with get_session() as db:
+        db.add(LiveRoom(id=1, input_url="queue-write", auto_analyze=True, auto_approve=False, auto_render=False))
+        db.add(RecordingSession(id=1, room_id=1))
+        db.add(RawSegment(id=1, session_id=1, seq=1, file_path="unused.mp4", status="recorded"))
+        db.add(SegmentTask(id=1, segment_id=1, session_id=1, stage=stage))
+    with _queries() as queries:
+        if stage == TaskStatus.QUEUED_FOR_TRANS:
+            assert pop_and_claim(stage) is not None
+        else:
+            advance = {
+                TaskStatus.RECORDED: scheduler.advance_recorded,
+                TaskStatus.TRANSCRIBED: scheduler.advance_transcribed,
+                TaskStatus.CANDIDATE_CREATED: scheduler.advance_candidate,
+                TaskStatus.APPROVED: scheduler.advance_approved,
+                TaskStatus.RENDERED: scheduler.advance_rendered,
+            }
+            advance[stage]()
+    with get_session() as db:
+        assert db.exec(select(SegmentTask)).one().stage == expected
+    statements = [sql.strip().upper() for sql in queries]
+    begin = statements.index("BEGIN IMMEDIATE")
+    write = next(i for i, sql in enumerate(statements) if sql.startswith("UPDATE SEGMENT_TASKS"))
+    assert any(sql.startswith("SELECT") and "FROM SEGMENT_TASKS" in sql for sql in statements[begin + 1 : write])
+
+
+def test_competing_sqlite_claims_consume_one_attempt(temp_db: None) -> None:
+    stage = TaskStatus.QUEUED_FOR_TRANS
+    with get_session() as db:
+        db.add(SegmentTask(id=1, segment_id=1, session_id=1, stage=stage))
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        claims = [task for task in workers.map(pop_and_claim, [stage] * 4) if task is not None]
+    assert len(claims) == 1
+    with get_session() as db:
+        task = db.exec(select(SegmentTask)).one()
+        assert task.attempts == 1
+        assert task.lease_token and task.lease_token == claims[0].lease_token

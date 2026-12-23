@@ -7,7 +7,7 @@ import uuid
 from loguru import logger
 from sqlalchemy import DateTime, bindparam, case
 from sqlalchemy import text as sa_text
-from sqlmodel import select
+from sqlmodel import Session, select
 
 from app.db.entities import SegmentTask
 from app.db.session import get_session
@@ -15,13 +15,18 @@ from app.pipeline.lifecycle import _WORKER_ID, now_utc
 from app.pipeline.stage_result import active_stage, make_stage_key, queue_wait_seconds
 
 
+def begin_task_write(db: Session) -> None:
+    """在用于决策的首次读取前取得 SQLite 写锁，避免读快照升级冲突。"""
+    if db.get_bind().dialect.name == "sqlite":
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+
+
 def release_unstarted_claim(claim: SegmentTask | None, queued_stage: str) -> None:
     """撤销关闭期间刚领取但尚未启动的任务，不消耗尝试次数或覆盖新租约。"""
     if claim is None:
         return
     with get_session() as db:
-        if db.get_bind().dialect.name == "sqlite":
-            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        begin_task_write(db)
         task = db.get(SegmentTask, claim.id)
         if task is None or task.lease_token != claim.lease_token or task.stage != active_stage(queued_stage):
             return
@@ -46,10 +51,11 @@ def pop_and_claim(
     :param queued_stage: 排队阶段 (如 QUEUED_FOR_TRANS)。
     :returns: 已被当前 Worker 认领的任务; 无可用任务或竞争失败时返回 None。
     """
-    now = now_utc()
     act_stage = active_stage(queued_stage)
     lease_token = uuid.uuid4().hex
-    with get_session() as db:
+    with get_session(operation="pop_and_claim") as db:
+        begin_task_write(db)
+        now = now_utc()
         query = select(SegmentTask.id, SegmentTask.segment_id).where(
             SegmentTask.stage == queued_stage,
             (SegmentTask.next_retry_at.is_(None)) | (SegmentTask.next_retry_at <= now),
