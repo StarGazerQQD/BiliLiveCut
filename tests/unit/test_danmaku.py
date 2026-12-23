@@ -123,7 +123,10 @@ async def test_logged_access_uses_cookie_and_cookie_uid(monkeypatch: MonkeyPatch
 
 
 @pytest.mark.asyncio
-async def test_anonymous_connection_stays_active_during_timed_login_retry(monkeypatch: MonkeyPatch) -> None:
+@pytest.mark.parametrize("in_flight", [False, True])
+async def test_anonymous_connection_stays_active_during_timed_login_retry(
+    monkeypatch: MonkeyPatch, in_flight: bool
+) -> None:
     """真实双连接在登录鉴权前仍收匿名事件，切换后只处理一次合并首帧。"""
     import websockets
     from websockets.asyncio.server import ServerConnection
@@ -141,11 +144,16 @@ async def test_anonymous_connection_stays_active_during_timed_login_retry(monkey
     retired = asyncio.Event()
 
     async def emit(snapshot: RoomSnapshot) -> None:
-        events.append(snapshot.status)
         if snapshot.status == LiveStatus.LIVE:
             delivered.set()
+            if in_flight:
+                # 登录鉴权成功时，最后一条匿名事件仍在等待下游处理。
+                async with asyncio.timeout(2):
+                    while not client._using_cookie:
+                        await asyncio.sleep(0.001)
         else:
             client.stop()
+        events.append(snapshot.status)
 
     async def state(status: DanmakuStatus) -> None:
         states.append(status)

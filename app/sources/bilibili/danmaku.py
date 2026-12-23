@@ -397,6 +397,7 @@ class DanmakuConnection:
         self._login_alerts: set[str] = set()
         self._using_cookie = False
         self._anonymous_task: asyncio.Task[None] | None = None
+        self._retire_anonymous: asyncio.Future[None] | None = None
 
     def stop(self) -> None:
         """请求停止采集。"""
@@ -617,7 +618,7 @@ class DanmakuConnection:
             pending = tasks.copy()
             while pending:
                 done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-                if anonymous in done and not (self._using_cookie and anonymous.cancelled()):
+                if anonymous in done and not self._using_cookie:
                     await anonymous
                     return
                 if login in done:
@@ -673,7 +674,7 @@ class DanmakuConnection:
             )
         )
         for index, (host, port) in enumerate(endpoints, start=1):
-            if self._stop.is_set():
+            if self._stop.is_set() or (not access.uses_cookie and self._using_cookie):
                 return
             try:
                 await self._consume_endpoint(host, port, access)
@@ -720,11 +721,19 @@ class DanmakuConnection:
             ping_interval=None,
         ) as ws:
             first_frame = await self._authenticate(ws, access.server.token, uid=access.uid)
+            retire: asyncio.Future[None] | None = None
             if access.uses_cookie and not self._using_cookie and self._anonymous_task is not None:
                 # 先等匿名连接完成在途帧，再处理登录连接的鉴权首帧及其合并消息。
                 self._using_cookie = True
-                self._anonymous_task.cancel()
-                await asyncio.gather(self._anonymous_task, return_exceptions=True)
+                if self._retire_anonymous is None:
+                    # 匿名连接还在建连或鉴权，没有进入消费循环。
+                    self._anonymous_task.cancel()
+                    await asyncio.gather(self._anonymous_task, return_exceptions=True)
+                else:
+                    self._retire_anonymous.set_result(None)
+                    await self._anonymous_task
+            elif not access.uses_cookie and self._anonymous_task is not None:
+                retire = self._retire_anonymous = asyncio.get_running_loop().create_future()
             self._endpoint_failures.pop((host, port), None)
             if access.uses_cookie:
                 if self._login_failure_kind is not None:
@@ -739,16 +748,21 @@ class DanmakuConnection:
                 await self._report_state(DanmakuStatus.AVAILABLE)
                 if first_frame is not None:
                     await self._process_frame(first_frame)
-                while not self._stop.is_set():
+                while not self._stop.is_set() and (retire is None or not retire.done()):
                     receive = asyncio.create_task(ws.recv())
                     try:
                         done, _ = await asyncio.wait(
-                            {receive, heartbeat}, timeout=35, return_when=asyncio.FIRST_COMPLETED
+                            {receive, heartbeat} if retire is None else {receive, heartbeat, retire},
+                            timeout=35,
+                            return_when=asyncio.FIRST_COMPLETED,
                         )
-                        if heartbeat in done:
+                        # 同轮就绪时优先消费已收到的帧，再退出匿名连接。
+                        if retire is not None and retire.done() and not receive.done():
+                            break
+                        if heartbeat in done and not receive.done():
                             await heartbeat
                             raise ConnectionError("弹幕心跳任务提前结束")
-                        if receive not in done:
+                        if not receive.done():
                             raise TimeoutError("等待弹幕消息超时")
                         frame = await receive
                     finally:
@@ -757,7 +771,13 @@ class DanmakuConnection:
                     if isinstance(frame, str):
                         frame = frame.encode("utf-8")
                     await self._process_frame(frame)
+                    if heartbeat.done():
+                        await heartbeat
+                        raise ConnectionError("弹幕心跳任务提前结束")
             finally:
+                if retire is not None:
+                    self._retire_anonymous = None
+                    retire.cancel()
                 try:
                     if access.uses_cookie or not self._using_cookie:
                         await self._report_state(DanmakuStatus.CONNECTING)
