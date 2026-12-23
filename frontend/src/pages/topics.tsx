@@ -181,6 +181,14 @@ function CollectionEditor({ id }: { id: string }) {
     text(obj(entry.clip).title, "").trim() ||
     text(entry.reason, "").trim() ||
     `事件 #${eventId(entry)}`;
+  const layout = {
+    event_ids: events.map(eventId),
+    chapter_titles: events.map(chapterTitle),
+    include_chapter_cards: cards,
+  };
+  const chapterDuration = (entry: Row) =>
+    (number(obj(entry.clip).duration_s) || number(entry.duration_s)) +
+    (cards ? 2 : 0);
   function move(index: number, direction: number) {
     const next = [...events];
     [next[index], next[index + direction]] = [
@@ -226,7 +234,10 @@ function CollectionEditor({ id }: { id: string }) {
         <div className="flex flex-wrap items-center gap-3">
           <span className="mr-auto text-sm text-muted-foreground">
             {sessionSource(obj(obj(query.data?.topic).source))} · 共{" "}
-            {events.length} 段 · {duration(query.data?.total_duration_s)}
+            {events.length} 段 · 预计{" "}
+            {duration(
+              events.reduce((sum, entry) => sum + chapterDuration(entry), 0),
+            )}
           </span>
           <label className="flex items-center gap-2 text-sm">
             <Checkbox
@@ -241,11 +252,7 @@ function CollectionEditor({ id }: { id: string }) {
             disabled={!events.length || action.isPending || renderJob.busy}
             onConfirm={async () => {
               await save();
-              await renderJob.submit({
-                event_ids: events.map(eventId),
-                chapter_titles: events.map(chapterTitle),
-                include_chapter_cards: cards,
-              });
+              await renderJob.submit(layout);
             }}
           >
             渲染合集
@@ -253,7 +260,7 @@ function CollectionEditor({ id }: { id: string }) {
           <Button
             variant="outline"
             disabled={action.isPending || copyJob.busy}
-            onClick={() => void copyJob.submit().catch(() => {})}
+            onClick={() => void copyJob.submit(layout).catch(() => {})}
           >
             {copyJob.busy ? "正在生成文案…" : "生成合集文案"}
           </Button>
@@ -310,7 +317,7 @@ function CollectionEditor({ id }: { id: string }) {
                       {chapterTitle(entry)}
                     </h2>
                     <p className="mt-2 text-xs text-muted-foreground">
-                      {duration(entry.duration_s)}
+                      {duration(chapterDuration(entry))}
                     </p>
                   </div>
                   <Button
@@ -413,6 +420,23 @@ function CollectionEditor({ id }: { id: string }) {
               放弃章节修改
             </Button>
           </>
+        )}
+        {rows(obj(renderJob.result).chapters).length > 0 && (
+          <Card>
+            <CardContent className="space-y-3">
+              <h2 className="font-semibold">
+                成片 #{text(obj(renderJob.result).clip_id)} 的章节起点
+              </h2>
+              <ol>
+                {rows(obj(renderJob.result).chapters).map((chapter) => (
+                  <li key={number(chapter.event_id)}>
+                    {duration(Math.floor(number(chapter.start_s)))} · 事件 #
+                    {text(chapter.event_id)}
+                  </li>
+                ))}
+              </ol>
+            </CardContent>
+          </Card>
         )}
         {copy !== null && (
           <Card>

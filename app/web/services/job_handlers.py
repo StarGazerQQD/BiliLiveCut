@@ -184,7 +184,15 @@ def _generate_collection_copywriter(context: JobContext, payload: dict[str, Any]
     topic_id = int(payload["topic_id"])
     context.report(10, f"正在为主题 #{topic_id} 生成合集文案")
     context.check_cancelled()
-    result = generate_copywriter_for_topic(topic_id)
+    if "event_ids" in payload:
+        result = generate_copywriter_for_topic(
+            topic_id,
+            event_ids=payload["event_ids"],
+            chapter_titles=payload["chapter_titles"],
+            include_chapter_cards=payload["include_chapter_cards"],
+        )
+    else:
+        result = generate_copywriter_for_topic(topic_id)
     context.check_cancelled()
     if result is None:
         raise RuntimeError("文案生成失败")

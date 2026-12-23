@@ -221,6 +221,54 @@ def test_collection_copy_uses_adjusted_duration_and_rejects_invalid_response(
     assert get_collection_events(1)[0]["duration_s"] == 20
 
 
+@pytest.mark.parametrize(
+    ("cards", "titles", "expected"),
+    [(True, ["开篇", ""], "00:00:17"), (True, ["", "结尾"], "00:00:15"), (False, ["开篇", "结尾"], "00:00:15")],
+)
+def test_collection_copy_follows_render_order_and_cards_even_with_wrong_model_times(
+    topic_media: Path, monkeypatch: pytest.MonkeyPatch, cards: bool, titles: list[str], expected: str
+) -> None:
+    from app.publishing.collection_copywriter import generate_copywriter_for_topic
+    from tests.integration.test_recording_imports import _configure_llm
+
+    with get_session() as db:
+        db.exec(select(FinalClip).where(FinalClip.candidate_id == 1002)).one().duration_s = 15
+    options = {"event_ids": [708, 707], "chapter_titles": titles, "include_chapter_cards": cards}
+    fallback = generate_copywriter_for_topic(1, **options)
+    assert [chapter["ts"] for chapter in fallback["chapters"]] == ["00:00:00", expected]
+    reply = dict(fallback, chapters=[{"ts": "00:09:59", "title": name} for name in ("开始", "后续")])
+    calls = _configure_llm(monkeypatch, [json.dumps(reply)])
+    result = generate_copywriter_for_topic(1, **options)
+    assert expected in json.dumps(calls[0])
+    assert result["chapters"] == [{"ts": "00:00:00", "title": "开始"}, {"ts": expected, "title": "后续"}]
+    with pytest.raises(ValueError, match="事件"):
+        generate_copywriter_for_topic(1, event_ids=[708, 708])
+    assert len(calls) == 1
+
+
+def test_collection_copy_job_persists_chapter_layout_and_accepts_legacy_requests(topic_media: Path) -> None:
+    import asyncio
+
+    from fastapi.testclient import TestClient
+
+    from app.web.main import app
+    from tests.integration.test_background_jobs import _wait_for_status
+
+    with TestClient(app) as client:
+        path = "/collection/api/1/copywriter"
+        for body, expected in [
+            ({"event_ids": [708, 707], "include_chapter_cards": True}, "00:00:32"),
+            (None, "00:00:30"),
+        ]:
+            response = client.post(path, json=body) if body else client.post(path)
+            assert response.status_code == 200
+            job_id = response.json()["job"]["id"]
+            state = asyncio.run(_wait_for_status(job_id, {"failed", "succeeded"}))
+            assert state["status"] == "succeeded"
+            persisted = client.get(f"/api/jobs/{job_id}").json()
+            assert persisted["result"]["chapters"][1]["ts"] == expected
+
+
 def test_collection_excludes_rejected_clips_and_previous_collections(topic_media: Path) -> None:
     from app.db.entities import ClipVariant, ClipVariantType
     from app.pipeline.collection import get_collection_events

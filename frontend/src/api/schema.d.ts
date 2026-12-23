@@ -12309,7 +12309,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RenderCollectionRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

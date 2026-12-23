@@ -61,7 +61,20 @@ if TYPE_CHECKING:
     from app.jobs.context import JobContext
 
 
-def _source_clip(db: Session, candidate: HighlightCandidate) -> FinalClip | None:
+CHAPTER_CARD_SECONDS = 2
+
+
+def chapter_cards(titles: list[str] | None, count: int, enabled: bool) -> list[str] | None:
+    """返回逐章卡片文字。全部留空时使用素材默认标题，部分留空时跳过相应卡片。"""
+    if not enabled:
+        return [""] * count
+    selected = [title.strip() for title in (titles or [])[:count]]
+    if not any(selected):
+        return None
+    return selected + [""] * (count - len(selected))
+
+
+def collection_source_clip(db: Session, candidate: HighlightCandidate) -> FinalClip | None:
     """选取最新的可用单片，避免把上次的合集作为本次的输入。"""
     if candidate.status in {CandidateStatus.REJECTED, CandidateStatus.CLEANED}:
         return None
@@ -99,7 +112,7 @@ def get_collection_events(topic_id: int) -> list[dict[str, object]]:
             cand = db.get(HighlightCandidate, event.candidate_id) if event else None
             if cand is None:
                 continue
-            c = _source_clip(db, cand)
+            c = collection_source_clip(db, cand)
             clip_info = None
             if c is not None:
                 clip_info = {
@@ -246,10 +259,9 @@ def _render_collection(
             logger.error("合集请求包含不属于主题 {} 的事件", topic_id)
             return None
         clip_files = []
-        titles = list(chapter_titles or [])[: len(event_ids)] if include_chapter_cards else []
-        use_defaults = include_chapter_cards and not any(title.strip() for title in titles)
-        if use_defaults:
-            titles.clear()
+        cards = chapter_cards(chapter_titles, len(event_ids), include_chapter_cards)
+        use_defaults = cards is None
+        titles = [] if cards is None else cards
         saved_titles = {eid: links[eid].chapter_title for eid in event_ids} if use_defaults else {}
         for eid in event_ids:
             event = db.get(HighlightEvent, eid)
@@ -259,7 +271,7 @@ def _render_collection(
                 return None
             if event.session_id != topic.session_id or cand.session_id != topic.session_id:
                 raise ValueError("合集事件与候选必须属于主题的同一场次")
-            clips = _source_clip(db, cand)
+            clips = collection_source_clip(db, cand)
             if clips is None or not clips.file_path or not resolve_storage_path(clips.file_path).exists():
                 logger.warning("事件 {} 没有可用成品文件。", eid)
                 return None
@@ -340,7 +352,7 @@ def _render_collection(
         _collection_progress(progress_callback, 60, "正在拼接合集")
         _check_collection_cancel(cancel_check)
         try:
-            inputs = _collection_inputs(normalized_paths, titles, tmp_path, cancel_check)
+            inputs, starts = _collection_inputs(normalized_paths, titles, tmp_path, cancel_check)
             run_cancellable(
                 [
                     settings.ffmpeg_path,
@@ -479,6 +491,10 @@ def _render_collection(
                 {
                     "variant_id": variant.id,
                     "clip_id": collection.id,
+                    "chapters": [
+                        {"event_id": event_id, "start_s": round(start, 3)}
+                        for event_id, start in zip(event_ids, starts, strict=True)
+                    ],
                     "file_path": variant.file_path,
                     "duration_s": variant.duration_s,
                 },
@@ -506,13 +522,15 @@ def _check_collection_cancel(cancel_check: Callable[[], bool] | None) -> None:
 
 def _collection_inputs(
     paths: list[str], titles: list[str], directory: Path, cancel_check: Callable[[], bool] | None
-) -> list[str]:
-    """逐段统一画幅和采样率，无音轨的片段补足等长静音。"""
+) -> tuple[list[str], list[float]]:
+    """统一画幅和采样率，按实测输入和实际插入的标题卡记录各章起点。"""
     font_file = _windows_font_file("Microsoft YaHei") or _windows_font_file("Arial")
     font = f"fontfile={_escape_filter_value(font_file.as_posix())}" if font_file else "font=sans"
     command: list[str] = []
     filters: list[str] = []
     pairs: list[str] = []
+    starts: list[float] = []
+    elapsed = 0.0
     width = height = 0
     for i, path in enumerate(paths):
         _check_collection_cancel(cancel_check)
@@ -520,16 +538,19 @@ def _collection_inputs(
         if i == 0:
             width, height = source_width, source_height
         command.extend([*ffmpeg_thread_args(), "-i", path])
+        starts.append(elapsed)
+        elapsed += duration
         if i < len(titles) and titles[i].strip():
+            elapsed += CHAPTER_CARD_SECONDS
             text = directory / f"chapter_{i}.txt"
             text.write_text(titles[i], encoding="utf-8")
             filters.append(
-                f"color=c=0x1a1a2e:s={width}x{height}:d=2:r=30,"
+                f"color=c=0x1a1a2e:s={width}x{height}:d={CHAPTER_CARD_SECONDS}:r=30,"
                 f"drawtext=expansion=none:textfile={_escape_filter_value(text.as_posix())}:{font}:"
                 f"fontcolor=white:fontsize={max(12, height // 22)}:x=(w-text_w)/2:y=(h-text_h)/2:"
                 f"box=1:boxcolor=black@0.3:boxborderw=20[card{i}]"
             )
-            filters.append(f"anullsrc=r=48000:cl=stereo:d=2[silence{i}]")
+            filters.append(f"anullsrc=r=48000:cl=stereo:d={CHAPTER_CARD_SECONDS}[silence{i}]")
             pairs.append(f"[card{i}][silence{i}]")
         filters.append(
             f"[{i}:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease,"
@@ -542,4 +563,4 @@ def _collection_inputs(
         )
         pairs.append(f"[v{i}][a{i}]")
     filters.append(f"{''.join(pairs)}concat=n={len(pairs)}:v=1:a=1[v][a]")
-    return [*command, "-filter_complex", ";".join(filters), "-map", "[v]", "-map", "[a]", "-fps_mode", "vfr"]
+    return [*command, "-filter_complex", ";".join(filters), "-map", "[v]", "-map", "[a]", "-fps_mode", "vfr"], starts

@@ -95,7 +95,7 @@ async def render_collection(
 
 
 @collection_router.post("/api/{topic_id}/copywriter", response_model=JobAcceptedResponse)
-async def generate_copywriter(topic_id: int, request: Request) -> dict:
+async def generate_copywriter(topic_id: int, request: Request, req: RenderCollectionRequest | None = None) -> dict:
     """把主题合集文案生成（LLM 调用）提交至后台作业。"""
     from app.analysis.topic_cluster import get_topic
     from app.web.services.background_jobs import web_job_manager
@@ -106,7 +106,7 @@ async def generate_copywriter(topic_id: int, request: Request) -> dict:
     actor, _ = review_actor(request)
     job = await web_job_manager.enqueue(
         "collection_copywriter",
-        {"topic_id": topic_id},
+        {"topic_id": topic_id, **(req.model_dump() if req is not None else {})},
         label=f"主题 #{topic_id} 合集文案生成",
         owner=actor,
         dedup_key=f"collection-copywriter:{topic_id}",
