@@ -206,6 +206,31 @@ def test_failed_smtp_and_config_change_during_delivery_cannot_verify(email_setup
     assert client.get(BASE).json()["verified"] is False
 
 
+def test_connection_mail_only_starts_cooldown_when_transmission_succeeds(
+    email_setup: tuple[TestClient, list[tuple[MailConfig, str, str]], list[float]], monkeypatch: MonkeyPatch
+) -> None:
+    client, sent, clock = email_setup
+    verify(client, sent)
+    key = "bilibili:1:expired"
+    attempts: list[str] = []
+
+    def transmit(config: MailConfig, subject: str, content: str, **kwargs: object) -> None:
+        attempts.append(subject)
+        assert not mail.send_verified_email("重复提醒", content, alert_key=key)
+        clock[0] += 10
+        if len(attempts) == 1:
+            raise MailError("SMTP 未接收")
+
+    monkeypatch.setattr(mail, "transmit", transmit)
+    assert not mail.send_verified_email("第一次", "body", alert_key=key)
+    assert mail.send_verified_email("第二次", "body", alert_key=key)
+    clock[0] += 1799
+    assert not mail.send_verified_email("冷却中", "body", alert_key=key)
+    clock[0] += 1
+    assert mail.send_verified_email("第三次", "body", alert_key=key)
+    assert attempts == ["第一次", "第二次", "第三次"]
+
+
 def test_connection_alerts_deduplicate_persistently_and_respect_toggle(email_setup):
     client, sent, clock = email_setup
     verify(client, sent)

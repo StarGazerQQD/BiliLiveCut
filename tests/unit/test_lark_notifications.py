@@ -99,6 +99,37 @@ def test_incomplete_lark_settings_never_contact_network(lark_setup, monkeypatch)
     assert requests == []
 
 
+def test_rejected_connection_alert_can_be_sent_again(
+    temp_db: None, lark_setup: tuple[list[httpx.Request], list[dict[str, object]]]
+) -> None:
+    requests, replies = lark_setup
+    replies[1:1] = [{"code": 999}, dict(replies[0])]
+    assert not lark.send_connection_alert("WS", "body", "room:1")
+    assert lark.send_connection_alert("WS", "body", "room:1")
+    assert not lark.send_connection_alert("WS", "body", "room:1")
+    assert len(requests) == 4 and not replies
+
+
+def test_abandoned_alert_can_be_reclaimed_without_accepting_the_previous_reply(temp_db: None) -> None:
+    from app.db.session import get_session
+    from app.notify._cooldown import reserve_alert
+
+    with get_session() as db:
+        first = reserve_alert(db, "mail", "room:1", cooldown_s=1800, now=1000)
+        assert first is not None
+    with get_session() as db:
+        assert reserve_alert(db, "mail", "room:1", cooldown_s=1800, now=1001) is None
+        assert reserve_alert(db, "lark", "room:1", cooldown_s=1800, now=1001) is not None
+    with get_session() as db:
+        second = reserve_alert(db, "mail", "room:1", cooldown_s=1800, now=1121)
+        assert second is not None
+    with get_session() as db:
+        assert not first.finish(db, delivered=True, now=1122)
+        assert second.finish(db, delivered=False, now=1123)
+    with get_session() as db:
+        assert reserve_alert(db, "mail", "room:1", cooldown_s=1800, now=1124) is not None
+
+
 def test_lark_connection_cooldown_is_persistent_and_honors_rules(temp_db, lark_setup, monkeypatch):
     sent = []
     monkeypatch.setattr(lark, "send_lark", lambda *args: sent.append(args) or True)
