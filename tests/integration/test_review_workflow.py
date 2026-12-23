@@ -87,6 +87,41 @@ def test_queue_filters_before_pagination_and_counts_all_history(review_client: T
         assert mine["total"] == 1 and mine["items"][0]["id"] == ids[-1]
 
 
+def test_queue_excludes_broken_events_before_pagination_but_detail_rejects_them(review_client: TestClient) -> None:
+    from app.db.entities import HighlightCandidate, HighlightEvent
+    from app.db.session import get_session
+
+    now = datetime.now(UTC)
+    with get_session() as db:
+        for index in range(1, 5):
+            db.add(
+                HighlightCandidate(
+                    id=index,
+                    session_id=1,
+                    peak_ts=now,
+                    start_ts=now,
+                    end_ts=now,
+                    dedup_hash=f"partial-{index}",
+                    created_at=now,
+                )
+            )
+            db.flush()
+            if index != 2:
+                db.add(HighlightEvent(candidate_id=index, session_id=2 if index == 3 else 1))
+    auth = ("alice", "alice-pass")
+    with review_client as client:
+        response = client.get("/review/api/queue?limit=1&offset=1", auth=auth)
+        assert response.status_code == 200
+        page = response.json()
+        assert page["counts"]["pending"] == page["total"] == 2
+        assert not page["has_more"] and [row["id"] for row in page["items"]] == [4]
+        for broken in (2, 3):
+            assert client.get(f"/review/api/{broken}", auth=auth).status_code == 409
+    with get_session() as db:
+        assert len(db.exec(select(HighlightCandidate)).all()) == 4
+        assert len(db.exec(select(HighlightEvent)).all()) == 3
+
+
 def test_only_admin_sees_existing_clip_paths(review_client: TestClient) -> None:
     from app.db.entities import FinalClip
     from app.db.session import get_session

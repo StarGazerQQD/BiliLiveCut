@@ -72,13 +72,7 @@ def list_session_timelines(
                 HotspotEvent.status.in_(_VISIBLE_HOTSPOT_STATUSES),
             )
         ).all()
-        candidates = db.exec(select(HighlightCandidate).where(HighlightCandidate.session_id.in_(session_ids))).all()
-        candidate_ids = [candidate.id for candidate in candidates]
-        events = (
-            db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id.in_(candidate_ids))).all()
-            if candidate_ids
-            else []
-        )
+        candidates, events_by_candidate, rejected_orphans = _timeline_candidates(db, session_ids)
         tasks = db.exec(select(SegmentTask).where(SegmentTask.session_id.in_(session_ids))).all()
         segments = db.exec(select(RawSegment).where(RawSegment.session_id.in_(session_ids))).all()
         records = db.exec(
@@ -88,7 +82,6 @@ def list_session_timelines(
         pending_rows = db.exec(select(AppSetting).where(AppSetting.key.in_(pending_keys))).all()
         sources = source_identities_for_sessions(db, session_ids)
 
-    events_by_candidate = _event_map(candidate_ids, events)
     candidates_by_session: dict[int, list[HighlightCandidate]] = defaultdict(list)
     hotspots_by_session: dict[int, list[HotspotEvent]] = defaultdict(list)
     tasks_by_session: dict[int, list[SegmentTask]] = defaultdict(list)
@@ -132,8 +125,12 @@ def list_session_timelines(
             session_candidates, events_by_candidate, records_by_session.get(session.id, []), session_hotspots, origin=0
         )
         rejected_count += sum(point["candidate_id"] is None and point["rejected"] for point in legacy_points)
-        for hotspot in session_hotspots:
-            if hotspot.candidate_id is None:
+        linked_ids = {candidate.id for candidate in session_candidates}
+        standalone = [hotspot for hotspot in session_hotspots if hotspot.candidate_id not in linked_ids]
+        for hotspot in standalone:
+            if (session.id, hotspot.candidate_id) in rejected_orphans:
+                rejected_count += 1
+            else:
                 execution = editorial_presentation(hotspot=hotspot).execution
                 rejected_count += bool(execution and execution.result and execution.result.verdict == "reject")
         result.append(
@@ -149,7 +146,7 @@ def list_session_timelines(
                 "highlight_count": visible_count,
                 "candidate_count": len(session_candidates),
                 "hotspot_count": len(session_hotspots),
-                "hotspot_only_count": sum(hotspot.candidate_id is None for hotspot in session_hotspots),
+                "hotspot_only_count": len(standalone),
                 "timeline_count": len(session_hotspots) + len(legacy_points),
                 "pending_review_count": pending_review_count,
                 "rejected_count": rejected_count,
@@ -185,14 +182,7 @@ def get_session_timeline(
             )
             .order_by(HotspotEvent.peak_ts.asc(), HotspotEvent.id.asc())
         ).all()
-        candidates = db.exec(select(HighlightCandidate).where(HighlightCandidate.session_id == session_id)).all()
-        candidate_ids = [candidate.id for candidate in candidates]
-        events = (
-            db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id.in_(candidate_ids))).all()
-            if candidate_ids
-            else []
-        )
-        event_by_candidate = _event_map(candidate_ids, events)
+        candidates, event_by_candidate, rejected_orphans = _timeline_candidates(db, [session_id])
         tasks = db.exec(select(SegmentTask).where(SegmentTask.session_id == session_id)).all()
         segments = db.exec(select(RawSegment).where(RawSegment.session_id == session_id)).all()
         records = db.exec(
@@ -208,7 +198,9 @@ def get_session_timeline(
     for hotspot in hotspots:
         candidate = candidate_by_id.get(hotspot.candidate_id)
         event = event_by_candidate.get(hotspot.candidate_id) if hotspot.candidate_id is not None else None
-        rejected = candidate is not None and event is not None and _candidate_is_rejected(candidate, event)
+        rejected = (session_id, hotspot.candidate_id) in rejected_orphans or (
+            candidate is not None and event is not None and _candidate_is_rejected(candidate, event)
+        )
         all_points.append(
             _hotspot_timeline_point(
                 session,
@@ -468,13 +460,26 @@ def _candidate_is_rejected(candidate: HighlightCandidate, event: HighlightEvent)
     return candidate.status == CandidateStatus.REJECTED or event.review_status in _REJECTED_REVIEWS
 
 
-def _event_map(candidate_ids: list[int], events: list[HighlightEvent]) -> dict[int, HighlightEvent]:
-    """验证并返回当前候选与审核事件的一对一映射。"""
-    event_by_candidate = {event.candidate_id: event for event in events}
-    missing = [candidate_id for candidate_id in candidate_ids if candidate_id not in event_by_candidate]
-    if missing:
-        raise RuntimeError(f"候选数据不完整：缺少审核事件 candidate_ids={missing}")
-    return event_by_candidate
+def _timeline_candidates(
+    db: Session, session_ids: list[int]
+) -> tuple[list[HighlightCandidate], dict[int, HighlightEvent], set[tuple[int, int]]]:
+    """仅为同场次审核事件生成候选入口，关联失效时保留热点原有的拒绝状态。"""
+    candidates: list[HighlightCandidate] = []
+    events: dict[int, HighlightEvent] = {}
+    rejected_orphans: set[tuple[int, int]] = set()
+    rows = db.exec(
+        select(HighlightCandidate, HighlightEvent)
+        .outerjoin(HighlightEvent, HighlightEvent.candidate_id == HighlightCandidate.id)
+        .where(HighlightCandidate.session_id.in_(session_ids))
+    )
+    for candidate, event in rows:
+        if event is None or event.session_id != candidate.session_id:
+            if candidate.status == CandidateStatus.REJECTED:
+                rejected_orphans.add((candidate.session_id, candidate.id))
+            continue
+        candidates.append(candidate)
+        events[candidate.id] = event
+    return candidates, events, rejected_orphans
 
 
 def _processing_state(

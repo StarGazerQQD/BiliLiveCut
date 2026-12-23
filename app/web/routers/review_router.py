@@ -312,18 +312,18 @@ def get_review_queue(
     counts = {"pending": 0, "claimed": 0, "reviewed": 0}
     total = 0
     with get_session() as db:
-        # 分批读取全部候选，按领取过期规则分类后分页，历史记录不再遮挡待审项。
+        # 仅对审核关联有效的候选分类和分页，单项操作仍须严格核验事件。
         rows = db.exec(
             _sql_select(HighlightCandidate, HighlightEvent)
-            .outerjoin(HighlightEvent, HighlightEvent.candidate_id == HighlightCandidate.id)
+            .join(
+                HighlightEvent,
+                (HighlightEvent.candidate_id == HighlightCandidate.id)
+                & (HighlightEvent.session_id == HighlightCandidate.session_id),
+            )
             .order_by(HighlightCandidate.created_at.asc(), HighlightCandidate.id.asc())
             .execution_options(yield_per=500)
         )
         for candidate, event in rows:
-            if event is None:
-                raise HTTPException(
-                    status_code=409, detail=f"候选数据不完整：缺少审核事件 candidate_ids={[candidate.id]}"
-                )
             claim = claim_state(event, now=now)
             reviewed = event.review_status != ReviewStatus.PENDING
             category = "reviewed" if reviewed else ("claimed" if claim["active"] else "pending")

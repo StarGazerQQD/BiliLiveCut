@@ -402,6 +402,37 @@ def test_session_timeline_preserves_legacy_candidate_identity_and_rejections(tem
     }
 
 
+@pytest.mark.parametrize("missing", [True, False])
+def test_incomplete_review_link_keeps_hotspot_without_review_actions(temp_db: None, missing: bool) -> None:
+    session_id = _seed_timeline()
+    linked_id, _, candidate_id = _seed_event_first_hotspots(session_id)
+    with get_session() as db:
+        event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate_id)).one()
+        if missing:
+            db.delete(event)
+        else:
+            event.session_id = session_id + 1
+    overview = list_session_timelines()[0]
+    timeline = get_session_timeline(session_id)
+    assert overview["candidate_count"] == timeline["counts"]["candidates"] == 1
+    assert overview["hotspot_only_count"] == timeline["counts"]["hotspot_only"] == 2
+    assert overview["rejected_count"] == timeline["counts"]["rejected"] == 1
+    assert overview["pending_review_count"] == 0
+    linked = next(point for point in timeline["points"] if point["hotspot_event_id"] == linked_id)
+    assert linked["event_id"] is linked["candidate_id"] is None
+    assert linked["review_url"] is linked["preview_url"] is None
+
+    with get_session() as db:
+        candidate = db.get(HighlightCandidate, candidate_id)
+        assert candidate is not None
+        candidate.status = CandidateStatus.REJECTED
+    assert list_session_timelines()[0]["rejected_count"] == 2
+    assert all(point["hotspot_event_id"] != linked_id for point in get_session_timeline(session_id)["points"])
+    restored = get_session_timeline(session_id, include_rejected=True)
+    assert restored["counts"]["rejected"] == 2
+    assert next(point for point in restored["points"] if point["hotspot_event_id"] == linked_id)["rejected"]
+
+
 def test_event_first_timeline_keeps_hotspots_without_candidates_and_avoids_linked_duplicates(
     temp_db: None,
 ) -> None:
