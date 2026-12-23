@@ -43,8 +43,7 @@ def _http_error(exc: PluginError) -> HTTPException:
 
 @api_router.get("", response_model=PluginListResponse)
 async def list_plugins() -> dict[str, object]:
-    """重新扫描并列出插件。"""
-    await plugin_manager.refresh()
+    """列出上次扫描的插件及当前加载状态。"""
     return plugin_manager.list_payload()
 
 
@@ -67,7 +66,6 @@ async def toggle_plugin(plugin_id: str, body: PluginToggleBody) -> dict[str, obj
 @api_router.get("/{plugin_id}/settings", response_model=PluginSettingsResponse)
 async def get_plugin_settings(plugin_id: str) -> dict[str, object]:
     """读取一个已启用插件的设置 Schema 与值。"""
-    await plugin_manager.refresh()
     try:
         return plugin_manager.settings_payload(plugin_id)
     except PluginError as exc:

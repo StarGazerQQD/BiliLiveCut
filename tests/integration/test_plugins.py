@@ -126,6 +126,41 @@ def test_plugin_scan_reports_only_public_manifest_diagnostics(
                 assert detail not in response.text
 
 
+def test_polling_and_disabling_do_not_retry_failed_plugin(
+    temp_db: None, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    from app.core.config import settings
+    from app.core.settings_store import set_bool
+    from app.web.main import app
+
+    root = tmp_path / "plugins"
+    _write_web_plugin(root)
+    monkeypatch.setattr(settings, "plugin_dir", str(root))
+    attempts = root / "web-demo" / "attempts"
+    (attempts.parent / "main.py").write_text(
+        """from app.plugins import BasePlugin
+class Plugin(BasePlugin):
+    def on_enable(self, context):
+        with (context.plugin_dir / 'attempts').open('a') as stream:
+            stream.write('x')
+        raise RuntimeError('unavailable')
+""",
+        encoding="utf-8",
+    )
+    set_bool("plugin.web-demo.enabled", True)
+    with TestClient(app) as client:
+        assert attempts.read_text() == "x"
+        for _ in range(3):
+            plugin = client.get("/api/plugins").json()["plugins"][0]
+            assert plugin["enabled"] and not plugin["loaded"] and plugin["error"]
+            assert client.get("/api/plugins/web-demo/settings").status_code == 409
+        assert attempts.read_text() == "x"
+        assert client.post("/api/plugins/refresh").status_code == 200
+        assert attempts.read_text() == "xx"
+        assert client.patch("/api/plugins/web-demo", json={"enabled": False}).status_code == 200
+        assert attempts.read_text() == "xx"
+
+
 def test_plugin_activation_keeps_exception_chain_out_of_api(
     temp_db: None, tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:

@@ -1118,7 +1118,7 @@ export interface paths {
         };
         /**
          * List Plugins
-         * @description 重新扫描并列出插件。
+         * @description 列出上次扫描的插件及当前加载状态。
          */
         get: operations["list_plugins_api_plugins_get"];
         put?: never;

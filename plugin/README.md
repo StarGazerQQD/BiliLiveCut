@@ -146,8 +146,8 @@ class Plugin(BasePlugin):
 
 HTTP 管理接口沿用主程序管理员鉴权和 CSRF 规则：
 
-- `GET /api/plugins`
-- `POST /api/plugins/refresh`
+- `GET /api/plugins` 读取最近一次扫描结果。查询列表或设置均不会触发加载。
+- `POST /api/plugins/refresh` 重新扫描并重试尚未加载的已启用插件。
 - `PATCH /api/plugins/{id}`，请求体 `{"enabled": true}`
 - `GET /api/plugins/{id}/settings`
 - `PATCH /api/plugins/{id}/settings`，请求体 `{"values": {...}}`

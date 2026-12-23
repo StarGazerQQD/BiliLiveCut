@@ -145,7 +145,7 @@ class PluginManager:
                     iter(failures.values())
                 )
 
-    async def refresh(self) -> list[dict[str, object]]:
+    async def refresh(self, *, activate: bool = True) -> list[dict[str, object]]:
         """重新扫描目录，并按已保存状态装载新出现的插件。"""
         async with self._lock:
             discovery = self._discover()
@@ -186,7 +186,7 @@ class PluginManager:
 
             self._records = merged
             self._scan_errors = discovery.errors
-            if self._started:
+            if self._started and activate:
                 for record in self._records.values():
                     if record.enabled and not record.loaded:
                         try:
@@ -198,7 +198,7 @@ class PluginManager:
 
     async def set_enabled(self, plugin_id: str, enabled: bool) -> dict[str, object]:
         """显式启用或停用插件，并持久化用户选择。"""
-        await self.refresh()
+        await self.refresh(activate=False)
         async with self._lock:
             record = self._require_record(plugin_id)
             if enabled:
