@@ -55,21 +55,34 @@ def test_missing_extension_can_fall_back_but_invalid_binary_fails(
     assert not isinstance(failure.value, ModuleNotFoundError)
 
 
-def test_rejected_extension_is_removed_from_both_import_caches(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("empty_package", [True, False])
+def test_rejected_extension_is_removed_from_both_import_caches(
+    monkeypatch: pytest.MonkeyPatch, empty_package: bool
+) -> None:
     import app.accelerators
     from app.accelerators import dispatcher
 
     name = "app.accelerators._rust_speedups"
+    attributes = vars(app.accelerators)
+    if empty_package:
+        monkeypatch.delitem(attributes, "_rust_speedups", raising=False)
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    original = attributes.get("_rust_speedups")
+    loaded = sys.modules.get(name)
     obsolete = ModuleType(name)
     obsolete.__spec__ = importlib.machinery.ModuleSpec(name, None, origin="_rust_speedups.abi3.pyd")
-    monkeypatch.setitem(sys.modules, name, obsolete)
-    monkeypatch.setattr(app.accelerators, "_rust_speedups", obsolete, raising=False)
-    namespace = runpy.run_path(dispatcher.__file__)
-    assert namespace["get_backend"]() == "python"
-    with pytest.raises(RuntimeError, match="Rust"):
-        namespace["require_native_backend"]()
-    assert name not in sys.modules
-    assert not hasattr(app.accelerators, "_rust_speedups")
+    with monkeypatch.context() as caches:
+        # 加载器会主动删除不兼容的扩展，两处缓存都按字典恢复，避免重复删除属性。
+        caches.setitem(sys.modules, name, obsolete)
+        caches.setitem(attributes, "_rust_speedups", obsolete)
+        namespace = runpy.run_path(dispatcher.__file__)
+        assert namespace["get_backend"]() == "python"
+        with pytest.raises(RuntimeError, match="Rust"):
+            namespace["require_native_backend"]()
+        assert name not in sys.modules
+        assert not hasattr(app.accelerators, "_rust_speedups")
+    assert attributes.get("_rust_speedups") is original
+    assert sys.modules.get(name) is loaded
 
 
 def test_native_automaton_releases_input_collection() -> None:
