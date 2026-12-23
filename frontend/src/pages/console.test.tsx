@@ -226,6 +226,65 @@ it.each(["reviewer", "admin"])(
   },
 );
 
+it.each(["separate", "combined"])(
+  "discards local edits safely after release (%s)",
+  async (mode) => {
+    let active = true;
+    let fail = mode === "combined";
+    const writes: string[] = [];
+    await openPage(<ReviewPage />, (path, init) => {
+      if (init?.method && init.method !== "GET") writes.push(path);
+      if (path === "/review/api/24/release") {
+        if (fail) {
+          fail = false;
+          return Response.json({ detail: "释放未成功" }, { status: 409 });
+        }
+        active = false;
+        return Response.json({});
+      }
+      if (path.includes("/waveform")) return Response.json({ peaks: [] });
+      return Response.json({
+        candidate: { id: 24 },
+        viewer: { actor: "alice", blinded: true },
+        workflow: {
+          claim: { active, claimed_by: "alice" },
+          draft: { reason: "已保存" },
+        },
+      });
+    });
+    const note = await screen.findByLabelText("审核备注");
+    const button = (name: string) => screen.getByRole("button", { name });
+    await userEvent.type(note, "增补");
+    expect(button("删除候选")).toBeDisabled();
+    if (mode === "combined") {
+      await userEvent.click(button("释放并放弃本地草稿"));
+      await userEvent.click(button("确认释放并放弃"));
+      await screen.findByText("释放未成功");
+      expect(note).toHaveValue("已保存增补");
+      await userEvent.click(button("确认释放并放弃"));
+    } else {
+      await userEvent.click(button("释放"));
+      await screen.findByText("当前候选尚未领取");
+      expect(button("删除候选")).toBeDisabled();
+      expect(button("保存审核草稿")).toBeDisabled();
+      await userEvent.click(button("放弃本地草稿"));
+      await userEvent.click(button("取消"));
+      expect(note).toHaveValue("已保存增补");
+      await userEvent.click(button("放弃本地草稿"));
+      await userEvent.click(button("确认放弃"));
+    }
+    await waitFor(() => expect(button("删除候选")).toBeEnabled());
+    expect(note).toHaveValue("已保存");
+    expect(writes).toEqual(
+      Array(mode === "combined" ? 2 : 1).fill("/review/api/24/release"),
+    );
+    await userEvent.click(button("删除候选"));
+    await userEvent.click(button("确认删除"));
+    await screen.findByText("已返回审核队列");
+    expect(writes.at(-1)).toBe("/api/candidates/24");
+  },
+);
+
 it("distinguishes missing samples from a measured zero and caps history at 60", async () => {
   const current = {
     recording_hours: 3,

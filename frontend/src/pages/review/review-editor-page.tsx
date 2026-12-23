@@ -543,7 +543,34 @@ function ReviewEditor() {
                   提交审核
                 </ConfirmButton>
                 {draft.dirty && (
-                  <p className="text-xs text-amber-600">有未提交的审核草稿</p>
+                  <div className="flex flex-wrap gap-2">
+                    <p className="w-full text-xs text-amber-600">
+                      有未提交的审核草稿
+                    </p>
+                    <ConfirmButton
+                      title="放弃本地草稿？"
+                      description="仅清除当前候选未提交的改动，保留服务器上的审核草稿。"
+                      confirm="确认放弃"
+                      disabled={!auth.authenticated || action.isPending}
+                      onConfirm={async () => draft.reset()}
+                    >
+                      放弃本地草稿
+                    </ConfirmButton>
+                    {Boolean(owned) && (
+                      <ConfirmButton
+                        title="释放领取并放弃本地草稿？"
+                        description="释放成功后清除未提交的改动，保留服务器上的审核草稿。"
+                        confirm="确认释放并放弃"
+                        disabled={disabled}
+                        onConfirm={async () => {
+                          await write("release");
+                          draft.reset();
+                        }}
+                      >
+                        释放并放弃本地草稿
+                      </ConfirmButton>
+                    )}
+                  </div>
                 )}
               </CardContent>
             </Card>
