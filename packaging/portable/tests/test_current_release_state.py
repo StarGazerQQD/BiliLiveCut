@@ -262,6 +262,38 @@ def test_runtime_checks_installed_identity_and_contents(
         assert not ok and change in errors[0]
 
 
+def test_locked_backup_does_not_fail_active_runtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import shutil
+
+    from blc_portable.runtime.installer import install_from_payload
+    from payload_helpers import manifest_for_zip
+
+    payload = tmp_path / "payload.zip"
+    with zipfile.ZipFile(payload, "w") as archive:
+        for name in ("app/cli.py", "pyproject.toml", "LICENSE"):
+            archive.write(_PORTABLE_DIR.parent.parent / name, name)
+    manifest = manifest_for_zip(payload)
+    args = (tmp_path, payload, manifest, manifest["payload_sha256"], RELEASE_VERSION, SOURCE_COMMIT_SHORT)
+    release = install_from_payload(*args)
+    (release / "original").write_bytes(b"preserve")
+
+    def locked(path: Path) -> None:
+        assert path.parent == release.parent and path.name.startswith(".backup-")
+        raise PermissionError("backup locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", locked)
+        assert install_from_payload(*args) == release
+    assert "backup locked" in caplog.text
+    assert (release / "app/cli.py").is_file()
+    assert not (release / "original").exists()
+    assert (tmp_path / "runtime/current.json").is_file()
+    (backup,) = release.parent.glob(".backup-*")
+    assert (backup / "original").read_bytes() == b"preserve"
+
+
 @pytest.mark.parametrize("failure", ["directory", "pointer"])
 def test_failed_reinstall_restores_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
     from blc_portable.runtime.installer import install_from_payload
