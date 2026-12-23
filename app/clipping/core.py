@@ -525,6 +525,10 @@ def _prepare_cards(candidate_id: int, work_dir: Path) -> _TitleCards | None:
     return _TitleCards(intro, intro_s, outro, outro_s)
 
 
+def _matches_family(name: str, family: str) -> bool:
+    return any(part.strip().casefold() == family.casefold() for part in name.split(" (", 1)[0].split("&"))
+
+
 def _windows_font_file(family: str) -> Path | None:
     if sys.platform != "win32":
         return None
@@ -535,7 +539,6 @@ def _windows_font_file(family: str) -> Path | None:
         (winreg.HKEY_CURRENT_USER, Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft/Windows/Fonts"),
         (winreg.HKEY_LOCAL_MACHINE, Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"),
     )
-    family_key = family.casefold()
     for hive, directory in roots:
         try:
             key = winreg.OpenKey(hive, font_key)
@@ -544,8 +547,7 @@ def _windows_font_file(family: str) -> Path | None:
         with key:
             for index in range(winreg.QueryInfoKey(key)[1]):
                 name, filename, _ = winreg.EnumValue(key, index)
-                name = name.split(" (", 1)[0].split(" & ", 1)[0]
-                if name.casefold() != family_key or not isinstance(filename, str) or not filename:
+                if not _matches_family(name, family) or not isinstance(filename, str) or not filename:
                     continue
                 font = directory / os.path.expandvars(filename)
                 if font.is_absolute() and font.is_file():
@@ -553,9 +555,18 @@ def _windows_font_file(family: str) -> Path | None:
     return None
 
 
-def _card_filter(title: Path, font_name: str, font_size: int, font_color: str, bg_color: str) -> str:
+def _resolve_font(font_name: str) -> tuple[str, Path | None]:
     family = font_name.strip() or "sans"
     font_file = _windows_font_file(family)
+    if sys.platform == "win32" and font_file is None and family.casefold() == "noto sans sc":
+        for fallback in ("Microsoft YaHei", "Microsoft YaHei UI", "SimHei"):
+            if path := _windows_font_file(fallback):
+                return fallback, path
+    return family, font_file
+
+
+def _card_filter(title: Path, font_name: str, font_size: int, font_color: str, bg_color: str) -> str:
+    family, font_file = _resolve_font(font_name)
     font_option = (
         f"fontfile={_escape_filter_value(font_file.as_posix())}"
         if font_file is not None

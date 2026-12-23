@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from app.clipping import core
 from app.clipping.core import (
     ClipOptions,
     _build_audio_filter,
@@ -34,6 +35,20 @@ _HAS_FFMPEG = shutil.which(settings.ffmpeg_path) is not None
 
 
 # ----------------------------- 纯逻辑 ----------------------------- #
+def test_windows_font_collection_and_missing_default(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    collection = "Microsoft YaHei & Microsoft YaHei UI (TrueType)"
+    assert core._matches_family(collection, "microsoft yahei ui")
+    assert core._matches_family(collection, "Microsoft YaHei")
+    assert not core._matches_family(collection, "YaHei")
+    fonts = {"Microsoft YaHei": tmp_path / "msyh.ttc"}
+    monkeypatch.setattr(core.sys, "platform", "win32")
+    monkeypatch.setattr(core, "_windows_font_file", fonts.get)
+    assert core._resolve_font("Noto Sans SC") == ("Microsoft YaHei", fonts["Microsoft YaHei"])
+    assert core._resolve_font("Custom") == ("Custom", None)
+    fonts["Noto Sans SC"] = tmp_path / "noto.ttf"
+    assert core._resolve_font("Noto Sans SC") == ("Noto Sans SC", fonts["Noto Sans SC"])
+
+
 def test_invalid_title_encoding_leaves_no_temporary_files(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     options = ClipOptions(video_encoder="nvidia", hardware_quality=0)
