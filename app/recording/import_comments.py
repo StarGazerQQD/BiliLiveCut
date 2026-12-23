@@ -14,6 +14,7 @@ from pathlib import Path
 from app.core.http_limits import MAX_COMMENT_BYTES
 
 MAX_EVENTS = 300_000
+_MAX_XML_DEPTH = 32
 COMMENT_SUFFIXES = {".xml", ".json", ".srt", ".ass"}
 
 
@@ -70,26 +71,26 @@ def _xml(text: str) -> list[tuple[object, object, object, object]]:
     if re.search(r"<!\s*(?:DOCTYPE|ENTITY)", text, re.IGNORECASE):
         raise ValueError("XML 不允许 DTD 或实体声明")
     rows = []
-    depth = 0
-    root = None
+    stack: list[ET.Element] = []
     try:
         for event, node in ET.iterparse(io.StringIO(text), events=("start", "end")):
             if event == "start":
-                depth += 1
-                if root is None:
-                    root = node
-                    if root.tag != "i":
-                        raise ValueError('XML 必须采用 B 站 <i><d p="秒数,...">文本</d></i> 格式')
-                if depth > 2:
+                if not stack and node.tag != "i":
+                    raise ValueError('XML 必须采用 B 站 <i><d p="秒数,...">文本</d></i> 格式')
+                if len(stack) >= _MAX_XML_DEPTH:
+                    raise ValueError(f"XML 嵌套深度不得超过 {_MAX_XML_DEPTH} 层")
+                if len(stack) == 2 and stack[1].tag == "d":
                     raise ValueError("XML 弹幕条目不支持嵌套节点")
+                stack.append(node)
                 continue
-            if node.tag == "d":
-                fields = node.get("p", "").split(",")
-                _append(rows, (fields[0], None, node.text or "", node.get("user")))
-            depth -= 1
+            # 录播软件会在根节点内写入多层元数据，只接收根节点的直接弹幕子项。
+            if len(stack) == 2 and node.tag == "d":
+                offset = node.get("p", "").partition(",")[0]
+                _append(rows, (offset, None, node.text or "", node.get("user")))
+            stack.pop()
+            if stack:
+                stack[-1].remove(node)
             node.clear()
-            if root is not None:
-                root.clear()
     except ET.ParseError as exc:
         raise ValueError("XML 格式无效") from exc
     return rows
