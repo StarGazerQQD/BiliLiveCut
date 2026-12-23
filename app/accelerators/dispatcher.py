@@ -185,15 +185,24 @@ def _keyword_automaton(patterns: tuple[str, ...]) -> object:
     return fast_ahocorasick_build(patterns)
 
 
+@lru_cache(maxsize=1)
+def _large_keyword_automaton(patterns: tuple[str, ...]) -> object:
+    return fast_ahocorasick_build(patterns)
+
+
 def fast_match_keywords(text: str, patterns: tuple[str, ...]) -> list[str]:
     """复用有界关键词自动机；按完整词表隔离房间和配置变更。"""
     if not text or not patterns:
         return []
-    # 限制保留的词表与节点规模；大词表仍走完整匹配，不截断命中结果。
-    if len(patterns) <= 64 and all(isinstance(word, str) for word in patterns):
+    # 合并全局与房间词表后，较大的自动机仅保留最近一份，避免挤占常用词表。
+    if len(patterns) <= 1024 + 500 and all(isinstance(word, str) for word in patterns):
         words = tuple(patterns)
-        if sum(map(len, words)) <= 512:
+        size = sum(map(len, words))
+        if size <= 8192:
             return fast_ahocorasick_search(_keyword_automaton(words), text)
+        # 大小写转换可能将一个码点展开为两个。
+        if size <= 2 * (1024 * 128 + 500 * 80):
+            return fast_ahocorasick_search(_large_keyword_automaton(words), text)
     return _uncached_match_keywords(text, patterns)
 
 

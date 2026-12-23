@@ -61,21 +61,7 @@ def _build_automaton(patterns: Sequence[str]) -> dict[str, Any]:
             fail[child] = trie[f].get(c, 0) if f != -1 else 0
             outputs[child].extend(outputs[fail[child]])
 
-    # 修改 trie 使得缺失边指向 next(fail)
-    for node_idx in range(len(trie)):
-        for c in range(256):
-            if c not in trie[node_idx]:
-                f = fail[node_idx] if node_idx > 0 else 0
-                if node_idx == 0:
-                    trie[node_idx][c] = 0
-                elif f != -1 and c in trie[f]:
-                    trie[node_idx][c] = trie[f][c]
-                else:
-                    n2 = fail[node_idx]
-                    while n2 > 0 and c not in trie[n2]:
-                        n2 = fail[n2]
-                    trie[node_idx][c] = trie[n2].get(c, 0)
-
+    # 两种搜索都沿失败链接查找缺失边，仅保留真实前缀，避免为每个节点展开 256 项。
     return {"trie": trie, "fail": fail, "outputs": outputs}
 
 

@@ -48,6 +48,27 @@ def test_keyword_cache_keeps_room_settings_and_result_lists_independent() -> Non
     assert dispatcher._keyword_automaton.cache_info().currsize <= 8
 
 
+@pytest.mark.parametrize("width", [4, 80])
+def test_merged_keyword_lists_reuse_bounded_automata(width: int) -> None:
+    words = tuple(str(i).zfill(width) for i in range(1024 + 500))
+    text = words[-1] + " " + words[0]
+    cache = dispatcher._keyword_automaton if width == 4 else dispatcher._large_keyword_automaton
+    assert dispatcher.fast_match_keywords(text, words) == [words[-1], words[0]]
+    before = cache.cache_info()
+    assert dispatcher.fast_match_keywords(text, words) == [words[-1], words[0]]
+    assert cache.cache_info().hits == before.hits + 1
+    assert cache.cache_info().currsize <= (8 if width == 4 else 1)
+    assert dispatcher.fast_match_keywords("额外", (*words, "额外")) == ["额外"]
+    assert cache.cache_info().misses == before.misses
+
+
+def test_python_keyword_trie_keeps_only_real_edges_and_follows_suffixes() -> None:
+    automaton = speedups.fast_ahocorasick_build(("星ab", "ab", "b", "ba"))
+    assert sum(map(len, automaton["trie"])) == len(automaton["trie"]) - 1
+    assert speedups.fast_ahocorasick_search(automaton, "星aba") == ["星ab", "ab", "b", "ba"]
+    assert speedups.fast_aho_has_match(automaton, "星aaba")
+
+
 def _reference_distance(a: str, b: str) -> int:
     previous = list(range(len(b) + 1))
     for i, ca in enumerate(a, 1):
