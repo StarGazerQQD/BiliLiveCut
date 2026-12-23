@@ -57,6 +57,22 @@ def _seed_room(number: int) -> tuple[int, int]:
         return room.id, segment.id
 
 
+@pytest.mark.parametrize(("field", "limit"), [("title", 1000), ("uploader_name", 200)])
+def test_room_patch_enforces_source_text_limits_without_truncation(temp_db: None, field: str, limit: int) -> None:
+    from app.web.main import app
+
+    room_id, _ = _seed_room(1003)
+    client = TestClient(app)
+    path = f"/api/rooms/{room_id}"
+    valid = "字" * limit
+    assert client.patch(path, json={field: valid}).json()[field] == valid
+    assert client.patch(path, json={field: valid + "超", "auto_record": True}).status_code == 422
+    with get_session() as db:
+        room = db.get(LiveRoom, room_id)
+        assert room and getattr(room, field) == valid
+    assert client.patch(path, json={field: ""}).json()[field] == ""
+
+
 def test_saved_keywords_affect_only_that_room_and_clear_on_next_analysis(
     temp_db: None, monkeypatch: MonkeyPatch
 ) -> None:

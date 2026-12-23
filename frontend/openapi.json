@@ -10291,6 +10291,7 @@
           "title": {
             "anyOf": [
               {
+                "maxLength": 1000,
                 "type": "string"
               },
               {
@@ -10302,6 +10303,7 @@
           "uploader_name": {
             "anyOf": [
               {
+                "maxLength": 200,
                 "type": "string"
               },
               {

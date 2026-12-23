@@ -40,8 +40,8 @@ class UpdateRoomRequest(BaseModel):
     highlight_threshold: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
     auto_publish_threshold: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
     authorized: bool | None = None
-    title: str | None = None
-    uploader_name: str | None = None
+    title: str | None = Field(default=None, max_length=1000)
+    uploader_name: str | None = Field(default=None, max_length=200)
     schedule_enabled: bool | None = None
     auto_threshold_enabled: bool | None = None
     danmaku_sentiment_enabled: bool | None = None
