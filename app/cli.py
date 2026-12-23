@@ -62,6 +62,7 @@ class BLCCommand(click.Command):
             "backend",
             "frontend",
             "start",
+            "record",
             "init",
         }:
             from app.db.session import init_db

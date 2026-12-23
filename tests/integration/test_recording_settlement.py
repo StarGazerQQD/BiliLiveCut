@@ -352,13 +352,15 @@ def finished_media_boundary(
     video: Path,
     room_id: int,
     old_session_id: int | None = None,
+    *,
+    expected_enabled: bool = True,
 ) -> list[asyncio.subprocess.Process]:
     original = asyncio.create_subprocess_exec
     processes: list[asyncio.subprocess.Process] = []
 
     async def launch(*args: str, **options: object) -> asyncio.subprocess.Process:
         with get_session() as db:
-            assert db.get(LiveRoom, room_id).enabled
+            assert db.get(LiveRoom, room_id).enabled is expected_enabled
             if old_session_id is not None:
                 assert intents.load_execution(db, old_session_id).settled
         command = [
@@ -381,6 +383,61 @@ def finished_media_boundary(
     return processes
 
 
+def test_cli_cannot_initialize_database_while_service_owns_it(
+    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from app import cli
+    from app.db.service_ownership import ServiceOwnership
+    from app.db.session import engine
+
+    opened: list[Connection] = []
+    monkeypatch.setattr(cli, "setup_logging", lambda: None)
+    owner = ServiceOwnership(tmp_path / "other-root", engine)
+    observe = opened.append
+    event.listen(engine, "engine_connect", observe)
+    try:
+        result = CliRunner().invoke(cli.app, ["record", "1", "--pipeline"])
+        assert result.exit_code == 1 and "已有实例" in result.output
+        assert not opened
+    finally:
+        event.remove(engine, "engine_connect", observe)
+        owner.release()
+    ServiceOwnership(tmp_path, engine).release()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_cli_record_preserves_room_switch_during_and_after_recording(
+    runtime: RuntimeSource, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, video: Path, enabled: bool
+) -> None:
+    from click.testing import CliRunner
+
+    from app import cli
+    from app.db.service_ownership import ServiceOwnership
+    from app.db.session import engine
+    from app.plugins.manager import PluginManager
+    from app.sources.rooms import register_room
+
+    room = asyncio.run(register_room("123", True, "external"))
+    with get_session() as db:
+        saved = db.get(LiveRoom, room.id)
+        saved.enabled = enabled
+        db.add(saved)
+    manager = PluginManager(tmp_path / "plugins", registry=source_registry)
+    monkeypatch.setattr("app.plugins.runtime.plugin_manager", manager)
+    monkeypatch.setattr(cli, "setup_logging", lambda: None)
+    monkeypatch.setattr("app.core.osutil.open_path", lambda path: None)
+    processes = finished_media_boundary(monkeypatch, runtime, video, room.id, expected_enabled=enabled)
+    result = CliRunner().invoke(cli.app, ["record", str(room.id), "--no-pipeline"])
+    assert result.exit_code == 0, result.output
+    assert len(processes) == 1 and processes[0].returncode == 0
+    with get_session() as db:
+        assert db.get(LiveRoom, room.id).enabled is enabled
+        assert len(db.exec(select(RawSegment)).all()) == 1
+    ServiceOwnership(tmp_path, engine).release()
+
+
 def test_cli_restores_old_session_before_activating_new_recording(
     runtime: RuntimeSource,
     monkeypatch: pytest.MonkeyPatch,
@@ -398,7 +455,7 @@ def test_cli_restores_old_session_before_activating_new_recording(
     monkeypatch.setattr("app.plugins.runtime.plugin_manager", manager)
     monkeypatch.setattr(cli, "setup_logging", lambda: None)
     monkeypatch.setattr("app.core.osutil.open_path", lambda path: None)
-    processes = finished_media_boundary(monkeypatch, runtime, video, room_id, session_id)
+    processes = finished_media_boundary(monkeypatch, runtime, video, room_id, session_id, expected_enabled=False)
     result = CliRunner().invoke(cli.app, ["record", str(room_id), "--no-pipeline"])
     assert result.exit_code == 0, result.output
     assert len(processes) == 1 and all(process.returncode is not None for process in processes)
