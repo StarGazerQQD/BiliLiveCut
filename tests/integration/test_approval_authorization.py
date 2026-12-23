@@ -49,6 +49,34 @@ from tests.unit.pipeline.test_render_commit import seed_render
 from tests.unit.pipeline.test_upload_receipts import prepare
 
 
+@pytest.mark.parametrize("current", [True, False])
+def test_missing_publish_clip_only_fails_for_current_owner(temp_db: None, current: bool) -> None:
+    with get_session() as db:
+        task = SegmentTask(
+            id=1,
+            segment_id=1,
+            session_id=1,
+            stage=TaskStatus.PUBLISHING,
+            claimed_by="publisher",
+            lease_token="current",
+            attempts=2,
+        )
+        db.add(task)
+        db.flush()
+        db.refresh(task)
+        before = task.model_dump()
+    run_publish(TaskLease(1, "publisher", "current" if current else "expired", TaskStatus.PUBLISHING))
+    with get_session() as db:
+        task = db.get(SegmentTask, 1)
+        assert task is not None
+        if current:
+            assert task.stage == TaskStatus.FAILED and task.error_is_permanent
+            assert task.last_error and "clip_id" in task.last_error
+        else:
+            assert task.model_dump() == before
+        assert not db.exec(select(UploadAttempt)).all()
+
+
 def test_receipt_arriving_during_media_preflight_precedes_revoked_send_authorization(
     temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -598,27 +598,16 @@ def run_publish(lease: TaskLease) -> None:
 
     心跳由 scheduler 的 heartbeat thread 管理。
     """
-    with get_session() as db:
-        task = db.get(SegmentTask, lease.task_id)
-        if task is None:
-            return
-        if task.clip_id is None:
-            mark_failed(task, "PublishError: 任务缺少 clip_id", permanent=True)
-            db.add(task)
-            db.commit()
-            return
-
-    # prepare
     prepared = prepare_publish_attempt(lease)
     if "error" in prepared:
-        # prepare 失败 — 不走空 token 路径; 直接标记 task failed
-        _logger.warning("publish_prepare_failed: %s", prepared["error"])
         with get_session() as db:
+            begin_publish_write_transaction(db)
             task = db.get(SegmentTask, lease.task_id)
-            if task is not None and still_owns_lease(db, lease):
-                mark_failed(task, prepared["error"], permanent=prepared.get("permanent", True))
-                db.add(task)
-                db.commit()
+            if task is None or not still_owns_lease(db, lease):
+                return
+            mark_failed(task, prepared["error"], permanent=prepared.get("permanent", True))
+            db.add(task)
+        _logger.warning("publish_prepare_failed: task=%s %s", lease.task_id, prepared["error"])
         return
     if prepared.get("already_success"):
         token = prepared.get("attempt_token", "")
