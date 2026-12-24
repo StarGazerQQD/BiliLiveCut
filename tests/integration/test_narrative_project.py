@@ -41,6 +41,65 @@ def _client() -> TestClient:
     return TestClient(app)
 
 
+def test_shotcut_marker_batches_preserve_xml_and_raw_tracks(tmp_path: Path) -> None:
+    from app.clipping.narrative import NarrativeDraft, TimelineCue, TimelinePiece
+    from app.clipping.narrative_project import _subtitles, export_project
+
+    label = "中文 & <标记> <?blc-markers?> {index} 𠮷"
+    cues = [
+        TimelineCue(kind="cut", start=0, end=0, text="\x00"),
+        TimelineCue(kind="subtitle", start=1, end=5, text=" 开头\r\n\u2028 后\x1c文\x85🌙\x01 "),
+        *[TimelineCue(kind="interaction", start=i, end=i, text=label + str(i)) for i in range(1100)],
+        TimelineCue(kind="interaction", start=1100, end=1100, text="结尾\uffff"),
+    ]
+    view = NarrativeView(
+        draft=NarrativeDraft(revision=1, ranges=[]),
+        frames=1101,
+        pieces=[
+            TimelinePiece(
+                item=0,
+                session_id=1,
+                segment_id=1,
+                source_in=0,
+                sequence_in=0,
+                sequence_out=1101,
+                media_url=None,
+                status="located",
+            )
+        ],
+        cues=cues,
+    )
+    with ZipFile(io.BytesIO(export_project(view, {1: tmp_path / "source & raw.mp4"}))) as archive:
+        tree = ET.fromstring(archive.read("timeline.mlt"))
+        markers = tree.findall("./tractor/properties/properties")
+        assert len(markers) == 1102
+        assert [m.get("name") for m in markers] == [str(i) for i in range(len(markers))]
+        assert markers[0].findtext("property[@name='text']") == ""
+        assert markers[-2].findtext("property[@name='text']") == label + "1099"
+        assert markers[-1].findtext("property[@name='text']") == "结尾"
+        assert markers[-1].findtext("property[@name='start']") == "00:00:36.667"
+        assert archive.read("subtitles.srt").decode() == _subtitles(cues, view.frames, interaction=False)
+        assert archive.read("danmaku.srt").decode() == _subtitles(cues, view.frames, interaction=True)
+        assert json.loads(archive.read("timeline.json")) == view.model_dump(mode="json")
+
+
+def test_marker_projection_applies_delay_only_to_received_time(temp_db: None, tmp_path: Path) -> None:
+    from app.analysis.interaction_index import refresh, timeline_markers
+    from app.db.entities import Danmaku
+
+    room = _room()
+    sid = _session(tmp_path, room, START, ["一段语音"])
+    with get_session() as db:
+        db.add(Danmaku(session_id=sid, room_id=room, ts=START + timedelta(seconds=3), content="接收"))
+    refresh(sid)
+    with get_session() as db:
+        assert list(timeline_markers(db, sid, 0.75) or []) == [(START.timestamp() + 2.25, "接收")]
+    _archive(sid).append([_sc(21, 1, "发生", second=2)], event_format="raw")
+    refresh(sid)
+    with get_session() as db:
+        assert list(timeline_markers(db, sid, 0.75) or []) == [(START.timestamp() + 2, "发生")]
+
+
 def test_word_captions_group_within_each_cut_and_round_trip_to_shotcut(temp_db: None, tmp_path: Path) -> None:
     sid = _session(tmp_path, _room(), START, [], playable=True)
     with get_session() as db:

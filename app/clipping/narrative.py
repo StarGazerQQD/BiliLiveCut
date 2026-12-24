@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlmodel import Session, select
 
 from app.accelerators.dispatcher import group_subtitle_rows
-from app.analysis.interaction_index import active_records, current_index
+from app.analysis.interaction_index import timeline_markers
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import TranscriptWindowCache, extract_transcript_window
 from app.analysis.transcription.timing import stored_sentences
@@ -229,21 +229,12 @@ def compile_timeline(
     settings = break_settings(default_template(db))
     markers: dict[int, list[tuple[int, str]]] = {}
     for source_sid, media in maps.items():
-        points = []
-        if current_index(db, source_sid) is None:
+        points = timeline_markers(db, source_sid, media.lag)
+        if points is None:
             view.unindexed_sessions.append(source_sid)
+            markers[source_sid] = []
         else:
-            for record in active_records(db, source_sid):
-                msg = record.event
-                if msg.kind == "speech":
-                    continue
-                pos = msg.media_offset_at or msg.occurred
-                stamp = (
-                    datetime_epoch(pos) if pos else datetime_epoch(msg.received) - media.lag if msg.received else None
-                )
-                if stamp is not None:
-                    points.append((round((stamp - media.origin) * US), msg.text or msg.kind))
-        markers[source_sid] = sorted(points)
+            markers[source_sid] = sorted((round((stamp - media.origin) * US), text) for stamp, text in points)
     for index, r in enumerate(draft.ranges):
         media = maps.get(r.session_id)
         at = view.frames

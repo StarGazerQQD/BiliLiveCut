@@ -89,6 +89,7 @@ _REQUIRED_EXPORTS = """
     robust_relative_uplift danmaku_text_features danmaku_baseline_rate danmaku_center_weighted_rate
     detect_hotspot_ticks_soa group_srt_blocks cluster_similarity_matrix cluster_candidate_groups
     group_subtitle_rows render_styled_subtitle_events WordTimelineIndex join_word_tokens
+    render_shotcut_project_assets
     cluster_groups novelty_features novelty_from_features text_novelty set_native_max_threads get_native_max_threads
 """.split()
 

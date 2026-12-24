@@ -13,6 +13,93 @@ use std::fmt::Write as _;
 
 const SRT_FAST_UPPER_BOUND_S: f64 = 2_000_000_000.0 * 3600.0;
 
+type ShotcutAssets = (String, String, Vec<(String, String, bool)>);
+
+fn valid_xml_scalar(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r' | ' '..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}')
+}
+
+fn frame_clock(frame: u64, fps: u64, sep: char) -> String {
+    let ms = (u128::from(frame) * 1000 + u128::from(fps / 2)) / u128::from(fps);
+    format!(
+        "{:02}:{:02}:{:02}{sep}{:03}",
+        ms / 3600000,
+        ms / 60000 % 60,
+        ms / 1000 % 60,
+        ms % 1000
+    )
+}
+
+/// 两个轨道独立编号。仅 XML 标记剔除 XML 1.0 非法字符，转义仍由标准库负责。
+#[pyfunction]
+pub fn render_shotcut_project_assets(
+    py: Python<'_>,
+    rows: Vec<(String, u64, u64, String)>,
+    frames: u64,
+    fps: u64,
+) -> PyResult<ShotcutAssets> {
+    if fps == 0 {
+        return Err(PyValueError::new_err("工程帧率必须为正数"));
+    }
+    crate::profile::detach(py, move || {
+        let mut tracks = [String::new(), String::new()];
+        let mut next = [1usize, 1usize];
+        let mut marks = Vec::new();
+        for (kind, start, end, text) in rows {
+            let track = match kind.as_str() {
+                "cut" | "interaction" => {
+                    let clean = text.chars().filter(|&c| valid_xml_scalar(c)).collect();
+                    marks.push((clean, frame_clock(start, fps, '.'), kind == "cut"));
+                    if kind == "cut" {
+                        continue;
+                    }
+                    1
+                }
+                "subtitle" => 0,
+                _ => return Err(PyValueError::new_err("未知的工程提示类型")),
+            };
+            let stop = if track == 1 {
+                frames.min(start.saturating_add(fps))
+            } else {
+                end
+            };
+            if stop <= start {
+                continue;
+            }
+            let mut lines = text
+                .split([
+                    '\n', '\r', '\u{b}', '\u{c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}',
+                    '\u{2028}', '\u{2029}',
+                ])
+                .map(|line| line.trim_matches(crate::text_stats::is_python_whitespace))
+                .filter(|line| !line.is_empty())
+                .peekable();
+            if lines.peek().is_none() {
+                continue;
+            }
+            let out = &mut tracks[track];
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            writeln!(
+                out,
+                "{}\n{} --> {}",
+                next[track],
+                frame_clock(start, fps, ','),
+                frame_clock(stop, fps, ',')
+            )
+            .expect("写入字符串");
+            next[track] += 1;
+            for line in lines {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        let [subtitles, danmaku] = tracks;
+        Ok((subtitles, danmaku, marks))
+    })
+}
+
 /// 仅合并 SQLite 常规 UTC 时间中微秒不同的同秒行，时间本身仍交给标准库解析。
 #[pyfunction]
 pub fn review_second_runs(py: Python<'_>, rows: Vec<String>) -> Vec<(usize, usize)> {

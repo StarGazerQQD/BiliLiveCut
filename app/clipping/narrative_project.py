@@ -6,8 +6,10 @@ import json
 import re
 from pathlib import Path
 from xml.etree import ElementTree as ET
+from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from app.accelerators import dispatcher
 from app.clipping.narrative import FPS, NarrativeError, NarrativeView, TimelineCue
 
 _INVALID_XML = re.compile(r"[^\x09\x0A\x0D\x20-\uD7FF\uE000-\uFFFD\U00010000-\U0010FFFF]")
@@ -35,6 +37,64 @@ def _subtitles(cues: list[TimelineCue], frames: int, *, interaction: bool) -> st
             if body:
                 blocks.append(f"{len(blocks) + 1}\n{_clock(cue.start)} --> {_clock(end)}\n{body}\n")
     return "\n".join(blocks)
+
+
+def _assets(view: NarrativeView) -> tuple[str, str, list[tuple[str, str, bool]]]:
+    if (
+        dispatcher.get_backend() == "Rust"
+        and 0 <= view.frames < 2**64
+        and all(0 <= c.start < 2**64 and 0 <= c.end < 2**64 for c in view.cues)
+    ):
+        return dispatcher.require_native_backend().render_shotcut_project_assets(
+            [(c.kind, c.start, c.end, c.text) for c in view.cues], view.frames, FPS
+        )
+    return (
+        _subtitles(view.cues, view.frames, interaction=False),
+        _subtitles(view.cues, view.frames, interaction=True),
+        [
+            (_INVALID_XML.sub("", c.text), _clock(c.start, "."), c.kind == "cut")
+            for c in view.cues
+            if c.kind != "subtitle"
+        ],
+    )
+
+
+def _marker_template(*, empty: bool) -> str:
+    mark = ET.Element("properties", name="{index}")
+    _prop(mark, "text", "" if empty else "{text}")
+    _prop(mark, "start", "{clock}")
+    _prop(mark, "end", "{clock}")
+    _prop(mark, "color", "{color}")
+    return ET.tostring(mark, encoding="unicode")
+
+
+def _write_project(archive: ZipFile, root: ET.Element, marks: ET.Element, markers: list[tuple[str, str, bool]]) -> None:
+    # 插入点是独立 XML 节点，用户文字经标准库转义，不会构成同名节点。
+    if not markers:
+        archive.writestr("timeline.mlt", ET.tostring(root, encoding="utf-8", xml_declaration=True))
+        return
+    anchor = ET.ProcessingInstruction("blc-markers")
+    marks.append(anchor)
+    head, token, tail = ET.tostring(root, encoding="utf-8", xml_declaration=True).partition(
+        ET.tostring(anchor, encoding="utf-8")
+    )
+    if not token:
+        raise NarrativeError("工程标记插入点缺失")
+    template = _marker_template(empty=False)
+    empty = _marker_template(empty=True)
+    with archive.open("timeline.mlt", "w") as stream:
+        stream.write(head)
+        batch = bytearray()
+        for index, (body, clock, cut) in enumerate(markers):
+            row = (template if body else empty).format(
+                index=index, text=escape(body), clock=clock, color="#3399ff" if cut else "#37aa77"
+            )
+            batch.extend(row.encode("utf-8"))
+            if len(batch) >= 65536:
+                stream.write(batch)
+                batch.clear()
+        stream.write(batch)
+        stream.write(tail)
 
 
 def export_project(view: NarrativeView, paths: dict[int, Path]) -> bytes:
@@ -90,19 +150,12 @@ def export_project(view: NarrativeView, paths: dict[int, Path]) -> bytes:
     tractor = ET.SubElement(root, "tractor", id="timeline", out=str(view.frames - 1))
     _prop(tractor, "shotcut", "1")
     marks = ET.SubElement(tractor, "properties", name="shotcut:markers")
-    for i, cue in enumerate(c for c in view.cues if c.kind != "subtitle"):
-        mark = ET.SubElement(marks, "properties", name=str(i))
-        _prop(mark, "text", cue.text)
-        _prop(mark, "start", _clock(cue.start, "."))
-        _prop(mark, "end", _clock(cue.start, "."))
-        _prop(mark, "color", "#3399ff" if cue.kind == "cut" else "#37aa77")
+    subtitles, danmaku, markers = _assets(view)
     ET.SubElement(tractor, "track", producer="background")
     ET.SubElement(tractor, "track", producer="video")
     mix = ET.SubElement(tractor, "transition")
     for name, value in {"a_track": "0", "b_track": "1", "mlt_service": "mix", "always_active": "1", "sum": "1"}.items():
         _prop(mix, name, value)
-    subtitles = _subtitles(view.cues, view.frames, interaction=False)
-    danmaku = _subtitles(view.cues, view.frames, interaction=True)
     for name, body in [("字幕", subtitles), ("弹幕", danmaku)]:
         if body:
             feed = ET.SubElement(tractor, "filter")
@@ -116,7 +169,7 @@ def export_project(view: NarrativeView, paths: dict[int, Path]) -> bytes:
                 _prop(feed, key, value)
     out = io.BytesIO()
     with ZipFile(out, "w", compression=ZIP_DEFLATED) as archive:
-        archive.writestr("timeline.mlt", ET.tostring(root, encoding="utf-8", xml_declaration=True))
+        _write_project(archive, root, marks, markers)
         archive.writestr("subtitles.srt", subtitles)
         archive.writestr("danmaku.srt", danmaku)
         archive.writestr("timeline.json", json.dumps(view.model_dump(mode="json"), ensure_ascii=False, indent=2))

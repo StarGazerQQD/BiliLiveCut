@@ -668,6 +668,10 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(numeric_audio::robust_relative_uplift, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::danmaku_baseline_rate, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::group_srt_blocks, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        numeric_audio::render_shotcut_project_assets,
+        m
+    )?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::group_subtitle_rows, m)?)?;
     m.add_function(wrap_pyfunction!(
         numeric_audio::render_styled_subtitle_events,
