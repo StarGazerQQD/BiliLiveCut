@@ -13,7 +13,11 @@
 
 本分支的包版本为 `0.2.1-alpha`，详见[本版完整更新记录](CHANGELOG.md#v021-alpha)。未打标签的构建显示 `dev` 和提交号。可下载的安装包以 Releases 页面为准。
 
-从源码升级时，请按[原生加速说明](docs/reference/native-acceleration.md)重新构建扩展，在「运行状态」确认实际后端。
+- **多房间录制**复用各房间的关键词和梗词表。监听开播、下播时先筛选相关消息，互动索引保留跨批次的重复收件次数和内容冲突。
+- **转写与高光分析**按块处理 PCM 和 Silero VAD，复用词级时间索引。热点分桶、主题聚类、弹幕统计和 ASS 字幕增加原生计算路径。
+- **导入、审片与导出**分批处理本地弹幕及审片密度。Shotcut 工程分批写入标记，随工程提供两条可编辑的 SRT 和时间线 JSON。
+
+从源码升级时，请按[原生加速说明](docs/reference/native-acceleration.md)重新构建第 3 版业务接口，在「运行状态」确认实际后端。查看[复测方法和性能边界](docs/reference/native-acceleration.md#性能复测)。
 
 ### [v0.2.0.4-Alpha 更新回顾](docs/changelog/CHANGELOG_PRE_0.2.0.md#v0204-alpha)
 

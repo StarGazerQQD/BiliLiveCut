@@ -11,6 +11,10 @@
 
 项目采用 MIT License，第三方组件和模型分别适用自己的许可证。原生内核的第三方来源见[重复检测参考](../reference/repeat-cpu-kernel.md#第三方来源)。
 
+## v0.2.1-Alpha
+
+这次更新覆盖多房间词表、语音分段、热点分析、字幕和 Shotcut 工程导出。源码用户升级后请重新构建 Rust 扩展并在「运行状态」核对计算后端。[查看构建说明](../reference/native-acceleration.md#构建与诊断) · [查看性能复测](../reference/native-acceleration.md#性能复测)
+
 ## v0.2.0.1-Alpha
 
 [阅读完整更新日志](../changelog/CHANGELOG_PRE_0.2.0.md#v0201-alpha) · [查看发布附件](https://github.com/StarGazerQQD/BiliLiveCut/releases/tag/v0.2.0.1-Alpha)
