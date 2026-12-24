@@ -294,6 +294,38 @@ def test_danmaku_page_counts_follow_writes_without_regrouping_floats(temp_db: No
         assert _page_counts(db, ()) == {}
 
 
+@pytest.mark.parametrize("year", [1969, 2026])
+def test_review_counts_preserve_utc_truncation_across_midnight_and_batches(temp_db: None, year: int) -> None:
+    from app.analysis.timeline import datetime_epoch
+    from app.web.services.danmaku_statistics import review_danmaku_counts
+
+    start = datetime(year, 12, 31, 23, 59, 55, 250000)
+    end = start + timedelta(seconds=11)
+    origin = int(datetime_epoch(start))
+    times = (
+        [start - timedelta(microseconds=1), start]
+        + [start + timedelta(microseconds=749999)] * 4097
+        + [
+            start + timedelta(microseconds=4749999),
+            start + timedelta(microseconds=4750000),
+            end,
+            end + timedelta(microseconds=1),
+        ]
+    )
+    expected = [0, 0]
+    for stamp in times:
+        idx = (int(datetime_epoch(stamp)) - origin) // 5
+        if start <= stamp <= end and 0 <= idx < len(expected):
+            expected[idx] += 1
+    with get_session() as db:
+        db.add_all([Danmaku(session_id=1, room_id=1, ts=t) for t in times])
+        db.add(Danmaku(session_id=1, room_id=1, ts=start, msg_type="gift"))
+        db.add(Danmaku(session_id=2, room_id=1, ts=start))
+        db.flush()
+        assert review_danmaku_counts(db, 1, start, end, origin, 2) == expected
+        assert review_danmaku_counts(db, 1, start, end, origin, 3) == [*expected, 1]
+
+
 def _job(index: int) -> JobData:
     timestamp = (datetime(2026, 10, 25, tzinfo=UTC) + timedelta(seconds=index % 5)).isoformat()
     return JobData(

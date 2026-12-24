@@ -3,15 +3,40 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass
+from datetime import datetime
 
-from sqlalchemy import String, cast, func
+from sqlalchemy import String, cast, func, type_coerce
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql import Select, Subquery
 from sqlmodel import Session, select
 
 from app.accelerators import dispatcher
 from app.analysis.source_policy import danmaku_view_from_metadata
+from app.analysis.timeline import datetime_epoch
 from app.db.entities import AppSetting, Danmaku, LiveRoom, RecordingSession
+
+
+def review_danmaku_counts(
+    db: Session, session_id: int, start: datetime, end: datetime, origin: int, buckets: int, bucket_s: int = 5
+) -> list[int]:
+    """流式统计审片窗口，保留原查询的边界和按 UTC 整秒取桶的顺序。"""
+    statement = (
+        select(type_coerce(Danmaku.ts, String))
+        .where(Danmaku.session_id == session_id, Danmaku.ts >= start, Danmaku.ts <= end, Danmaku.msg_type == "danmaku")
+        .order_by(Danmaku.ts.asc())
+    )
+    counts = [0] * buckets
+    rows = db.scalars(statement)
+    try:
+        for batch in rows.partitions(4096):
+            for i, n in dispatcher.review_second_runs(batch):
+                stamp = int(datetime_epoch(datetime.fromisoformat(batch[i])))
+                idx = (stamp - origin) // bucket_s
+                if 0 <= idx < buckets:
+                    counts[idx] += n
+    finally:
+        rows.close()
+    return counts
 
 
 class _OrderedWeightSum:

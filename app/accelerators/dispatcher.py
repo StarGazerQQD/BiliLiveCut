@@ -84,7 +84,7 @@ _REQUIRED_EXPORTS = """
     audio_bucket_indices bucket_audio_features bucket_danmaku_features
     consecutive_repeat_details asr_quality_statistics review_text_statistics pcm16_statistics
     pcm16_float32 pcm16_waveform_peaks PcmStreamAccumulator grayscale_frame_metrics batch_grayscale_frame_metrics
-    silero_block silero_spans OrderedWeightSum
+    silero_block silero_spans OrderedWeightSum review_second_runs
     unpack_bilibili_danmaku_frames render_danmaku_ass_content audio_peak_offsets find_silence_ranges
     robust_relative_uplift danmaku_text_features danmaku_baseline_rate danmaku_center_weighted_rate
     detect_hotspot_ticks_soa group_srt_blocks cluster_similarity_matrix cluster_candidate_groups
@@ -706,6 +706,13 @@ def danmaku_text_features(
     return repetition, intensity, high_emotion, tuple(representatives)
 
 
+def review_second_runs(rows: Sequence[str]) -> Iterable[tuple[int, int]]:
+    """返回同秒行的起始位置与条数，参考路径逐行解析时间。"""
+    if _rust_backend is not None:
+        return _rust_backend.review_second_runs(rows)
+    return ((i, 1) for i in range(len(rows)))
+
+
 def danmaku_baseline_rate(ts_seconds: Sequence[float], bucket_s: float = 10.0) -> tuple[float, int]:
     """按固定秒数分桶并返回弹幕速率中位数和样本总数。"""
     if len(ts_seconds) < 10:
@@ -1099,6 +1106,7 @@ __all__ = [
     "cluster_similarity_matrix",
     "text_similarity_many",
     "danmaku_baseline_rate",
+    "review_second_runs",
     "danmaku_center_weighted_rate",
     "danmaku_text_features",
     "detect_hotspot_ticks_soa",

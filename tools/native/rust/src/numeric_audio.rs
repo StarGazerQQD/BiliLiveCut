@@ -13,6 +13,39 @@ use std::fmt::Write as _;
 
 const SRT_FAST_UPPER_BOUND_S: f64 = 2_000_000_000.0 * 3600.0;
 
+/// 仅合并 SQLite 常规 UTC 时间中微秒不同的同秒行，时间本身仍交给标准库解析。
+#[pyfunction]
+pub fn review_second_runs(py: Python<'_>, rows: Vec<String>) -> Vec<(usize, usize)> {
+    crate::profile::detach(py, move || {
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        let mut previous = None;
+        for (i, row) in rows.iter().enumerate() {
+            let bytes = row.as_bytes();
+            // 负时间取整方向不同，极远日期的微秒可能跨秒舍入。
+            let regular = bytes.len() == 26
+                && &bytes[..4] >= b"1970".as_slice()
+                && &bytes[..4] < b"2100".as_slice()
+                && bytes[4] == b'-'
+                && bytes[7] == b'-'
+                && bytes[10] == b' '
+                && bytes[13] == b':'
+                && bytes[16] == b':'
+                && bytes[19] == b'.'
+                && bytes[20..].iter().all(u8::is_ascii_digit);
+            let key = regular.then(|| &bytes[..20]);
+            if key.is_some() && key == previous {
+                if let Some(last) = runs.last_mut() {
+                    last.1 += 1;
+                    continue;
+                }
+            }
+            previous = key;
+            runs.push((i, 1));
+        }
+        runs
+    })
+}
+
 /// 每个 SQLite 分组独立持有累计值，严格按查询提供的记录顺序加法。
 #[pyclass]
 pub struct OrderedWeightSum {
