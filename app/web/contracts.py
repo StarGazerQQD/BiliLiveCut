@@ -514,11 +514,33 @@ class TopicItem(ApiContractModel):
     """主题/合集条目。"""
 
     id: int
-    session_id: int | None = None
-    title: str | None = ""
-    summary: str | None = None
-    status: str | None = "active"
-    is_collection: bool = False
+    session_id: int
+    title: str | None
+    summary: str | None
+    keywords: JsonValue
+    entities: JsonValue
+    confidence: float
+    status: str
+    is_collection: bool
+    event_count: int
+    event_ids: list[int]
+    created_at: TimestampValue
+    source: SessionSource
+
+
+class TopicEventLink(ApiContractModel):
+    """主题中的事件关联及人工排序。"""
+
+    event_id: int
+    confidence: float
+    sort_order: int
+    is_manual: bool
+
+
+class TopicDetail(TopicItem):
+    """详情额外返回每条事件关联。"""
+
+    events: list[TopicEventLink]
 
 
 class TopicListResponse(ApiContractModel):
@@ -788,12 +810,45 @@ class TrendCollectResponse(ApiContractModel):
     count: int | None = None
 
 
+class CollectionClip(ApiContractModel):
+    """合集可选用的成品。"""
+
+    id: int
+    file_path: str
+    duration_s: float | None
+    title: str | None
+
+
+class CollectionEvent(ApiContractModel):
+    """合集编辑器按章节顺序展示的事件。"""
+
+    event_id: int
+    candidate_id: int
+    score: float
+    reason: str | None
+    start_ts: TimestampValue
+    end_ts: TimestampValue
+    duration_s: float
+    clip: CollectionClip | None
+    sort_order: int
+    chapter_title: str | None
+
+
+class CollectionOverlap(ApiContractModel):
+    """相邻事件重叠或间隔。"""
+
+    index: int
+    overlap_s: float
+    gap_s: float | None = None
+    mergeable: bool
+
+
 class CollectionDetailResponse(ApiContractModel):
     """合集编辑详情响应。"""
 
-    topic: TopicItem
-    events: list[dict[str, Any]]
-    overlaps: list[dict[str, Any]]
+    topic: TopicDetail
+    events: list[CollectionEvent]
+    overlaps: list[CollectionOverlap]
     total_duration_s: float = 0.0
 
 

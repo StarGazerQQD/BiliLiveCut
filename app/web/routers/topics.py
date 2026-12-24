@@ -12,7 +12,7 @@ from app.core.execution import run_sync
 from app.web.contracts import (
     JobAcceptedResponse,
     StatusResponse,
-    TopicItem,
+    TopicDetail,
     TopicListResponse,
     TopicSplitResponse,
 )
@@ -76,7 +76,7 @@ def list_topics(session_id: int | None = None) -> dict[str, Any]:
     return {"topics": topics}
 
 
-@router.get("/topics/{topic_id}", response_model=TopicItem)
+@router.get("/topics/{topic_id}", response_model=TopicDetail)
 def get_topic(topic_id: int) -> dict[str, Any]:
     """获取单个主题详情。"""
     from app.analysis.topic_cluster import get_topic as _gt

@@ -3621,24 +3621,79 @@ export interface components {
             sequence: number;
         };
         /**
+         * CollectionClip
+         * @description 合集可选用的成品。
+         */
+        CollectionClip: {
+            /** Duration S */
+            duration_s: number | null;
+            /** File Path */
+            file_path: string;
+            /** Id */
+            id: number;
+            /** Title */
+            title: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * CollectionDetailResponse
          * @description 合集编辑详情响应。
          */
         CollectionDetailResponse: {
             /** Events */
-            events: {
-                [key: string]: unknown;
-            }[];
+            events: components["schemas"]["CollectionEvent"][];
             /** Overlaps */
-            overlaps: {
-                [key: string]: unknown;
-            }[];
-            topic: components["schemas"]["TopicItem"];
+            overlaps: components["schemas"]["CollectionOverlap"][];
+            topic: components["schemas"]["TopicDetail"];
             /**
              * Total Duration S
              * @default 0
              */
             total_duration_s: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * CollectionEvent
+         * @description 合集编辑器按章节顺序展示的事件。
+         */
+        CollectionEvent: {
+            /** Candidate Id */
+            candidate_id: number;
+            /** Chapter Title */
+            chapter_title: string | null;
+            clip: components["schemas"]["CollectionClip"] | null;
+            /** Duration S */
+            duration_s: number;
+            /** End Ts */
+            end_ts: string | null;
+            /** Event Id */
+            event_id: number;
+            /** Reason */
+            reason: string | null;
+            /** Score */
+            score: number;
+            /** Sort Order */
+            sort_order: number;
+            /** Start Ts */
+            start_ts: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * CollectionOverlap
+         * @description 相邻事件重叠或间隔。
+         */
+        CollectionOverlap: {
+            /** Gap S */
+            gap_s?: number | null;
+            /** Index */
+            index: number;
+            /** Mergeable */
+            mergeable: boolean;
+            /** Overlap S */
+            overlap_s: number;
         } & {
             [key: string]: unknown;
         };
@@ -6544,6 +6599,36 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * SessionSource
+         * @description 场次来源，缺失关联时保留来源标签和标题状态。
+         */
+        SessionSource: {
+            /** Platform */
+            platform: string | null;
+            /** Room Db Id */
+            room_db_id: number | null;
+            /** Room Id */
+            room_id: number | null;
+            /** Room Title */
+            room_title: string | null;
+            /** Session Title */
+            session_title: string | null;
+            /** Source Id */
+            source_id: string | null;
+            /** Source Label */
+            source_label: string;
+            /** Title Snapshot */
+            title_snapshot: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
+            /** Title State */
+            title_state: string;
+            /** Uploader Name */
+            uploader_name: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * SessionSummaryPresentation
          * @description 兼容既有总结字段，并正式披露草稿和核验进度。
          */
@@ -7173,30 +7258,81 @@ export interface components {
             reasoning_tokens?: number | null;
         };
         /**
+         * TopicDetail
+         * @description 详情额外返回每条事件关联。
+         */
+        TopicDetail: {
+            /** Confidence */
+            confidence: number;
+            /** Created At */
+            created_at: string | null;
+            entities: components["schemas"]["JsonValue"];
+            /** Event Count */
+            event_count: number;
+            /** Event Ids */
+            event_ids: number[];
+            /** Events */
+            events: components["schemas"]["TopicEventLink"][];
+            /** Id */
+            id: number;
+            /** Is Collection */
+            is_collection: boolean;
+            keywords: components["schemas"]["JsonValue"];
+            /** Session Id */
+            session_id: number;
+            source: components["schemas"]["SessionSource"];
+            /** Status */
+            status: string;
+            /** Summary */
+            summary: string | null;
+            /** Title */
+            title: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * TopicEventLink
+         * @description 主题中的事件关联及人工排序。
+         */
+        TopicEventLink: {
+            /** Confidence */
+            confidence: number;
+            /** Event Id */
+            event_id: number;
+            /** Is Manual */
+            is_manual: boolean;
+            /** Sort Order */
+            sort_order: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * TopicItem
          * @description 主题/合集条目。
          */
         TopicItem: {
+            /** Confidence */
+            confidence: number;
+            /** Created At */
+            created_at: string | null;
+            entities: components["schemas"]["JsonValue"];
+            /** Event Count */
+            event_count: number;
+            /** Event Ids */
+            event_ids: number[];
             /** Id */
             id: number;
-            /**
-             * Is Collection
-             * @default false
-             */
+            /** Is Collection */
             is_collection: boolean;
+            keywords: components["schemas"]["JsonValue"];
             /** Session Id */
-            session_id?: number | null;
-            /**
-             * Status
-             * @default active
-             */
-            status: string | null;
+            session_id: number;
+            source: components["schemas"]["SessionSource"];
+            /** Status */
+            status: string;
             /** Summary */
-            summary?: string | null;
-            /**
-             * Title
-             * @default
-             */
+            summary: string | null;
+            /** Title */
             title: string | null;
         } & {
             [key: string]: unknown;
@@ -11867,7 +12003,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TopicItem"];
+                    "application/json": components["schemas"]["TopicDetail"];
                 };
             };
             /** @description Validation Error */

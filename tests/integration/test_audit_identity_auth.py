@@ -203,10 +203,19 @@ async def test_topic_list_detail_and_collection_identify_the_source_room(topic_m
         first = next(item for item in topics if item["id"] == 1)
         other = next(item for item in topics if item["id"] == 2)
         detail = (await client.get("/api/topics/1")).json()
-        collection = (await client.get("/collection/api/1")).json()["topic"]
+        editor = (await client.get("/collection/api/1")).json()
+        collection = editor["topic"]
     assert first["source"] == detail["source"] == collection["source"]
     assert first["source"]["uploader_name"] == "示例主播" and first["source"]["room_id"] == 247
     assert first["title"] == "已选主题" and other["source"]["uploader_name"] is None
+    schema = main.app.openapi()["components"]["schemas"]
+    assert set(first) == set(schema["TopicItem"]["properties"])
+    assert "events" not in first and set(detail) == set(first) | {"events"}
+    assert set(detail) == set(schema["TopicDetail"]["properties"]) == set(collection)
+    assert set(detail["events"][0]) == set(schema["TopicEventLink"]["properties"])
+    assert set(editor["events"][0]) == set(schema["CollectionEvent"]["properties"])
+    assert set(editor["events"][0]["clip"]) == set(schema["CollectionClip"]["properties"])
+    assert editor["overlaps"] == [{"index": 0, "overlap_s": 30.0, "mergeable": True}]
 
 
 @pytest.mark.parametrize(

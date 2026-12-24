@@ -36,7 +36,7 @@ class RenderCollectionRequest(BaseModel):
     include_chapter_cards: bool = True
 
 
-@collection_router.get("/api/{topic_id}", response_model=CollectionDetailResponse)
+@collection_router.get("/api/{topic_id}", response_model=CollectionDetailResponse, response_model_exclude_unset=True)
 def get_collection_data(topic_id: int) -> dict:
     """获取合集编辑所需数据:主题+事件列表+重叠检测。"""
     from app.analysis.topic_cluster import get_topic as _gt
