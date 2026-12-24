@@ -680,6 +680,10 @@ def validate_schema(connection: Connection | None = None, *, allow_legacy_trend_
         return False
 
 
+class _MigrationSourceChanged(RuntimeError):
+    """候选旧库在执行增量迁移前已不再满足前置条件。"""
+
+
 def assure_schema() -> None:
     """确保数据库 Schema 可用 — 创建或精确校验。
 
@@ -708,33 +712,30 @@ def assure_schema() -> None:
         logger.info("数据库创建并校验成功: {}", db_path)
         return
 
-    if validate_schema(allow_legacy_trend_index=True):
-        from app.db.library_identity import media_library_id
+    from app.db.library_identity import media_library_id
 
+    if _stored_version() == 6 and _can_incrementally_migrate_v6(db_path):
+        try:
+            migrate_schema_incremental(db_path)
+        except _MigrationSourceChanged:
+            # 另一启动者可能已提交迁移。只接受完整通过当前版本校验的结果。
+            if not validate_schema():
+                raise
+    elif validate_schema(allow_legacy_trend_index=True):
         _upgrade_legacy_indexes()
-        with Session(_get_engine()) as db:
-            media_library_id(db, create=True)
-            db.commit()
-        return
-
-    if _can_incrementally_migrate_v6(db_path):
-        migrate_schema_incremental(db_path)
-        from app.db.library_identity import media_library_id
-
-        with Session(_get_engine()) as db:
-            media_library_id(db, create=True)
-            db.commit()
-        return
-
-    raise RuntimeError(
-        "\n当前数据库 Schema 与程序不兼容。\n"
-        f"\n数据库版本: {_stored_version()}"
-        f"\n程序要求版本: {CURRENT_SCHEMA_VERSION}"
-        "\n\n不兼容的数据库格式不会自动迁移、删除或覆盖。"
-        "\n请停止服务并备份数据库及关联媒体，在副本上核查受支持的转换方案；"
-        "也可显式配置独立的新数据库路径。不要改写版本或指纹绕过校验。"
-        f"\n\n数据库路径:\n{db_path}\n"
-    )
+    else:
+        raise RuntimeError(
+            "\n当前数据库 Schema 与程序不兼容。\n"
+            f"\n数据库版本: {_stored_version()}"
+            f"\n程序要求版本: {CURRENT_SCHEMA_VERSION}"
+            "\n\n不兼容的数据库格式不会自动迁移、删除或覆盖。"
+            "\n请停止服务并备份数据库及关联媒体，在副本上核查受支持的转换方案；"
+            "也可显式配置独立的新数据库路径。不要改写版本或指纹绕过校验。"
+            f"\n\n数据库路径:\n{db_path}\n"
+        )
+    with Session(_get_engine()) as db:
+        media_library_id(db, create=True)
+        db.commit()
 
 
 # ── 辅助函数 ──────────────────────────────────────────────
@@ -1261,7 +1262,7 @@ def migrate_schema_incremental(
 
     target_path = _db_path() if db_path is None else db_path
     if not _can_incrementally_migrate_v6(target_path):
-        raise RuntimeError(f"数据库不符合 v6 -> v{CURRENT_SCHEMA_VERSION} 增量迁移前置校验: {target_path}")
+        raise _MigrationSourceChanged(f"数据库不符合 v6 -> v{CURRENT_SCHEMA_VERSION} 增量迁移前置校验: {target_path}")
 
     _get_engine().dispose()
     snapshot_path = target_path.with_name(
@@ -1272,7 +1273,7 @@ def migrate_schema_incremental(
         # 在第一条 DDL 前显式开启写事务，读者仍可使用原库，无需替换打开的文件。
         conn.exec_driver_sql("BEGIN IMMEDIATE")
         if not _can_incrementally_migrate_v6(target_path, conn):
-            raise RuntimeError(f"等待写锁期间数据库状态已改变: {target_path}")
+            raise _MigrationSourceChanged(f"等待写锁期间数据库状态已改变: {target_path}")
         raw_conn = conn.connection.driver_connection
         if not isinstance(raw_conn, sqlite3.Connection):
             raise RuntimeError("增量迁移需要 SQLite 连接")

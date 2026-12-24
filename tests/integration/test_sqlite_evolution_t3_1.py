@@ -506,8 +506,9 @@ def test_bad_trend_terms_roll_back_all_groups(temp_db: None, version: int, field
             assert tuple(conn.iterdump()) == original
 
 
-def test_concurrent_v7_trend_upgrade_merges_once(temp_db: None) -> None:
-    path = _duplicate_trends(7)
+@pytest.mark.parametrize("version", [6, 7])
+def test_concurrent_trend_upgrade_merges_once(temp_db: None, version: int) -> None:
+    path = _duplicate_trends(version)
     ready = Barrier(2, timeout=15)
 
     def upgrade() -> None:
