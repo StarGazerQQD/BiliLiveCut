@@ -224,6 +224,22 @@
   .selection-bar {
     @apply sticky top-20 z-20 flex flex-wrap items-center gap-2 rounded-xl border border-primary/25 bg-card p-3 shadow-lg shadow-primary/5;
   }
+  .save-bar {
+    @apply sticky bottom-3 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-3 shadow-lg;
+  }
+  .save-bar > :last-child {
+    @apply ml-auto flex-wrap justify-end;
+  }
+  .import-dropzone {
+    @apply flex min-w-0 flex-col items-center justify-center rounded-xl border-2 border-dashed border-primary/35 bg-primary/5 p-5 text-center focus-within:border-primary;
+    overflow-wrap: anywhere;
+  }
+  .room-avatar {
+    @apply grid size-10 shrink-0 place-items-center rounded-full bg-muted text-muted-foreground;
+  }
+  .room-avatar-live {
+    @apply bg-rose-500/10 text-rose-600 dark:text-rose-400;
+  }
   .overview-hero {
     position: relative;
     overflow: hidden;
@@ -291,7 +307,6 @@
   }
   .hero-wave span {
     width: 3px;
-    height: var(--bar, 20px);
     border-radius: 4px;
     background: currentColor;
     opacity: 0.45;
