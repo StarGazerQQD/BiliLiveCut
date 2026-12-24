@@ -758,6 +758,65 @@ def test_render_uses_only_default_cards_and_recording_date(temp_db: None, tmp_pa
 
 
 @pytest.mark.parametrize(
+    ("mode", "opacity", "with_message", "reusable"),
+    [
+        ("scroll", 1.0, True, False),
+        ("scroll", 0.0, True, True),
+        ("scroll", 1.0, False, True),
+        ("top", 1.0, True, True),
+        ("bottom", 1.0, True, True),
+    ],
+)
+def test_render_reuse_rejects_only_legacy_scrolling_layout(
+    temp_db: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    opacity: float,
+    with_message: bool,
+    reusable: bool,
+) -> None:
+    from app.clipping.models import ClipOptions
+    from app.core.config import settings
+    from app.db.entities import Danmaku
+    from app.pipeline.render_checkpoint import _render_inputs
+
+    monkeypatch.setattr(settings, "clip_danmaku", True)
+    monkeypatch.setattr(settings, "clip_danmaku_mode", mode)
+    monkeypatch.setattr(settings, "clip_danmaku_opacity", opacity)
+    lease, result = seed_render(tmp_path)
+    media = tmp_path / "legacy.mp4"
+    media.write_bytes(Path(result["temp_path"]).read_bytes())
+    proof = verify_media(str(media))
+    with get_session() as db:
+        task = db.get(SegmentTask, lease.task_id)
+        assert task is not None
+        candidate = db.get(HighlightCandidate, task.candidate_id)
+        assert candidate is not None
+        if with_message:
+            db.add(Danmaku(session_id=1, room_id=1, ts=candidate.start_ts + timedelta(seconds=1), content="前排"))
+            db.flush()
+        inputs = _render_inputs(db, task, ClipOptions.from_settings())
+        assert inputs.pop("scroll_layout_version", None) == (None if reusable else 2)
+        legacy = hashlib.sha256(
+            json.dumps(inputs, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()
+        ).hexdigest()
+        variant = ClipVariant(
+            event_id=result["event_id"],
+            file_path=str(media),
+            render_status=RenderStatus.QUEUED,
+            render_config_hash=legacy,
+            file_hash=proof.facts.sha256,
+            duration_s=proof.facts.duration,
+        )
+        db.add(variant)
+        db.flush()
+        save_checkpoint(db, lease, variant, result["candidate_id"], proof, None)
+    assert render.resume_render(lease) is reusable
+    assert media.is_file()
+
+
+@pytest.mark.parametrize(
     "change", ["transcript", "subtitle_template", "intro_template", "outro_template", "danmaku", "danmaku_lag"]
 )
 def test_render_fingerprint_tracks_effective_text_inputs(

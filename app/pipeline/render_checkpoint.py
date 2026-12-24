@@ -92,7 +92,11 @@ def verify_media(path: str, expected: MediaFacts | None = None, *, cover: bool =
 
 def render_input_fingerprint(db: Session, task: SegmentTask, options: ClipOptions | None = None) -> str:
     """绑定实际候选、素材、字幕、弹幕、片头与编码选项，不包含处理状态。"""
-    options = options or ClipOptions.from_settings()
+    data = _render_inputs(db, task, options or ClipOptions.from_settings())
+    return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+
+
+def _render_inputs(db: Session, task: SegmentTask, options: ClipOptions) -> dict[str, object]:
     candidate = approved_task_candidate(db, task)
     candidate_values = _snapshot(candidate)
     candidate_values.pop("status")
@@ -152,11 +156,14 @@ def render_input_fingerprint(db: Session, task: SegmentTask, options: ClipOption
             options.danmaku_duration_s,
         )
         data["danmaku"] = {"lag_s": lag, "rows": [(timestamp.isoformat(), content) for timestamp, content in rows]}
+        if rows and options.danmaku_mode == "scroll":
+            # 首版滚道全程独占，不能将旧排版成片复用到允许同一行多条滚动的任务。
+            data["scroll_layout_version"] = 2
     cards = title_card_inputs(db, candidate)
     if cards is not None:
         template, variables = cards
         data["title_cards"] = {"render_version": 5, "template": _snapshot(template), "variables": variables}
-    return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+    return data
 
 
 class RenderCheckpoint(BaseModel):
