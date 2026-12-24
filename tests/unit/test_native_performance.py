@@ -138,7 +138,7 @@ def test_asr_review_keeps_exact_thresholds_and_reported_ratio(review: str, decis
     assert reasons == [reason]
 
 
-@pytest.mark.parametrize("size", [0, 1, 2, 8, 32, 128])
+@pytest.mark.parametrize("size", [0, 1, 2, 8, 32, 127, 128, 129])
 @pytest.mark.parametrize("threshold", [0.0, 0.6, 0.82, 1.0])
 def test_fused_clustering_keeps_groups_roots_and_exact_average(size: int, threshold: float) -> None:
     rng = random.Random(2030 + size)
@@ -153,6 +153,7 @@ def test_fused_clustering_keeps_groups_roots_and_exact_average(size: int, thresh
     ]
     expected = reference.cluster_groups(reference.cluster_similarity_matrix(items), threshold)
     assert dispatcher.cluster_candidate_groups(items, threshold) == expected
+    assert dispatcher.cluster_groups(dispatcher.cluster_similarity_matrix(items), threshold) == expected
 
 
 @pytest.mark.parametrize("text", ["中文", "\ud800abc", "😀𠀀\x00", "\U0010ffff"])
