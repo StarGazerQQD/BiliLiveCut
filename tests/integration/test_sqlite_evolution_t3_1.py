@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Barrier
 from typing import TYPE_CHECKING
 
 import pytest
@@ -48,14 +50,17 @@ from app.db.schema import (
     SCHEMA_V6_FINGERPRINT,
     _can_incrementally_migrate_v6,
     _db_path,
+    assure_schema,
     migrate_schema_incremental,
     validate_schema,
 )
 from app.db.session import engine, get_session, init_db
 from app.jobs.contracts import JobData
+from app.trends.collector import TrendRecord
+from app.trends.store import _hash, save_trends
 
 if TYPE_CHECKING:
-    pass
+    from pytest import MonkeyPatch
 
 
 def _sample_job(job_id: str) -> JobData:
@@ -352,20 +357,171 @@ def test_trend_index_upgrade_preserves_unrecognized_index(temp_db: None, definit
         assert tuple(conn.iterdump()) == original
 
 
-@pytest.mark.parametrize("version", [6, 7])
-def test_duplicate_trends_leave_legacy_database_intact(temp_db: None, version: int) -> None:
+def _duplicate_trends(version: int) -> Path:
     path = _db_path()
     _legacy_trend_index(path)
+    early = datetime(2026, 1, 1, tzinfo=UTC)
+    late = datetime(2026, 1, 2, tzinfo=UTC)
+    key = _hash("web", "同题")
     with get_session() as db:
-        db.add_all([TrendItem(title="同题", content_hash="same", seen_count=count) for count in (1, 4)])
+        db.add_all(
+            [
+                TrendItem(
+                    id=2,
+                    title="同题",
+                    content_hash=key,
+                    summary="旧",
+                    heat=30,
+                    heat_peak=91,
+                    first_seen_at=late,
+                    collected_at=late,
+                    seen_count=4,
+                    tags_json='["共用","乙"]',
+                ),
+                TrendItem(
+                    id=5,
+                    title="同题",
+                    content_hash=key,
+                    summary="最早",
+                    heat=15,
+                    first_seen_at=early,
+                    collected_at=early,
+                    tags_json='["甲","共用"]',
+                    keywords_json='["词一"]',
+                ),
+                TrendItem(
+                    id=9,
+                    title="同题",
+                    content_hash=key,
+                    summary="最新",
+                    heat=17,
+                    heat_peak=50,
+                    first_seen_at=late,
+                    collected_at=late,
+                    seen_count=7,
+                    tags_json='["丙","甲"]',
+                    keywords_json='["词二","词一"]',
+                    raw_json='{"version":3}',
+                    url="https://example.org/story",
+                ),
+                TrendItem(id=11, title="其他", content_hash="single", seen_count=5),
+            ]
+        )
     if version == 6:
         _downgrade_current_db_to_v6_fixture(path)
+    return path
+
+
+@pytest.mark.parametrize("version", [6, 7])
+def test_duplicate_trends_preserve_original_snapshot_and_merge_once(temp_db: None, version: int) -> None:
+    path = _duplicate_trends(version)
     with closing(sqlite3.connect(path)) as conn:
         original = tuple(conn.iterdump())
-    with pytest.raises(RuntimeError, match="1 组重复 content_hash"):
+        singleton = conn.execute("SELECT * FROM trend_items WHERE id=11").fetchone()
         init_db()
+        init_db()
+        assert validate_schema()
+        assert conn.execute("SELECT * FROM trend_items WHERE id=11").fetchone() == singleton
+        assert conn.execute("SELECT id FROM trend_items ORDER BY id").fetchall() == [(2,), (11,)]
+    (backup,) = path.parent.glob("*.bak")
+    assert ("_migrate_v6_to_v7_" if version == 6 else "_before_trend_merge_") in backup.name
+    with closing(sqlite3.connect(backup)) as archived:
+        assert archived.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert tuple(archived.iterdump()) == original
+    with get_session() as db:
+        item = db.get(TrendItem, 2)
+        assert item and (item.summary, item.seen_count, item.heat, item.heat_peak) == ("最新", 12, 17, 91)
+        assert (item.raw_json, item.url) == ('{"version":3}', "https://example.org/story")
+        assert (item.first_seen_at.date().isoformat(), item.collected_at.date().isoformat()) == (
+            "2026-01-01",
+            "2026-01-02",
+        )
+        assert json.loads(item.tags_json) == ["甲", "共用", "乙", "丙"]
+        assert json.loads(item.keywords_json) == ["词一", "词二"]
+    assert save_trends([TrendRecord(source="web", title="同题", heat=20)]) == 1
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT id, seen_count FROM trend_items ORDER BY id").fetchall() == [(2, 13), (11, 5)]
+
+
+def test_trend_merge_keeps_last_nonempty_text_and_highest_observed_heat(temp_db: None) -> None:
+    path = _duplicate_trends(7)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("UPDATE trend_items SET summary=' ', category=NULL, url='invalid' WHERE id=9")
+        conn.execute("UPDATE trend_items SET category='游戏', heat=99, url='https://example.org/old' WHERE id=5")
+        conn.execute("DROP INDEX ix_trend_items_content_hash")
+    init_db()
+    with get_session() as db:
+        item = db.get(TrendItem, 2)
+        assert item and (item.summary, item.category, item.heat, item.heat_peak) == ("旧", "游戏", 17, 99)
+        assert item.url == "https://example.org/old"
+    assert validate_schema()
+
+
+@pytest.mark.parametrize("version", [6, 7])
+def test_overflowing_trend_counts_preserve_original_and_snapshot(temp_db: None, version: int) -> None:
+    path = _duplicate_trends(version)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("UPDATE trend_items SET seen_count=? WHERE id=5", (2**63 - 1,))
+        original = tuple(conn.iterdump())
+    with pytest.raises(RuntimeError, match="累计次数超出范围"):
+        init_db()
+    (snapshot,) = path.parent.glob("*.bak")
+    for source in (path, snapshot):
+        with closing(sqlite3.connect(source)) as conn:
+            assert tuple(conn.iterdump()) == original
+
+
+@pytest.mark.parametrize("version", [6, 7])
+def test_failed_trend_snapshot_prevents_changes(temp_db: None, version: int, monkeypatch: MonkeyPatch) -> None:
+    path = _duplicate_trends(version)
+    with closing(sqlite3.connect(path)) as conn:
+        original = tuple(conn.iterdump())
+
+    def denied(source: Path, destination: Path) -> Path:
+        assert source.parent.parent == path.parent and destination.suffix == ".bak"
+        raise PermissionError("snapshot write denied")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", denied)
+        with pytest.raises(RuntimeError, match="数据库备份失败"):
+            init_db()
+    assert not list(path.parent.glob("*.bak"))
     with closing(sqlite3.connect(path)) as conn:
         assert tuple(conn.iterdump()) == original
+
+
+@pytest.mark.parametrize("version", [6, 7])
+@pytest.mark.parametrize(("field", "value"), [("tags_json", "{"), ("keywords_json", "[1]")])
+def test_bad_trend_terms_roll_back_all_groups(temp_db: None, version: int, field: str, value: str) -> None:
+    path = _duplicate_trends(version)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("UPDATE trend_items SET content_hash='zzz' WHERE id IN (5,11)")
+        conn.execute(f"UPDATE trend_items SET {field}=? WHERE id=11", (value,))
+        original = tuple(conn.iterdump())
+    with pytest.raises(RuntimeError, match=f"11 的 {field}"):
+        init_db()
+    (snapshot,) = path.parent.glob("*.bak")
+    for source in (path, snapshot):
+        with closing(sqlite3.connect(source)) as conn:
+            assert tuple(conn.iterdump()) == original
+
+
+def test_concurrent_v7_trend_upgrade_merges_once(temp_db: None) -> None:
+    path = _duplicate_trends(7)
+    ready = Barrier(2, timeout=15)
+
+    def upgrade() -> None:
+        ready.wait()
+        assure_schema()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        attempts = [pool.submit(upgrade) for _ in range(2)]
+        for attempt in attempts:
+            attempt.result(timeout=30)
+    assert len(list(path.parent.glob("*.bak"))) == 1
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT id, seen_count FROM trend_items ORDER BY id").fetchall() == [(2, 12), (11, 5)]
+    assert validate_schema()
 
 
 @pytest.mark.parametrize("version", [6, 7])
@@ -490,7 +646,7 @@ def test_v7_repairs_missing_fts_triggers_and_snapshots_only_before_new_table(tem
 
 
 def test_failed_mapping_backfill_rolls_back_ddl_and_preserves_snapshot(temp_db: None) -> None:
-    path = _db_path()
+    path = _duplicate_trends(7)
     with closing(sqlite3.connect(path)) as conn, conn:
         conn.execute("DROP TRIGGER trg_fts_knowledge_ai")
         conn.execute("DROP TABLE fts_doc_rowid")
@@ -503,6 +659,7 @@ def test_failed_mapping_backfill_rolls_back_ddl_and_preserves_snapshot(temp_db: 
     with pytest.raises(OperationalError, match="malformed JSON"):
         init_db()
     (snapshot,) = path.parent.glob("*_before_fts_map_*.bak")
+    assert list(path.parent.glob("*.bak")) == [snapshot]
     for source in (path, snapshot):
         with closing(sqlite3.connect(source)) as conn:
             assert list(conn.iterdump()) == before

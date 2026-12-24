@@ -19,7 +19,7 @@ from app.analysis.model_execution import ModelCallBudget
 from app.analysis.search_contracts import SearchEvidence
 from app.core.config import settings
 from app.core.runtime_settings import configured_task
-from app.plugins.live_source import http_url
+from app.trends._urls import trend_url
 
 # 默认采集主题(可由调用方覆盖)。
 _DEFAULT_TOPIC = "B 站、抖音、微博热搜等平台近期(最近几天)适合做直播切片/短视频的高热度话题、热梗、热门内容、热门标签"
@@ -62,16 +62,6 @@ class TrendRecord:
     heat: float = 0.0
     url: str | None = None
     search: SearchEvidence | None = None
-
-
-def trend_url(value: object) -> str | None:
-    """保留合法来源的原始地址，无可用链接时仍允许展示文字。"""
-    if not isinstance(value, str) or not value or any(char.isspace() for char in value):
-        return None
-    try:
-        return http_url(value)
-    except ValueError:
-        return None
 
 
 def trend_search_metadata(evidence: SearchEvidence | None) -> dict[str, object] | None:

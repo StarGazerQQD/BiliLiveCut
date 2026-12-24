@@ -126,8 +126,31 @@ def rebuild_knowledge_index(conn: Connection) -> int:
     return _rebuild_fts_partition(conn, "knowledge", _INDEX_KNOWLEDGE)
 
 
-def _upgrade_fts_triggers() -> None:
-    """只对已经通过版本校验的旧 v7 库重建受影响的索引分区。"""
+def _snapshot_database(conn: Connection, path: Path, destination: Path) -> None:
+    """持有写锁时从独立读连接备份已提交状态，校验通过后才公开快照。"""
+    try:
+        main = conn.exec_driver_sql("SELECT file FROM pragma_database_list WHERE name='main'").scalar_one()
+        if not main or path.is_symlink() or not path.is_file() or not path.samefile(main):
+            raise RuntimeError("数据库文件身份不符，无法备份，已停止升级")
+        with TemporaryDirectory(dir=path.parent) as staging:
+            candidate = Path(staging) / destination.name
+            candidate.touch(mode=0o600, exist_ok=False)
+            uri = path.resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True)) as source, closing(sqlite3.connect(candidate)) as backup:
+                source.backup(backup)
+                backup.execute("PRAGMA journal_mode=DELETE")
+                if backup.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                    raise RuntimeError("数据库备份完整性校验失败，已停止升级")
+            if destination.exists() or destination.is_symlink():
+                raise FileExistsError(destination)
+            candidate.rename(destination)
+    except (OSError, sqlite3.Error) as exc:
+        raise RuntimeError(f"数据库备份失败，已停止升级: {destination}") from exc
+    logger.info("数据库升级前已生成并校验快照: {}", destination)
+
+
+def _upgrade_legacy_indexes() -> None:
+    """在同一写事务内升级旧 v7 的网感和全文索引。"""
     revisions = {
         "danmaku": (("trg_fts_danmaku_ai", "trg_fts_danmaku_au", "trg_fts_danmaku_ad"), _INDEX_DANMAKU),
         "interaction_event": (
@@ -161,18 +184,26 @@ def _upgrade_fts_triggers() -> None:
             and (name not in {"trg_fts_knowledge_ai", "trg_fts_knowledge_au"} or _INDEX_KNOWLEDGE in sql)
         }
 
-    with _get_engine().connect() as conn:
+    def complete(names: set[str] | None) -> bool:
+        return names is not None and all(names.issuperset(required) for required, _ in revisions.values())
+
+    with logger.contextualize(_skip_db=True), _get_engine().connect() as conn:
         names = installed(conn)
-        if names is not None and all(names.issuperset(required) for required, _ in revisions.values()):
+        if complete(names) and ("content_hash",) in _unique_keys(conn, "trend_items"):
             return
         conn.exec_driver_sql("BEGIN IMMEDIATE")
         names = installed(conn)
+        needs_trend = ("content_hash",) not in _unique_keys(conn, "trend_items")
+        if needs_trend and not validate_schema(conn, allow_legacy_trend_index=True):
+            raise RuntimeError("等待写锁期间数据库状态已改变，已停止升级")
+        snapshot = None
         if names is None:
             path = _db_path()
             snapshot = path.with_name(f"{path.stem}_before_fts_map_{uuid4().hex}.bak")
-            with closing(sqlite3.connect(path)) as source, closing(sqlite3.connect(snapshot)) as backup:
-                source.backup(backup)
-            logger.info("全文索引映射升级前已生成快照: {}", snapshot)
+            _snapshot_database(conn, path, snapshot)
+        if needs_trend:
+            _ensure_trend_index(conn, snapshot=snapshot)
+        if names is None:
             conn.exec_driver_sql(f"CREATE TABLE {_MAP_DEFINITION}")
             # 旧库首次升级统一回填，避免逐个分区扫描全库。
             conn.exec_driver_sql(f"DELETE FROM {FTS5_VIRTUAL_TABLE}")
@@ -186,7 +217,10 @@ def _upgrade_fts_triggers() -> None:
                 conn.exec_driver_sql(f"DROP TRIGGER IF EXISTS {trigger}")
             if names is not None:
                 _rebuild_fts_partition(conn, kind, insert)
-        ensure_fts5_schema(conn)
+        if not complete(names):
+            ensure_fts5_schema(conn)
+        if needs_trend and not validate_schema(conn):
+            raise RuntimeError("网感资料库升级后校验失败，已停止升级")
         conn.commit()
 
 
@@ -677,12 +711,7 @@ def assure_schema() -> None:
     if validate_schema(allow_legacy_trend_index=True):
         from app.db.library_identity import media_library_id
 
-        with _get_engine().connect() as conn:
-            if ("content_hash",) not in _unique_keys(conn, "trend_items"):
-                conn.exec_driver_sql("BEGIN IMMEDIATE")
-                _ensure_trend_index(conn)
-                conn.commit()
-        _upgrade_fts_triggers()
+        _upgrade_legacy_indexes()
         with Session(_get_engine()) as db:
             media_library_id(db, create=True)
             db.commit()
@@ -967,7 +996,7 @@ def _unique_keys(conn: Connection, name: str) -> set[tuple[str, ...]]:
     }
 
 
-def _ensure_trend_index(conn: Connection) -> None:
+def _ensure_trend_index(conn: Connection, *, snapshot: Path | None) -> None:
     """持有 SQLite 写锁后复查，仅替换原版单列普通索引。"""
     if ("content_hash",) in _unique_keys(conn, "trend_items"):
         return
@@ -981,14 +1010,22 @@ def _ensure_trend_index(conn: Connection) -> None:
         ).all()
         if existing != (0, "c", 0) or columns != [("content_hash", 0, "BINARY")]:
             raise RuntimeError("网感资料库同名索引定义不符，已停止升级，请先检查索引")
-    duplicates = conn.exec_driver_sql(
-        "SELECT count(*) FROM (SELECT 1 FROM trend_items GROUP BY content_hash HAVING count(*) > 1)"
-    ).scalar_one()
-    if duplicates:
-        raise RuntimeError(
-            f"网感资料库 trend_items 存在 {duplicates} 组重复 content_hash，无法建立唯一索引。"
-            "请先备份原库，在副本中核对和整理重复条目后再升级。"
+    duplicates = (
+        conn.exec_driver_sql(
+            "SELECT content_hash FROM trend_items GROUP BY content_hash HAVING count(*) > 1 ORDER BY content_hash"
         )
+        .scalars()
+        .all()
+    )
+    if duplicates:
+        from app.db._trend_migration import merge_duplicate_trends
+
+        if snapshot is None:
+            path = _db_path()
+            snapshot = path.with_name(f"{path.stem}_before_trend_merge_{uuid4().hex}.bak")
+            _snapshot_database(conn, path, snapshot)
+        logger.info("网感资料库准备合并 {} 组重复记录，原库快照: {}", len(duplicates), snapshot)
+        merge_duplicate_trends(conn, duplicates)
     if existing is not None:
         conn.exec_driver_sql("DROP INDEX ix_trend_items_content_hash")
     conn.exec_driver_sql("CREATE UNIQUE INDEX ix_trend_items_content_hash ON trend_items(content_hash)")
@@ -1239,14 +1276,11 @@ def migrate_schema_incremental(
         raw_conn = conn.connection.driver_connection
         if not isinstance(raw_conn, sqlite3.Connection):
             raise RuntimeError("增量迁移需要 SQLite 连接")
-        # 从独立读连接备份已提交状态，避免让持有写锁的连接备份自身。
-        with closing(sqlite3.connect(target_path)) as src_conn, closing(sqlite3.connect(snapshot_path)) as bak_conn:
-            src_conn.backup(bak_conn)
-        logger.info("Schema 增量迁移前已生成自动快照备份: {}", snapshot_path)
+        _snapshot_database(conn, target_path, snapshot_path)
 
         try:
             SQLModel.metadata.create_all(conn)
-            _ensure_trend_index(conn)
+            _ensure_trend_index(conn, snapshot=snapshot_path)
             ensure_fts5_schema(conn)
             _migrate_v6_to_v7_data(raw_conn)
             if inject_fault is not None:
