@@ -8,7 +8,7 @@
 
 可编辑安装会把原生扩展写入源码目录的 `app/accelerators`，普通 wheel 只写入构建目录。构建成功后，工具会移除目标目录中已淘汰的 C、Cython 和无 ABI 后缀的 Rust 扩展。默认保留其他解释器的 Rust 扩展，只有显式使用 `--prune-stale` 才会一并清理。带当前 ABI 后缀的文件加载失败时仍会报错。
 
-源码默认构建读取当前 Python 的 `EXT_SUFFIX` 和 Cargo 的目标目录，按解释器分别命名。原生验证任务设置 `BLC_REQUIRE_NATIVE=1`，检查统一 Rust 扩展（`app.accelerators._rust_speedups`）的实际后端与文件名。源码运行时，缺少原生扩展或旧扩展的接口版本不匹配时会使用 Python 参考实现，二进制加载失败会报告错误。
+源码默认构建读取当前 Python 的 `EXT_SUFFIX` 和 Cargo 的目标目录，按解释器分别命名。原生验证任务设置 `BLC_REQUIRE_NATIVE=1`，检查统一 Rust 扩展（`app.accelerators._rust_speedups`）的实际后端与文件名。当前解释器的扩展可加载但业务接口过期时，程序还会检查同目录的 `.abi3.pyd` 或 `.abi3.so`。没有可用扩展时使用 Python 参考实现，二进制加载失败会报告错误。运行时不会删除任何扩展文件。
 
 Rust 构建通过 `CARGO_ENCODED_RUSTFLAGS` 传递路径映射，保留显式编译选项，避免用户目录或 Cargo 缓存路径嵌入原生模块；含空格的路径保持完整。Payload 在收录原生模块前检查 UTF-8/UTF-16 本机构建路径，发现残留则拒绝构建。
 

@@ -15,6 +15,7 @@ import importlib.machinery
 import importlib.util
 import os
 import runpy
+import shutil
 import sys
 import sysconfig
 import weakref
@@ -83,6 +84,38 @@ def test_rejected_extension_is_removed_from_both_import_caches(
         assert not hasattr(app.accelerators, "_rust_speedups")
     assert attributes.get("_rust_speedups") is original
     assert sys.modules.get(name) is loaded
+
+
+def test_stale_specific_extension_rechecks_neighboring_stable_abi(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.accelerators
+    from app.accelerators import dispatcher
+
+    name = "app.accelerators._rust_speedups"
+    suffix = ".abi3.pyd" if sys.platform == "win32" else ".abi3.so"
+    stable = tmp_path / ("_rust_speedups" + suffix)
+    preferred = tmp_path / ("_rust_speedups" + sysconfig.get_config_var("EXT_SUFFIX"))
+    obsolete = ModuleType(name)
+    obsolete.__spec__ = importlib.machinery.ModuleSpec(name, None, origin=str(preferred))
+    monkeypatch.setattr(app.accelerators, "__path__", [str(tmp_path)])
+    monkeypatch.setitem(sys.modules, name, obsolete)
+    monkeypatch.setattr(app.accelerators, "_rust_speedups", obsolete, raising=False)
+    stable.touch()
+    with pytest.raises(ImportError):
+        runpy.run_path(dispatcher.__file__)
+    assert name not in sys.modules
+    assert not hasattr(app.accelerators, "_rust_speedups")
+    monkeypatch.setitem(sys.modules, name, None)
+    assert runpy.run_path(dispatcher.__file__)["get_backend"]() == "python"
+    if dispatcher.get_backend() == "Rust":
+        shutil.copy2(dispatcher.get_native_abi_info()["origin"], stable)
+        monkeypatch.setitem(sys.modules, name, obsolete)
+        monkeypatch.setattr(app.accelerators, "_rust_speedups", obsolete, raising=False)
+        namespace = runpy.run_path(dispatcher.__file__)
+        assert namespace["get_native_abi_info"]()["origin"] == str(stable)
+        assert namespace["require_native_backend"]() is sys.modules[name] is app.accelerators._rust_speedups
+        assert namespace["fast_match_keywords"]("房间测试", ("房间",)) == ["房间"]
 
 
 def test_native_automaton_releases_input_collection() -> None:

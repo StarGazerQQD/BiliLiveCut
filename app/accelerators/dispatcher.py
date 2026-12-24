@@ -50,8 +50,8 @@ def _find_windows_abi3_pyd() -> Path | None:
     return None
 
 
-def _load_windows_abi3_module(binary_path: Path) -> Any:
-    """使用标准扩展加载器载入 ``_rust_speedups.abi3.pyd`` 并注册至 ``sys.modules``。"""
+def _load_abi3_module(binary_path: Path) -> ModuleType:
+    """使用标准扩展加载器载入稳定 ABI 产物并注册至导入缓存。"""
     fullname = "app.accelerators._rust_speedups"
     loader = importlib.machinery.ExtensionFileLoader(fullname, str(binary_path))
     spec = spec_from_loader(fullname, loader)
@@ -59,11 +59,13 @@ def _load_windows_abi3_module(binary_path: Path) -> Any:
         raise ImportError(f"无法为 {binary_path} 创建扩展模块规范")
     module = module_from_spec(spec)
     sys.modules[fullname] = module
+    loaded = False
     try:
         loader.exec_module(module)
-    except Exception:
-        sys.modules.pop(fullname, None)
-        raise
+        loaded = True
+    finally:
+        if not loaded and sys.modules.get(fullname) is module:
+            del sys.modules[fullname]
     pkg = sys.modules.get("app.accelerators")
     if pkg is not None:
         pkg._rust_speedups = module
@@ -92,10 +94,37 @@ def _native_incompatibility(module: object) -> str | None:
     return None
 
 
+def _compatible_backend(module: ModuleType, origin: str) -> tuple[ModuleType | None, str | None]:
+    """仅在首选产物可导入但接口过期时，再验证同目录的稳定 ABI 产物。"""
+    while reason := _native_incompatibility(module):
+        _logger.warning("忽略旧扩展 %s，%s，请重新构建", origin, reason)
+        if sys.modules.get("app.accelerators._rust_speedups") is module:
+            del sys.modules["app.accelerators._rust_speedups"]
+        package = sys.modules.get("app.accelerators")
+        if package is not None and getattr(package, "_rust_speedups", None) is module:
+            del package._rust_speedups
+
+        path = Path(origin)
+        suffix = ".abi3.pyd" if sys.platform == "win32" else ".abi3.so"
+        if not path.is_absolute() or path.name.lower().endswith((".abi3.pyd", ".abi3.so")):
+            return None, None
+        if path.parent not in {Path(entry) for entry in getattr(package, "__path__", ())}:
+            return None, None
+        if sys.platform != "win32" and suffix not in importlib.machinery.EXTENSION_SUFFIXES:
+            return None, None
+        stable = path.with_name("_rust_speedups" + suffix)
+        if not stable.is_file() or (path.is_file() and stable.samefile(path)):
+            return None, None
+        module = _load_abi3_module(stable)
+        origin = str(stable)
+    _logger.info("加速模块(Rust): 已加载 %s", origin)
+    return module, origin
+
+
 # 统一 Rust 原生扩展（PyO3 abi3-py311 稳定 ABI）：承载全部文本匹配、精确重复检测（静态链接 libsais）、
 # 音频数值/基线/SRT、Unicode ASR 规范化、词项新颖度、代表弹幕统计、灰度图像指标、弹幕 ASS 排版与有界 rayon 并行核。
 _rust_origin: str | None = None
-_rust_blocked = False
+_rust_blocked = sys.modules.get("app.accelerators._rust_speedups", True) is None
 try:
     _rust_spec = find_spec("app.accelerators._rust_speedups")
 except ModuleNotFoundError as exc:
@@ -114,7 +143,7 @@ if _rust_spec is not None and Path(_rust_spec.origin or "").name.lower() not in 
 else:
     _win_abi3 = None if _rust_blocked else _find_windows_abi3_pyd()
     if _win_abi3 is not None:
-        _rust_backend = _load_windows_abi3_module(_win_abi3)
+        _rust_backend = _load_abi3_module(_win_abi3)
         _rust_origin = str(_win_abi3)
     else:
         _rust_backend = None
@@ -123,19 +152,10 @@ else:
         else:
             _logger.info("加速模块(Rust): 使用 Python 参考实现")
 
-if _rust_backend is not None:
-    _reason = _native_incompatibility(_rust_backend)
-    if _reason:
-        _logger.warning("忽略旧扩展 %s，%s，使用 Python 参考实现，请重新构建", _rust_origin, _reason)
-        if sys.modules.get("app.accelerators._rust_speedups") is _rust_backend:
-            del sys.modules["app.accelerators._rust_speedups"]
-        _package = sys.modules.get("app.accelerators")
-        if _package is not None and getattr(_package, "_rust_speedups", None) is _rust_backend:
-            del _package._rust_speedups
-        _rust_backend = None
-        _rust_origin = None
-    else:
-        _logger.info("加速模块(Rust): 已加载 %s", _rust_origin)
+if _rust_backend is not None and _rust_origin is not None:
+    _rust_backend, _rust_origin = _compatible_backend(_rust_backend, _rust_origin)
+    if _rust_backend is None:
+        _logger.info("加速模块(Rust): 使用 Python 参考实现")
 
 
 def require_native_backend() -> ModuleType:
