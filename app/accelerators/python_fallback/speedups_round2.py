@@ -1265,6 +1265,7 @@ def unpack_bilibili_danmaku_frames(
     max_decode_packets: int = 10_000,
     max_decode_depth: int = 8,
     filter_persistable: bool = False,
+    live_events_only: bool = False,
 ) -> list[tuple[int, int | str | None]]:
     """面向过程拆解 B 站直播弹幕协议复合帧（Python 参考实现，严格保留防炸弹预算）。"""
     import struct
@@ -1311,8 +1312,11 @@ def unpack_bilibili_danmaku_frames(
                         continue
                     walk(expanded, cur_depth + 1)
                 else:
-                    if filter_persistable and not any(m in body for m in _BILI_PERSISTABLE_MARKERS):
-                        continue
+                    if b"\\u" not in body:
+                        if live_events_only and b"LIVE" not in body and b"PREPARING" not in body:
+                            continue
+                        if filter_persistable and not any(m in body for m in _BILI_PERSISTABLE_MARKERS):
+                            continue
                     try:
                         out.append((5, body.decode("utf-8", errors="strict")))
                     except UnicodeDecodeError:

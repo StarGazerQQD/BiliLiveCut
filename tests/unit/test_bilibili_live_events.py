@@ -4,18 +4,31 @@ from __future__ import annotations
 
 import asyncio
 import json
+import zlib
 
 import pytest
 import websockets
 
 from app.plugins.live_source import DanmakuStatus, LiveStatus, RoomSnapshot
 from app.sources.bilibili.client import DanmakuServer
-from app.sources.bilibili.danmaku import OP_AUTH_REPLY, OP_MESSAGE, DanmakuAccess, encode_packet
+from app.sources.bilibili.danmaku import OP_AUTH_REPLY, OP_MESSAGE, DanmakuAccess, _decode_frame, decode, encode_packet
 from app.sources.bilibili.live_events import BilibiliLiveEvents
 
 
 def _frame(raw: dict) -> bytes:
     return encode_packet(OP_MESSAGE, json.dumps(raw).encode())
+
+
+def test_control_filter_keeps_escaped_commands_and_leaves_recording_unfiltered() -> None:
+    noise = _frame({"cmd": "ONLINE_RANK_COUNT"})
+    live = encode_packet(OP_MESSAGE, rb'{"cmd":"L\u0049VE","live_time":123}')
+    gift = encode_packet(OP_MESSAGE, rb'{"cmd":"SEND_G\u0049FT"}')
+    end = _frame({"cmd": "PREPARING"})
+    frame = encode_packet(OP_MESSAGE, zlib.compress(noise + live + end), protover=2)
+    assert _decode_frame(frame, live_events_only=True) == decode(live + end)
+    assert _decode_frame(gift, filter_persistable=True) == decode(gift)
+    assert decode(frame) == decode(noise + live + end)
+    assert len(decode(frame)) == 3
 
 
 async def test_live_control_channel_ignores_synthetic_live_and_never_saves_messages(
@@ -45,6 +58,8 @@ async def test_live_control_channel_ignores_synthetic_live_and_never_saves_messa
                 {"cmd": "LIVE"},
                 {"cmd": "LIVE", "live_time": 0},
                 {"cmd": "LIVE", "live_time": "invalid"},
+                {"cmd": ["LIVE"]},
+                {"cmd": "OTHER", "value": "PREPARING"},
                 {"cmd": "DANMU_MSG", "info": [[], "忽略正文", [1, "观众"]]},
                 {"cmd": "SEND_GIFT", "data": {"total_coin": 5000}},
                 {"cmd": "LIVE", "live_time": 1700000000, "roomid": 100},

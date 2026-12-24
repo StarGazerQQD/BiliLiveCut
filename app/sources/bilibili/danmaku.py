@@ -237,6 +237,7 @@ def _decode_frame(
     *,
     depth: int = 0,
     filter_persistable: bool = False,
+    live_events_only: bool = False,
 ) -> list[tuple[int, object]]:
     try:
         unpacked = unpack_bilibili_danmaku_frames(
@@ -248,6 +249,7 @@ def _decode_frame(
             max_decode_packets=_MAX_DECODE_PACKETS,
             max_decode_depth=_MAX_DECODE_DEPTH,
             filter_persistable=filter_persistable,
+            live_events_only=live_events_only,
         )
     except ValueError as exc:
         raise DanmakuProtocolError(str(exc)) from exc

@@ -515,8 +515,9 @@ def unpack_bilibili_danmaku_frames(
     max_decode_packets: int = 10_000,
     max_decode_depth: int = 8,
     filter_persistable: bool = False,
+    live_events_only: bool = False,
 ) -> list[tuple[int, Any]]:
-    """按 B 站 WebSocket 协议头有界拆解复合帧，支持可选的可持久化命令字节预筛。"""
+    """有界拆解复合帧，可预筛持久化或开下播命令。转义内容仍需解析。"""
     if _rust_backend is not None:
         return _rust_backend.unpack_bilibili_danmaku_frames(
             data,
@@ -527,6 +528,7 @@ def unpack_bilibili_danmaku_frames(
             max_decode_packets=max_decode_packets,
             max_decode_depth=max_decode_depth,
             filter_persistable=filter_persistable,
+            live_events_only=live_events_only,
         )
     return _fallback_round2.unpack_bilibili_danmaku_frames(
         data,
@@ -537,6 +539,7 @@ def unpack_bilibili_danmaku_frames(
         max_decode_packets=max_decode_packets,
         max_decode_depth=max_decode_depth,
         filter_persistable=filter_persistable,
+        live_events_only=live_events_only,
     )
 
 

@@ -66,6 +66,7 @@ struct DecodeState {
     max_depth: usize,
     max_packets: usize,
     filter_persistable: bool,
+    live_events_only: bool,
 }
 
 fn decode_packet_buffer<'py>(
@@ -144,7 +145,18 @@ fn decode_packet_buffer<'py>(
                     out,
                 )?;
             } else {
-                if state.filter_persistable && !may_contain_persistable_cmd(body) {
+                // JSON 允许将命令本身写成 Unicode 转义。可能命中时交给标准解析器判定。
+                if state.live_events_only
+                    && !contains_subslice(body, b"LIVE")
+                    && !contains_subslice(body, b"PREPARING")
+                    && !contains_subslice(body, b"\\u")
+                {
+                    continue;
+                }
+                if state.filter_persistable
+                    && !may_contain_persistable_cmd(body)
+                    && !contains_subslice(body, b"\\u")
+                {
                     continue;
                 }
                 if let Ok(s) = std::str::from_utf8(body) {
@@ -161,7 +173,7 @@ fn decode_packet_buffer<'py>(
 /// - `op == 8`: `(8, utf8_str | None)`
 /// - `op == 5`: `(5, utf8_json_str)`
 #[pyfunction]
-#[pyo3(signature = (data, expand_fn, *, depth=0, max_frame_bytes=8388608, max_decode_bytes=16777216, max_decode_packets=10000, max_decode_depth=8, filter_persistable=false))]
+#[pyo3(signature = (data, expand_fn, *, depth=0, max_frame_bytes=8388608, max_decode_bytes=16777216, max_decode_packets=10000, max_decode_depth=8, filter_persistable=false, live_events_only=false))]
 #[allow(clippy::too_many_arguments)]
 pub fn unpack_bilibili_danmaku_frames<'py>(
     py: Python<'py>,
@@ -173,6 +185,7 @@ pub fn unpack_bilibili_danmaku_frames<'py>(
     max_decode_packets: usize,
     max_decode_depth: usize,
     filter_persistable: bool,
+    live_events_only: bool,
 ) -> PyResult<Bound<'py, PyList>> {
     if data.len() > max_frame_bytes {
         return Err(PyValueError::new_err("弹幕帧超过大小限制"));
@@ -183,6 +196,7 @@ pub fn unpack_bilibili_danmaku_frames<'py>(
         max_depth: max_decode_depth,
         max_packets: max_decode_packets,
         filter_persistable,
+        live_events_only,
     };
     let mut out: Vec<Bound<'py, PyTuple>> = Vec::new();
     decode_packet_buffer(py, data, depth, &mut state, expand_fn, &mut out)?;
