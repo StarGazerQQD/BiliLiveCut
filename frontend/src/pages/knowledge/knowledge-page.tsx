@@ -18,43 +18,106 @@ import {
   type Schema,
 } from "./shared";
 
+function readFilters(params: URLSearchParams) {
+  const applied = new URLSearchParams();
+  const q = params.get("q")?.trim();
+  if (q) applied.set("q", q.slice(0, 200));
+  for (const [key, values] of [
+    ["category", categories],
+    ["decision", decisions],
+  ] as const) {
+    const value = params.get(key);
+    if (value && Object.hasOwn(values, value)) applied.set(key, value);
+  }
+  const scope = params.get("scope") ?? "";
+  const session = params.get("session_id") ?? "";
+  if (Object.hasOwn(scopeNames, scope)) {
+    if (!scoped(scope)) applied.set("scope", scope);
+    else if (
+      /^[1-9]\d*$/.test(session) &&
+      Number.isSafeInteger(Number(session))
+    ) {
+      applied.set("scope", scope);
+      applied.set("session_id", session);
+    }
+  }
+  const time = params.get("effective_at");
+  if (time && Number.isFinite(Date.parse(time)))
+    applied.set("effective_at", new Date(time).toISOString());
+  return applied;
+}
+
+function localTime(value: string | null) {
+  if (!value) return "";
+  const time = new Date(value);
+  return new Date(time.getTime() - time.getTimezoneOffset() * 60000)
+    .toISOString()
+    .slice(0, 19);
+}
+
+function ScopeFields({ applied }: { applied: URLSearchParams }) {
+  const [scope, setScope] = useState(applied.get("scope") ?? "");
+  return (
+    <>
+      <label>
+        检索范围{" "}
+        <select
+          className="native-select"
+          name="scope"
+          value={scope}
+          onChange={(e) => setScope(e.target.value)}
+        >
+          <option value="">全部范围</option>
+          {options(scopeNames)}
+        </select>
+      </label>
+      {scoped(scope) && (
+        <label>
+          参考场次编号
+          <Input
+            type="number"
+            min="1"
+            max={Number.MAX_SAFE_INTEGER}
+            name="session_id"
+            defaultValue={applied.get("session_id") ?? ""}
+            required
+          />
+        </label>
+      )}
+    </>
+  );
+}
+
 export default function KnowledgePage() {
   const location = useLocation();
   const navigate = useNavigate();
-  const initial = new URLSearchParams(location.search);
-  const defaults = new URLSearchParams();
-  if (
-    initial.get("scope") === "session" &&
-    /^[1-9]\d*$/.test(initial.get("session_id") ?? "")
-  ) {
-    defaults.set("scope", "session");
-    defaults.set("session_id", initial.get("session_id")!);
-  }
-  const saved = location.state?.knowledgeSearch;
-  const applied = new URLSearchParams(saved?.filters ?? defaults);
+  const params = new URLSearchParams(location.search);
+  const applied = readFilters(params);
   const filters = applied.toString();
-  const page = Number(saved?.page ?? 0);
-  const selected = String(saved?.selected ?? "");
-  const [scope, setScope] = useState(applied.get("scope") ?? "");
-  function remember(
-    changes: Partial<{
-      filters: string;
-      page: number;
-      selected: string;
-      localTime: string;
-    }>,
-  ) {
-    void navigate(location.pathname + location.search, {
-      replace: true,
-      preventScrollReset: true,
-      state: {
-        ...location.state,
-        knowledgeSearch: { ...saved, filters, page, selected, ...changes },
+  const requested = Number(params.get("page"));
+  const page =
+    Number.isSafeInteger(requested) &&
+    requested > 0 &&
+    Number.isSafeInteger(requested * 25)
+      ? requested - 1
+      : 0;
+  const entry = params.get("entry") ?? "";
+  const selected = /^(?:[0-9a-f]{32}|[0-9a-f]{64})$/.test(entry) ? entry : "";
+  function remember(query: URLSearchParams, index = 0, id = "") {
+    const next = new URLSearchParams(query);
+    if (index > 0) next.set("page", String(index + 1));
+    if (id) next.set("entry", id);
+    void navigate(
+      { pathname: location.pathname, search: next.toString() },
+      {
+        replace: true,
+        preventScrollReset: true,
+        state: location.state,
       },
-    });
+    );
   }
-  const setSelected = (id: string) => remember({ selected: id });
-  const setPage = (value: number) => remember({ page: value });
+  const setSelected = (id: string) => remember(applied, page, id);
+  const setPage = (value: number) => remember(applied, value);
   const search = useApi<Schema["SearchPage"]>(
     `/api/knowledge?limit=25&offset=${page * 25}&current_only=${!applied.has("decision")}&${filters}`,
     false,
@@ -78,12 +141,7 @@ export default function KnowledgePage() {
       if (v)
         params.set(key, key === "effective_at" ? new Date(v).toISOString() : v);
     }
-    remember({
-      page: 0,
-      selected: "",
-      filters: params.toString(),
-      localTime: String(f.get("effective_at") || ""),
-    });
+    remember(readFilters(params));
   }
   return (
     <Page
@@ -131,7 +189,7 @@ export default function KnowledgePage() {
         )}
       </QueryState>
       <CreateEntry onCreated={setSelected} />
-      <form onSubmit={submit} className={card}>
+      <form key={filters} onSubmit={submit} className={card}>
         <label>
           搜索知识
           <Input
@@ -141,30 +199,7 @@ export default function KnowledgePage() {
           />
         </label>
         <div className="flex flex-wrap items-end gap-3">
-          <label>
-            检索范围{" "}
-            <select
-              className="native-select"
-              name="scope"
-              value={scope}
-              onChange={(e) => setScope(e.target.value)}
-            >
-              <option value="">全部范围</option>
-              {options(scopeNames)}
-            </select>
-          </label>
-          {scoped(scope) && (
-            <label>
-              参考场次编号
-              <Input
-                type="number"
-                min="1"
-                name="session_id"
-                defaultValue={applied.get("session_id") ?? ""}
-                required
-              />
-            </label>
-          )}
+          <ScopeFields applied={applied} />
           <label>
             筛选类型{" "}
             <select
@@ -192,7 +227,8 @@ export default function KnowledgePage() {
             <Input
               name="effective_at"
               type="datetime-local"
-              defaultValue={saved?.localTime ?? ""}
+              step="1"
+              defaultValue={localTime(applied.get("effective_at"))}
             />
           </label>
           <Button type="submit">查询</Button>
@@ -219,7 +255,7 @@ export default function KnowledgePage() {
                 <span className="block line-clamp-2">{v.statement.body}</span>
               </button>
             ))}
-            {search.data.total > 25 && (
+            {(page > 0 || search.data.total > 25) && (
               <div className="flex gap-2">
                 <Button
                   variant="outline"
