@@ -100,7 +100,7 @@ def test_stale_specific_extension_rechecks_neighboring_stable_abi(
     obsolete.__spec__ = importlib.machinery.ModuleSpec(name, None, origin=str(preferred))
     monkeypatch.setattr(app.accelerators, "__path__", [str(tmp_path)])
     monkeypatch.setitem(sys.modules, name, obsolete)
-    monkeypatch.setattr(app.accelerators, "_rust_speedups", obsolete, raising=False)
+    monkeypatch.setitem(vars(app.accelerators), "_rust_speedups", obsolete)
     stable.touch()
     with pytest.raises(ImportError):
         runpy.run_path(dispatcher.__file__)
@@ -111,7 +111,7 @@ def test_stale_specific_extension_rechecks_neighboring_stable_abi(
     if dispatcher.get_backend() == "Rust":
         shutil.copy2(dispatcher.get_native_abi_info()["origin"], stable)
         monkeypatch.setitem(sys.modules, name, obsolete)
-        monkeypatch.setattr(app.accelerators, "_rust_speedups", obsolete, raising=False)
+        monkeypatch.setitem(vars(app.accelerators), "_rust_speedups", obsolete)
         namespace = runpy.run_path(dispatcher.__file__)
         assert namespace["get_native_abi_info"]()["origin"] == str(stable)
         assert namespace["require_native_backend"]() is sys.modules[name] is app.accelerators._rust_speedups
