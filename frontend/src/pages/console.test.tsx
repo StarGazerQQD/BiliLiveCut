@@ -302,6 +302,59 @@ it("protects chapter edits before changing the event list", async () => {
   await screen.findByDisplayValue("片尾");
 });
 
+it.each([true, false])(
+  "only closes and discards the deleted template after success (intro=%s)",
+  async (intro) => {
+    const path = intro ? "/api/intro-templates" : "/api/templates";
+    const items = [
+      { id: 2, name: "甲" },
+      { id: 3, name: "乙" },
+    ];
+    let reads = 0;
+    let denied = true;
+    await openPage(<TemplatesPage intro={intro} />, (url, init) => {
+      if (url === path) return Response.json(items);
+      const id = Number(url.split("/").at(-1));
+      if (init?.method === "DELETE") {
+        if (denied)
+          return Response.json({ detail: "模板使用中" }, { status: 409 });
+        items.splice(
+          items.findIndex((item) => item.id === id),
+          1,
+        );
+        return Response.json({ status: "deleted" });
+      }
+      reads++;
+      const item = items.find((item) => item.id === id);
+      return item
+        ? Response.json(item)
+        : Response.json({ detail: "无此模板" }, { status: 404 });
+    });
+    await userEvent.click((await screen.findAllByText("查看与编辑"))[0]);
+    await userEvent.click(await screen.findByText("编辑全部参数"));
+    await userEvent.type(screen.getByRole("textbox", { name: /名称/ }), "草稿");
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(screen.getAllByText("删除")[0]);
+    await userEvent.click(screen.getByText("确认操作"));
+    await screen.findByText("模板使用中");
+    await userEvent.click(screen.getByText("取消"));
+    expect(screen.getByText("模板 #2")).toBeInTheDocument();
+    expect(hasDrafts()).toBe(true);
+    denied = false;
+    await userEvent.click(screen.getAllByText("删除")[1]);
+    await userEvent.click(screen.getByText("确认操作"));
+    await waitFor(() => expect(screen.getAllByText("删除")).toHaveLength(1));
+    expect(screen.getByText("模板 #2")).toBeInTheDocument();
+    expect(hasDrafts()).toBe(true);
+    await userEvent.click(screen.getByText("删除"));
+    await userEvent.click(screen.getByText("确认操作"));
+    await screen.findByText("还没有模板");
+    expect(screen.queryByText("模板 #2")).toBeNull();
+    expect(hasDrafts()).toBe(false);
+    expect(reads).toBe(1);
+  },
+);
+
 it("sends ASS enums as allowed integers", async () => {
   const writes: unknown[] = [];
   const template = {
