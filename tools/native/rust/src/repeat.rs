@@ -4,19 +4,42 @@
 //! - `<= 96` 码点栈缓冲有界周期扫描（免堆分配与 GIL 切换开销）
 //! - 整串 KMP 最短周期线性快速路径
 //! - `97..=512` 码点定长栈 Lyndon 根直接延伸
-//! - 四趟稳定字节基数排序字符表压缩 + 低频（`< 3` 次）精确分隔符单层分段
-//! - `libsais` SA-IS 后缀数组 + Kasai LCP + 位掩码/稀疏表 $O(1)$ RMQ + Bannai et al. Runs 算法
+//! - 变动字节基数排序字符表压缩 + 低频（`< 3` 次）精确分隔符单层分段
+//! - `libsais` SA-IS 后缀数组与 PLCP/LCP + 位掩码/稀疏表 $O(1)$ RMQ + Bannai et al. Runs 算法
 
 use crate::text_match::{decode_surrogatepass_codepoints, pystring_utf8_bytes};
 use pyo3::exceptions::{PyMemoryError, PyOverflowError, PyRuntimeError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::PyString;
+use std::ffi::c_void;
+use std::ptr::NonNull;
 
 const MAX_REPEAT_CODEPOINTS: usize = (i32::MAX as usize) - 1;
 
 unsafe extern "C" {
-    fn libsais(t: *const u8, sa: *mut i32, n: i32, fs: i32, freq: *mut i32) -> i32;
+    fn libsais_create_ctx() -> *mut c_void;
+    fn libsais_free_ctx(ctx: *mut c_void);
+    fn libsais_ctx(
+        ctx: *const c_void,
+        t: *const u8,
+        sa: *mut i32,
+        n: i32,
+        fs: i32,
+        freq: *mut i32,
+    ) -> i32;
     fn libsais_int(t: *mut i32, sa: *mut i32, n: i32, k: i32, fs: i32) -> i32;
+    fn libsais_plcp(t: *const u8, sa: *const i32, plcp: *mut i32, n: i32) -> i32;
+    fn libsais_plcp_int(t: *const i32, sa: *const i32, plcp: *mut i32, n: i32) -> i32;
+    fn libsais_lcp(plcp: *const i32, sa: *const i32, lcp: *mut i32, n: i32) -> i32;
+}
+
+struct Context(NonNull<c_void>);
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        // SAFETY: 创建成功后由单次检测独占，一次释放覆盖正反向和提前返回。
+        unsafe { libsais_free_ctx(self.0.as_ptr()) }
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -140,20 +163,54 @@ fn short_lyndon(text: &[u32]) -> RepeatResult {
     best
 }
 
-fn compress_alphabet(text: &[u32]) -> (Vec<i32>, i32) {
+enum Symbols {
+    Bytes(Vec<u8>),
+    Integers(Vec<i32>),
+}
+
+impl Symbols {
+    fn at(&self, i: usize) -> usize {
+        match self {
+            Self::Bytes(v) => v[i] as usize,
+            Self::Integers(v) => v[i] as usize,
+        }
+    }
+
+    fn reverse(&mut self) {
+        match self {
+            Self::Bytes(v) => v.reverse(),
+            Self::Integers(v) => v.reverse(),
+        }
+    }
+}
+
+fn compress_alphabet(text: &[u32]) -> (Symbols, i32) {
     let n = text.len();
-    let mut order: Vec<usize> = (0..n).collect();
-    let mut buffer = vec![0usize; n];
-    let mut symbols = vec![0i32; n];
+    let mut low = text[0];
+    let mut high = low;
     let mut used_bits = 0u32;
     for &ch in text {
-        used_bits |= ch;
+        low = low.min(ch);
+        high = high.max(ch);
+        used_bits |= ch ^ text[0];
     }
+    if high - low < 256 {
+        return (
+            Symbols::Bytes(text.iter().map(|&cp| (cp - low) as u8).collect()),
+            (high - low + 1) as i32,
+        );
+    }
+    let mut order: Vec<u32> = (0..n as u32).collect();
+    let mut buffer = vec![0u32; n];
     let mut shift = 0u32;
     while shift < 32 && (used_bits >> shift) != 0 {
+        if (used_bits >> shift) & 0xff == 0 {
+            shift += 8;
+            continue;
+        }
         let mut counts = [0usize; 256];
         for &index in &order {
-            counts[((text[index] >> shift) & 0xFF) as usize] += 1;
+            counts[((text[index as usize] >> shift) & 0xFF) as usize] += 1;
         }
         let mut total = 0usize;
         for count in &mut counts {
@@ -162,22 +219,30 @@ fn compress_alphabet(text: &[u32]) -> (Vec<i32>, i32) {
             total += size;
         }
         for &index in &order {
-            let bucket = ((text[index] >> shift) & 0xFF) as usize;
+            let bucket = ((text[index as usize] >> shift) & 0xFF) as usize;
             buffer[counts[bucket]] = index;
             counts[bucket] += 1;
         }
         std::mem::swap(&mut order, &mut buffer);
         shift += 8;
     }
+    drop(buffer);
     let mut alphabet = 1i32;
-    symbols[order[0]] = 0;
+    let mut symbols = vec![0i32; n];
     for i in 1..n {
-        if text[order[i]] != text[order[i - 1]] {
+        if text[order[i] as usize] != text[order[i - 1] as usize] {
             alphabet += 1;
         }
-        symbols[order[i]] = alphabet - 1;
+        symbols[order[i] as usize] = alphabet - 1;
     }
-    (symbols, alphabet)
+    if alphabet <= 256 {
+        (
+            Symbols::Bytes(symbols.into_iter().map(|v| v as u8).collect()),
+            alphabet,
+        )
+    } else {
+        (Symbols::Integers(symbols), alphabet)
+    }
 }
 
 struct Minima {
@@ -267,29 +332,34 @@ struct Lce {
 }
 
 impl Lce {
-    fn build(text: &mut [i32], alphabet: i32) -> Result<Self, &'static str> {
-        let size = text.len();
-        let n_i32 = size as i32;
-        let mut suffixes = vec![0i32; size];
-        let mut lcp = vec![0i32; size];
-
-        let status = if alphabet <= 256 {
-            let bytes: Vec<u8> = text.iter().map(|&v| v as u8).collect();
-            // SAFETY: bytes 长度为 size (>0)，suffixes 容量为 size，fs=0，freq=null 符合 libsais 契约。
-            unsafe {
-                libsais(
-                    bytes.as_ptr(),
-                    suffixes.as_mut_ptr(),
-                    n_i32,
-                    0,
-                    std::ptr::null_mut(),
-                )
-            }
-        } else {
-            // SAFETY: text 是调用方私有的可变 i32 切片（绝非 Python 内存），libsais_int 结束时恢复原值。
-            unsafe { libsais_int(text.as_mut_ptr(), suffixes.as_mut_ptr(), n_i32, alphabet, 0) }
+    fn build(
+        text: &mut Symbols,
+        alphabet: i32,
+        suffixes: &mut [i32],
+        context: Option<&Context>,
+    ) -> Result<Self, &'static str> {
+        let size = match text {
+            Symbols::Bytes(v) => v.len(),
+            Symbols::Integers(v) => v.len(),
         };
-
+        let n = size as i32;
+        let fs = (suffixes.len() - size) as i32;
+        let sa = suffixes.as_mut_ptr();
+        // SAFETY: 两种输入均为本次调用私有，长度 n，SA 的实际元素数为 n + fs。
+        // 整数均在 [0, alphabet)，成功时 libsais_int 恢复原值。
+        let status = unsafe {
+            match text {
+                Symbols::Bytes(v) => libsais_ctx(
+                    context.ok_or("missing suffix context")?.0.as_ptr(),
+                    v.as_ptr(),
+                    sa,
+                    n,
+                    fs,
+                    std::ptr::null_mut(),
+                ),
+                Symbols::Integers(v) => libsais_int(v.as_mut_ptr(), sa, n, alphabet, fs),
+            }
+        };
         if status == -2 {
             return Err("oom");
         }
@@ -297,29 +367,27 @@ impl Lce {
             return Err("suffix array construction failed");
         }
 
+        // PLCP 用完后原地写入逆排名。三个 C 数组各有独立存储，不引入别名。
         let mut ranks = vec![0i32; size];
-        for (i, &sa_val) in suffixes.iter().enumerate() {
-            ranks[sa_val as usize] = i as i32;
+        let mut lcp = vec![0i32; size];
+        // SAFETY: SA 前 n 项已初始化，两个输出均长 n，输入及缓冲区保持存活。
+        let code = unsafe {
+            match text {
+                Symbols::Bytes(v) => libsais_plcp(v.as_ptr(), sa, ranks.as_mut_ptr(), n),
+                Symbols::Integers(v) => libsais_plcp_int(v.as_ptr(), sa, ranks.as_mut_ptr(), n),
+            }
+        };
+        if code != 0 {
+            return Err("PLCP construction failed");
         }
-
+        // SAFETY: PLCP 和 SA 均已成功生成，LCP 仅写入自身的 n 项。
+        if unsafe { libsais_lcp(ranks.as_ptr(), sa, lcp.as_mut_ptr(), n) } != 0 {
+            return Err("LCP construction failed");
+        }
         let mut maximum = 0i32;
-        let mut common = 0usize;
-        for i in 0..size {
-            let rank = ranks[i] as usize;
-            if rank == 0 {
-                common = 0;
-                continue;
-            }
-            let j = suffixes[rank - 1] as usize;
-            while i + common < size && j + common < size && text[i + common] == text[j + common] {
-                common += 1;
-            }
-            let c_i32 = common as i32;
-            lcp[rank] = c_i32;
-            if c_i32 > maximum {
-                maximum = c_i32;
-            }
-            common = common.saturating_sub(1);
+        for (i, &pos) in suffixes[..size].iter().enumerate() {
+            ranks[pos as usize] = i as i32;
+            maximum = maximum.max(lcp[i]);
         }
 
         Ok(Self {
@@ -392,14 +460,14 @@ fn find_repeat_impl(text: &[u32], partition: bool) -> Result<RepeatResult, &'sta
     let (mut symbols, alphabet) = compress_alphabet(text);
     if partition {
         let mut counts = vec![0i32; alphabet as usize];
-        for &sym in &symbols {
-            counts[sym as usize] += 1;
+        for i in 0..n {
+            counts[symbols.at(i)] += 1;
         }
-        if counts.iter().any(|&c| c < 3) {
+        if counts.iter().any(|&c| c == 1 || c == 2) {
             let mut best = RepeatResult::default();
             let mut start = 0usize;
             for end in 0..=n {
-                if end == n || counts[symbols[end] as usize] < 3 {
+                if end == n || counts[symbols.at(end)] < 3 {
                     let length = end - start;
                     if length >= 3 && (length as i32) >= best.unit * best.repeats {
                         let part = find_repeat_impl(&text[start..end], false)?;
@@ -419,7 +487,25 @@ fn find_repeat_impl(text: &[u32], partition: bool) -> Result<RepeatResult, &'sta
         }
     }
 
-    let mut forward = Lce::build(&mut symbols, alphabet)?;
+    let context = if matches!(symbols, Symbols::Bytes(_)) {
+        // SAFETY: 无入参，返回的非空指针交由 Context 管理。
+        Some(Context(
+            NonNull::new(unsafe { libsais_create_ctx() }).ok_or("oom")?,
+        ))
+    } else {
+        None
+    };
+    // 整数路径使用最多 n 个额外槽位，避免不同字符过多时放大内存。
+    let extra = if alphabet > 333 {
+        (alphabet as usize)
+            .checked_mul(6)
+            .filter(|&v| v <= n && v <= i32::MAX as usize - n)
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let mut suffixes = vec![0; n + extra];
+    let mut forward = Lce::build(&mut symbols, alphabet, &mut suffixes, context.as_ref())?;
     let limit = (n_i32 / 3).min(forward.maximum / 2);
     if limit <= 32 {
         return Ok(small_repeat(text, limit));
@@ -427,7 +513,10 @@ fn find_repeat_impl(text: &[u32], partition: bool) -> Result<RepeatResult, &'sta
 
     forward.prepare_queries();
     symbols.reverse();
-    let mut backward = Lce::build(&mut symbols, alphabet)?;
+    let mut backward = Lce::build(&mut symbols, alphabet, &mut suffixes, context.as_ref())?;
+    drop(suffixes);
+    drop(context);
+    drop(symbols);
     backward.prepare_queries();
 
     let rank = &forward.ranks;
