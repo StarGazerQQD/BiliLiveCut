@@ -168,6 +168,24 @@ export default function ImportsPage() {
       await query.refetch();
     }
   }
+  async function deleteImport(id: string) {
+    await action.mutateAsync({
+      path: `/api/recording-imports/${encodeURIComponent(id)}`,
+      method: "DELETE",
+      success: "导入记录已删除",
+    });
+    if (batch) {
+      const remaining = batch.filter((item) => item.record?.id !== id);
+      if (remaining.length === batch.length) return;
+      if (remaining.some((item) => !item.submitted)) {
+        draft.update({ batch: remaining });
+        return;
+      }
+    } else if (record.id !== id) return;
+    draft.reset();
+    if (videoRef.current) videoRef.current.value = "";
+    if (commentsRef.current) commentsRef.current.value = "";
+  }
   function resume(item: Row): void {
     if (
       batch &&
@@ -387,11 +405,16 @@ export default function ImportsPage() {
                 <Progress value={progress.percent} />
               </div>
             )}
-            {progress.error && (
-              <p className="error-panel mt-4 text-sm" role="alert">
-                {progress.error}
-              </p>
-            )}
+            {progress.error &&
+              batch &&
+              (!progress.recordId ||
+                batch.some(
+                  (item) => item.record?.id === progress.recordId,
+                )) && (
+                <p className="error-panel mt-4 text-sm" role="alert">
+                  {progress.error}
+                </p>
+              )}
             <div className="mt-6 flex items-center justify-between gap-3 border-t pt-5">
               <p className="text-xs text-muted-foreground">
                 文件直接上传至你的服务，不提供本地路径给后端。
@@ -565,13 +588,7 @@ export default function ImportsPage() {
                           disabled={progress.busy}
                           title="删除导入记录？"
                           description="删除暂存记录与相关上传文件；服务端会检查当前作业状态。"
-                          onConfirm={() =>
-                            action.mutateAsync({
-                              path: `/api/recording-imports/${item.id}`,
-                              method: "DELETE",
-                              success: "导入记录已删除",
-                            })
-                          }
+                          onConfirm={() => deleteImport(String(item.id))}
                         >
                           删除
                         </ConfirmButton>
