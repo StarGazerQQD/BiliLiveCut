@@ -171,8 +171,10 @@ async def retry_upload(task_id: int, owner: str = "system") -> dict[str, Any]:
     return await submit_upload_retry(task_id, owner)
 
 
-def open_clips_directory(*, session_id: int | None = None, unknown_session: bool = False) -> str:
-    """在本机文件管理器打开切片目录(供"打开目录"按钮使用)。
+def open_clips_directory(
+    *, session_id: int | None = None, unknown_session: bool = False, allow_desktop: bool = False
+) -> str:
+    """返回所选成品目录，仅在本机授权时打开文件管理器。
 
     :returns: 切片目录路径。
     """
@@ -181,7 +183,8 @@ def open_clips_directory(*, session_id: int | None = None, unknown_session: bool
             if db.get(RecordingSession, session_id) is None:
                 raise ValueError("录制场次不存在")
     path = str(session_clips_dir(session_id) if session_id is not None or unknown_session else clips_dir())
-    open_path(path)
+    if allow_desktop:
+        open_path(path)
     return path
 
 

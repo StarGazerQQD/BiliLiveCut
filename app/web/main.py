@@ -512,6 +512,7 @@ class _AuthMiddleware(_BaseMiddleware):
         path = request.url.path
         request.state.auth_user = "anonymous"
         request.state.auth_role = "anonymous"
+        request.state.allow_desktop = False
         if _DOCKER_AUTH is not None:
             return await _docker_auth.dispatch(
                 request, call_next, _DOCKER_AUTH, _REVIEWER_PASSWORDS, self._check_csrf, self._reviewer_path_allowed
@@ -525,18 +526,20 @@ class _AuthMiddleware(_BaseMiddleware):
             return await call_next(request)
 
         client_ip = request.client.host if request.client else "unknown"  # noqa: SLF001
+        host_header = request.headers.get("Host", "")
+        test_authority = client_ip == "testclient" and host_header.lower() == "testserver"
+        local_client = self._is_loopback(client_ip)
+        request.state.allow_desktop = local_client and (test_authority or self._is_local_authority(host_header))
 
         # 无密码时只允许可确认的本机来源。
         if not _ADMIN_PASSWORD:
-            if not self._is_loopback(client_ip):
+            if not local_client:
                 logger.warning("access_denied: non-loopback request without ADMIN_PASSWORD from {}", client_ip)
                 return _JSONResponse(
                     {"detail": "安全策略: 未设置 ADMIN_PASSWORD 时仅允许本机访问管理接口。"},
                     status_code=403,
                 )
-            host_header = request.headers.get("Host", "")
-            test_authority = client_ip == "testclient" and host_header.lower() == "testserver"
-            if not test_authority and not self._is_local_authority(host_header):
+            if not request.state.allow_desktop:
                 logger.warning("access_denied: non-loopback Host without ADMIN_PASSWORD: {}", host_header or "-")
                 return _JSONResponse(
                     {"detail": "安全策略: 未设置 ADMIN_PASSWORD 时 Host 必须明确指向本机。"},

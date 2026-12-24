@@ -182,13 +182,19 @@ def get_notifications(since_id: int = 0) -> list[dict[str, Any]]:
 
 @router.post("/open-clips-dir", response_model=ClipsDirResponse)
 def open_clips_dir(
+    request: Request,
     session_id: int | None = Query(default=None, gt=0),
     unknown_session: bool = False,
 ) -> dict[str, str]:
-    """在本机文件管理器打开切片目录。"""
+    """返回成品目录，仅本机控制台可请求打开文件管理器。"""
     if session_id is not None and unknown_session:
         raise HTTPException(status_code=422, detail="场次筛选与未关联场次不能同时使用")
     try:
-        return {"clips_dir": clips_service.open_clips_directory(session_id=session_id, unknown_session=unknown_session)}
+        path = clips_service.open_clips_directory(
+            session_id=session_id,
+            unknown_session=unknown_session,
+            allow_desktop=getattr(request.state, "allow_desktop", False),
+        )
+        return {"clips_dir": path}
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

@@ -119,6 +119,17 @@ async def test_docker_forwarding_only_trusts_configured_peer(
             assert other.status_code == 403 and "set-cookie" not in other.headers
 
 
+async def test_container_admin_gets_clip_path_without_opening_desktop(
+    browser: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.web.services import clips
+
+    monkeypatch.setattr(clips, "open_path", lambda _path: pytest.fail("容器请求不能打开桌面"))
+    await login(browser)
+    response = await browser.post("/api/open-clips-dir")
+    assert response.status_code == 200 and response.json()["clips_dir"]
+
+
 async def test_https_session_cookie_is_secure(browser: httpx.AsyncClient) -> None:
     response = await browser.post(
         "https://127.0.0.1/auth/login",

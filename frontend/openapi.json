@@ -13569,7 +13569,7 @@
     },
     "/api/open-clips-dir": {
       "post": {
-        "description": "在本机文件管理器打开切片目录。",
+        "description": "返回成品目录，仅本机控制台可请求打开文件管理器。",
         "operationId": "open_clips_dir_api_open_clips_dir_post",
         "parameters": [
           {
@@ -15816,7 +15816,7 @@
     },
     "/api/sessions/{session_id}/open-storage-directory": {
       "post": {
-        "description": "打开唯一可用位置，或返回本场次的目录供选择。",
+        "description": "返回场次目录，仅本机控制台可请求打开所选位置。",
         "operationId": "open_session_storage_directory_api_sessions__session_id__open_storage_directory_post",
         "parameters": [
           {

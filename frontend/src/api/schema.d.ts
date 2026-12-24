@@ -1100,7 +1100,7 @@ export interface paths {
         put?: never;
         /**
          * Open Clips Dir
-         * @description 在本机文件管理器打开切片目录。
+         * @description 返回成品目录，仅本机控制台可请求打开文件管理器。
          */
         post: operations["open_clips_dir_api_open_clips_dir_post"];
         delete?: never;
@@ -1892,7 +1892,7 @@ export interface paths {
         put?: never;
         /**
          * Open Session Storage Directory
-         * @description 打开唯一可用位置，或返回本场次的目录供选择。
+         * @description 返回场次目录，仅本机控制台可请求打开所选位置。
          */
         post: operations["open_session_storage_directory_api_sessions__session_id__open_storage_directory_post"];
         delete?: never;

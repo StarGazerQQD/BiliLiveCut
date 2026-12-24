@@ -110,10 +110,12 @@ def get_session_timeline(session_id: int, include_rejected: bool = False) -> dic
 
 
 @router.post("/sessions/{session_id}/open-storage-directory")
-def open_session_storage_directory(session_id: int, kind: DirectoryKind | None = None) -> SessionDirectories:
-    """打开唯一可用位置，或返回本场次的目录供选择。"""
+def open_session_storage_directory(
+    request: Request, session_id: int, kind: DirectoryKind | None = None
+) -> SessionDirectories:
+    """返回场次目录，仅本机控制台可请求打开所选位置。"""
     try:
-        return session_directories(session_id, kind)
+        return session_directories(session_id, kind, allow_desktop=getattr(request.state, "allow_desktop", False))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

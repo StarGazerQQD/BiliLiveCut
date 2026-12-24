@@ -34,8 +34,10 @@ class SessionDirectories(BaseModel):
     opened: bool = False
 
 
-def session_directories(session_id: int, kind: DirectoryKind | None = None) -> SessionDirectories:
-    """解析场次的物理目录并按请求在服务主机打开。"""
+def session_directories(
+    session_id: int, kind: DirectoryKind | None = None, *, allow_desktop: bool = False
+) -> SessionDirectories:
+    """解析场次的物理目录，仅在本机授权时打开所选位置。"""
     root = Path(settings.storage_root).expanduser().resolve()
     locations: list[tuple[DirectoryKind, str, Path]] = []
     with get_session() as db:
@@ -94,6 +96,6 @@ def session_directories(session_id: int, kind: DirectoryKind | None = None) -> S
     result = SessionDirectories(directories=list(directories.values()))
     if selection:
         result.selected = selection.kind
-        if selection.available:
+        if selection.available and allow_desktop:
             result.opened = open_path(selection.path, existing_directory=True)
     return result
