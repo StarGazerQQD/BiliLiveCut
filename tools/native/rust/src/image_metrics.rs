@@ -125,7 +125,9 @@ pub fn grayscale_frame_metrics(
             pixels.len()
         )));
     }
-    Ok(py.detach(|| compute_grayscale_metrics(pixels, width, height)))
+    Ok(crate::profile::detach(py, || {
+        compute_grayscale_metrics(pixels, width, height)
+    }))
 }
 
 /// 批量连续 8-bit 灰度裸帧流评分：一次释放 GIL 产出全部帧的 `(mean_brightness, laplacian_variance)`。
@@ -153,7 +155,7 @@ pub fn batch_grayscale_frame_metrics(
         return Ok(Vec::new());
     }
     let frame_count = raw_stream.len() / frame_bytes;
-    py.detach(|| {
+    crate::profile::detach(py, || {
         let results = if let Some(pool) = native_pool(frame_count >= 8)? {
             pool.install(|| {
                 raw_stream

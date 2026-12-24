@@ -522,8 +522,7 @@ pub fn consecutive_repeat_details(
                 let res = small_repeat(&codepoints, (codepoints.len() as i32) / 3);
                 return Ok((res.start, res.unit, res.repeats));
             }
-            let res = py
-                .detach(move || find_repeat_impl(&codepoints, true))
+            let res = crate::profile::detach(py, move || find_repeat_impl(&codepoints, true))
                 .map_err(map_repeat_err)?;
             Ok((res.start, res.unit, res.repeats))
         }
@@ -542,8 +541,7 @@ pub fn consecutive_repeat_details(
                 let res = small_repeat(&codepoints, (codepoints.len() as i32) / 3);
                 return Ok((res.start, res.unit, res.repeats));
             }
-            let res = py
-                .detach(move || find_repeat_impl(&codepoints, true))
+            let res = crate::profile::detach(py, move || find_repeat_impl(&codepoints, true))
                 .map_err(map_repeat_err)?;
             Ok((res.start, res.unit, res.repeats))
         }

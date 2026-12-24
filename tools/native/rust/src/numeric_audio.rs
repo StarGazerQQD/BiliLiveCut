@@ -126,7 +126,9 @@ pub fn pcm16_statistics(py: Python<'_>, raw: &Bound<'_, PyAny>) -> PyResult<(usi
         Ok(compute_pcm16_stats(slice))
     } else {
         let owned = slice.to_vec();
-        Ok(py.detach(move || compute_pcm16_stats(&owned)))
+        Ok(crate::profile::detach(py, move || {
+            compute_pcm16_stats(&owned)
+        }))
     }
 }
 
@@ -268,7 +270,7 @@ pub fn audio_peak_offsets(
             .extract::<Vec<f64>>();
     }
     let lim = limit as usize;
-    Ok(py.detach(move || {
+    Ok(crate::profile::detach(py, move || {
         let mut global_index = 0usize;
         let mut global_value = r_vec[0];
         for (idx, &val) in r_vec[..size].iter().enumerate().skip(1) {
@@ -333,7 +335,7 @@ pub fn find_silence_ranges(
     if size == 0 {
         return Ok(Vec::new());
     }
-    Ok(py.detach(move || {
+    Ok(crate::profile::detach(py, move || {
         let hop_s = if size > 1 { t_vec[1] - t_vec[0] } else { 0.1 };
         let mut silences = Vec::new();
         let mut start_index: Option<usize> = None;
@@ -589,7 +591,7 @@ pub fn group_srt_blocks(
     }
 
     let max_chars_cap = max_chars;
-    Ok(py.detach(move || {
+    Ok(crate::profile::detach(py, move || {
         let line_gap_s = (line_gap_ms as f64) / 1000.0;
         let mut blocks_start = Vec::new();
         let mut blocks_end = Vec::new();

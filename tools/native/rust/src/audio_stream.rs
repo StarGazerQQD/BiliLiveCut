@@ -21,7 +21,7 @@ pub fn pcm16_waveform_peaks(py: Python<'_>, raw: &[u8], resolution: isize) -> Py
         return Ok(vec![0.0; resolution]);
     }
     let valid = &raw[..sample_count * 2];
-    let peaks = py.detach(|| {
+    let peaks = crate::profile::detach(py, || {
         let mut out = Vec::with_capacity(resolution);
         for i in 0..resolution {
             let start = (i * sample_count) / resolution;
@@ -145,7 +145,7 @@ impl PcmStreamAccumulator {
         let mut total_cnt = self.total_samples;
         let mut out_bytes = std::mem::take(&mut self.frame_rms_le_bytes);
 
-        py.detach(|| {
+        crate::profile::detach(py, || {
             let mut slice = chunk;
             if let Some(lo) = pending.take() {
                 let hi = slice[0];

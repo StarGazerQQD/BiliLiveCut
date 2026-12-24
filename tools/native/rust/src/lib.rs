@@ -28,6 +28,7 @@ mod danmaku_ass;
 mod hotspot_soa;
 mod image_metrics;
 mod numeric_audio;
+mod profile;
 mod repeat;
 mod text_match;
 mod text_stats;
@@ -300,7 +301,7 @@ fn cluster_similarity_matrix(
         ));
     }
 
-    py.detach(move || similarity_matrix(&texts, keywords, &timestamps))
+    profile::detach(py, move || similarity_matrix(&texts, keywords, &timestamps))
 }
 
 /// 计算和消费矩阵均留在 Rust 内，避免为聚类创建 N² 个 Python 浮点对象。
@@ -371,7 +372,7 @@ fn cluster_candidate_groups(
             "threshold must be finite",
         ));
     }
-    py.detach(move || {
+    profile::detach(py, move || {
         let matrix = similarity_matrix(&texts, keywords, &timestamps)?;
         Ok(group_matrix(&matrix, threshold))
     })
@@ -469,7 +470,9 @@ fn cluster_groups(
             "cluster matrix must be square and finite; threshold must be finite",
         ));
     }
-    Ok(py.detach(move || group_matrix(&matrix, threshold)))
+    Ok(profile::detach(py, move || {
+        group_matrix(&matrix, threshold)
+    }))
 }
 
 fn group_matrix(matrix: &[Vec<f64>], threshold: f64) -> Vec<(usize, Vec<usize>, f64)> {
@@ -517,6 +520,7 @@ fn group_matrix(matrix: &[Vec<f64>], threshold: f64) -> Vec<(usize, Vec<usize>, 
 fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Python ABI 与业务接口独立演进。修改不兼容的参数或返回值时同步递增。
     m.add("BLC_API_VERSION", 2)?;
+    m.add_function(wrap_pyfunction!(profile::_profile_detach, m)?)?;
     m.add_class::<text_match::ACAutomaton>()?;
     m.add_class::<audio_stream::PcmStreamAccumulator>()?;
     m.add_function(wrap_pyfunction!(audio_stream::pcm16_waveform_peaks, m)?)?;

@@ -308,7 +308,7 @@ pub fn detect_hotspot_ticks_soa(
     drop(lex_intern);
     drop(ent_intern);
 
-    let triggered = py.detach(move || {
+    let triggered = crate::profile::detach(py, move || {
         let mut out: Vec<TriggeredTickRow> = Vec::new();
         let mut lex_stamps = TokenStampTable::new(lex_vocab_len);
         let mut ent_stamps = TokenStampTable::new(ent_vocab_len);
@@ -697,7 +697,7 @@ pub fn danmaku_center_weighted_rate(
     if size == 0 {
         return Ok(0.0);
     }
-    let rate = py.detach(move || {
+    let rate = crate::profile::detach(py, move || {
         let mut weighted_sum = 0.0;
         let span = peak_weight - 1.0;
         for i in 0..size {

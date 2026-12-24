@@ -418,7 +418,7 @@ pub fn render_danmaku_ass_content(
         .unwrap_or_default();
     let color_upper = color_hex.to_ascii_uppercase();
 
-    let rendered = py.detach(move || {
+    let rendered = crate::profile::detach(py, move || {
         let w_f = width as f64;
         let h_f = height as f64;
         let font_size = (font_size_opt as f64) * h_f / 1080.0;
@@ -470,10 +470,20 @@ pub fn render_danmaku_ass_content(
             let velocity = (w_f + text_width) / lifetime;
             let x1 = w_f - (begin - at) * velocity;
             let x2 = w_f - (end - at) * velocity;
-            let motion = AssMotion {start: start_tick, end: end_tick, x1, x2, width: text_width};
-            let mut lane = lanes.iter().position(|prev| prev.is_none_or(|p| p.end <= start_tick));
+            let motion = AssMotion {
+                start: start_tick,
+                end: end_tick,
+                x1,
+                x2,
+                width: text_width,
+            };
+            let mut lane = lanes
+                .iter()
+                .position(|prev| prev.is_none_or(|p| p.end <= start_tick));
             if lane.is_none() && mode_code == 0 {
-                lane = lanes.iter().position(|prev| prev.as_ref().is_some_and(|p| motion.follows(p)));
+                lane = lanes
+                    .iter()
+                    .position(|prev| prev.as_ref().is_some_and(|p| motion.follows(p)));
             }
             let Some(lane) = lane else {
                 continue;

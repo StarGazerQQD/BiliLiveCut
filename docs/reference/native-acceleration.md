@@ -89,6 +89,12 @@ Rust 关键词自动机保留全部后缀输出、重复词和文本中的 NUL�
 
 新颖度内核接收字符串，保留空文本、新颖度、主题变化及实体变化的评分公式。无需实体统计时返回 `None`。编辑距离直接使用 RapidFuzz，项目要求 `>=3.14.6,<4`，Portable 和 uv 均锁定 3.14.7。Windows wheel 随附其所需的 MSVCP140 运行库，Portable Python 提供 VCRUNTIME140。
 
+## 性能复测
+
+用同一解释器和机器分别执行 `python scripts/_native_benchmark.py pcm --rooms 4 --workers 4 --count 5000` 和 `python scripts/_native_benchmark.py keywords --rooms 8 --workers 1 --count 1000`。每次启动一个进程，使用固定种子，预热后逐次核对 Python 参考值。单线程轮询适合观察不同房间的词表相互淘汰，多线程可测并发调用。输出包含实际后端、单次调用耗时分位数、缓存命中与未命中次数。
+
+峰值 RSS 是整个进程的历史峰值，包含加载、生成输入和计算参考值的内存。GIL 释放占比以各工作线程在 Rust `detach` 内部的累计墙钟时间除以各线程调用耗时之和，不包含重新获取 GIL 的等待。计时只在基准线程主动开启，Python 后端报告空值。事件循环延迟取主线程每次 1 毫秒定时唤醒的超时量，受操作系统调度影响。观察 P99 时应通过增大 `--count` 保证至少 100 次心跳。该指标不代表实际网络延迟。
+
 ## 数值语义与性能边界
 
 多峰分析中的 `TranscriptWindowCache` 只存活于一次评分调用。索引先完整校验词 JSON，再按起点及前缀最远终点缩小候选范围；每次返回新的词对象。单峰仍使用直接提取，原 JSON 改变后重新建立索引，不复用旧正文。
