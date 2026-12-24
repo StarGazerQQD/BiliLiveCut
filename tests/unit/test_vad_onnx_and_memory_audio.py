@@ -143,6 +143,78 @@ def test_governed_onnx_session_falls_back_to_cpu_when_hw_provider_fails(monkeypa
     assert "CPUExecutionProvider" in session.get_providers()
 
 
+def test_silero_sequence_matches_sdk_across_blocks_and_partial_frames(tmp_path: Path) -> None:
+    from silero_vad.sequence_vad import get_speech_timestamps_sequence
+
+    model = vad._load_model(device="cpu")
+    reference = vad._build_governed_silero_sequence(model.session)
+    samples = np.memmap(tmp_path / "input.pcm", mode="w+", shape=(262145,), dtype=np.float32)
+    samples[:] = np.random.default_rng(61).standard_normal(samples.size, dtype=np.float32)
+    for count in (0, 1, 511, 512, 513, 262145):
+        audio = samples[:count][::-1]
+        np.testing.assert_array_equal(model.audio_forward(audio), reference.audio_forward(audio))
+        spans = get_speech_timestamps_sequence(
+            audio,
+            reference,
+            min_speech_duration_ms=150,
+            min_silence_duration_ms=2000,
+            speech_pad_ms=400,
+            max_speech_duration_s=4,
+        )
+        assert vad.speech_spans(audio[None, :], min_speech_ms=150, max_seconds=4, device="cpu") == [
+            (s["start"], s["end"]) for s in spans
+        ]
+    with pytest.raises(ValueError):
+        vad.speech_spans(samples[:10].reshape(2, 5), device="cpu")
+
+
+def test_silero_boundaries_match_official_probability_rules() -> None:
+    from silero_vad.utils_vad import get_speech_timestamps_from_probs
+
+    if vad.dispatcher.get_backend() != "Rust":
+        return
+    native = vad.dispatcher.require_native_backend()
+    for raw in (
+        [0.5] * 5 + [0.34] * 64 + [0.5] * 5,
+        [0.5] * 5 + [0.35] * 65 + [0.49] * 5,
+        [0.5] * 180,
+        *[([0.6] * 10 + [0.2] * n) * 4 + [0.6] * 20 for n in (3, 4, 62, 63, 64)],
+        np.random.default_rng(17).choice([0.0, 0.35, 0.49, 0.5, 1.0], 4097),
+    ):
+        values = np.asarray(raw, dtype=np.float32)
+        for limit in (1.5, 3, 30, float("inf")):
+            for minimum in (0, 150, 160):
+                samples = len(values) * 512 - 39
+                expected = get_speech_timestamps_from_probs(
+                    values,
+                    min_speech_duration_ms=minimum,
+                    min_silence_duration_ms=2000,
+                    speech_pad_ms=400,
+                    max_speech_duration_s=limit,
+                    audio_length_samples=samples,
+                )
+                assert native.silero_spans(values.tobytes(), samples, limit, minimum, vad._SILENCE_THRESHOLD) == [
+                    (s["start"], s["end"]) for s in expected
+                ]
+    with pytest.raises(ValueError, match="帧数"):
+        native.silero_spans(b"", 512, 30, 0, vad._SILENCE_THRESHOLD)
+    with pytest.raises(ValueError, match="帧块"):
+        native.silero_block(bytes(64 * 4), False)
+
+
+def test_silero_native_cold_start_does_not_load_torch() -> None:
+    if vad.dispatcher.get_backend() == "Rust":
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys,numpy as np; from app.analysis.transcription import vad; assert vad.dispatcher.get_backend()=='Rust'; assert vad.speech_spans(np.zeros(16000,dtype=np.float32),device='cpu')==[]; assert 'torch' not in sys.modules",
+            ],
+            check=True,
+            timeout=90,
+        )
+
+
 def test_vad_respects_performance_governor_threads_and_runs_without_torch(monkeypatch: MonkeyPatch) -> None:
     from app.core import resource_governor
 

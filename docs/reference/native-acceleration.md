@@ -41,6 +41,7 @@ BiliLiveCut 只保留当前 `app.accelerators` 原生接口。业务代码统一
 | ASR 连续重复检测 | Rust + `libsais` / Python | 独立 CPU 字符内核 | Rust 静态链接 `libsais` 执行 O(N) 后缀数组与 Lyndon 候选、精确分段和位掩码 RMQ 剪枝；Python 参考路径 O(N log N)。不限周期，至少三次，平局取较短周期和较早起点；详见[内核说明](repeat-cpu-kernel.md) |
 | ASR 复核风险统计 | Rust | 字符计数与首个热词冲突 | 保留 Python 风险权重、原因顺序及模型调用条件 |
 | PCM16 采样计数、精确平方和与峰值 | Rust | 独立 CPU 字节向量化内核 | `u128` 分块无溢出整数计算并释放 GIL，保留取消与 WAV 完整性检查 |
+| Silero VAD 6.3 | Rust + ONNX Runtime | 每块最多 512 帧，保留跨块上下文和模型状态 | 原生路径直接定位包内的 16 kHz 模型，避免为分帧加载 Torch。区间按采样点计算，线程与设备仍由原会话管理。无扩展时走原 SDK。 |
 | 候选聚类 N×N 相似度矩阵 | Rust + 有界 rayon | 归入 `_rust_speedups` | 预计算关键词并直接累计加权余弦；按行生成矩阵，支持 `set_native_max_threads` / `BLC_NATIVE_THREADS` 动态调节并行线程上限以避让主机前台任务 |
 | 弹幕复读率、标点强度、高情绪命中率、代表消息 | Rust | 归入 `_rust_speedups` | 普通字符串在释放 GIL 后按内容计数，重复消息只匹配一次并按频次累加。大批量复用情绪词自动机，字符串子类保留 Python 哈希及比较语义 |
 | 时间轴代表弹幕 | Rust | 只返回选中结果 | 依次选反应、信息和幽默样本，剩余名额按次数、信息量及首次出现顺序补足。完整统计接口仍可独立调用 |
