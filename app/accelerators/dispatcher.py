@@ -83,12 +83,13 @@ _REQUIRED_EXPORTS = """
     unpack_bilibili_danmaku_frames render_danmaku_ass_content audio_peak_offsets find_silence_ranges
     robust_relative_uplift danmaku_text_features danmaku_baseline_rate danmaku_center_weighted_rate
     detect_hotspot_ticks_soa group_srt_blocks cluster_similarity_matrix cluster_candidate_groups
+    group_subtitle_rows render_styled_subtitle_events
     cluster_groups novelty_features novelty_from_features text_novelty set_native_max_threads get_native_max_threads
 """.split()
 
 
 def _native_incompatibility(module: object) -> str | None:
-    if getattr(module, "BLC_API_VERSION", None) != 2:
+    if getattr(module, "BLC_API_VERSION", None) != 3:
         return "业务接口版本不匹配"
     for symbol in _REQUIRED_EXPORTS:
         if not callable(getattr(module, symbol, None)):
@@ -682,7 +683,12 @@ def detect_hotspot_ticks_soa(
     )
 
 
-group_subtitle_rows = _fallback_round2.group_subtitle_rows
+if _rust_backend is not None:
+    group_subtitle_rows = _rust_backend.group_subtitle_rows
+    render_styled_subtitle_events = _rust_backend.render_styled_subtitle_events
+else:
+    group_subtitle_rows = _fallback_round2.group_subtitle_rows
+    render_styled_subtitle_events = _fallback_round2.render_styled_subtitle_events
 
 
 def group_srt_blocks(
@@ -919,6 +925,7 @@ __all__ = [
     "group_srt_blocks",
     "group_subtitle_rows",
     "render_danmaku_ass_content",
+    "render_styled_subtitle_events",
     "require_native_backend",
     "robust_relative_uplift",
     "set_native_max_threads",

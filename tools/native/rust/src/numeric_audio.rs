@@ -521,180 +521,228 @@ fn write_fast_milliseconds(out: &mut String, value: i64) {
     let _ = write!(out, "{hours:02}:{minutes:02}:{seconds:02},{fraction:03}");
 }
 
-/// 把词级条目聚合成 SRT 字幕块文本。
-#[pyfunction]
-#[pyo3(signature = (words, max_chars=14, min_display_ms=800, max_display_ms=5000, line_gap_ms=200, *, duration_s=None))]
-pub fn group_srt_blocks(
-    py: Python<'_>,
-    words: &Bound<'_, PyAny>,
+type SubtitleRow = (f64, f64, String);
+
+#[derive(Clone, Copy)]
+struct SubtitleOptions {
     max_chars: isize,
     min_display_ms: i64,
     max_display_ms: i64,
     line_gap_ms: i64,
     duration_s: Option<f64>,
-) -> PyResult<String> {
+}
+
+#[derive(Clone, Copy)]
+enum SubtitleFormat {
+    Rows,
+    Srt,
+    Ass,
+}
+
+fn compute_subtitle_rows(words: Vec<SubtitleRow>, options: SubtitleOptions) -> Vec<SubtitleRow> {
+    let Some(first) = words.first() else {
+        return Vec::new();
+    };
+    let mut current = (first.0, first.1, String::new());
+    let mut count = 0;
+    let gap = options.line_gap_ms as f64 / 1000.0;
+    let limit = options
+        .duration_s
+        .map(|d| (d * 1000.0).round_ties_even() as i64);
+    let mut rows = Vec::new();
+    let mut emit = |(start, mut end, mut text): SubtitleRow, next: Option<f64>| {
+        let duration = (end - start) * 1000.0;
+        if duration < options.min_display_ms as f64 {
+            end = start + options.min_display_ms as f64 / 1000.0;
+        } else if duration > options.max_display_ms as f64 {
+            end = start + options.max_display_ms as f64 / 1000.0;
+        }
+        if let Some(cap) = limit {
+            let left = fast_time_milliseconds(start);
+            let right = fast_time_milliseconds(end)
+                .min(cap)
+                .min(next.map_or(cap, fast_time_milliseconds));
+            if left < right {
+                if next.is_none() {
+                    // Python rstrip 还会移除四个 ASCII 信息分隔符。
+                    let len = text
+                        .trim_end_matches(|c: char| {
+                            c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
+                        })
+                        .len();
+                    text.truncate(len);
+                }
+                rows.push((left as f64 / 1000.0, right as f64 / 1000.0, text));
+            }
+        } else {
+            rows.push((start, end, text));
+        }
+    };
+    // 空词可能触发断句，但末尾整组为空时不产生下一行，也不应截断上一行。
+    let last_text = words.iter().rposition(|row| !row.2.is_empty());
+    for (index, (start, end, text)) in words.into_iter().enumerate() {
+        let length = text.chars().count() as isize;
+        if !current.2.is_empty() && (count + length > options.max_chars || start - current.1 >= gap)
+        {
+            emit(
+                current,
+                last_text.is_some_and(|last| index <= last).then_some(start),
+            );
+            current = (start, end, text);
+            count = length;
+        } else {
+            current.1 = end;
+            current.2.push_str(&text);
+            count += length;
+        }
+    }
+    if !current.2.is_empty() {
+        emit(current, None);
+    }
+    rows
+}
+
+fn srt(rows: Vec<SubtitleRow>, capped: bool) -> String {
+    let mut out = String::with_capacity(rows.len() * 48);
+    for (index, (start, end, text)) in rows.into_iter().enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        let _ = writeln!(out, "{}", index + 1);
+        if capped {
+            write_fast_milliseconds(&mut out, (start * 1000.0).round_ties_even() as i64);
+            out.push_str(" --> ");
+            write_fast_milliseconds(&mut out, (end * 1000.0).round_ties_even() as i64);
+        } else {
+            write_fast_fmt_time(&mut out, start);
+            out.push_str(" --> ");
+            write_fast_fmt_time(&mut out, end);
+        }
+        let _ = writeln!(out, "\n{text}");
+    }
+    out
+}
+
+fn subtitles<'py>(
+    py: Python<'py>,
+    words: &Bound<'py, PyAny>,
+    options: SubtitleOptions,
+    format: SubtitleFormat,
+) -> PyResult<Bound<'py, PyAny>> {
+    let SubtitleOptions {
+        max_chars,
+        min_display_ms,
+        max_display_ms,
+        line_gap_ms,
+        duration_s,
+    } = options;
     if min_display_ms < 0 || max_display_ms < 0 {
         return Err(PyValueError::new_err("字幕显示时长不能为负数"));
     }
     let seq = words.extract::<Bound<'_, PySequence>>()?;
     let n = seq.len()?;
-    if n == 0 {
-        return Ok(String::new());
+    if n != 0 && duration_s.is_some_and(|d| !d.is_finite()) {
+        return Err(PyValueError::new_err("字幕时长必须为有限值"));
     }
-    if let Some(d) = duration_s {
-        if !d.is_finite() {
-            return Err(PyValueError::new_err("字幕时长必须为有限值"));
-        }
-    }
-
-    let mut parsed: Vec<(f64, f64, String, usize)> = Vec::with_capacity(n);
-    let mut needs_reference_time = duration_s.is_some_and(|d| !srt_time_in_fast_range(d));
-
-    for i in 0..n {
-        let item = seq.get_item(i)?;
-        let item_seq = item.extract::<Bound<'_, PySequence>>()?;
-        let start = item_seq.get_item(0)?.extract::<f64>()?;
-        let end = item_seq.get_item(1)?.extract::<f64>()?;
-        if !start.is_finite() || !end.is_finite() {
-            return Err(PyValueError::new_err("字幕时间必须为有限值"));
-        }
-        let text_obj = item_seq.get_item(2)?;
-        let py_str = text_obj
-            .extract::<Bound<'_, PyString>>()
-            .map_err(|_| PyTypeError::new_err("SRT 词条文本必须为字符串"))?;
-        let char_len = py_str.len()?;
-        let Ok(utf8) = py_str.to_str() else {
-            // 含孤立代理码点时直接交由 Python 参考实现保持无损文本。
-            let fb = py.import("app.accelerators.python_fallback.speedups_round2")?;
-            let kwargs = pyo3::types::PyDict::new(py);
-            kwargs.set_item("duration_s", duration_s)?;
-            return fb
-                .call_method(
-                    "group_srt_blocks",
-                    (
-                        words,
-                        max_chars,
-                        min_display_ms,
-                        max_display_ms,
-                        line_gap_ms,
-                    ),
-                    Some(&kwargs),
-                )?
-                .extract::<String>();
-        };
-        if !srt_time_in_fast_range(start) || !srt_time_in_fast_range(end) {
-            needs_reference_time = true;
-        }
-        parsed.push((start, end, utf8.to_owned(), char_len));
-    }
-
-    if needs_reference_time {
+    let reference = || {
         let fb = py.import("app.accelerators.python_fallback.speedups_round2")?;
         let kwargs = pyo3::types::PyDict::new(py);
         kwargs.set_item("duration_s", duration_s)?;
-        return fb
-            .call_method(
-                "group_srt_blocks",
-                (
-                    words,
+        let method = match format {
+            SubtitleFormat::Rows => "group_subtitle_rows",
+            SubtitleFormat::Srt => "group_srt_blocks",
+            SubtitleFormat::Ass => "render_styled_subtitle_events",
+        };
+        fb.call_method(
+            method,
+            (
+                words,
+                max_chars,
+                min_display_ms,
+                max_display_ms,
+                line_gap_ms,
+            ),
+            Some(&kwargs),
+        )
+    };
+    if duration_s.is_some_and(|d| !srt_time_in_fast_range(d)) || min_display_ms > 1_000_000_000_000
+    {
+        return reference();
+    }
+    let mut parsed = Vec::with_capacity(n);
+    for i in 0..n {
+        let item = seq.get_item(i)?;
+        let row = item.extract::<Bound<'_, PySequence>>()?;
+        if row.len()? != 3 {
+            return reference();
+        }
+        let start = row.get_item(0)?.extract::<f64>()?;
+        let end = row.get_item(1)?.extract::<f64>()?;
+        if !start.is_finite() || !end.is_finite() {
+            return Err(PyValueError::new_err("字幕时间必须为有限值"));
+        }
+        if !srt_time_in_fast_range(start) || !srt_time_in_fast_range(end) {
+            return reference();
+        }
+        let text = row
+            .get_item(2)?
+            .extract::<Bound<'_, PyString>>()
+            .map_err(|_| PyTypeError::new_err("SRT 词条文本必须为字符串"))?;
+        let Ok(utf8) = text.to_str() else {
+            return reference();
+        };
+        parsed.push((start, end, utf8.to_owned()));
+    }
+    match format {
+        SubtitleFormat::Rows => {
+            let rows = crate::profile::detach(py, move || compute_subtitle_rows(parsed, options));
+            Ok(PyList::new(py, rows)?.into_any())
+        }
+        SubtitleFormat::Srt => {
+            let result = crate::profile::detach(py, move || {
+                srt(compute_subtitle_rows(parsed, options), duration_s.is_some())
+            });
+            Ok(PyString::new(py, &result).into_any())
+        }
+        SubtitleFormat::Ass => {
+            let props = crate::danmaku_ass::subtitle_properties(py, &parsed)?;
+            let result = crate::profile::detach(py, move || {
+                crate::danmaku_ass::subtitle_events(compute_subtitle_rows(parsed, options), &props)
+            });
+            Ok(PyString::new(py, &result).into_any())
+        }
+    }
+}
+
+macro_rules! subtitle_entry {
+    ($name:ident, $format:ident, $signature:tt) => {
+        #[pyfunction]
+        #[pyo3(signature = $signature)]
+        pub fn $name<'py>(
+            py: Python<'py>,
+            words: &Bound<'py, PyAny>,
+            max_chars: isize,
+            min_display_ms: i64,
+            max_display_ms: i64,
+            line_gap_ms: i64,
+            duration_s: Option<f64>,
+        ) -> PyResult<Bound<'py, PyAny>> {
+            subtitles(
+                py,
+                words,
+                SubtitleOptions {
                     max_chars,
                     min_display_ms,
                     max_display_ms,
                     line_gap_ms,
-                ),
-                Some(&kwargs),
-            )?
-            .extract::<String>();
-    }
-
-    let max_chars_cap = max_chars;
-    Ok(crate::profile::detach(py, move || {
-        let line_gap_s = (line_gap_ms as f64) / 1000.0;
-        let mut blocks_start = Vec::new();
-        let mut blocks_end = Vec::new();
-        let mut blocks_text = Vec::new();
-
-        let mut cur_start = parsed[0].0;
-        let mut cur_end = parsed[0].1;
-        let mut cur_text = String::new();
-        let mut cur_chars: isize = 0;
-
-        for (start, end, word_text, word_chars) in parsed {
-            let wc = word_chars as isize;
-            if !cur_text.is_empty()
-                && (cur_chars + wc > max_chars_cap || start - cur_end >= line_gap_s)
-            {
-                blocks_start.push(cur_start);
-                blocks_end.push(cur_end);
-                blocks_text.push(std::mem::take(&mut cur_text));
-                cur_chars = 0;
-                cur_start = start;
-            }
-            cur_text.push_str(&word_text);
-            cur_chars += wc;
-            cur_end = end;
+                    duration_s,
+                },
+                SubtitleFormat::$format,
+            )
         }
-        if !cur_text.is_empty() {
-            blocks_start.push(cur_start);
-            blocks_end.push(cur_end);
-            blocks_text.push(cur_text);
-        }
-
-        let block_count = blocks_start.len();
-        let limit_ms = duration_s.map(|d| (d * 1000.0).round_ties_even() as i64);
-        let mut out = String::with_capacity(block_count * 48);
-        let mut emitted = 0usize;
-
-        for i in 0..block_count {
-            let fstart = blocks_start[i];
-            let mut fend = blocks_end[i];
-            let dur_ms = (fend - fstart) * 1000.0;
-            if dur_ms < (min_display_ms as f64) {
-                fend = fstart + (min_display_ms as f64) / 1000.0;
-            } else if dur_ms > (max_display_ms as f64) {
-                fend = fstart + (max_display_ms as f64) / 1000.0;
-            }
-
-            if let Some(limit) = limit_ms {
-                let start_ms = fast_time_milliseconds(fstart);
-                let next_cap = if i + 1 < block_count {
-                    fast_time_milliseconds(blocks_start[i + 1])
-                } else {
-                    limit
-                };
-                let end_ms = fast_time_milliseconds(fend).min(limit).min(next_cap);
-                if start_ms < end_ms {
-                    if emitted > 0 {
-                        out.push('\n');
-                    }
-                    emitted += 1;
-                    let content = if i + 1 == block_count {
-                        blocks_text[i].trim_end()
-                    } else {
-                        blocks_text[i].as_str()
-                    };
-                    let _ = writeln!(out, "{emitted}");
-                    write_fast_milliseconds(&mut out, start_ms);
-                    out.push_str(" --> ");
-                    write_fast_milliseconds(&mut out, end_ms);
-                    out.push('\n');
-                    out.push_str(content);
-                    out.push('\n');
-                }
-            } else {
-                if emitted > 0 {
-                    out.push('\n');
-                }
-                emitted += 1;
-                let _ = writeln!(out, "{emitted}");
-                write_fast_fmt_time(&mut out, fstart);
-                out.push_str(" --> ");
-                write_fast_fmt_time(&mut out, fend);
-                out.push('\n');
-                out.push_str(&blocks_text[i]);
-                out.push('\n');
-            }
-        }
-        out
-    }))
+    };
 }
+
+subtitle_entry!(group_srt_blocks, Srt, (words, max_chars=14, min_display_ms=800, max_display_ms=5000, line_gap_ms=200, *, duration_s=None));
+subtitle_entry!(group_subtitle_rows, Rows, (words, max_chars, min_display_ms, max_display_ms, line_gap_ms, *, duration_s));
+subtitle_entry!(render_styled_subtitle_events, Ass, (words, max_chars, min_display_ms, max_display_ms, line_gap_ms, *, duration_s));

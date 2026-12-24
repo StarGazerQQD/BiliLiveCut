@@ -250,6 +250,40 @@ def test_interval_kernel_keeps_strict_distance_and_iou_threshold(
     ) == reference.interval_conflicts(peak, start, end, selected, cooldown, threshold)
 
 
+def test_trailing_empty_subtitle_group_does_not_shorten_final_row() -> None:
+    words = [(0.0, 0.1, "字\x1c"), (0.5, 0.6, "")]
+    assert dispatcher.group_subtitle_rows(words, 14, 800, 5000, 200, duration_s=1.0) == [(0.0, 0.8, "字")]
+
+
+@pytest.mark.parametrize("duration", [None, 0.0, 0.335, 3.0, 8e12])
+def test_narrative_rows_and_subtitle_formats_share_boundaries(duration: float | None) -> None:
+    rng = random.Random(210)
+    for _ in range(40):
+        words = [
+            (
+                i / 20,
+                i / 20 + rng.choice([0.001, 0.025, 0.1]),
+                rng.choice(["", "字\t", "🧭", "い", "{\\n}", "\u200b", "a\x1c"]),
+            )
+            for i in range(50)
+        ]
+        args = (words, rng.randint(1, 10), 10, 150, 20)
+        for fn in ("group_subtitle_rows", "group_srt_blocks", "render_styled_subtitle_events"):
+            assert getattr(dispatcher, fn)(*args, duration_s=duration) == getattr(reference, fn)(
+                *args, duration_s=duration
+            )
+
+
+@pytest.mark.parametrize("text", ["\ud800\x00字", " \u200b 文\u3000本 \x1d"])
+def test_subtitle_preserves_unusual_source_and_sanitizes_events(text: str) -> None:
+    for fn in ("group_subtitle_rows", "group_srt_blocks", "render_styled_subtitle_events"):
+        for start in (-0.5, 0.0):
+            args = ([(start, 0.117, text)], 15, 100, 1000, 200)
+            assert getattr(dispatcher, fn)(*args, duration_s=1.0) == getattr(reference, fn)(*args, duration_s=1.0)
+        with pytest.raises(ValueError, match="有限值"):
+            getattr(dispatcher, fn)([(0.0, math.nan, text)], 12, 300, 1000, 80, duration_s=1.0)
+
+
 def test_bounded_srt_trims_overlap_and_clip_end_without_parsing_generated_text() -> None:
     words = [(0.0, 0.1, "甲"), (0.2, 0.25, "乙"), (0.5, 0.51, "丙"), (1.5, 1.6, "删除")]
     expected = "1\n00:00:00,000 --> 00:00:00,200\n甲\n\n2\n00:00:00,200 --> 00:00:00,500\n乙\n\n3\n00:00:00,500 --> 00:00:01,000\n丙\n"

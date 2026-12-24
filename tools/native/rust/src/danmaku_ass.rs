@@ -293,6 +293,53 @@ fn sanitize_ass_plain_text(
     }
 }
 
+pub(crate) fn subtitle_properties(
+    py: Python<'_>,
+    words: &[(f64, f64, String)],
+) -> PyResult<HashMap<u32, u8>> {
+    let mut flags = HashMap::new();
+    let mut category = None;
+    for (_, _, text) in words {
+        for cp in text.chars().map(u32::from) {
+            if fast_ascii_or_cjk_props(cp).is_some() || flags.contains_key(&cp) {
+                continue;
+            }
+            if category.is_none() {
+                category = Some(py.import("unicodedata")?.getattr("category")?);
+            }
+            if let Some(ref lookup) = category {
+                flags.insert(cp, ensure_rare_ass_props_cached(py, lookup, cp)?);
+            }
+        }
+    }
+    Ok(flags)
+}
+
+pub(crate) fn subtitle_events(rows: Vec<(f64, f64, String)>, props: &HashMap<u32, u8>) -> String {
+    let mut out = String::with_capacity(rows.len() * 72);
+    let mut points = Vec::new();
+    let mut clean = Vec::new();
+    for (start, end, text) in rows {
+        if (end * 100.0).round_ties_even() <= (start * 100.0).round_ties_even() {
+            continue;
+        }
+        points.clear();
+        points.extend(text.chars().map(u32::from));
+        sanitize_ass_plain_text(&points, 0, props, &mut clean);
+        if clean.is_empty() {
+            continue;
+        }
+        out.push_str("Dialogue: 0,");
+        write_ass_timestamp(&mut out, start);
+        out.push(',');
+        write_ass_timestamp(&mut out, end);
+        out.push_str(",Default,,0,0,0,,");
+        out.extend(clean.iter());
+        out.push('\n');
+    }
+    out
+}
+
 #[inline]
 fn write_ass_timestamp(out: &mut String, seconds: f64) {
     let ticks = ((seconds * 100.0).round_ties_even() as i64).max(0);

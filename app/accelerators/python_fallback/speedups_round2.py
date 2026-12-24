@@ -1149,11 +1149,34 @@ def _ass_plain_text_fallback(value: str | None, max_text: int) -> str:
 
 
 def _ass_timestamp_fallback(seconds: float) -> str:
-    ticks = max(0, round(seconds * 100))
+    return _ass_ticks(max(0, round(seconds * 100)))
+
+
+def _ass_ticks(ticks: int) -> str:
     hours, rem = divmod(ticks, 360000)
     minutes, rem = divmod(rem, 6000)
     secs, centis = divmod(rem, 100)
     return f"{hours}:{minutes:02d}:{secs:02d}.{centis:02d}"
+
+
+def render_styled_subtitle_events(
+    words: list[tuple[float, float, str]],
+    max_chars: int,
+    min_display_ms: int,
+    max_display_ms: int,
+    line_gap_ms: int,
+    *,
+    duration_s: float | None,
+) -> str:
+    """使用剪辑相对时间生成只含普通文本的 ASS 事件。"""
+    rows = group_subtitle_rows(words, max_chars, min_display_ms, max_display_ms, line_gap_ms, duration_s=duration_s)
+    events: list[str] = []
+    for start, end, text in rows:
+        left, right = round(start * 100), round(end * 100)
+        text = _ass_plain_text_fallback(text, 0)
+        if text and right > left:
+            events.append(f"Dialogue: 0,{_ass_ticks(left)},{_ass_ticks(right)},Default,,0,0,0,,{text}\n")
+    return "".join(events)
 
 
 class _AssMotion(NamedTuple):

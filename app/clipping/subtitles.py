@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 
 from sqlmodel import Session, select
 
-from app.accelerators.dispatcher import group_subtitle_rows
+from app.accelerators.dispatcher import render_styled_subtitle_events
 from app.db.entities import SubtitleTemplate
 
 
@@ -67,30 +66,16 @@ def ass_header(t: SubtitleTemplate) -> str:
     )
 
 
-def _timestamp(ticks: int) -> str:
-    hours, remainder = divmod(ticks, 360000)
-    minutes, remainder = divmod(remainder, 6000)
-    seconds, fraction = divmod(remainder, 100)
-    return f"{hours}:{minutes:02d}:{seconds:02d}.{fraction:02d}"
-
-
 def styled_subtitles(
     template: SubtitleTemplate, words: list[tuple[float, float, str]], duration: float, family: str
 ) -> str:
     """生成只含普通文本的剪辑相对字幕，禁止转写文本覆盖样式或增加事件。"""
     style = template.model_copy(update={"name": "Default", "font_name": family})
-    events: list[str] = []
-    escapes = str.maketrans({"\\": "＼", "{": "｛", "}": "｝"})
-    for start, end, text in group_subtitle_rows(words, *break_settings(template), duration_s=duration):
-        left, right = round(start * 100), round(end * 100)
-        text = " ".join(text.split()).translate(escapes)
-        text = "".join(c for c in text if not unicodedata.category(c).startswith("C"))
-        if text and right > left:
-            events.append(f"Dialogue: 0,{_timestamp(left)},{_timestamp(right)},Default,,0,0,0,,{text}\n")
+    events = render_styled_subtitle_events(words, *break_settings(template), duration_s=duration)
     if not events:
         return ""
     return (
         ass_header(style)
         + "\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
-        + "".join(events)
+        + events
     )
