@@ -36,7 +36,7 @@ BiliLiveCut 只保留当前 `app.accelerators` 原生接口。业务代码统一
 | 字幕边界与候选区间 | Rust | 数值边界处理 | 在生成 SRT 时完成毫秒约束；候选 UTC 数值坐标只转换一次，保留贪心选择和 IoU 规则 |
 | 弹幕 ASS 渲染 | Rust | 连续码点和逐行边界 | 保留空行时间索引、全角空格和控制字符过滤。渲染仅携带本批少见字符的属性，释放 GIL 后不持有全局缓存锁 |
 | 并查集与簇内平均相似度 | Rust | 独立 CPU 内核 | 保留连接顺序、根编号、簇顺序与浮点累加顺序；计算期间释放 GIL |
-| 文本词项、实体与新颖度 | Rust | 独立 CPU 码点内核 | 保留 Python Unicode 小写规则与原 ASCII/CJK 分词范围，避免创建临时差集/并集 |
+| 文本词项、实体与新颖度 | Rust | 按批次借用 UTF-8 切片 | 释放 GIL 后分词、编号和统计，保留 Python Unicode 小写规则、实体边界及原 ASCII/CJK 分词范围 |
 | ASR 连续重复检测 | Rust + `libsais` / Python | 独立 CPU 字符内核 | Rust 静态链接 `libsais` 执行 O(N) 后缀数组与 Lyndon 候选、精确分段和位掩码 RMQ 剪枝；Python 参考路径 O(N log N)。不限周期，至少三次，平局取较短周期和较早起点；详见[内核说明](repeat-cpu-kernel.md) |
 | ASR 复核风险统计 | Rust | 字符计数与首个热词冲突 | 保留 Python 风险权重、原因顺序及模型调用条件 |
 | PCM16 采样计数、精确平方和与峰值 | Rust | 独立 CPU 字节向量化内核 | `u128` 分块无溢出整数计算并释放 GIL，保留取消与 WAV 完整性检查 |

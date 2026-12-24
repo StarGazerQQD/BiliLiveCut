@@ -211,115 +211,80 @@ fn novelty_word_kind(cp: u32) -> u8 {
     }
 }
 
-fn scan_novelty_tokens_cps(cps: &[u32], entities: bool) -> HashSet<String> {
-    let size = cps.len();
-    let mut index = 0usize;
-    let mut result = HashSet::new();
+/// 分词前只保留本批字符串。实体在原文上匹配，词项在小写文本上匹配。
+#[derive(Default)]
+pub(crate) struct NoveltyInput {
+    raw: String,
+    lowered: Option<String>,
+}
 
-    while index < size {
-        let kind = novelty_word_kind(cps[index]);
-        if kind == 0 {
-            index += 1;
-            continue;
-        }
-        let start = index;
-        let mut has_alnum = false;
-        while index < size {
-            let cp = cps[index];
-            if novelty_word_kind(cp) != kind {
-                break;
-            }
-            if kind == 1 && cp != 95 {
-                has_alnum = true;
-            }
-            index += 1;
-        }
-        let length = index - start;
-        if kind == 2 && length < 2 {
-            continue;
-        }
-        if entities {
-            if has_alnum || (2..=8).contains(&length) {
-                let token: String = cps[start..index]
-                    .iter()
-                    .filter_map(|&cp| char::from_u32(cp))
-                    .map(|c| c.to_ascii_lowercase())
-                    .collect();
-                result.insert(token);
-            }
-        } else if kind == 1 {
-            let token: String = cps[start..index]
-                .iter()
-                .filter_map(|&cp| char::from_u32(cp))
-                .map(|c| c.to_ascii_lowercase())
-                .collect();
-            result.insert(token);
-        } else {
-            let mut pair_buf = [0u8; 8];
-            for pos in start..(index - 1) {
-                let c1 = char::from_u32(cps[pos]).unwrap();
-                let c2 = char::from_u32(cps[pos + 1]).unwrap();
-                let n1 = c1.encode_utf8(&mut pair_buf).len();
-                let n2 = c2.encode_utf8(&mut pair_buf[n1..]).len();
-                let bg = std::str::from_utf8(&pair_buf[..n1 + n2]).unwrap();
-                result.insert(bg.to_owned());
-            }
-        }
+fn novelty_string(text: &Bound<'_, PyString>) -> PyResult<String> {
+    if let Ok(raw) = text.to_str() {
+        return Ok(raw.to_owned());
     }
-    result
+    // 孤立代理码点是分词边界，不能丢弃后把两侧词项合并。
+    let (bytes, _) = pystring_utf8_bytes(text)?;
+    Ok(decode_surrogatepass_codepoints(&bytes)
+        .into_iter()
+        .map(|cp| char::from_u32(cp).unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect())
 }
 
-fn scan_novelty_tokens_utf8(source: &str, entities: bool) -> HashSet<String> {
-    let cps: Vec<u32> = source.chars().map(|c| c as u32).collect();
-    scan_novelty_tokens_cps(&cps, entities)
-}
-
-pub(crate) fn extract_novelty_sets(
-    py_str: &Bound<'_, PyString>,
-    include_entities: bool,
-) -> PyResult<(HashSet<String>, Option<HashSet<String>>)> {
-    match py_str.to_str() {
-        Ok(raw) => {
-            let has_non_ascii_non_cjk = raw
-                .chars()
-                .any(|c| !c.is_ascii() && !is_cjk_ideograph(c as u32));
-            let lexical = if has_non_ascii_non_cjk {
-                let lowered = py_str
-                    .call_method0("lower")?
-                    .extract::<Bound<'_, PyString>>()?;
-                if let Ok(low_str) = lowered.to_str() {
-                    scan_novelty_tokens_utf8(low_str, false)
-                } else {
-                    let (low_bytes, _) = pystring_utf8_bytes(&lowered)?;
-                    let low_cps = decode_surrogatepass_codepoints(&low_bytes);
-                    scan_novelty_tokens_cps(&low_cps, false)
-                }
-            } else {
-                scan_novelty_tokens_utf8(raw, false)
-            };
-            let entities = if include_entities {
-                Some(scan_novelty_tokens_utf8(raw, true))
-            } else {
-                None
-            };
-            Ok((lexical, entities))
-        }
-        Err(_) => {
-            let (raw_bytes, _) = pystring_utf8_bytes(py_str)?;
-            let cps = decode_surrogatepass_codepoints(&raw_bytes);
-            let lowered = py_str
+impl NoveltyInput {
+    pub(crate) fn from_python(text: &Bound<'_, PyString>) -> PyResult<Self> {
+        let mut raw = novelty_string(text)?;
+        let lowered = if raw
+            .chars()
+            .any(|c| !c.is_ascii() && !is_cjk_ideograph(c as u32))
+        {
+            let lower = text
                 .call_method0("lower")?
                 .extract::<Bound<'_, PyString>>()?;
-            let (low_bytes, _) = pystring_utf8_bytes(&lowered)?;
-            let low_cps = decode_surrogatepass_codepoints(&low_bytes);
-            let lexical = scan_novelty_tokens_cps(&low_cps, false);
-            let entities = if include_entities {
-                Some(scan_novelty_tokens_cps(&cps, true))
-            } else {
-                None
-            };
-            Ok((lexical, entities))
+            Some(novelty_string(&lower)?)
+        } else {
+            None
+        };
+        // ASCII 大小写不改变原文实体边界。非 ASCII 的展开只能影响词项。
+        raw.make_ascii_lowercase();
+        Ok(Self { raw, lowered })
+    }
+
+    pub(crate) fn nonempty(&self) -> bool {
+        !self.raw.trim_matches(is_python_whitespace).is_empty()
+    }
+
+    pub(crate) fn tokens(&self, entities: bool) -> HashSet<&str> {
+        let text = if entities {
+            self.raw.as_str()
+        } else {
+            self.lowered.as_deref().unwrap_or(&self.raw)
+        };
+        let mut tokens = HashSet::new();
+        let mut chars = text.char_indices().peekable();
+        while let Some((start, first)) = chars.next() {
+            let kind = novelty_word_kind(first as u32);
+            if kind == 0 {
+                continue;
+            }
+            let mut length = 1;
+            let mut has_alnum = first.is_ascii_alphanumeric();
+            while let Some((_, ch)) = chars.next_if(|&(_, ch)| novelty_word_kind(ch as u32) == kind)
+            {
+                length += 1;
+                has_alnum |= ch.is_ascii_alphanumeric();
+            }
+            let end = chars.peek().map_or(text.len(), |&(i, _)| i);
+            if !entities && kind == 2 {
+                // 这里只含 U+4E00 到 U+9FFF，所有字符均占三个 UTF-8 字节。
+                for i in 1..length {
+                    let pos = start + (i - 1) * 3;
+                    tokens.insert(&text[pos..pos + 6]);
+                }
+            } else if !entities || has_alnum || (2..=8).contains(&length) {
+                tokens.insert(&text[start..end]);
+            }
         }
+        tokens
     }
 }
 
@@ -331,9 +296,10 @@ pub fn novelty_features<'py>(
     let py_str = text
         .extract::<Bound<'py, PyString>>()
         .map_err(|_| PyTypeError::new_err("text must be str"))?;
-    let (lex, ent) = extract_novelty_sets(&py_str, true)?;
-    let lex_set = PySet::new(py, lex.iter().map(String::as_str))?;
-    let ent_set = PySet::new(py, ent.unwrap().iter().map(String::as_str))?;
+    let input = NoveltyInput::from_python(&py_str)?;
+    let (lex, ent) = crate::profile::detach(py, || (input.tokens(false), input.tokens(true)));
+    let lex_set = PySet::new(py, lex)?;
+    let ent_set = PySet::new(py, ent)?;
     Ok((lex_set, ent_set))
 }
 
@@ -401,17 +367,10 @@ pub fn novelty_from_features(
     Ok((novelty, change, entity_change))
 }
 
-fn hashset_intersection_count(left: &HashSet<String>, right: &HashSet<String>) -> usize {
-    if left.len() <= right.len() {
-        left.iter().filter(|k| right.contains(*k)).count()
-    } else {
-        right.iter().filter(|k| left.contains(*k)).count()
-    }
-}
-
 #[pyfunction]
 #[pyo3(signature = (current, baseline, *, include_entities=true))]
 pub fn text_novelty(
+    py: Python<'_>,
     current: &Bound<'_, PyAny>,
     baseline: &Bound<'_, PyAny>,
     include_entities: bool,
@@ -423,34 +382,37 @@ pub fn text_novelty(
         .extract::<Bound<'_, PyString>>()
         .map_err(|_| PyTypeError::new_err("baseline must be str"))?;
 
-    let (cur_lex, cur_ent) = extract_novelty_sets(&cur_str, include_entities)?;
-    let (base_lex, base_ent) = extract_novelty_sets(&base_str, include_entities)?;
-
-    let common = hashset_intersection_count(&cur_lex, &base_lex);
-    let union_size = cur_lex.len() + base_lex.len() - common;
-    let novelty = if !cur_lex.is_empty() {
-        ((cur_lex.len() - common) as f64) / (cur_lex.len() as f64)
-    } else {
-        0.0
-    };
-    let change = if union_size > 0 {
-        1.0 - (common as f64) / (union_size as f64)
-    } else {
-        0.0
-    };
-    let entity_change = if include_entities {
-        let ce = cur_ent.unwrap();
-        let be = base_ent.unwrap();
-        if ce.is_empty() {
-            Some(0.0)
+    let cur = NoveltyInput::from_python(&cur_str)?;
+    let base = NoveltyInput::from_python(&base_str)?;
+    Ok(crate::profile::detach(py, move || {
+        let cur_lex = cur.tokens(false);
+        let base_lex = base.tokens(false);
+        let common = cur_lex.intersection(&base_lex).count();
+        let union_size = cur_lex.len() + base_lex.len() - common;
+        let novelty = if !cur_lex.is_empty() {
+            ((cur_lex.len() - common) as f64) / (cur_lex.len() as f64)
         } else {
-            let ec = hashset_intersection_count(&ce, &be);
-            Some(((ce.len() - ec) as f64) / (ce.len() as f64))
-        }
-    } else {
-        None
-    };
-    Ok((novelty, change, entity_change))
+            0.0
+        };
+        let change = if union_size > 0 {
+            1.0 - (common as f64) / (union_size as f64)
+        } else {
+            0.0
+        };
+        let entity_change = if include_entities {
+            let ce = cur.tokens(true);
+            let be = base.tokens(true);
+            if ce.is_empty() {
+                Some(0.0)
+            } else {
+                let ec = ce.intersection(&be).count();
+                Some(((ce.len() - ec) as f64) / (ce.len() as f64))
+            }
+        } else {
+            None
+        };
+        (novelty, change, entity_change)
+    }))
 }
 
 // ── 代表弹幕评分与统计核 ──────────────────────────────────────────
