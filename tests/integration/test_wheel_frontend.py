@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts._check_wheel_assets import check_wheel_assets
+
 
 @pytest.fixture(scope="module")
 def installed_wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
@@ -70,6 +72,7 @@ def installed_wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
             with stream:
                 assert stream.read() == (root / fixture).read_bytes()
     wheel = next((source / "dist").glob("*.whl"))
+    check_wheel_assets(wheel)
     with zipfile.ZipFile(wheel) as archive:
         names = archive.namelist()
         assert b"STALE FRONTEND" not in archive.read("app/web/ui/index.html")

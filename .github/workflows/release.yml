@@ -139,6 +139,9 @@ jobs:
       - name: Validate distribution metadata
         run: python -m twine check --strict dist/*
 
+      - name: Verify JavaScript chunks in release wheels
+        run: python scripts/_check_wheel_assets.py dist/*.whl
+
       - name: Reject workspace contamination in source archive
         run: |
           SDIST="$(find dist -maxdepth 1 -name '*.tar.gz' -print -quit)"

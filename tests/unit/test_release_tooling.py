@@ -12,6 +12,7 @@ import sysconfig
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 import yaml
@@ -456,6 +457,34 @@ def test_windows_payload_jobs_run_on_windows_and_verify_native_modules() -> None
     assert "Lite Payload native acceleration OK" in release_source
     assert "Full Bundle stable ABI import failed" in release_source
     assert "Full Bundle native acceleration OK" in release_source
+
+
+@pytest.mark.parametrize("size", [None, 500_000, 500_001])
+def test_release_gates_wheel_on_uncompressed_javascript_size(tmp_path: Path, size: int | None) -> None:
+    workflow = yaml.safe_load((run_ruff.REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["build-sdist"]["steps"]
+    [check] = [step for step in steps if step.get("run") == "python scripts/_check_wheel_assets.py dist/*.whl"]
+    build = next(i for i, step in enumerate(steps) if "python -m build " in step.get("run", ""))
+    upload = next(i for i, step in enumerate(steps) if step.get("uses", "").startswith("actions/upload-artifact@"))
+    assert build < steps.index(check) < upload
+    assert "if" not in check and not check.get("continue-on-error", False)
+    wheel = tmp_path / "example.whl"
+    with ZipFile(wheel, "w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("app/web/ui/media-auth.js", b"x")
+        if size is not None:
+            archive.writestr("app/web/ui/assets/entry.js", b"x")
+            archive.writestr("app/web/ui/assets/lazy.js", b"x" * size)
+    result = subprocess.run(
+        [sys.executable, "-X", "utf8", str(run_ruff.REPO_ROOT / "scripts/_check_wheel_assets.py"), str(wheel)],
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if size == 500_000:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode != 0
+        assert ("缺少前端" if size is None else "lazy.js 超过 500 kB") in result.stderr
 
 
 def test_release_runs_portable_suite_on_verified_payload_before_upload() -> None:
