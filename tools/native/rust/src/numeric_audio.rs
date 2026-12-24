@@ -192,6 +192,16 @@ pub fn audio_bucket_indices(
     if offsets.is_empty() {
         return Ok(groups);
     }
+    if bucket_s < 0.0 {
+        // 负桶宽涉及列表反向索引和越界错误，交给参考实现。
+        return py
+            .import("app.accelerators.python_fallback.speedups_round2")?
+            .call_method1(
+                "audio_bucket_indices",
+                (offsets, duration_s, bucket_s, count),
+            )?
+            .extract();
+    }
     if bucket_s == 0.0 {
         // 仅当确实有落入 [0.0, duration_s) 的样本时触发除零，与 Python 循环短路语义一致。
         for &offset in &offsets {
@@ -205,7 +215,12 @@ pub fn audio_bucket_indices(
         if offset < 0.0 || offset >= duration_s {
             continue;
         }
-        let quotient = (offset / bucket_s).floor();
+        // 与 Python 的浮点整除一致，先去掉余数，再修正商的舍入误差。
+        let div = (offset - offset % bucket_s) / bucket_s;
+        let mut quotient = div.floor();
+        if div - quotient > 0.5 {
+            quotient += 1.0;
+        }
         if quotient.is_nan() {
             return Err(PyValueError::new_err("cannot convert float NaN to integer"));
         }

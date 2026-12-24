@@ -40,7 +40,7 @@ def test_asr_normalization_covers_unicode_planes() -> None:
 
 
 @pytest.mark.parametrize("bucket", [0.1, 0.3, 1.0, 10.0])
-@pytest.mark.parametrize("count", [0, 1, 8])
+@pytest.mark.parametrize("count", [0, 1, 8, 100])
 def test_audio_indices_keep_float_floor_boundaries_and_original_order(bucket: float, count: int) -> None:
     times = np.array(
         [1.0, 0.0, 1.3, -1.0, math.inf, -math.inf, 0.3, math.nextafter(1.0, 0.0), math.nextafter(1.0, math.inf), 10.0]
@@ -49,6 +49,14 @@ def test_audio_indices_keep_float_floor_boundaries_and_original_order(bucket: fl
     assert dispatcher.audio_bucket_indices(times, 10.0, bucket, count) == reference.audio_bucket_indices(
         times, 10.0, bucket, count
     )
+
+
+def test_audio_indices_respect_decimal_boundary_and_negative_indexing() -> None:
+    groups = dispatcher.audio_bucket_indices([1.0, math.nextafter(1.0, math.inf)], 2.0, 0.1, 20)
+    assert groups[9:11] == [[0], [1]]
+    assert dispatcher.audio_bucket_indices([0.1, 0.6], 2.0, -0.5, 2) == [[1], [0]]
+    with pytest.raises(IndexError):
+        dispatcher.audio_bucket_indices([1.5], 2.0, -0.5, 2)
 
 
 def test_audio_indices_reject_nan_without_index_conversion() -> None:
