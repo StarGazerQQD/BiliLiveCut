@@ -278,11 +278,11 @@ Web 中保存的业务设置优先于环境或项目默认值。保存前会校�
 - 模型目录：`model_configuration` 保存服务连接与业务路由；尚未转换时兼容 `llm_providers`。按连接 ID 保留空白密钥，`clear_api_key` 明确清除，重复 ID、孤立引用和非有限价格拒绝保存。连接缓存按连接 ID 与地址索引，通过常量时间比较 SDK 已持有的完整凭据值判断能否复用；凭据及其摘要不进入缓存键，旧连接在活动调用结束后退役。
 - Cookie：登录接口和统一配置读取相同键；清空不会重新启用环境 Cookie。
 - 插件设置 `plugin.<id>.setting.<key>` 按插件 Schema 验证后在同一事务中保存。密码在本地数据库中未加密，设置接口返回的 `value` 和 `default` 均为空字符串。提交空字符串保留原值，仅可选密码允许传入 `null` 清空。
-- Launcher：web_port 位于 config/launcher.json，原子替换，下一次启动生效。源码 CLI 未传 --port 时也读取该文件，显式 --port 优先。端口与数据库属于不同保存域；旧联合接口先验证，并在数据库提交失败时补偿恢复端口，进程/系统在跨域提交间崩溃仍不具备跨文件 ACID 保证。
+- Web 设置页通过 `PATCH /api/settings/port` 独立保存 `web_port`，原子替换 `config/launcher.json`。console 和 Portable 下次启动时将它用作前端端口。源码 CLI 显式指定的 `--port` 优先。业务配置通过 `PATCH /api/settings/configuration` 保存。两次保存独立生效，请分别确认结果。
 
 ## 部署和算法边界
 
-database_url 必须先于数据库打开确定；storage_root/plugin_dir 涉及路径及已有数据，不在运行中搬迁。日志级别、运行环境和管理员/审核员身份在启动时初始化，保留环境配置入口与重启说明。
+启动前通过 `DATABASE_URL` 指定数据库，通过 `STORAGE_ROOT` 和 `PLUGIN_DIR` 指定存储根目录和插件目录。调整路径不会自动搬迁已有数据。日志级别、运行环境和管理员、审核员身份在启动时初始化。
 
 在「设置中心 → 存储与清理」可以单独设置原片与弹幕位置。例如在 Windows 上将原片放在 `F:\BiliLiveCut\raw`，弹幕放在 `D:\BiliLiveCut\danmaku`。请输入运行服务的机器能访问并写入的目录。相对路径从 `STORAGE_ROOT` 解析，两项也可以选同一目录。保存后新录制、新导入使用新位置。正在录制的场次、已开始上传的导入及历史数据仍使用创建时的位置。查看历史记录、恢复补做或导出原片时，需要接回保存这些文件的磁盘。数据库中的采样弹幕仍保存在原数据库。
 
@@ -290,7 +290,9 @@ database_url 必须先于数据库打开确定；storage_root/plugin_dir 涉及�
 
 BLC_APP_ROOT、BLC_SOURCE_DIR、BLC_PORTABLE、BLC_MODELS_DIR、BLC_MODEL_CONFIG_DIR、BLC_OFFLINE、BLC_JOURNAL_DIR、代理及安装器下载配置属于部署/安装诊断；不保存到被它们定位的数据库。PIP_* 仅作为安装命令的环境变量。ASR 任务并发只接受 ASR_TASK_MAX_CONCURRENCY，不再接受旧环境变量别名。
 
-固定模型 ID/revision 来自后端目录；复核阈值使用 asr_review_risk_threshold，上传方式使用 Web 开关 biliup_enabled。历史配置项已删除，不会迁移。业务配置统一经 `/api/settings/configuration` 保存；启动端口使用独立 `/api/settings/port`，旧联合写入接口已移除。关键词词库、topic_cluster 的内部聚类常量和 danmaku_sampling 的算法常量保留代码/资料文件管理，不将所有内部常量当作可随意调节的用户配置。
+全局高光关键词通过 `highlight_keywords` 配置。新提交的列表最多 1,024 条，去除首尾空白后每条最多 128 个字符，不能包含换行。系统去除空项并按首次出现顺序去重。提交空列表会清空全局词表，重置该项可恢复默认值。
+
+固定模型 ID 和 revision 来自后端目录。复核阈值使用 `asr_review_risk_threshold`，上传方式使用 Web 开关 `biliup_enabled`。`topic_cluster` 的内部聚类常量和 `danmaku_sampling` 的算法常量由代码维护。
 
 磁盘参数满足 critical <= min_free <= low 且告警阈值 >= min_free。自动清理默认关闭，开启后每小时检查。手动磁盘维护也可以执行清理。清理会保护活动录制、任务、媒体操作、审核草稿、重分析和未知文件。叙事剪辑草稿跨场次引用的原片、人工保留或待修正的区段、调整边界后尚无主片完整覆盖的区段，即使超过保留期也会保留。草稿无法解析时暂停本次原片清理。
 
