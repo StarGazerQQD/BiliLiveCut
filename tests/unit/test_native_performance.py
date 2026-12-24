@@ -57,9 +57,38 @@ def test_merged_keyword_lists_reuse_bounded_automata(width: int) -> None:
     before = cache.cache_info()
     assert dispatcher.fast_match_keywords(text, words) == [words[-1], words[0]]
     assert cache.cache_info().hits == before.hits + 1
-    assert cache.cache_info().currsize <= (8 if width == 4 else 1)
+    if width == 4:
+        assert cache.cache_info().currsize <= 8
+    else:
+        assert cache.cache_info().currsize <= 16
+        assert sum(map(len, words)) <= cache.cache_info().characters <= 342144
     assert dispatcher.fast_match_keywords("额外", (*words, "额外")) == ["额外"]
     assert cache.cache_info().misses == before.misses
+
+
+def test_sixteen_alternating_room_tables_share_hits_and_evict_the_coldest() -> None:
+    tables = [tuple(f"房间{i:02d}关键词{j:04d}" for j in range(1024)) for i in range(17)]
+    cache = dispatcher._large_keyword_automaton
+    for words in tables[:16]:
+        assert dispatcher.fast_match_keywords(words[1], words) == [words[1]]
+    before = cache.cache_info()
+    assert before.currsize == 16 and before.characters == 16 * 1024 * 11
+    for words in tables[:16]:
+        assert dispatcher.danmaku_sentiment_statistics([words[1] + "！"], iter(words)) == (1, 1, 1)
+    assert cache.cache_info().hits == before.hits + 16
+    for index in (0, 16, 0, 1):
+        words = tables[index]
+        assert dispatcher.fast_match_keywords(words[0], words) == [words[0]]
+    assert cache.cache_info().misses == before.misses + 2
+    assert cache.cache_info().hits == before.hits + 18
+    # 一份极限词表仍然只能占一个槽，且受与旧实现相同的字符总预算约束。
+    huge = ("甲" * 224,) * 1524
+    assert dispatcher.fast_match_keywords("乙", huge) == []
+    assert cache.cache_info().currsize == 1
+    assert cache.cache_info().characters == 341376
+    snapshot = cache.cache_info()
+    assert dispatcher.fast_match_keywords("乙", ("乙" * 225,) * 1524) == []
+    assert cache.cache_info() == snapshot
 
 
 def test_python_keyword_trie_keeps_only_real_edges_and_follows_suffixes() -> None:

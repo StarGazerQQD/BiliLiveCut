@@ -11,14 +11,16 @@ import importlib.machinery
 import logging
 import os
 import sys
+from collections import OrderedDict
 from collections.abc import Iterable, Sequence
 from datetime import datetime as _dt
 from functools import lru_cache
 from importlib.util import find_spec, module_from_spec, spec_from_loader
 from math import isfinite
 from pathlib import Path
+from threading import Lock
 from types import ModuleType
-from typing import Any, TypedDict
+from typing import Any, NamedTuple, TypedDict
 
 from rapidfuzz.distance import Levenshtein
 
@@ -206,9 +208,62 @@ def _keyword_automaton(patterns: tuple[str, ...]) -> object:
     return fast_ahocorasick_build(patterns)
 
 
-@lru_cache(maxsize=1)
-def _large_keyword_automaton(patterns: tuple[str, ...]) -> object:
-    return fast_ahocorasick_build(patterns)
+class _CacheStats(NamedTuple):
+    hits: int
+    misses: int
+    currsize: int
+    characters: int
+
+
+class _RoomAutomata:
+    """用一份最大合并词表的字符预算容纳多个不同房间的自动机。"""
+
+    # 大小写转换可能将一个码点展开为两个。
+    budget = 2 * (1024 * 128 + 500 * 80)
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._entries: OrderedDict[tuple[str, ...], tuple[int, object]] = OrderedDict()
+        self._characters = self._hits = self._misses = 0
+
+    def cache_info(self) -> _CacheStats:
+        """返回同一时刻的命中和容量统计。"""
+        with self._lock:
+            return _CacheStats(self._hits, self._misses, len(self._entries), self._characters)
+
+    def get(self, words: tuple[str, ...], size: int) -> object:
+        """锁外构建，竞争插入时复用已有结果，按最近使用顺序淘汰。"""
+        with self._lock:
+            if found := self._entries.get(words):
+                self._entries.move_to_end(words)
+                self._hits += 1
+                return found[1]
+            self._misses += 1
+        built = fast_ahocorasick_build(words)
+        with self._lock:
+            if found := self._entries.get(words):
+                self._entries.move_to_end(words)
+                return found[1]
+            while len(self._entries) >= 16 or self._characters + size > self.budget:
+                _, (removed, _) = self._entries.popitem(last=False)
+                self._characters -= removed
+            self._entries[words] = (size, built)
+            self._characters += size
+        return built
+
+
+_large_keyword_automaton = _RoomAutomata()
+
+
+def _cached_automaton(words: tuple[str | bytes, ...]) -> object | None:
+    if len(words) > 1024 + 500 or not all(type(word) is str for word in words):
+        return None
+    size = sum(map(len, words))
+    if size <= 8192:
+        return _keyword_automaton(words)
+    if size <= _large_keyword_automaton.budget:
+        return _large_keyword_automaton.get(words, size)
+    return None
 
 
 def fast_match_keywords(text: str | bytes, patterns: Iterable[str | bytes]) -> list[str]:
@@ -219,23 +274,18 @@ def fast_match_keywords(text: str | bytes, patterns: Iterable[str | bytes]) -> l
     words = tuple(patterns)
     if not words:
         return []
-    # 合并全局与房间词表后，较大的自动机仅保留最近一份，避免挤占常用词表。
-    if len(words) <= 1024 + 500 and all(isinstance(word, str) for word in words):
-        size = sum(map(len, words))
-        if size <= 8192:
-            return fast_ahocorasick_search(_keyword_automaton(words), text)
-        # 大小写转换可能将一个码点展开为两个。
-        if size <= 2 * (1024 * 128 + 500 * 80):
-            return fast_ahocorasick_search(_large_keyword_automaton(words), text)
+    automaton = _cached_automaton(words)
+    if automaton is not None:
+        return fast_ahocorasick_search(automaton, text)
     return _uncached_match_keywords(text, words)
 
 
 def danmaku_sentiment_statistics(texts: Iterable[str | bytes], memes: Iterable[str | bytes]) -> tuple[int, int, int]:
     """复用梗词自动机并合并重复率与感叹号统计，不修改情绪公式。"""
     words = tuple(map(as_text, memes))
-    automaton = (
-        _keyword_automaton(words) if len(words) <= 64 and sum(map(len, words)) <= 512 else fast_ahocorasick_build(words)
-    )
+    automaton = _cached_automaton(words)
+    if automaton is None:
+        automaton = fast_ahocorasick_build(words)
     if _rust_backend is not None:
         return _native_sentiment_statistics(texts, automaton)
     counts: dict[str, int] = {}
