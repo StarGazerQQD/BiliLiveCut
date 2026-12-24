@@ -4572,6 +4572,34 @@ export interface components {
             event: components["schemas"]["Interaction"];
         };
         /**
+         * EventVariantItem
+         * @description 事件的成品版本，未生成的文件和媒体信息可为空。
+         */
+        EventVariantItem: {
+            /** Created At */
+            created_at: string | null;
+            /** Duration S */
+            duration_s: number | null;
+            /** File Hash */
+            file_hash: string | null;
+            /** File Path */
+            file_path: string | null;
+            /** Has Subtitles */
+            has_subtitles: boolean;
+            /** Id */
+            id: number;
+            /** Render Status */
+            render_status: string;
+            /** Resolution */
+            resolution: string | null;
+            /** Variant Type */
+            variant_type: string;
+            /** Version Number */
+            version_number: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * Evidence
          * @description 不可变引用只使用原库身份，本机行号另存并在重建时映射。
          */
@@ -8082,9 +8110,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["EventVariantItem"][];
                 };
             };
             /** @description Validation Error */

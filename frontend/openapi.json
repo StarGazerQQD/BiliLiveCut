@@ -3424,6 +3424,105 @@
         "title": "EventRecord",
         "type": "object"
       },
+      "EventVariantItem": {
+        "additionalProperties": true,
+        "description": "事件的成品版本，未生成的文件和媒体信息可为空。",
+        "properties": {
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "duration_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration S"
+          },
+          "file_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Hash"
+          },
+          "file_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Path"
+          },
+          "has_subtitles": {
+            "title": "Has Subtitles",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "render_status": {
+            "title": "Render Status",
+            "type": "string"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolution"
+          },
+          "variant_type": {
+            "title": "Variant Type",
+            "type": "string"
+          },
+          "version_number": {
+            "title": "Version Number",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "variant_type",
+          "has_subtitles",
+          "resolution",
+          "file_path",
+          "file_hash",
+          "render_status",
+          "version_number",
+          "duration_s",
+          "created_at"
+        ],
+        "title": "EventVariantItem",
+        "type": "object"
+      },
       "Evidence": {
         "description": "不可变引用只使用原库身份，本机行号另存并在重建时映射。",
         "properties": {
@@ -11727,8 +11826,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": true,
-                    "type": "object"
+                    "$ref": "#/components/schemas/EventVariantItem"
                   },
                   "title": "Response List Variants Api Events  Event Id  Variants Get",
                   "type": "array"

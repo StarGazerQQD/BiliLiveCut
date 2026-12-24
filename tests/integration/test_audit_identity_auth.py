@@ -157,6 +157,28 @@ def topic_media(temp_db: None, tmp_path: Path) -> Path:
     return tmp_path
 
 
+async def test_event_variant_contract_preserves_pending_fields_and_event_scope(topic_media: Path) -> None:
+    from app.db.entities import ClipVariant
+    from app.web.main import app
+
+    with get_session() as db:
+        db.add(ClipVariant(event_id=707, variant_type="single"))
+        db.add(ClipVariant(event_id=708, variant_type="archive", file_path="other.mp4"))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+        response = await client.get("/api/events/707/variants")
+        assert response.status_code == 200
+        assert (await client.get("/api/events/1001/variants")).json() == []
+    (item,) = response.json()
+    assert item["variant_type"] == "single" and item["render_status"] == "queued"
+    assert item["version_number"] == 1 and item["has_subtitles"]
+    assert all(item[key] is None for key in ("file_path", "file_hash", "duration_s", "resolution"))
+    schema = app.openapi()
+    endpoint = schema["paths"]["/api/events/{event_id}/variants"]["get"]
+    items = endpoint["responses"]["200"]["content"]["application/json"]["schema"]["items"]
+    model = items["$ref"].split("/")[-1]
+    assert set(schema["components"]["schemas"][model]["properties"]) == set(item)
+
+
 def test_topic_cluster_links_real_event_ids(topic_media: Path) -> None:
     from app.analysis.topic_cluster import cluster_candidates
 

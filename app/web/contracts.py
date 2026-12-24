@@ -400,6 +400,21 @@ class ManualUploadConfirmResponse(ApiContractModel):
     clip_id: int
 
 
+class EventVariantItem(ApiContractModel):
+    """事件的成品版本，未生成的文件和媒体信息可为空。"""
+
+    id: int
+    variant_type: str
+    has_subtitles: bool
+    resolution: str | None
+    file_path: str | None
+    file_hash: str | None
+    render_status: str
+    version_number: int
+    duration_s: float | None
+    created_at: TimestampValue
+
+
 class CandidateItem(ApiContractModel):
     """高光候选列表条目。"""
 
