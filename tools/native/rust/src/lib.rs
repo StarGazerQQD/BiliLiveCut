@@ -618,6 +618,7 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<text_match::ACAutomaton>()?;
     m.add_class::<audio_stream::PcmStreamAccumulator>()?;
     m.add_class::<words::WordTimelineIndex>()?;
+    m.add_class::<numeric_audio::OrderedWeightSum>()?;
     m.add_function(wrap_pyfunction!(words::join_word_tokens, m)?)?;
     m.add_function(wrap_pyfunction!(audio_stream::pcm16_waveform_peaks, m)?)?;
     m.add_function(wrap_pyfunction!(audio_stream::pcm16_float32, m)?)?;

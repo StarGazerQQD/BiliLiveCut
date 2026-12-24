@@ -13,6 +13,38 @@ use std::fmt::Write as _;
 
 const SRT_FAST_UPPER_BOUND_S: f64 = 2_000_000_000.0 * 3600.0;
 
+/// 每个 SQLite 分组独立持有累计值，严格按查询提供的记录顺序加法。
+#[pyclass]
+pub struct OrderedWeightSum {
+    total: f64,
+}
+
+#[pymethods]
+impl OrderedWeightSum {
+    #[new]
+    fn new() -> Self {
+        Self { total: 0.0 }
+    }
+
+    fn step(&mut self, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        // 旧库可能以文本或字节保存数值，沿用 float 的转换与报错行为。
+        self.total += if value.is_instance_of::<PyString>() || value.is_instance_of::<PyBytes>() {
+            value
+                .py()
+                .get_type::<pyo3::types::PyFloat>()
+                .call1((value,))?
+                .extract::<f64>()?
+        } else {
+            value.extract::<f64>()?
+        };
+        Ok(())
+    }
+
+    fn finalize(&self) -> f64 {
+        self.total
+    }
+}
+
 #[inline]
 fn py_min(a: f64, b: f64) -> f64 {
     if b < a {

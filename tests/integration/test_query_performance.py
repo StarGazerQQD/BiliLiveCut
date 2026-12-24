@@ -277,6 +277,23 @@ def test_danmaku_overview_preserves_order_float_sum_and_missing_sources(
     assert "ORDER BY danmaku.id" in aggregates[0]
 
 
+def test_danmaku_page_counts_follow_writes_without_regrouping_floats(temp_db: None) -> None:
+    from app.web.services.danmaku_statistics import _page_counts
+
+    with get_session() as db:
+        rows = [
+            Danmaku(session_id=sid, room_id=1, value=weight) for weight in [1e16, 1.0, -1e16, 0.125] for sid in (2, 1)
+        ]
+        db.add_all(rows)
+        db.flush()
+        assert _page_counts(db, (1, 2, 3)) == {1: (4, 0.125), 2: (4, 0.125)}
+        rows[-1].value = 0.1
+        db.delete(rows[-2])
+        db.flush()
+        assert _page_counts(db, (1, 2)) == {1: (4, 0.1), 2: (3, 0.0)}
+        assert _page_counts(db, ()) == {}
+
+
 def _job(index: int) -> JobData:
     timestamp = (datetime(2026, 10, 25, tzinfo=UTC) + timedelta(seconds=index % 5)).isoformat()
     return JobData(

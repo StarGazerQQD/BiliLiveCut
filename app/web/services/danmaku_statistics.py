@@ -9,6 +9,7 @@ from sqlalchemy.orm import aliased
 from sqlalchemy.sql import Select, Subquery
 from sqlmodel import Session, select
 
+from app.accelerators import dispatcher
 from app.analysis.source_policy import danmaku_view_from_metadata
 from app.db.entities import AppSetting, Danmaku, LiveRoom, RecordingSession
 
@@ -70,7 +71,12 @@ def _page_counts(db: Session, session_ids: tuple[int, ...]) -> dict[int, tuple[i
     connection = db.connection().connection.dbapi_connection
     if not isinstance(connection, sqlite3.Connection):
         raise RuntimeError("弹幕精确热度聚合要求当前受支持的 SQLite 数据库")
-    connection.create_aggregate("blc_ordered_weight_sum", 1, _OrderedWeightSum)
+    aggregate = (
+        dispatcher.require_native_backend().OrderedWeightSum
+        if dispatcher.get_backend() == "Rust"
+        else _OrderedWeightSum
+    )
+    connection.create_aggregate("blc_ordered_weight_sum", 1, aggregate)
     # 保留原查询按主键读取时的逐值 float 左折叠，不能改用补偿 SUM 或分批合计。
     # 排序子查询兼容 SQLite 3.44 以前的版本，不使用新聚合 ORDER BY 语法。
     ordered = (
