@@ -87,7 +87,9 @@ export function TemplatesPage({ intro = false }: { intro?: boolean }) {
             : key.endsWith("_text") || key === "description"
               ? "textarea"
               : "text",
-      required: key === "name",
+      required:
+        key === "name" ||
+        (typeof value === "number" && (intro || !subtitleOptions(key))),
     }));
   return (
     <Page

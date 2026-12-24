@@ -355,6 +355,33 @@ it.each([true, false])(
   },
 );
 
+it.each([
+  { intro: true, values: { intro_duration_s: 2 }, next: "1.5" },
+  { intro: false, values: { spacing: 2 }, next: "-3" },
+])(
+  "rejects a blank template number and accepts a corrected value (intro=$intro)",
+  async ({ intro, values, next }) => {
+    const writes: unknown[] = [];
+    const template = { id: 2, name: "模板", ...values };
+    await openPage(<TemplatesPage intro={intro} />, (path, init) => {
+      if (init?.method === "PUT") writes.push(JSON.parse(String(init.body)));
+      return Response.json(path.endsWith("/2") ? template : [template]);
+    });
+    await userEvent.click(await screen.findByText("查看与编辑"));
+    await userEvent.click(await screen.findByText("编辑全部参数"));
+    const field = screen.getByRole("spinbutton");
+    await userEvent.clear(field);
+    await userEvent.click(screen.getByText("保存修改"));
+    expect(field).toBeInvalid();
+    expect(writes).toEqual([]);
+    await userEvent.type(field, next);
+    await userEvent.click(screen.getByText("保存修改"));
+    expect(writes).toEqual([
+      { name: "模板", [Object.keys(values)[0]]: Number(next) },
+    ]);
+  },
+);
+
 it("sends ASS enums as allowed integers", async () => {
   const writes: unknown[] = [];
   const template = {
