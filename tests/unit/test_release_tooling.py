@@ -458,6 +458,19 @@ def test_windows_payload_jobs_run_on_windows_and_verify_native_modules() -> None
     assert "Full Bundle native acceleration OK" in release_source
 
 
+def test_release_runs_portable_suite_on_verified_payload_before_upload() -> None:
+    workflow = yaml.safe_load((run_ruff.REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["build-payload"]["steps"]
+    install = next(i for i, step in enumerate(steps) if ".[dev,web]" in step.get("run", ""))
+    build = next(i for i, step in enumerate(steps) if "python build_payload.py" in step.get("run", ""))
+    verify = next(i for i, step in enumerate(steps) if "Payload contract OK" in step.get("run", ""))
+    upload = next(i for i, step in enumerate(steps) if step.get("uses", "").startswith("actions/upload-artifact@"))
+    [test] = [step for step in steps if "python -m pytest packaging/portable/tests/" in step.get("run", "")]
+    assert install < build < verify < steps.index(test) < upload
+    assert "--fail-on-skip" in test["run"] and test["env"]["ASR_NO_MODEL_DOWNLOAD"] == "1"
+    assert "if" not in test and not test.get("continue-on-error", False)
+
+
 def test_release_notes_read_tag_only_from_environment() -> None:
     workflow = yaml.safe_load((run_ruff.REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
     step = next(item for item in workflow["jobs"]["release"]["steps"] if item.get("id") == "changelog")
