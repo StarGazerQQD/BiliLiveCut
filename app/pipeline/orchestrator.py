@@ -177,13 +177,8 @@ def produce_clip(
         try:
             from app.publishing.uploader import enqueue_and_upload
 
+            # 实际投稿与回执恢复共用事务提交后的通知，避免重复投递。
             enqueue_and_upload(clip.id)
-            try:
-                from app.notify.webhook import notify_upload_complete
-
-                notify_upload_complete(clip.id, clip.title)
-            except Exception:
-                pass
         except Exception as exc:  # noqa: BLE001
             logger.error("切片 {} 自动上传失败: {}", clip.id, exc)
     return clip

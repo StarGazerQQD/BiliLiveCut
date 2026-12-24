@@ -7,13 +7,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
 import uuid
 import zipfile
 from pathlib import Path
 from typing import Any
 
-from blc_portable.atomic_fs import replace_with_retry
+from blc_portable.atomic_fs import replace_with_retry, rmtree_with_retry
 
 
 def compute_payload_hash(zip_path: Path) -> str:
@@ -172,9 +171,9 @@ def install_from_payload(
                 if previous_saved:
                     replace_with_retry(backup, release_dir)
             elif previous_saved:
-                shutil.rmtree(backup)
-            if staging.exists():
-                shutil.rmtree(staging)
+                rmtree_with_retry(backup)
+            if not activated:
+                rmtree_with_retry(staging)
 
     print(f"  Release installed: {release_dir}")
     return release_dir

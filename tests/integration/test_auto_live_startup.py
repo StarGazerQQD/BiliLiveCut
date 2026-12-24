@@ -91,10 +91,10 @@ async def test_live_detection_starts_recording_and_respects_analysis_switch(
         return httpx.Response(200, json={"code": 0, "data": data}, request=request)
 
     class TransportClient(BilibiliLiveClient):
-        async def __aenter__(self) -> TransportClient:
-            await self._client.aclose()
-            self._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-            return self
+        def __init__(self, cookie: str = "", timeout: float = 10.0) -> None:
+            # 直接接入测试传输，避免每次请求前创建并关闭真实网络客户端。
+            assert not cookie
+            self._client = httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=timeout)
 
     monkeypatch.setattr("app.sources.bilibili.source.BilibiliLiveClient", TransportClient)
     monkeypatch.setattr("app.sources.bilibili.source.get_bilibili_cookie", lambda: "")
@@ -114,17 +114,23 @@ async def test_live_detection_starts_recording_and_respects_analysis_switch(
         live_status = 1
         if auto_record:
             await bili_live_feed.send(LiveStatus.LIVE)
+            recorder = manager._recorders[db_id]
             async with asyncio.timeout(3):
-                while True:
-                    with get_session() as db:
-                        segment = db.exec(select(RawSegment)).first()
-                        queued = db.exec(select(SegmentTask)).first()
-                    if segment is not None and (not auto_analyze or queued is not None):
-                        break
+                # 录制器在首段提交后推进序号，启动和等待媒体期间不占用事件循环查库。
+                while not recorder._seq:
                     assert manager.is_running(db_id), manager.status(db_id)
                     await asyncio.sleep(0.05)
+                with get_session() as db:
+                    segment = db.exec(select(RawSegment)).one()
+                if auto_analyze:
+                    while True:
+                        with get_session() as db:
+                            queued = db.exec(select(SegmentTask).where(SegmentTask.segment_id == segment.id)).first()
+                        if queued is not None:
+                            break
+                        assert manager.is_running(db_id), manager.status(db_id)
+                        await asyncio.sleep(0.05)
             assert manager.is_running(db_id)
-            recorder = manager._recorders[db_id]
             if recorder.on_segment is not None:
                 await recorder.on_segment(segment)
             await bili_live_feed.send(LiveStatus.LIVE)

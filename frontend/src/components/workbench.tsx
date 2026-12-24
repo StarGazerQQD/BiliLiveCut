@@ -323,6 +323,13 @@ export interface FieldSpec {
   options?: { label: string; value: string | number }[];
 }
 
+function fieldText(field: FieldSpec, value: unknown) {
+  if (field.type === "lines" && Array.isArray(value)) return value.join("\n");
+  if (value !== null && typeof value === "object")
+    return JSON.stringify(value, null, 2);
+  return String(value ?? "");
+}
+
 export function FormField({
   field,
   value,
@@ -395,13 +402,7 @@ export function FormField({
       ) : ["textarea", "json", "lines"].includes(field.type || "") ? (
         <Textarea
           id={id}
-          value={
-            value !== null && typeof value === "object"
-              ? field.type === "lines" && Array.isArray(value)
-                ? value.join("\n")
-                : JSON.stringify(value, null, 2)
-              : String(value ?? "")
-          }
+          value={fieldText(field, value)}
           onChange={(e) => onChange(e.target.value)}
           rows={field.type === "json" ? 6 : 3}
           disabled={inputDisabled}
@@ -504,6 +505,7 @@ export function FormDialog({
   submit = "保存修改",
   onSaved,
   revisionText,
+  changedOnly = false,
 }: {
   id: string;
   title: string;
@@ -515,21 +517,58 @@ export function FormDialog({
   submit?: string;
   onSaved?: () => void;
   revisionText?: string;
+  changedOnly?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const draft = useDraft<Row>(id, initial);
+  const draft = useDraft<Row>(id, {});
+  const [secrets, setSecrets] = useState<Row>({});
+  const values = { ...initial, ...draft.value, ...secrets };
+  function change(field: FieldSpec, next: unknown) {
+    const key = field.name;
+    if (field.type === "password") {
+      setSecrets((previous) => ({ ...previous, [key]: next }));
+      return;
+    }
+    const changes = { ...draft.value };
+    const original = initial[key];
+    if (
+      field.type === "boolean"
+        ? next === !!original
+        : next === fieldText(field, original)
+    ) {
+      delete changes[key];
+    } else {
+      changes[key] = next;
+    }
+    if (revisionText !== undefined) {
+      // 校正必须携带首次编辑时的修订号，直到用户主动核对新版本。
+      delete changes.expected_revision;
+      if (Object.keys(changes).length)
+        changes.expected_revision = values.expected_revision;
+    }
+    if (Object.keys(changes).length) draft.update(changes);
+    else draft.reset();
+  }
+  function discard() {
+    draft.reset();
+    setSecrets({});
+    setError("");
+  }
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy(true);
     setError("");
     try {
-      const result = await onSubmit(
-        serializeFields(draft.value, fields),
-        draft.value,
-      );
-      draft.reset();
+      const submitted = changedOnly
+        ? fields.filter(
+            ({ name }) =>
+              Object.hasOwn(draft.value, name) || Object.hasOwn(secrets, name),
+          )
+        : fields;
+      const result = await onSubmit(serializeFields(values, submitted), values);
+      discard();
       if (!acceptedJobId(result))
         toast.success(submit === "保存修改" ? "修改已保存" : "请求已提交");
       setOpen(false);
@@ -546,7 +585,12 @@ export function FormDialog({
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!busy) setOpen(next);
+        if (busy) return;
+        if (!next) {
+          setSecrets({});
+          setError("");
+        }
+        setOpen(next);
       }}
     >
       <DialogTrigger asChild>{trigger}</DialogTrigger>
@@ -561,10 +605,8 @@ export function FormDialog({
               <FormField
                 key={field.name}
                 field={field}
-                value={draft.value[field.name]}
-                onChange={(next) =>
-                  draft.update({ ...draft.value, [field.name]: next })
-                }
+                value={values[field.name]}
+                onChange={(next) => change(field, next)}
               />
             ))}
           </fieldset>
@@ -600,10 +642,7 @@ export function FormDialog({
               type="button"
               variant="ghost"
               disabled={busy}
-              onClick={() => {
-                draft.reset();
-                setError("");
-              }}
+              onClick={discard}
             >
               放弃修改
             </Button>

@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from loguru import logger
 from sqlmodel import Session, select
 
+from app.clipping.drafts import is_collection_clip
 from app.db.entities import (
     CandidateStatus,
     ClipStatus,
@@ -21,6 +22,7 @@ from app.db.entities import (
     UploadTask,
 )
 from app.pipeline.stage_result import request_cancellation
+from app.publishing.state_machine import UNCERTAIN_UPLOAD_STATUSES
 
 
 def publication_protected(db: Session, clip: FinalClip) -> bool:
@@ -44,7 +46,7 @@ def publication_protected(db: Session, clip: FinalClip) -> bool:
         select(UploadTask.id).where(
             UploadTask.clip_id == clip.id,
             UploadTask.uploader != "manual",
-            UploadTask.status.in_(["preparing", "uploading", "success", UploadStatus.RECONCILIATION_REQUIRED]),
+            UploadTask.status.in_(["preparing", "uploading", "success", *UNCERTAIN_UPLOAD_STATUSES]),
         )
     ).first()
     return upload is not None
@@ -97,7 +99,7 @@ def reject_candidate_and_outputs(
         cancelled_tasks += 1
 
     rejected_clips = 0
-    clips = db.exec(select(FinalClip).where(FinalClip.candidate_id == candidate_id)).all()
+    clips = db.exec(select(FinalClip).where(FinalClip.candidate_id == candidate_id, ~is_collection_clip())).all()
     for clip in clips:
         if clip.status in {ClipStatus.PUBLISHED, ClipStatus.REJECTED} or publication_protected(db, clip):
             continue

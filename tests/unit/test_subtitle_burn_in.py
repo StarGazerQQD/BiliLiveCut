@@ -23,6 +23,7 @@ from app.clipping.core import (
     render_clip_to_file,
 )
 from app.clipping.models import ClipOptions
+from app.clipping.subtitles import styled_subtitles
 from app.core.config import settings
 from app.core.paths import resolve_storage_path
 from app.db.entities import (
@@ -34,11 +35,47 @@ from app.db.entities import (
     IntroTemplate,
     RawSegment,
     RecordingSession,
+    SubtitleTemplate,
     Transcript,
 )
 from app.db.session import get_session
 
 _HAS_FFMPEG = shutil.which(settings.ffmpeg_path) is not None
+
+
+def test_styled_subtitles_keep_columns_and_treat_transcript_as_plain_text() -> None:
+    template = SubtitleTemplate(
+        name="test",
+        font_size=29,
+        primary_color="&H00AAFFFF",
+        bold=-1,
+        italic=-1,
+        underline=-1,
+        strikeout=-1,
+        scale_x=90,
+        scale_y=110,
+        spacing=3,
+        angle=12.5,
+        border_style=3,
+        outline=1.5,
+        shadow=3.5,
+        alignment=9,
+        margin_l=7,
+        margin_r=8,
+        margin_v=9,
+        encoding=134,
+        raw_style_line="Style: untrusted",
+    )
+    text = "{\\an1}A\\N\nDialogue: injected" + "B" * 150
+    ass = styled_subtitles(template, [(0, 0.1, text)], 0.5, "Example")
+    assert (
+        "Style: Default,Example,29,&H00AAFFFF,&H000000FF,&H00000000,&H80000000,-1,-1,-1,-1,90,110,3,12.5,3,1.5,3.5,9,7,8,9,134"
+        in ass
+    )
+    assert "untrusted" not in ass and "\\" not in ass and "{" not in ass
+    assert ass.count("\nDialogue:") == 1 and "0:00:00.50" in ass and "B" * 150 in ass
+    with pytest.raises(ValueError, match="字体"):
+        styled_subtitles(template, [(0, 1, "text")], 1, "Bad\n[Events]")
 
 
 def test_dense_estimated_subtitles_do_not_overlap_or_extend_past_clip(temp_db: None) -> None:
@@ -257,14 +294,15 @@ def test_burn_in_survives_nonzero_cross_segment_cut_and_special_path(
 
 @pytest.mark.skipif(not _HAS_FFMPEG, reason="需要 FFmpeg")
 @pytest.mark.parametrize(
-    "transcript_mode,with_intro,with_outro",
+    "transcript_mode,with_intro,with_outro,styled",
     [
-        ("words", False, False),
-        ("absent", False, False),
-        ("silent", False, False),
-        ("words", True, False),
-        ("words", False, True),
-        ("words", True, True),
+        ("words", False, False, False),
+        ("absent", False, False, False),
+        ("silent", False, False, False),
+        ("words", True, False, False),
+        ("words", False, True, False),
+        ("words", True, True, False),
+        ("words", True, True, True),
     ],
 )
 def test_clean_main_and_subtitled_counterpart_share_covering_segments(
@@ -274,6 +312,7 @@ def test_clean_main_and_subtitled_counterpart_share_covering_segments(
     transcript_mode: str,
     with_intro: bool,
     with_outro: bool,
+    styled: bool,
 ) -> None:
     monkeypatch.setattr(settings, "clip_loudnorm", False)
     monkeypatch.setattr(settings, "clip_remove_silence", False)
@@ -281,6 +320,18 @@ def test_clean_main_and_subtitled_counterpart_share_covering_segments(
     _make_black_ts(source, 4)
     base = datetime(2026, 10, 8, tzinfo=UTC)
     with get_session() as db:
+        if styled:
+            db.add(
+                SubtitleTemplate(
+                    name="top",
+                    is_default=True,
+                    font_name="Arial",
+                    font_size=32,
+                    alignment=8,
+                    play_res_x=320,
+                    play_res_y=240,
+                )
+            )
         if with_intro or with_outro:
             db.add(
                 IntroTemplate(
@@ -344,7 +395,8 @@ def test_clean_main_and_subtitled_counterpart_share_covering_segments(
 
     def capture(progress: int, _message: str) -> None:
         if progress == 65:
-            subtitles.extend(path.read_text(encoding="utf-8") for path in tmp_path.glob("blc_clip_*/sub.srt"))
+            name = "sub.ass" if styled else "sub.srt"
+            subtitles.extend(path.read_text(encoding="utf-8") for path in tmp_path.glob(f"blc_clip_*/{name}"))
 
     clip = produce_clip(
         candidate_id, ClipOptions(loudnorm=False, subtitle=False, preset="ultrafast"), progress_callback=capture
@@ -372,8 +424,37 @@ def test_clean_main_and_subtitled_counterpart_share_covering_segments(
         counterpart_path = resolve_storage_path(counterpart.file_path)
         assert counterpart_path.is_file()
         assert _bright_pixels(counterpart_path, at_s) > 20
+        if styled:
+            pixels = _gray_frame(counterpart_path, at_s)
+            assert max(pixels[: 320 * 120]) > 150 and max(pixels[320 * 120 :]) < 150
         duration = 2 + int(with_intro) + int(with_outro)
         assert counterpart.duration_s == pytest.approx(duration, abs=0.15)
+        if with_intro and not with_outro:
+            # 25 帧片头接 30 帧正文，逐个复核实际展示时间，不能靠补音或复制尾帧通过。
+            outputs = [clip_path, *(resolve_storage_path(v.file_path) for v in db.exec(select(ClipVariant)).all())]
+            for path in outputs:
+                packets = subprocess.run(
+                    [
+                        settings.ffprobe_path,
+                        "-v",
+                        "error",
+                        "-select_streams",
+                        "v:0",
+                        "-show_entries",
+                        "packet=pts_time:stream=duration",
+                        "-of",
+                        "json",
+                        str(path),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    timeout=30,
+                )
+                probe = json.loads(packets.stdout)
+                times = sorted(float(row["pts_time"]) for row in probe["packets"])
+                expected = [i / 25 for i in range(25)] + [1 + i / 15 for i in range(30)]
+                assert times == pytest.approx(expected, abs=0.001)
+                assert float(probe["streams"][0]["duration"]) >= 2.9
         if with_outro:
             assert _bright_pixels(counterpart_path, duration - 0.5) > 20
             # 48 像素字号的片尾在 4:3 成片上仍应清晰，避免先画到宽屏卡片再整体缩小。
@@ -393,6 +474,9 @@ def test_clean_main_and_subtitled_counterpart_share_covering_segments(
         assert result["duration_s"] == pytest.approx(duration, abs=0.15)
         assert result["peak_rel"] == pytest.approx(1 + int(with_intro), abs=0.1)
         assert _bright_pixels(output, at_s) > 20
+        if styled:
+            pixels = _gray_frame(output, at_s)
+            assert max(pixels[: 320 * 120]) > 150 and max(pixels[320 * 120 :]) < 150
         if with_outro:
             assert _bright_pixels(output, duration - 0.5) > 20
 

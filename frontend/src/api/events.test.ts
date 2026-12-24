@@ -17,6 +17,7 @@ function fixture() {
     signal: controller.signal,
     headers: () => ({ Authorization: "Basic private-header" }),
     pausedUntil: () => 0,
+    rateLimited: vi.fn(),
     refresh: vi.fn(),
     expired: vi.fn(),
   };
@@ -51,7 +52,11 @@ it("parses split frames, deduplicates notifications and resumes with a header", 
   const task = watchEvents(callbacks);
   await vi.advanceTimersByTimeAsync(1100);
   await task;
-  expect(callbacks.refresh).toHaveBeenCalledTimes(5);
+  // 两次重同步与一次新通知，连接尝试和重复游标均不请求刷新。
+  expect(callbacks.refresh).toHaveBeenCalledTimes(3);
+  expect(callbacks.refresh).toHaveBeenNthCalledWith(1);
+  expect(callbacks.refresh).toHaveBeenNthCalledWith(2, ["state"]);
+  expect(callbacks.refresh).toHaveBeenNthCalledWith(3);
   expect(fetch.mock.calls[1][0]).toBe("/api/events");
   expect(fetch.mock.calls[1][1].headers).toMatchObject({
     "Last-Event-ID": `${epoch}:1`,
@@ -78,12 +83,16 @@ it.each([
   const task = watchEvents(callbacks);
   await vi.advanceTimersByTimeAsync(1100);
   await task;
-  expect(callbacks.refresh).toHaveBeenCalledTimes(4);
+  expect(callbacks.refresh).toHaveBeenCalledTimes(2);
   expect(fetch.mock.calls[1][1].headers).not.toHaveProperty("Last-Event-ID");
 });
 
 it("honors Retry-After and cancels retry timers on logout", async () => {
   const { callbacks, controller } = fixture();
+  const { api, getPauseUntil, pauseRequests } = await import("./client");
+  callbacks.pausedUntil = getPauseUntil;
+  callbacks.rateLimited = (value) => pauseRequests(value, 30);
+  const start = Date.now();
   const fetch = vi
     .fn()
     .mockResolvedValue(
@@ -92,6 +101,9 @@ it("honors Retry-After and cancels retry timers on logout", async () => {
   vi.stubGlobal("fetch", fetch);
   const task = watchEvents(callbacks);
   await vi.advanceTimersByTimeAsync(29000);
+  expect(getPauseUntil()).toBe(start + 30000);
+  await expect(api("/api/dashboard")).rejects.toMatchObject({ status: 429 });
+  expect(callbacks.refresh).not.toHaveBeenCalled();
   expect(fetch).toHaveBeenCalledOnce();
   controller.abort();
   await task;
@@ -116,7 +128,7 @@ it("server revocation ends the subscription without retrying or replaying mutati
   await task;
   expect(callbacks.expired).toHaveBeenCalledOnce();
   expect(fetch).toHaveBeenCalledOnce();
-  expect(callbacks.refresh).toHaveBeenCalledTimes(2);
+  expect(callbacks.refresh).toHaveBeenCalledOnce();
   expect(eventsConnected()).toBe(false);
 });
 
@@ -141,7 +153,7 @@ it("stalled fetches are aborted and API rate limits delay subscription requests"
   await vi.advanceTimersByTimeAsync(25002);
   expect(fetch).toHaveBeenCalledOnce();
   expect(fetch.mock.calls[0][1].signal?.aborted).toBe(true);
-  expect(callbacks.refresh).toHaveBeenCalledTimes(2);
+  expect(callbacks.refresh).toHaveBeenCalledOnce();
   controller.abort();
   await task;
   expect(vi.getTimerCount()).toBe(0);

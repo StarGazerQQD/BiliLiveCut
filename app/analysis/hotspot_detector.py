@@ -9,7 +9,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 from loguru import logger
@@ -24,9 +24,11 @@ from app.accelerators.dispatcher import (
     text_novelty,
 )
 from app.analysis.keywords import match_keywords
-from app.analysis.room_config import room_highlight_keywords
+from app.analysis.room_config import apply_aliases, load_room_config
 from app.analysis.timeline import datetime_epoch
+from app.analysis.transcript_windows import _join_word_tokens, extract_transcript_window
 from app.analysis.transcription.quality import assess_transcript_quality
+from app.analysis.transcription.timing import stored_sentences
 from app.core.config import settings
 from app.db.entities import Danmaku, DanmakuType, LiveRoom, RawSegment, RecordingSession, Transcript
 from app.db.session import get_session
@@ -582,7 +584,9 @@ def _segment_signal_buckets(
         transcript = db.exec(select(Transcript).where(Transcript.segment_id == segment_id)).first()
         recording = db.get(RecordingSession, segment.session_id)
         room = db.get(LiveRoom, recording.room_id) if recording is not None else None
-        keywords = room_highlight_keywords(room)
+        room_config = load_room_config(room)
+        keywords = cast(list[str], room_config["highlight_keywords"])
+        aliases = cast(dict[str, str], room_config["aliases"])
         from app.analysis.source_policy import load_danmaku_coverage
 
         coverage = load_danmaku_coverage(db, segment.session_id)
@@ -622,6 +626,7 @@ def _segment_signal_buckets(
             end_ts=bucket_end,
             previous_audio_mean=previous_audio_mean,
             keywords=keywords,
+            aliases=aliases,
         )
         previous_audio_mean = bucket.audio_rms_mean
         buckets.append(bucket)
@@ -656,8 +661,8 @@ class _BucketBuilder:
         self.danmaku_users: set[str] = set()
         self.danmaku_texts: list[str] = []
         self.audio_values: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None
-        self.asr_available = False
-        self.asr_words: list[str] = []
+        self.asr_tokens: list[dict[str, object]] = []
+        self.speech_units = 0.0
         self.sensevoice_available = False
         self.sensevoice: list[tuple[str, float]] = []
 
@@ -667,6 +672,7 @@ class _BucketBuilder:
         start_ts: datetime,
         end_ts: datetime,
         previous_audio_mean: float | None,
+        aliases: dict[str, str] | None = None,
         keywords: Sequence[str] = (),
     ) -> SignalBucket:
         """冻结为只读信号桶并计算桶内派生特征。"""
@@ -693,10 +699,11 @@ class _BucketBuilder:
             if audio_mean is not None and previous_audio_mean is not None
             else (0.0 if audio_mean is not None else None)
         )
-        asr_text = "".join(self.asr_words) if self.asr_available else None
-        keyword_score = match_keywords(asr_text, keywords)[0] if asr_text else (0.0 if self.asr_available else None)
+        self.asr_tokens.sort(key=lambda token: float(token["start"]))
+        asr_text = apply_aliases(_join_word_tokens(self.asr_tokens), aliases or {}) if self.asr_tokens else None
+        keyword_score = match_keywords(asr_text, keywords)[0] if asr_text else None
         duration_s = max(1e-6, datetime_epoch(end_ts) - datetime_epoch(start_ts))
-        speech_rate = len(self.asr_words) / duration_s if self.asr_available else None
+        speech_rate = self.speech_units / duration_s if self.speech_units else None
         sensevoice_intensity = (
             max((score for _event, score in self.sensevoice), default=0.0) if self.sensevoice_available else None
         )
@@ -780,28 +787,49 @@ def _fill_transcript(
     duration_s: float,
     bucket_s: float,
 ) -> None:
-    if transcript is None or transcript.words_json is None or not _transcript_semantic_usable(transcript):
+    if transcript is None or not _transcript_semantic_usable(transcript) or duration_s <= 0:
         return
+    sentences = stored_sentences(transcript.auxiliary_json)
     try:
-        words = json.loads(transcript.words_json)
-    except (json.JSONDecodeError, TypeError):
-        return
-    if not isinstance(words, list):
-        return
-    for builder in builders:
-        builder.asr_available = True
-    for raw in words:
-        if not isinstance(raw, dict):
+        window = extract_transcript_window(
+            transcript.final_text or "",
+            transcript.words_json,
+            start_s=0,
+            end_s=duration_s,
+            duration_s=duration_s,
+            sentences=sentences,
+            whole_words_only=True,
+        )
+    except (ValueError, OverflowError) as exc:
+        logger.warning(
+            "热点词时间戳无效，仅使用有效句段 segment={} error={}", transcript.segment_id, type(exc).__name__
+        )
+        words = []
+    else:
+        words, sentences = window.words, window.sentences
+    for word in words:
+        if not str(word["w"]).strip():
             continue
-        word = str(raw.get("w", "")).strip()
-        try:
-            start_s = float(raw.get("start", 0.0))
-            end_s = float(raw.get("end", start_s))
-        except (TypeError, ValueError):
+        middle = (float(word["start"]) + float(word["end"])) / 2
+        index = _bucket_index(middle, duration_s, bucket_s, len(builders))
+        if index is not None:
+            builders[index].asr_tokens.append(word)
+            builders[index].speech_units += 1
+
+    for sentence in sentences:
+        start, end = sentence["start"], sentence["end"]
+        if end > duration_s:
             continue
-        index = _bucket_index((start_s + end_s) / 2.0, duration_s, bucket_s, len(builders))
-        if index is not None and word:
-            builders[index].asr_words.append(word)
+        index = _bucket_index((start + end) / 2, duration_s, bucket_s, len(builders))
+        if index is None:
+            continue
+        # 整句只贡献一次语义，估计语速按交叠时长分配，不推测单词位置。
+        text = sentence["text"].strip()
+        builders[index].asr_tokens.append({"w": text, "start": start, "end": end})
+        units = len(re.findall(r"[a-zA-Z0-9]+|[^\W_]", text))
+        for i in range(int(start // bucket_s), min(len(builders), math.ceil(end / bucket_s))):
+            overlap = min(end, (i + 1) * bucket_s) - max(start, i * bucket_s)
+            builders[i].speech_units += units * max(0.0, overlap) / (end - start)
 
 
 def _transcript_semantic_usable(transcript: Transcript) -> bool:

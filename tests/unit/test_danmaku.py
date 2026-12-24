@@ -123,43 +123,74 @@ async def test_logged_access_uses_cookie_and_cookie_uid(monkeypatch: MonkeyPatch
 
 
 @pytest.mark.asyncio
-async def test_anonymous_connection_stays_active_during_timed_login_retry(monkeypatch: MonkeyPatch) -> None:
-    """匿名连接应持续工作，到达重试时间且登录恢复后才切换。"""
-    client = DanmakuClient(
-        room_id=23771139,
-        session_id=4,
-        cookie="SESSDATA=valid; DedeUserID=456",
-        login_retry_max_attempts=5,
-        login_retry_interval_s=0.01,
-    )
-    client._login_failures = 1  # noqa: SLF001
-    client._next_login_retry_at = time.monotonic()  # noqa: SLF001
-    anonymous = DanmakuAccess(DanmakuServer("anonymous", []), uid=0, uses_cookie=False)
-    logged = DanmakuAccess(DanmakuServer("logged", []), uid=456, uses_cookie=True)
-    anonymous_started = asyncio.Event()
-    anonymous_cancelled = False
+@pytest.mark.parametrize("in_flight", [False, True])
+async def test_anonymous_connection_stays_active_during_timed_login_retry(
+    monkeypatch: MonkeyPatch, in_flight: bool
+) -> None:
+    """真实双连接在登录鉴权前仍收匿名事件，切换后只处理一次合并首帧。"""
+    import websockets
+    from websockets.asyncio.server import ServerConnection
 
-    async def consume(access: DanmakuAccess) -> None:
-        nonlocal anonymous_cancelled
-        assert access is anonymous
-        anonymous_started.set()
-        try:
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            anonymous_cancelled = True
-            raise
+    from app.plugins.live_source import DanmakuStatus, LiveStatus, RoomSnapshot
+    from app.sources.bilibili.client import BilibiliLiveClient
+    from app.sources.bilibili.danmaku import OP_MESSAGE
+    from app.sources.bilibili.live_events import BilibiliLiveEvents
 
-    async def retry_logged() -> DanmakuAccess:
-        await anonymous_started.wait()
-        return logged
+    states: list[DanmakuStatus] = []
+    events: list[LiveStatus] = []
+    uids: list[int] = []
+    login_started = asyncio.Event()
+    delivered = asyncio.Event()
+    retired = asyncio.Event()
 
-    monkeypatch.setattr(client, "_connect_and_consume", consume)
-    monkeypatch.setattr(client, "_try_logged_access", retry_logged)
+    async def emit(snapshot: RoomSnapshot) -> None:
+        if snapshot.status == LiveStatus.LIVE:
+            delivered.set()
+            if in_flight:
+                # 登录鉴权成功时，最后一条匿名事件仍在等待下游处理。
+                async with asyncio.timeout(2):
+                    while not client._using_cookie:
+                        await asyncio.sleep(0.001)
+        else:
+            client.stop()
+        events.append(snapshot.status)
 
-    replacement = await asyncio.wait_for(client._consume_access(anonymous), timeout=1)  # noqa: SLF001
+    async def state(status: DanmakuStatus) -> None:
+        states.append(status)
 
-    assert replacement is logged
-    assert anonymous_cancelled is True
+    async def server_info(self: BilibiliLiveClient, room_id: int) -> DanmakuServer:
+        return DanmakuServer("logged", [])
+
+    async def serve(ws: ServerConnection) -> None:
+        _, _, body = next(_iter_raw(await ws.recv()))
+        uid = json.loads(body)["uid"]
+        uids.append(uid)
+        accepted = encode_packet(OP_AUTH_REPLY, b'{"code":0}')
+        if uid == 0:
+            await ws.send(accepted)
+            await asyncio.wait_for(login_started.wait(), 2)
+            await ws.send(encode_packet(OP_MESSAGE, b'{"cmd":"LIVE","live_time":1700000000}'))
+            await ws.wait_closed()
+            retired.set()
+        else:
+            login_started.set()
+            await asyncio.wait_for(delivered.wait(), 2)
+            assert not retired.is_set()
+            await ws.send(accepted + encode_packet(OP_MESSAGE, b'{"cmd":"PREPARING","roomid":123}'))
+            await ws.wait_closed()
+
+    client = BilibiliLiveEvents(123, "DedeUserID=456; SESSDATA=valid", emit, state)
+    client._next_login_retry_at = time.monotonic() + 0.05
+    monkeypatch.setattr(BilibiliLiveClient, "get_danmaku_server", server_info)
+    real_connect = websockets.connect
+    async with websockets.serve(serve, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        monkeypatch.setattr(websockets, "connect", lambda uri, **kw: real_connect(f"ws://127.0.0.1:{port}", **kw))
+        anonymous = DanmakuAccess(DanmakuServer("anonymous", []), uid=0, uses_cookie=False)
+        await asyncio.wait_for(client._consume_access(anonymous), 5)
+    assert sorted(uids) == [0, 456] and retired.is_set()
+    assert events == [LiveStatus.LIVE, LiveStatus.OFFLINE]
+    assert states == [DanmakuStatus.AVAILABLE, DanmakuStatus.AVAILABLE, DanmakuStatus.CONNECTING]
 
 
 @pytest.mark.asyncio

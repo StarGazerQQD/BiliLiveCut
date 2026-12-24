@@ -107,7 +107,7 @@ def test_payload_failure_cannot_validate_old_portable_artifacts(
     monkeypatch.setattr(ci_gate, "_pytest", lambda path, **kwargs: suites.append(path) or True)
     monkeypatch.setattr(sys, "argv", ["ci_gate.py", "--skip-audit"])
     assert ci_gate.main() == 1
-    assert suites == ["tests/"]
+    assert suites == ["tests/integration/test_wheel_frontend.py", "tests/"]
     assert "refusing to test stale artifacts" in capsys.readouterr().out
 
 

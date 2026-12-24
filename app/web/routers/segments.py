@@ -12,15 +12,16 @@ from starlette.background import BackgroundTask
 
 from app.analysis.editorial_samples import SampleSplit, assign, split_for
 from app.web.contracts import (
-    ApiContractModel,
     DanmakuOverviewResponse,
     RecordingSessionItem,
     RetranscribeResponse,
     SessionActionRequestedResponse,
     SessionHistoryItem,
+    SessionTimelineItem,
     SessionTitlesResponse,
     TranscriptCorrectionResponse,
     TranscriptItem,
+    UnlinkedSessionHistoryItem,
 )
 from app.web.editorial_contracts import EditorialTimelineResponse
 from app.web.media_response import MediaFileResponse
@@ -76,7 +77,7 @@ def get_recording() -> list[dict[str, Any]]:
     return rooms_service.recording_status()
 
 
-@router.get("/sessions/timeline", response_model=list[ApiContractModel])
+@router.get("/sessions/timeline", response_model=list[SessionTimelineItem])
 def get_session_timelines(
     limit: int = 30, room_db_id: int | None = None, session_id: int | None = None
 ) -> list[dict[str, Any]]:
@@ -86,7 +87,7 @@ def get_session_timelines(
     return list_session_timelines(limit=limit, room_db_id=room_db_id, session_id=session_id)
 
 
-@router.get("/sessions/history", response_model=list[SessionHistoryItem])
+@router.get("/sessions/history", response_model=list[SessionHistoryItem | UnlinkedSessionHistoryItem])
 def get_session_history(
     limit: int | None = Query(default=None, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
@@ -110,10 +111,12 @@ def get_session_timeline(session_id: int, include_rejected: bool = False) -> dic
 
 
 @router.post("/sessions/{session_id}/open-storage-directory")
-def open_session_storage_directory(session_id: int, kind: DirectoryKind | None = None) -> SessionDirectories:
-    """打开唯一可用位置，或返回本场次的目录供选择。"""
+def open_session_storage_directory(
+    request: Request, session_id: int, kind: DirectoryKind | None = None
+) -> SessionDirectories:
+    """返回场次目录，仅本机控制台可请求打开所选位置。"""
     try:
-        return session_directories(session_id, kind)
+        return session_directories(session_id, kind, allow_desktop=getattr(request.state, "allow_desktop", False))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

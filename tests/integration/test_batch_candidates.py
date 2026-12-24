@@ -29,6 +29,48 @@ def _candidate(cid: int) -> HighlightCandidate:
     )
 
 
+@pytest.mark.parametrize(
+    ("path", "payload", "expected"),
+    [
+        ("/api/candidates/99/approve", None, 404),
+        ("/api/candidates/batch", {"action": "approve", "candidate_ids": [99]}, 200),
+        ("/api/sessions/99/cluster", None, 404),
+        ("/collection/api/99/render", {"event_ids": [1]}, 404),
+        ("/collection/api/99/copywriter", None, 404),
+    ],
+)
+def test_job_preflight_queries_run_off_event_loop(
+    temp_db: None, path: str, payload: dict[str, object] | None, expected: int
+) -> None:
+    import asyncio
+
+    from app.db.session import engine
+    from app.web.main import app
+
+    observations: list[bool] = []
+
+    def observe(statement: str, **_kwargs: object) -> None:
+        if not statement.lstrip().upper().startswith("SELECT"):
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            observations.append(False)
+        else:
+            observations.append(True)
+
+    with closing(TestClient(app)) as client:
+        event.listen(engine, "before_cursor_execute", observe, named=True)
+        try:
+            response = client.post(path, json=payload)
+        finally:
+            event.remove(engine, "before_cursor_execute", observe)
+    assert response.status_code == expected
+    if expected == 200:
+        assert response.json()["failed"][0]["candidate_id"] == 99
+    assert observations and not any(observations)
+
+
 def test_approval_without_event_reports_conflict_before_enqueuing(temp_db: None) -> None:
     from app.web.main import app
 

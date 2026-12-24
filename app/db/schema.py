@@ -49,9 +49,15 @@ def _get_settings():
 CURRENT_SCHEMA_VERSION = 7
 SCHEMA_V6_FINGERPRINT = "6e4a6f1ccec875bba432b620f38d87444ee98d0d44d61a39cb113486def71525"
 FTS5_VIRTUAL_TABLE = "fts_search_index"
+_FTS_MAP = "fts_doc_rowid"
+_MAP_DEFINITION = f"""{_FTS_MAP}(
+    doc_type TEXT NOT NULL, source_key TEXT NOT NULL, fts_rowid INTEGER NOT NULL,
+    PRIMARY KEY(doc_type, source_key)
+) WITHOUT ROWID"""
 _MANAGED_FTS_TABLES = frozenset(
     {
         FTS5_VIRTUAL_TABLE,
+        _FTS_MAP,
         f"{FTS5_VIRTUAL_TABLE}_data",
         f"{FTS5_VIRTUAL_TABLE}_idx",
         f"{FTS5_VIRTUAL_TABLE}_content",
@@ -79,15 +85,72 @@ _INDEX_TRANSCRIPTS = f"""INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, 
     FROM transcripts t JOIN raw_segments s ON s.id = t.segment_id WHERE coalesce(t.final_text, '') != ''"""
 _INDEX_KNOWLEDGE = f"""INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
     SELECT 'knowledge', key, '',
-           coalesce(json_extract(value, '$.statement.topic'), json_extract(value, '$.title'), '') || ' ' ||
-           coalesce(json_extract(value, '$.summary'), '') || ' ' ||
-           coalesce(json_extract(value, '$.statement.body'), json_extract(value, '$.body'), ''),
+           coalesce(json_extract(value, '$.statement.topic'), json_extract(value, '$.title'), '') || char(10) ||
+           coalesce(json_extract(value, '$.summary'), '') || char(10) ||
+           coalesce(json_extract(value, '$.statement.body'), json_extract(value, '$.body'), '') || char(10) ||
+           coalesce(json_extract(value, '$.statement.vocabulary.term'), '') || char(10) ||
+           coalesce(json_extract(value, '$.statement.vocabulary.variant'), ''),
            coalesce(json_extract(value, '$.actor'), '')
       FROM app_settings WHERE key GLOB 'knowledge:v1:revision:*'"""
 
 
-def _upgrade_fts_triggers() -> None:
-    """只对已经通过版本校验的旧 v7 库重建受影响的索引分区。"""
+_MAP_ROWS = f"""INSERT INTO {_FTS_MAP}(doc_type, source_key, fts_rowid)
+    SELECT doc_type, source_key, rowid FROM {FTS5_VIRTUAL_TABLE}"""
+# 来源主键和 transcripts.segment_id 均唯一。无正文时前一条语句插入零行，不能沿用旧行号。
+_MAP_INSERT = f"{_MAP_ROWS} WHERE rowid = last_insert_rowid() AND changes() = 1"
+
+
+def _delete_fts(kind: str, key: str = "CAST(old.id AS TEXT)") -> str:
+    """仅使用触发器定义中的固定表达式，按复合主键定位并核对文档身份。"""
+    identity = f"doc_type = '{kind}' AND source_key = {key}"
+    return f"""DELETE FROM {FTS5_VIRTUAL_TABLE}
+        WHERE rowid = (SELECT fts_rowid FROM {_FTS_MAP} WHERE {identity}) AND {identity};
+        DELETE FROM {_FTS_MAP} WHERE {identity};"""
+
+
+_DELETE_SEGMENT_FTS = _delete_fts("transcript", "(SELECT CAST(id AS TEXT) FROM transcripts WHERE segment_id = old.id)")
+
+
+def _rebuild_fts_partition(conn: Connection, kind: str, insert: str) -> int:
+    conn.exec_driver_sql(f"DELETE FROM {_FTS_MAP} WHERE doc_type = ?", (kind,))
+    conn.exec_driver_sql(f"DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = ?", (kind,))
+    conn.exec_driver_sql(insert)
+    conn.exec_driver_sql(f"{_MAP_ROWS} WHERE doc_type = ?", (kind,))
+    return conn.exec_driver_sql("SELECT changes()").scalar_one()
+
+
+def rebuild_knowledge_index(conn: Connection) -> int:
+    """在调用方事务内重建共享知识库索引，其他文档分区保持不变。"""
+    if not conn.connection.driver_connection.in_transaction:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+    return _rebuild_fts_partition(conn, "knowledge", _INDEX_KNOWLEDGE)
+
+
+def _snapshot_database(conn: Connection, path: Path, destination: Path) -> None:
+    """持有写锁时从独立读连接备份已提交状态，校验通过后才公开快照。"""
+    try:
+        main = conn.exec_driver_sql("SELECT file FROM pragma_database_list WHERE name='main'").scalar_one()
+        if not main or path.is_symlink() or not path.is_file() or not path.samefile(main):
+            raise RuntimeError("数据库文件身份不符，无法备份，已停止升级")
+        with TemporaryDirectory(dir=path.parent) as staging:
+            candidate = Path(staging) / destination.name
+            candidate.touch(mode=0o600, exist_ok=False)
+            uri = path.resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True)) as source, closing(sqlite3.connect(candidate)) as backup:
+                source.backup(backup)
+                backup.execute("PRAGMA journal_mode=DELETE")
+                if backup.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                    raise RuntimeError("数据库备份完整性校验失败，已停止升级")
+            if destination.exists() or destination.is_symlink():
+                raise FileExistsError(destination)
+            candidate.rename(destination)
+    except (OSError, sqlite3.Error) as exc:
+        raise RuntimeError(f"数据库备份失败，已停止升级: {destination}") from exc
+    logger.info("数据库升级前已生成并校验快照: {}", destination)
+
+
+def _upgrade_legacy_indexes() -> None:
+    """在同一写事务内升级旧 v7 的网感和全文索引。"""
     revisions = {
         "danmaku": (("trg_fts_danmaku_ai", "trg_fts_danmaku_au", "trg_fts_danmaku_ad"), _INDEX_DANMAKU),
         "interaction_event": (
@@ -111,23 +174,53 @@ def _upgrade_fts_triggers() -> None:
         ),
     }
 
-    def installed(conn: Connection) -> set[str]:
-        return set(conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='trigger'").scalars())
+    def installed(conn: Connection) -> set[str] | None:
+        if not _has_fts_map(conn):
+            return None
+        return {
+            name
+            for name, sql in conn.exec_driver_sql("SELECT name, sql FROM sqlite_master WHERE type='trigger'")
+            if _FTS_MAP in sql
+            and (name not in {"trg_fts_knowledge_ai", "trg_fts_knowledge_au"} or _INDEX_KNOWLEDGE in sql)
+        }
 
-    with _get_engine().connect() as conn:
+    def complete(names: set[str] | None) -> bool:
+        return names is not None and all(names.issuperset(required) for required, _ in revisions.values())
+
+    with logger.contextualize(_skip_db=True), _get_engine().connect() as conn:
         names = installed(conn)
-        if all(names.issuperset(required) for required, _ in revisions.values()):
+        if complete(names) and ("content_hash",) in _unique_keys(conn, "trend_items"):
             return
         conn.exec_driver_sql("BEGIN IMMEDIATE")
         names = installed(conn)
+        needs_trend = ("content_hash",) not in _unique_keys(conn, "trend_items")
+        if needs_trend and not validate_schema(conn, allow_legacy_trend_index=True):
+            raise RuntimeError("等待写锁期间数据库状态已改变，已停止升级")
+        snapshot = None
+        if names is None:
+            path = _db_path()
+            snapshot = path.with_name(f"{path.stem}_before_fts_map_{uuid4().hex}.bak")
+            _snapshot_database(conn, path, snapshot)
+        if needs_trend:
+            _ensure_trend_index(conn, snapshot=snapshot)
+        if names is None:
+            conn.exec_driver_sql(f"CREATE TABLE {_MAP_DEFINITION}")
+            # 旧库首次升级统一回填，避免逐个分区扫描全库。
+            conn.exec_driver_sql(f"DELETE FROM {FTS5_VIRTUAL_TABLE}")
+            for _, insert in revisions.values():
+                conn.exec_driver_sql(insert)
+            conn.exec_driver_sql(_MAP_ROWS)
         for kind, (required, insert) in revisions.items():
-            if names.issuperset(required):
+            if names is not None and names.issuperset(required):
                 continue
             for trigger in required:
                 conn.exec_driver_sql(f"DROP TRIGGER IF EXISTS {trigger}")
-            conn.exec_driver_sql(f"DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = ?", (kind,))
-            conn.exec_driver_sql(insert)
-        ensure_fts5_schema(conn)
+            if names is not None:
+                _rebuild_fts_partition(conn, kind, insert)
+        if not complete(names):
+            ensure_fts5_schema(conn)
+        if needs_trend and not validate_schema(conn):
+            raise RuntimeError("网感资料库升级后校验失败，已停止升级")
         conn.commit()
 
 
@@ -142,6 +235,7 @@ def ensure_fts5_schema(conn: object) -> None:
                 actor,
                 tokenize='trigram'
             )""",
+        f"CREATE TABLE IF NOT EXISTS {_MAP_DEFINITION}",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_interaction_events_ai
             AFTER INSERT ON interaction_events BEGIN
                 INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
@@ -149,51 +243,51 @@ def ensure_fts5_schema(conn: object) -> None:
                     'interaction_event', CAST(new.id AS TEXT),
                     CAST(new.session_id AS TEXT), new.body_text, new.actor
                 );
+                {_MAP_INSERT};
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_interaction_events_au
             AFTER UPDATE ON interaction_events BEGIN
-                DELETE FROM {FTS5_VIRTUAL_TABLE}
-                 WHERE doc_type = 'interaction_event' AND source_key = CAST(old.id AS TEXT);
+                {_delete_fts("interaction_event")}
                 INSERT INTO {FTS5_VIRTUAL_TABLE}(doc_type, source_key, session_id, body, actor)
                 VALUES(
                     'interaction_event', CAST(new.id AS TEXT),
                     CAST(new.session_id AS TEXT), new.body_text, new.actor
                 );
+                {_MAP_INSERT};
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_interaction_events_ad
             AFTER DELETE ON interaction_events BEGIN
-                DELETE FROM {FTS5_VIRTUAL_TABLE}
-                 WHERE doc_type = 'interaction_event' AND source_key = CAST(old.id AS TEXT);
+                {_delete_fts("interaction_event")}
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_transcripts_ai
             AFTER INSERT ON transcripts BEGIN
                 {_INDEX_TRANSCRIPTS} AND t.id = new.id;
+                {_MAP_INSERT};
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_transcripts_au
             AFTER UPDATE OF final_text, segment_id, id ON transcripts BEGIN
-                DELETE FROM {FTS5_VIRTUAL_TABLE}
-                 WHERE doc_type = 'transcript' AND source_key = CAST(old.id AS TEXT);
+                {_delete_fts("transcript")}
                 {_INDEX_TRANSCRIPTS} AND t.id = new.id;
+                {_MAP_INSERT};
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_segments_ai
             AFTER INSERT ON raw_segments BEGIN
                 {_INDEX_TRANSCRIPTS} AND t.segment_id = new.id;
+                {_MAP_INSERT};
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_segments_au
             AFTER UPDATE OF session_id, id ON raw_segments BEGIN
-                DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = 'transcript'
-                 AND source_key IN (SELECT CAST(id AS TEXT) FROM transcripts WHERE segment_id = old.id);
+                {_DELETE_SEGMENT_FTS}
                 {_INDEX_TRANSCRIPTS} AND t.segment_id = new.id;
+                {_MAP_INSERT};
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_segments_ad
             AFTER DELETE ON raw_segments WHEN EXISTS(SELECT 1 FROM transcripts WHERE segment_id = old.id) BEGIN
-                DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = 'transcript'
-                 AND source_key IN (SELECT CAST(id AS TEXT) FROM transcripts WHERE segment_id = old.id);
+                {_DELETE_SEGMENT_FTS}
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_transcripts_ad
             AFTER DELETE ON transcripts BEGIN
-                DELETE FROM {FTS5_VIRTUAL_TABLE}
-                 WHERE doc_type = 'transcript' AND source_key = CAST(old.id AS TEXT);
+                {_delete_fts("transcript")}
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_danmaku_ai
             AFTER INSERT ON danmaku WHEN coalesce(new.content, '') != '' BEGIN
@@ -202,31 +296,33 @@ def ensure_fts5_schema(conn: object) -> None:
                     'danmaku', CAST(new.id AS TEXT),
                     CAST(new.session_id AS TEXT), coalesce(new.content, ''), coalesce(new.user, '')
                 );
+                {_MAP_INSERT};
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_danmaku_au
             AFTER UPDATE OF id, session_id, content, user ON danmaku BEGIN
-                DELETE FROM {FTS5_VIRTUAL_TABLE}
-                 WHERE doc_type = 'danmaku' AND source_key = CAST(old.id AS TEXT);
+                {_delete_fts("danmaku")}
                 {_INDEX_DANMAKU} AND id = new.id;
+                {_MAP_INSERT};
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_danmaku_ad
             AFTER DELETE ON danmaku BEGIN
-                DELETE FROM {FTS5_VIRTUAL_TABLE}
-                 WHERE doc_type = 'danmaku' AND source_key = CAST(old.id AS TEXT);
+                {_delete_fts("danmaku")}
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_knowledge_ai
             AFTER INSERT ON app_settings WHEN new.key GLOB 'knowledge:v1:revision:*' BEGIN
                 {_INDEX_KNOWLEDGE} AND key = new.key;
+                {_MAP_INSERT};
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_knowledge_au
             AFTER UPDATE OF key, value ON app_settings
             WHEN old.key GLOB 'knowledge:v1:revision:*' OR new.key GLOB 'knowledge:v1:revision:*' BEGIN
-                DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = 'knowledge' AND source_key = old.key;
+                {_delete_fts("knowledge", "old.key")}
                 {_INDEX_KNOWLEDGE} AND key = new.key;
+                {_MAP_INSERT};
             END""",
         f"""CREATE TRIGGER IF NOT EXISTS trg_fts_knowledge_ad
             AFTER DELETE ON app_settings WHEN old.key GLOB 'knowledge:v1:revision:*' BEGIN
-                DELETE FROM {FTS5_VIRTUAL_TABLE} WHERE doc_type = 'knowledge' AND source_key = old.key;
+                {_delete_fts("knowledge", "old.key")}
             END""",
     )
     for sql in statements:
@@ -478,7 +574,7 @@ def create_schema(db: Session) -> None:
 # ── Schema 校验 ───────────────────────────────────────────
 
 
-def validate_schema(connection: Connection | None = None) -> bool:
+def validate_schema(connection: Connection | None = None, *, allow_legacy_trend_index: bool = False) -> bool:
     """校验数据库是否精确符合当前程序 Schema。
 
     校验项:
@@ -535,6 +631,11 @@ def validate_schema(connection: Connection | None = None) -> bool:
         if not _verify_critical_indexes(connection):
             logger.error("关键索引校验失败")
             return False
+        if not allow_legacy_trend_index:
+            with _schema_connection(connection) as conn:
+                if ("content_hash",) not in _unique_keys(conn, "trend_items"):
+                    logger.error("网感资料库缺少 content_hash 唯一索引")
+                    return False
 
         # 6. 校验外键
         if not _verify_foreign_keys(connection):
@@ -579,6 +680,10 @@ def validate_schema(connection: Connection | None = None) -> bool:
         return False
 
 
+class _MigrationSourceChanged(RuntimeError):
+    """候选旧库在执行增量迁移前已不再满足前置条件。"""
+
+
 def assure_schema() -> None:
     """确保数据库 Schema 可用 — 创建或精确校验。
 
@@ -607,33 +712,30 @@ def assure_schema() -> None:
         logger.info("数据库创建并校验成功: {}", db_path)
         return
 
-    if validate_schema():
-        from app.db.library_identity import media_library_id
+    from app.db.library_identity import media_library_id
 
-        _upgrade_fts_triggers()
-        with Session(_get_engine()) as db:
-            media_library_id(db, create=True)
-            db.commit()
-        return
-
-    if _can_incrementally_migrate_v6(db_path):
-        migrate_schema_incremental(db_path)
-        from app.db.library_identity import media_library_id
-
-        with Session(_get_engine()) as db:
-            media_library_id(db, create=True)
-            db.commit()
-        return
-
-    raise RuntimeError(
-        "\n当前数据库 Schema 与程序不兼容。\n"
-        f"\n数据库版本: {_stored_version()}"
-        f"\n程序要求版本: {CURRENT_SCHEMA_VERSION}"
-        "\n\n不兼容的数据库格式不会自动迁移、删除或覆盖。"
-        "\n请停止服务并备份数据库及关联媒体，在副本上核查受支持的转换方案；"
-        "也可显式配置独立的新数据库路径。不要改写版本或指纹绕过校验。"
-        f"\n\n数据库路径:\n{db_path}\n"
-    )
+    if _stored_version() == 6 and _can_incrementally_migrate_v6(db_path):
+        try:
+            migrate_schema_incremental(db_path)
+        except _MigrationSourceChanged:
+            # 另一启动者可能已提交迁移。只接受完整通过当前版本校验的结果。
+            if not validate_schema():
+                raise
+    elif validate_schema(allow_legacy_trend_index=True):
+        _upgrade_legacy_indexes()
+    else:
+        raise RuntimeError(
+            "\n当前数据库 Schema 与程序不兼容。\n"
+            f"\n数据库版本: {_stored_version()}"
+            f"\n程序要求版本: {CURRENT_SCHEMA_VERSION}"
+            "\n\n不兼容的数据库格式不会自动迁移、删除或覆盖。"
+            "\n请停止服务并备份数据库及关联媒体，在副本上核查受支持的转换方案；"
+            "也可显式配置独立的新数据库路径。不要改写版本或指纹绕过校验。"
+            f"\n\n数据库路径:\n{db_path}\n"
+        )
+    with Session(_get_engine()) as db:
+        media_library_id(db, create=True)
+        db.commit()
 
 
 # ── 辅助函数 ──────────────────────────────────────────────
@@ -752,6 +854,20 @@ def _verify_critical_indexes(connection: Connection | None = None) -> bool:
     return all_ok
 
 
+def _has_fts_map(conn: Connection) -> bool:
+    """只允许本项目的派生表，不接管同名对象或带额外触发器的表。"""
+    rows = conn.exec_driver_sql(
+        "SELECT type, sql FROM sqlite_master WHERE name=? COLLATE NOCASE "
+        "OR (type='trigger' AND tbl_name=? COLLATE NOCASE)",
+        (_FTS_MAP, _FTS_MAP),
+    ).all()
+    if not rows:
+        return False
+    if rows != [("table", f"CREATE TABLE {_MAP_DEFINITION}")]:
+        raise ValueError("全文索引映射表结构不符")
+    return True
+
+
 def _verify_actual_structure(connection: Connection | None = None) -> tuple[bool, str]:
     """验证实际数据库与当前模型具有完全一致的表和列。
 
@@ -772,6 +888,7 @@ def _verify_actual_structure(connection: Connection | None = None) -> tuple[bool
             raw_actual_tables = {row[0] for row in tables}
             if FTS5_VIRTUAL_TABLE not in raw_actual_tables:
                 return False, f"缺少全文索引虚拟表: {FTS5_VIRTUAL_TABLE}"
+            _has_fts_map(conn)
             actual_tables = raw_actual_tables - _MANAGED_FTS_TABLES
 
         # 检查预期表都存在
@@ -880,6 +997,43 @@ def _unique_keys(conn: Connection, name: str) -> set[tuple[str, ...]]:
     }
 
 
+def _ensure_trend_index(conn: Connection, *, snapshot: Path | None) -> None:
+    """持有 SQLite 写锁后复查，仅替换原版单列普通索引。"""
+    if ("content_hash",) in _unique_keys(conn, "trend_items"):
+        return
+    name = "ix_trend_items_content_hash"
+    existing = conn.exec_driver_sql(
+        """SELECT "unique", origin, partial FROM pragma_index_list('trend_items') WHERE name=?""", (name,)
+    ).first()
+    if existing is not None:
+        columns = conn.exec_driver_sql(
+            """SELECT name, "desc", coll FROM pragma_index_xinfo(?) WHERE "key" ORDER BY seqno""", (name,)
+        ).all()
+        if existing != (0, "c", 0) or columns != [("content_hash", 0, "BINARY")]:
+            raise RuntimeError("网感资料库同名索引定义不符，已停止升级，请先检查索引")
+    duplicates = (
+        conn.exec_driver_sql(
+            "SELECT content_hash FROM trend_items GROUP BY content_hash HAVING count(*) > 1 ORDER BY content_hash"
+        )
+        .scalars()
+        .all()
+    )
+    if duplicates:
+        from app.db._trend_migration import merge_duplicate_trends
+
+        if snapshot is None:
+            path = _db_path()
+            snapshot = path.with_name(f"{path.stem}_before_trend_merge_{uuid4().hex}.bak")
+            _snapshot_database(conn, path, snapshot)
+        logger.info("网感资料库准备合并 {} 组重复记录，原库快照: {}", len(duplicates), snapshot)
+        merge_duplicate_trends(conn, duplicates)
+    if existing is not None:
+        conn.exec_driver_sql("DROP INDEX ix_trend_items_content_hash")
+    conn.exec_driver_sql("CREATE UNIQUE INDEX ix_trend_items_content_hash ON trend_items(content_hash)")
+    if ("content_hash",) not in _unique_keys(conn, "trend_items"):
+        raise RuntimeError("网感资料库唯一索引校验失败")
+
+
 def _v6_structure_error(conn: Connection) -> str | None:
     """对照 v6 沿用的实体定义校验源库，不能让 create_all 补建缺失的业务表。"""
     from app.db import entities  # noqa: F401
@@ -902,7 +1056,12 @@ def _v6_structure_error(conn: Connection) -> str | None:
                     wanted = set(ref.exec_driver_sql(query, (name,)))
                     if actual != wanted:
                         return f"{name} 的 {pragma} 不符，缺失或变更 {wanted - actual}"
-                if _unique_keys(conn, name) != _unique_keys(ref, name):
+                actual_keys = _unique_keys(conn, name)
+                expected_keys = _unique_keys(ref, name)
+                # 旧版只按普通索引查询内容指纹，迁移事务会补齐这一项。
+                if name == "trend_items" and ("content_hash",) not in actual_keys:
+                    expected_keys.discard(("content_hash",))
+                if actual_keys != expected_keys:
                     return f"{name} 的唯一约束不符"
                 if actual_schema.get_check_constraints(name) != ref_schema.get_check_constraints(name):
                     return f"{name} 的检查约束不符"
@@ -1090,6 +1249,7 @@ def _migrate_v6_to_v7_data(conn: sqlite3.Connection) -> None:
     conn.execute(_INDEX_TRANSCRIPTS)
     conn.execute(_INDEX_DANMAKU)
     conn.execute(_INDEX_KNOWLEDGE)
+    conn.execute(f"{_MAP_ROWS} WHERE doc_type != 'interaction_event'")
 
 
 def migrate_schema_incremental(
@@ -1102,7 +1262,7 @@ def migrate_schema_incremental(
 
     target_path = _db_path() if db_path is None else db_path
     if not _can_incrementally_migrate_v6(target_path):
-        raise RuntimeError(f"数据库不符合 v6 -> v{CURRENT_SCHEMA_VERSION} 增量迁移前置校验: {target_path}")
+        raise _MigrationSourceChanged(f"数据库不符合 v6 -> v{CURRENT_SCHEMA_VERSION} 增量迁移前置校验: {target_path}")
 
     _get_engine().dispose()
     snapshot_path = target_path.with_name(
@@ -1113,17 +1273,15 @@ def migrate_schema_incremental(
         # 在第一条 DDL 前显式开启写事务，读者仍可使用原库，无需替换打开的文件。
         conn.exec_driver_sql("BEGIN IMMEDIATE")
         if not _can_incrementally_migrate_v6(target_path, conn):
-            raise RuntimeError(f"等待写锁期间数据库状态已改变: {target_path}")
+            raise _MigrationSourceChanged(f"等待写锁期间数据库状态已改变: {target_path}")
         raw_conn = conn.connection.driver_connection
         if not isinstance(raw_conn, sqlite3.Connection):
             raise RuntimeError("增量迁移需要 SQLite 连接")
-        # 从独立读连接备份已提交状态，避免让持有写锁的连接备份自身。
-        with closing(sqlite3.connect(target_path)) as src_conn, closing(sqlite3.connect(snapshot_path)) as bak_conn:
-            src_conn.backup(bak_conn)
-        logger.info("Schema 增量迁移前已生成自动快照备份: {}", snapshot_path)
+        _snapshot_database(conn, target_path, snapshot_path)
 
         try:
             SQLModel.metadata.create_all(conn)
+            _ensure_trend_index(conn, snapshot=snapshot_path)
             ensure_fts5_schema(conn)
             _migrate_v6_to_v7_data(raw_conn)
             if inject_fault is not None:

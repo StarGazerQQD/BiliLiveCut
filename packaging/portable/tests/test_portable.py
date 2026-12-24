@@ -273,6 +273,22 @@ class TestPayload:
 
         assert (app_root / ".env").read_text(encoding="utf-8") == template_content
 
+    def test_manual_and_generated_env_use_valid_defaults(self, tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+        from blc_portable.launcher.main import ensure_env
+        from dotenv import dotenv_values
+
+        from app.core.config import Settings
+
+        monkeypatch.chdir(tmp_path)
+        ensure_env(tmp_path, _proj_root)
+        manual = _portable_dir / "config" / "env.example"
+        generated = tmp_path / ".env"
+        defaults = dotenv_values(manual)
+        assert {"STORAGE_ROOT", "DATABASE_URL", "FFMPEG_PATH", "FFPROBE_PATH"} <= defaults.keys()
+        assert defaults.items() <= dotenv_values(generated).items()
+        for path in (manual, generated):
+            Settings(_env_file=path)
+
     def test_portable_env_omits_launcher_only_pip_settings(self, tmp_path: Path) -> None:
         """Launcher 的 pip 镜像配置不得进入应用严格校验的 .env。"""
         from blc_portable.launcher.main import ensure_env

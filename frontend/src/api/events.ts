@@ -3,11 +3,14 @@ import { createParser } from "eventsource-parser";
 let connected = false;
 export const eventsConnected = () => connected;
 
+export type EventTopic = "state" | "review" | "jobs";
+
 export interface EventCallbacks {
   signal: AbortSignal;
   headers: () => Record<string, string>;
   pausedUntil: () => number;
-  refresh: () => void;
+  rateLimited: (retryAfter: string | null) => void;
+  refresh: (topics?: EventTopic[]) => void;
   expired: () => void;
 }
 
@@ -46,7 +49,11 @@ export async function watchEvents(callbacks: EventCallbacks): Promise<void> {
   let cursor = "";
   let failures = 0;
   while (!signal.aborted) {
-    await wait(Math.max(0, callbacks.pausedUntil() - Date.now()), signal);
+    const pause = callbacks.pausedUntil() - Date.now();
+    if (pause > 0) {
+      await wait(Math.min(pause, 2_147_483_647), signal);
+      continue;
+    }
     if (signal.aborted) break;
     const attempt = new AbortController();
     const stop = () => attempt.abort();
@@ -56,7 +63,6 @@ export async function watchEvents(callbacks: EventCallbacks): Promise<void> {
     let revoked = false;
     let invalid = false;
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-    refresh();
     try {
       const response = await fetch("/api/events", {
         credentials: "same-origin",
@@ -67,17 +73,15 @@ export async function watchEvents(callbacks: EventCallbacks): Promise<void> {
         },
         signal: attempt.signal,
       });
+      if (signal.aborted) return;
       if (response.status === 401) {
         expired();
         return;
       }
       if (response.status === 403) return;
       if (response.status === 429) {
-        const value = response.headers.get("Retry-After") || "30";
-        const delay = /^\d+$/.test(value)
-          ? Number(value) * 1000
-          : Date.parse(value) - Date.now();
-        retry = Number.isFinite(delay) ? Math.max(1000, delay) : 30000;
+        callbacks.rateLimited(response.headers.get("Retry-After"));
+        continue;
       }
       if (
         !response.ok ||
@@ -127,7 +131,8 @@ export async function watchEvents(callbacks: EventCallbacks): Promise<void> {
             invalid = true;
             throw new Error("未知的通知版本或范围");
           }
-          if (event.event === "resync" || cursor !== event.id) refresh();
+          if (event.event === "resync") refresh();
+          else if (cursor !== event.id) refresh(data.topics);
           cursor = event.id;
           connected = true;
           failures = 0;

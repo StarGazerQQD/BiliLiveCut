@@ -74,16 +74,17 @@ def test_ass_control_sequences_and_line_breaks_remain_plain_text(temp_db: None, 
 
 
 @pytest.mark.parametrize("mode", ["scroll", "top", "bottom"])
-def test_full_lanes_drop_new_events_until_previous_event_leaves(
+def test_full_lanes_drop_overlaps_and_reuse_space_only_when_safe(
     temp_db: None, tmp_path: Path, mode: Literal["scroll", "top", "bottom"]
 ) -> None:
     with get_session() as db:
-        db.add_all([_event(0, "first"), _event(1, "overlap"), _event(2, "next")])
+        db.add_all([_event(0, "first"), _event(0.01, "overlap"), _event(1, "middle"), _event(2, "next")])
     options = ClipOptions(danmaku=True, danmaku_mode=mode, danmaku_max_lines=1, danmaku_duration_s=2)
     path = write_danmaku_ass(1, _BASE, 4, 1920, 1080, options, tmp_path / "dense.ass")
     assert path is not None
     text = path.read_text(encoding="utf-8")
     assert "first" in text and "next" in text and "overlap" not in text
+    assert ("middle" in text) == (mode == "scroll")
     assert "0:00:02.00,0:00:04.00" in text
 
 

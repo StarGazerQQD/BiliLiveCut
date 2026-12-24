@@ -36,7 +36,7 @@ def test_publish_returns_background_job_before_remote_upload_finishes(
         return subprocess.CompletedProcess(args, 0, b"BV12345678901", b"")
 
     with TestClient(app) as client:
-        monkeypatch.setattr(uploader.subprocess, "run", external_upload)
+        monkeypatch.setattr(uploader, "run_cancellable", external_upload)
         try:
             response = client.post("/api/clips/18/publish")
             assert response.status_code == 200

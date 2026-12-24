@@ -81,20 +81,22 @@ def send_lark(title: str, text: str) -> bool:
 
 def send_connection_alert(title: str, body: str, alert_key: str) -> bool:
     """工作线程检查当前开关，并按房间/原因持久合并连接提醒。"""
-    from app.db.entities import AppSetting
     from app.db.session import get_session
+    from app.notify._cooldown import reserve_alert
 
     config = process_settings()
     if not config.notify_enabled or not config.notify_on_connection or not configured():
         return False
     with get_session() as db:
         db.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        key = "lark:alert:" + hashlib.sha256(alert_key.encode()).hexdigest()
-        row = db.get(AppSetting, key)
-        now = time.time()
-        if row and now - float(row.value) < config.notify_connection_cooldown_s:
+        alert = reserve_alert(db, "lark", alert_key, cooldown_s=config.notify_connection_cooldown_s, now=time.time())
+        if alert is None:
             return False
-        row = row or AppSetting(key=key)
-        row.value = str(now)
-        db.add(row)
-    return send_lark(title, body)
+    delivered = False
+    try:
+        delivered = send_lark(title, body)
+        return delivered
+    finally:
+        with get_session() as db:
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            alert.finish(db, delivered=delivered, now=time.time())

@@ -2,7 +2,7 @@
 """Unified CI coverage runner — 与 GitHub Actions 完全一致的覆盖率测量入口。
 
 执行与 CI 相同的 pytest 命令, 解析 coverage.xml 输出精确数字,
-诊断 native C 扩展加载状态, 并提供差距分析。
+诊断 Rust 扩展加载状态, 并提供差距分析。
 
 用法:
     python scripts/run_coverage.py
@@ -14,7 +14,7 @@
     Coverage:        48.57%
     Target 50%:      163 additional lines needed
     Target 51%:      276 additional lines needed
-    Native C ext:    loaded (app.accelerators._c_speedups)
+    Rust extension:  loaded (_rust_speedups.abi3.pyd)
     Result:          FAIL (48.57% < 50.00%)
 
 退出码:
@@ -22,8 +22,7 @@
     1 = 覆盖率不达标 (非零退出，与 CI 一致)
 
 要求:
-    - 不需要 setuptools,只依赖标准库 (xml.etree)
-    - 不需要 BLC_SKIP_C_EXTENSIONS 的补充逻辑（因为检查 native 本身就是诊断，不是决定覆盖率）
+    - 使用项目运行环境，显式设置 BLC_SKIP_C_EXTENSIONS=1 时跳过原生诊断
     - 原生 CI（包括 macOS Clang）在调用前验证扩展；独立 Python 回退矩阵另行验收
 """
 
@@ -37,6 +36,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, str(REPO_ROOT))
 COVERAGE_XML = REPO_ROOT / "coverage.xml"
 PREFLIGHT_TESTS = {
     "Windows": ("tests/integration/test_frontend_console.py",),
@@ -51,21 +52,20 @@ PREFLIGHT_TESTS = {
 
 
 def check_native_extension() -> tuple[bool, str]:
-    """Check if native C extension is loadable.
+    """Check whether the runtime accepted the Rust extension.
 
     :returns: (loaded, description).
     """
     skip_flag = os.environ.get("BLC_SKIP_C_EXTENSIONS", "")
-    if skip_flag and skip_flag != "0":
+    if skip_flag.strip().lower() in ("1", "true", "yes"):
         return False, f"skipped (BLC_SKIP_C_EXTENSIONS={skip_flag})"
 
-    try:
-        import importlib
+    from app.accelerators import dispatcher
 
-        importlib.import_module("app.accelerators._rust_speedups")
-        return True, "loaded (app.accelerators._rust_speedups)"
-    except ImportError:
-        return False, "NOT FOUND - Rust extension not compiled; coverage may differ from CI"
+    info = dispatcher.get_native_abi_info()
+    if info["backend"] == "Rust":
+        return True, f"loaded ({info['artifact_name']})"
+    return False, "No compatible Rust extension loaded; coverage may differ from CI"
 
 
 def parse_coverage_xml() -> dict | None:
@@ -175,9 +175,9 @@ def main(*, application_only: bool = False, preflight: str | None = None) -> int
     # ── Native extension check ──
     native_loaded, native_msg = check_native_extension()
     status = "OK" if native_loaded else "WARNING"
-    print(f"\n  Native C extension: [{status}] {native_msg}")
+    print(f"\n  Rust extension: [{status}] {native_msg}")
     if not native_loaded:
-        print("  -> Coverage may be overestimated (excluded C lines run in Python fallback)")
+        print("  -> Coverage may differ when running the Python fallback")
 
     # ── Run pytest ──
     print("\n  Running pytest with coverage...")

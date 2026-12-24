@@ -482,7 +482,7 @@ class TaskWorker:
                 except TimeoutError:
                     pass
                 still_running = {t for t in coll if not t.done()}
-                if still_running and coll_name in {"transcribing", "analyzing"}:
+                if still_running and coll_name in {"transcribing", "analyzing", "rendering"}:
                     from app.pipeline.stale_recovery import release_stopped_computations
 
                     await asyncio.to_thread(release_stopped_computations, _WORKER_ID)

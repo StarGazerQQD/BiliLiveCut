@@ -70,14 +70,15 @@ export default function OverviewPage() {
             </Button>
           </div>
         </div>
-        <div className="hero-timeline" aria-hidden="true">
+        <div className="hero-art" aria-hidden="true">
+          <div className="hero-orbit" />
           <div className="hero-frame">
             <Clapperboard className="size-12 text-white/90" />
             <span>YOUR NEXT HIGHLIGHT</span>
           </div>
           <div className="hero-wave">
             {Array.from({ length: 36 }, (_, index) => (
-              <i
+              <span
                 key={index}
                 style={{
                   height: `${10 + Math.abs(Math.sin(index * 0.79)) * 46}px`,
@@ -85,9 +86,6 @@ export default function OverviewPage() {
               />
             ))}
           </div>
-          <span className="hero-playhead" />
-          <span className="hero-cut hero-cut-a" />
-          <span className="hero-cut hero-cut-b" />
         </div>
       </div>
       <QueryState query={dashboard}>

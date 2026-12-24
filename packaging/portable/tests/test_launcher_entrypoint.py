@@ -123,6 +123,15 @@ def test_launcher_uses_persisted_port_for_command_and_runtime_env(
     venv_python.write_bytes(b"fixture")
     save_launcher_config(tmp_path, web_port=8080)
     captured: dict[str, object] = {}
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "ffmpeg.exe").touch()
+    probe = tmp_path / "media tools" / "probe.exe"
+    probe.parent.mkdir()
+    probe.touch()
+    (tmp_path / ".env").write_text('FFMPEG_PATH=ffmpeg\nFFPROBE_PATH="media tools/probe.exe"\n', encoding="utf-8")
+    monkeypatch.delenv("FFMPEG_PATH", raising=False)
+    monkeypatch.delenv("FFPROBE_PATH", raising=False)
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:8080")
     monkeypatch.setenv("ALL_PROXY", "http://fallback.invalid:8081")
     monkeypatch.setenv("NO_PROXY", ".internal")
@@ -152,6 +161,7 @@ def test_launcher_uses_persisted_port_for_command_and_runtime_env(
         def __init__(self, command: list[str], **kwargs: object) -> None:
             captured.update(command=command, **kwargs)
             self.stdin = io.BytesIO()
+            self.stdout = None
             if os.name != "nt":
                 captured["command"] = command[8:]
                 os.write(kwargs["pass_fds"][-1], b'{"kind":"ready","guardian":987654321}\n')
@@ -190,6 +200,8 @@ def test_launcher_uses_persisted_port_for_command_and_runtime_env(
     env = captured["env"]
     assert isinstance(env, dict)
     assert env["BLC_WEB_PORT"] == "8080"
+    assert env["FFMPEG_PATH"] == str(bin_dir / "ffmpeg.exe")
+    assert env["FFPROBE_PATH"] == str(probe)
     assert env["BLC_APP_ROOT"] == str(tmp_path)
     assert env["BLC_SOURCE_DIR"] == str(source_dir)
     assert env["_BLC_PARENT_STDIN"] == "1"
@@ -414,7 +426,7 @@ def test_prepare_venv_rebuilds_when_interpreter_home_is_missing(
 
     monkeypatch.setattr(launcher_module, "_python_version", lambda python: versions.get(python))
     monkeypatch.setattr(launcher_module, "_find_portable_python", lambda _root: portable_python)
-    monkeypatch.setattr(launcher_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(launcher_module, "_run_setup", fake_run)
 
     assert launcher_module.prepare_venv(tmp_path) == venv_python
     assert venv_python.read_bytes() == b"rebuilt"
@@ -455,7 +467,7 @@ def test_prepare_venv_rebuilds_incomplete_or_unreadable_managed_environment(
 
     monkeypatch.setattr(launcher_module, "_python_version", lambda python: versions.get(python))
     monkeypatch.setattr(launcher_module, "_find_portable_python", lambda _root: portable_python)
-    monkeypatch.setattr(launcher_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(launcher_module, "_run_setup", fake_run)
 
     assert launcher_module.prepare_venv(tmp_path) == venv_python
     assert venv_python.read_bytes() == b"rebuilt"
@@ -506,7 +518,8 @@ def test_doctor_returns_nonzero_when_checks_fail(tmp_path: Path, monkeypatch: Mo
     assert launcher_module._run_doctor(tmp_path) == 1
 
 
-def test_doctor_returns_zero_when_required_checks_pass(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+@pytest.mark.parametrize("layout", ["full", "path", "mixed", "missing-probe", "broken-override"])
+def test_doctor_checks_both_media_tools(tmp_path: Path, monkeypatch: MonkeyPatch, layout: str) -> None:
     from blc_portable.launcher import main as launcher_module
 
     release = tmp_path / "runtime" / "releases" / "current"
@@ -522,9 +535,22 @@ def test_doctor_returns_zero_when_required_checks_pass(tmp_path: Path, monkeypat
 
     manifest_path = tmp_path / "models" / "engine-pack-installed.json"
     manifest_path.write_text(json.dumps(installed_manifest(tmp_path / "models")), encoding="utf-8")
-    ffmpeg = tmp_path / "bin" / "ffmpeg.exe"
-    ffmpeg.parent.mkdir(parents=True)
-    ffmpeg.write_bytes(b"fixture")
+    tools = tmp_path / "system"
+    tools.mkdir()
+    bundled = tmp_path / "bin"
+    bundled.mkdir()
+    for name in ("ffmpeg", "ffprobe"):
+        if layout == "missing-probe" and name == "ffprobe":
+            continue
+        folder = tools if layout == "path" or (layout == "mixed" and name == "ffprobe") else bundled
+        program = folder / f"{name}.exe"
+        program.write_bytes(b"fixture")
+        program.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tools))
+    monkeypatch.delenv("FFMPEG_PATH", raising=False)
+    monkeypatch.delenv("FFPROBE_PATH", raising=False)
+    if layout == "broken-override":
+        monkeypatch.setenv("FFMPEG_PATH", str(tmp_path / "missing.exe"))
 
     monkeypatch.setattr(launcher_module, "get_current_release_dir", lambda: release)
     monkeypatch.setattr(launcher_module, "get_payload_manifest", lambda: {"release_version": "test"})
@@ -533,7 +559,8 @@ def test_doctor_returns_zero_when_required_checks_pass(tmp_path: Path, monkeypat
     monkeypatch.setattr(launcher_module, "_python_version", lambda _python: (3, 12))
     monkeypatch.setattr(launcher_module, "_find_system_python", lambda: None)
 
-    assert launcher_module._run_doctor(tmp_path) == 0
+    assert launcher_module._run_doctor(tmp_path) == int(layout in {"missing-probe", "broken-override"})
+    assert not (tmp_path / ".env").exists()
 
 
 def test_unresolved_engine_pack_reports_error_before_chdir(
@@ -776,6 +803,69 @@ def test_console_cleanup_failure_reaches_launcher_without_restarting(tmp_path: P
         ]
         assert _run_service(command, env=env, cwd=str(tmp_path)) == 75
     assert counter.read_text(encoding="utf-8") == "1"
+
+
+@pytest.mark.parametrize("reason", ["break", "close", "force", "deadline"])
+def test_launcher_stops_after_service_eof_or_reaps_unresponsive_child(
+    tmp_path: Path, reason: str, monkeypatch: MonkeyPatch
+) -> None:
+    import signal
+    import threading
+    import time
+
+    from blc_portable.launcher.main import _supervise_service
+    from blc_portable.launcher.service_stop import service_signals
+
+    marker = tmp_path / "service"
+    command = [
+        sys.executable,
+        "-c",
+        (
+            "import pathlib,sys,time; p=pathlib.Path('service');"
+            "p.write_text('ready');sys.stdin.buffer.read();"
+            "time.sleep(float(sys.argv[1]));p.write_text('closed')"
+        ),
+        "20" if reason in {"force", "deadline"} else "0.15",
+    ]
+    before = signal.getsignal(signal.SIGBREAK) if os.name == "nt" else None
+    sleep = time.sleep
+    callback = None
+    with service_signals() as stop:
+        assert not stop.on_console(0)
+
+        def request(delay: float) -> None:
+            nonlocal callback
+            if delay != 0.25 or not marker.exists() or stop.requested:
+                sleep(delay)
+                return
+            if reason in {"close", "deadline"}:
+                callback = threading.Thread(target=stop.on_console, args=(2,))
+                callback.start()
+            else:
+                if os.name == "nt":
+                    import _thread
+
+                    assert signal.getsignal(signal.SIGBREAK) == stop.on_break
+                    _thread.interrupt_main(signal.SIGBREAK)
+                else:
+                    stop.on_break(0, None)
+                if reason == "force":
+                    stop.on_break(0, None)
+
+        monkeypatch.setattr(time, "sleep", request)
+        started = time.monotonic()
+        code = _supervise_service(command, env=dict(os.environ), cwd=str(tmp_path), stop=stop)
+        assert stop.requested
+        if reason in {"deadline", "force"}:
+            assert code != 0 and marker.read_text() == "ready"
+            assert time.monotonic() - started < 12
+        else:
+            assert code == 0 and marker.read_text() == "closed"
+    if callback is not None:
+        callback.join(timeout=1)
+        assert not callback.is_alive()
+    if os.name == "nt":
+        assert signal.getsignal(signal.SIGBREAK) == before
 
 
 def test_launcher_manual_interrupt_preserves_clean_child_exit(

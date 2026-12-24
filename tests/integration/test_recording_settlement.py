@@ -6,6 +6,7 @@ import os
 import sqlite3
 import sys
 from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -338,7 +339,9 @@ async def test_tail_registration_is_bounded_and_required_even_after_terminal_sta
         assert intents.load_execution(db, session_id).recovery_after.endswith("00019.ts")
     assert service.scan() == [session_id]
     with get_session() as db:
-        assert len(db.exec(select(RawSegment)).all()) == 21
+        segments = db.exec(select(RawSegment).order_by(RawSegment.seq)).all()
+        assert len(segments) == 21
+        assert all(previous.end_ts == following.start_ts for previous, following in pairwise(segments))
         assert intents.load_execution(db, session_id).settled
         assert intents.load_execution(db, session_id).recovery_after == ""
 
@@ -349,13 +352,15 @@ def finished_media_boundary(
     video: Path,
     room_id: int,
     old_session_id: int | None = None,
+    *,
+    expected_enabled: bool = True,
 ) -> list[asyncio.subprocess.Process]:
     original = asyncio.create_subprocess_exec
     processes: list[asyncio.subprocess.Process] = []
 
     async def launch(*args: str, **options: object) -> asyncio.subprocess.Process:
         with get_session() as db:
-            assert db.get(LiveRoom, room_id).enabled
+            assert db.get(LiveRoom, room_id).enabled is expected_enabled
             if old_session_id is not None:
                 assert intents.load_execution(db, old_session_id).settled
         command = [
@@ -378,6 +383,128 @@ def finished_media_boundary(
     return processes
 
 
+def test_cli_cannot_initialize_database_while_service_owns_it(
+    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from app import cli
+    from app.db.service_ownership import ServiceOwnership
+    from app.db.session import engine
+
+    opened: list[Connection] = []
+    monkeypatch.setattr(cli, "setup_logging", lambda: None)
+    owner = ServiceOwnership(tmp_path / "other-root", engine)
+    observe = opened.append
+    event.listen(engine, "engine_connect", observe)
+    try:
+        result = CliRunner().invoke(cli.app, ["record", "1", "--pipeline"])
+        assert result.exit_code == 1 and "已有实例" in result.output
+        assert not opened
+    finally:
+        event.remove(engine, "engine_connect", observe)
+        owner.release()
+    ServiceOwnership(tmp_path, engine).release()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_cli_record_preserves_room_switch_during_and_after_recording(
+    runtime: RuntimeSource, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, video: Path, enabled: bool
+) -> None:
+    from click.testing import CliRunner
+
+    from app import cli
+    from app.db.service_ownership import ServiceOwnership
+    from app.db.session import engine
+    from app.plugins.manager import PluginManager
+    from app.sources.rooms import register_room
+
+    room = asyncio.run(register_room("123", True, "external"))
+    with get_session() as db:
+        saved = db.get(LiveRoom, room.id)
+        saved.enabled = enabled
+        db.add(saved)
+    manager = PluginManager(tmp_path / "plugins", registry=source_registry)
+    monkeypatch.setattr("app.plugins.runtime.plugin_manager", manager)
+    monkeypatch.setattr(cli, "setup_logging", lambda: None)
+    monkeypatch.setattr("app.core.osutil.open_path", lambda path: None)
+    processes = finished_media_boundary(monkeypatch, runtime, video, room.id, expected_enabled=enabled)
+    result = CliRunner().invoke(cli.app, ["record", str(room.id), "--no-pipeline"])
+    assert result.exit_code == 0, result.output
+    assert len(processes) == 1 and processes[0].returncode == 0
+    with get_session() as db:
+        assert db.get(LiveRoom, room.id).enabled is enabled
+        assert len(db.exec(select(RawSegment)).all()) == 1
+    ServiceOwnership(tmp_path, engine).release()
+
+
+@pytest.mark.parametrize("pipeline", [True, False])
+def test_cli_only_runs_worker_for_pipeline_and_drains_it_on_exit(
+    runtime: RuntimeSource, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, video: Path, pipeline: bool
+) -> None:
+    from click.testing import CliRunner
+
+    from app import cli
+    from app.db.entities import SegmentTask, TaskStatus
+    from app.db.service_ownership import ServiceOwnership
+    from app.db.session import engine
+    from app.pipeline.task_worker import get_worker
+    from app.plugins.manager import PluginManager
+    from app.sources.rooms import register_room
+    from tests.integration.test_recording_progress import _ACTOR
+
+    room = asyncio.run(register_room("123", True, "external"))
+    manager = PluginManager(tmp_path / "plugins", registry=source_registry)
+    monkeypatch.setattr("app.plugins.runtime.plugin_manager", manager)
+    monkeypatch.setattr(cli, "setup_logging", lambda: None)
+    monkeypatch.setattr("app.core.osutil.open_path", lambda path: None)
+    monkeypatch.setattr(settings, "recording_stream_race_parallel", 1)
+    monkeypatch.setattr(settings, "reconnect_max_backoff_s", 1)
+    # 通过真实磁盘保护让任务留在排队状态，不启动推理。
+    monkeypatch.setattr(settings, "low_disk_threshold_gb", 100_000_000.0)
+    worker = get_worker()
+    spawn = asyncio.create_subprocess_exec
+    observations: list[tuple[bool, str | None]] = []
+    monitors: list[asyncio.Task[None]] = []
+
+    def read_state() -> tuple[bool, str | None]:
+        with get_session() as db:
+            return db.exec(select(RawSegment.id)).first() is not None, db.exec(select(SegmentTask.stage)).first()
+
+    async def stop_source_after_progress(process: asyncio.subprocess.Process) -> None:
+        try:
+            async with asyncio.timeout(15):
+                while True:
+                    registered, stage = await asyncio.to_thread(read_state)
+                    if registered and (not pipeline or stage == TaskStatus.QUEUED_FOR_ANALYSIS):
+                        observations.append((worker._running, stage))
+                        return
+                    await asyncio.sleep(0.05)
+        finally:
+            assert process.stdin is not None
+            process.stdin.write(b"q\n")
+            await process.stdin.drain()
+
+    async def launch(*args: str, **options: object) -> asyncio.subprocess.Process:
+        listing = args[args.index("-segment_list") + 1]
+        command = [sys.executable, "-c", _ACTOR, "stable", "2", listing, args[-1], str(video)]
+        if os.name != "nt":
+            command = [*args[:7], sys.executable, *command]
+        process = await spawn(*command, **options)
+        runtime.stream_failure = SourceUnavailable("测试外部来源已结束")
+        monitors.append(asyncio.create_task(stop_source_after_progress(process)))
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    result = CliRunner().invoke(cli.app, ["record", str(room.id), "--pipeline" if pipeline else "--no-pipeline"])
+    assert result.exit_code == 0, result.output
+    assert len(monitors) == 1
+    monitors[0].result()
+    assert observations == [(pipeline, TaskStatus.QUEUED_FOR_ANALYSIS if pipeline else None)]
+    assert not worker._running and all(task.done() for task in worker._executions())
+    ServiceOwnership(tmp_path, engine).release()
+
+
 def test_cli_restores_old_session_before_activating_new_recording(
     runtime: RuntimeSource,
     monkeypatch: pytest.MonkeyPatch,
@@ -395,7 +522,7 @@ def test_cli_restores_old_session_before_activating_new_recording(
     monkeypatch.setattr("app.plugins.runtime.plugin_manager", manager)
     monkeypatch.setattr(cli, "setup_logging", lambda: None)
     monkeypatch.setattr("app.core.osutil.open_path", lambda path: None)
-    processes = finished_media_boundary(monkeypatch, runtime, video, room_id, session_id)
+    processes = finished_media_boundary(monkeypatch, runtime, video, room_id, session_id, expected_enabled=False)
     result = CliRunner().invoke(cli.app, ["record", str(room_id), "--no-pipeline"])
     assert result.exit_code == 0, result.output
     assert len(processes) == 1 and all(process.returncode is not None for process in processes)
@@ -408,6 +535,96 @@ def test_cli_restores_old_session_before_activating_new_recording(
         assert len(db.exec(select(RawSegment).where(RawSegment.session_id == current.id)).all()) == 1
         assert db.get(AppSetting, f"session_reanalysis:{current.id}") is None
         assert not db.get(LiveRoom, room_id).enabled
+
+
+@pytest.mark.parametrize("stage", ["adoption", "metadata"])
+async def test_race_winner_survives_database_failure_before_supervision(
+    runtime: RuntimeSource, monkeypatch: pytest.MonkeyPatch, video: Path, stage: str
+) -> None:
+    from app.db.session import engine
+    from app.plugins.live_source import SourceRoom, StreamPreference, StreamSpec
+    from app.recording.recovery import recover_pending_recordings
+    from app.sources.rooms import register_room
+    from tests.process_fixtures import ExternalProcess, install_process_boundary
+
+    room = await register_room("123", True, "external")
+    recorder = Recorder(room_source(room), room.id, metadata_prepared=True)
+    media: list[Path] = []
+    stopped: list[int] = []
+
+    class Process(ExternalProcess):
+        def __init__(self, index: int) -> None:
+            self.index = index
+            self.stdout, self.stderr = asyncio.StreamReader(), asyncio.StreamReader()
+            if index == 1:
+                self.stdout.feed_data(
+                    b"frame=1\nout_time_us=0\nprogress=continue\nframe=20\nout_time_us=1000000\nprogress=continue\n"
+                )
+
+        def kill(self) -> None:
+            stopped.append(self.index)
+            self.returncode = -9
+            self.stdout.feed_eof()
+            self.stderr.feed_eof()
+
+    async def streams(room: SourceRoom, preference: StreamPreference) -> list[StreamSpec]:
+        return [
+            StreamSpec(url=f"https://{name}.invalid/live", transport="flv", container="flv", quality_label=name)
+            for name in ("slow", "winner")
+        ]
+
+    async def spawn(*args: str, **options: object) -> Process:
+        output = Path(args[-1].replace("%05d", "00000"))
+        output.write_bytes(video.read_bytes())
+        Path(args[args.index("-segment_list") + 1]).write_text(f"{output.name},0,1\n", encoding="utf-8")
+        media.append(output)
+        return Process(len(media) - 1)
+
+    def fail_write(
+        connection: Connection,
+        cursor: object,
+        statement: str,
+        parameters: object,
+        context: ExecutionContext,
+        executemany: bool,
+    ) -> None:
+        if not context.isupdate or len(media) != 2:
+            return
+        if stage == "adoption" and media[1].name.removesuffix("00000.ts") in str(parameters):
+            assert not stopped
+        elif stage == "metadata" and "session_stream:" in str(parameters) and "winner" in str(parameters):
+            assert stopped == [0]
+        else:
+            return
+        raise OperationalError(statement, parameters, sqlite3.OperationalError("database is locked"))
+
+    monkeypatch.setattr(runtime, "get_streams", streams)
+    monkeypatch.setattr(settings, "recording_stream_race_parallel", 2)
+    install_process_boundary(monkeypatch, spawn)
+    event.listen(engine, "before_cursor_execute", fail_write)
+    try:
+        with pytest.raises(OperationalError, match="database is locked"):
+            await asyncio.wait_for(recorder.run(), 15)
+    finally:
+        event.remove(engine, "before_cursor_execute", fail_write)
+    assert sorted(stopped) == [0, 1]
+    assert not media[0].exists() and media[1].is_file()
+    assert recorder._tail_registration_pending
+    with get_session() as db:
+        execution = intents.load_execution(db, recorder.session_id)
+        assert execution.finalized and not execution.settled
+        assert len(execution.attempts) == (0 if stage == "adoption" else 1)
+        assert not db.exec(select(RawSegment)).all()
+    if stage == "adoption":
+        assert recover_pending_recordings(rooms.finalize_recording_requests) == [recorder.session_id]
+    else:
+        assert RecordingSettlement(rooms.finalize_recording_requests).scan() == [recorder.session_id]
+    assert recover_pending_recordings(rooms.finalize_recording_requests) == []
+    with get_session() as db:
+        execution = intents.load_execution(db, recorder.session_id)
+        assert execution.settled and len(execution.attempts) == 1
+        [segment] = db.exec(select(RawSegment)).all()
+        assert resolve_storage_path(segment.file_path) == media[1]
 
 
 async def test_orphan_registration_sql_failure_defers_final_analysis_until_recovered(

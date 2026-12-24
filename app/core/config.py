@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from ipaddress import ip_network
-from typing import Literal, cast
+from typing import ClassVar, Literal, cast
 from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator, model_validator
@@ -248,9 +248,10 @@ class Settings(BaseSettings):
 
     # ---------- 高光阈值 ----------
     highlight_init_threshold: float = Field(default=0.28, ge=0.0, le=1.0)
+    _read_legacy_keywords: ClassVar[bool] = False
     highlight_keywords: list[str] = Field(
         default_factory=_default_highlight_keywords,
-        description="每行一个关键词。保存后覆盖部署词表，清空仅停用全局词，房间附加词继续生效。",
+        description="每行一词，最多 1024 条，每条最多 128 个字符。保存后覆盖部署词表，清空不影响房间附加词。",
     )
     highlight_threshold: float = Field(default=0.38, ge=0.0, le=1.0)
     highlight_review_threshold: float = Field(default=0.32, ge=0.0, le=1.0)
@@ -440,8 +441,12 @@ class Settings(BaseSettings):
     @field_validator("highlight_keywords")
     @classmethod
     def validate_highlight_keywords(cls, value: list[str]) -> list[str]:
-        """保持部署词表原有容量，每行一个词条，按首次出现的顺序去重。"""
+        """限制新词表的规模，按首次出现的顺序去重。"""
+        if not cls._read_legacy_keywords and len(value) > 1024:
+            raise ValueError("全局高光关键词最多允许 1024 条")
         words = list(dict.fromkeys(word.strip() for word in value if word.strip()))
+        if not cls._read_legacy_keywords and any(len(word) > 128 for word in words):
+            raise ValueError("全局高光关键词单项最多 128 个字符")
         if any(len(word.splitlines()) != 1 for word in words):
             raise ValueError("全局高光关键词不得包含换行符")
         return words

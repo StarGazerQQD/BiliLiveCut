@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
+from app.web.contracts import SystemLogItem
 from app.web.services import logs as logs_service
 
 _MAX_QUERY_LIMIT = 500
@@ -20,7 +21,7 @@ def _clamp(v, lo, hi):
 router = APIRouter()
 
 
-@router.get("/logs")
+@router.get("/logs", response_model=list[SystemLogItem])
 def get_logs(
     limit: int = 100,
     level: str | None = None,

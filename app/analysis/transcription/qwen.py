@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from app.analysis.asr_metrics import measure_time
 from app.analysis.model_pool import model_pool
-from app.analysis.transcription.local_audio import transcribe_local_audio
+from app.analysis.transcription.local_audio import batch_memory_guard, transcribe_local_audio
 from app.analysis.transcription.models import ASRSegmentResult, ASRTranscriptResult
 from app.core.asr_devices import require_torch_device
 from app.core.config import settings
@@ -115,11 +115,12 @@ class QwenASRBackend:
                     )
                 except (TypeError, ValueError):
                     return [_decode_one(processor, model, samples, s_t, e_t) for samples, s_t, e_t in batch_items]
-                inputs = inputs.to(model.device, model.dtype)
+                with batch_memory_guard():
+                    inputs = inputs.to(model.device, model.dtype)
                 prompt_width = inputs["input_ids"].shape[1]
                 if inputs["input_ids"].shape[0] != len(batch_items):
                     return [_decode_one(processor, model, samples, s_t, e_t) for samples, s_t, e_t in batch_items]
-                with measure_time("qwen3_asr_generate"):
+                with batch_memory_guard(), measure_time("qwen3_asr_generate"):
                     output = model.generate(**inputs)
                 generated = output[:, prompt_width:]
                 eos = model.generation_config.eos_token_id

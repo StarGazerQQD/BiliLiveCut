@@ -15,6 +15,12 @@ from app.core.sanitize import safe_exception_summary
 from app.core.supervisor import shutdown_deadline
 
 
+def _exit_deadline() -> float:
+    # 强制终止由内核异步完成，即使停机预算已耗尽也留出短暂的回收确认时间。
+    now = time.monotonic()
+    return max(now + 0.2, min(now + 5, shutdown_deadline(5)))
+
+
 class ProcessTree:
     """Windows 用 kill-on-close Job，POSIX 用子进程创建的独立进程组。"""
 
@@ -157,7 +163,7 @@ class ProcessTree:
 
                 if not self._kernel.TerminateJobObject(self._handle, 1):
                     raise ctypes.WinError(ctypes.get_last_error())
-                deadline = min(time.monotonic() + 5, shutdown_deadline(5))
+                deadline = _exit_deadline()
                 while True:
                     accounting = Accounting()
                     if not self._kernel.QueryInformationJobObject(
@@ -187,18 +193,23 @@ class ProcessTree:
             self._wait_for_posix_exit()
 
     def _wait_for_posix_exit(self) -> None:
-        deadline = min(time.monotonic() + 5, shutdown_deadline(5))
+        deadline = _exit_deadline()
         while True:
             active = False
             for process in psutil.process_iter(attrs=["pid", "status"]):
-                try:
-                    owned = process.pid == self.pid if self._group_missing else os.getpgid(process.pid) == self.pid
-                except ProcessLookupError:
-                    continue
-                if owned and process.info["status"] not in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
+                if process.pid != self.pid:
+                    if self._group_missing:
+                        continue
+                    try:
+                        if os.getpgid(process.pid) != self.pid:
+                            continue
+                    except (ProcessLookupError, PermissionError):
+                        # 全系统枚举可能包含已退出或当前用户无权查询的其他进程。
+                        continue
+                if process.info["status"] not in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
                     active = True
                     break
-                if owned and process.pid != self.pid:
+                if process.pid != self.pid:
                     try:
                         # 只回收已被 PID 1/subreaper 收养的本组子代；直接子进程由 Popen 保留退出码。
                         os.waitpid(process.pid, os.WNOHANG)

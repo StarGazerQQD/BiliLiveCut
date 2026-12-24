@@ -74,6 +74,8 @@ def _write_scorer(root: Path, plugin_id: str, *, implementation: str) -> Path:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hook", ["score", "feedback"])
 async def test_disable_preserves_scorer_while_sync_hook_runs(temp_db: None, tmp_path: Path, hook: str) -> None:
+    from app.core.supervisor import shutdown_scope
+
     _write_scorer(
         tmp_path,
         "scorer",
@@ -106,14 +108,28 @@ class Plugin(BasePlugin):
     )
     try:
         assert await asyncio.to_thread(plugin.started.wait, 5)
-        with pytest.raises(PluginStateError, match="同步钩子"):
+        with shutdown_scope(0), pytest.raises(PluginStateError, match="同步钩子"):
             await manager.set_enabled("scorer", False)
+        assert not record.stopping and record.notify_drained is None
+        cancelled = asyncio.create_task(manager.set_enabled("scorer", False))
+        await asyncio.sleep(0)
+        assert record.stopping and not cancelled.done()
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        assert not record.stopping and record.notify_drained is None
+        closing = asyncio.create_task(manager.stop() if hook == "score" else manager.set_enabled("scorer", False))
+        await asyncio.sleep(0)
+        assert record.stopping and not closing.done()
         assert module in sys.modules and record.instance is plugin
+        refused = manager.record_highlight_feedback(_feedback())
+        assert not refused.delivered and "停用" in str(refused.error)
     finally:
         plugin.finish.set()
         result = await pending
     assert result is not None and result.error is None
-    await manager.set_enabled("scorer", False)
+    await asyncio.wait_for(closing, timeout=5)
+    assert record.notify_drained is None and record.instance is None and record.error is None
     assert module not in sys.modules
     await manager.stop()
 
@@ -182,8 +198,10 @@ class Plugin(BasePlugin):
     assert feedback_fallback.delivered is False
     assert feedback_fallback.error == "RuntimeError: 反馈故障"
 
-    assert "scorer_impl" in sys.modules
+    assert "_bililivecut_plugin_scorer.scorer_impl" in sys.modules
+    assert "scorer_impl" not in sys.modules
     await manager.stop()
+    assert "_bililivecut_plugin_scorer.scorer_impl" not in sys.modules
     assert "scorer_impl" not in sys.modules
 
 

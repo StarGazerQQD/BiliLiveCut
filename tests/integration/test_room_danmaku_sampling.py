@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlmodel import select
 
+from app.analysis import danmaku_sampling
 from app.analysis.danmaku_sampling import DanmakuSampler, DanmakuSamplingPolicy, session_sampling_policy
 from app.analysis.room_config import load_room_config
 from app.db.entities import Danmaku, DanmakuType, LiveRoom, RecordingSession
@@ -189,10 +190,48 @@ def test_default_sampling_keeps_existing_percentages(kind: DanmakuType, rate: fl
 def test_one_percent_precision_and_density_override() -> None:
     sampler = DanmakuSampler(policy=DanmakuSamplingPolicy(danmaku_rate=0.29, high_density_rate=0.07))
     assert sum(sampler.should_keep(DanmakuType.DANMAKU) for _ in range(100)) == 29
-    sampler._timestamps.extend([time.time()] * 100)
+    for _ in range(1001):
+        sampler.record()
     assert sum(sampler.should_keep(DanmakuType.DANMAKU) for _ in range(100)) == 7
     sampler.policy = sampler.policy.model_copy(update={"high_density_enabled": False})
     assert sum(sampler.should_keep(DanmakuType.DANMAKU) for _ in range(100)) == 29
     # 原有默认高密度保留率仍然是 10%。
     sampler.policy = DanmakuSamplingPolicy()
     assert sum(sampler.should_keep(DanmakuType.DANMAKU) for _ in range(100)) == 10
+
+
+def test_burst_and_threshold_use_full_window_until_exact_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 0.0
+    monkeypatch.setattr(danmaku_sampling, "time", SimpleNamespace(monotonic=lambda: now))
+    sampler = DanmakuSampler(policy=DanmakuSamplingPolicy(danmaku_rate=1, high_density_rate=0))
+    sampler.record()
+    now = 60.0
+    assert all(sampler.sample(DanmakuType.DANMAKU) for _ in range(18))
+    assert all(sampler.sample(DanmakuType.DANMAKU) for _ in range(982))
+    assert not sampler.sample(DanmakuType.DANMAKU)
+    assert sampler.sample(DanmakuType.SUPERCHAT)
+    now = 119.99
+    assert not sampler.sample(DanmakuType.DANMAKU)
+    now = 120.0
+    assert sampler.sample(DanmakuType.DANMAKU)
+
+
+def test_custom_window_scales_counts_to_one_minute() -> None:
+    sampler = DanmakuSampler(window_s=30, policy=DanmakuSamplingPolicy(danmaku_rate=1, high_density_rate=0))
+    assert all(sampler.sample(DanmakuType.DANMAKU) for _ in range(500))
+    assert not sampler.sample(DanmakuType.DANMAKU)
+
+
+@pytest.mark.parametrize("window", [0, -1, float("nan"), float("inf")])
+def test_invalid_window_is_rejected(window: float) -> None:
+    with pytest.raises(ValueError, match="采样窗口"):
+        DanmakuSampler(window_s=window)
+
+
+def test_concurrent_room_sampling_uses_one_sequence_and_one_threshold(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(danmaku_sampling, "_room_samplers", {})
+    with ThreadPoolExecutor(max_workers=8) as workers:
+        samplers = list(workers.map(danmaku_sampling.get_sampler, [24001] * 8))
+        assert all(sampler is samplers[0] for sampler in samplers)
+        kept = list(workers.map(samplers[0].sample, [DanmakuType.DANMAKU] * 2000))
+    assert sum(kept) == 300 + 100

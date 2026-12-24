@@ -157,6 +157,28 @@ def topic_media(temp_db: None, tmp_path: Path) -> Path:
     return tmp_path
 
 
+async def test_event_variant_contract_preserves_pending_fields_and_event_scope(topic_media: Path) -> None:
+    from app.db.entities import ClipVariant
+    from app.web.main import app
+
+    with get_session() as db:
+        db.add(ClipVariant(event_id=707, variant_type="single"))
+        db.add(ClipVariant(event_id=708, variant_type="archive", file_path="other.mp4"))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+        response = await client.get("/api/events/707/variants")
+        assert response.status_code == 200
+        assert (await client.get("/api/events/1001/variants")).json() == []
+    (item,) = response.json()
+    assert item["variant_type"] == "single" and item["render_status"] == "queued"
+    assert item["version_number"] == 1 and item["has_subtitles"]
+    assert all(item[key] is None for key in ("file_path", "file_hash", "duration_s", "resolution"))
+    schema = app.openapi()
+    endpoint = schema["paths"]["/api/events/{event_id}/variants"]["get"]
+    items = endpoint["responses"]["200"]["content"]["application/json"]["schema"]["items"]
+    model = items["$ref"].split("/")[-1]
+    assert set(schema["components"]["schemas"][model]["properties"]) == set(item)
+
+
 def test_topic_cluster_links_real_event_ids(topic_media: Path) -> None:
     from app.analysis.topic_cluster import cluster_candidates
 
@@ -181,10 +203,19 @@ async def test_topic_list_detail_and_collection_identify_the_source_room(topic_m
         first = next(item for item in topics if item["id"] == 1)
         other = next(item for item in topics if item["id"] == 2)
         detail = (await client.get("/api/topics/1")).json()
-        collection = (await client.get("/collection/api/1")).json()["topic"]
+        editor = (await client.get("/collection/api/1")).json()
+        collection = editor["topic"]
     assert first["source"] == detail["source"] == collection["source"]
     assert first["source"]["uploader_name"] == "示例主播" and first["source"]["room_id"] == 247
     assert first["title"] == "已选主题" and other["source"]["uploader_name"] is None
+    schema = main.app.openapi()["components"]["schemas"]
+    assert set(first) == set(schema["TopicItem"]["properties"])
+    assert "events" not in first and set(detail) == set(first) | {"events"}
+    assert set(detail) == set(schema["TopicDetail"]["properties"]) == set(collection)
+    assert set(detail["events"][0]) == set(schema["TopicEventLink"]["properties"])
+    assert set(editor["events"][0]) == set(schema["CollectionEvent"]["properties"])
+    assert set(editor["events"][0]["clip"]) == set(schema["CollectionClip"]["properties"])
+    assert editor["overlaps"] == [{"index": 0, "overlap_s": 30.0, "mergeable": True}]
 
 
 @pytest.mark.parametrize(
@@ -221,12 +252,81 @@ def test_collection_copy_uses_adjusted_duration_and_rejects_invalid_response(
     assert get_collection_events(1)[0]["duration_s"] == 20
 
 
+@pytest.mark.parametrize(
+    ("cards", "titles", "expected"),
+    [(True, ["开篇", ""], "00:00:17"), (True, ["", "结尾"], "00:00:15"), (False, ["开篇", "结尾"], "00:00:15")],
+)
+def test_collection_copy_follows_render_order_and_cards_even_with_wrong_model_times(
+    topic_media: Path, monkeypatch: pytest.MonkeyPatch, cards: bool, titles: list[str], expected: str
+) -> None:
+    from app.publishing.collection_copywriter import generate_copywriter_for_topic
+    from tests.integration.test_recording_imports import _configure_llm
+
+    with get_session() as db:
+        db.exec(select(FinalClip).where(FinalClip.candidate_id == 1002)).one().duration_s = 15
+    options = {"event_ids": [708, 707], "chapter_titles": titles, "include_chapter_cards": cards}
+    fallback = generate_copywriter_for_topic(1, **options)
+    assert [chapter["ts"] for chapter in fallback["chapters"]] == ["00:00:00", expected]
+    reply = dict(fallback, chapters=[{"ts": "00:09:59", "title": name} for name in ("开始", "后续")])
+    calls = _configure_llm(monkeypatch, [json.dumps(reply)])
+    result = generate_copywriter_for_topic(1, **options)
+    assert expected in json.dumps(calls[0])
+    assert result["chapters"] == [{"ts": "00:00:00", "title": "开始"}, {"ts": expected, "title": "后续"}]
+    with pytest.raises(ValueError, match="事件"):
+        generate_copywriter_for_topic(1, event_ids=[708, 708])
+    assert len(calls) == 1
+
+
+def test_collection_copy_job_persists_chapter_layout_and_accepts_legacy_requests(topic_media: Path) -> None:
+    import asyncio
+
+    from fastapi.testclient import TestClient
+
+    from app.web.main import app
+    from tests.integration.test_background_jobs import _wait_for_status
+
+    with TestClient(app) as client:
+        path = "/collection/api/1/copywriter"
+        for body, expected in [
+            ({"event_ids": [708, 707], "include_chapter_cards": True}, "00:00:32"),
+            (None, "00:00:30"),
+        ]:
+            response = client.post(path, json=body) if body else client.post(path)
+            assert response.status_code == 200
+            job_id = response.json()["job"]["id"]
+            state = asyncio.run(_wait_for_status(job_id, {"failed", "succeeded"}))
+            assert state["status"] == "succeeded"
+            persisted = client.get(f"/api/jobs/{job_id}").json()
+            assert persisted["result"]["chapters"][1]["ts"] == expected
+
+
+def test_collection_excludes_rejected_clips_and_previous_collections(topic_media: Path) -> None:
+    from app.db.entities import ClipVariant, ClipVariantType
+    from app.pipeline.collection import get_collection_events
+
+    with get_session() as db:
+        original = db.exec(select(FinalClip).where(FinalClip.candidate_id == 1001)).one()
+        original.status = "published"
+        original_id = original.id
+        db.exec(select(FinalClip).where(FinalClip.candidate_id == 1002)).one().status = "rejected"
+        path = str(topic_media / "old-collection.mp4")
+        db.add(FinalClip(candidate_id=1001, file_path=path, status="ready"))
+        db.add(ClipVariant(event_id=707, variant_type=ClipVariantType.COLLECTION_CHAPTER, file_path=path))
+    first, second = get_collection_events(1)
+    assert first["clip"]["id"] == original_id
+    assert second["clip"] is None
+
+
 def test_collection_reads_and_renders_correct_candidates(topic_media: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.clipping import core
     from app.pipeline import collection
 
+    with get_session() as db:
+        for cid, status in ((1001, "reviewing"), (1002, "published")):
+            db.exec(select(FinalClip).where(FinalClip.candidate_id == cid)).one().status = status
     events = collection.get_collection_events(1)
     assert [(event["event_id"], event["candidate_id"]) for event in events] == [(707, 1001), (708, 1002)]
+    assert all(event["clip"] is not None for event in events)
     inputs: list[str] = []
 
     def ffmpeg(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
@@ -248,9 +348,15 @@ def test_collection_reads_and_renders_correct_candidates(topic_media: Path, monk
     assert Path(variant.file_path).parent == topic_media / "session_1"
     assert [Path(path).name for path in inputs] == ["candidate-1002.mp4", "candidate-1001.mp4"]
     with get_session() as db:
-        assert db.get(HighlightCandidate, 1001).status == "merged"
-        assert db.get(HighlightCandidate, 1002).status == "merged"
+        assert db.get(HighlightCandidate, 1001).status == "approved"
+        assert db.get(HighlightCandidate, 1002).status == "approved"
         assert db.get(HighlightCandidate, 707).status == "rejected"
+        output = db.exec(select(FinalClip).where(FinalClip.file_path == variant.file_path)).one()
+        assert output.candidate_id == 1002 and output.title == "已选主题"
+        assert output.status == "reviewing" and output.content_hash == variant.file_hash
+    second = collection.render_collection(1, [708, 707], include_chapter_cards=False)
+    assert second is not None and second.file_path != variant.file_path
+    assert inputs[2:] == inputs[:2]
 
 
 def test_topic_membership_rejects_foreign_or_duplicate_ids(topic_media: Path) -> None:

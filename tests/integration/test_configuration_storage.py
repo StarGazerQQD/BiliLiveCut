@@ -91,6 +91,39 @@ def test_raw_cleanup_preserves_live_references_and_unknown_files(temp_db: None, 
     assert unknown.read_bytes() == b"user owned"
 
 
+def test_interrupted_cleanup_requires_ended_settled_and_expired_session(temp_db: None, tmp_path: Path) -> None:
+    from app.core.paths import raw_dir
+    from app.db.entities import LiveRoom, RawSegment, RecordingSession, SessionStatus
+    from app.db.session import get_session
+    from app.pipeline.storage_lifecycle import cleanup_old_raw_files
+    from app.recording import intents
+    from app.recording.writer_ownership import SessionWriter
+
+    old = datetime.now(UTC) - timedelta(days=10)
+    media = raw_dir() / "interrupted.ts"
+    media.write_bytes(b"interrupted")
+    with SessionWriter.create(tmp_path) as writer, get_session() as db:
+        db.add(LiveRoom(id=1, input_url="interrupted", room_id=12))
+        db.add(RecordingSession(id=1, room_id=1, started_at=old, status=SessionStatus.INTERRUPTED))
+        db.add(
+            RawSegment(id=1, session_id=1, seq=0, file_path=str(media), start_ts=old, end_ts=old + timedelta(seconds=5))
+        )
+        execution = intents.RecordingExecution(session_id=1, room_id=1, writer=writer.identity, generation=None)
+        intents.save(db, execution)
+    assert cleanup_old_raw_files(7) == 0
+    with get_session() as db:
+        db.get_one(RecordingSession, 1).ended_at = old + timedelta(hours=1)
+    assert cleanup_old_raw_files(7) == 0
+    with get_session() as db:
+        execution.finalized = execution.settled = True
+        intents.save(db, execution)
+    assert cleanup_old_raw_files(12) == 0
+    assert media.is_file()
+    assert cleanup_old_raw_files(7) == 1
+    assert not media.exists()
+    assert cleanup_old_raw_files(7) == 0
+
+
 def test_disk_settings_reach_running_recording_guard(temp_db: None, monkeypatch: MonkeyPatch) -> None:
     from app.core.runtime_settings import settings_scope
     from app.pipeline import storage_lifecycle
@@ -102,6 +135,41 @@ def test_disk_settings_reach_running_recording_guard(temp_db: None, monkeypatch:
         save_configuration(ConfigurationChange(values={"critical_disk_threshold_gb": 8}))
         assert settings.critical_disk_threshold_gb == 8
         assert storage_lifecycle.should_stop_recording() is True
+
+
+@pytest.mark.parametrize("draft_state", ["saved", "damaged"])
+def test_raw_cleanup_checks_cross_session_draft_ranges(temp_db: None, draft_state: str) -> None:
+    from app.clipping.narrative import CutRange, NarrativeDraft, narrative_key, save_draft
+    from app.core.paths import raw_dir
+    from app.db.entities import AppSetting, LiveRoom, RawSegment, RecordingSession
+    from app.db.session import get_session
+    from app.pipeline.storage_lifecycle import cleanup_old_raw_files
+
+    start = datetime.now(UTC) - timedelta(days=30)
+    files = [raw_dir() / f"part{i}.ts" for i in range(3)]
+    with get_session() as db:
+        db.add(LiveRoom(id=1, room_id=12, input_url="draft"))
+        for sid in (1, 2):
+            db.add(RecordingSession(id=sid, room_id=1, started_at=start, ended_at=start, status="stopped"))
+        for i, path in enumerate(files):
+            path.write_bytes(b"source")
+            db.add(
+                RawSegment(
+                    session_id=2,
+                    seq=i,
+                    file_path=str(path),
+                    start_ts=start + timedelta(seconds=10 * i),
+                    end_ts=start + timedelta(seconds=10 * (i + 1)),
+                )
+            )
+        db.flush()
+        if draft_state == "damaged":
+            db.add(AppSetting(key=narrative_key(1), value="{"))
+        else:
+            item = CutRange(session_id=2, start_us=10_000_000, end_us=21_000_000, label="跨段")
+            save_draft(db, 1, None, NarrativeDraft(revision=0, ranges=[item]))
+    assert cleanup_old_raw_files() == int(draft_state == "saved")
+    assert [p.exists() for p in files] == [draft_state == "damaged", True, True]
 
 
 @pytest.mark.parametrize("trimmed", [False, True])
@@ -171,7 +239,23 @@ def test_early_cleanup_checks_persisted_render_interval(temp_db: None, trimmed: 
 
 
 @pytest.mark.parametrize(
-    "output_state", ["usable", "missing", "rejected", "partial", "short", "empty", "legacy", "shared", "replaced"]
+    "output_state",
+    [
+        "usable",
+        "missing",
+        "rejected",
+        "partial",
+        "short",
+        "empty",
+        "legacy",
+        "shared",
+        "replaced",
+        "hold",
+        "end_too_early",
+        "subtitle_error",
+        "expanded_left",
+        "expanded_right",
+    ],
 )
 def test_completed_clip_delay_changes_raw_retention(temp_db: None, tmp_path: Path, output_state: str) -> None:
     import hashlib
@@ -232,6 +316,12 @@ def test_completed_clip_delay_changes_raw_retention(temp_db: None, tmp_path: Pat
         _synthesize_video(clip_path, width=160, height=120, duration_s=duration, with_audio=True)
         digest = hashlib.sha1(clip_path.read_bytes()).hexdigest()
         event = HighlightEvent(candidate_id=candidate.id, session_id=recording.id, segment_id=segment.id)
+        if output_state in {"hold", "end_too_early", "subtitle_error"}:
+            event.review_status = output_state
+        if output_state == "expanded_left":
+            event.adjusted_start_ts = old - timedelta(seconds=1)
+        if output_state == "expanded_right":
+            event.adjusted_end_ts = candidate.end_ts + timedelta(seconds=1)
         db.add(event)
         db.flush()
         if output_state != "legacy":
@@ -295,17 +385,109 @@ def test_media_use_lock_blocks_cleanup_and_releases_after_failure(temp_db: None)
 
 
 def test_alert_threshold_controls_notification_independently(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
     from app.notify import webhook
     from app.pipeline import storage_lifecycle
-    from app.web.routers import monitor_router
 
     notifications: list[tuple[object, ...]] = []
-    monkeypatch.setattr(storage_lifecycle, "get_disk_usage", lambda: {"free_gb": 15.0})
-    monkeypatch.setattr(storage_lifecycle, "check_disk_safe", lambda: (True, "safe"))
-    monkeypatch.setattr(storage_lifecycle, "get_directory_size", lambda _path: 0)
-    monkeypatch.setattr(webhook, "notify_disk_alert", lambda *args: notifications.append(args))
-    monkeypatch.setattr(monitor_router, "_last_disk_alert", 0)
+    usage = SimpleNamespace(free=15 * 1024**3, total=100 * 1024**3, used=85 * 1024**3)
+
+    def enqueue(*args: object) -> bool:
+        notifications.append(args)
+        return True
+
+    monkeypatch.setattr(storage_lifecycle.shutil, "disk_usage", lambda _path: usage)
+    monkeypatch.setattr(webhook, "notify_disk_alert", enqueue)
+    monkeypatch.setattr(storage_lifecycle, "_disk_alert", None)
     save_configuration(ConfigurationChange(values={"disk_alert_threshold_gb": 20}))
-    monitor_router.get_monitor_data()
+    assert storage_lifecycle.run_disk_maintenance(cleanup=False)["safe"]
+    storage_lifecycle.run_disk_maintenance(cleanup=False)
     assert len(notifications) == 1
     assert notifications[0][:2] == (15.0, 20)
+    usage.free = 2 * 1024**3
+    usage.used = 98 * 1024**3
+    monkeypatch.setattr(webhook, "notify_disk_alert", lambda *_args: False)
+    assert storage_lifecycle.run_disk_maintenance(cleanup=False)["disk_level"] == "critical"
+    monkeypatch.setattr(webhook, "notify_disk_alert", enqueue)
+    storage_lifecycle.run_disk_maintenance(cleanup=False)
+    storage_lifecycle.run_disk_maintenance(cleanup=False)
+    assert len(notifications) == 2
+    assert notifications[-1][:2] == (2.0, settings.critical_disk_threshold_gb)
+
+
+def test_dashboard_reads_only_background_directory_samples(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    from collections import deque
+
+    from fastapi.testclient import TestClient
+
+    from app.core import metrics
+    from app.notify import webhook
+    from app.pipeline import storage_lifecycle
+    from app.web.main import app
+
+    scans: list[Path] = []
+    measure = storage_lifecycle.get_directory_size
+
+    def record_scan(path: Path) -> float:
+        scans.append(path)
+        return measure(path)
+
+    monkeypatch.setattr(metrics, "_history", deque(maxlen=60))
+    monkeypatch.setattr(metrics, "_disk_sample_key", None)
+    monkeypatch.setattr(storage_lifecycle, "get_directory_size", record_scan)
+    monkeypatch.setattr(webhook, "notify_disk_alert", lambda *_args: pytest.fail("页面读取触发告警"))
+    client = TestClient(app)
+    clips = Path(settings.storage_root) / "clips"
+    assert not clips.exists()
+    assert client.get("/api/monitor").json()["raw_size_gb"] is None
+    assert client.get("/api/metrics").json()["current"]["disk"]["clips_gb"] is None
+    assert not clips.exists() and not scans
+    metrics.snapshot()
+    assert len(scans) == 2
+    dashboard = client.get("/api/monitor").json()
+    assert dashboard["raw_size_gb"] == dashboard["clips_size_gb"] == 0.0
+    assert "free_gb" in dashboard["disk"]
+    assert client.get("/api/metrics").json()["current"]["disk"]["raw_gb"] == 0.0
+    save_configuration(ConfigurationChange(values={"storage_raw_dir": "other-raw"}))
+    assert client.get("/api/monitor").json()["raw_size_gb"] is None
+    assert len(scans) == 2 and len(metrics.get_history()) == 1
+
+
+def test_disk_alert_survives_unreadable_raw_directory(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    from collections import deque
+    from threading import Event
+    from types import SimpleNamespace
+
+    from app.core import metrics, paths
+    from app.notify import delivery
+    from app.pipeline import storage_lifecycle
+
+    sent = Event()
+    bodies: list[str] = []
+
+    def unavailable() -> Path:
+        raise PermissionError("raw")
+
+    def enqueue(_title: str, body: str, *, rule: str) -> bool:
+        bodies.append(body)
+        sent.set()
+        return True
+
+    usage = SimpleNamespace(free=2 * 1024**3, total=100 * 1024**3, used=98 * 1024**3)
+    monkeypatch.setattr(storage_lifecycle.shutil, "disk_usage", lambda _path: usage)
+    monkeypatch.setattr(storage_lifecycle, "_disk_alert", None)
+    monkeypatch.setattr(metrics, "_history", deque(maxlen=60))
+    monkeypatch.setattr(metrics, "_disk_sample_key", None)
+    monkeypatch.setattr(metrics, "_disk_error", None)
+    monkeypatch.setattr(paths, "raw_dir", unavailable)
+    monkeypatch.setattr(delivery, "publish_notification", enqueue)
+    metrics.start_metrics_collector()
+    try:
+        assert sent.wait(5)
+    finally:
+        metrics.stop_metrics_collector()
+    sample = metrics.snapshot(record_history=False)
+    assert sample.disk_error and "PermissionError" in sample.disk_error
+    assert sample.disk_free_gb == 2 and sample.disk_raw_gb is None and sample.disk_clips_gb == 0
+    assert "原始录像: 未知" in bodies[0] and "成品切片: 0.0GB" in bodies[0]

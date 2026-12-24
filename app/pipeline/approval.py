@@ -327,6 +327,7 @@ _UPLOAD_RESULT_MAP: dict[str, str] = {
     "success": TaskStatus.COMPLETED,
     "failed": TaskStatus.TRANSIENT_FAILED,
     "skipped": TaskStatus.AWAITING_PUBLISH_CONFIRMATION,
+    "manual_export_ready": TaskStatus.AWAITING_PUBLISH_CONFIRMATION,
 }
 
 
@@ -341,7 +342,7 @@ def apply_upload_result(
 
     :param task_id: SegmentTask.id。
     :param upload_task_id: UploadTask.id。
-    :param upload_status: UploadTask.status (success/failed/skipped)。
+    :param upload_status: UploadTask.status (success/failed/skipped/manual_export_ready)。
     :param upload_error: 上传错误信息。
     :param remote_id: 平台稿件号。
     :returns: True 表示成功推进。

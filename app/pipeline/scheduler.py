@@ -16,7 +16,7 @@ from app.analysis.editorial_review_sources import media_validation_scope
 from app.analysis.media_validation_windows import task_media_windows
 from app.analysis.transcription.process_pool import ASRProcessExitError, ASRShutdownError, RemoteASRError
 from app.core.asr_failures import permanent_device_error
-from app.core.cancellation import OperationCancelledError, OperationShutdownError, cancellation_scope
+from app.core.cancellation import OperationCancelledError, OperationShutdownError, cancellation_scope, check_shutdown
 from app.core.config import settings
 from app.core.execution import resource_scope
 from app.core.media_usage import media_reference_scope
@@ -36,6 +36,7 @@ from app.db.entities import (
 from app.db.entities import SegmentStatus as OldStatus
 from app.db.notifications import log_after_commit
 from app.db.session import get_session
+from app.pipeline.claiming import begin_task_write
 from app.pipeline.heartbeat import clear_heartbeat_if_own, start_heartbeat_thread
 from app.pipeline.lease import LeaseLostError, TaskLease, still_owns_lease
 from app.pipeline.lifecycle import _WORKER_ID, finish_execution, now_utc, register_execution, release_task_resources
@@ -43,6 +44,7 @@ from app.pipeline.stage_result import (
     enqueue_next,
     mark_failed,
     record_queue_entry,
+    requeue_interrupted,
 )
 from app.pipeline.stale_recovery import resume_stage
 from app.pipeline.task_context import update_event_first_context
@@ -109,7 +111,8 @@ def room_cfg_from_task(task: SegmentTask, db: Session | None = None) -> dict[str
 def advance_recorded() -> None:
     """先把 RECORDED 任务送入无 ASR 信号检测，再进入转写。"""
     waiting: Counter[str] = Counter()
-    with get_session() as db:
+    with get_session(operation="advance_recorded") as db:
+        begin_task_write(db)
         tasks = db.exec(select(SegmentTask).where(SegmentTask.stage == TaskStatus.RECORDED)).all()
         for task in tasks:
             seg = db.get(RawSegment, task.segment_id)
@@ -146,7 +149,8 @@ def advance_recorded() -> None:
 def advance_transcribed() -> None:
     """TRANSCRIBED → QUEUED_FOR_ANALYSIS，并为活动直播保留一个分段的后视窗口。"""
     waiting: Counter[str] = Counter()
-    with get_session() as db:
+    with get_session(operation="advance_transcribed") as db:
+        begin_task_write(db)
         tasks = db.exec(select(SegmentTask).where(SegmentTask.stage == TaskStatus.TRANSCRIBED)).all()
         for task in tasks:
             cfg = room_cfg_from_task(task, db)
@@ -224,6 +228,8 @@ def advance_candidate() -> None:
 
     with get_session() as db:
         selected_ids = db.exec(select(SegmentTask.id).where(SegmentTask.stage == TaskStatus.CANDIDATE_CREATED)).all()
+        if not selected_ids:
+            return
         eligible_ids = db.exec(
             select(SegmentTask.id)
             .join(RecordingSession, RecordingSession.id == SegmentTask.session_id)
@@ -241,6 +247,7 @@ def advance_candidate() -> None:
         media_validation_scope(load_windows=lambda db: task_media_windows(db, task_ids=eligible_ids)),
         get_session(operation="advance_candidate") as db,
     ):
+        begin_task_write(db)
         tasks = db.exec(
             select(SegmentTask).where(
                 SegmentTask.stage == TaskStatus.CANDIDATE_CREATED, SegmentTask.id.in_(selected_ids)
@@ -347,8 +354,7 @@ def advance_awaiting_review() -> None:
             ),
             get_session(operation="advance_review") as db,
         ):
-            if db.get_bind().dialect.name == "sqlite":
-                db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            begin_task_write(db)
             current = db.exec(
                 select(classified.c.task_id, classified.c.candidate_id, classified.c.event_id, classified.c.score)
                 .where(classified.c.reason == "ready", classified.c.task_id.in_([row.task_id for row in ready]))
@@ -379,7 +385,13 @@ def advance_approved() -> None:
 
     with get_session() as db:
         ids = db.exec(select(SegmentTask.id).where(SegmentTask.stage == TaskStatus.APPROVED)).all()
-    with media_validation_scope(load_windows=lambda db: task_media_windows(db, task_ids=ids)), get_session() as db:
+    if not ids:
+        return
+    with (
+        media_validation_scope(load_windows=lambda db: task_media_windows(db, task_ids=ids)),
+        get_session(operation="advance_approved") as db,
+    ):
+        begin_task_write(db)
         tasks = db.exec(
             select(SegmentTask).where(SegmentTask.stage == TaskStatus.APPROVED, SegmentTask.id.in_(ids))
         ).all()
@@ -425,7 +437,13 @@ def advance_rendered() -> None:
     _logger = logging.getLogger(__name__)
     with get_session() as db:
         ids = db.exec(select(SegmentTask.id).where(SegmentTask.stage == TaskStatus.RENDERED)).all()
-    with media_validation_scope(load_windows=lambda db: task_media_windows(db, task_ids=ids)), get_session() as db:
+    if not ids:
+        return
+    with (
+        media_validation_scope(load_windows=lambda db: task_media_windows(db, task_ids=ids)),
+        get_session(operation="advance_rendered") as db,
+    ):
+        begin_task_write(db)
         tasks = db.exec(
             select(SegmentTask).where(SegmentTask.stage == TaskStatus.RENDERED, SegmentTask.id.in_(ids))
         ).all()
@@ -559,6 +577,7 @@ def _execute_task(task_id: int, active_stage_val: str, lease_token: str | None, 
                 return not still_owns_lease(db, lease)
 
         with resource_scope(), cancellation_scope(cancelled, poll_interval_s=0.5):
+            check_shutdown()
             if active_stage_val == TaskStatus.TRANSCRIBING:
                 run_transcribe(lease)
             elif active_stage_val == TaskStatus.ANALYZING:
@@ -569,22 +588,13 @@ def _execute_task(task_id: int, active_stage_val: str, lease_token: str | None, 
                 run_publish(lease)
     except (ASRShutdownError, ProcessShutdownError, OperationShutdownError):
         with get_session() as db:
-            if db.get_bind().dialect.name == "sqlite":
-                db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            begin_task_write(db)
             task = db.get(SegmentTask, task_id)
-            if task is not None and lease is not None and still_owns_lease(db, lease):
-                attempts = task.attempts
-                enqueue_next(task, resume_stage(active_stage_val))
-                # 服务关闭不增加失败次数，也不能清零先前已有的重试计数。
-                task.attempts = attempts
-                db.add(task)
-        _logger.info(
-            "execution_shutdown_requeued task=%s stage=%s worker=%s lease=%s",
-            task_id,
-            active_stage_val,
-            _WORKER_ID,
-            lease_token,
-        )
+            if task is None or lease is None or not still_owns_lease(db, lease):
+                return
+            requeue_interrupted(task, resume_stage(active_stage_val))
+            db.add(task)
+        _logger.info("execution_shutdown_requeued task=%s stage=%s worker=%s", task_id, active_stage_val, _WORKER_ID)
     except (LeaseLostError, OperationCancelledError):
         with get_session() as db:
             task = db.get(SegmentTask, task_id)

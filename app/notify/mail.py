@@ -52,11 +52,19 @@ def transmit(config: MailConfig, subject: str, body: str, *, html: bool = False)
     message["Date"] = datetime.now(UTC)
     message.set_content(body, subtype="html" if html else "plain")
     server = None
+    # 显式提供问候名称，避免 smtplib 在连接时通过 getfqdn 反查本机地址。
+    local_hostname = "localhost"
     try:
         if config.security == "ssl":
-            server = smtplib.SMTP_SSL(config.host, config.port, timeout=10, context=ssl.create_default_context())
+            server = smtplib.SMTP_SSL(
+                config.host,
+                config.port,
+                local_hostname=local_hostname,
+                timeout=10,
+                context=ssl.create_default_context(),
+            )
         else:
-            server = smtplib.SMTP(config.host, config.port, timeout=10)
+            server = smtplib.SMTP(config.host, config.port, local_hostname=local_hostname, timeout=10)
             if config.security == "starttls":
                 server.ehlo()
                 server.starttls(context=ssl.create_default_context())

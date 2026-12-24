@@ -40,7 +40,7 @@ def test_asr_normalization_covers_unicode_planes() -> None:
 
 
 @pytest.mark.parametrize("bucket", [0.1, 0.3, 1.0, 10.0])
-@pytest.mark.parametrize("count", [0, 1, 8])
+@pytest.mark.parametrize("count", [0, 1, 8, 100])
 def test_audio_indices_keep_float_floor_boundaries_and_original_order(bucket: float, count: int) -> None:
     times = np.array(
         [1.0, 0.0, 1.3, -1.0, math.inf, -math.inf, 0.3, math.nextafter(1.0, 0.0), math.nextafter(1.0, math.inf), 10.0]
@@ -49,6 +49,14 @@ def test_audio_indices_keep_float_floor_boundaries_and_original_order(bucket: fl
     assert dispatcher.audio_bucket_indices(times, 10.0, bucket, count) == reference.audio_bucket_indices(
         times, 10.0, bucket, count
     )
+
+
+def test_audio_indices_respect_decimal_boundary_and_negative_indexing() -> None:
+    groups = dispatcher.audio_bucket_indices([1.0, math.nextafter(1.0, math.inf)], 2.0, 0.1, 20)
+    assert groups[9:11] == [[0], [1]]
+    assert dispatcher.audio_bucket_indices([0.1, 0.6], 2.0, -0.5, 2) == [[1], [0]]
+    with pytest.raises(IndexError):
+        dispatcher.audio_bucket_indices([1.5], 2.0, -0.5, 2)
 
 
 def test_audio_indices_reject_nan_without_index_conversion() -> None:
@@ -135,6 +143,20 @@ def test_representative_statistics_preserve_scores_order_and_frequency(messages:
     assert dispatcher.representative_danmaku_statistics(
         messages, _REACTION_WORDS, _HUMOR_WORDS
     ) == reference.representative_danmaku_statistics(messages, _REACTION_WORDS, _HUMOR_WORDS)
+
+
+@pytest.mark.parametrize("source", ["messages", "reactions", "humor", "none"])
+def test_representative_statistics_keep_entire_iterators_on_unicode_fallback(source: str) -> None:
+    messages = ["开头", "绝妙", "大反转", "绝妙"]
+    reactions = ["绝妙"]
+    humor = ["反转"]
+    inputs = {"messages": messages, "reactions": reactions, "humor": humor}
+    if source in inputs:
+        inputs[source].append("\ud800")
+    expected = reference.representative_danmaku_statistics(messages, reactions, humor)
+    assert expected[1][2] == 2 and expected[1][4] == 1.0 and expected[2][6] > 0
+    for backend in (reference, dispatcher):
+        assert backend.representative_danmaku_statistics(iter(messages), iter(reactions), iter(humor)) == expected
 
 
 def test_representative_choice_keeps_original_spelling_and_roles() -> None:
@@ -233,6 +255,16 @@ def test_bounded_srt_trims_overlap_and_clip_end_without_parsing_generated_text()
     expected = "1\n00:00:00,000 --> 00:00:00,200\n甲\n\n2\n00:00:00,200 --> 00:00:00,500\n乙\n\n3\n00:00:00,500 --> 00:00:01,000\n丙\n"
     assert dispatcher.group_srt_blocks(words, max_chars=1, duration_s=1.0) == expected
     assert reference.group_srt_blocks(words, max_chars=1, duration_s=1.0) == expected
+
+
+@pytest.mark.parametrize("words", [[], [(0.0, 0.8, "甲")]])
+@pytest.mark.parametrize(("minimum", "maximum"), [(800, -400), (-1, 1000)])
+def test_srt_rejects_negative_display_time_before_formatting(
+    words: list[tuple[float, float, str]], minimum: int, maximum: int
+) -> None:
+    for backend in (dispatcher, reference):
+        with pytest.raises(ValueError, match="字幕显示时长不能为负数"):
+            backend.group_srt_blocks(words, min_display_ms=minimum, max_display_ms=maximum)
 
 
 @pytest.mark.parametrize("duration", [0.0, 1.001, 60.031, 3601.01])

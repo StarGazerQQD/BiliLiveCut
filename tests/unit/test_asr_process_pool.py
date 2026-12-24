@@ -51,6 +51,17 @@ def sdk_process(connection: Connection) -> None:
         def send(kind: str, request_id: str = request["request_id"], **kwargs: object) -> None:
             connection.send_bytes(json.dumps({"kind": kind, "request_id": request_id, **kwargs}).encode())
 
+        if mode in {"before_pcm", "after_first_frame", "wrong_offset"}:
+            if mode == "wrong_offset":
+                send("ready_for_pcm", offset=1, size=256 * 1024)
+                connection.recv_bytes()
+            elif mode == "after_first_frame":
+                send("ready_for_pcm", offset=0, size=256 * 1024)
+                assert connection.recv_bytes() == b"\xff" * (256 * 1024)
+            # 反向控制消息大于管道容量，验证父进程没有等待下一帧写完才读错误。
+            send("progress", stage="audio_validated", models=[{"model_id": "x" * (512 * 1024)}])
+            send("error", error="invalid device", retryable=False, models=[])
+            continue
         if mode == "model_status":
             models = [{"model_id": "example-model", "active_users": 1}]
             send("progress", stage="inference_call", models=models)
@@ -84,6 +95,12 @@ def sdk_process(connection: Connection) -> None:
             send("error", error="all enabled devices blocked", retryable=False, models=[])
         elif mode == "invalid_retryable":
             send("error", error="bad protocol", retryable="false", models=[])
+        elif mode == "invalid_reusable":
+            send("error", error="bad protocol", reusable="true", models=[])
+        elif mode == "invalid_models":
+            send("error", error="bad protocol", reusable=True, models=[None])
+        elif mode == "request_error":
+            send("error", error="ASREmptyOutput", retryable=True, reusable=True, models=[{"active_users": 1}])
         elif mode == "inspect_failures":
             send("result", result={"failures": request["device_failures"]}, pid=os.getpid(), models=[])
         elif mode == "diagnostic":
@@ -125,6 +142,60 @@ def request(**context: object) -> dict[str, object]:
 
 def no_cancel() -> None:
     pass
+
+
+def _pcm_request(mode: str) -> dict[str, object]:
+    samples = 2 * 1024 * 1024
+    return {
+        **request(mode=mode),
+        "pcm16": b"\xff\xff" * samples,
+        "audio_path": "memory.wav",
+        "audio_evidence": {
+            "sample_count": samples,
+            "sample_rate": 16000,
+            "duration_s": samples / 16000,
+            "rms": 1 / 32768,
+            "peak": 1 / 32768,
+        },
+    }
+
+
+@pytest.mark.parametrize("mode", ["before_pcm", "after_first_frame"])
+def test_pcm_pipe_propagates_permanent_error_under_backpressure(mode: str) -> None:
+    pool = ASRProcessPool(sdk_process)
+    try:
+        with pytest.raises(RemoteASRError, match="invalid device") as error:
+            pool.execute(_pcm_request(mode), timeout_s=15, check_cancelled=no_cancel)
+        assert not error.value.retryable
+        assert pool.execute(request(), timeout_s=15, check_cancelled=no_cancel)["result"]["text"] == "ok"
+    finally:
+        pool.shutdown(0)
+
+
+def test_pcm_pipe_rejects_request_for_wrong_offset() -> None:
+    pool = ASRProcessPool(sdk_process)
+    try:
+        with pytest.raises(RuntimeError, match="ASR IPC failed") as error:
+            pool.execute(_pcm_request("wrong_offset"), timeout_s=15, check_cancelled=no_cancel)
+        assert isinstance(error.value.__cause__, ValueError)
+        assert "PCM" in str(error.value.__cause__)
+    finally:
+        pool.shutdown(0)
+
+
+def test_real_child_rejects_invalid_pcm_checkpoint_before_audio_transfer() -> None:
+    pool = ASRProcessPool()
+    try:
+        invalid = {**_pcm_request("checkpoint"), "checkpoint_enabled": True, "remote_chunks": [{"index": -1}]}
+        with pytest.raises(RemoteASRError, match="RemoteChunk"):
+            pool.execute(invalid, timeout_s=30, check_cancelled=no_cancel)
+        worker = pool._slots[0].process
+        assert worker.is_alive() and not any(pool._roles.values())
+        valid = pool.execute(_pcm_request("speech"), timeout_s=30, check_cancelled=no_cancel)
+        assert valid["pid"] == worker.pid
+        assert valid["result"]["result_type"] == "no_speech"
+    finally:
+        pool.shutdown(0)
 
 
 def test_real_sdk_process_crash_has_distinct_recovery_error() -> None:
@@ -631,11 +702,26 @@ def test_device_failure_survives_worker_exit_and_configuration_change_rechecks(m
         pool.shutdown(0)
 
 
-def test_invalid_remote_retryability_does_not_change_failure_policy() -> None:
+def test_completed_request_error_releases_roles_and_reuses_worker() -> None:
+    pool = ASRProcessPool(sdk_process)
+    try:
+        first = pool.execute(request(), timeout_s=15, check_cancelled=no_cancel)
+        with pytest.raises(RemoteASRError, match="ASREmptyOutput") as caught:
+            pool.execute(request(mode="request_error"), timeout_s=15, check_cancelled=no_cancel)
+        assert caught.value.retryable and not any(pool._roles.values())
+        assert not pool._slots[0].busy and pool._slots[0].models[0]["active_users"] == 0
+        next_result = pool.execute(request(), timeout_s=15, check_cancelled=no_cancel)
+        assert next_result["pid"] == first["pid"] and next_result["result"]["text"] == "ok"
+    finally:
+        pool.shutdown(0)
+
+
+@pytest.mark.parametrize("mode", ["invalid_retryable", "invalid_reusable", "invalid_models"])
+def test_invalid_remote_retryability_does_not_change_failure_policy(mode: str) -> None:
     pool = ASRProcessPool(sdk_process)
     try:
         with pytest.raises(ValueError, match="错误协议无效"):
-            pool.execute(request(mode="invalid_retryable"), timeout_s=15, check_cancelled=no_cancel)
+            pool.execute(request(mode=mode), timeout_s=15, check_cancelled=no_cancel)
         assert pool._slots == []
     finally:
         pool.shutdown(0)
@@ -720,6 +806,68 @@ def test_shutdown_reaps_parent_decoder_before_returning(tmp_path: Path) -> None:
     decoder.wait(timeout=5)
 
 
+@pytest.mark.parametrize(("configured", "expires"), [(0, 180), (900, 180), (15, 15)])
+def test_recording_eco_retires_resident_worker_at_shorter_timeout(
+    monkeypatch: pytest.MonkeyPatch, configured: int, expires: int
+) -> None:
+    from app.core.resource_governor import recording_activity_scope
+    from app.models.configuration import asr_worker_settings
+
+    monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
+    monkeypatch.setattr(settings, "asr_primary_keep_loaded", True)
+    monkeypatch.setattr(settings, "asr_model_idle_unload_seconds", configured)
+    monkeypatch.setattr(settings, "performance_profile", "turbo")
+    monkeypatch.setattr(settings, "performance_auto_eco_on_recording", True)
+    pool = ASRProcessPool(sdk_process)
+    try:
+        pool.execute({"settings": asr_worker_settings(), "context": {}}, timeout_s=15, check_cancelled=no_cancel)
+        (slot,) = pool._slots
+        slot.last_used = time.monotonic() - 1000
+        pool.cleanup_idle()
+        assert slot.process.is_alive()
+        with recording_activity_scope():
+            slot.last_used = time.monotonic() - (expires - 2)
+            pool.cleanup_idle()
+            assert slot.process.is_alive()
+            slot.last_used = time.monotonic() - expires
+            pool.cleanup_idle()
+            assert not pool._slots and slot.process.exitcode == 0
+            pool.cleanup_idle()
+    finally:
+        pool.shutdown(0)
+
+
+def test_eco_cleanup_ignores_busy_process_and_counts_from_completion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.models.configuration import asr_worker_settings
+
+    monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
+    monkeypatch.setattr(settings, "performance_profile", "eco")
+    release = tmp_path / "release"
+    pool = ASRProcessPool(sdk_process)
+    payload = {"settings": asr_worker_settings(), "context": {"mode": "model_status", "release_file": str(release)}}
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(pool.execute, payload, timeout_s=30, check_cancelled=no_cancel)
+            try:
+                deadline = time.monotonic() + 15
+                while not pool.infos() and not future.done() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                (slot,) = pool._slots
+                assert slot.busy and pool.infos()
+                slot.last_used = time.monotonic() - 1000
+                pool.cleanup_idle()
+                assert slot.process.is_alive() and slot.busy
+            finally:
+                release.touch()
+            assert future.result(timeout=15)["pid"] == slot.process.pid
+        pool.cleanup_idle()
+        assert not slot.busy and slot.process.is_alive()
+    finally:
+        pool.shutdown(0)
+
+
 def test_idle_cleanup_reuses_worker_with_unrelated_remote_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.models.configuration import asr_worker_settings
 
@@ -777,19 +925,136 @@ def test_idle_configuration_change_discards_old_process(monkeypatch: pytest.Monk
         pool.shutdown(0)
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "required"),
+    [("worker_gpu_slots", 0, 1), ("worker_vram_budget_mb", 4095, 4096), ("worker_memory_budget_mb", 5631, 5632)],
+)
+def test_impossible_preload_reports_the_insufficient_resource_before_waiting(
+    monkeypatch: pytest.MonkeyPatch, field: str, value: int, required: int
+) -> None:
+    monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
+    monkeypatch.setattr(settings, "asr_primary_device", "cuda:0")
+    monkeypatch.setattr(settings, field, value)
+    pool = ASRProcessPool(sdk_process)
+    checks = 0
+
+    def check() -> None:
+        nonlocal checks
+        checks += 1
+        assert checks == 1
+
+    try:
+        with pytest.raises(ValueError, match=rf"{field}={value}.*至少需要 {required}"):
+            pool.execute({**request(), "operation": "preload"}, timeout_s=15, check_cancelled=check)
+        assert checks == 1
+        assert not pool._slots and not pool._starting and not any(pool._roles.values())
+    finally:
+        pool.shutdown(0)
+
+
 def test_lower_budget_allows_reserved_work_then_retires_idle_process(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.core.resource_budget import reserved_asr_scope
 
     pool = ASRProcessPool(sdk_process)
     try:
         monkeypatch.setattr(settings, "worker_memory_budget_mb", 1)
-        with pytest.raises(ASRTimeoutError, match="resource_wait"):
+        with pytest.raises(ValueError, match="ASR 资源预算不足.*worker_memory_budget_mb=1"):
             pool.execute(request(), timeout_s=0.1, check_cancelled=no_cancel)
         assert not pool.infos()
         with reserved_asr_scope():
             result = pool.execute(request(), timeout_s=15, check_cancelled=no_cancel)
         pool.cleanup_idle()
         assert not psutil.pid_exists(result["pid"])
+    finally:
+        pool.shutdown(0)
+
+
+def test_worker_priority_tracks_recording_and_recovers_afterwards(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core.resource_governor import recording_activity_scope
+
+    monkeypatch.setattr(settings, "performance_profile", "turbo")
+    monkeypatch.setattr(settings, "performance_auto_eco_on_recording", True)
+    monkeypatch.setattr(settings, "performance_process_priority", "auto")
+    parent_priority = psutil.Process().nice()
+    pool = ASRProcessPool(sdk_process)
+    try:
+
+        def run() -> int:
+            return pool.execute(request(), timeout_s=15, check_cancelled=no_cancel)["pid"]
+
+        original = run()
+        baseline = psutil.Process(original).nice()
+        with recording_activity_scope():
+            assert run() == original
+            expected = psutil.BELOW_NORMAL_PRIORITY_CLASS if sys.platform == "win32" else max(10, baseline)
+            if sys.platform == "win32" and baseline == psutil.IDLE_PRIORITY_CLASS:
+                expected = psutil.IDLE_PRIORITY_CLASS
+            assert psutil.Process(original).nice() == expected
+            if sys.platform == "linux":
+                for thread in psutil.Process(original).threads():
+                    assert os.getpriority(os.PRIO_PROCESS, thread.id) == expected
+            assert psutil.Process().nice() == parent_priority
+        restored = run()
+        assert psutil.Process(restored).nice() == baseline
+        if restored != original:
+            assert sys.platform != "win32" and not psutil.pid_exists(original)
+        assert run() == restored
+        monkeypatch.setattr(settings, "performance_process_priority", "idle")
+        assert run() == restored
+        assert psutil.Process(restored).nice() == (psutil.IDLE_PRIORITY_CLASS if sys.platform == "win32" else 19)
+    finally:
+        pool.shutdown(0)
+
+
+def test_worker_restores_priority_in_effect_before_first_downgrade(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "performance_process_priority", "normal")
+    pool = ASRProcessPool(sdk_process)
+    try:
+
+        def run() -> int:
+            return pool.execute(request(), timeout_s=15, check_cancelled=no_cancel)["pid"]
+
+        pid = run()
+        child = psutil.Process(pid)
+        if sys.platform == "win32":
+            # 模拟宿主将新进程置于较低调度档位，不调整测试进程本身。
+            child.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
+        baseline = child.nice()
+        monkeypatch.setattr(settings, "performance_process_priority", "idle")
+        assert run() == pid
+        assert child.nice() == (psutil.IDLE_PRIORITY_CLASS if sys.platform == "win32" else 19)
+        monkeypatch.setattr(settings, "performance_process_priority", "normal")
+        restored = run()
+        assert psutil.Process(restored).nice() == baseline
+        if sys.platform == "win32":
+            assert restored == pid
+            # 再次降级应重新采集宿主的优先级，不得将 idle 提升到 below_normal。
+            child.nice(psutil.IDLE_PRIORITY_CLASS)
+            for priority in ("below_normal", "normal"):
+                monkeypatch.setattr(settings, "performance_process_priority", priority)
+                assert run() == pid
+                assert child.nice() == psutil.IDLE_PRIORITY_CLASS
+    finally:
+        pool.shutdown(0)
+
+
+def test_priority_restore_denied_replaces_only_idle_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "performance_process_priority", "idle")
+    pool = ASRProcessPool(sdk_process)
+    try:
+        first = pool.execute(request(), timeout_s=15, check_cancelled=no_cancel)["pid"]
+        nice = psutil.Process.nice
+
+        def deny_restore(process: psutil.Process, value: int | None = None) -> int | None:
+            if process.pid == first and value is not None:
+                raise psutil.AccessDenied(first)
+            return nice(process, value)
+
+        monkeypatch.setattr(psutil.Process, "nice", deny_restore)
+        monkeypatch.setattr(settings, "performance_process_priority", "normal")
+        second = pool.execute(request(), timeout_s=15, check_cancelled=no_cancel)["pid"]
+        assert first != second and not psutil.pid_exists(first)
+        assert pool.execute(request(), timeout_s=15, check_cancelled=no_cancel)["pid"] == second
     finally:
         pool.shutdown(0)
 
@@ -803,6 +1068,8 @@ def test_real_child_returns_silence_with_cpu_vad_without_model_download(
     monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
     monkeypatch.setattr(settings, "performance_profile", "turbo")
     monkeypatch.setattr(settings, "performance_auto_eco_on_recording", True)
+    # 固定 OS 优先级以验证无须提权时，录制前后始终复用同一模型进程。
+    monkeypatch.setattr(settings, "performance_process_priority", "below_normal")
     pool = ASRProcessPool()
     try:
         result = IsolatedPipeline(pool=pool, context={"task_id": 159, "session_id": 1}).transcribe(str(pcm_wav))
@@ -813,6 +1080,7 @@ def test_real_child_returns_silence_with_cpu_vad_without_model_download(
         assert result.metadata["audio_transport"] == "pcm16"
         process = pool._slots[0].process
         assert result.metadata["worker_budget"]["profile"] == "turbo"
+        assert result.metadata["worker_budget"]["torch_threads"] is None
         pipeline = IsolatedPipeline(pool=pool, context={"task_id": 160})
         window = pipeline.transcribe_window(str(pcm_wav), 1, 3)
         assert window.result_type == "no_speech" and window.metadata["audio_transport"] == "pcm16"
@@ -827,6 +1095,25 @@ def test_real_child_returns_silence_with_cpu_vad_without_model_download(
     finally:
         pool.shutdown(0)
     assert process.exitcode == 0
+
+
+def test_resident_torch_threads_follow_next_request_budget(pcm_wav: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.analysis.transcription.isolated import IsolatedPipeline
+
+    monkeypatch.setattr(settings, "asr_primary", "funasr_nano")
+    monkeypatch.setattr(settings, "performance_profile", "turbo")
+    pool = ASRProcessPool(cpu_torch_child)
+    try:
+        pipeline = IsolatedPipeline(pool=pool, context={"task_id": 161})
+        workers = set()
+        for limit in (1, 3, 1):
+            monkeypatch.setattr(settings, "performance_max_cpu_threads", limit)
+            budget = pipeline.transcribe(str(pcm_wav)).metadata["worker_budget"]
+            assert budget["torch_threads"] == budget["cpu_threads"] == min(limit, os.cpu_count() or 1)
+            workers.add(pool._slots[0].process)
+        assert len(workers) == 1
+    finally:
+        pool.shutdown(0)
 
 
 def test_real_child_preserves_permanent_device_failure_across_requests(

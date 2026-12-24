@@ -13,12 +13,13 @@ from pathlib import Path
 
 import pytest
 
+from app.accelerators import dispatcher
 from app.accelerators.python_fallback.speedups_round2 import consecutive_repeat_details as reference
 
 if os.environ.get("BLC_SKIP_C_EXTENSIONS", "").strip().lower() in ("1", "true", "yes"):
-    from app.accelerators import dispatcher as kernel
+    kernel = dispatcher
 else:
-    from app.accelerators import _rust_speedups as kernel
+    kernel = dispatcher.require_native_backend()
 
 
 def brute(text: str) -> tuple[int, int, int]:

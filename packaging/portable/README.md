@@ -294,7 +294,7 @@ $env:HF_ENDPOINT = "https://your-trusted-hub.example"
 
 ## 配置文件 .env 详解
 
-`launcher.exe` 首次运行会**自动生成**一份含默认值的 `.env`。以下逐段说明每个配置项的含义及何时需要修改。
+`launcher.exe` 首次运行会根据源码根目录的 `.env.example` **自动生成**一份含默认值的 `.env`。源码包中的 `packaging/portable/config/env.example` 只列出手动配置常用项。已有 `.env` 时请直接编辑原文件，避免覆盖个人设置。
 
 ### 通用与管理认证
 
@@ -317,6 +317,8 @@ DATABASE_URL=sqlite:///./storage/blc.db  # SQLite 数据库路径，一般不改
 FFMPEG_PATH=ffmpeg    # Full 会使用随包 bin/ffmpeg.exe；Lite 需自行准备
 FFPROBE_PATH=ffprobe  # Full 会使用随包 bin/ffprobe.exe；Lite 可使用系统 PATH
 ```
+
+启动器与 `--doctor` 分别查找 FFmpeg 和 FFprobe。自定义程序路径优先读取进程环境变量，其次读取程序目录的 `.env`，相对路径以程序目录为基准。使用默认命令名时先查 `bin/`，再查系统 `PATH`。可以分别使用不同来源。指定路径无效时自检会报告缺失项，启动工作台时也会显示警告。
 
 ### 录制 / 分片
 

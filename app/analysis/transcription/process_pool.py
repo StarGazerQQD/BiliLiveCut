@@ -21,10 +21,13 @@ from multiprocessing.process import BaseProcess
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+import psutil
 from loguru import logger
+from pydantic import ValidationError
 
 from app.analysis.transcription.process_tree import ProcessTree
 from app.core.asr_failures import (
+    ASRRequestError,
     DeviceFailure,
     device_failure_context,
     device_failure_scope,
@@ -38,6 +41,7 @@ if TYPE_CHECKING:
 
     from app.analysis.transcription.audio_normalization import NormalizedAudioBuffer
     from app.core.config import Settings
+    from app.core.resource_governor import ProcessPriorityLevel
 
 _PCM_FRAME_BYTES = 256 * 1024
 
@@ -67,20 +71,46 @@ def _send(connection: Connection, payload: dict[str, Any]) -> None:
     connection.send_bytes(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
 
 
-def _send_request(connection: Connection, request: dict[str, Any]) -> None:
+def _send_request(connection: Connection, request: dict[str, Any], report: Callable[[dict[str, Any]], None]) -> None:
+    """只发送子进程已准备接收的一帧，期间持续向监管线程转交控制消息。"""
     pcm = request.pop("pcm16", None)
     if pcm is None:
         _send(connection, request)
         return
-    if not isinstance(pcm, bytes) or len(pcm) != request["audio_evidence"]["sample_count"] * 2:
+    count = request["audio_evidence"]["sample_count"]
+    if type(count) is not int or count <= 0 or not isinstance(pcm, bytes) or len(pcm) != count * 2:
         raise ValueError("ASR PCM 请求与样本数不符")
     _send(connection, {**request, "pcm16_frames": True})
     view = memoryview(pcm)
-    for offset in range(0, len(view), _PCM_FRAME_BYTES):
-        connection.send_bytes(view[offset : offset + _PCM_FRAME_BYTES])
+    offset = 0
+    while offset < len(view):
+        message = _receive(connection)
+        kind = message.get("kind")
+        if kind == "idle_models":
+            report(message)
+            continue
+        if message.get("request_id") != request["request_id"]:
+            raise ValueError("ASR PCM 请求编号不匹配")
+        if kind == "error":
+            report(message)
+            return
+        if kind in {"progress", "diagnostic", "device_failure", "metric"}:
+            report(message)
+            continue
+        size = min(_PCM_FRAME_BYTES, len(view) - offset)
+        if (
+            kind != "ready_for_pcm"
+            or type(message.get("offset")) is not int
+            or type(message.get("size")) is not int
+            or message["offset"] != offset
+            or message["size"] != size
+        ):
+            raise ValueError("ASR PCM 帧请求无效")
+        connection.send_bytes(view[offset : offset + size])
+        offset += size
 
 
-def _read_pcm(connection: Connection, request: dict[str, Any]) -> NormalizedAudioBuffer:
+def _read_pcm(connection: Connection, request: dict[str, Any], emit: Callable[..., None]) -> NormalizedAudioBuffer:
     from app.analysis.transcription.audio_normalization import AudioEvidence, pcm16_buffer
 
     evidence = AudioEvidence(**request["audio_evidence"])
@@ -88,6 +118,7 @@ def _read_pcm(connection: Connection, request: dict[str, Any]) -> NormalizedAudi
     raw = bytearray()
     while remaining > 0:
         size = min(remaining, _PCM_FRAME_BYTES)
+        emit("ready_for_pcm", offset=len(raw), size=size)
         frame = connection.recv_bytes(maxlength=size)
         if len(frame) != size:
             raise ValueError("ASR PCM 帧不完整")
@@ -134,6 +165,15 @@ def _request_emitter(connection: Connection, request_id: str) -> Callable[..., N
     return emit
 
 
+def _sync_torch_threads(threads: int) -> int:
+    """仅在本地推理需要 PyTorch 或已有常驻实例时设置进程内线程数。"""
+    import torch
+
+    if torch.get_num_threads() != threads:
+        torch.set_num_threads(threads)
+    return torch.get_num_threads()
+
+
 def _asr_child(connection: Connection) -> None:
     """每个槽仅执行一个纯 ASR 请求；模块入口可供 Windows spawn 导入。"""
     os.environ["DATABASE_URL"] = "sqlite:///:memory:"
@@ -176,6 +216,7 @@ def _asr_child(connection: Connection) -> None:
             model_pool.cleanup_idle(force=True)
             return
         emit = _request_emitter(connection, request["request_id"])
+        torch_threads: int | None = None
 
         def progress(
             stage: str,
@@ -183,6 +224,9 @@ def _asr_child(connection: Connection) -> None:
             emit: Callable[..., None] = emit,
             request_id: str = request["request_id"],
         ) -> None:
+            nonlocal torch_threads
+            if stage in {"model_load", "inference_call"} and details.get("role") == "primary":
+                torch_threads = _sync_torch_threads(current_budget(sync_native=False).cpu_threads)
             if stage == "remote_request":
                 emit("authorization_required")
                 permit = _receive(connection)
@@ -232,6 +276,8 @@ def _asr_child(connection: Connection) -> None:
                 ),
             ):
                 budget = current_budget()
+                if "torch" in sys.modules:
+                    torch_threads = _sync_torch_threads(budget.cpu_threads)
                 model_pool.cleanup_idle()
                 if request.get("operation") == "preload":
                     preload_models(refresh=False)
@@ -240,16 +286,19 @@ def _asr_child(connection: Connection) -> None:
                     progress("audio_validated", request["audio_evidence"])
                     checkpoint = None
                     if request.get("checkpoint_enabled") is True:
-                        chunks = [RemoteChunk.model_validate(item) for item in request.get("remote_chunks", [])]
+                        try:
+                            chunks = [RemoteChunk.model_validate(item) for item in request.get("remote_chunks", [])]
+                        except ValidationError as exc:
+                            raise ASRRequestError("ASR 断点数据无效") from exc
                         if len({chunk.index for chunk in chunks}) != len(chunks):
-                            raise ValueError("ASR checkpoint contains duplicate chunk indices")
+                            raise ASRRequestError("ASR checkpoint contains duplicate chunk indices")
                         checkpoint = RemoteCheckpoint({chunk.index: chunk for chunk in chunks}, save_chunk)
                     in_memory = request.get("pcm16_frames") is True
                     result = get_default_pipeline()._transcribe_normalized(
                         request["audio_path"],
                         request.get("initial_prompt"),
                         checkpoint=checkpoint,
-                        memory_audio=_read_pcm(connection, request) if in_memory else None,
+                        memory_audio=_read_pcm(connection, request, emit) if in_memory else None,
                     )
                     result.metadata["audio_transport"] = "pcm16" if in_memory else "wav"
                     result.metadata.setdefault("audio_evidence", request["audio_evidence"])
@@ -258,6 +307,7 @@ def _asr_child(connection: Connection) -> None:
                         "recording_active": budget.recording_active,
                         "batch_size": budget.asr_batch_size,
                         "cpu_threads": budget.cpu_threads,
+                        "torch_threads": torch_threads,
                         "gpu_duty_cycle_pct": budget.gpu_duty_cycle_pct,
                     }
                 model_pool.cleanup_idle()
@@ -270,6 +320,7 @@ def _asr_child(connection: Connection) -> None:
                 "error",
                 error=sanitize_diagnostic(f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}", limit=16000),
                 retryable=not permanent_device_error(exc),
+                reusable=isinstance(exc, ASRRequestError),
                 models=model_pool.infos(),
             )
         finally:
@@ -299,6 +350,31 @@ class _Slot:
     io_thread: threading.Thread | None = None
     reserved_roles: tuple[str, ...] = ()
     quarantined: bool = False
+    priority: ProcessPriorityLevel | None = "normal"
+    windows_baseline: int | None = None
+
+    def set_priority(self, target: ProcessPriorityLevel) -> bool:
+        """仅调整转写子进程，部分线程设置失败时下次须重新同步。"""
+        from app.core.resource_governor import apply_subprocess_priority
+
+        if self.priority == target:
+            return True
+        pid = self.process.pid
+        if sys.platform == "win32" and pid is not None and self.windows_baseline is None:
+            # Windows 宿主可能已将子进程降级，调度档位 normal 只应恢复调整前的值。
+            try:
+                self.windows_baseline = psutil.Process(pid).nice()
+            except (psutil.Error, OSError, ValueError) as exc:
+                logger.warning("无法读取转写进程的初始优先级 pid={} 原因={}", pid, type(exc).__name__)
+                return False
+        if pid is None or not apply_subprocess_priority(pid, target, windows_baseline=self.windows_baseline):
+            logger.warning("转写进程无法调整调度优先级 pid={} 当前={} 目标={}", pid, self.priority, target)
+            self.priority = None
+            return False
+        if target == "normal":
+            self.windows_baseline = None
+        self.priority = target
+        return True
 
     @property
     def public_context(self) -> dict[str, object]:
@@ -316,7 +392,7 @@ def _slot_io(slot: _Slot) -> None:
             except queue.Empty:
                 pass
             else:
-                _send_request(slot.connection, request)
+                _send_request(slot.connection, request, slot.incoming.put)
             if slot.connection.poll(0.05):
                 slot.incoming.put(_receive(slot.connection))
     except (OSError, EOFError, ValueError, RuntimeError) as exc:
@@ -463,7 +539,7 @@ class ASRProcessPool:
         from app.analysis.asr_metrics import measure_time
         from app.core.config import Settings
         from app.core.resource_budget import asr_has_reservation, asr_slot_limit
-        from app.core.resource_governor import is_recording_active
+        from app.core.resource_governor import is_recording_active, resolve_budget
         from app.core.runtime_settings import process_settings
 
         config = Settings.model_validate(request["settings"])
@@ -481,7 +557,11 @@ class ASRProcessPool:
                     if self._closed:
                         raise ASRShutdownError("ASR pool is stopping")
                     latest = process_settings()
-                    limit = latest.asr_task_max_concurrency if asr_has_reservation() else asr_slot_limit(config, latest)
+                    limit = (
+                        latest.asr_task_max_concurrency
+                        if asr_has_reservation()
+                        else asr_slot_limit(config, latest, require_slot=True)
+                    )
                     active = sum(item.busy for item in self._slots) + len(self._starting)
                     task_id = request["context"].get("task_id")
                     same_task_active = task_id is not None and any(
@@ -499,7 +579,18 @@ class ASRProcessPool:
             for item in list(self._slots):
                 if not item.busy and (not item.process.is_alive() or item.device_scope != scope):
                     self._retire(item)
-            slot = next((item for item in self._slots if not item.busy), None)
+            recording = is_recording_active()
+            priority = resolve_budget(latest, recording_active=recording).process_priority
+            for item in list(self._slots):
+                if item.busy:
+                    continue
+                previous = item.priority
+                if not item.set_priority(priority) and previous != "normal":
+                    # 普通用户可能无法调高已降低的优先级，仅替换空闲进程。
+                    self._retire(item)
+                    continue
+                slot = item
+                break
             if slot is None:
                 parent, child = multiprocessing.get_context("spawn").Pipe()
                 process = multiprocessing.get_context("spawn").Process(
@@ -558,15 +649,21 @@ class ASRProcessPool:
                     if message.get("kind") != "ready":
                         raise RuntimeError("ASR child readiness handshake failed")
                     slot.ready = True
+                    latest = process_settings()
+                    recording = is_recording_active()
+                    slot.set_priority(resolve_budget(latest, recording_active=recording).process_priority)
                 elif not slot.process.is_alive():
                     raise ASRProcessExitError(f"ASR child startup failed exitcode={slot.process.exitcode}")
             # 排队期间档位和录制状态可能变化，仅刷新性能选项，保留原任务模型与连接快照。
-            latest = process_settings().model_dump(mode="json")
             request["settings"] = {
                 **request["settings"],
-                **{key: value for key, value in latest.items() if key.startswith("performance_")},
+                **{
+                    key: value
+                    for key, value in latest.model_dump(mode="json").items()
+                    if key.startswith("performance_")
+                },
             }
-            request["recording_active"] = is_recording_active()
+            request["recording_active"] = recording
             slot.outgoing.put(request)
             while True:
                 self._check(deadline, check_cancelled, slot.stage)
@@ -648,8 +745,21 @@ class ASRProcessPool:
                     self._check(deadline, check_cancelled, slot.stage)
                     if message["kind"] == "error":
                         retryable = message.get("retryable", True)
-                        if type(retryable) is not bool or not isinstance(message.get("error"), str):
+                        reusable = message.get("reusable", False)
+                        models = message.get("models")
+                        if (
+                            type(retryable) is not bool
+                            or type(reusable) is not bool
+                            or not isinstance(message.get("error"), str)
+                            or not message["error"].strip()
+                            or (
+                                reusable
+                                and (not isinstance(models, list) or not all(isinstance(m, dict) for m in models))
+                            )
+                        ):
                             raise ValueError("ASR 子进程错误协议无效")
+                        # 只有明确标记的请求级错误完成了协议交换。设备和旧协议错误仍销毁进程。
+                        finished = reusable
                         raise RemoteASRError(message["error"], retryable=retryable)
                     finished = True
                     return message
@@ -718,12 +828,21 @@ class ASRProcessPool:
         """回收闲置过期槽，正在推理的进程不受影响。"""
         from app.core.config import Settings
         from app.core.resource_budget import asr_slot_limit
+        from app.core.resource_governor import current_budget
         from app.core.runtime_settings import effective_settings, settings_scope
         from app.models.configuration import asr_worker_settings
 
         # 不继承调用方的旧任务快照，也不在持有进程池锁时解析模型连接。
         with settings_scope(fresh=True, refresh=False):
             config = effective_settings()
+            # 空闲子进程已退出请求的录制上下文，需由父进程读取实时避让状态。
+            budget = current_budget(sync_native=False)
+            timeout = config.asr_model_idle_unload_seconds
+            if budget.effective_profile == "eco":
+                cap = budget.idle_model_unload_cap_s
+                timeout = min(timeout, cap) if timeout > 0 else cap
+            elif any(getattr(config, f"asr_{role}_keep_loaded") for role in _roles(config)):
+                timeout = 0
             try:
                 latest_settings = _worker_snapshot(Settings.model_validate(asr_worker_settings()))
             except ValueError:
@@ -753,14 +872,10 @@ class ASRProcessPool:
                     slot.models = message["models"]
                 if slot not in self._slots:
                     continue
-                expired = (
-                    config.asr_model_idle_unload_seconds > 0
-                    and time.monotonic() - slot.last_used >= config.asr_model_idle_unload_seconds
-                )
                 if (
                     slot.settings != latest_settings
                     or len(self._slots) > asr_slot_limit(config, config)
-                    or (expired and not any(getattr(config, f"asr_{role}_keep_loaded") for role in _roles(config)))
+                    or (timeout > 0 and time.monotonic() - slot.last_used >= timeout)
                 ):
                     self._retire(slot)
 

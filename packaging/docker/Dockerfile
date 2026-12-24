@@ -1,6 +1,6 @@
 # CPU 运行镜像；构建工具和 uv 只保留在构建阶段。
 FROM ghcr.io/astral-sh/uv:0.13.12@sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb AS uv
-FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS python-base
+FROM python:3.12-slim-trixie@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS python-base
 # 同时修复基础 Python 自带的安装工具；uv 与锁文件只在本条构建指令挂载。
 RUN --mount=from=uv,source=/uv,target=/bin/uv \
     --mount=type=bind,source=packaging/docker/requirements-system.lock,target=/tmp/requirements-system.lock \
@@ -31,7 +31,7 @@ RUN tar -xf /tmp/ffmpeg.tar.xz --strip-components=1 \
     && cp /tmp/ffmpeg.tar.xz /opt/ffmpeg/share/source/ffmpeg-9.1.tar.xz \
     && cp COPYING.GPLv3 LICENSE.md /opt/ffmpeg/share/source/
 
-FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS node-tools
+FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS node-tools
 
 FROM python-base AS builder
 COPY --from=uv /uv /bin/uv
@@ -106,6 +106,7 @@ ENV LD_LIBRARY_PATH=/opt/ffmpeg/lib \
     PYTHONUNBUFFERED=1 \
     APP_ENV=prod \
     DOCKER_AUTH_ENABLED=true \
+    FORWARDED_ALLOW_IPS=127.0.0.1,::1 \
     STORAGE_ROOT=/data \
     DATABASE_URL=sqlite:////data/blc.db \
     PLUGIN_DIR=/data/plugins \

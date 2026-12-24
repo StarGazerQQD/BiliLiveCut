@@ -59,7 +59,7 @@ def _confirmed_result(db: Session, job: JobData) -> dict[str, JsonValue] | None:
         or upload.clip_id != binding.clip_id
         or upload.uploader != binding.uploader
         or upload.publish_generation != binding.generation
-        or upload.status != UploadStatus.SUCCESS
+        or upload.status not in {UploadStatus.SUCCESS, UploadStatus.MANUAL_EXPORT_READY}
     ):
         return None
     if (
@@ -80,17 +80,21 @@ def _confirmed_result(db: Session, job: JobData) -> dict[str, JsonValue] | None:
         ).first()
         if (
             attempt is None
+            or upload.status != UploadStatus.SUCCESS
             or attempt.status != UploadStatus.SUCCESS
             or not attempt.remote_id
             or attempt.remote_id != upload.remote_id
         ):
             return None
-    elif upload.uploader != "manual" or not upload.remote_id:
+    elif upload.uploader != "manual":
         return None
-    elif upload.remote_id != "manual":
-        clip = db.get(FinalClip, binding.clip_id)
-        if clip is None or clip.status != ClipStatus.PUBLISHED:
-            return None
+    else:
+        if upload.status == UploadStatus.SUCCESS and upload.remote_id != "manual":
+            clip = db.get(FinalClip, binding.clip_id)
+            if clip is None or clip.status != ClipStatus.PUBLISHED:
+                return None
+        # 此作业执行的是清单导出，之后的人工确认另行记录。
+        return {"task_id": binding.upload_task_id, "status": UploadStatus.MANUAL_EXPORT_READY, "error": None}
     return {"task_id": binding.upload_task_id, "status": "success", "error": None}
 
 

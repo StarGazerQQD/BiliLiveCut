@@ -96,6 +96,45 @@ def test_plugin_center_api_and_settings_page(
         assert client.get("/api/plugins/web-demo/settings").status_code == 409
 
 
+def test_plugin_management_keeps_settings_io_off_event_loop(
+    temp_db: None, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    import asyncio
+
+    from sqlalchemy import event
+
+    from app.core.config import settings
+    from app.db.session import engine
+    from app.web.main import app
+
+    _write_web_plugin(tmp_path)
+    monkeypatch.setattr(settings, "plugin_dir", str(tmp_path))
+    observed: list[bool] = []
+
+    def observe(parameters: object, **_kwargs: object) -> None:
+        if "plugin.web-demo." not in str(parameters):
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            observed.append(False)
+        else:
+            observed.append(True)
+
+    path = "/api/plugins/web-demo"
+    with TestClient(app) as client:
+        event.listen(engine, "before_cursor_execute", observe, named=True)
+        try:
+            assert client.post("/api/plugins/refresh").status_code == 200
+            assert client.patch(path, json={"enabled": True}).json()["loaded"]
+            assert client.patch(path + "/settings", json={"values": {"notice": "已保存"}}).status_code == 200
+            assert client.get(path + "/settings").json()["fields"][0]["value"] == "已保存"
+            assert not client.patch(path, json={"enabled": False}).json()["loaded"]
+        finally:
+            event.remove(engine, "before_cursor_execute", observe)
+    assert observed and not any(observed)
+
+
 def test_plugin_scan_reports_only_public_manifest_diagnostics(
     temp_db: None, tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
@@ -124,6 +163,41 @@ def test_plugin_scan_reports_only_public_manifest_diagnostics(
             assert "api_version" in errors["invalid"] and "entrypoint" in errors["invalid"]
             for detail in ("private-", "input_value", "ValidationError", "JSONDecodeError", "UnicodeDecodeError"):
                 assert detail not in response.text
+
+
+def test_polling_and_disabling_do_not_retry_failed_plugin(
+    temp_db: None, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    from app.core.config import settings
+    from app.core.settings_store import set_bool
+    from app.web.main import app
+
+    root = tmp_path / "plugins"
+    _write_web_plugin(root)
+    monkeypatch.setattr(settings, "plugin_dir", str(root))
+    attempts = root / "web-demo" / "attempts"
+    (attempts.parent / "main.py").write_text(
+        """from app.plugins import BasePlugin
+class Plugin(BasePlugin):
+    def on_enable(self, context):
+        with (context.plugin_dir / 'attempts').open('a') as stream:
+            stream.write('x')
+        raise RuntimeError('unavailable')
+""",
+        encoding="utf-8",
+    )
+    set_bool("plugin.web-demo.enabled", True)
+    with TestClient(app) as client:
+        assert attempts.read_text() == "x"
+        for _ in range(3):
+            plugin = client.get("/api/plugins").json()["plugins"][0]
+            assert plugin["enabled"] and not plugin["loaded"] and plugin["error"]
+            assert client.get("/api/plugins/web-demo/settings").status_code == 409
+        assert attempts.read_text() == "x"
+        assert client.post("/api/plugins/refresh").status_code == 200
+        assert attempts.read_text() == "xx"
+        assert client.patch("/api/plugins/web-demo", json={"enabled": False}).status_code == 200
+        assert attempts.read_text() == "xx"
 
 
 def test_plugin_activation_keeps_exception_chain_out_of_api(

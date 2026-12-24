@@ -62,6 +62,7 @@ from app.plugins.live_source import (
 )
 from app.recording import intents
 from app.recording.danmaku import DanmakuCapture
+from app.recording.segments import SegmentTimeline, register_segment, segment_offsets
 from app.recording.session_storage import bind_new_storage
 from app.recording.stream_failover import StreamFailover
 from app.recording.stream_race import StreamAttempt, StreamRace, active_media_size
@@ -156,11 +157,14 @@ class Recorder:
         self.shutdown_requested = False
         self._writer: SessionWriter | None = None
         self._stop = asyncio.Event()
+        self._session_started_at: float | None = None
+        self._duration_limit_reached = False
         self._session_id: int | None = None
         self._storage_identity: str | None = None
         self._locations = RecordingStorage()
         self._seq = 0  # 跨重连累加的全局片段序号
-        self._paths: set[str] = set()  # 已登记片段路径缓存(避免每次查全表)
+        self._paths: dict[str, datetime | None] = {}
+        self._timeline = SegmentTimeline()
         self._tail_registration_pending = False
         self._danmaku: DanmakuCapture | None = None
         self._active_process: asyncio.subprocess.Process | None = None
@@ -195,12 +199,22 @@ class Recorder:
         self._stop.set()
         self._update_session(status=SessionStatus.STOPPING)
 
+    def _remaining_duration(self) -> float:
+        limit = float(settings.recording_max_duration_s)
+        if self._session_started_at is None:
+            return limit
+        return max(0.0, limit - (time.monotonic() - self._session_started_at))
+
     def _stopping(self) -> bool:
         """应用关闭与房间停止共用停止闸门，关闭期间不能重新取流。"""
         from app.pipeline.lifecycle import shutdown_event
 
         if shutdown_event.is_set():
             self._stop.set()
+        elif not self._stop.is_set() and self._session_started_at is not None and self._remaining_duration() <= 0:
+            self._duration_limit_reached = True
+            self._stop.set()
+            logger.info("达到单场录制时长上限，正在收尾 room={} session={}", self.db_room_id, self._session_id)
         return self._stop.is_set()
 
     def force_stop(self) -> None:
@@ -318,6 +332,8 @@ class Recorder:
         cancelled = await wait_for_completion(creation)
         self._session_id = creation.result()
         begin_session_metadata(self._session_id)
+        # 从同一场次开始计时，重连和换源均不重置。取流、退避和进程停止共用此期限。
+        self._session_started_at = time.monotonic()
         metadata_task = asyncio.create_task(self._refresh_metadata_loop())
         failed: str | None = None
         try:
@@ -339,6 +355,7 @@ class Recorder:
             self._recording_action_required = True
             raise
         finally:
+            self._session_started_at = None
 
             async def cleanup() -> None:
                 metadata_task.cancel()
@@ -374,7 +391,8 @@ class Recorder:
         """
         self._emit_state(SessionStatus.STARTING)
         self._seq = 0  # 每次 run() 重新开始片段计数
-        self._paths = set()  # 重置路径缓存
+        self._paths.clear()
+        self._timeline = SegmentTimeline()
         self._stream_failover.reset()
         out_dir = (
             self._locations.session_dir(self._session_id, Path(settings.storage_root))
@@ -406,11 +424,15 @@ class Recorder:
                 break
             reconnect_budget.begin(time.monotonic())
             _, max_elapsed = self._reconnect_limits()
-            remaining = self._retry_delay(float(max_elapsed), reconnect_budget) if max_elapsed else None
+            remaining = self._remaining_duration()
+            if max_elapsed:
+                remaining = min(remaining, self._retry_delay(float(max_elapsed), reconnect_budget))
             try:
                 async with asyncio.timeout(remaining):
                     stream = await self._fetch_stream()
             except TimeoutError:
+                if self._stopping():
+                    break
                 self._source_error = "取流超过连续重连剩余期限"
                 stream = None
             if self._stopping():
@@ -826,8 +848,16 @@ class Recorder:
         with get_session() as db:
             intents.adopt_attempt(db, self._session_id, out_dir, prefix, segment_list)
 
+    def _adopt_winner(self, attempt: StreamAttempt) -> None:
+        with self._require_writer().staging_winner(attempt.prefix):
+            self._adopt_recording_attempt(attempt.out_dir, attempt.prefix, attempt.segment_list)
+
+    def _save_winner(self, stream: StreamSpec) -> None:
+        self._update_session(stream_format=stream.transport)
+        self._save_stream_selection(stream)
+
     async def _record_race(self, out_dir: Path) -> int:
-        """竞争期间没有入库回调，胜出后复用原进程及已经写入的视频。"""
+        """只登记胜出流，清理其他进程前持久化其文件范围。"""
         race = StreamRace(
             self._stream_candidates,
             out_dir,
@@ -839,6 +869,7 @@ class Recorder:
             timeout_s=settings.recording_stream_race_timeout_s,
             budget_s=self._race_budget_s,
             writer=self._require_writer(),
+            adopt=self._adopt_winner,
         )
         logger.info(
             "并发录制选线 room={} session={} candidates={} parallel={}",
@@ -898,9 +929,7 @@ class Recorder:
             self._selected_stream = attempt.stream
             self._adopt_attempt_diagnostics(attempt)
             self._diagnostic_secrets = tuple(attempt.stream.headers.values())
-            self._update_session(stream_format=attempt.stream.transport)
-            self._save_stream_selection(attempt.stream)
-            self._adopt_recording_attempt(out_dir, attempt.prefix, attempt.segment_list)
+            await run_sync(partial(self._save_winner, attempt.stream))
             logger.info(
                 "录制线路胜出 room={} session={} endpoint={} transport={} container={} pid={} reuse=True",
                 self.db_room_id,
@@ -931,7 +960,8 @@ class Recorder:
                 await asyncio.gather(selection, disk_guard, return_exceptions=True)
                 try:
                     if not supervised:
-                        # 交接前停止或保存线路信息失败：没有候选进入登记流程。
+                        if race.retained is not None:
+                            self._tail_registration_pending = True
                         race.winner = None
                     await race.close()
                 finally:
@@ -1019,9 +1049,10 @@ class Recorder:
                     )
                     try:
                         # 兜底:登记可能尚未从清单读到的最后片段。
+                        previous_pending = self._tail_registration_pending
                         self._tail_registration_pending = True
                         await self._scan_orphan_segments(segment_list, out_dir, prefix=prefix)
-                        self._tail_registration_pending = False
+                        self._tail_registration_pending = previous_pending
                         if race_attempt is not None:
                             # watcher 和进程均已退出，末片登记成功后才删除清单。
                             # 登记异常时保留 CSV 与录像，避免破坏恢复依据。
@@ -1225,23 +1256,18 @@ class Recorder:
             logger.debug("清单引用的文件暂不存在,跳过: {}", file_path)
             return
 
-        # 去重:同一文件不重复登记。
-        if str(file_path) in self._registered_paths():
-            return
-
-        try:
-            start_off = float(parts[1])
-            end_off = float(parts[2])
-            duration = max(0.0, end_off - start_off)
-        except (IndexError, ValueError):
+        offsets = segment_offsets(parts)
+        if offsets is None:
             # 强停可能截断清单，退出后由探测恢复真实时长。
             return
-
-        if not math.isfinite(duration) or duration <= 0:
+        duration = (offsets[1] - offsets[0]).total_seconds()
+        clock_offsets = offsets if end_ts is None else None
+        if str(file_path) in self._registered_paths():
+            self._timeline.observe(file_path, self._paths[str(file_path)], clock_offsets)
             return
-        now = end_ts or datetime.fromtimestamp(file_path.stat().st_mtime, UTC)
-        size = file_path.stat().st_size
-        from app.recording.segments import register_segment
+        stat = file_path.stat()
+        now = end_ts or self._timeline.end_time(file_path, offsets, datetime.fromtimestamp(stat.st_mtime, UTC))
+        size = stat.st_size
 
         with get_session() as db:
             if db.get_bind().dialect.name == "sqlite":
@@ -1254,14 +1280,14 @@ class Recorder:
                 ended_at=now,
                 size=size,
             )
+        self._paths[str(file_path)] = segment.end_ts
+        self._timeline.observe(file_path, segment.end_ts, clock_offsets)
         if not created:
-            self._paths.add(str(file_path))
             return
 
         add_recording_hours(duration / 3600)
         self._seq = max(self._seq, segment.seq + 1)
         self._attempt_media_seconds += duration
-        self._paths.add(str(file_path))  # 更新内存缓存,避免后续反复查表
         self._mark_stable_recording()
         logger.info(
             "片段已登记 seq={} size={}KB dur={:.1f}s -> {}",
@@ -1277,10 +1303,10 @@ class Recorder:
             except Exception as exc:  # noqa: BLE001 — 下游异常不应中断录制
                 logger.error("下游回调失败 seg={}: {}", segment.id, exc)
 
-    def _registered_paths(self) -> set[str]:
-        """返回当前会话已登记片段的路径集合(首次查询后缓存于内存,避免每段查全表)。
+    def _registered_paths(self) -> dict[str, datetime | None]:
+        """按已登记路径缓存结束时间，供重扫清单时恢复时钟。
 
-        :returns: 已登记文件路径字符串集合。
+        :returns: 已登记文件路径和结束时间的映射。
         """
         if self._paths:
             return self._paths
@@ -1289,7 +1315,7 @@ class Recorder:
         with get_session() as db:
             rows = db.exec(select(RawSegment).where(RawSegment.session_id == self._session_id)).all()
         self._seq = max(self._seq, max((row.seq + 1 for row in rows), default=0))
-        self._paths = {str(resolve_storage_path(row.file_path)) for row in rows}
+        self._paths = {str(resolve_storage_path(row.file_path)): row.end_ts for row in rows}
         return self._paths
 
     # ------------------------------------------------------------------ #
@@ -1454,10 +1480,12 @@ class Recorder:
                 intents.finish(
                     db,
                     self._session_id,
-                    reason=error_message or status or "录制已结束",
+                    reason=error_message
+                    or ("达到单场录制时长上限" if self._duration_limit_reached else status or "录制已结束"),
                     blocked=self.recording_action_required or self.source_action_required,
                     cooldown=self.retry_budget_exhausted and not self.stop_requested,
-                    shutdown=shutdown_event.is_set() or self.shutdown_requested,
+                    shutdown=(shutdown_event.is_set() or self.shutdown_requested) and not self._duration_limit_reached,
+                    duration_limit_reached=self._duration_limit_reached,
                     cooldown_seconds=max(settings.reconnect_max_backoff_s, settings.live_poll_interval_s),
                 )
             if reconnected:

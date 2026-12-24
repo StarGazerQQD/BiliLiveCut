@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import logging
 import os
 import subprocess
@@ -18,7 +19,49 @@ from sqlmodel import select
 from app.core import logging as app_logging
 from app.core.logging import _ApplicationLogHandler, _safe_record
 from app.core.process_control import run_cancellable
-from app.core.sanitize import safe_exception_summary, sanitize_diagnostic
+from app.core.sanitize import safe_exception_summary, sanitize_diagnostic, sanitize_text
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "admin_password",
+        "SMTP_PASSWORD",
+        "lark_app_secret",
+        "dingtalk_secret",
+        "bilibili_cookie",
+        "refresh_token",
+        "asr_remote_api_key",
+        "provider-1-api-key",
+        "remote_pwd",
+        "alert_passwd",
+    ],
+)
+def test_prefixed_credential_fields_mask_values_in_logs_and_diagnostics(name: str) -> None:
+    values = {name: 'private-one "private-two" private-three', "stage": "recording"}
+    for raw in (json.dumps(values), repr(values), f"{name}=private-one", f"{name}: private-one"):
+        for sanitize in (sanitize_text, sanitize_diagnostic):
+            result = sanitize(raw)
+            assert name in result and "private-" not in result
+            if "stage" in raw:
+                assert "recording" in result
+            assert sanitize(result) == result
+        assert "private-" not in safe_exception_summary(RuntimeError(raw))
+
+
+def test_prefixed_cookie_covers_all_pairs_and_preserves_next_line() -> None:
+    message = "BILIBILI_COOKIE=foo=private-one; extra=private-two\nstage=recording"
+    for sanitize in (sanitize_text, sanitize_diagnostic):
+        assert "private-" not in sanitize(message)
+        assert "stage=recording" in sanitize(message)
+
+
+def test_safe_names_are_preserved_and_prefixed_fields_masked_before_truncation() -> None:
+    text = "max_tokens=4096 password_set=true api_key_present=false room_key=demo token_count=5"
+    assert sanitize_diagnostic(text) == sanitize_text(text) == text
+    assert "private" not in sanitize_diagnostic('smtp_password="private value"', limit=24)
+    assert "private" not in sanitize_diagnostic('smtp_password="truncated private value')
+    assert sanitize_text("SESSDATA=private; bili_jct=private\nstage=ok") == "SESSDATA=***; bili_jct=***\nstage=ok"
 
 
 def _nested_error() -> RuntimeError:

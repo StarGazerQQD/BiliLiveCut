@@ -1083,12 +1083,17 @@ def test_truncated_output_repair_asks_for_concise_complete_json(temp_db: None, t
     ("endpoint", "model", "parameter", "expected"),
     [
         ("https://api.deepseek.com", "deepseek-flash", "max_tokens", 393216),
+        ("https://api.deepseek.com/v1", "deepseek-v4-pro", "max_tokens", 393216),
+        ("https://api.openai.com/v1", "gpt-4o", "max_tokens", 16384),
+        ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-max", "max_tokens", 8192),
+        ("https://gateway.invalid/v1", "gpt-4o", "max_tokens", 4096),
+        ("https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3.2", "max_tokens", 4096),
         ("https://api.minimax.cn/v1", "MiniMax-M3.1-Flash", "max_completion_tokens", 524288),
         ("https://api.xiaomimimo.com/v1", "mimo-v2.6-pro", "max_completion_tokens", 131072),
         ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "max_tokens", 32768),
     ],
 )
-def test_actual_sdk_sends_official_large_output_parameter(
+def test_actual_sdk_sends_only_the_effective_output_parameter(
     temp_db: None, transport: Transport, endpoint: str, model: str, parameter: str, expected: int
 ) -> None:
     config = catalog(base_url=endpoint)
@@ -1101,6 +1106,20 @@ def test_actual_sdk_sends_official_large_output_parameter(
     body = json.loads(requests[0].content)
     assert body[parameter] == expected
     assert ("max_tokens" in body) != ("max_completion_tokens" in body)
+
+
+@pytest.mark.parametrize(("limit", "expected"), [(None, 4096), (512, 512), (65536, 65536)])
+def test_text_sdk_respects_manual_limits_for_unknown_model(
+    temp_db: None, transport: Transport, limit: int | None, expected: int
+) -> None:
+    config = catalog()
+    config.routes[0].max_output_tokens = limit
+    save_model_configuration(config)
+    requests = transport([(200, response("完整正文"))])
+    assert llm.call_text("整理原文") == "完整正文"
+    body = json.loads(requests[0].content)
+    assert body["max_tokens"] == expected
+    assert "max_completion_tokens" not in body
 
 
 def test_large_input_output_and_reasoning_are_preserved_through_actual_sdk(temp_db: None, transport: Transport) -> None:

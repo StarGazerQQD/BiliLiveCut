@@ -21,6 +21,7 @@ from app.analysis.model_outputs import ModelOutput, read_outputs
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.timing import stored_sentences
+from app.clipping.drafts import is_collection_clip
 from app.core.execution import run_sync
 from app.core.media_usage import media_reference_scope
 from app.db.job_store import require_candidate_identity
@@ -219,7 +220,10 @@ def _review_preview_root() -> Path:
     """返回受控的审片预览缓存根目录。"""
     from app.core.paths import clips_dir
 
-    return (Path(clips_dir()).resolve() / "review_previews").resolve()
+    root = Path(clips_dir()).resolve() / "review_previews"
+    if root.resolve() != root:
+        raise RuntimeError("审片预览缓存目录不能重定向")
+    return root
 
 
 def _review_preview_key(candidate_id: int, start_ts: datetime, end_ts: datetime) -> tuple[str, str]:
@@ -237,8 +241,8 @@ def _review_preview_path(candidate_id: int, start_ts: datetime, end_ts: datetime
     """返回受控目录内、仅由十六进制缓存键组成的预览路径。"""
     candidate_key, boundary_key = _review_preview_key(candidate_id, start_ts, end_ts)
     preview_root = _review_preview_root()
-    output_path = (preview_root / f"{candidate_key}_{boundary_key}.mp4").resolve()
-    if output_path.parent != preview_root:
+    output_path = preview_root / f"{candidate_key}_{boundary_key}.mp4"
+    if output_path.resolve() != output_path:
         raise RuntimeError("审片预览缓存路径越界")
     return output_path
 
@@ -246,7 +250,7 @@ def _review_preview_path(candidate_id: int, start_ts: datetime, end_ts: datetime
 @media_reference_scope()
 def _ensure_review_preview(candidate_id: int, start_ts: datetime, end_ts: datetime) -> Path:
     """按需渲染候选预览，并以原子替换方式写入专用缓存目录。"""
-    from loguru import logger
+    import os
 
     from app.clipping.core import render_clip_to_file
     from app.clipping.models import ClipOptions
@@ -255,11 +259,9 @@ def _ensure_review_preview(candidate_id: int, start_ts: datetime, end_ts: dateti
     preview_root = _review_preview_root()
     preview_root.mkdir(parents=True, exist_ok=True)
     output_path = _review_preview_path(candidate_id, start_ts, end_ts)
-    if output_path.is_file() and output_path.stat().st_size > 0:
-        return output_path
-
     with _preview_lock(candidate_id):
         if output_path.is_file() and output_path.stat().st_size > 0:
+            os.utime(output_path, None)
             return output_path
         temp_path = preview_root / f"{uuid4().hex}.partial.mp4"
         try:
@@ -283,13 +285,6 @@ def _ensure_review_preview(candidate_id: int, start_ts: datetime, end_ts: dateti
             temp_path.unlink(missing_ok=True)
             temp_path.with_suffix(".jpg").unlink(missing_ok=True)
 
-        candidate_key, _ = _review_preview_key(candidate_id, start_ts, end_ts)
-        for stale in preview_root.glob(f"{candidate_key}_*.mp4"):
-            if stale != output_path:
-                try:
-                    stale.unlink(missing_ok=True)
-                except OSError as exc:
-                    logger.debug("旧审片预览正在使用，暂缓清理 path={} error={}", stale, exc)
         return output_path
 
 
@@ -318,18 +313,18 @@ def get_review_queue(
     counts = {"pending": 0, "claimed": 0, "reviewed": 0}
     total = 0
     with get_session() as db:
-        # 分批读取全部候选，按领取过期规则分类后分页，历史记录不再遮挡待审项。
+        # 仅对审核关联有效的候选分类和分页，单项操作仍须严格核验事件。
         rows = db.exec(
             _sql_select(HighlightCandidate, HighlightEvent)
-            .outerjoin(HighlightEvent, HighlightEvent.candidate_id == HighlightCandidate.id)
+            .join(
+                HighlightEvent,
+                (HighlightEvent.candidate_id == HighlightCandidate.id)
+                & (HighlightEvent.session_id == HighlightCandidate.session_id),
+            )
             .order_by(HighlightCandidate.created_at.asc(), HighlightCandidate.id.asc())
             .execution_options(yield_per=500)
         )
         for candidate, event in rows:
-            if event is None:
-                raise HTTPException(
-                    status_code=409, detail=f"候选数据不完整：缺少审核事件 candidate_ids={[candidate.id]}"
-                )
             claim = claim_state(event, now=now)
             reviewed = event.review_status != ReviewStatus.PENDING
             category = "reviewed" if reviewed else ("claimed" if claim["active"] else "pending")
@@ -550,6 +545,7 @@ def get_review_data(request: Request, candidate_id: int) -> dict:
             _sql_select(FinalClip)
             .where(
                 FinalClip.candidate_id == candidate_id,
+                ~is_collection_clip(),
             )
             .order_by(FinalClip.created_at.desc())
         ).all()
@@ -942,7 +938,7 @@ async def submit_review(
     :param reason: 审核原因/备注。
     :returns: 操作结果。
     """
-    from app.web.services.background_jobs import web_job_manager
+    from app.web.services.background_jobs import job_for_viewer, web_job_manager
 
     decision, reason, render_identity, actor = await run_sync(
         partial(_submit_review_sync, candidate_id, request, payload)
@@ -956,6 +952,7 @@ async def submit_review(
             owner=actor,
             dedup_key=f"candidate-render:{candidate_id}",
         )
+        job = job_for_viewer(job, request)
     return {"status": decision, "reason": reason, "job": job}
 
 
@@ -1140,7 +1137,7 @@ async def rerender_clip(candidate_id: int, request: Request) -> dict:
     :param candidate_id: 候选 id。
     :returns: 新的 clip 信息或状态。
     """
-    from app.web.services.background_jobs import web_job_manager
+    from app.web.services.background_jobs import job_for_viewer, web_job_manager
 
     event_id, start_ts, end_ts, source_label, actor, identity = await run_sync(
         partial(_prepare_rerender, candidate_id, request)
@@ -1161,7 +1158,7 @@ async def rerender_clip(candidate_id: int, request: Request) -> dict:
     )
     return {
         "status": "accepted",
-        "job": job,
+        "job": job_for_viewer(job, request),
         "version": job["payload"]["version"],
         "start_ts": job["payload"]["start_ts"],
         "end_ts": job["payload"]["end_ts"],

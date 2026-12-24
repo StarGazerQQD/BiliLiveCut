@@ -167,6 +167,93 @@ async def test_hyphen_and_underscore_plugin_modules_are_independent(temp_db: Non
 
 
 @pytest.mark.asyncio
+async def test_local_imports_and_lazy_subpackages_are_private(
+    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+    from types import ModuleType
+
+    host = ModuleType("local_utils")
+    monkeypatch.setitem(sys.modules, "local_utils", host)
+    paths = sys.path.copy()
+    finders = sys.meta_path.copy()
+    for plugin_id in ("first", "second"):
+        directory = _write_plugin(tmp_path, plugin_id)
+        package = directory / "local_utils"
+        package.mkdir()
+        (package / "__init__.py").write_text("from . import nested\n", encoding="utf-8")
+        (package / "nested.py").write_text("import values\nVALUE = values.VALUE\n", encoding="utf-8")
+        (directory / "values.py").write_text(f"VALUE = {plugin_id!r}\n", encoding="utf-8")
+        (directory / "main.py").write_text(
+            """from app.plugins import BasePlugin
+import local_utils.nested
+class Plugin(BasePlugin):
+    def on_enable(self, context):
+        from . import values
+        from local_utils import nested
+        assert local_utils.nested is nested and values.VALUE == nested.VALUE
+        self.context = context
+    def on_disable(self):
+        import local_utils.nested as child
+        (self.context.plugin_dir / 'value.txt').write_text(child.VALUE)
+""",
+            encoding="utf-8",
+        )
+    manager = PluginManager(tmp_path)
+    await manager.start()
+    try:
+        for plugin_id in ("first", "second"):
+            await manager.set_enabled(plugin_id, True)
+            assert sys.modules["local_utils"] is host and "local_utils.nested" not in sys.modules
+            assert sys.path == paths
+        await manager.set_enabled("first", False)
+        assert "_bililivecut_plugin_first.local_utils.nested" not in sys.modules
+        assert "_bililivecut_plugin_second.local_utils.nested" in sys.modules
+    finally:
+        await manager.stop()
+    for plugin_id in ("first", "second"):
+        assert (tmp_path / plugin_id / "value.txt").read_text() == plugin_id
+    assert sys.meta_path == finders and sys.modules["local_utils"] is host
+
+
+@pytest.mark.asyncio
+async def test_lazy_redirected_subpackage_never_executes(temp_db: None, tmp_path: Path) -> None:
+    import os
+    import sys
+
+    directory = _write_plugin(tmp_path / "plugins")
+    external = tmp_path / "outside"
+    external.mkdir()
+    (external / "__init__.py").write_text(
+        "from pathlib import Path\nPath(__file__).with_name('executed').touch()\n", encoding="utf-8"
+    )
+    (directory / "main.py").write_text(
+        "from app.plugins import BasePlugin\nclass Plugin(BasePlugin):\n    def on_enable(self, context):\n"
+        "        from . import external_package\n",
+        encoding="utf-8",
+    )
+    link = directory / "external_package"
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(external), str(link))
+    else:
+        link.symlink_to(external, target_is_directory=True)
+    finders = sys.meta_path.copy()
+    manager = PluginManager(directory.parent)
+    await manager.start()
+    try:
+        with pytest.raises(PluginStateError) as caught:
+            await manager.set_enabled("demo", True)
+        assert isinstance(caught.value.__cause__, ImportError)
+        assert not (external / "executed").exists()
+        assert not any(name.startswith("_bililivecut_plugin_demo") for name in sys.modules)
+        assert sys.meta_path == finders
+    finally:
+        await manager.stop()
+
+
+@pytest.mark.asyncio
 async def test_plugin_discovery_rejects_redirected_directory(temp_db: None, tmp_path: Path) -> None:
     import os
 
@@ -272,6 +359,42 @@ async def test_plugin_settings_are_validated_namespaced_and_secrets_are_hidden(
     limit = next(field for field in manager.settings_payload("demo")["fields"] if field["key"] == "limit")
     assert limit["value"] is None and not limit["configured"]
     await manager.stop()
+
+
+@pytest.mark.asyncio
+async def test_plugin_changes_reach_new_task_snapshots_only(temp_db: None, tmp_path: Path) -> None:
+    from app.core.configuration import reload_configuration
+    from app.core.runtime_settings import capture_configuration, use_configuration
+    from app.core.settings_store import get_bool
+
+    _write_plugin(tmp_path)
+    manager = PluginManager(tmp_path)
+    await manager.start()
+    reload_configuration()
+    try:
+        before = capture_configuration()
+        await manager.set_enabled("demo", True)
+        manager.update_settings("demo", {"mode": "safe", "limit": 3})
+        first = capture_configuration()
+        manager.update_settings("demo", {"mode": "fast", "limit": 5})
+        with use_configuration(first):
+            assert get_bool("plugin.demo.enabled")
+            assert manager._read_setting("demo", "mode", None) == "safe"
+            assert manager._read_setting("demo", "limit", None) == 3
+            manager._write_setting("demo", "cursor", "next")
+            assert manager._read_setting("demo", "cursor", None) is None
+        with use_configuration(capture_configuration("recording")):
+            assert manager._read_setting("demo", "mode", None) == "fast"
+            assert manager._read_setting("demo", "limit", None) == 5
+            assert manager._read_setting("demo", "cursor", None) == "next"
+        with use_configuration(before):
+            assert not get_bool("plugin.demo.enabled")
+            assert manager._read_setting("demo", "mode", None) is None
+        await manager.set_enabled("demo", False)
+        with use_configuration(capture_configuration()):
+            assert not get_bool("plugin.demo.enabled")
+    finally:
+        await manager.stop()
 
 
 @pytest.mark.asyncio

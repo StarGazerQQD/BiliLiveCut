@@ -1,0 +1,442 @@
+# ruff: noqa: D100
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import stat
+import time
+from collections.abc import Iterable, Iterator
+from datetime import UTC, datetime
+from itertools import islice
+from os import stat_result
+from os.path import samestat
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from loguru import logger
+from pydantic import ValidationError
+from sqlmodel import select, update
+
+from app.core.cancellation import cancellation_requested
+from app.core.config import settings
+from app.core.media_usage import media_cleanup_scope, media_in_use
+from app.core.paths import clips_dir, storage_path_aliases, storage_root
+from app.db.entities import (
+    AppSetting,
+    ClipVariant,
+    ClipVariantType,
+    FinalClip,
+    HighlightCandidate,
+    HighlightEvent,
+    LiveRoom,
+    RawSegment,
+    RecordingSession,
+    SessionStatus,
+)
+from app.db.import_records import IMPORT_PREFIX, ImportRecord
+from app.db.session import get_session
+from app.recording import intents
+from app.recording.session_storage import OWNER_PREFIX, get_locations, session_identity
+from app.recording.writer_ownership import SessionWriter, WriterIdentity
+
+if TYPE_CHECKING:
+    from app.jobs.context import JobContext
+    from app.jobs.contracts import JobData
+    from app.pipeline.render_checkpoint import MediaFacts, RenderCheckpoint
+
+_PREVIEW = re.compile(r"(?:[0-9a-f]{16}_[0-9a-f]{16}\.mp4|[0-9a-f]{32}\.partial\.(?:mp4|jpg))")
+
+
+def _references(paths: set[str]) -> set[str]:
+    """只查本批次的正式媒体引用，关闭会话后再执行文件操作。"""
+    with get_session(operation="managed_cleanup_references") as db:
+        return {
+            value
+            for column in (
+                RawSegment.file_path,
+                FinalClip.file_path,
+                FinalClip.cover_path,
+                ClipVariant.file_path,
+                ClipVariant.cover_path,
+            )
+            for value in db.exec(select(column).where(column.in_(paths)))
+            if value
+        }
+
+
+def _expired_file(path: Path, cutoff: float) -> stat_result | None:
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_mtime > cutoff or path.resolve() != path:
+        return None
+    return info
+
+
+def _remove_expired(
+    paths: Iterable[Path],
+    cutoff: float,
+    maintenance: JobContext | None,
+    *,
+    proofs: dict[Path, MediaFacts] | None = None,
+    limit: int = 100,
+) -> int:
+    """在媒体独占门内分批复查文件身份、保留期和共享引用。"""
+    files = iter(paths)
+    removed = 0
+    while batch := list(islice(files, 64)):
+        if maintenance is not None:
+            maintenance.check_cancelled()
+        if cancellation_requested():
+            break
+        candidates: dict[Path, tuple[stat_result, tuple[str, ...]]] = {}
+        for path in batch:
+            try:
+                if (info := _expired_file(path, cutoff)) is not None:
+                    candidates[path] = info, storage_path_aliases(path)
+            except FileNotFoundError:
+                continue
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.warning("暂缓核查过期文件 name={} error={}", path.name, type(exc).__name__)
+        if not candidates:
+            continue
+        protected = _references({alias for _, aliases in candidates.values() for alias in aliases})
+        for path, (info, aliases) in candidates.items():
+            if removed >= limit or cancellation_requested():
+                return removed
+            if not protected.isdisjoint(aliases):
+                continue
+            try:
+                if proofs is not None:
+                    proof = proofs[path]
+                    if info.st_size != proof.size:
+                        continue
+                    with path.open("rb") as stream:
+                        if hashlib.file_digest(stream, "sha256").hexdigest() != proof.sha256:
+                            continue
+                # 读取摘要可能刷新访问时间，复核文件身份和修改时间时排除该字段。
+                current = _expired_file(path, cutoff)
+                if (
+                    current is not None
+                    and samestat(info, current)
+                    and info.st_size == current.st_size
+                    and info.st_mtime_ns == current.st_mtime_ns
+                    and info.st_ctime_ns == current.st_ctime_ns
+                ):
+                    path.unlink()
+                    removed += 1
+            except (OSError, RuntimeError) as exc:
+                logger.warning("暂缓清理过期文件 name={} error={}", path.name, type(exc).__name__)
+    return removed
+
+
+def cleanup_previews(maintenance: JobContext | None) -> int:
+    """清理已过期的审片缓存及渲染中断留下的临时视频和封面。"""
+    with media_cleanup_scope() as acquired:
+        if not acquired or media_in_use():
+            return 0
+        root = clips_dir().resolve() / "review_previews"
+        if not root.is_dir() or root.resolve() != root:
+            return 0
+        paths = (path for path in root.iterdir() if _PREVIEW.fullmatch(path.name))
+        return _remove_expired(paths, time.time() - settings.raw_retention_days * 86400, maintenance)
+
+
+def _old_settings(prefix: str, cutoff: float) -> Iterator[list[AppSetting]]:
+    after = ""
+    while not cancellation_requested():
+        with get_session(operation="managed_cleanup_snapshot") as db:
+            rows = db.exec(
+                select(AppSetting)
+                .where(
+                    AppSetting.key_prefix(prefix),
+                    AppSetting.key > after,
+                    AppSetting.updated_at <= datetime.fromtimestamp(cutoff, UTC),
+                )
+                .order_by(AppSetting.key)
+                .limit(64)
+            ).all()
+        if not rows:
+            return
+        yield list(rows)
+        after = rows[-1].key
+
+
+def _old_generations(rows: list[AppSetting]) -> list[tuple[int, RenderCheckpoint]]:
+    from app.pipeline.render_checkpoint import RenderCheckpoint
+
+    old: list[tuple[int, RenderCheckpoint]] = []
+    with get_session(operation="generation_cleanup_snapshot") as db:
+        for row in rows:
+            try:
+                record = RenderCheckpoint.model_validate_json(row.value)
+            except ValidationError:
+                logger.warning("跳过无法校验的旧渲染断点")
+                continue
+            if record.key != row.key or not re.fullmatch("[a-f0-9]{64}", record.input_fingerprint):
+                continue
+            variant = db.get(ClipVariant, record.variant_id)
+            if (
+                variant is None
+                or not 0 < record.generation < variant.generation
+                or variant.event_id != record.event_id
+                or variant.variant_type != ClipVariantType.SINGLE
+                or variant.render_config_hash != record.input_fingerprint
+            ):
+                continue
+            event = db.get(HighlightEvent, record.event_id)
+            candidate = db.get(HighlightCandidate, record.candidate_id)
+            if (
+                event is not None
+                and candidate is not None
+                and event.candidate_id == candidate.id
+                and event.session_id == candidate.session_id
+                and candidate.session_id > 0
+                and get_locations(db, candidate.session_id).source_session_id is None
+            ):
+                old.append((candidate.session_id, record))
+    return old
+
+
+def cleanup_generations(maintenance: JobContext | None) -> int:
+    """只回收被新代替代且仍与原断点一致的无引用视频或封面。"""
+    from app.clipping.paths import build_final_clip_path, build_generation_clip_path
+
+    with media_cleanup_scope() as acquired:
+        if not acquired or media_in_use():
+            return 0
+        cutoff = time.time() - settings.raw_retention_days * 86400
+        removed = 0
+        for rows in _old_settings("render_checkpoint:v1:", cutoff):
+            if maintenance is not None:
+                maintenance.check_cancelled()
+            proofs: dict[Path, MediaFacts] = {}
+            for session_id, record in _old_generations(rows):
+                root = clips_dir().resolve() / f"session_{session_id}"
+                if not root.is_dir() or root.resolve() != root:
+                    continue
+                base = build_final_clip_path(
+                    record.event_id, ClipVariantType.SINGLE, record.input_fingerprint, session_id=session_id
+                )
+                path = Path(build_generation_clip_path(base, record.variant_id, record.generation, record.lease_token))
+                cover = path.with_suffix(".jpg")
+                if path.resolve() == path and record.file_path in storage_path_aliases(path):
+                    proofs[path] = record.media
+                if record.cover and cover.resolve() == cover and record.cover_path in storage_path_aliases(cover):
+                    proofs[cover] = record.cover
+            removed += _remove_expired(proofs, cutoff, maintenance, proofs=proofs, limit=100 - removed)
+            if removed >= 100:
+                break
+        return removed
+
+
+def _settled_writers(rows: list[AppSetting]) -> list[WriterIdentity]:
+    writers: list[WriterIdentity] = []
+    terminal = {SessionStatus.STOPPED, SessionStatus.INTERRUPTED, SessionStatus.PAUSED, SessionStatus.ERROR}
+    with get_session(operation="writer_cleanup_snapshot") as db:
+        for row in rows:
+            try:
+                execution = intents.RecordingExecution.model_validate_json(row.value)
+            except ValidationError:
+                logger.warning("跳过无法校验的录制执行记录")
+                continue
+            sid = execution.session_id
+            if row.key != f"{intents.SESSION_PREFIX}{sid}" or not execution.finalized or not execution.settled:
+                continue
+            session = db.get(RecordingSession, sid)
+            if (
+                session is not None
+                and session.room_id == execution.room_id
+                and session.ended_at is not None
+                and session.status in terminal
+                and get_locations(db, sid).source_session_id is None
+            ):
+                writers.append(execution.writer)
+    return writers
+
+
+def _remove_writer(root: Path, identity: WriterIdentity, cutoff: float) -> bool:
+    path = root / Path(identity.path).name
+    if not re.fullmatch(r"\.writer-[a-f0-9]{32}\.lock", path.name):
+        return False
+    try:
+        before = _expired_file(path, cutoff)
+        if before is None or before.st_size != 0 or identity.path not in storage_path_aliases(path):
+            return False
+        with SessionWriter.recover(identity) as writer:
+            # Windows 的独占句柄不共享删除权限，关闭后再次核对原文件身份。
+            if os.name == "nt":
+                writer.close()
+            current = _expired_file(path, cutoff)
+            if current is None or current.st_size != 0 or not samestat(current, before):
+                return False
+            path.unlink()
+            return True
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, RuntimeError) as exc:
+        logger.debug("录制锁仍被占用或身份无法确认，暂缓清理 error={}", type(exc).__name__)
+        return False
+
+
+def cleanup_writer_locks(maintenance: JobContext | None) -> int:
+    """只回收已结算且无实际录制进程持有的过期证明文件，保留执行历史。"""
+    with media_cleanup_scope() as acquired:
+        if not acquired or media_in_use():
+            return 0
+        root = storage_root() / ".recording_writers"
+        if not root.is_dir() or root.resolve() != root:
+            return 0
+        cutoff = time.time() - settings.raw_retention_days * 86400
+        removed = 0
+        for rows in _old_settings(intents.SESSION_PREFIX, cutoff):
+            if maintenance is not None:
+                maintenance.check_cancelled()
+            for writer in _settled_writers(rows):
+                if removed >= 100 or cancellation_requested():
+                    return removed
+                removed += int(_remove_writer(root, writer, cutoff))
+        return removed
+
+
+def _import_snapshot(row: AppSetting, import_id: str) -> ImportRecord | None:
+    """取得导入锁后复核清单和已发布场次，排除引用原库的素材。"""
+    record = ImportRecord.model_validate_json(row.value)
+    locations = record.locations
+    if (
+        record.id != import_id
+        or locations.import_id != import_id
+        or locations.source_session_id is not None
+        or locations.source_clips is not None
+        or locations.detached_import
+    ):
+        return None
+    sid = record.session_id
+    with get_session(operation="import_cleanup_snapshot") as db:
+        current = db.get(AppSetting, row.key)
+        if current is None or current.value != row.value or current.updated_at != row.updated_at:
+            return None
+        if sid is None:
+            if db.exec(select(LiveRoom.id).where(LiveRoom.input_url == f"import:{import_id}")).first() is not None:
+                return None
+            return record
+        session = db.get(RecordingSession, sid)
+        room = db.get(LiveRoom, session.room_id) if session else None
+        owner = db.get(AppSetting, f"{OWNER_PREFIX}{sid}")
+        if (
+            room is None
+            or room.platform != "local"
+            or room.input_url != f"import:{import_id}"
+            or get_locations(db, sid) != locations
+            or owner is None
+        ):
+            return None
+    for base in {locations.raw, locations.danmaku}:
+        if session_identity(locations.base(base, storage_root()) / f"session_{sid}") != owner.value:
+            return None
+    return record
+
+
+def _import_artifacts(record: ImportRecord, copies: dict[str, Path]) -> Iterator[Path]:
+    """只枚举分段器和上传接口约定的文件名，已发布的分段目录完全不参与。"""
+    from app.recording.imports import unpublished_parts
+
+    yield from unpublished_parts(copies["video"].parent / "segments", record)
+    for copy in copies.values():
+        yield copy.with_suffix(copy.suffix + ".part")
+        yield copy
+
+
+def _refresh_uploads(row: AppSetting, record: ImportRecord, copies: dict[str, Path]) -> None:
+    """恢复缺失输入的上传入口，包括上轮删除后、写回清单前断电的情况。"""
+    changed = False
+    for kind, path in copies.items():
+        uploaded = record.video_uploaded if kind == "video" else record.comments_uploaded
+        if not uploaded or not path.parent.is_dir():
+            continue
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            if kind == "video":
+                record.video_uploaded = False
+            else:
+                record.comments_uploaded = False
+            changed = True
+    if changed:
+        record.sealed = False
+        with get_session(operation="import_cleanup_reopen") as db:
+            # 清理不延长其他临时文件的保留期，也不能覆盖新的上传进度。
+            db.exec(
+                update(AppSetting)
+                .where(
+                    AppSetting.key == row.key, AppSetting.value == row.value, AppSetting.updated_at == row.updated_at
+                )
+                .values(value=record.storage_json())
+            )
+
+
+def cleanup_import_files(maintenance: JobContext | None) -> int:
+    """按原片保留期回收服务端暂存文件，保留上传记录、作业和正式素材。"""
+    from app.db.job_store import has_blocking_active_jobs
+    from app.recording.import_comments import COMMENT_SUFFIXES
+    from app.recording.imports import VIDEO_SUFFIXES, import_lock, upload_path
+
+    cutoff = time.time() - settings.raw_retention_days * 86400
+    protected: set[str] = set()
+    jobs: dict[str, tuple[str, str]] = {}
+
+    def remember(job: JobData) -> None:
+        # 入队和回写作业编号分属两个事务，清单可能还未绑定作业。
+        if job["type"] != "local_import":
+            return
+        import_id = job["payload"]["import_id"]
+        if not isinstance(import_id, str):
+            return
+        jobs[job["id"]] = (import_id, job["owner"])
+        times = [datetime.fromisoformat(value) for value in (job["updated_at"], job["finished_at"]) if value]
+        if job["status"] == "succeeded" or any(t.tzinfo is None or t.timestamp() > cutoff for t in times):
+            protected.add(import_id)
+
+    with media_cleanup_scope() as acquired:
+        if not acquired or media_in_use():
+            return 0
+        with get_session(operation="import_cleanup_jobs") as db:
+            if db.exec(select(AppSetting.key).where(AppSetting.key_prefix(IMPORT_PREFIX)).limit(1)).first() is None:
+                return 0
+            if has_blocking_active_jobs(db, maintenance.token if maintenance else None, on_terminal=remember):
+                return 0
+        removed = 0
+        for rows in _old_settings(IMPORT_PREFIX, cutoff):
+            if maintenance is not None:
+                maintenance.check_cancelled()
+            for row in rows:
+                if removed >= 100 or cancellation_requested():
+                    return removed
+                import_id = row.key.removeprefix(IMPORT_PREFIX)
+                if not re.fullmatch("[0-9a-f]{32}", import_id):
+                    continue
+                lock = import_lock(import_id)
+                if not lock.acquire(blocking=False):
+                    continue
+                try:
+                    record = _import_snapshot(row, import_id)
+                    if record is None or (record.session_id is None and import_id in protected):
+                        continue
+                    if record.job_id and jobs.get(record.job_id) != (import_id, record.owner):
+                        continue
+                    if Path(record.video_name).suffix.lower() not in VIDEO_SUFFIXES:
+                        continue
+                    copies = {"video": upload_path(record, "video")}
+                    if record.comments_name:
+                        if Path(record.comments_name).suffix.lower() not in COMMENT_SUFFIXES:
+                            continue
+                        copies["comments"] = upload_path(record, "comments")
+                    removed += _remove_expired(
+                        _import_artifacts(record, copies), cutoff, maintenance, limit=100 - removed
+                    )
+                    if record.session_id is None:
+                        _refresh_uploads(row, record, copies)
+                except (OSError, ValueError) as exc:
+                    logger.warning("暂缓清理导入副本 import_id={} error={}", import_id, type(exc).__name__)
+                finally:
+                    lock.release()
+        return removed

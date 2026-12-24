@@ -245,7 +245,7 @@ export function ClipsPage() {
           <DialogHeader>
             <DialogTitle>服务端成品目录</DialogTitle>
             <DialogDescription>
-              已在服务端尝试打开目录。无头服务器可复制路径，通过文件工具访问。
+              仅本机访问时会尝试打开文件管理器。远程或容器环境可复制下方路径。
             </DialogDescription>
           </DialogHeader>
           <p className="break-all rounded-xl bg-muted p-4 font-mono text-xs">

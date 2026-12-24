@@ -25,11 +25,11 @@ def test_web_extra_contains_all_import_time_dependencies() -> None:
     assert {"fastapi", "uvicorn[standard]", "python-multipart"} <= names
 
 
-def test_dev_extra_executes_optional_image_paths() -> None:
-    """The dev environment must execute optional image paths instead of skipping them."""
+def test_development_image_paths_no_longer_require_pillow() -> None:
     dev = _pyproject()["project"]["optional-dependencies"]["dev"]
-    names = {requirement.split(">=", 1)[0].lower() for requirement in dev}
-    assert "pillow" in names
+    assert not any(req.lower().startswith("pillow") for req in dev)
+    locked = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))["package"]
+    assert "pillow" not in {pkg["name"].lower() for pkg in locked}
 
 
 def test_wheel_declares_web_assets_as_package_data() -> None:
@@ -49,6 +49,7 @@ def test_sdist_manifest_contains_runtime_and_audit_inputs() -> None:
         "recursive-include config *.yaml *.txt",
         "include LICENSE",
         "include frontend/e2e/source-location.mp4",
+        "include docs/.vuepress/domutils-compat/package.json",
         "recursive-include packaging *.py *.json *.yaml *.ini *.lock *.in *.spec *.md *.example",
         "recursive-include packaging/portable/licenses *.txt *.md",
         "recursive-include scripts *.py *.json *.mjs *.sh *.bat",

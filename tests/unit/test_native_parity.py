@@ -55,6 +55,36 @@ def test_missing_extension_can_fall_back_but_invalid_binary_fails(
     assert not isinstance(failure.value, ModuleNotFoundError)
 
 
+@pytest.mark.parametrize("empty_package", [True, False])
+def test_rejected_extension_is_removed_from_both_import_caches(
+    monkeypatch: pytest.MonkeyPatch, empty_package: bool
+) -> None:
+    import app.accelerators
+    from app.accelerators import dispatcher
+
+    name = "app.accelerators._rust_speedups"
+    attributes = vars(app.accelerators)
+    if empty_package:
+        monkeypatch.delitem(attributes, "_rust_speedups", raising=False)
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    original = attributes.get("_rust_speedups")
+    loaded = sys.modules.get(name)
+    obsolete = ModuleType(name)
+    obsolete.__spec__ = importlib.machinery.ModuleSpec(name, None, origin="_rust_speedups.abi3.pyd")
+    with monkeypatch.context() as caches:
+        # 加载器会主动删除不兼容的扩展，两处缓存都按字典恢复，避免重复删除属性。
+        caches.setitem(sys.modules, name, obsolete)
+        caches.setitem(attributes, "_rust_speedups", obsolete)
+        namespace = runpy.run_path(dispatcher.__file__)
+        assert namespace["get_backend"]() == "python"
+        with pytest.raises(RuntimeError, match="Rust"):
+            namespace["require_native_backend"]()
+        assert name not in sys.modules
+        assert not hasattr(app.accelerators, "_rust_speedups")
+    assert attributes.get("_rust_speedups") is original
+    assert sys.modules.get(name) is loaded
+
+
 def test_native_automaton_releases_input_collection() -> None:
     from app.accelerators import dispatcher
 
@@ -499,6 +529,24 @@ class TestCythonRound2Parity:
             words, max_chars=20, line_gap_ms=200
         )
 
+    @pytest.mark.parametrize("dtype", [">f8", "<f8", "=f8", "f4"])
+    def test_audio_buckets_respect_buffer_byte_order_and_strides(self, dtype: str) -> None:
+        import numpy as np
+
+        from app.accelerators import dispatcher
+
+        times = np.arange(12, dtype=float) * 10 + 0.5
+        expected = dispatcher.danmaku_baseline_rate(times.tolist(), 10.0)
+        assert dispatcher.danmaku_baseline_rate(times.astype(dtype), 10.0) == expected
+        native = self._native_module()
+        if native is None:
+            return
+        values = np.array([0.5, 1.5, 2.5], dtype=dtype)
+        assert native.audio_bucket_indices(values, 3.0, 1.0, 3) == [[0], [1], [2]]
+        assert native.audio_bucket_indices(memoryview(values)[::-2], 3.0, 1.0, 3) == [[1], [], [0]]
+        with pytest.raises(ValueError, match="one-dimensional"):
+            native.audio_bucket_indices(values.reshape(3, 1), 3.0, 1.0, 3)
+
     def test_audio_peak_selection_matches_fallback(self) -> None:
         """局部峰值筛选必须与 Python 参考实现一致。"""
         import numpy as np
@@ -552,12 +600,12 @@ class TestRustHotspotParity:
     """Rust 弹幕文本特征必须与 Python 参考实现保持一致。"""
 
     def test_danmaku_text_features_match_fallback(self) -> None:
-        try:
-            from app.accelerators import _rust_speedups
-        except ImportError:
-            return
+        from app.accelerators import dispatcher
         from app.accelerators.python_fallback import speedups_round2 as fallback
 
+        if dispatcher.get_backend() != "Rust":
+            return
+        _rust_speedups = dispatcher.require_native_backend()
         texts = ["高能!", "日常", "高能!", "笑死", "日常"]
         tokens = ["高能", "笑死"]
         native = _rust_speedups.danmaku_text_features(texts, tokens)
@@ -567,12 +615,12 @@ class TestRustHotspotParity:
 
     def test_cluster_matrix_matches_fallback_for_whitespace(self) -> None:
         """Rust bigram 必须与当前跳过空白的文本语义一致。"""
-        try:
-            from app.accelerators import _rust_speedups
-        except ImportError:
-            return
+        from app.accelerators import dispatcher
         from app.accelerators.python_fallback import speedups_round2 as fallback
 
+        if dispatcher.get_backend() != "Rust":
+            return
+        _rust_speedups = dispatcher.require_native_backend()
         items = [
             {"asr_text": "a b", "keywords": ["x"], "start_ts": None},
             {"asr_text": "ab", "keywords": ["x"], "start_ts": None},
@@ -660,6 +708,51 @@ def test_empty_keywords_are_ignored_by_both_matchers() -> None:
         assert not backend.fast_aho_has_match(backend.fast_ahocorasick_build(("",)), "abc")
 
 
+def test_matching_accepts_single_pass_inputs_and_valid_utf8() -> None:
+    from app.accelerators import dispatcher
+    from app.accelerators.python_fallback import speedups
+
+    word = "高能".encode()
+    texts = ["高能!", "高能!".encode(), "正常"]
+    for backend in (speedups, dispatcher, dispatcher._rust_backend):
+        if backend is None:
+            continue
+        am = backend.fast_ahocorasick_build(iter([word]))
+        assert backend.fast_aho_has_match(am, word)
+        assert backend.fast_ahocorasick_search(am, word) == ["高能"]
+        assert backend.fast_char_bigrams(word) == ["高能"]
+        assert backend.fast_match_keywords(word, iter([word, "能"])) == ["高能", "能"]
+        assert backend.fast_match_keywords("高能", iter(["高能"])) == ["高能"]
+        assert backend.fast_meme_count(iter(texts), [word]) == 2
+    assert dispatcher.danmaku_sentiment_statistics(iter(texts), iter([word])) == (2, 2, 2)
+    assert dispatcher.danmaku_sentiment_statistics(iter(()), [word]) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("raw", [b"a\xff", b"\xf0\x80", b"\xed\xa0\x80"])
+def test_matching_rejects_malformed_utf8_even_after_a_match(raw: bytes) -> None:
+    from app.accelerators import dispatcher
+    from app.accelerators.python_fallback import speedups
+
+    for backend in (speedups, dispatcher, dispatcher._rust_backend):
+        if backend is None:
+            continue
+        am = backend.fast_ahocorasick_build(["a"])
+        with pytest.raises(UnicodeDecodeError):
+            backend.fast_ahocorasick_build(iter(["a", raw]))
+        with pytest.raises(UnicodeDecodeError):
+            backend.fast_ahocorasick_search(am, raw)
+        with pytest.raises(UnicodeDecodeError):
+            backend.fast_aho_has_match(am, raw)
+        with pytest.raises(UnicodeDecodeError):
+            backend.fast_match_keywords("a", iter([raw]))
+        with pytest.raises(UnicodeDecodeError):
+            backend.fast_meme_count(iter(["a", raw]), ["a"])
+        with pytest.raises(UnicodeDecodeError):
+            backend.fast_char_bigrams(raw)
+    with pytest.raises(UnicodeDecodeError):
+        dispatcher.danmaku_sentiment_statistics(iter([raw]), ["a"])
+
+
 def test_keyword_and_sentiment_keep_lone_surrogates_distinct() -> None:
     from app.accelerators import dispatcher
 
@@ -720,17 +813,24 @@ def test_native_max_threads_governor_bounds_and_parity() -> None:
         assert dispatcher.get_native_max_threads() == 1
         items = [{"asr_text": f"候选事件文本 {i} 高能名场面", "keywords": [f"k{i % 7}"]} for i in range(140)]
         single_thread_groups = dispatcher.cluster_candidate_groups(items, 0.35)
+        raw = bytes(range(64)) * 9
+        serial_metrics = dispatcher.batch_grayscale_frame_metrics(raw, 8, 8)
+        assert len(serial_metrics) == 9
 
         bounded = min(2, host)
         assert dispatcher.set_native_max_threads(2) == bounded
         assert dispatcher.get_native_max_threads() == bounded
         bounded_groups = dispatcher.cluster_candidate_groups(items, 0.35)
         assert bounded_groups == single_thread_groups
+        assert dispatcher.batch_grayscale_frame_metrics(raw, 8, 8) == serial_metrics
 
         assert dispatcher.set_native_max_threads(host + 64) == host
         assert dispatcher.set_native_max_threads(0) == host
         assert dispatcher.get_native_max_threads() == host
         auto_groups = dispatcher.cluster_candidate_groups(items, 0.35)
         assert auto_groups == single_thread_groups
+        assert dispatcher.batch_grayscale_frame_metrics(raw, 8, 8) == serial_metrics
+        assert dispatcher.set_native_max_threads(1) == 1
+        assert dispatcher.batch_grayscale_frame_metrics(raw, 8, 8) == serial_metrics
     finally:
         dispatcher.set_native_max_threads(0 if original >= host else original)

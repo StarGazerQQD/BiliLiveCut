@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -191,7 +192,9 @@ def seed_render(tmp_path: Path) -> tuple[TaskLease, dict[str, Any]]:
     return lease, result
 
 
-def test_render_and_reuse_reference_actual_final_clip(temp_db: None, tmp_path: Path) -> None:
+def test_render_and_reuse_reference_actual_final_clip(
+    temp_db: None, tmp_path: Path, completion_messages: Callable[[], list[str]]
+) -> None:
     lease, result = seed_render(tmp_path)
     render.commit_render(lease, result, 1)
     with get_session() as db:
@@ -216,6 +219,9 @@ def test_render_and_reuse_reference_actual_final_clip(temp_db: None, tmp_path: P
         assert len(db.exec(select(FinalClip)).all()) == 2
         assert content_hash(db.get(FinalClip, clip_id).cover_path) == result["cover_hash"]
     assert not Path(result["temp_path"]).exists() and not Path(result["cover_path"]).exists()
+    (message,) = completion_messages()
+    assert f"切片完成 #cand{result['candidate_id']}" in message
+    assert Path(clip.file_path).name in message
 
 
 @pytest.mark.parametrize("interrupted", [False, True])
@@ -306,7 +312,9 @@ def test_wrong_clip_cannot_prepare_upload(temp_db: None, tmp_path: Path) -> None
     assert "来源不一致" in prepared["error"] and not prepared.get("ready")
 
 
-def test_recovered_variant_creates_clip_and_updates_candidate(temp_db: None, tmp_path: Path) -> None:
+def test_recovered_variant_creates_clip_and_updates_candidate(
+    temp_db: None, tmp_path: Path, completion_messages: Callable[[], list[str]]
+) -> None:
     lease, result = seed_render(tmp_path)
     media = tmp_path / "recovered.mp4"
     media.write_bytes(Path(result["temp_path"]).read_bytes())
@@ -332,6 +340,8 @@ def test_recovered_variant_creates_clip_and_updates_candidate(temp_db: None, tmp
         task = db.get(SegmentTask, lease.task_id)
         assert db.get(FinalClip, task.clip_id).file_path == str(media)
         assert db.get(FinalClip, task.clip_id).cover_path == str(cover)
+    (message,) = completion_messages()
+    assert media.name in message
 
 
 @pytest.mark.parametrize("during_cover", [False, True])
@@ -409,6 +419,7 @@ def test_uncertain_database_commit_checks_actual_pair_references(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     committed: bool,
+    completion_messages: Callable[[], list[str]],
 ) -> None:
     from sqlmodel import Session
 
@@ -429,6 +440,7 @@ def test_uncertain_database_commit_checks_actual_pair_references(
     monkeypatch.setattr(Session, "commit", commit)
     with pytest.raises(SQLAlchemyError):
         render.commit_render(lease, result, 1)
+    assert len(completion_messages()) == int(committed)
     with get_session() as db:
         clip = db.exec(select(FinalClip).where(FinalClip.candidate_id == result["candidate_id"])).first()
         variant = db.exec(select(ClipVariant)).one()
@@ -713,6 +725,95 @@ def test_process_exit_after_move_recovers_once_without_rerender(
         assert len(clips) == 1 and clips[0].id == task.clip_id
         assert db.exec(select(ClipVariant)).one().generation == 1
     assert recover_pending_clips() == 0
+
+
+def test_render_uses_only_default_cards_and_recording_date(temp_db: None, tmp_path: Path) -> None:
+    from app.clipping.title_cards import title_card_inputs
+    from app.db.entities import IntroTemplate
+
+    lease, _ = seed_render(tmp_path)
+    with get_session() as db:
+        task = db.get(SegmentTask, lease.task_id)
+        assert task is not None
+        candidate = db.get(HighlightCandidate, task.candidate_id)
+        assert candidate is not None
+        original = render_input_fingerprint(db, task)
+        template = IntroTemplate(name="历史模板", is_default=False)
+        db.add(template)
+        db.flush()
+        assert title_card_inputs(db, candidate) is None
+        assert render_input_fingerprint(db, task) == original
+        template.is_default = True
+        db.flush()
+        assert render_input_fingerprint(db, task) != original
+        template.is_default = False
+        db.flush()
+        assert render_input_fingerprint(db, task) == original
+        template.is_default = True
+        candidate.start_ts = datetime(2024, 2, 29, 23, 59, 59)
+        db.flush()
+        cards = title_card_inputs(db, candidate)
+        assert cards is not None
+        assert (cards[1]["date"], cards[1]["time"]) == ("2024-02-29", "23:59")
+
+
+@pytest.mark.parametrize(
+    ("mode", "opacity", "with_message", "reusable"),
+    [
+        ("scroll", 1.0, True, False),
+        ("scroll", 0.0, True, True),
+        ("scroll", 1.0, False, True),
+        ("top", 1.0, True, True),
+        ("bottom", 1.0, True, True),
+    ],
+)
+def test_render_reuse_rejects_only_legacy_scrolling_layout(
+    temp_db: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    opacity: float,
+    with_message: bool,
+    reusable: bool,
+) -> None:
+    from app.clipping.models import ClipOptions
+    from app.core.config import settings
+    from app.db.entities import Danmaku
+    from app.pipeline.render_checkpoint import _render_inputs
+
+    monkeypatch.setattr(settings, "clip_danmaku", True)
+    monkeypatch.setattr(settings, "clip_danmaku_mode", mode)
+    monkeypatch.setattr(settings, "clip_danmaku_opacity", opacity)
+    lease, result = seed_render(tmp_path)
+    media = tmp_path / "legacy.mp4"
+    media.write_bytes(Path(result["temp_path"]).read_bytes())
+    proof = verify_media(str(media))
+    with get_session() as db:
+        task = db.get(SegmentTask, lease.task_id)
+        assert task is not None
+        candidate = db.get(HighlightCandidate, task.candidate_id)
+        assert candidate is not None
+        if with_message:
+            db.add(Danmaku(session_id=1, room_id=1, ts=candidate.start_ts + timedelta(seconds=1), content="前排"))
+            db.flush()
+        inputs = _render_inputs(db, task, ClipOptions.from_settings())
+        assert inputs.pop("scroll_layout_version", None) == (None if reusable else 2)
+        legacy = hashlib.sha256(
+            json.dumps(inputs, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()
+        ).hexdigest()
+        variant = ClipVariant(
+            event_id=result["event_id"],
+            file_path=str(media),
+            render_status=RenderStatus.QUEUED,
+            render_config_hash=legacy,
+            file_hash=proof.facts.sha256,
+            duration_s=proof.facts.duration,
+        )
+        db.add(variant)
+        db.flush()
+        save_checkpoint(db, lease, variant, result["candidate_id"], proof, None)
+    assert render.resume_render(lease) is reusable
+    assert media.is_file()
 
 
 @pytest.mark.parametrize(

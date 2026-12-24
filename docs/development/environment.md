@@ -109,7 +109,7 @@ python -m pre_commit run --all-files --show-diff-on-failure
 
 CI 的每周定时任务只运行依赖审计，避免无源码变更时重复执行整套测试与 Portable 构建。各矩阵覆盖率文件按目录保存；`CI status` 汇总所有适用 job 的结果，可作为分支保护的必需检查。是否启用分支保护由仓库管理员配置。
 
-CI 的 Linux 和 Windows 矩阵单独运行源码包和 wheel 集成测试，限时 15 分钟。应用测试及覆盖率报告共用 40 分钟，单项测试限时 120 秒。跳过测试、覆盖率低于 50% 或缺少 `coverage.xml` 都会导致检查失败。
+CI 的 lint 作业和本地发布门禁使用 `check-manifest` 核对 Git 跟踪文件与源码包内容。Linux 和 Windows 矩阵单独运行源码包和 wheel 集成测试，限时 15 分钟，核对文档站首页组件与图标的实际内容。单元测试限时 30 分钟，其余应用测试及合并覆盖率报告限时 40 分钟，单项测试限时 120 秒。跳过测试、覆盖率低于 50% 或缺少 `coverage.xml` 都会导致检查失败。
 
 Release 工作流在 Ubuntu / Python 3.12 上执行完整 `tests/`，测试步骤上限为 30 分钟，保留发行包集成测试、`--fail-on-skip` 和 `ASR_NO_MODEL_DOWNLOAD=1`。测试失败或达到总时限后，后续构建与发布作业不会执行。
 
@@ -129,6 +129,8 @@ python scripts/release_gate.py
 ```
 
 `dev` extra 包含门禁使用的 `pytest-timeout`。本地 CI 门禁和发布门禁均拒绝测试跳过；本地 CI 门禁先构建 Windows Payload，再执行 Portable 测试，构建失败时拒绝复用旧产物。完整 Portable 检查需要 Windows 和相应原生构建工具；其他平台可运行 `python scripts/ci_gate.py --skip-portable`。所有 `--skip-*` 模式都会明确标记为部分检查通过，不代表完整 CI 门禁通过。
+
+两套本地门禁的 pytest 子进程固定设置 `ASR_NO_MODEL_DOWNLOAD=1`。构建和安装 wheel 的 `tests/integration/test_wheel_frontend.py` 单独执行，单项超时 900 秒，不重复计入主测试及其覆盖率。其余测试保持单项 120 秒超时。任一组失败都会关闭门禁。
 
 真实高光插件联调需要单独提供插件仓库，命令见[使用指南](../features/highlight-plugins.md)，不属于宿主默认测试集。
 

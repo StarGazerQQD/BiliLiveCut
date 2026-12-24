@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts._check_wheel_assets import check_wheel_assets
+
 
 @pytest.fixture(scope="module")
 def installed_wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
@@ -55,13 +57,22 @@ def installed_wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
         log.seek(0)
         assert result.returncode == 0, log.read()[-12000:]
     with tarfile.open(next((source / "dist").glob("*.tar.gz"))) as sdist:
-        for fixture in (Path("frontend/e2e/source-location.mp4"), Path("packaging/docker/uv.toml")):
+        for fixture in (
+            Path("frontend/e2e/source-location.mp4"),
+            Path("packaging/docker/uv.toml"),
+            Path("docs/.vuepress/components/TechHome.vue"),
+            Path("docs/.vuepress/public/logo.svg"),
+            Path("docs/.vuepress/domutils-compat/package.json"),
+            Path("docs/.vuepress/domutils-compat/index.mjs"),
+            Path("docs/package-lock.json"),
+        ):
             [member] = [entry for entry in sdist.getmembers() if Path(entry.name).parts[1:] == fixture.parts]
             stream = sdist.extractfile(member)
             assert stream is not None
             with stream:
                 assert stream.read() == (root / fixture).read_bytes()
     wheel = next((source / "dist").glob("*.whl"))
+    check_wheel_assets(wheel)
     with zipfile.ZipFile(wheel) as archive:
         names = archive.namelist()
         assert b"STALE FRONTEND" not in archive.read("app/web/ui/index.html")

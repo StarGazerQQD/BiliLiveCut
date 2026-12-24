@@ -47,7 +47,9 @@ def main() -> int:
         except HTTPError as exc:
             return exc.code
 
-    def start(name: str, *, initialize: bool = False) -> str:
+    frontend_ip = "127.0.0.1" if args.host_network else "172.30.247.3"
+
+    def start(name: str, *, initialize: bool = False, behind_frontend: bool = False) -> str:
         containers.append(name)
         network = ["--network", "host"] if args.host_network else ["--publish", "127.0.0.1::8000"]
         command = ["blc", "backend", "--host", "127.0.0.1", "--port", "8000"] if args.host_network else []
@@ -62,6 +64,7 @@ def main() -> int:
             "--name",
             name,
             *network,
+            *(["--env", f"FORWARDED_ALLOW_IPS={frontend_ip}"] if behind_frontend else []),
             "--env",
             "ADMIN_PASSWORD=" if initialize else "ADMIN_PASSWORD",
             "--env",
@@ -98,15 +101,82 @@ def main() -> int:
             time.sleep(1)
         raise RuntimeError("容器 Web 服务在 120 秒内没有就绪。")
 
+    def verify_forwarding(name: str, backend: str, url: str) -> None:
+        docker("exec", name, "nginx", "-t")
+
+        def from_proxy(ip: str, origin: str, *, json_body: bool = True) -> int:
+            result = docker(
+                "exec",
+                name,
+                "curl",
+                "--noproxy",
+                "*",
+                "--max-time",
+                "10",
+                "-sS",
+                "-o",
+                "/dev/null",
+                "-w",
+                "%{http_code}",
+                "-H",
+                "Host: console.example",
+                "-H",
+                f"Origin: {origin}",
+                "-H",
+                "X-Forwarded-Proto: https",
+                "-H",
+                f"X-Forwarded-For: {ip}",
+                "--json" if json_body else "--data",
+                "{}" if json_body else "x",
+                "http://127.0.0.1:8080/auth/login",
+            )
+            return int(result.stdout)
+
+        # 从容器回环地址模拟已受信的 TLS 入口，确认同源请求通过来源校验，跨源请求被拒绝。
+        origin = "https://console.example"
+        assert from_proxy("198.51.100.42", origin, json_body=False) == 415
+        assert from_proxy("198.51.100.42", "https://other.example", json_body=False) == 403
+        # 仅在隔离容器完成初始化后使用空表单核验每个来源的独立计数。
+        statuses = [from_proxy("198.51.100.42", origin) for _ in range(6)]
+        assert statuses == [401] * 5 + [429], statuses
+        assert from_proxy("198.51.100.44", origin) == 401
+        if not args.host_network:
+            headers = {
+                "Host": "console.example",
+                "Origin": "https://console.example",
+                "X-Forwarded-Proto": "https",
+                "X-Forwarded-For": "198.51.100.43",
+            }
+            headers["Content-Type"] = "application/json"
+            for scheme, expected in (("https", 403), ("http", 401)):
+                headers["Origin"] = f"{scheme}://console.example"
+                try:
+                    with build_opener(ProxyHandler({})).open(
+                        Request(url + "/auth/login", data=b"{}", headers=headers), timeout=10
+                    ) as response:
+                        raise AssertionError(f"非受信来源获得意外响应 {response.status}")
+                except HTTPError as exc:
+                    assert exc.code == expected, exc.code
+        docker(
+            "exec",
+            backend,
+            "python",
+            "-c",
+            "import sqlite3; db=sqlite3.connect('file:/data/config/web-auth.sqlite3?mode=ro', uri=True); "
+            "counts=dict(db.execute('SELECT ip, count FROM failures')); db.close(); "
+            "assert counts.get('198.51.100.42') == 5; assert counts.get('198.51.100.44') == 1; "
+            "assert '198.51.100.43' not in counts",
+        )
+
     def start_frontend(backend: str) -> str:
         name = prefix + "-frontend"
         containers.append(name)
         if args.host_network:
             network = ["--network", "host", "--add-host", "app:127.0.0.1"]
         else:
-            docker("network", "create", network_name)
+            docker("network", "create", "--subnet", "172.30.247.0/24", network_name)
             docker("network", "connect", "--alias", "app", network_name, backend)
-            network = ["--network", network_name, "--publish", "127.0.0.1::8080"]
+            network = ["--network", network_name, "--ip", frontend_ip, "--publish", "127.0.0.1::8080"]
         docker(
             "run",
             "--detach",
@@ -117,6 +187,8 @@ def main() -> int:
             "--security-opt",
             "no-new-privileges",
             *network,
+            "--env",
+            "FRONTEND_TRUSTED_PROXY_IPS=127.0.0.1/32, ::1/128",
             args.frontend_image,
         )
         port = "8080" if args.host_network else docker("port", name, "8080/tcp").stdout.strip().rsplit(":", 1)[1]
@@ -377,7 +449,7 @@ def main() -> int:
         )
         docker("stop", "--time", "60", second)
         third = prefix + "-initialized"
-        url = start(third, initialize=True)
+        start(third, initialize=True, behind_frontend=True)
         url = start_frontend(third)
         logs = docker("logs", third)
         code = re.findall(r"仅可使用一次）：([\w-]+)", logs.stdout + logs.stderr)[-1]
@@ -405,6 +477,7 @@ def main() -> int:
             ) as result:
                 assert result.status == 200
         assert request(url + "/api/dashboard", authenticated=True) == 200
+        verify_forwarding(prefix + "-frontend", third, url)
         docker(
             "exec",
             third,

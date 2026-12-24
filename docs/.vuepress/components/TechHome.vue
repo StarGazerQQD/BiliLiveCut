@@ -52,7 +52,7 @@ const telemetryStages = [
       '多路原生加速核与重复检测内核协同计算弹幕爆发、情绪梗词与音频起伏，融合 LLM 语义分析自动生成排序高光候选与场次摘要。',
     metrics: [
       { label: 'SIGNALS', value: '弹幕 + 音频 + 语义' },
-      { label: 'KERNEL', value: 'Rust / C 原生加速' },
+      { label: 'KERNEL', value: 'Rust 扩展 · 静态链接 libsais' },
       { label: 'PEAK SCORE', value: '0.94 · 高能锁定' },
     ],
     markerX: 274,
@@ -424,7 +424,7 @@ const quickLinks = [
 
           <div class="blc-hero-stack" aria-label="核心技术栈">
             <span class="blc-chip">Python 3.12</span>
-            <span class="blc-chip">Rust / C 原生加速</span>
+            <span class="blc-chip">Rust 扩展 · 静态链接 libsais</span>
             <span class="blc-chip">Fun-ASR · Qwen3-ASR</span>
             <span class="blc-chip">FFmpeg · libass</span>
             <span class="blc-chip">React Web 控制台</span>

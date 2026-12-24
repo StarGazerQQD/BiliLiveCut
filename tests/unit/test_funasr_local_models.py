@@ -83,6 +83,7 @@ def test_nano_generate_uses_batched_input_cache_and_sentence_timestamps(monkeypa
     assert captured == {
         "input": ["normalized.wav"],
         "cache": {},
+        "batch_size": 1,
         "batch_size_s": 0,
         "sentence_timestamp": True,
     }

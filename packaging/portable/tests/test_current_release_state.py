@@ -118,6 +118,78 @@ def test_runtime_entrypoints_reject_old_release(tmp_path: Path, field: str, valu
     assert not ok and errors
 
 
+@pytest.mark.parametrize("build_abi", ["cp311", "cp312"])
+def test_abi3_payload_reuse_and_activation_preserve_build_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, build_abi: str
+) -> None:
+    import sysconfig
+
+    from blc_portable.builders import lite
+    from blc_portable.runtime.installer import install_from_payload
+    from blc_portable.runtime.verifier import verify_runtime, verify_runtime_files
+    from payload_helpers import manifest_for_zip
+
+    payload = tmp_path / "source_payload.zip"
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.write(_PORTABLE_DIR.parent.parent / "LICENSE", "LICENSE")
+        archive.writestr("app/cli.py", b"pass")
+        archive.writestr("pyproject.toml", b"[project]")
+        archive.writestr("app/accelerators/_rust_speedups.abi3.pyd", b"fixture")
+    manifest = manifest_for_zip(payload)
+    manifest["python_abi"] = build_abi
+    manifest_path = tmp_path / "payload_manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(lite, "PAYLOAD_DIR", tmp_path)
+    monkeypatch.setattr(lite, "MANIFEST_PATH", manifest_path)
+    monkeypatch.setattr(sysconfig, "get_platform", lambda: "win-amd64")
+    if sys.version_info[:2] not in {(3, 11), (3, 12)}:
+        with pytest.raises(RuntimeError, match="python_abi"):
+            lite.build_payload_if_needed()
+        return
+    assert lite.build_payload_if_needed() == manifest
+    if build_abi != f"cp3{sys.version_info.minor}":
+        with monkeypatch.context() as platform:
+            platform.setattr(sysconfig, "get_platform", lambda: "win-arm64")
+            with pytest.raises(RuntimeError, match="python_abi"):
+                lite.build_payload_if_needed()
+    install_from_payload(tmp_path, payload, manifest, manifest["payload_sha256"], RELEASE_VERSION, SOURCE_COMMIT_SHORT)
+    pointer = tmp_path / "runtime/current.json"
+    info = json.loads(pointer.read_bytes())
+    assert info["python_abi"] == f"cp3{sys.version_info.minor}"
+    for activated in ("cp311", "cp312", "cp310", "cp313"):
+        info["python_abi"] = activated
+        pointer.write_text(json.dumps(info), encoding="utf-8")
+        for verify in (verify_runtime, verify_runtime_files):
+            ok, errors = verify(tmp_path)
+            assert ok == (activated in {"cp311", "cp312"})
+            if not ok:
+                assert "python_abi" in errors[0]
+    payload.write_bytes(b"corrupt")
+    with pytest.raises(RuntimeError, match="SHA-256"):
+        lite.build_payload_if_needed()
+
+
+@pytest.mark.parametrize("extra", ["", "app/other.cp311-win_amd64.pyd", "app/EXTRA.DLL", "app/extra.so"])
+def test_cross_abi_requires_only_the_stable_extension(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: str
+) -> None:
+    import sysconfig
+
+    from blc_portable.payload.manifest import validate_manifest
+    from payload_helpers import manifest_for_zip
+
+    monkeypatch.setattr(sysconfig, "get_platform", lambda: "win-amd64")
+    payload = tmp_path / "source.zip"
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.write(_PORTABLE_DIR.parent.parent / "LICENSE", "LICENSE")
+        if extra:
+            archive.writestr("app/accelerators/_rust_speedups.abi3.pyd", b"fixture")
+            archive.writestr(extra, b"mixed")
+    manifest = manifest_for_zip(payload)
+    manifest["python_abi"] = "cp312" if sys.version_info.minor == 11 else "cp311"
+    assert any("python_abi" in error for error in validate_manifest(manifest, payload))
+
+
 @pytest.mark.parametrize("change", ["architecture", "manifest_sha256", "file", "startup", "source", "missing_bundle"])
 def test_runtime_checks_installed_identity_and_contents(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
@@ -188,6 +260,38 @@ def test_runtime_checks_installed_identity_and_contents(
     for verify in (verify_runtime, verify_runtime_files):
         ok, errors = verify(tmp_path)
         assert not ok and change in errors[0]
+
+
+def test_locked_backup_does_not_fail_active_runtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import shutil
+
+    from blc_portable.runtime.installer import install_from_payload
+    from payload_helpers import manifest_for_zip
+
+    payload = tmp_path / "payload.zip"
+    with zipfile.ZipFile(payload, "w") as archive:
+        for name in ("app/cli.py", "pyproject.toml", "LICENSE"):
+            archive.write(_PORTABLE_DIR.parent.parent / name, name)
+    manifest = manifest_for_zip(payload)
+    args = (tmp_path, payload, manifest, manifest["payload_sha256"], RELEASE_VERSION, SOURCE_COMMIT_SHORT)
+    release = install_from_payload(*args)
+    (release / "original").write_bytes(b"preserve")
+
+    def locked(path: Path) -> None:
+        assert path.parent == release.parent and path.name.startswith(".backup-")
+        raise PermissionError("backup locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", locked)
+        assert install_from_payload(*args) == release
+    assert "backup locked" in caplog.text
+    assert (release / "app/cli.py").is_file()
+    assert not (release / "original").exists()
+    assert (tmp_path / "runtime/current.json").is_file()
+    (backup,) = release.parent.glob(".backup-*")
+    assert (backup / "original").read_bytes() == b"preserve"
 
 
 @pytest.mark.parametrize("failure", ["directory", "pointer"])

@@ -17,6 +17,92 @@ function status(csrf: string) {
   );
 }
 
+it("keeps the session and its snapshot stable on transient focus failures", async () => {
+  vi.stubGlobal("window", new EventTarget());
+  const fetch = vi.fn().mockResolvedValueOnce(status("current"));
+  vi.stubGlobal("fetch", fetch);
+  const auth = await import("./auth");
+  await auth.bootAuth();
+  const previous = auth.getAuth();
+  fetch.mockRejectedValueOnce(new TypeError("offline"));
+  window.dispatchEvent(new Event("focus"));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(auth.getAuth()).toBe(previous);
+  for (const reply of [
+    new Response("", { status: 429 }),
+    new Response("", { status: 502 }),
+    new Response("<html>"),
+    Response.json({ enabled: true }),
+    status("current"),
+  ]) {
+    fetch.mockResolvedValueOnce(reply);
+    await auth.refreshAuth();
+    expect(auth.getAuth()).toBe(previous);
+  }
+  expect(fetch).toHaveBeenCalledTimes(7);
+});
+
+it.each([401, 200])(
+  "locks an explicitly expired session (%s) without forgetting its owner",
+  async (code) => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(status("current"))
+      .mockResolvedValueOnce(
+        code === 401
+          ? new Response("", { status: 401 })
+          : Response.json({ enabled: true, authenticated: false }),
+      );
+    vi.stubGlobal("fetch", fetch);
+    const auth = await import("./auth");
+    await auth.bootAuth();
+    await auth.refreshAuth();
+    expect(auth.getAuth()).toMatchObject({
+      authenticated: false,
+      mode: "session",
+      csrf_token: "",
+      username: "admin",
+    });
+  },
+);
+
+it("does not let stale responses override a newer session or logout", async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(status("old"));
+  vi.stubGlobal("fetch", fetch);
+  const auth = await import("./auth");
+  await auth.bootAuth();
+  let complete!: (response: Response) => void;
+  const delay = () =>
+    new Promise<Response>((resolve) => {
+      complete = resolve;
+    });
+  fetch.mockImplementationOnce(delay).mockResolvedValueOnce(status("new"));
+  const old = auth.refreshAuth();
+  await auth.refreshAuth();
+  complete(new Response("", { status: 401 }));
+  await old;
+  expect(auth.getAuth().csrf_token).toBe("new");
+  fetch.mockImplementationOnce(delay).mockResolvedValueOnce(Response.json({}));
+  const later = auth.refreshAuth();
+  await auth.logout();
+  complete(status("old"));
+  await later;
+  expect(auth.getAuth().authenticated).toBe(false);
+  expect(auth.getAuth().csrf_token).toBe("");
+});
+
+it("shows startup failure when the session is not established", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("offline")));
+  const auth = await import("./auth");
+  await auth.bootAuth();
+  expect(auth.getAuth()).toMatchObject({
+    ready: true,
+    authenticated: false,
+    error: "offline",
+  });
+});
+
 it.each(["logout", "password"])(
   "%s refreshes stale CSRF without replaying the write",
   async (operation) => {

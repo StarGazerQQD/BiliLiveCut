@@ -6,6 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { cheerio, getText } from '@vuepress/helper'
+import { isTag } from 'domhandler'
 
 const require = createRequire(import.meta.url)
 const themeRequire = createRequire(import.meta.resolve('vuepress-theme-plume'))
@@ -21,6 +22,76 @@ test('VuePress extracts page text and Cheerio selects matching links in document
   const page = cheerio.load(html)
   assert.equal(page('article > p a[href^="/"]:eq(1)').text(), '安装')
   assert.equal(page('article > a[href]').length, 0)
+})
+
+test('the documentation lock uses the patched HTML parser throughout the tree', () => {
+  const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'))
+  const parsers = Object.entries(lock.packages).filter(([name]) => name.endsWith('/parse5'))
+  assert.ok(parsers.length > 0)
+  for (const [name, parser] of parsers) assert.equal(parser.version, '8.1.1', name)
+})
+
+test('Cheerio selectors use the official DOM traversal implementation and legacy node guards', () => {
+  const { packages } = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'))
+  const upstream = packages['node_modules/domutils-upstream']
+  assert.equal(upstream.name, 'domutils')
+  assert.equal(upstream.version, '4.1.2')
+  assert.equal(upstream.resolved, 'https://registry.npmjs.org/domutils/-/domutils-4.1.2.tgz')
+  assert.match(upstream.integrity, /^sha512-/)
+  assert.deepEqual(packages['node_modules/domutils'], { resolved: '.vuepress/domutils-compat', link: true })
+  for (const [name, entry] of Object.entries(packages)) {
+    assert.ok(!entry.extraneous, name)
+    if (name.endsWith('/domutils')) assert.equal(name, 'node_modules/domutils')
+    if (name.endsWith('/dom-serializer')) assert.equal(entry.version, '3.2.0', name)
+    if (name.endsWith('/htmlparser2')) assert.equal(entry.version, '12.0.0', name)
+  }
+  const fromCheerio = createRequire(createRequire(import.meta.resolve('@vuepress/helper')).resolve('cheerio'))
+  const fromSelector = createRequire(fromCheerio.resolve('cheerio-select'))
+  for (const load of [fromCheerio, fromSelector, createRequire(fromSelector.resolve('css-select'))]) {
+    const dom = load('domutils')
+    assert.equal(dom.removeSubsets, require('domutils-upstream').removeSubsets)
+    assert.equal(dom.findAll, require('domutils-upstream').findAll)
+    assert.equal(dom.isTag, isTag)
+    const nodes = cheerio.load('<p>甲</p>')('p')
+    assert.equal(dom.isTag(nodes[0]), true)
+    assert.equal(dom.isTag(nodes.contents()[0]), false)
+  }
+  const page = cheerio.load('<p>甲</p><p>乙</p><p>丙</p>')
+  assert.equal(page('p').not(':eq(1)').text(), '甲丙')
+})
+
+test('Cheerio preserves XML case and entities in fragments and streaming input', async () => {
+  const { stringStream } = createRequire(import.meta.resolve('@vuepress/helper'))('cheerio')
+  const xml = '<Doc><Item ID="1">甲&amp;乙</Item><Item ID="2"/></Doc>'
+  const streamed = await new Promise((resolve, reject) => {
+    const stream = stringStream({ xml: true }, (error, page) => error ? reject(error) : resolve(page))
+    stream.write('<Doc><Item ID="1">甲&am')
+    stream.end('p;乙</Item><Item ID="2"/></Doc>')
+  })
+  for (const page of [streamed, cheerio.load(xml, { xml: true }, false)]) {
+    assert.equal(page('Doc > Item[ID="1"]').text(), '甲&乙')
+    assert.equal(page('item').length, 0)
+    assert.equal(page.xml(), '<Doc><Item ID="1">&#30002;&amp;&#20057;</Item><Item ID="2"/></Doc>')
+    assert.equal(cheerio.load(page.xml(), { xml: true })('Item').text(), '甲&乙')
+  }
+})
+
+test('VuePress Cheerio preserves HTML across streaming and fragment parsing', async () => {
+  // VuePress 仅导出已绑定文档的选择器，流式接口从它实际使用的 Cheerio 包读取。
+  const { stringStream } = createRequire(import.meta.resolve('@vuepress/helper'))('cheerio')
+  const chunks = ['<article><a href="/guide?a=1&am', 'p;b=2">指南\uD83C', '\uDF1F &amp; 目录</a></article>']
+  const document = await new Promise((resolve, reject) => {
+    const stream = stringStream({}, (error, page) => error ? reject(error) : resolve(page))
+    for (const chunk of chunks) stream.write(chunk)
+    stream.end()
+  })
+  assert.equal(document('article > a').text(), '指南🌟 & 目录')
+  assert.equal(document('a').attr('href'), '/guide?a=1&b=2')
+  const fragment = cheerio.load(chunks.join(''), {}, false)
+  assert.equal(fragment.html(), '<article><a href="/guide?a=1&amp;b=2">指南🌟 &amp; 目录</a></article>')
+  assert.equal(document('body').html(), fragment.html())
+  const table = cheerio.load('<table><tr><td>单元格</td></tr></table>')
+  assert.equal(table('table > tbody > tr > td').text(), '单元格')
 })
 
 // Exercise the actual parser used by the theme, including its command-line API.

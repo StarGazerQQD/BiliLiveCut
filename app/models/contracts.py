@@ -11,6 +11,7 @@ TextCapability = Literal["analysis", "transcript", "trends", "summary", "copywri
 Capability = Literal[TextCapability, "asr"]
 TEXT_CAPABILITIES: tuple[TextCapability, ...] = ("analysis", "transcript", "trends", "summary", "copywriting")
 MAX_CONFIGURABLE_TOKENS = 2_097_152
+MAX_ENDPOINT_LENGTH = 2048
 DEEPSEEK_SEARCH_BASE_URLS = frozenset({"https://api.deepseek.com", "https://api.deepseek.com/v1"})
 Identity = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[^\x00-\x20\x7F]+$")]
 Name = Annotated[
@@ -24,7 +25,7 @@ class ModelConnection(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True, allow_inf_nan=False)
     id: Identity
     name: Name
-    base_url: str = Field(min_length=1, max_length=2048)
+    base_url: str = Field(min_length=1, max_length=MAX_ENDPOINT_LENGTH)
     api_key: str = Field(default="", max_length=4096, pattern=r"^[!-~]*$", repr=False)
     enabled: bool = True
 

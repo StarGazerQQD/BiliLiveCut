@@ -60,7 +60,7 @@ export function SessionDirectoryButton({ sessionId }: { sessionId: string }) {
                     result.directories.some(
                       (item) => item.kind === result.selected && item.available,
                     )
-                  ? "服务主机未能打开文件管理器，可复制目录路径。"
+                  ? "服务主机未能打开文件管理器，可复制目录路径。远程或容器环境仅提供路径。"
                   : "选择服务主机上的目录，或复制路径。"}
             </DialogDescription>
           </DialogHeader>

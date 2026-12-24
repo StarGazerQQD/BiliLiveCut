@@ -4,8 +4,8 @@
 按顺序执行 Release 发布前的全部检查:
   1. release_audit (完整审计)
   2. version_consistency (版本一致性)
-  3. Portable runtime lock audit
-  4. 共用 pre-commit 质量检查
+  3. Portable and Docker runtime lock audit
+  4. 源码包清单与共用 pre-commit 质量检查
   5. Payload 构建 + Manifest/ZIP 契约验证
   6. Portable production provisioning 编排测试
   7. 主线全部测试
@@ -20,12 +20,14 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+WHEEL_TEST = "tests/integration/test_wheel_frontend.py"
 
 GREEN = "\033[32m"
 RED = "\033[31m"
@@ -33,17 +35,18 @@ YELLOW = "\033[33m"
 RESET = "\033[0m"
 
 
-def _run(cmd: list[str], cwd: str | None = None, desc: str = "") -> bool:
+def _run(cmd: list[str], cwd: str | None = None, desc: str = "", env: dict[str, str] | None = None) -> bool:
     """Run a command and report success/failure.
 
     :param cmd: Command and args.
     :param cwd: Working directory.
     :param desc: Human-readable description.
+    :param env: Optional child-process environment.
     :returns: True if command succeeded.
     """
     print(f"\n{YELLOW}[{desc}]{RESET}")
     print(f"  $ {' '.join(cmd)}")
-    result = subprocess.run(cmd, cwd=cwd or str(REPO_ROOT))
+    result = subprocess.run(cmd, cwd=cwd or str(REPO_ROOT), env=env)
     if result.returncode == 0:
         print(f"{GREEN}  PASS{RESET}")
         return True
@@ -52,7 +55,7 @@ def _run(cmd: list[str], cwd: str | None = None, desc: str = "") -> bool:
         return False
 
 
-def _pytest(path: str, desc: str = "") -> bool:
+def _pytest(path: str, desc: str = "", *, extra_args: tuple[str, ...] = ()) -> bool:
     """Run pytest on a path."""
     suite_name = "portable" if path.startswith("packaging/portable") else "main"
     temp_root = REPO_ROOT / "packaging" / "portable" / "build" / "release-gate-local"
@@ -66,13 +69,15 @@ def _pytest(path: str, desc: str = "") -> bool:
                 "pytest",
                 path,
                 "-q",
-                "--timeout=120",
+                "--timeout=900" if path == WHEEL_TEST else "--timeout=120",
                 "--fail-on-skip",
                 f"--basetemp={run_root / 'pytest'}",
                 "-o",
                 f"cache_dir={run_root / 'cache'}",
+                *extra_args,
             ],
             desc=desc or f"pytest {path}",
+            env={**os.environ, "ASR_NO_MODEL_DOWNLOAD": "1"},
         )
 
 
@@ -108,13 +113,24 @@ def main() -> int:  # noqa: D103
     # ── Step 2: version_consistency ──
     all_ok &= _run([sys.executable, "scripts/check_version_consistency.py"], desc="2/9 version_consistency")
 
-    # ── Step 3: Portable runtime lock audit ──
+    # 第 3 步检查便携版及 Docker 的运行锁。
     all_ok &= _run(
         [sys.executable, "scripts/audit_portable_runtime_locks.py"],
-        desc="3/9 Portable runtime lock audit",
+        desc="3/9 Portable and Docker runtime lock audit",
     )
 
     # ── Step 4: 与提交及 CI 共用轻量质量检查 ──
+    all_ok &= _run(
+        [
+            sys.executable,
+            "-m",
+            "check_manifest",
+            "--no-build-isolation",
+            "--ignore",
+            ".cursor/*,.cursor/rules/*,.dockerignore",
+        ],
+        desc="4/9 source manifest",
+    )
     all_ok &= _run(
         [sys.executable, "-m", "pre_commit", "run", "--all-files", "--show-diff-on-failure"],
         desc="4/9 pre-commit quality checks",
@@ -174,7 +190,8 @@ def main() -> int:  # noqa: D103
     )
 
     # ── Step 7: 主线测试 ──
-    all_ok &= _pytest("tests/", desc="7/9 main tests")
+    all_ok &= _pytest(WHEEL_TEST, desc="7/9 installed wheel tests")
+    all_ok &= _pytest("tests/", desc="7/9 main tests", extra_args=(f"--ignore={WHEEL_TEST}",))
 
     # ── Step 8: Portable 测试 ──
     all_ok &= _pytest("packaging/portable/tests/", desc="8/9 portable tests")

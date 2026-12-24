@@ -13,6 +13,7 @@ from app.clipping.narrative import (
     save_draft,
 )
 from app.clipping.narrative_project import export_project
+from app.core.media_usage import media_reference_scope
 from app.db.session import get_session
 from app.web.services.review_workflow import review_actor
 
@@ -56,6 +57,7 @@ def preview_narrative(
 
 
 @router.put("")
+@media_reference_scope()
 def update_narrative(
     session_id: int, payload: NarrativeDraft, request: Request, candidate: int | None = Query(None, gt=0)
 ) -> NarrativeView:

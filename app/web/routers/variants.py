@@ -6,10 +6,12 @@ from typing import Any
 
 from fastapi import APIRouter
 
+from app.web.contracts import EventVariantItem
+
 router = APIRouter()
 
 
-@router.get("/events/{event_id}/variants")
+@router.get("/events/{event_id}/variants", response_model=list[EventVariantItem])
 def list_variants(event_id: int) -> list[dict[str, Any]]:
     """列出某事件的所有成品版本。"""
     from app.db.entities import ClipVariant

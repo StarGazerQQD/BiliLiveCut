@@ -16,6 +16,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -151,9 +152,10 @@ def _synthesize_video(
 
 @pytest.mark.unit
 @pytest.mark.release
-def test_dockerfile_external_base_images_are_100_percent_digest_pinned() -> None:
-    """Dockerfile 中所有外部基础镜像（含前端 node:24-bookworm-slim）必须 100% 绑定 @sha256 摘要。"""
-    dockerfile = (REPO_ROOT / "packaging" / "docker" / "Dockerfile").read_text(encoding="utf-8")
+@pytest.mark.parametrize("directory", ["packaging/docker", "frontend"])
+def test_dockerfile_external_base_images_are_100_percent_digest_pinned(directory: str) -> None:
+    """应用和独立前端的外部基础镜像必须全部绑定 SHA-256 摘要。"""
+    dockerfile = (REPO_ROOT / directory / "Dockerfile").read_text(encoding="utf-8")
     stage_aliases: set[str] = set()
     external_images: list[str] = []
     digest_pattern = re.compile(r"^[^\s@]+@sha256:[0-9a-f]{64}$")
@@ -172,8 +174,13 @@ def test_dockerfile_external_base_images_are_100_percent_digest_pinned() -> None
         if alias:
             stage_aliases.add(alias)
 
-    assert any(img.startswith("node:24-bookworm-slim@sha256:") for img in external_images)
-    assert len(external_images) >= 3
+    if directory == "frontend":
+        assert any(img.startswith("node:24-alpine@sha256:") for img in external_images)
+        assert any(img.startswith("nginx/nginx-unprivileged:") for img in external_images)
+        assert "USER 101" in dockerfile
+    else:
+        assert any(img.startswith("node:24-bookworm-slim@sha256:") for img in external_images)
+        assert len(external_images) >= 3
 
 
 @pytest.mark.integration
@@ -288,6 +295,139 @@ def test_mixed_audio_never_publishes_a_shortened_clip(
     with get_session() as db:
         assert not db.exec(select(FinalClip)).all()
         assert not db.exec(select(ClipVariant)).all()
+
+
+@pytest.mark.integration
+def test_draft_replay_reuses_registration_and_preserves_distinct_versions(temp_db: None, tmp_path: Path) -> None:
+    from copy import deepcopy
+
+    from app.clipping.drafts import publish_draft
+
+    source = tmp_path / "storage" / "raw" / "draft.mp4"
+    _synthesize_video(source, width=160, height=120, duration_s=4, with_audio=True)
+    start = datetime(2026, 11, 1)
+    end = start + timedelta(seconds=4)
+    with get_session() as db:
+        db.add(LiveRoom(id=1, room_id=12, input_url="draft"))
+        db.add(RecordingSession(id=1, room_id=1, started_at=start))
+        db.add(RawSegment(id=1, session_id=1, seq=0, file_path=str(source), start_ts=start, end_ts=end, duration_s=4))
+        db.add(
+            HighlightCandidate(
+                id=1, session_id=1, peak_ts=start, start_ts=start, end_ts=end, dedup_hash="draft", status="approved"
+            )
+        )
+        db.flush()
+        db.add(HighlightEvent(candidate_id=1, session_id=1, segment_id=1))
+    options = ClipOptions(video_encoder="cpu", loudnorm=False)
+    draft = core.prepare_clip(1, options)
+    replay = deepcopy(draft)
+    with get_session() as db:
+        first = publish_draft(db, draft)
+    with get_session() as db:
+        assert publish_draft(db, replay).id == first.id
+        assert db.exec(select(FinalClip)).one().id == first.id
+        assert len(db.exec(select(ClipVariant)).all()) == len(draft.variants)
+    other = produce_clip(1, options)
+    assert other.id != first.id and other.file_path != first.file_path
+    with get_session() as db:
+        variants = db.exec(select(ClipVariant)).all()
+        assert len(variants) == len(draft.variants) * 2
+        assert all(v.render_config_hash and len(v.render_config_hash) == 64 for v in variants)
+        assert len({v.render_config_hash for v in variants}) == len(variants)
+        db.get_one(HighlightEvent, 1).adjusted_end_ts = end - timedelta(seconds=1)
+    with get_session() as db, pytest.raises(ValueError, match="审核内容已改变"):
+        publish_draft(db, replay)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("audio_kind", ["tone", "silent", "short_silent"])
+def test_silence_trim_shares_clip_clock_and_persists_real_bounds(
+    temp_db: None, tmp_path: Path, audio_kind: str
+) -> None:
+    start = datetime(2026, 11, 1)
+    source = tmp_path / "storage" / "raw" / "sync.mp4"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    video = "color=black:s=160x120:r=25:d=7,drawbox=color=white:t=fill:enable='between(t,2,5)'"
+    tone = audio_kind == "tone"
+    audio = {
+        "tone": "aevalsrc='if(between(t,2,5),0.5*sin(440*2*PI*t),0)':d=7",
+        "silent": "anullsrc=d=7",
+        "short_silent": "anullsrc=d=3",
+    }[audio_kind]
+    subprocess.run(
+        [
+            settings.ffmpeg_path,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            video,
+            "-f",
+            "lavfi",
+            "-i",
+            audio,
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            str(source),
+        ],
+        check=True,
+        timeout=30,
+    )
+    with get_session() as db:
+        db.add(LiveRoom(id=1, room_id=12, input_url="sync"))
+        db.add(RecordingSession(id=1, room_id=1, started_at=start))
+        db.add(
+            RawSegment(
+                id=1,
+                session_id=1,
+                seq=0,
+                file_path=to_storage_relative(source),
+                start_ts=start,
+                end_ts=start + timedelta(seconds=7),
+                duration_s=7,
+            )
+        )
+        db.add(
+            HighlightCandidate(
+                id=1,
+                session_id=1,
+                peak_ts=start + timedelta(seconds=3),
+                start_ts=start + timedelta(seconds=0.5),
+                end_ts=start + timedelta(seconds=6.5),
+                dedup_hash="sync",
+                status="approved",
+            )
+        )
+        db.flush()
+        db.add(HighlightEvent(candidate_id=1, session_id=1, segment_id=1))
+    opts = ClipOptions(video_encoder="cpu", loudnorm=False, remove_silence=True)
+    target = tmp_path / "worker.mp4"
+    result = core.render_clip_to_file(1, target, opts)
+    first, last = (1.8, 5.2) if tone else (0.5, 6.5)
+    assert (datetime.fromisoformat(result["start_ts"]) - start).total_seconds() == pytest.approx(first, abs=0.05)
+    assert (datetime.fromisoformat(result["end_ts"]) - start).total_seconds() == pytest.approx(last, abs=0.05)
+    clip = produce_clip(1, opts, render_variants=True)
+    assert clip.duration_s == pytest.approx(last - first, abs=0.1)
+    with get_session() as db:
+        variants = db.exec(select(ClipVariant)).all()
+        assert {v.variant_type for v in variants} >= {"single", "archive", "compressed"}
+        for variant in variants:
+            assert variant.start_ts == datetime.fromisoformat(result["start_ts"])
+            assert variant.end_ts == datetime.fromisoformat(result["end_ts"])
+            assert variant.duration_s == pytest.approx(last - first, abs=0.1)
+    if tone:
+        cmd = [settings.ffmpeg_path, "-v", "error", "-i", str(target)]
+        frames = subprocess.check_output(
+            cmd + ["-vf", "scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo", "-"], timeout=30
+        )
+        pcm = subprocess.check_output(cmd + ["-ar", "8000", "-ac", "1", "-f", "s16le", "-"], timeout=30)
+        flash = np.flatnonzero(np.frombuffer(frames, dtype=np.uint8) > 180)[0] / 25
+        beep = np.flatnonzero(np.abs(np.frombuffer(pcm, dtype="<i2")) > 2000)[0] / 8000
+        assert flash == pytest.approx(0.2, abs=0.06)
+        assert beep == pytest.approx(flash, abs=0.05)
 
 
 @pytest.mark.integration
@@ -495,9 +635,23 @@ def test_extreme_media_matrix_no_audio_odd_res_cross_segment_title_cards_variant
         ev1_id, ev2_id, topic_id = int(ev1.id), int(ev2.id), int(topic.id)
 
     opts = ClipOptions(video_encoder="cpu", crf=28, preset="ultrafast", subtitle=True, danmaku=False)
-    clip1 = produce_clip(cand1_id, options=opts, render_variants=True)
-    clip2 = produce_clip(cand2_id, options=opts, render_variants=True)
+    with patch.object(core, "run_cancellable", wraps=core.run_cancellable) as commands:
+        clip1 = produce_clip(cand1_id, options=opts, render_variants=True)
+        clip2 = produce_clip(cand2_id, options=opts, render_variants=True)
     assert clip1 is not None and clip2 is not None
+    # 每个候选各编码一次主片和一批变体，片头片尾在分流前各绘制一次。
+    renders = [call.args[0] for call in commands.call_args_list if "-c:v" in call.args[0]]
+    assert len(renders) == 4
+    for command in renders:
+        assert command[command.index("-filter_complex") + 1].count("drawtext=") == 2
+        threads = int(command[command.index("-filter_complex_threads") + 1])
+        inputs = command[: command.index("-filter_complex")]
+        assert inputs.count("-i") == inputs.count("-threads") >= 1
+        assert all(
+            int(inputs[i + 1]) == max(1, threads // inputs.count("-i"))
+            for i, arg in enumerate(inputs)
+            if arg == "-threads"
+        )
 
     clip1_path = resolve_storage_path(clip1.file_path)
     clip2_path = resolve_storage_path(clip2.file_path)
@@ -535,12 +689,35 @@ def test_extreme_media_matrix_no_audio_odd_res_cross_segment_title_cards_variant
     )
     assert collection_variant is not None
     assert collection_variant.variant_type == ClipVariantType.COLLECTION_CHAPTER
+    assert collection_variant.render_config_hash and len(collection_variant.render_config_hash) == 64
     col_file = resolve_storage_path(collection_variant.file_path)
     assert col_file.is_file()
     col_dur, col_w, col_h, col_audio = probe_concat_media(str(col_file), None)
     assert col_audio is True
     assert col_w % 2 == 0 and col_h % 2 == 0
     assert col_dur >= dur1 + dur2 + 3.0
+
+    from app.pipeline.rejection import reject_candidate_and_outputs
+    from app.web.services.clips import publish_candidate, publish_clip
+    from app.web.services.review_workflow import pop_history, push_history
+
+    with get_session() as db:
+        output = db.exec(select(FinalClip).where(FinalClip.file_path == collection_variant.file_path)).one()
+        assert output.id is not None and output.status == "reviewing"
+        collection_id = output.id
+        event = db.get_one(HighlightEvent, ev1_id)
+        push_history(db, event, db.get_one(HighlightCandidate, cand1_id), actor="admin", action="adjust")
+    assert publish_clip(collection_id)["clip_id"] == collection_id
+    with get_session() as db:
+        history = pop_history(db, db.get_one(HighlightEvent, ev1_id))
+        assert [item["id"] for item in history["clip_statuses"]] == [clip1.id]
+    assert publish_candidate(cand1_id)["clip_id"] == clip1.id
+    assert publish_candidate(cand2_id)["clip_id"] == clip2.id
+    with get_session() as db:
+        reject_candidate_and_outputs(db, cand1_id, rejected_by="admin")
+        assert db.get_one(FinalClip, clip1.id).status == "rejected"
+        assert db.get_one(FinalClip, collection_id).status == "ready"
+        assert db.get_one(FinalClip, clip2.id).status == "ready"
 
 
 @pytest.mark.integration

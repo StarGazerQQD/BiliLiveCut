@@ -66,7 +66,9 @@ class ClipVariant(SQLModel, table=True):
     cover_path: str | None = Field(default=None, description="封面图路径")
     duration_s: float | None = Field(default=None, description="时长(秒)")
 
-    render_status: str = Field(default=RenderStatus.QUEUED, description="渲染状态: queued/rendering/done/failed")
+    render_status: str = Field(
+        default=RenderStatus.QUEUED, description="渲染状态: queued/rendering/done/failed/cleaned"
+    )
     version_number: int = Field(default=1, description="版本号(同 variant_type 同 event 递增)")
     generation: int = Field(default=1, description="文件替换代数 (每次重渲染递增, 崩溃恢复用)")
 

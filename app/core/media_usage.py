@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sqlite3
 import uuid
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from threading import get_ident
 from typing import BinaryIO
 
-from filelock import ReadWriteLock, Timeout
+from filelock import AsyncReadWriteLock, ReadWriteLock, Timeout
 from loguru import logger
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import select
@@ -56,6 +57,18 @@ def media_reference_scope() -> Iterator[None]:
             yield
         finally:
             _scope.reset(token)
+
+
+@asynccontextmanager
+async def media_upload_scope() -> AsyncIterator[None]:
+    """流式上传尚无后台作业，整个传输期间持有与维护互斥的跨进程读锁。"""
+    root = await asyncio.to_thread(storage_root)
+    lock = AsyncReadWriteLock(root / ".media-references.lock", is_singleton=False)
+    try:
+        async with lock.read_lock():
+            yield
+    finally:
+        await lock.close()
 
 
 @contextmanager

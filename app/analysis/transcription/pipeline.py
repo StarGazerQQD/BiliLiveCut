@@ -30,7 +30,7 @@ from app.analysis.transcription.quality import (
 from app.analysis.transcription.qwen import QwenASRBackend
 from app.analysis.transcription.speech_evidence import require_final_result
 from app.analysis.transcription.timing import full_segment_timing, segment_clock_duration
-from app.core.asr_failures import ASRDeviceError, ASRUnavailableError, permanent_device_error
+from app.core.asr_failures import ASRDeviceError, ASRRequestError, ASRUnavailableError, permanent_device_error
 from app.core.config import settings
 from app.core.runtime_settings import configured_task
 from app.db.entities import RawSegment, SegmentStatus, Transcript
@@ -129,7 +129,7 @@ class ASRPipeline:
         if result.result_type == "speech":
             quality = assess_transcript_quality(result.final_text or result.text)
             if not quality.usable:
-                raise RuntimeError(f"ASRQualityError: {name} 输出不可用：{quality.reason}")
+                raise ASRRequestError(f"ASRQualityError: {name} 输出不可用：{quality.reason}")
         return result
 
 

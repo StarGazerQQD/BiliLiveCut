@@ -12,6 +12,9 @@ export function clearDrafts() {
   drafts.clear();
   publish();
 }
+export function clearDraft(key: string) {
+  if (drafts.delete(key)) publish();
+}
 export function useDraft<T>(key: string, initial: T) {
   const current = useSyncExternalStore(
     subscribe,
@@ -24,10 +27,7 @@ export function useDraft<T>(key: string, initial: T) {
     },
     [key],
   );
-  const reset = useCallback(() => {
-    drafts.delete(key);
-    publish();
-  }, [key]);
+  const reset = useCallback(() => clearDraft(key), [key]);
   return {
     value: current ?? initial,
     dirty: current !== undefined,

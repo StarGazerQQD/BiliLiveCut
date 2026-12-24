@@ -26,6 +26,7 @@ from blc_portable.engine_pack.schema import SCHEMA_VERSION as ENGINE_PACK_SCHEMA
 from blc_portable.engine_pack.schema import ExternalMetadata
 from blc_portable.model_lock import compute_model_lock_sha256
 from blc_portable.payload.manifest import RELEASE_VERSION as RELEASE_VERSION
+from blc_portable.payload.manifest import validate_manifest
 from blc_portable.project_license import PROJECT_LICENSE_ID, project_license_sha256
 
 PORTABLE_DIR = Path(__file__).resolve().parent.parent.parent.parent
@@ -86,14 +87,20 @@ def _verify_frozen_contents(exe: Path, expected: dict[str, str]) -> None:
             raise RuntimeError(f"Frozen runtime lock mismatch: {path.name}")
 
 
-def build_payload_if_needed() -> None:
-    """确保 Payload 已构建。"""
-    if not MANIFEST_PATH.exists() or not (PAYLOAD_DIR / "source_payload.zip").exists():
+def build_payload_if_needed() -> dict[str, object]:
+    """检查新建及复用的载荷，并返回与 ZIP 一起校验过的清单。"""
+    payload = PAYLOAD_DIR / "source_payload.zip"
+    if not MANIFEST_PATH.exists() or not payload.exists():
         print("[build_exe] Payload missing, building ...")
         from blc_portable.payload.builder import build_payload
 
         build_payload()
         print("[build_exe] Payload built successfully")
+    manifest = json.loads(MANIFEST_PATH.read_bytes())
+    errors = validate_manifest(manifest, payload)
+    if errors:
+        raise RuntimeError("无法使用当前 Payload，" + "，".join(errors[:5]))
+    return manifest
 
 
 def check_engine_pack_info() -> None:
@@ -212,7 +219,7 @@ def build_exe(*, without_engine_pack: bool = False) -> Path:
     bootstrap_wheels = check_bootstrap_wheels()
 
     # Build Payload
-    build_payload_if_needed()
+    manifest = build_payload_if_needed()
 
     # Official GitHub releases do not distribute the multi-gigabyte Engine Pack.
     if without_engine_pack:
@@ -220,9 +227,7 @@ def build_exe(*, without_engine_pack: bool = False) -> Path:
     else:
         check_engine_pack_info()
 
-    # Validate Manifest
-    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
-    print(f"  Payload SHA256: {manifest['payload_sha256'][:32]}")
+    print(f"  Payload SHA256: {str(manifest['payload_sha256'])[:32]}")
     print(f"  Source: {manifest['core_source_commit_short']}")
 
     # Read Engine Pack info

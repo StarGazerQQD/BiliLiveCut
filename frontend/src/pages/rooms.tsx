@@ -406,6 +406,7 @@ export function RoomCard({
               <FormDialog
                 id={`room-words-${id}`}
                 title="房间词典与高光偏好"
+                changedOnly
                 trigger={
                   <Button size="sm" variant="ghost">
                     词典

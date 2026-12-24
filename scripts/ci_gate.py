@@ -21,6 +21,7 @@ import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+WHEEL_TEST = "tests/integration/test_wheel_frontend.py"
 
 GREEN = "\033[32m"
 RED = "\033[31m"
@@ -67,7 +68,7 @@ def _pytest(path: str, extra_args: list[str] | None = None, desc: str = "") -> b
             "pytest",
             path,
             "-v",
-            "--timeout=120",
+            "--timeout=900" if path == WHEEL_TEST else "--timeout=120",
             "--fail-on-skip",
             f"--basetemp={run_root / 'pytest'}",
             "-o",
@@ -76,7 +77,7 @@ def _pytest(path: str, extra_args: list[str] | None = None, desc: str = "") -> b
         if extra_args:
             cmd.extend(extra_args)
         env = os.environ.copy()
-        env.setdefault("ASR_NO_MODEL_DOWNLOAD", "1")
+        env["ASR_NO_MODEL_DOWNLOAD"] = "1"
         return _run(cmd, desc=desc or f"pytest {path}", env=env)
 
 
@@ -110,16 +111,17 @@ def main() -> int:
     if not args.skip_audit:
         all_ok &= _run(
             [sys.executable, "scripts/audit_portable_runtime_locks.py"],
-            desc="Portable runtime lock audit",
+            desc="Portable and Docker runtime lock audit",
         )
 
-    # 主测试与可选的覆盖率测量。
+    # 单独构建并安装 wheel，不计入源码覆盖率。
+    all_ok &= _pytest(WHEEL_TEST)
     cov_args = ["--cov=app", "--cov-report=term-missing", "--cov-fail-under=50"]
     if args.skip_coverage:
         cov_args = []
     all_ok &= _pytest(
         "tests/",
-        extra_args=cov_args,
+        extra_args=[f"--ignore={WHEEL_TEST}", *cov_args],
         desc="pytest tests/" if args.skip_coverage else "pytest tests/ (coverage >= 50%)",
     )
 

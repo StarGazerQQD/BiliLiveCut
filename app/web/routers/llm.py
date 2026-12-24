@@ -49,7 +49,10 @@ router = APIRouter()
 @router.get("/llm-providers", response_model=LlmProvidersViewResponse)
 def get_llm_providers() -> dict[str, Any]:
     """返回多大模型配置(key 掩码)与可用数量。"""
-    return settings_service.list_llm_providers()
+    try:
+        return settings_service.list_llm_providers()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="已保存的模型服务配置无效，请检查服务地址和字段") from exc
 
 
 @router.put("/llm-providers", response_model=LlmProvidersViewResponse)
@@ -74,7 +77,10 @@ async def test_llm_providers(req: LLMProvidersRequest | None = None) -> dict[str
 @router.get("/model-configuration")
 def get_model_configuration() -> ModelConfigurationView:
     """返回共享连接与各业务路由的脱敏视图。"""
-    return model_configuration_view()
+    try:
+        return model_configuration_view()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="已保存的模型配置无效，请检查旧服务地址和路由配置") from exc
 
 
 @router.put("/model-configuration")

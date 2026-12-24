@@ -58,10 +58,15 @@ class JobManager:
         self._release_ownership: Callable[[], None] | None = None
 
     def register(
-        self, job_type: str, handler: JobHandler, *, recover: Callable[[JobAttempt], JobData] | None = None
+        self,
+        job_type: str,
+        handler: JobHandler,
+        *,
+        recover: Callable[[JobAttempt], JobData] | None = None,
+        track_media_usage: bool = True,
     ) -> None:
         """在组合入口注册业务处理器。"""
-        self._handlers[job_type] = handler
+        self._handlers[job_type] = configured_entry(handler, track_media_usage=track_media_usage)
         if recover is not None:
             self._recoveries[job_type] = recover
         else:
@@ -223,9 +228,13 @@ class JobManager:
     def cancel(self, job_id: str, actor: str, *, is_admin: bool = False) -> JobData:
         """事务内封锁结果提交后通知处理器退出。"""
         job = job_store.cancel(job_id, actor, is_admin=is_admin)
+        execution = self._tasks.get(job_id)
         event = self._cancel_events.get(job_id)
         if event is not None and event.number == job["attempt"]:
             event.set()
+            if job["status"] == "cancelled" and execution is not None and not execution.done():
+                # 取消请求可来自工作线程，只通知刚才那次执行，不按作业编号取消后续重试。
+                execution.get_loop().call_soon_threadsafe(execution.cancel)
         return job
 
     async def retry(self, job_id: str, actor: str, *, is_admin: bool = False) -> JobData:
@@ -237,7 +246,22 @@ class JobManager:
             raise ValueError("作业管理器尚未启动")
         execution = self._tasks.get(job_id)
         if execution is not None and not execution.done():
-            raise ValueError("上一次执行尚未退出，请等待资源释放后重试")
+            event = self._cancel_events.get(job_id)
+            # 取消可能早于内存调度登记。只释放同代次、从未启动且已持久取消的等待者。
+            previous = await asyncio.to_thread(job_store.get_job, job_id)
+            if (
+                event is None
+                or previous is None
+                or previous["attempt"] != event.number
+                or previous["status"] != "cancelled"
+                or previous["started_at"] is not None
+            ):
+                raise ValueError("上一次执行尚未退出，请等待资源释放后重试")
+            if not execution.done() and not execution.cancelling():
+                execution.cancel()
+            await asyncio.wait({execution})
+            if self._stopping:
+                raise RuntimeError("Web 作业管理器正在关闭，不能重试")
         job = await asyncio.to_thread(job_store.retry, job_id, actor, is_admin=is_admin)
         self._schedule(job)
         return job
@@ -249,7 +273,9 @@ class JobManager:
         if job_id in self._tasks and not self._tasks[job_id].done():
             return
         attempt = JobAttempt(job_id, job["attempt"])
-        task = asyncio.create_task(self._execute(attempt), name=f"web-job-{job_id[:8]}")
+        event = _AttemptEvent(attempt.number)
+        self._cancel_events[job_id] = event
+        task = asyncio.create_task(self._execute(attempt, event), name=f"web-job-{job_id[:8]}")
         self._tasks[job_id] = task
 
         def remove_finished(finished: asyncio.Task[None]) -> None:
@@ -264,13 +290,11 @@ class JobManager:
 
         task.add_done_callback(remove_finished)
 
-    async def _execute(self, attempt: JobAttempt) -> None:
+    async def _execute(self, attempt: JobAttempt, event: _AttemptEvent) -> None:
         assert self._semaphore is not None
         async with self._semaphore:
-            if self._stopping:
+            if self._stopping or event.is_set():
                 return
-            event = _AttemptEvent(attempt.number)
-            self._cancel_events[attempt.job_id] = event
             try:
                 job = await run_sync(partial(job_store.claim, attempt), lambda _job: job_store.fail(attempt, None))
             except JobSuperseded:
@@ -293,7 +317,7 @@ class JobManager:
             def execute() -> dict[str, JsonValue] | None:
                 with cancellation_scope(context.cancelled):
                     context.check_cancelled()
-                    return configured_entry(handler)(context, job["payload"])
+                    return handler(context, job["payload"])
 
             execution = start_thread(execute)
             # 等待结束后读取异常，领域异常由任务边界记录，状态写入异常继续向外传播。

@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING
 
@@ -16,10 +17,26 @@ from app.analysis.transcription.models import ASRTranscriptResult
 from app.analysis.transcription.progress import report_progress
 from app.analysis.transcription.speech_evidence import confirmed_no_speech
 from app.core import resource_governor
+from app.core.asr_failures import ASRRequestError
 from app.core.config import settings
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
+
+
+class BatchMemoryError(RuntimeError):
+    """模型已加载，但批量推理时设备内存不足。"""
+
+
+@contextmanager
+def batch_memory_guard() -> Iterator[None]:
+    """只将批量推理的内存错误交给逐窗重试，保留加载失败和单窗错误。"""
+    import torch
+
+    try:
+        yield
+    except torch.cuda.OutOfMemoryError as exc:
+        raise BatchMemoryError("ASR 批量推理内存不足") from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +67,26 @@ def build_duration_bucketed_batches(
     return [ordered[pos : pos + eff_batch] for pos in range(0, len(ordered), eff_batch)]
 
 
+def sample_windows(begin: int, end: int, limit: int) -> Iterator[tuple[int, int]]:
+    """按 16 kHz 采样点切窗，末尾不足 250 ms 时与前一窗重新均分，保持上限和原时间轴。"""
+    if limit <= 0:
+        raise ValueError("识别窗口长度必须为正数")
+    while begin < end:
+        stop = min(begin + limit, end)
+        if 0 < end - stop < min(4000, limit):
+            stop = begin + (end - begin) // 2
+        yield begin, stop
+        begin = stop
+
+
+def frame_input(samples: NDArray[np.float32]) -> NDArray[np.float32]:
+    """独立短片不足一帧时仅给模型输入补零，时间和采样证据仍以原片为准。"""
+    if len(samples) < 400:
+        return np.pad(samples, (0, 400 - len(samples)))
+    # SDK 可能原地修改输入，失败后重试必须能从内存缓冲区或可写映射重新取得原始采样。
+    return samples.copy(order="C")
+
+
 def _stage_batch_slices(
     samples: NDArray[np.float32],
     batch: Sequence[SpeechChunkSpec],
@@ -57,7 +94,7 @@ def _stage_batch_slices(
     """在后台生产者线程中预先物化下一批次的连续 ``float32`` 切片。"""
     return [
         (
-            np.require(samples[spec.begin : spec.stop], dtype=np.float32, requirements=["C", "W"]),
+            frame_input(samples[spec.begin : spec.stop]),
             spec.start_s,
             spec.end_s,
         )
@@ -89,7 +126,7 @@ def transcribe_local_audio(
     limit = settings.asr_vad_max_segment_s * evidence.sample_rate
     if settings.asr_vad_enabled:
         report_progress("vad", backend=backend, duration_s=evidence.duration_s, samples=len(samples))
-        spans = vad.speech_spans(samples, max_seconds=settings.asr_vad_max_segment_s)
+        spans = vad.speech_spans(samples, max_seconds=settings.asr_vad_max_segment_s, min_speech_ms=150)
     else:
         spans = [(0, len(samples))]
     if not spans:
@@ -104,8 +141,7 @@ def transcribe_local_audio(
             if not 0 <= previous_end <= left < right <= len(samples):
                 raise ValueError("Silero 返回了无效的人声采样范围")
             previous_end = right
-            for begin in range(left, right, limit):
-                stop = min(begin + limit, right)
+            for begin, stop in sample_windows(left, right, limit):
                 chunk_specs.append(
                     SpeechChunkSpec(
                         index=len(chunk_specs),
@@ -120,11 +156,15 @@ def transcribe_local_audio(
         eff_batch_size = max(1, int(budget.asr_batch_size)) if decode_batch is not None else 1
         batches = build_duration_bucketed_batches(chunk_specs, eff_batch_size)
         ordered_chunks: list[ASRTranscriptResult | None] = [None] * len(chunk_specs)
+        calls = 0
+        single_only = False
 
-        def _consume_staged(
+        def _run_batch(
             batch_specs: Sequence[SpeechChunkSpec],
             staged_items: Sequence[tuple[NDArray[np.float32], float, float]],
         ) -> float:
+            nonlocal calls
+            calls += 1
             call_started = time.monotonic()
             succeeded = False
             try:
@@ -137,15 +177,33 @@ def transcribe_local_audio(
                         f"ASRBatchMismatch: {backend} 期望返回 {len(batch_specs)} 条分片结果，实际 {len(batch_outputs)}"
                     )
                 for spec, chunk_res in zip(batch_specs, batch_outputs, strict=True):
-                    if not chunk_res.text.strip():
-                        raise RuntimeError(
-                            f"ASREmptyOutput: {backend} 在 {spec.start_s:.3f} 至 {spec.end_s:.3f} 秒返回空文本"
-                        )
                     ordered_chunks[spec.index] = chunk_res
                 succeeded = True
                 return time.monotonic() - call_started
             finally:
                 asr_metrics.record_backend_call(backend, time.monotonic() - call_started, success=succeeded)
+
+        def _consume_staged(
+            batch_specs: Sequence[SpeechChunkSpec],
+            staged_items: Sequence[tuple[NDArray[np.float32], float, float]],
+        ) -> float:
+            nonlocal single_only
+            if len(batch_specs) == 1:
+                return _run_batch(batch_specs, staged_items)
+            if not single_only:
+                try:
+                    return _run_batch(batch_specs, staged_items)
+                except BatchMemoryError:
+                    single_only = True
+                    report_progress("batch_oom_retry", backend=backend, batch_size=len(batch_specs))
+                # 退出异常作用域释放设备张量后，仅重新准备失败批次，后续批次沿用预取数据。
+                staged_items = _stage_batch_slices(samples, batch_specs)
+            elapsed = 0.0
+            for index, (spec, item) in enumerate(zip(batch_specs, staged_items, strict=True)):
+                if index:
+                    resource_governor.throttle_gpu_duty_cycle(elapsed)
+                elapsed = _run_batch([spec], [item])
+            return elapsed
 
         if len(batches) <= 1:
             if batches:
@@ -174,16 +232,26 @@ def transcribe_local_audio(
         result = ASRTranscriptResult(text="", backend=backend, audio_duration=evidence.duration_s)
         texts: list[str] = []
         languages: set[str | None] = set()
-        for item in ordered_chunks:
+        empty_windows: list[dict[str, float]] = []
+        for spec, item in zip(chunk_specs, ordered_chunks, strict=True):
             assert item is not None
+            if not item.text.strip():
+                empty_windows.append({"start_s": spec.start_s, "end_s": spec.end_s})
+                continue
             texts.append(item.text.strip())
             languages.add(item.language)
             result.segments.extend(item.segments)
+        if not texts:
+            raise ASRRequestError(f"ASREmptyOutput: {backend} 全部 {len(chunk_specs)} 个识别窗口均返回空文本")
+        if empty_windows:
+            result.metadata["asr_empty_windows"] = empty_windows
         result.text = result.base_text = result.final_text = "\n".join(texts)
         result.language = next(iter(languages)) if len(languages) == 1 else None
         result.metadata["audio_evidence"] = asdict(evidence)
         result.metadata["asr_batch_size"] = eff_batch_size
-        result.metadata["asr_batches_executed"] = len(batches)
+        result.metadata["asr_batches_executed"] = calls
+        if single_only:
+            result.metadata["asr_batch_oom_fallback"] = True
         if settings.asr_vad_enabled:
             result.metadata.update(vad_backend="silero", vad_speech_segments=len(spans))
         result.model_id, result.model_revision = model_id, revision

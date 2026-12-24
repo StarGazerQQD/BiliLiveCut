@@ -17,6 +17,7 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 from loguru import logger
@@ -362,6 +363,7 @@ class StreamRace:
         budget_s: float,
         launch_delay_s: float = 0.25,
         writer: SessionWriter | None = None,
+        adopt: Callable[[StreamAttempt], None] | None = None,
     ) -> None:
         # 精确重复才去重。同主机不同路径或凭据可能对应不同的可用端点。
         seen = set()
@@ -399,6 +401,8 @@ class StreamRace:
         self.budget_s = budget_s
         self.launch_delay_s = max(0.0, launch_delay_s)
         self.writer = writer
+        self.adopt = adopt
+        self.retained: StreamAttempt | None = None
         self.winner: StreamAttempt | None = None
         self.failures: list[StreamAttempt] = []
 
@@ -531,6 +535,7 @@ class StreamRace:
                     continue  # 错峰启动计时到期；尚未耗尽整轮预算。
                 completed = [task for task in pending if task in done]
                 successes = []
+                rejected = []
                 fatal = False
                 for task in completed:
                     attempt = pending.pop(task)
@@ -547,8 +552,7 @@ class StreamRace:
                             " | ".join(attempt.tail[-3:]),
                         )
                         fatal |= attempt.global_error
-                        await complete_cleanup(attempt.close(discard=True))
-                        next_launch_at = time.monotonic()  # 明确失败后立即补位。
+                        rejected.append(attempt)
                 if fatal:
                     return None
                 for attempt in successes:
@@ -556,7 +560,14 @@ class StreamRace:
                         self.winner = attempt
                         break
                 if self.winner is not None:
+                    if self.adopt is not None:
+                        # 先确定文件归属。取消或写库异常也不能将胜出流当作落选流删除。
+                        self.retained = self.winner
+                        await run_sync(partial(self.adopt, self.winner))
                     break
+                for attempt in rejected:
+                    await complete_cleanup(attempt.close(discard=True))
+                    next_launch_at = time.monotonic()  # 明确失败后立即补位。
         finally:
 
             async def cleanup() -> None:
@@ -601,7 +612,7 @@ class StreamRace:
                 self.failures.append(winner)
                 self.on_failure(winner.stream)
             self.winner = None
-            await complete_cleanup(winner.close(discard=True))
+            await complete_cleanup(winner.close(discard=winner is not self.retained))
             return None
         return winner
 
@@ -609,7 +620,7 @@ class StreamRace:
         """所有句柄始终由 race 持有，交接期间取消也能回收胜出者。"""
         results = await asyncio.gather(
             *(
-                attempt.close(discard=attempt is not self.winner)
+                attempt.close(discard=attempt is not self.winner and attempt is not self.retained)
                 for attempt in self.attempts
                 if not (keep_winner and attempt is self.winner)
             ),

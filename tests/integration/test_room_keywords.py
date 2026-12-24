@@ -57,6 +57,22 @@ def _seed_room(number: int) -> tuple[int, int]:
         return room.id, segment.id
 
 
+@pytest.mark.parametrize(("field", "limit"), [("title", 1000), ("uploader_name", 200)])
+def test_room_patch_enforces_source_text_limits_without_truncation(temp_db: None, field: str, limit: int) -> None:
+    from app.web.main import app
+
+    room_id, _ = _seed_room(1003)
+    client = TestClient(app)
+    path = f"/api/rooms/{room_id}"
+    valid = "字" * limit
+    assert client.patch(path, json={field: valid}).json()[field] == valid
+    assert client.patch(path, json={field: valid + "超", "auto_record": True}).status_code == 422
+    with get_session() as db:
+        room = db.get(LiveRoom, room_id)
+        assert room and getattr(room, field) == valid
+    assert client.patch(path, json={field: ""}).json()[field] == ""
+
+
 def test_saved_keywords_affect_only_that_room_and_clear_on_next_analysis(
     temp_db: None, monkeypatch: MonkeyPatch
 ) -> None:
@@ -112,8 +128,29 @@ def test_room_keywords_reach_candidate_scoring(temp_db: None, monkeypatch: Monke
     assert payload["features"]["keywords"] == pytest.approx(1 / 3)
 
 
-def test_keyword_merge_is_case_insensitive_unique_and_keeps_global_terms() -> None:
+def test_keyword_merge_is_case_insensitive_unique_and_keeps_global_terms(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "highlight_keywords", ["五杀"])
     score, hits = match_keywords("ALPHA 五杀 星河试炼", ["Alpha", " alpha ", "星河试炼", "五杀"])
     assert hits.count("alpha") == hits.count("五杀") == 1
     assert "星河试炼" in hits
     assert score == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "extra", "expected"),
+    [
+        ("66666", (), ["666"]),
+        ("666666", (), ["666", "666"]),
+        ("666 666 666", (), ["666"] * 3),
+        ("星河试炼星河", ("星河", "星河试炼", "河试", "试炼"), ["星河试炼", "星河"]),
+        ("AbaBaBA", ("ABA", "ba"), ["aba", "ba", "ba"]),
+        ("甲乙丙丁", ("甲乙", "乙丙丁"), ["甲乙"]),
+    ],
+)
+def test_only_non_overlapping_keyword_spans_contribute_to_score(
+    text: str, extra: tuple[str, ...], expected: list[str], monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "highlight_keywords", ["666"])
+    score, hits = match_keywords(text, extra)
+    assert hits == expected
+    assert score == pytest.approx(len(expected) / 3)

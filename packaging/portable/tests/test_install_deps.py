@@ -90,6 +90,7 @@ def test_install_dependencies_recognizes_strict_hash_lock_versions(
 
     monkeypatch.setattr(main, "_find_lock_file", lambda _python: lock_file)
     monkeypatch.setattr(main.subprocess, "run", _fake_run)
+    monkeypatch.setattr(main, "_run_setup", _fake_run)
 
     main.install_dependencies(Path(sys.executable), tmp_path)
 
@@ -128,6 +129,7 @@ def test_install_dependencies_auto_uses_full_bundle_wheelhouse(
     monkeypatch.delenv("PIP_NO_INDEX", raising=False)
     monkeypatch.setattr(main, "_find_lock_file", lambda _python: lock_file)
     monkeypatch.setattr(main.subprocess, "run", _fake_run)
+    monkeypatch.setattr(main, "_run_setup", _fake_run)
 
     main.install_dependencies(Path(sys.executable), tmp_path)
 
@@ -160,6 +162,7 @@ def test_lite_online_install_uses_embedded_bootstrap_wheels(tmp_path: Path, monk
     monkeypatch.setattr(main, "_find_lock_file", lambda _python: lock_file)
     monkeypatch.setattr(main, "_find_bootstrap_wheelhouse", lambda: bootstrap)
     monkeypatch.setattr(main.subprocess, "run", _fake_run)
+    monkeypatch.setattr(main, "_run_setup", _fake_run)
 
     main.install_dependencies(Path(sys.executable), tmp_path)
 
@@ -184,7 +187,7 @@ def test_lite_online_install_rejects_missing_bootstrap_wheels(tmp_path: Path, mo
     monkeypatch.delenv("PIP_NO_INDEX", raising=False)
     monkeypatch.setattr(main, "_find_lock_file", lambda _python: lock_file)
     monkeypatch.setattr(main, "_find_bootstrap_wheelhouse", lambda: None)
-    monkeypatch.setattr(main.subprocess, "run", _fake_run)
+    monkeypatch.setattr(main, "_run_setup", _fake_run)
 
     with pytest.raises(RuntimeError, match="bootstrap wheelhouse is missing"):
         main.install_dependencies(Path(sys.executable), tmp_path)
@@ -267,6 +270,7 @@ def test_dependency_processes_isolate_python_but_preserve_install_settings(
     monkeypatch.setenv("BLC_OFFLINE", "1")
     monkeypatch.setattr(main, "_find_lock_file", lambda _python: lock_file)
     monkeypatch.setattr(main.subprocess, "run", run)
+    monkeypatch.setattr(main, "_run_setup", run)
 
     main.install_dependencies(Path(sys.executable), tmp_path)
     main._run_dependency_preflight(Path(sys.executable))
@@ -399,10 +403,29 @@ def test_install_dependencies_rejects_full_bundle_without_wheelhouse(
 
     monkeypatch.delenv("PIP_NO_INDEX", raising=False)
     monkeypatch.setattr(main, "_find_lock_file", lambda _python: lock_file)
-    monkeypatch.setattr(main.subprocess, "run", _fake_run)
+    monkeypatch.setattr(main, "_run_setup", _fake_run)
 
     with pytest.raises(RuntimeError, match="wheelhouse is missing or empty"):
         main.install_dependencies(Path(sys.executable), tmp_path)
+
+
+def test_setup_timeout_reaps_descendant_and_preserves_nonzero_exit(tmp_path: Path) -> None:
+    import psutil
+    from blc_portable.launcher.main import _run_setup
+
+    marker = tmp_path / "started"
+    code = (
+        "import subprocess,sys,time,pathlib;"
+        "p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(20)']);"
+        "pathlib.Path(sys.argv[1]).write_text(str(p.pid));time.sleep(20)"
+    )
+    with pytest.raises(_sp.TimeoutExpired):
+        _run_setup([sys.executable, "-c", code, str(marker)], env=dict(os.environ), timeout=3)
+    assert not psutil.pid_exists(int(marker.read_text()))
+    failed = [sys.executable, "-c", "import sys;print('setup error',file=sys.stderr);sys.exit(5)"]
+    with pytest.raises(_sp.CalledProcessError) as error:
+        _run_setup(failed, env=dict(os.environ), timeout=5, check=True)
+    assert error.value.returncode == 5 and "setup error" in error.value.stderr
 
 
 def test_lock_files_exist_in_disk() -> None:

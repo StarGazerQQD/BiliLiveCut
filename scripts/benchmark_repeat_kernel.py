@@ -11,11 +11,13 @@ import platform
 import random
 import re
 import statistics
+import sys
 import timeit
 from collections.abc import Callable
 from pathlib import Path
 
-from app.accelerators import _rust_speedups as _repeat_speedups
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 def measure(function: Callable[[str], tuple[int, int, int]], text: str) -> float:
@@ -30,6 +32,8 @@ def measure(function: Callable[[str], tuple[int, int, int]], text: str) -> float
 
 def main() -> None:
     """核对每组返回值一致，再记录可追溯基线和实际性能结果。"""
+    from app.accelerators.dispatcher import require_native_backend
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path, required=True, help="由指定 main 提交编译的 _cython_speedups 扩展")
     parser.add_argument("--baseline-commit", required=True, help="基线的完整 main 提交 SHA")
@@ -38,6 +42,7 @@ def main() -> None:
     args = parser.parse_args()
     if re.fullmatch(r"[0-9a-f]{40}", args.baseline_commit) is None:
         parser.error("--baseline-commit must be a full lowercase commit SHA")
+    _repeat_speedups = require_native_backend()
     spec = importlib.util.spec_from_file_location("_cython_speedups", args.baseline.resolve())
     if spec is None or spec.loader is None:
         raise RuntimeError("Cannot load the explicit main baseline extension")

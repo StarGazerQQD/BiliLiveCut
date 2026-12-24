@@ -101,6 +101,7 @@ def speech_spans(
     samples: NDArray[np.float32],
     *,
     max_seconds: float = float("inf"),
+    min_speech_ms: int = 0,
     device: str | None = None,
 ) -> list[tuple[int, int]]:
     """使用免 Torch 的受控 ONNX Runtime Silero 序列模型返回音频内的人声采样区间。"""
@@ -113,7 +114,7 @@ def speech_spans(
         model,
         sampling_rate=16000,
         return_seconds=False,
-        min_speech_duration_ms=0,
+        min_speech_duration_ms=min_speech_ms,
         min_silence_duration_ms=2000,
         speech_pad_ms=400,
         max_speech_duration_s=max_seconds,

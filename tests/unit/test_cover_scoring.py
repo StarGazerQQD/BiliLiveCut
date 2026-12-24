@@ -103,6 +103,11 @@ def test_extract_cover_candidates_uses_batched_raw_pipe_and_exports_only_top_k(
     assert len(jpg_files) == 3
     # 1 次 ffprobe + 1 次批量 9 帧灰度裸流管道 + 3 次 Top JPEG 导出 = 5 次调用（旧实现为 1 + 9 = 10 次 + 27 次重读解码）
     assert len(invocations) == 5
+    batch = next(command for command in invocations if "-filter_complex" in command)
+    threads = int(batch[batch.index("-filter_complex_threads") + 1])
+    inputs = batch[: batch.index("-filter_complex")]
+    assert inputs.count("-i") == inputs.count("-threads") == 9
+    assert [int(inputs[i + 1]) for i, arg in enumerate(inputs) if arg == "-threads"] == [max(1, threads // 9)] * 9
 
     from app.core.process_control import ProcessCancelledError
 

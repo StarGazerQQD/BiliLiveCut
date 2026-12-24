@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from pytest import MonkeyPatch
 
 
-def _client(layout: RecordingStorage | None = None, *, local: str | None = None) -> TestClient:
+def _seed_session(layout: RecordingStorage | None = None, *, local: str | None = None) -> None:
     with get_session() as db:
         db.add(LiveRoom(id=2, input_url="fixture", platform="local" if local else "bilibili"))
         db.flush()
@@ -29,9 +29,58 @@ def _client(layout: RecordingStorage | None = None, *, local: str | None = None)
             db.add(AppSetting(key=f"{LOCATION_PREFIX}9", value=layout.model_dump_json()))
         if local:
             db.add(AppSetting(key="local_source:9", value=json.dumps({"import_id": local, "has_comments": True})))
+
+
+def _client(layout: RecordingStorage | None = None, *, local: str | None = None) -> TestClient:
+    from app.web.main import _AuthMiddleware
+
+    _seed_session(layout, local=local)
     app = FastAPI()
+    app.add_middleware(_AuthMiddleware)
     app.include_router(router, prefix="/api")
     return TestClient(app)
+
+
+@pytest.mark.parametrize(
+    ("peer", "host", "forwarded", "allowed"),
+    [
+        ("127.0.0.1", "localhost", None, True),
+        ("::1", "[::1]", None, True),
+        ("127.0.0.1", "console.example", None, False),
+        ("192.0.2.1", "localhost", None, False),
+        ("unknown", "localhost", None, False),
+        ("127.0.0.1", "localhost", "192.0.2.1", False),
+    ],
+)
+def test_authenticated_directory_requests_open_only_on_local_desktop(
+    temp_db: None, tmp_path: Path, monkeypatch: MonkeyPatch, peer: str, host: str, forwarded: str | None, allowed: bool
+) -> None:
+    from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+
+    from app.web import main
+    from app.web.services import clips
+
+    raw = tmp_path / "volume"
+    folder = raw / "session_9"
+    folder.mkdir(parents=True)
+    _seed_session(RecordingStorage(raw=str(raw), danmaku=str(raw)))
+    calls: list[str] = []
+    monkeypatch.setattr(clips, "open_path", calls.append)
+    monkeypatch.setattr(directories, "open_path", lambda path, *, existing_directory: calls.append(path) or True)
+    monkeypatch.setattr(main, "_ADMIN_PASSWORD", "test-admin-password")
+    app = ProxyHeadersMiddleware(main.app, trusted_hosts=["127.0.0.1"])
+    client = TestClient(app, base_url=f"http://{host}", client=(peer, 1234))
+    client.auth = ("admin", "test-admin-password")
+    if forwarded:
+        client.headers["X-Forwarded-For"] = forwarded
+    try:
+        result = client.post("/api/sessions/9/open-storage-directory").json()
+        assert result["directories"][0]["path"] == str(folder)
+        clip = client.post("/api/open-clips-dir").json()["clips_dir"]
+        assert calls == ([str(folder), clip] if allowed else [])
+        assert result["opened"] is allowed
+    finally:
+        client.close()
 
 
 def test_rebuilt_session_opens_separate_original_numbered_directories(

@@ -73,6 +73,63 @@ async def test_login_cookie_and_state_do_not_leak_password(browser: httpx.AsyncC
     assert (await browser.get("/")).headers["cache-control"] == "no-store"
 
 
+@pytest.mark.parametrize("deployment", ["compose", "direct", "single-proxy"])
+async def test_docker_forwarding_only_trusts_configured_peer(
+    temp_db: None, auth_store: AuthStore, monkeypatch: pytest.MonkeyPatch, deployment: str
+) -> None:
+    import uvicorn
+    import yaml
+
+    from app.web import main
+
+    docker = Path(__file__).resolve().parents[2] / "packaging/docker"
+    gateway = "192.0.2.7"
+    if deployment == "compose":
+        config = yaml.safe_load((docker / "compose.yaml").read_text(encoding="utf-8"))
+        services = config["services"]
+        trusted = services["app"]["environment"]["FORWARDED_ALLOW_IPS"]
+        assert trusted == services["frontend"]["networks"]["default"]["ipv4_address"]
+        assert trusted.endswith(".3")
+        assert config["networks"]["default"]["ipam"]["config"][0]["subnet"] == trusted[:-1] + "0/24"
+        trusted = trusted.replace("${BLC_DOCKER_NETWORK_PREFIX:-172.30.247}", "192.0.2")
+        gateway = "192.0.2.3"
+    elif deployment == "direct":
+        trusted = "127.0.0.1,::1"
+        assert f"FORWARDED_ALLOW_IPS={trusted} " in (docker / "Dockerfile").read_text(encoding="utf-8")
+    else:
+        trusted = gateway + "/32"
+
+    monkeypatch.setenv("FORWARDED_ALLOW_IPS", trusted)
+    monkeypatch.setattr(main, "_DOCKER_AUTH", auth_store)
+    server = uvicorn.Config(main.app, log_config=None, access_log=False, lifespan="off", ws="none")
+    server.load()
+    headers = {"Origin": "https://console.example", "X-Forwarded-Proto": "https", "X-Forwarded-For": "198.51.100.9"}
+    for peer in (gateway, "192.0.2.56"):
+        transport = httpx.ASGITransport(app=server.loaded_app, client=(peer, 42100))
+        async with httpx.AsyncClient(transport=transport, base_url="http://console.example") as client:
+            payload = {"username": "admin", "password": PASSWORD}
+            result = await client.post("/auth/login", headers=headers, json=payload)
+            if peer == gateway and deployment != "direct":
+                assert result.status_code == 200 and "Secure" in result.headers["set-cookie"]
+            else:
+                assert result.status_code == 403 and "set-cookie" not in result.headers
+            other = await client.post(
+                "/auth/login", headers=headers | {"Origin": "https://other.example"}, json=payload
+            )
+            assert other.status_code == 403 and "set-cookie" not in other.headers
+
+
+async def test_container_admin_gets_clip_path_without_opening_desktop(
+    browser: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.web.services import clips
+
+    monkeypatch.setattr(clips, "open_path", lambda _path: pytest.fail("容器请求不能打开桌面"))
+    await login(browser)
+    response = await browser.post("/api/open-clips-dir")
+    assert response.status_code == 200 and response.json()["clips_dir"]
+
+
 async def test_https_session_cookie_is_secure(browser: httpx.AsyncClient) -> None:
     response = await browser.post(
         "https://127.0.0.1/auth/login",
@@ -116,6 +173,10 @@ async def test_room_deletion_requires_admin_and_csrf(browser: httpx.AsyncClient)
     assert (await browser.delete(path)).status_code == 401
     await login(browser, "editor", "reviewer-password")
     assert (await browser.delete(path)).status_code == 403
+    confirmation = await browser.post(
+        "/api/uploads/1/confirm-not-received", json={"clip_id": 1, "publish_generation": 1, "confirmed": True}
+    )
+    assert confirmation.status_code == 403
     await login(browser)
     csrf = browser.headers.pop("X-BLC-CSRF")
     assert (await browser.delete(path)).status_code == 403
@@ -132,8 +193,14 @@ async def test_basic_api_remains_supported_and_roles_are_enforced(browser: httpx
     reviewer = "Basic " + base64.b64encode(b"editor:reviewer-password").decode()
     assert (await browser.get("/review/api/queue", headers={"Authorization": reviewer})).status_code == 200
     assert (await browser.get("/api/settings", headers={"Authorization": reviewer})).status_code == 403
+    assert (await browser.delete("/api/jobs", headers={"Authorization": reviewer})).status_code == 403
+    assert (await browser.delete("/api/jobs", headers={"Authorization": header})).status_code == 405
     await login(browser, "editor", "reviewer-password")
     assert (await browser.get("/review/api/queue")).status_code == 200
+    assert (await browser.get("/api/jobs")).status_code == 200
+    assert (await browser.post("/review/api/queue")).status_code == 403
+    assert (await browser.get("/api/jobs/example/retry")).status_code == 403
+    assert (await browser.delete("/api/clips/1/video")).status_code == 403
     assert (await browser.get("/api/settings")).status_code == 403
     assert (
         await browser.post(

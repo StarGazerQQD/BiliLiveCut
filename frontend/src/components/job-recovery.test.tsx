@@ -16,11 +16,12 @@ afterEach(() => vi.restoreAllMocks());
 it("合集文案查询失败后可重新读取结果，提交中不可重复点击", async () => {
   let submitted = 0;
   let reads = 0;
+  let layout: unknown;
   let release!: () => void;
   const pending = new Promise<void>((resolve) => {
     release = resolve;
   });
-  vi.stubGlobal("fetch", async (path: string) => {
+  vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
     if (path === "/auth/status")
       return Response.json({
         enabled: true,
@@ -30,6 +31,7 @@ it("合集文案查询失败后可重新读取结果，提交中不可重复点�
       });
     if (path === "/collection/api/9/copywriter") {
       submitted++;
+      layout = init?.body && JSON.parse(String(init.body));
       await pending;
       return Response.json(
         { status: "accepted", job: { id: "copy" } },
@@ -43,7 +45,13 @@ it("合集文案查询失败后可重新读取结果，提交中不可重复点�
             status: "succeeded",
             result: { title: "合集测试结果" },
           });
-    return Response.json({ topic: { title: "示例合集" }, events: [] });
+    return Response.json({
+      topic: { title: "示例合集" },
+      events: [
+        { event_id: 7, chapter_title: "开场", duration_s: 15 },
+        { event_id: 8, reason: "收尾", clip: { duration_s: 10 } },
+      ],
+    });
   });
   await refreshAuth();
   const client = new QueryClient();
@@ -56,9 +64,11 @@ it("合集文案查询失败后可重新读取结果，提交中不可重复点�
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  await userEvent.click(
-    await screen.findByRole("button", { name: "生成合集文案" }),
-  );
+  expect(await screen.findByText(/2 段.*00:29/)).toBeVisible();
+  await userEvent.click(screen.getByText("包含章节卡"));
+  expect(screen.getByText(/2 段.*00:25/)).toBeVisible();
+  await userEvent.click(screen.getAllByRole("button", { name: "向下移动" })[0]);
+  await userEvent.click(screen.getByRole("button", { name: "生成合集文案" }));
   expect(
     await screen.findByRole("button", { name: "正在生成文案…" }),
   ).toBeDisabled();
@@ -68,6 +78,11 @@ it("合集文案查询失败后可重新读取结果，提交中不可重复点�
   await userEvent.click(retry);
   expect(await screen.findByText(/合集测试结果/)).toBeVisible();
   expect(submitted).toBe(1);
+  expect(layout).toEqual({
+    event_ids: [8, 7],
+    chapter_titles: ["收尾", "开场"],
+    include_chapter_cards: false,
+  });
   expect(reads).toBe(2);
   view.unmount();
   client.clear();

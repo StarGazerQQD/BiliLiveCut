@@ -13,9 +13,11 @@ from __future__ import annotations
 import hashlib
 import math
 import shutil
+import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -28,8 +30,10 @@ from app.core.paths import clips_dir, raw_dir, resolve_storage_path, storage_pat
 if TYPE_CHECKING:
     from sqlmodel import Session
 
-    from app.db.entities import FinalClip
+    from app.clipping.narrative import CutRange
+    from app.db.entities import ClipVariant, FinalClip, HighlightCandidate, HighlightEvent
     from app.jobs.context import JobContext
+    from app.recording.source_location import SegmentCoverage
 
 
 def _safe_unlink(disk_path: str, allowed_root: Path) -> bool:
@@ -72,6 +76,10 @@ def get_disk_usage(path: str | Path | None = None) -> dict:
     p = Path(path) if path else clips_dir()
     if not p.exists():
         p.mkdir(parents=True, exist_ok=True)
+    return _volume_usage(p)
+
+
+def _volume_usage(p: Path) -> dict[str, float]:
     usage = shutil.disk_usage(p)
     return {
         "total_gb": round(usage.total / (1024**3), 1),
@@ -106,13 +114,19 @@ def check_disk_safe(min_free_gb: float | None = None) -> tuple[bool, str]:
     except Exception as exc:
         return False, f"无法检测磁盘空间: {exc}"
 
+    safe, message = _disk_safety(usage, threshold)
+    if not safe:
+        logger.warning(message)
+    return safe, message
+
+
+def _disk_safety(usage: dict[str, float], threshold: float) -> tuple[bool, str]:
     free = usage["free_gb"]
     if free < threshold:
         msg = (
             f"磁盘剩余空间不足: {free:.1f}GB < {threshold:.1f}GB "
             f"(总 {usage['total_gb']:.1f}GB, 已用 {usage['used_gb']:.1f}GB)"
         )
-        logger.warning(msg)
         return False, msg
     return True, f"磁盘剩余 {free:.1f}GB,安全。"
 
@@ -274,10 +288,77 @@ def _usable_render(path: str, digest: str, required_seconds: float) -> bool:
         return False
 
 
+def _draft_ranges(db: Session) -> dict[int, list[CutRange]]:
+    from sqlmodel import select
+
+    from app.clipping.narrative import PREFIX, NarrativeDraft
+    from app.db.entities import AppSetting
+
+    ranges: dict[int, list[CutRange]] = {}
+    query = select(AppSetting.value).where(AppSetting.key.startswith(PREFIX, autoescape=True))
+    for value in db.exec(query.execution_options(yield_per=128)):
+        for item in NarrativeDraft.model_validate_json(value).ranges:
+            ranges.setdefault(item.session_id, []).append(item)
+    return ranges
+
+
+def _protected_raw_paths(
+    coverage: SegmentCoverage,
+    drafts: list[CutRange],
+    reviews: list[tuple[HighlightEvent, HighlightCandidate]],
+    renders: list[tuple[FinalClip, ClipVariant, int | None]],
+) -> set[str] | None:
+    """按场次时钟保护所有相交原片；无法可靠定位时保留整场。"""
+    from app.analysis.timeline import datetime_epoch
+    from app.clipping.narrative import US
+    from app.db.entities import ReviewStatus
+
+    keep = ReviewStatus.KEEP_ASSETS | {
+        ReviewStatus.START_TOO_LATE,
+        ReviewStatus.END_TOO_EARLY,
+        ReviewStatus.INSUFFICIENT_CONTEXT,
+        ReviewStatus.SUBTITLE_ERROR,
+        ReviewStatus.VISUAL_ISSUE,
+    }
+    windows: list[tuple[int, int]] = []
+    owners: set[int] = set()
+    for item in drafts:
+        origin = item.origin_us if item.origin_us is not None else round(coverage.origin * US)
+        windows.append((origin + item.start_us, origin + item.end_us))
+        if item.owner is not None:
+            owners.add(item.owner)
+    covered = {variant.event_id for _, variant, _ in renders}
+    for event, candidate in reviews:
+        adjusted = event.adjusted_start_ts is not None or event.adjusted_end_ts is not None
+        if event.review_status not in keep and (not adjusted or event.id in covered):
+            continue
+        start = event.adjusted_start_ts or candidate.start_ts
+        end = event.adjusted_end_ts or candidate.end_ts
+        if not start or not end or start >= end:
+            return None
+        windows.append((round(datetime_epoch(start) * US), round(datetime_epoch(end) * US)))
+        if event.segment_id is not None:
+            owners.add(event.segment_id)
+    if not windows:
+        return set()
+    if coverage.unknown or not owners.issubset(coverage.by_id):
+        return None
+    protected = {coverage.by_id[owner].file_path for owner in owners}
+    windows.sort()
+    index = 0
+    for start_s, end_s, segment in coverage.intervals:
+        while index < len(windows) and windows[index][1] <= round(start_s * US):
+            index += 1
+        if index < len(windows) and windows[index][0] < round(end_s * US):
+            protected.add(segment.file_path)
+    return protected
+
+
 def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext | None) -> int:
     """按数据库引用清理已结束且无活动任务的原始分段，保留未知文件。"""
     from datetime import UTC, datetime, timedelta
 
+    from sqlalchemy import func
     from sqlmodel import select
 
     from app.db.entities import (
@@ -293,6 +374,7 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
         RecordingSession,
         RenderStatus,
         SegmentTask,
+        SessionStatus,
         TaskStatus,
     )
     from app.db.session import get_session
@@ -314,6 +396,11 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
 
         # Web 作业可跨场次引用媒体，活动期间保守地停止自动原始文件清理。
         if has_blocking_active_jobs(db, maintenance.token if maintenance else None):
+            return 0
+        try:
+            draft_ranges = _draft_ranges(db)
+        except ValidationError:
+            logger.warning("无法解析叙事剪辑草稿，暂停本次原片清理")
             return 0
         protected_values = {
             value for value in db.exec(select(FinalClip.file_path).execution_options(yield_per=512)) if value
@@ -350,7 +437,8 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
             select(RecordingSession.id, RecordingSession.started_at, RecordingSession.ended_at)
             .where(
                 RecordingSession.ended_at.is_not(None),
-                RecordingSession.status.in_(["stopped", "paused", "error"]),
+                RecordingSession.status.in_([SessionStatus.STOPPED, SessionStatus.PAUSED, SessionStatus.ERROR])
+                | ((RecordingSession.status == SessionStatus.INTERRUPTED) & (RecordingSession.ended_at <= age_cutoff)),
                 source,
                 ~active_task,
                 ~review,
@@ -359,7 +447,10 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
             .execution_options(yield_per=128)
         )
         for recording in recordings:
-            if get_locations(db, recording.id).source_session_id is not None:
+            locations = get_locations(db, recording.id)
+            if locations.source_session_id is not None or locations.import_id is not None:
+                continue
+            if db.get(AppSetting, f"local_source:{recording.id}") is not None:
                 continue
             if terminal_settlement_pending(db, recording.id):
                 continue
@@ -374,11 +465,11 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
             from app.web.services.review_workflow import claim_state, has_review_draft
 
             review_events = db.exec(
-                select(HighlightEvent)
+                select(HighlightEvent, HighlightCandidate)
                 .join(HighlightCandidate, HighlightEvent.candidate_id == HighlightCandidate.id)
                 .where(HighlightCandidate.session_id == recording.id)
             ).all()
-            if any(has_review_draft(event.features_json) or claim_state(event)["active"] for event in review_events):
+            if any(has_review_draft(event.features_json) or claim_state(event)["active"] for event, _ in review_events):
                 continue
             segments = db.exec(select(RawSegment).where(RawSegment.session_id == recording.id)).all()
             coverage = SegmentCoverage(recording.id, segments, recording.started_at)
@@ -400,8 +491,16 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
                     ClipVariant.file_path == FinalClip.file_path,
                     ClipVariant.variant_type == ClipVariantType.SINGLE,
                     ClipVariant.render_status == RenderStatus.DONE,
+                    ClipVariant.start_ts
+                    <= func.coalesce(HighlightEvent.adjusted_start_ts, HighlightCandidate.start_ts),
+                    ClipVariant.end_ts >= func.coalesce(HighlightEvent.adjusted_end_ts, HighlightCandidate.end_ts),
+                    FinalClip.status.in_(["generated", "ready", "published"]),
                 )
             ).all()
+            protected = _protected_raw_paths(coverage, draft_ranges.get(recording.id, []), review_events, usable_clips)
+            if protected is None:
+                continue
+            protected_values.update(protected)
             for segment in segments:
                 rendered_paths: list[tuple[str, str, float]] = []
                 if (
@@ -419,8 +518,7 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
                         rendered_paths = [
                             (clip.file_path, clip.content_hash, (variant.end_ts - variant.start_ts).total_seconds())
                             for clip, variant, owner in usable_clips
-                            if clip.status in {"generated", "ready", "published"}
-                            and clip.created_at <= clip_cutoff
+                            if clip.created_at <= clip_cutoff
                             and clip.content_hash
                             and variant.start_ts is not None
                             and variant.start_ts <= segment.start_ts
@@ -472,13 +570,16 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
     return cleaned
 
 
-def _clip_is_protected(db: Session, clip: FinalClip, *, aliases: tuple[str, ...] | None = None) -> bool:
+def _clip_is_protected(
+    db: Session, clip: FinalClip, *, aliases: tuple[str, ...] | None = None, owned_variant_ids: tuple[int, ...] = ()
+) -> bool:
     """保留发布、审核、任务、上传及其它成片正在引用的资源。"""
     from sqlmodel import select
 
     from app.db.entities import ClipStatus, ClipVariant, FinalClip, SegmentTask, TaskStatus, UploadTask
+    from app.pipeline.rejection import publication_protected
 
-    if clip.status in {ClipStatus.PUBLISHED, ClipStatus.READY, ClipStatus.REVIEWING}:
+    if clip.status in {ClipStatus.PUBLISHED, ClipStatus.READY, ClipStatus.REVIEWING} or publication_protected(db, clip):
         return True
     if (
         db.exec(
@@ -496,7 +597,7 @@ def _clip_is_protected(db: Session, clip: FinalClip, *, aliases: tuple[str, ...]
         db.exec(
             select(SegmentTask.id)
             .where(
-                SegmentTask.clip_id == clip.id,
+                (SegmentTask.clip_id == clip.id) | (SegmentTask.candidate_id == clip.candidate_id),
                 SegmentTask.stage.not_in([TaskStatus.FAILED, TaskStatus.CANCELLED, TaskStatus.COMPLETED]),
             )
             .limit(1)
@@ -511,7 +612,12 @@ def _clip_is_protected(db: Session, clip: FinalClip, *, aliases: tuple[str, ...]
     )
     if (
         db.exec(
-            select(ClipVariant.id).where(ClipVariant.file_path.in_(paths) | ClipVariant.cover_path.in_(paths)).limit(1)
+            select(ClipVariant.id)
+            .where(
+                ClipVariant.id.not_in(owned_variant_ids),
+                ClipVariant.file_path.in_(paths) | ClipVariant.cover_path.in_(paths),
+            )
+            .limit(1)
         ).first()
         is not None
     ):
@@ -522,7 +628,6 @@ def _clip_is_protected(db: Session, clip: FinalClip, *, aliases: tuple[str, ...]
             .where(
                 FinalClip.id != clip.id,
                 (FinalClip.file_path.in_(paths)) | (FinalClip.cover_path.in_(paths)),
-                FinalClip.status != ClipStatus.REJECTED,
             )
             .limit(1)
         ).first()
@@ -545,6 +650,50 @@ def _cleanup_rejected_candidates() -> int:
     return cleanup_batch(clips_dir())
 
 
+_alert_lock = Lock()
+_disk_alert: tuple[str, float, bool] | None = None
+
+
+def monitor_disk_status() -> tuple[dict[str, float], bool, str]:
+    """查询当前切片卷的实时容量，页面轮询不创建目录或写入告警。"""
+    try:
+        root = Path(settings.storage_root).expanduser().resolve()
+        target = (root / "clips").resolve(strict=True)
+        if not target.is_relative_to(root) or not target.is_dir():
+            return {}, False, "切片目录无效"
+        disk = _volume_usage(target)
+    except (OSError, RuntimeError) as exc:
+        return {}, False, f"无法读取切片卷容量（{type(exc).__name__}）"
+    return disk, *_disk_safety(disk, settings.min_free_disk_gb)
+
+
+def queue_disk_alert(free: float, raw: float | None, clips: float | None) -> None:
+    """采样和维护共享入队冷却，首次进入紧急状态时立即升级提醒。"""
+    from app.core.runtime_settings import process_settings
+    from app.notify.webhook import notify_disk_alert
+
+    global _disk_alert
+    current = process_settings()
+    root = str(current.storage_root)
+    critical = free < current.critical_disk_threshold_gb
+    threshold = current.critical_disk_threshold_gb if critical else current.disk_alert_threshold_gb
+    if free >= threshold:
+        return
+    with _alert_lock:
+        now = time.monotonic()
+        if _disk_alert is not None:
+            previous_root, queued_at, was_critical = _disk_alert
+            if root == previous_root and now - queued_at < 1800 and (was_critical or not critical):
+                return
+        try:
+            accepted = notify_disk_alert(free, threshold, raw, clips)
+        except (OSError, RuntimeError) as exc:
+            logger.warning("磁盘通知入队失败（{}），下一次采样将重试", type(exc).__name__)
+            return
+        if accepted:
+            _disk_alert = root, now, critical
+
+
 def run_disk_maintenance(*, cleanup: bool = True, maintenance: JobContext | None = None) -> dict:
     """执行一次磁盘维护(清理 + 检查)。
 
@@ -552,7 +701,16 @@ def run_disk_maintenance(*, cleanup: bool = True, maintenance: JobContext | None
 
     :returns: 维护报告。
     """
-    result = {"disk": {}, "cleaned_raw": 0, "cleaned_rejected": 0, "safe": True}
+    result = {
+        "disk": {},
+        "cleaned_raw": 0,
+        "cleaned_rejected": 0,
+        "cleaned_previews": 0,
+        "cleaned_generations": 0,
+        "cleaned_writer_locks": 0,
+        "cleaned_import_files": 0,
+        "safe": True,
+    }
 
     # 磁盘使用。
     result["disk"] = get_disk_usage()
@@ -564,12 +722,22 @@ def run_disk_maintenance(*, cleanup: bool = True, maintenance: JobContext | None
     # 清理。
     if cleanup:
         from app.db.runtime_logs import prune_runtime_logs
+        from app.pipeline.managed_cleanup import (
+            cleanup_generations,
+            cleanup_import_files,
+            cleanup_previews,
+            cleanup_writer_locks,
+        )
 
         result["cleaned_logs"] = prune_runtime_logs()
         result["cleaned_raw"] = cleanup_old_raw_files(maintenance=maintenance)
         if maintenance is not None:
             maintenance.check_cancelled()
         result["cleaned_rejected"] = cleanup_rejected_candidates()
+        result["cleaned_previews"] = cleanup_previews(maintenance)
+        result["cleaned_generations"] = cleanup_generations(maintenance)
+        result["cleaned_writer_locks"] = cleanup_writer_locks(maintenance)
+        result["cleaned_import_files"] = cleanup_import_files(maintenance)
 
     # 安全检查。
     safe, msg = check_disk_safe()
@@ -580,18 +748,8 @@ def run_disk_maintenance(*, cleanup: bool = True, maintenance: JobContext | None
     level, free_gb = check_disk_level()
     result["disk_level"] = level
     if level == "critical":
-        logger.warning("磁盘进入 critical 状态 (剩余 {:.1f}GB),触发通知。", free_gb)
-        try:
-            from app.notify.webhook import notify_disk_alert
-
-            notify_disk_alert(
-                free_gb=free_gb,
-                threshold_gb=int(settings.critical_disk_threshold_gb),
-                raw_gb=result.get("raw_size_gb", 0.0),
-                clips_gb=result.get("clips_size_gb", 0.0),
-            )
-        except Exception:
-            logger.exception("磁盘 critical 通知发送失败")
+        logger.warning("磁盘进入 critical 状态 (剩余 {:.1f}GB)", free_gb)
+    queue_disk_alert(free_gb, result["raw_size_gb"], result["clips_size_gb"])
 
     logger.info(
         "磁盘维护完成: raw={:.2f}GB clips={:.2f}GB free={:.1f}GB cleaned_raw={} cleaned_rej={} safe={} level={}",

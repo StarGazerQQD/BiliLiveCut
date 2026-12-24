@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import partial
@@ -42,6 +43,8 @@ from app.recording.source_clocks import MessageClock
 _DB_BATCH_SIZE = 100
 _BATCH_POLL_S = 1.0
 _COVERAGE_POLL_S = 5.0
+_STABLE_CONNECTION_S = 30.0
+_MAX_CONSECUTIVE_FAILURES = 3
 
 
 class DanmakuCapture:
@@ -65,6 +68,8 @@ class DanmakuCapture:
         self.archive = DanmakuArchive(session_id, room, storage_identity=storage_identity, locations=locations)
         self.journal = DanmakuJournal(session_id, storage_identity=storage_identity, locations=locations)
         self._state_lock = asyncio.Lock()
+        self._available_since: float | None = None
+        self._consecutive_failures = 0
         # 内置适配保留原有礼物、SC、进场及采样单位；不向外部契约暴露数据库。
         self.collector: DanmakuSource | None = (
             source.danmaku_for_session(session_id, archive=self.archive, journal=self.journal, gate=self._state_lock)
@@ -136,7 +141,12 @@ class DanmakuCapture:
             if self.evidence.intervals and self.evidence.intervals[-1].end is None:
                 self.evidence.intervals[-1].end = now
             if value == DanmakuStatus.AVAILABLE:
+                self._available_since = time.monotonic()
                 self.evidence.intervals.append(CaptureInterval(start=now))
+            elif self._available_since is not None:
+                if time.monotonic() - self._available_since >= _STABLE_CONNECTION_S:
+                    self._consecutive_failures = 0
+                self._available_since = None
             self.evidence.status = value
             await self._save()
 
@@ -173,6 +183,7 @@ class DanmakuCapture:
                 raise
             if self.evidence.status != DanmakuStatus.AVAILABLE:
                 now = datetime.now(UTC)
+                self._available_since = time.monotonic()
                 self.evidence.status = DanmakuStatus.AVAILABLE
                 self.evidence.intervals.append(CaptureInterval(start=now))
                 await self._save()
@@ -288,7 +299,7 @@ class DanmakuCapture:
 
     async def _run(self) -> None:
         assert self.collector is not None
-        for attempt in range(3):
+        while not self._stopping:
             try:
                 await self._state(DanmakuStatus.CONNECTING)
                 await self.collector.collect_danmaku(self.room, self._emit, self._state)
@@ -297,16 +308,19 @@ class DanmakuCapture:
             except asyncio.CancelledError:
                 raise
             except SourceTemporaryError as exc:
+                await self._state(DanmakuStatus.FAILED)
+                self._consecutive_failures += 1
                 logger.warning(
-                    "弹幕暂时失败 session={} attempt={}/3 retry_after={}: {}",
+                    "弹幕暂时失败 session={} attempt={}/{} retry_after={}: {}",
                     self.session_id,
-                    attempt + 1,
+                    self._consecutive_failures,
+                    _MAX_CONSECUTIVE_FAILURES,
                     exc.retry_after,
                     safe_exception_summary(exc),
                 )
-                await self._state(DanmakuStatus.FAILED)
-                if attempt < 2:
-                    await asyncio.sleep(max(2**attempt, exc.retry_after or 0.0))
+                if self._stopping or self._consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
+                    return
+                await asyncio.sleep(max(2 ** (self._consecutive_failures - 1), exc.retry_after or 0.0))
             except Exception as exc:
                 # 外部插件边界：记录脱敏后的类型和因果链。
                 await self._state(DanmakuStatus.FAILED)

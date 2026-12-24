@@ -4,6 +4,7 @@ import { Plus } from "lucide-react";
 import { toast } from "sonner";
 import { api, send, useAction, useApi, type Row } from "@/api/client";
 import { obj, rows, text } from "@/lib/data";
+import { clearDraft } from "@/lib/drafts";
 import { labelFor } from "@/components/schema-fields";
 import {
   ConfirmButton,
@@ -59,6 +60,15 @@ export function TemplatesPage({ intro = false }: { intro?: boolean }) {
   const [selected, setSelected] = useState<number | null>(null);
   const detail = useApi<Row>(`${path}/${selected}`, false, selected !== null);
   const cache = useQueryClient();
+  async function removeTemplate(id: number) {
+    const target = `${path}/${id}`;
+    await send(target, "DELETE");
+    setSelected((current) => (current === id ? null : current));
+    clearDraft(`template-${intro}-${id}`);
+    cache.removeQueries({ queryKey: ["api", target], exact: true });
+    await cache.invalidateQueries({ queryKey: ["api", path], exact: true });
+    toast.success("模板已删除");
+  }
   const fields: FieldSpec[] = Object.entries(detail.data || {})
     .filter(([key]) => !["id", "created_at", "updated_at"].includes(key))
     .map(([key, value]) => ({
@@ -77,7 +87,9 @@ export function TemplatesPage({ intro = false }: { intro?: boolean }) {
             : key.endsWith("_text") || key === "description"
               ? "textarea"
               : "text",
-      required: key === "name",
+      required:
+        key === "name" ||
+        (typeof value === "number" && (intro || !subtitleOptions(key))),
     }));
   return (
     <Page
@@ -185,12 +197,7 @@ export function TemplatesPage({ intro = false }: { intro?: boolean }) {
                       title="删除模板？"
                       description="已有成品不会改变，后续渲染请重新选择模板。"
                       destructive
-                      onConfirm={() =>
-                        action.mutateAsync({
-                          path: `${path}/${template.id}`,
-                          method: "DELETE",
-                        })
-                      }
+                      onConfirm={() => removeTemplate(Number(template.id))}
                     >
                       删除
                     </ConfirmButton>

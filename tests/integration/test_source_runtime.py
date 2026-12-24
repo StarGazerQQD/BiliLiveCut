@@ -1267,6 +1267,84 @@ def test_disabling_both_recording_budgets_still_has_a_finite_safety_limit(monkey
     assert Recorder._reconnect_limits() == (20, 0)
 
 
+@pytest.mark.parametrize("trigger", ["manual", "schedule", "manual_with_auto"])
+async def test_single_session_limit_stops_process_and_prevents_same_live_restart(
+    runtime: RuntimeSource, monkeypatch: pytest.MonkeyPatch, trigger: str
+) -> None:
+    from app.analysis.room_config import load_room_config
+    from app.db.entities import RecordingSchedule
+    from app.pipeline.live_monitor import LiveMonitor
+    from app.recording import intents
+    from app.web.services import rooms
+
+    room = await register_room("123", True, "external")
+    automatic = trigger == "manual_with_auto"
+    schedule_id = None
+    with get_session() as db:
+        saved = db.get(LiveRoom, room.id)
+        saved.auto_record = automatic
+        saved.schedule_enabled = trigger == "schedule"
+        db.add(saved)
+        if saved.schedule_enabled:
+            schedule = RecordingSchedule(room_id=room.id, scheduled_at=datetime.now(UTC) - timedelta(seconds=1))
+            db.add(schedule)
+            db.flush()
+            schedule_id = schedule.id
+
+    class Process(ExternalProcess):
+        def __init__(self) -> None:
+            self.stderr = asyncio.StreamReader()
+            self.exited = asyncio.Event()
+
+        async def wait(self) -> int:
+            await self.exited.wait()
+            return 0
+
+        def kill(self) -> None:
+            self.returncode = 0
+            self.stderr.feed_eof()
+            self.exited.set()
+
+    started = asyncio.Event()
+    process = Process()
+
+    async def spawn(*args: object, **kwargs: object) -> Process:
+        started.set()
+        return process
+
+    install_process_boundary(monkeypatch, spawn)
+    manager = rooms.RecorderManager()
+    monkeypatch.setattr(rooms, "recorder_manager", manager)
+    monitor = LiveMonitor()
+    try:
+        assert await manager.start(room.id, pipeline=False, schedule_id=schedule_id)
+        recorder = manager._recorders[room.id]
+        task = manager._tasks[room.id]
+        await asyncio.wait_for(started.wait(), 4)
+        monkeypatch.setattr(settings, "recording_max_duration_s", 0.1)
+        await asyncio.wait_for(asyncio.shield(task), 5)
+        assert process.exited.is_set() and recorder._active_process is None and not recorder._diagnostic_secrets
+        assert runtime.stream_calls == 1 and not manager.is_running(room.id)
+        with get_session() as db:
+            session = db.exec(select(RecordingSession)).one()
+            assert session.status == "stopped" and session.ended_at and not session.error_message
+            intent = intents.load_intent(db, room.id)
+            assert intent.state == "stopped" and not intent.resume_requested
+            assert intent.reason == "达到单场录制时长上限"
+            saved = db.get(LiveRoom, room.id)
+            assert not saved.enabled and load_room_config(saved)["recording_wait_for_next_live"] is automatic
+        if automatic:
+            await monitor._check_all()
+            assert not manager.is_running(room.id) and runtime.stream_calls == 1
+            runtime.status = LiveStatus.OFFLINE
+            await monitor._check_all()
+            with get_session() as db:
+                assert not load_room_config(db.get(LiveRoom, room.id))["recording_wait_for_next_live"]
+    finally:
+        await monitor.stop()
+        await manager.stop_all()
+
+
 @pytest.mark.parametrize("exit_race", [False, True])
 async def test_stderr_read_failure_terminates_process_and_finishes_session(
     runtime: RuntimeSource, monkeypatch: pytest.MonkeyPatch, exit_race: bool
@@ -1464,6 +1542,56 @@ async def test_optional_comments_have_distinct_evidence_and_utc_mapping(
     view = danmaku_overview(session_id=1)
     assert view["sessions"][0]["evidence"]["state"] == expected
     assert view["sessions"][0]["count"] == (int(mode == "text") if expected == "available" else None)
+
+
+@pytest.mark.parametrize("mode,expected", [("brief", 3), ("quiet", 5), ("message", 5), ("stop", 1)])
+async def test_plugin_danmaku_retries_only_reset_after_stable_connection(
+    runtime: RuntimeSource, monkeypatch: pytest.MonkeyPatch, mode: str, expected: int
+) -> None:
+    from types import SimpleNamespace
+
+    from app.recording import danmaku as capture_module
+
+    clock = 0.0
+    calls = 0
+
+    class UnstableSource(CommentSource):
+        async def collect_danmaku(self, room: SourceRoom, emit: DanmakuSink, state: DanmakuStateSink) -> None:
+            nonlocal calls, clock
+            calls += 1
+            clock += 60  # 连接等待不属于可用时段。
+            if mode == "message" and calls == 3:
+                await emit(DanmakuEvent(occurred_at=datetime.now(UTC), content="测试"))
+            else:
+                await state(DanmakuStatus.AVAILABLE)
+            clock += 20
+            await state(DanmakuStatus.AVAILABLE)
+            clock += 10 if calls == 3 and mode in {"quiet", "message"} else 9
+            if mode != "message":
+                await state(DanmakuStatus.FAILED)
+            self.connected.set()
+            raise SourceTemporaryError("transport interrupted", retry_after=3600 if mode == "stop" else 0)
+
+    room = await register_room("123", True, "external")
+    with get_session() as db:
+        db.add(RecordingSession(id=1, room_id=room.id))
+    monkeypatch.setattr(settings, "collect_danmaku", True)
+    monkeypatch.setattr(capture_module, "time", SimpleNamespace(monotonic=lambda: clock))
+    source = UnstableSource()
+    capture = DanmakuCapture(source, room_source(room), room.id, 1)
+    await capture.start()
+    try:
+        if mode == "stop":
+            await asyncio.wait_for(source.connected.wait(), 3)
+            await asyncio.sleep(0)
+            assert not capture._task.done()
+        else:
+            await asyncio.wait_for(capture._task, 15)
+    finally:
+        await asyncio.wait_for(capture.stop(), 5)
+    assert calls == expected
+    assert capture.evidence.status == DanmakuStatus.FAILED
+    assert all(interval.end is not None for interval in capture.evidence.intervals)
 
 
 async def test_disconnection_retains_old_coverage_but_not_missing_window(runtime: RuntimeSource) -> None:

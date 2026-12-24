@@ -17,13 +17,14 @@ from app.analysis import asr_metrics
 from app.analysis.transcription.audio_normalization import inspect_pcm_audio, normalized_asr_audio_window
 from app.analysis.transcription.models import REMOTE_PROMPT_LIMIT, ASRSegmentResult, ASRTranscriptResult, Word
 from app.analysis.transcription.progress import report_progress
+from app.core.asr_failures import ASRRequestError
 from app.core.config import settings
 
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 _MAX_TOTAL_RESPONSE_BYTES = 8 * 1024 * 1024
 
 
-class RemoteTranscriptionError(RuntimeError):
+class RemoteTranscriptionError(ASRRequestError):
     """远程请求或返回契约失败，不携带响应正文和请求凭据。"""
 
 

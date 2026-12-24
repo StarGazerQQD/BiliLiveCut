@@ -90,6 +90,8 @@ def prepare_auth(environment: dict[str, str]) -> None:
 
 def prepare_environment(environment: dict[str, str]) -> None:
     """检查可写运行目录，并准备 Docker 管理员初始化或登录。"""
+    if not environment.get("HF_ENDPOINT", "").strip():
+        environment.pop("HF_ENDPOINT", None)
     paths = _prepare_paths(environment)
     for name in sorted(paths):
         path = Path(name)

@@ -17,7 +17,7 @@ from app.core.config import settings
 from app.core.sanitize import safe_exception_summary
 from app.db.entities import AppSetting, LiveRoom, RecordingSession, SessionStatus
 from app.db.session import get_session
-from app.plugins.live_source import SourceError, SourceRoom
+from app.plugins.live_source import LiveStatus, SourceError, SourceRoom
 from app.sources.registry import source_registry
 from app.sources.rooms import room_source
 
@@ -187,14 +187,14 @@ def _source_unchanged(db: Session, room: LiveRoom | None, revision: str, identit
         return False
 
 
-async def refresh_room_metadata(db_id: int) -> None:
-    """串行化同房间请求，有界等待，只有房号匹配的非空详情才算成功。"""
+async def refresh_room_metadata(db_id: int, *, check_live: bool = False) -> LiveStatus:
+    """刷新标题，返回本次确认的直播状态。标题缺失时仍保留来源返回的开播信号。"""
     locks = _locks.setdefault(asyncio.get_running_loop(), {})
     async with locks.setdefault(db_id, asyncio.Lock()):
         with get_session() as db:
             room = db.get(LiveRoom, db_id)
             if room is None or room.platform == "local":
-                return
+                return LiveStatus.UNKNOWN
             metadata = read_metadata(db, f"room_metadata:{db_id}", RoomMetadata) or RoomMetadata()
             revision = _source_revision(db, room)
             identity: SourceRoom | None = None
@@ -206,14 +206,17 @@ async def refresh_room_metadata(db_id: int) -> None:
         now = datetime.now(UTC)
         if metadata.source_revision not in {None, revision}:
             metadata = RoomMetadata()
-        if metadata.next_retry_at is not None and now < metadata.next_retry_at:
-            return
+        # 仅标题为空时，预约仍按调度间隔查询开播状态。来源异常或限流继续遵守退避。
+        missing_title = metadata.failure_kind == "validate_title:ValueError"
+        if metadata.next_retry_at is not None and now < metadata.next_retry_at and not (check_live and missing_title):
+            return LiveStatus.UNKNOWN
         previous_failure = metadata.failure_kind
         metadata.attempted_at = now
         metadata.source_revision, metadata.source = revision, identity
         budget = settings.room_metadata_refresh_timeout_s
         stage = "room_identity"
         detail_failure = None
+        status = LiveStatus.UNKNOWN
         try:
             if identity_error is not None:
                 raise identity_error
@@ -221,6 +224,7 @@ async def refresh_room_metadata(db_id: int) -> None:
             stage = "source_room_info"
             async with asyncio.timeout(budget):
                 info = await source_registry.get_room_info(identity)
+            status = info.status
             detail_failure = info.metadata_failure
             if detail_failure is not None:
                 stage = "source_metadata"
@@ -252,20 +256,20 @@ async def refresh_room_metadata(db_id: int) -> None:
             with get_session(operation="room_metadata_failure") as db:
                 db.connection().exec_driver_sql("BEGIN IMMEDIATE")
                 if not _source_unchanged(db, db.get(LiveRoom, db_id), revision, identity):
-                    return
+                    return LiveStatus.UNKNOWN
                 _save(db, f"room_metadata:{db_id}", metadata)
             if previous_failure != metadata.failure_kind:
                 logger.warning(
                     "标题刷新失败 room={} platform={} retry_s={} {}", db_id, room.platform, delay, diagnostic
                 )
-            return
+            return status
 
         now = datetime.now(UTC)
         with get_session(operation="room_metadata_success") as db:
             db.connection().exec_driver_sql("BEGIN IMMEDIATE")
             room = db.get(LiveRoom, db_id)
             if not _source_unchanged(db, room, revision, identity):
-                return
+                return LiveStatus.UNKNOWN
             assert room is not None
             room.title = info.title.strip()
             if info.uploader_name:
@@ -315,3 +319,4 @@ async def refresh_room_metadata(db_id: int) -> None:
                 _save(db, key, snapshot)
         if failures:
             logger.info("标题刷新恢复 room={} prior_failures={}", db_id, failures)
+        return status

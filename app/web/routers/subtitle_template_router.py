@@ -13,6 +13,7 @@ from fastapi.responses import PlainTextResponse
 from loguru import logger
 from sqlmodel import select as _sql_select
 
+from app.clipping.subtitles import ass_header
 from app.db.entities import SubtitleTemplate
 from app.db.session import get_session
 from app.web.template_contracts import SubtitleTemplateUpdate
@@ -67,45 +68,6 @@ def _parse_ass_styles(text: str) -> list[dict[str, str]]:
                     raise HTTPException(status_code=413, detail=f"单次最多导入 {MAX_ASS_STYLES} 条 ASS 样式")
                 styles.append(match.groupdict())
     return styles
-
-
-def _model_to_ass_style_line(t: SubtitleTemplate) -> str:
-    """将模板模型序列化为 ASS Style 行文本。
-
-    :param t: SubtitleTemplate 实例。
-    :returns: ``Style: Name,...`` 格式的字符串。
-    """
-    return (
-        f"Style: {t.name},"
-        f"{t.font_name},{t.font_size},{t.primary_color},{t.secondary_color},"
-        f"{t.outline_color},{t.back_color},{t.bold},{t.italic},{t.underline},"
-        f"{t.strikeout},{t.scale_x},{t.scale_y},{t.spacing},{t.angle:.1f},"
-        f"{t.border_style},{t.outline:.1f},{t.shadow:.1f},{t.alignment},"
-        f"{t.margin_l},{t.margin_r},{t.margin_v},{t.encoding}"
-    )
-
-
-def _model_to_ass_full(t: SubtitleTemplate) -> str:
-    """将模板导出为完整 ASS 文件文本。
-
-    :param t: SubtitleTemplate 实例。
-    :returns: 完整的 ASS 文件内容。
-    """
-    return (
-        "[Script Info]\n"
-        f"Title: {t.name}\n"
-        "ScriptType: v4.00+\n"
-        f"PlayResX: {t.play_res_x}\n"
-        f"PlayResY: {t.play_res_y}\n"
-        "WrapStyle: 0\n"
-        "\n"
-        "[V4+ Styles]\n"
-        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, "
-        "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, "
-        "ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
-        "Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        f"{_model_to_ass_style_line(t)}\n"
-    )
 
 
 # --------------------------------------------------------------------------- #
@@ -373,7 +335,7 @@ def export_template(template_id: int, request: Request) -> PlainTextResponse:
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="请先修正字幕模板中的样式名、字体或颜色，再导出 ASS") from exc
-        text = _model_to_ass_full(exported)
+        text = ass_header(exported)
     return PlainTextResponse(
         content=text,
         media_type="text/plain; charset=utf-8",

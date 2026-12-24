@@ -56,12 +56,12 @@ it("creates a service and associated route without requiring randomUUID", async 
   client.clear();
 });
 
-it.each(["none", "refreshed", "stale", "failed-refresh"])(
+it.each(["none", "refreshed", "stale", "failed-refresh", "keep", "retry-read"])(
   "keeps performance revision and edits across refresh, conflict=%s",
   async (mode) => {
     const conflict = mode !== "none";
     let revision = 1;
-    let failRefresh = mode === "failed-refresh";
+    let failRefresh = mode === "failed-refresh" || mode === "retry-read";
     const fetcher = vi.fn(async (path: string, init?: RequestInit) => {
       if (path === "/api/settings/performance") {
         return Response.json({
@@ -196,6 +196,44 @@ it.each(["none", "refreshed", "stale", "failed-refresh"])(
         await screen.findByText(/未保存的修改草稿已保留/),
       ).toBeInTheDocument();
       expect(dutyInput).toHaveValue(75);
+      if (mode === "keep" || mode === "retry-read") {
+        if (mode === "retry-read") {
+          expect(await screen.findByText(/配置读取失败/)).toBeInTheDocument();
+          expect(
+            screen.getByRole("button", { name: "保存性能设置" }),
+          ).toBeDisabled();
+          await userEvent.click(screen.getByRole("button", { name: "刷新" }));
+        }
+        await userEvent.click(
+          await screen.findByRole("button", {
+            name: "采用最新版本号并保留当前草稿",
+          }),
+        );
+        expect(screen.getByLabelText(/单任务 FFmpeg/)).toHaveValue(6);
+        expect(dutyInput).toHaveValue(75);
+        expect(
+          fetcher.mock.calls.filter(([, init]) => init?.method === "PATCH"),
+        ).toHaveLength(1);
+        await userEvent.click(
+          screen.getByRole("button", { name: "保存性能设置" }),
+        );
+        const patches = fetcher.mock.calls.filter(
+          ([, init]) => init?.method === "PATCH",
+        );
+        expect(patches).toHaveLength(2);
+        expect(JSON.parse(String(patches[1][1]?.body))).toEqual({
+          revision: 2,
+          values: {
+            performance_profile: "custom",
+            performance_gpu_duty_cycle_pct: 75,
+          },
+          clear: [],
+          reset: [],
+        });
+        view.unmount();
+        client.clear();
+        return;
+      }
       if (mode === "failed-refresh") {
         expect(await screen.findByText(/配置读取失败/)).toBeInTheDocument();
         expect(

@@ -11,17 +11,19 @@ import importlib.machinery
 import logging
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime as _dt
 from functools import lru_cache
 from importlib.util import find_spec, module_from_spec, spec_from_loader
 from math import isfinite
 from pathlib import Path
+from types import ModuleType
 from typing import Any, TypedDict
 
 from rapidfuzz.distance import Levenshtein
 
 from app.accelerators.python_fallback import speedups_round2 as _fallback_round2
+from app.accelerators.python_fallback.speedups import as_text
 
 
 class ClusterItem(TypedDict, total=False):
@@ -82,7 +84,7 @@ _REQUIRED_EXPORTS = """
 
 
 def _native_incompatibility(module: object) -> str | None:
-    if getattr(module, "BLC_API_VERSION", None) != 1:
+    if getattr(module, "BLC_API_VERSION", None) != 2:
         return "业务接口版本不匹配"
     for symbol in _REQUIRED_EXPORTS:
         if not callable(getattr(module, symbol, None)):
@@ -93,12 +95,14 @@ def _native_incompatibility(module: object) -> str | None:
 # 统一 Rust 原生扩展（PyO3 abi3-py311 稳定 ABI）：承载全部文本匹配、精确重复检测（静态链接 libsais）、
 # 音频数值/基线/SRT、Unicode ASR 规范化、词项新颖度、代表弹幕统计、灰度图像指标、弹幕 ASS 排版与有界 rayon 并行核。
 _rust_origin: str | None = None
+_rust_blocked = False
 try:
     _rust_spec = find_spec("app.accelerators._rust_speedups")
 except ModuleNotFoundError as exc:
     if exc.name != "app.accelerators._rust_speedups":
         raise
     _rust_spec = None
+    _rust_blocked = True
 
 if _rust_spec is not None and Path(_rust_spec.origin or "").name.lower() not in {
     "_rust_speedups.pyd",
@@ -108,7 +112,7 @@ if _rust_spec is not None and Path(_rust_spec.origin or "").name.lower() not in 
 
     _rust_origin = str(_rust_spec.origin or "")
 else:
-    _win_abi3 = _find_windows_abi3_pyd()
+    _win_abi3 = None if _rust_blocked else _find_windows_abi3_pyd()
     if _win_abi3 is not None:
         _rust_backend = _load_windows_abi3_module(_win_abi3)
         _rust_origin = str(_win_abi3)
@@ -123,10 +127,22 @@ if _rust_backend is not None:
     _reason = _native_incompatibility(_rust_backend)
     if _reason:
         _logger.warning("忽略旧扩展 %s，%s，使用 Python 参考实现，请重新构建", _rust_origin, _reason)
+        if sys.modules.get("app.accelerators._rust_speedups") is _rust_backend:
+            del sys.modules["app.accelerators._rust_speedups"]
+        _package = sys.modules.get("app.accelerators")
+        if _package is not None and getattr(_package, "_rust_speedups", None) is _rust_backend:
+            del _package._rust_speedups
         _rust_backend = None
         _rust_origin = None
     else:
         _logger.info("加速模块(Rust): 已加载 %s", _rust_origin)
+
+
+def require_native_backend() -> ModuleType:
+    """为必须运行原生代码的工具提供已经通过业务接口校验的扩展。"""
+    if _rust_backend is None:
+        raise RuntimeError("未加载兼容的 Rust 扩展，请先运行 tools/native/build_rust.py")
+    return _rust_backend
 
 
 def get_native_abi_info() -> dict[str, Any]:
@@ -170,36 +186,46 @@ def _keyword_automaton(patterns: tuple[str, ...]) -> object:
     return fast_ahocorasick_build(patterns)
 
 
-def fast_match_keywords(text: str, patterns: tuple[str, ...]) -> list[str]:
+@lru_cache(maxsize=1)
+def _large_keyword_automaton(patterns: tuple[str, ...]) -> object:
+    return fast_ahocorasick_build(patterns)
+
+
+def fast_match_keywords(text: str | bytes, patterns: Iterable[str | bytes]) -> list[str]:
     """复用有界关键词自动机；按完整词表隔离房间和配置变更。"""
-    if not text or not patterns:
+    text = as_text(text)
+    if not text:
         return []
-    # 限制保留的词表与节点规模；大词表仍走完整匹配，不截断命中结果。
-    if len(patterns) <= 64 and all(isinstance(word, str) for word in patterns):
-        words = tuple(patterns)
-        if sum(map(len, words)) <= 512:
+    words = tuple(patterns)
+    if not words:
+        return []
+    # 合并全局与房间词表后，较大的自动机仅保留最近一份，避免挤占常用词表。
+    if len(words) <= 1024 + 500 and all(isinstance(word, str) for word in words):
+        size = sum(map(len, words))
+        if size <= 8192:
             return fast_ahocorasick_search(_keyword_automaton(words), text)
-    return _uncached_match_keywords(text, patterns)
+        # 大小写转换可能将一个码点展开为两个。
+        if size <= 2 * (1024 * 128 + 500 * 80):
+            return fast_ahocorasick_search(_large_keyword_automaton(words), text)
+    return _uncached_match_keywords(text, words)
 
 
-def danmaku_sentiment_statistics(texts: list[str], memes: Sequence[str]) -> tuple[int, int, int]:
+def danmaku_sentiment_statistics(texts: Iterable[str | bytes], memes: Iterable[str | bytes]) -> tuple[int, int, int]:
     """复用梗词自动机并合并重复率与感叹号统计，不修改情绪公式。"""
-    if not texts:
-        return 0, 0, 0
-    memes = tuple(memes)
+    words = tuple(map(as_text, memes))
+    automaton = (
+        _keyword_automaton(words) if len(words) <= 64 and sum(map(len, words)) <= 512 else fast_ahocorasick_build(words)
+    )
     if _rust_backend is not None:
-        automaton = (
-            _keyword_automaton(memes)
-            if len(memes) <= 64 and sum(map(len, memes)) <= 512
-            else fast_ahocorasick_build(memes)
-        )
         return _native_sentiment_statistics(texts, automaton)
     counts: dict[str, int] = {}
     exclamations = 0
-    for text in texts:
+    hits = 0
+    for text in map(as_text, texts):
         counts[text] = counts.get(text, 0) + 1
         exclamations += "!" in text or "！" in text
-    return max(counts.values()), exclamations, fast_meme_count(texts, memes)
+        hits += fast_aho_has_match(automaton, text)
+    return max(counts.values(), default=0), exclamations, hits
 
 
 def levenshtein_distance(a: str, b: str) -> int:
@@ -219,7 +245,7 @@ def _float64_contiguous(values: Sequence[float]) -> Any:
 
 
 def representative_danmaku_statistics(
-    messages: Sequence[str | None], reaction_words: set[str], humor_words: tuple[str, ...]
+    messages: Iterable[str | None], reaction_words: Iterable[str], humor_words: Iterable[str]
 ) -> list[tuple[str, str, int, int, float, float, float]]:
     """一次生成代表弹幕排序所需的全部稳定统计。"""
     if _rust_backend is None:
@@ -584,6 +610,9 @@ def detect_hotspot_ticks_soa(
     )
 
 
+group_subtitle_rows = _fallback_round2.group_subtitle_rows
+
+
 def group_srt_blocks(
     words: list[tuple[float, float, str]],
     max_chars: int = 14,
@@ -816,7 +845,9 @@ __all__ = [
     "get_repeat_backend",
     "grayscale_frame_metrics",
     "group_srt_blocks",
+    "group_subtitle_rows",
     "render_danmaku_ass_content",
+    "require_native_backend",
     "robust_relative_uplift",
     "set_native_max_threads",
     "unpack_bilibili_danmaku_frames",

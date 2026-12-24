@@ -20,14 +20,18 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import traceback
 from collections.abc import Sequence
 from contextlib import ExitStack
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, BinaryIO
+
+from dotenv import dotenv_values
 
 from blc_portable.console import configure_console_encoding
 from blc_portable.diagnostics import exception_summary, redact_diagnostic
+from blc_portable.launcher.service_stop import ServiceStop, service_signals
 from blc_portable.payload.manifest import RELEASE_VERSION as RELEASE_VERSION
 from blc_portable.payload.manifest import SOURCE_COMMIT_SHORT
 from blc_portable.payload.manifest import VERSION_LABEL as VERSION
@@ -321,6 +325,25 @@ def _managed_venv_metadata_valid(
     return expected_version is None or parsed_version == expected_version
 
 
+def _run_setup(
+    command: list[str], *, env: dict[str, str], timeout: float, check: bool = False
+) -> subprocess.CompletedProcess[str]:
+    """在受管进程树中执行环境安装，保留超时与安装错误。"""
+    from app.core.process_spawn import spawn_owned
+
+    child, tree = spawn_owned(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    with child:
+        try:
+            stdout, stderr = child.communicate(timeout=timeout)
+        finally:
+            tree.terminate()
+            child.wait(timeout=5)
+    result = subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
+    if check:
+        result.check_returncode()
+    return result
+
+
 def prepare_venv(app_root: Path) -> Path:
     """Prepare the application-managed virtual environment.
 
@@ -385,7 +408,7 @@ def prepare_venv(app_root: Path) -> Path:
     print("  creating venv...")
     command = [str(system_py), "-m", "venv", str(venv_dir)]
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=120, env=_python_environment())
+        result = _run_setup(command, timeout=120, env=_python_environment())
     except (OSError, subprocess.SubprocessError) as exc:
         if venv_dir.exists():
             _remove_managed_venv(app_root, venv_dir)
@@ -676,10 +699,8 @@ def install_dependencies(
     # Read installed metadata: pip freeze records direct wheel URLs instead of versions.
     # pip list includes bootstrap tools and preserves CUDA local-version suffixes.
     try:
-        raw_inventory = subprocess.run(
+        raw_inventory = _run_setup(
             [str(venv_python), "-m", "pip", "list", "--format=json"],
-            capture_output=True,
-            text=True,
             timeout=30,
             check=True,
             env=_python_environment(),
@@ -745,7 +766,7 @@ def install_dependencies(
         if selected_runtime != "cpu" and not offline:
             print("  CUDA wheels: official hash-locked URLs; other Full dependencies remain in the local wheelhouse")
         with install_lock(lock_file, selected_runtime, app_root, offline=offline) as requirements:
-            subprocess.run(
+            _run_setup(
                 [
                     str(venv_python),
                     "-m",
@@ -758,8 +779,6 @@ def install_dependencies(
                 ]
                 + install_source_flags,
                 check=True,
-                capture_output=True,
-                text=True,
                 timeout=1800 if selected_runtime != "cpu" else 600,
                 env=_python_environment(),
             )
@@ -973,6 +992,28 @@ def _fail(msg: str) -> None:
     sys.exit(1)
 
 
+def _media_tools(app_root: Path, env: dict[str, str]) -> dict[str, Path | None]:
+    """分别解析两个程序的位置，显式指定的文件缺失时不切换到另一份程序。"""
+    settings = {key.upper(): value for key, value in dotenv_values(app_root / ".env", encoding="utf-8-sig").items()}
+    result: dict[str, Path | None] = {}
+    for name in ("ffmpeg", "ffprobe"):
+        key = f"{name.upper()}_PATH"
+        configured = (env.get(key) or settings.get(key) or name).strip()
+        bundled = app_root / "bin" / f"{name}.exe"
+        if configured.lower() in (name, f"{name}.exe") and bundled.is_file():
+            result[key] = bundled
+        elif configured != Path(configured).name:
+            path = app_root / configured
+            result[key] = path if path.is_file() else None
+        else:
+            search = env.get("PATH", "")
+            resolved = shutil.which(configured, path=search)
+            if not resolved and configured == name:
+                resolved = shutil.which(f"{name}.exe", path=search)
+            result[key] = Path(resolved).absolute() if resolved else None
+    return result
+
+
 def _run_doctor(app_root: Path) -> int:
     """Run System Diagnostics check。
 
@@ -1106,9 +1147,11 @@ def _run_doctor(app_root: Path) -> int:
     models_ok, model_errors = check_installed_models(models_dir, desired_engines=selected_engines(models_dir))
     _check("models", models_ok, "; ".join(model_errors) if model_errors else "current release verified")
 
-    # 6. FFmpeg
-    ffmpeg = app_root / "bin" / "ffmpeg.exe"
-    _check("FFmpeg", ffmpeg.exists(), str(ffmpeg) if ffmpeg.exists() else "not found")
+    tools = _media_tools(app_root, _python_environment())
+    for name in ("FFmpeg", "FFprobe"):
+        key = f"{name.upper()}_PATH"
+        program = tools[key]
+        _check(name, program is not None, str(program) if program else f"未找到，请检查 {key}、bin 目录和 PATH")
 
     # 7. 平台信息
     print()
@@ -1252,7 +1295,24 @@ def _wait_for_service_members(members: list[psutil.Process], *, timeout: float) 
         raise RuntimeError(f"健康故障清理未确认，所属子进程仍在执行：{active}")
 
 
+def _relay_console(output: BinaryIO, stop: ServiceStop) -> None:
+    """子服务与启动器的控制台隔离，由启动器转发日志。"""
+    with output:
+        for line in output:
+            if stop.close_deadline is None:
+                try:
+                    print(line.decode("utf-8", errors="replace"), end="", flush=True)
+                except OSError:
+                    if stop.close_deadline is None:
+                        raise
+
+
 def _run_service(command: list[str], *, env: dict[str, str], cwd: str) -> int:
+    with service_signals() as stop:
+        return _supervise_service(command, env=env, cwd=cwd, stop=stop)
+
+
+def _supervise_service(command: list[str], *, env: dict[str, str], cwd: str, stop: ServiceStop) -> int:
     """Portable 独占有限恢复预算；人工退出不重启，上一代清理失败不启动下一代。"""
     import time
 
@@ -1271,10 +1331,18 @@ def _run_service(command: list[str], *, env: dict[str, str], cwd: str) -> int:
         ServiceReadiness,
     )
 
-    options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
+    options: dict[str, int] = {}
+    if os.name == "nt":
+        # 新进程组仍会收到共享控制台的关闭事件，需隔离子服务的控制台。
+        options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+        if sys.stdout.isatty() or sys.stderr.isatty():
+            options.update(stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            env = {**env, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
     budget = RestartBudget()
     web_port = validate_web_port(env[WEB_PORT_ENV]) if WEB_PORT_ENV in env else None
     while True:
+        if stop.requested:
+            return 130
         process, tree = spawn_owned(
             command,
             env={**env, "_BLC_PARENT_STDIN": "1", RESTART_OWNER_ENV: "launcher"},
@@ -1286,11 +1354,17 @@ def _run_service(command: list[str], *, env: dict[str, str], cwd: str) -> int:
         health_failed = False
         health_deadline: float | None = None
         health_members: list[psutil.Process] = []
+        relay = None
         try:
+            if process.stdout is not None:
+                relay = threading.Thread(target=_relay_console, args=(process.stdout, stop), daemon=True)
+                relay.start()
             next_probe = 0.0
             readiness = ServiceReadiness(time.monotonic())
             try:
                 while process.poll() is None:
+                    if stop.requested:
+                        raise KeyboardInterrupt
                     if web_port is not None and time.monotonic() >= next_probe:
                         ready = _service_http_ready(web_port)
                         observed_at = time.monotonic()
@@ -1305,31 +1379,24 @@ def _run_service(command: list[str], *, env: dict[str, str], cwd: str) -> int:
                             print(f"[ERROR] {failure}，开始有界回收所属服务进程。", flush=True)
                             assert process.stdin is not None
                             process.stdin.close()
-                            try:
-                                process.wait(
-                                    timeout=max(
-                                        0.0,
-                                        health_deadline
-                                        - time.monotonic()
-                                        - min(5.0, UNRESPONSIVE_SHUTDOWN_LIMIT_S / 2),
-                                    )
-                                )
-                            except subprocess.TimeoutExpired:
-                                pass
+                            stop.wait_for_exit(
+                                process,
+                                health_deadline - time.monotonic() - min(5.0, UNRESPONSIVE_SHUTDOWN_LIMIT_S / 2),
+                            )
                             break
                         next_probe = time.monotonic() + 1
                     time.sleep(0.25)
             except KeyboardInterrupt:
                 manual_stop = True
+                stop.requested = True
                 # 健康故障回收期间人工停止不能重新开始长时间业务等待。
                 if not health_failed:
                     assert process.stdin is not None
                     process.stdin.close()
                     try:
-                        process.wait(timeout=OUTER_SHUTDOWN_LIMIT_S)
-                    except (KeyboardInterrupt, subprocess.TimeoutExpired):
-                        tree.terminate()
-                        process.wait(timeout=5)
+                        stop.wait_for_exit(process, OUTER_SHUTDOWN_LIMIT_S)
+                    except KeyboardInterrupt:
+                        stop.force = True
             budget.ended()
         finally:
             if process.stdin is not None and not process.stdin.closed:
@@ -1346,11 +1413,15 @@ def _run_service(command: list[str], *, env: dict[str, str], cwd: str) -> int:
                         break
                     except KeyboardInterrupt:
                         manual_stop = True
+            if relay is not None and relay.ident is not None:
+                relay.join(timeout=2)
+                if relay.is_alive():
+                    raise RuntimeError("服务输出转发线程未退出")
         code = process.returncode
         if code == MANUAL_STOP_FAILED_EXIT:
             print("[ERROR] 人工关闭期间后台收尾失败，已停止自动恢复，请检查服务日志。")
             return 1
-        if manual_stop:
+        if manual_stop or stop.requested:
             return code if code is not None and code >= 0 else 130
         if health_failed and code == 0:
             code = 1
@@ -1365,7 +1436,10 @@ def _run_service(command: list[str], *, env: dict[str, str], cwd: str) -> int:
             return code if code is not None and code > 0 else 1
         print(f"[WARNING] 服务异常退出，{delay:g} 秒后恢复，第 {budget.failures} 次。")
         try:
-            time.sleep(delay)
+            while delay > 0 and not stop.requested:
+                interval = min(delay, 1.0)
+                time.sleep(interval)
+                delay -= interval
         except KeyboardInterrupt:
             return 130
 
@@ -1514,11 +1588,11 @@ def _run_launcher(args: argparse.Namespace) -> int:
         print()
 
         env = _python_environment()
-        bin_dir = app_root / "bin"
-        if (bin_dir / "ffmpeg.exe").exists():
-            env["FFMPEG_PATH"] = str(bin_dir / "ffmpeg.exe")
-            env["FFPROBE_PATH"] = str(bin_dir / "ffprobe.exe")
-            env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+        for key, program in _media_tools(app_root, env).items():
+            if program is None:
+                print(f"[WARN] 未找到媒体工具，请检查 {key}、bin 目录和 PATH。")
+            else:
+                env[key] = str(program)
 
         env["BLC_PORTABLE"] = "1"
         env[APP_ROOT_ENV] = str(app_root)

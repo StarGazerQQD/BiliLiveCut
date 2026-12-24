@@ -10,6 +10,9 @@
 
 from __future__ import annotations
 
+import ast
+import inspect
+
 import pytest
 
 # ═══════════════════════════════════════════════════════════
@@ -319,6 +322,15 @@ class TestMemeCount:
 # ══════════════════════════════════════════════════════════
 # speedups_round2.py — cluster / danmaku / srt
 # ══════════════════════════════════════════════════════════
+
+
+def test_reference_implementations_do_not_import_dispatcher() -> None:
+    for module in (fb, fb2):
+        for node in ast.walk(ast.parse(inspect.getsource(module))):
+            if isinstance(node, ast.ImportFrom):
+                assert "dispatcher" not in (node.module or "").split(".")
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                assert all("dispatcher" not in alias.name.split(".") for alias in node.names)
 
 
 class TestClusterSimilarityMatrix:

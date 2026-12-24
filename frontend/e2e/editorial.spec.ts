@@ -416,6 +416,54 @@ test("keeps a reviewer's source coordinates separate from the candidate preview"
   await expect(preview).toHaveJSProperty("currentTime", 0);
 });
 
+test("知识库链接按已提交的范围、时间和页码恢复，清空后不沿用旧场次", async ({
+  page,
+}) => {
+  await basicRoutes(page);
+  const searches: URLSearchParams[] = [];
+  await page.route("**/api/knowledge?**", (route) => {
+    searches.push(new URL(route.request().url()).searchParams);
+    return route.fulfill({ json: { total: 51, items: [] } });
+  });
+  await page.route("**/api/knowledge/accumulation", (route) =>
+    route.fulfill({ json: { enabled: false } }),
+  );
+  await page.goto(
+    "/knowledge?scope=session&session_id=7&offset=100&limit=1&entry=bad",
+  );
+  await expect(page.getByLabel("参考场次编号")).toHaveValue("7");
+  await page.getByLabel("检索范围").selectOption("room");
+  await page.getByLabel("参考场次编号").fill("17");
+  await page.getByLabel("搜索知识").fill("赛制");
+  await page.getByLabel("有效时点").fill("2026-01-02T10:22");
+  await page.getByRole("button", { name: "查询", exact: true }).click();
+  await page.getByRole("button", { name: "下一页" }).click();
+  await expect(page).toHaveURL(/page=2/);
+  const address = new URL(page.url());
+  expect(address.searchParams.get("scope")).toBe("room");
+  expect(address.searchParams.get("session_id")).toBe("17");
+  expect(address.searchParams.get("q")).toBe("赛制");
+  await page.goto("/knowledge");
+  await page.goto(address.href);
+  await expect(page.getByLabel("检索范围")).toHaveValue("room");
+  await expect(page.getByLabel("参考场次编号")).toHaveValue("17");
+  await expect(page.getByLabel("有效时点")).toHaveValue(/^2026-01-02T10:22/);
+  await expect(page.getByRole("button", { name: "上一页" })).toBeEnabled();
+  expect(searches.at(-1)?.get("offset")).toBe("25");
+  expect(searches.at(-1)?.get("session_id")).toBe("17");
+  for (const params of searches) {
+    expect(params.getAll("limit")).toEqual(["25"]);
+    expect(params.getAll("offset")).toHaveLength(1);
+    expect(params.has("entry") || params.has("page")).toBe(false);
+  }
+  await page.getByLabel("检索范围").selectOption("");
+  await page.getByLabel("搜索知识").clear();
+  await page.getByLabel("有效时点").clear();
+  await page.getByRole("button", { name: "查询", exact: true }).click();
+  await expect(page).toHaveURL(/\/knowledge$/);
+  await expect(page.getByRole("button", { name: "上一页" })).toBeDisabled();
+});
+
 test("从本场知识纠正进入重评、候选草稿和导出，再返回原记录", async ({
   page,
 }) => {
@@ -579,6 +627,9 @@ test("从本场知识纠正进入重评、候选草稿和导出，再返回原�
   await page.getByLabel("搜索知识").fill("赛制");
   await page.getByRole("button", { name: "查询", exact: true }).click();
   await page.getByRole("button", { name: /赛制依据.*初步解释/ }).click();
+  await expect(page).toHaveURL(new RegExp("entry=" + entry));
+  await page.reload();
+  await expect(page.getByLabel("搜索知识")).toHaveValue("赛制");
   await page.getByRole("button", { name: "纠正内容" }).click();
   await page.getByLabel("修订内容").fill("已核对比赛规则");
   await page.getByRole("button", { name: "保存纠正" }).click();

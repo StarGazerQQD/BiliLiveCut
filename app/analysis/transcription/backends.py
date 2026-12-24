@@ -219,6 +219,8 @@ class FunASRBackend:
         memory_audio: NormalizedAudioBuffer | None = None,
     ) -> list[EmotionEvent]:
         """从识别窗口的原生标签提取事件，优先复用零落盘内存音频缓冲区。"""
+        from app.analysis.transcription.local_audio import frame_input, sample_windows
+
         if memory_audio is not None:
             samples = memory_audio.samples
         else:
@@ -239,14 +241,10 @@ class FunASRBackend:
             "SURPRISED": "emotion:SURPRISED",
         }
         with model_pool.use("auxiliary", self.sensevoice_identity, self._load_sensevoice) as sv:
-            for start in range(0, len(samples), window):
-                stop = min(start + window, len(samples))
+            for start, stop in sample_windows(0, len(samples), window):
                 win_t0 = time.monotonic()
                 with measure_time("sensevoice_generate"):
-                    segment = samples[start:stop]
-                    response = sv.generate(
-                        input=segment if segment.flags.writeable else segment.copy(), language="auto"
-                    )
+                    response = sv.generate(input=frame_input(samples[start:stop]), language="auto")
                 win_elapsed = time.monotonic() - win_t0
                 if (
                     not isinstance(response, list)
@@ -320,6 +318,8 @@ class FunASRBackend:
 
         if not text and segments:
             text = "".join(segment.text for segment in segments)
+        if not text and "text" not in res:
+            raise ValueError("Nano 返回了无效的转写文本")
         words = _nano_words(res.get("timestamps"), text, start, end)
         for segment in segments:
             segment.words = [word for word in words if segment.start <= word.start and word.end <= segment.end]
@@ -367,6 +367,7 @@ class FunASRBackend:
         generate_kwargs: dict[str, object] = {
             "input": [audio_path if isinstance(audio_path, str) else torch.from_numpy(audio_path)],
             "cache": {},
+            "batch_size": 1,
             "batch_size_s": 0,
             "sentence_timestamp": True,
         }
@@ -421,6 +422,8 @@ class FunASRBackend:
 
         import torch
 
+        from app.analysis.transcription.local_audio import batch_memory_guard
+
         hotwords_list = [term.strip() for term in hotword.split(",") if term.strip()] if hotword else None
         tensors = [item if isinstance(item, str) else torch.from_numpy(item) for item, _s, _e in items]
         generate_kwargs: dict[str, object] = {
@@ -435,7 +438,7 @@ class FunASRBackend:
 
         t0 = time.time()
         with model_pool.use("primary", self.nano_identity, self._load_funasr) as model:
-            with measure_time("funasr_nano_generate"):
+            with batch_memory_guard(), measure_time("funasr_nano_generate"):
                 raw_result = model.generate(**generate_kwargs)
         elapsed = time.time() - t0
 

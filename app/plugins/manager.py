@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
+import importlib
 import inspect
 import json
 import math
 import re
-import stat
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from threading import Lock
 from types import ModuleType
@@ -22,8 +22,10 @@ from loguru import logger
 from pydantic import ValidationError
 
 from app.core import config
+from app.core.execution import run_sync
 from app.core.sanitize import safe_exception_summary, safe_exception_trace
 from app.core.settings_store import get_bool, get_setting, set_bool, set_setting
+from app.core.supervisor import remaining_shutdown
 from app.plugins.contracts import (
     PLUGIN_API_VERSION,
     BiliLiveCutPlugin,
@@ -41,6 +43,7 @@ from app.plugins.highlight import (
     HighlightScoringRequest,
     HighlightScoringResult,
 )
+from app.plugins.imports import PluginImports, redirected
 from app.plugins.live_source import LiveSource, SourceError
 from app.sources.registry import SourceRegistry, source_registry
 
@@ -71,11 +74,11 @@ class _PluginRecord:
     enabled: bool = False
     instance: BiliLiveCutPlugin | None = None
     schema: tuple[PluginSetting, ...] = ()
-    module_name: str | None = None
-    module_names: tuple[str, ...] = ()
+    imports: PluginImports | None = None
     error: str | None = None
     hook_lock: Lock = field(default_factory=Lock)
     running_hooks: int = 0
+    notify_drained: Callable[[], None] | None = None
     stopping: bool = False
 
     @contextmanager
@@ -90,6 +93,12 @@ class _PluginRecord:
         finally:
             with self.hook_lock:
                 self.running_hooks -= 1
+                if not self.running_hooks and self.notify_drained is not None:
+                    self.notify_drained()
+
+    @property
+    def module_name(self) -> str | None:
+        return self.imports.name if self.imports is not None else None
 
     @property
     def loaded(self) -> bool:
@@ -100,13 +109,6 @@ class _PluginRecord:
 class _Discovery:
     records: dict[str, _PluginRecord] = field(default_factory=dict)
     errors: list[dict[str, str]] = field(default_factory=list)
-
-
-def _redirected(path: Path) -> bool:
-    metadata = path.lstat()
-    return stat.S_ISLNK(metadata.st_mode) or bool(
-        getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-    )
 
 
 class PluginManager:
@@ -129,7 +131,7 @@ class PluginManager:
 
     async def start(self) -> None:
         """创建目录、发现插件并恢复持久化启用状态。"""
-        self.root.mkdir(parents=True, exist_ok=True)
+        await run_sync(lambda: self.root.mkdir(parents=True, exist_ok=True))
         self._started = True
         await self.refresh()
 
@@ -149,10 +151,10 @@ class PluginManager:
                     iter(failures.values())
                 )
 
-    async def refresh(self) -> list[dict[str, object]]:
+    async def refresh(self, *, activate: bool = True) -> list[dict[str, object]]:
         """重新扫描目录，并按已保存状态装载新出现的插件。"""
         async with self._lock:
-            discovery = self._discover()
+            discovery = await run_sync(self._discover)
             previous = self._records
             merged: dict[str, _PluginRecord] = {}
 
@@ -182,15 +184,14 @@ class PluginManager:
                     continue
                 old = previous.get(plugin_id)
                 if old is not None and old.manifest == record.manifest and old.directory == record.directory:
-                    old.enabled = self._enabled_setting(plugin_id)
+                    old.enabled = record.enabled
                     merged[plugin_id] = old
                 else:
-                    record.enabled = self._enabled_setting(plugin_id)
                     merged[plugin_id] = record
 
             self._records = merged
             self._scan_errors = discovery.errors
-            if self._started:
+            if self._started and activate:
                 for record in self._records.values():
                     if record.enabled and not record.loaded:
                         try:
@@ -202,7 +203,9 @@ class PluginManager:
 
     async def set_enabled(self, plugin_id: str, enabled: bool) -> dict[str, object]:
         """显式启用或停用插件，并持久化用户选择。"""
-        await self.refresh()
+        # 停用已登记的实例时立即阻止新钩子进入，不等待磁盘扫描和配置读取。
+        if enabled or plugin_id not in self._records:
+            await self.refresh(activate=False)
         async with self._lock:
             record = self._require_record(plugin_id)
             if enabled:
@@ -210,17 +213,27 @@ class PluginManager:
                     try:
                         await self._activate(record)
                     except PluginError:
-                        set_bool(self._enabled_key(plugin_id), False)
-                        record.enabled = False
+                        await run_sync(partial(self._persist_enabled, record, False))
                         raise
-                set_bool(self._enabled_key(plugin_id), True)
-                record.enabled = True
-            else:
-                if record.loaded:
-                    await self._deactivate(record)
-                set_bool(self._enabled_key(plugin_id), False)
-                record.enabled = False
+            elif record.loaded:
+                await self._deactivate(record)
+            await run_sync(partial(self._persist_enabled, record, enabled))
             return self._serialize_record(record)
+
+    def _persist_enabled(self, record: _PluginRecord, enabled: bool) -> None:
+        # 请求取消时 run_sync 仍等待这两步一起完成，避免内存开关与持久化结果分离。
+        set_bool(self._enabled_key(record.manifest.id), enabled)
+        record.enabled = enabled
+
+    async def read_settings(self, plugin_id: str) -> dict[str, object]:
+        """读取设置期间保持插件实例与字段定义稳定。"""
+        async with self._lock:
+            return await run_sync(partial(self.settings_payload, plugin_id))
+
+    async def save_settings(self, plugin_id: str, values: dict[str, object]) -> dict[str, object]:
+        """串行执行设置校验、持久化和回读，避免与启停交错。"""
+        async with self._lock:
+            return await run_sync(partial(self.update_settings, plugin_id, values))
 
     def list_payload(self) -> dict[str, object]:
         """返回 UI 可消费的插件与扫描错误。"""
@@ -345,17 +358,19 @@ class PluginManager:
             if isinstance(manifest, str):
                 result.errors.append({"directory": directory.name, "error": manifest})
             elif manifest is not None:
-                result.records[manifest.id] = _PluginRecord(manifest=manifest, directory=directory)
+                result.records[manifest.id] = _PluginRecord(
+                    manifest=manifest, directory=directory, enabled=self._enabled_setting(manifest.id)
+                )
         return result
 
     @staticmethod
     def _read_manifest(directory: Path, root: Path) -> PluginManifest | str | None:
         """返回清单或可公开的检查提示，跳过没有常规清单文件的目录。"""
         try:
-            if _redirected(directory) or directory.resolve(strict=True).parent != root:
+            if redirected(directory) or directory.resolve(strict=True).parent != root:
                 return "插件目录不能使用符号链接或目录联接"
             manifest_path = directory / "plugin.json"
-            if not manifest_path.is_file() or _redirected(manifest_path):
+            if not manifest_path.is_file() or redirected(manifest_path):
                 return None
             if manifest_path.stat().st_size > _MAX_MANIFEST_BYTES:
                 return "plugin.json 超过 64 KiB"
@@ -389,8 +404,6 @@ class PluginManager:
         return manifest
 
     async def _activate(self, record: _PluginRecord) -> None:
-        module_name: str | None = None
-        module_names: tuple[str, ...] = ()
         instance: BiliLiveCutPlugin | None = None
         pending_sources: list[LiveSource] = []
         accepting_sources = True
@@ -401,7 +414,7 @@ class PluginManager:
             pending_sources.append(source)
 
         try:
-            instance, module_name, module_names = self._load_instance(record)
+            instance = self._load_instance(record)
             self._validate_capabilities(record, instance)
             schema = self._validate_schema(instance.settings_schema)
             outcome = instance.on_enable(self._context(record, register_source))
@@ -414,8 +427,6 @@ class PluginManager:
                 record.stopping = False
                 record.instance = instance
             record.schema = schema
-            record.module_name = module_name
-            record.module_names = module_names
             record.error = None
             logger.info("插件已启用: {} {}", record.manifest.id, record.manifest.version)
         except (Exception, asyncio.CancelledError) as exc:
@@ -454,9 +465,7 @@ class PluginManager:
                 record.manifest.version,
                 safe_exception_trace(exc, trusted_message=False),
             )
-            self._unload_modules(record.directory)
-            record.module_name = None
-            record.module_names = ()
+            self._unload_record(record)
             if isinstance(exc, asyncio.CancelledError):
                 raise
             if isinstance(exc, PluginError):
@@ -465,24 +474,36 @@ class PluginManager:
             raise PluginStateError(f"插件 {record.manifest.id} 启用失败: {detail}") from exc
 
     async def _deactivate(self, record: _PluginRecord) -> None:
+        loop = asyncio.get_running_loop()
+        drained = asyncio.Event()
         with record.hook_lock:
-            if record.running_hooks:
-                raise PluginStateError("插件仍在执行同步钩子，请稍后重试停用")
             record.stopping = True
             instance = record.instance
+            if record.running_hooks:
+                record.notify_drained = lambda: loop.call_soon_threadsafe(drained.set)
+            else:
+                drained.set()
         try:
+            if not drained.is_set():
+                budget = remaining_shutdown(config.settings.worker_shutdown_timeout_seconds)
+                await asyncio.wait_for(drained.wait(), timeout=budget)
             await self.sources.unregister_owner(record.manifest.id)
         except (SourceError, TimeoutError) as exc:
             with record.hook_lock:
                 record.stopping = False
-            record.error = "直播源尚未完成收尾，插件模块保留，请重试停用"
+            subject = "直播源" if drained.is_set() else "同步钩子"
+            record.error = f"{subject}尚未完成收尾，插件模块保留，请重试停用"
             raise PluginStateError(record.error) from exc
         except asyncio.CancelledError:
             with record.hook_lock:
                 record.stopping = False
             raise
+        finally:
+            with record.hook_lock:
+                record.notify_drained = None
         with record.hook_lock:
             record.instance = None
+            record.error = None
         record.schema = ()
         try:
             if instance is not None:
@@ -495,19 +516,26 @@ class PluginManager:
                 "插件 {} 停用钩子失败: {}", record.manifest.id, safe_exception_trace(exc, trusted_message=False)
             )
         finally:
-            self._unload_modules(record.directory)
-            record.module_name = None
-            record.module_names = ()
+            self._unload_record(record)
 
-    def _load_instance(self, record: _PluginRecord) -> tuple[BiliLiveCutPlugin, str, tuple[str, ...]]:
+    def _unload_record(self, record: _PluginRecord) -> None:
+        if record.imports is not None:
+            registered = record.imports in sys.meta_path
+            record.imports.close()
+            record.imports = None
+            # 兼容插件通过自有搜索路径加载的旧式共享命名空间。
+            if registered:
+                self._unload_modules(record.directory)
+
+    def _load_instance(self, record: _PluginRecord) -> BiliLiveCutPlugin:
         relative_path, _, symbol = record.manifest.entrypoint.partition(":")
         root = record.directory
-        if _redirected(root) or root.resolve(strict=True).parent != self.root:
+        if redirected(root) or root.resolve(strict=True).parent != self.root:
             raise PluginValidationError("插件目录已重定向")
         candidate = root
         for part in Path(relative_path).parts:
             candidate = candidate / part
-            if _redirected(candidate):
+            if redirected(candidate):
                 raise PluginValidationError("插件入口不能使用符号链接或目录联接")
         module_path = candidate.resolve(strict=True)
         try:
@@ -521,34 +549,13 @@ class PluginManager:
         # 标识必须以字母开头，额外的前导下划线将两种命名空间分开。
         suffix = "_" + plugin_id.encode("ascii").hex() if "_" in plugin_id else plugin_id.replace("-", "_")
         module_name = f"_bililivecut_plugin_{suffix}"
-        spec = importlib.util.spec_from_file_location(module_name, module_path)
-        if spec is None or spec.loader is None:
-            raise PluginValidationError("无法创建插件模块加载器")
-        module = importlib.util.module_from_spec(spec)
-        previous_modules = set(sys.modules)
-        sys.modules[module_name] = module
-        root_entry = str(root)
-        sys.path.insert(0, root_entry)
-        try:
-            self._execute_module(spec.loader, module)
-            factory = getattr(module, symbol)
-            instance = factory()
-        except Exception:
-            self._unload_modules(root)
-            raise
-        finally:
-            if sys.path and sys.path[0] == root_entry:
-                sys.path.pop(0)
-            else:
-                try:
-                    sys.path.remove(root_entry)
-                except ValueError:
-                    pass
-        module_names = self._module_names_from_root(root, previous_modules)
+        record.imports = PluginImports(module_name, root)
+        module = record.imports.load(module_path)
+        factory = getattr(module, symbol)
+        instance = factory()
         if not isinstance(instance, BiliLiveCutPlugin):
-            self._unload_modules(record.directory)
             raise PluginValidationError("入口对象不满足 BiliLiveCutPlugin 契约")
-        return cast(BiliLiveCutPlugin, instance), module_name, module_names
+        return cast(BiliLiveCutPlugin, instance)
 
     @staticmethod
     def _module_names_from_root(root: Path, previous_modules: set[str]) -> tuple[str, ...]:
@@ -584,7 +591,7 @@ class PluginManager:
     @classmethod
     def _unload_modules(cls, root: Path) -> None:
         """清除插件生命周期内加载的全部本地模块及其字节码缓存。"""
-        if root.exists() and (_redirected(root) or root.resolve() != root.absolute()):
+        if root.exists() and (redirected(root) or root.resolve() != root.absolute()):
             logger.warning("插件目录已重定向，跳过模块及缓存清理 {}", root.name)
             return
         root = root.resolve()
@@ -624,13 +631,6 @@ class PluginManager:
         )
         if conflict is not None:
             raise PluginStateError(f"高光评分提供者已启用: {conflict}")
-
-    @staticmethod
-    def _execute_module(loader: object, module: ModuleType) -> None:
-        exec_module = getattr(loader, "exec_module", None)
-        if not callable(exec_module):
-            raise PluginValidationError("插件模块加载器不支持 exec_module")
-        exec_module(module)
 
     @staticmethod
     def _validate_schema(raw_schema: object) -> tuple[PluginSetting, ...]:

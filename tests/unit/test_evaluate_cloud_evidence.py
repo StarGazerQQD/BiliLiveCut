@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import subprocess
 from contextlib import closing
 from pathlib import Path
 
@@ -10,9 +11,26 @@ import httpx
 import pytest
 
 from app.analysis.llm_providers import active_providers
+from app.core.config import settings
 from app.models.configuration import save_model_configuration
-from scripts.evaluate_cloud_evidence import compare, fixture, reserve, summary
+from scripts.evaluate_cloud_evidence import COLORS, _color_card, compare, fixture, reserve, summary
 from tests.integration.test_structured_llm import catalog, response
+
+
+def test_evaluation_color_cards_preserve_every_rgb_pixel() -> None:
+    pixels = [bytes(rgb) for rgb in ((255, 0, 0), (0, 0, 255), (0, 128, 0), (255, 255, 0))]
+    for color, rgb in zip(COLORS, pixels, strict=True):
+        png = _color_card(color)
+        decoded = subprocess.run(
+            [settings.ffmpeg_path, "-v", "error", "-i", "pipe:0", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"],
+            input=png,
+            check=True,
+            capture_output=True,
+            timeout=10,
+        )
+        assert decoded.stdout == rgb * (128 * 128)
+    with pytest.raises(ValueError, match="色卡"):
+        _color_card("unknown")
 
 
 def test_ledger_preserves_uncertain_requests_and_rejects_changed_input(tmp_path: Path) -> None:
@@ -31,11 +49,32 @@ def test_ledger_preserves_uncertain_requests_and_rejects_changed_input(tmp_path:
         assert report["groups"]["shared/text"]["estimated_usd_per_verified"] is None
 
 
+def test_missing_encoder_stops_vision_before_any_request(
+    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = catalog(base_url="https://api.deepseek.com")
+    config.routes[0].model = "deepseek-flash"
+    save_model_configuration(config)
+    route = active_providers("analysis")[0]
+    monkeypatch.setattr(settings, "ffmpeg_path", str(tmp_path / "missing-ffmpeg"))
+
+    async def unexpected_request(_transport: httpx.AsyncHTTPTransport, _request: httpx.Request) -> httpx.Response:
+        pytest.fail("色卡未准备好时不得发出请求")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", unexpected_request)
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE requests(label TEXT PRIMARY KEY,digest TEXT,result TEXT)")
+        with pytest.raises(FileNotFoundError):
+            asyncio.run(compare(db, route, 16, [0.1, 1.0, 2.0]))
+        assert summary(db)["reserved_requests"] == 0
+
+
 def test_real_sdk_benchmark_records_grounding_and_failed_requests_once(
     temp_db: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = catalog(base_url="https://api.deepseek.com")
     config.routes[0].model = "deepseek-pro"
+    monkeypatch.setattr(settings, "ffmpeg_path", "missing-ffmpeg-for-text-only")
     save_model_configuration(config)
     route = active_providers("analysis")[0]
     calls = []

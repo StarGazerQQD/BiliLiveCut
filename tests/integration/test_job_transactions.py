@@ -736,8 +736,17 @@ def test_collection_real_media_publication_checks_cancellation_and_inputs(
         variants = db.exec(select(ClipVariant)).all()
         assert len(variants) == int(published)
         assert db.get(Topic, topic_id).is_collection == published
+        assert len(db.exec(select(FinalClip)).all()) == len(candidate_ids) + int(published)
         if variants:
             assert state["result"]["variant_id"] == variants[0].id
+            clip = db.get(FinalClip, state["result"]["clip_id"])
+            assert clip.file_path == variants[0].file_path and clip.status == "reviewing"
+            assert (clip.width, clip.height, clip.duration_s) == (160, 90, variants[0].duration_s)
+            chapters = state["result"]["chapters"]
+            assert [entry["event_id"] for entry in chapters] == event_ids
+            assert chapters[0]["start_s"] == 0
+            first_card = publication_state == "auto_cards" or (titles and titles[0].strip())
+            assert chapters[1]["start_s"] == pytest.approx(4 if first_card else 2, abs=0.1)
         for candidate_id in candidate_ids:
-            assert db.get(HighlightCandidate, candidate_id).status == ("merged" if variants else "approved")
+            assert db.get(HighlightCandidate, candidate_id).status == "approved"
     assert source.stat().st_size > 0

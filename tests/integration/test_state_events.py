@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import multiprocessing
 import socket
 import sqlite3
@@ -80,6 +81,7 @@ def test_nested_transaction_notifications_follow_outer_commit(temp_db: None, bus
             raise RuntimeError("rollback")
     assert stream.read(cursor) == ()
     with get_session() as db:
+        assert db.get(AppSetting, "nested-rollback") is None
         db.add(AppSetting(key="outer", value="safe"))
         db.flush()
         with pytest.raises(RuntimeError, match="savepoint"):
@@ -104,6 +106,33 @@ def test_nested_transaction_notifications_follow_outer_commit(temp_db: None, bus
         assert stream.read(cursor) == ()
     assert len(stream.read(cursor)) == 1
     stream.close()
+
+
+def test_job_and_review_hints_only_include_general_state_for_mixed_writes(temp_db: None, bus: NotificationBus) -> None:
+    from datetime import UTC, datetime
+
+    from app.db.entities import HighlightCandidate
+    from app.db.job_store import register
+    from tests.integration.test_job_transactions import _job
+
+    admin = bus.subscribe("admin", "admin")
+    cursor = admin.resync().cursor
+    register(_job())
+    (notice,) = admin.read(cursor)
+    assert notice.topics == ("jobs",)
+    with get_session() as db:
+        now = datetime.now(UTC)
+        db.add(HighlightCandidate(session_id=1, start_ts=now, end_ts=now, peak_ts=now, dedup_hash="review-notice"))
+    (notice,) = admin.read(notice.cursor)
+    assert notice.topics == ("review",)
+    legacy = _job()
+    with get_session() as db:
+        db.add(AppSetting(key=f"web_job:{legacy['id']}", value=json.dumps(legacy)))
+        db.flush()
+        db.add(AppSetting(key="unrelated_setting", value="1"))
+    (notice,) = admin.read(notice.cursor)
+    assert notice.topics == ("jobs", "state")
+    admin.close()
 
 
 def test_failed_commit_and_foreign_jobs_do_not_notify_reviewers(temp_db: None, bus: NotificationBus) -> None:

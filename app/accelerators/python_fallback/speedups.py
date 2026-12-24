@@ -13,11 +13,20 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Iterable
 from typing import Any
 
 
-def _build_automaton(patterns: Sequence[str]) -> dict[str, Any]:
+def as_text(value: str | bytes) -> str:
+    """严格解码外部字节，保留原有字符串的所有码点。"""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bytes):
+        return value.decode("utf-8")
+    raise TypeError("expected str or bytes")
+
+
+def _build_automaton(patterns: Iterable[str | bytes]) -> dict[str, Any]:
     """构建纯 Python Aho-Corasick 自动机 (dict trie).
 
     :param patterns: 模式字符串序列。
@@ -26,7 +35,7 @@ def _build_automaton(patterns: Sequence[str]) -> dict[str, Any]:
     trie: list[dict[int, int]] = [{}]  # node index → {byte → child}
     outputs: list[list[str]] = [[]]  # node index → pattern list
 
-    for pat in patterns:
+    for pat in map(as_text, patterns):
         if pat == "":
             continue
         node = 0
@@ -61,25 +70,11 @@ def _build_automaton(patterns: Sequence[str]) -> dict[str, Any]:
             fail[child] = trie[f].get(c, 0) if f != -1 else 0
             outputs[child].extend(outputs[fail[child]])
 
-    # 修改 trie 使得缺失边指向 next(fail)
-    for node_idx in range(len(trie)):
-        for c in range(256):
-            if c not in trie[node_idx]:
-                f = fail[node_idx] if node_idx > 0 else 0
-                if node_idx == 0:
-                    trie[node_idx][c] = 0
-                elif f != -1 and c in trie[f]:
-                    trie[node_idx][c] = trie[f][c]
-                else:
-                    n2 = fail[node_idx]
-                    while n2 > 0 and c not in trie[n2]:
-                        n2 = fail[n2]
-                    trie[node_idx][c] = trie[n2].get(c, 0)
-
+    # 两种搜索都沿失败链接查找缺失边，仅保留真实前缀，避免为每个节点展开 256 项。
     return {"trie": trie, "fail": fail, "outputs": outputs}
 
 
-def fast_ahocorasick_build(patterns: Sequence[str]) -> Any:
+def fast_ahocorasick_build(patterns: Iterable[str | bytes]) -> dict[str, Any]:
     """构建 Aho-Corasick 自动机 (与 C 扩展 API 兼容,返回 dict).
 
     :param patterns: 模式字符串序列。
@@ -88,7 +83,7 @@ def fast_ahocorasick_build(patterns: Sequence[str]) -> Any:
     return _build_automaton(patterns)
 
 
-def fast_ahocorasick_search(automaton: dict, text: str) -> list[str]:
+def fast_ahocorasick_search(automaton: dict[str, Any], text: str | bytes) -> list[str]:
     """用自动机搜索文本,返回所有命中的模式。与 C 扩展行为一致。
 
     :param automaton: 自动机。
@@ -100,7 +95,7 @@ def fast_ahocorasick_search(automaton: dict, text: str) -> list[str]:
     fail = automaton["fail"]
     results: list[str] = []
     node = 0
-    for ch in text:
+    for ch in as_text(text):
         cb = ord(ch)
         # Follow failure links for characters not in trie (matching C extension behavior)
         while node != 0 and cb not in trie[node]:
@@ -111,7 +106,7 @@ def fast_ahocorasick_search(automaton: dict, text: str) -> list[str]:
     return results
 
 
-def fast_aho_has_match(automaton: dict, text: str) -> bool:
+def fast_aho_has_match(automaton: dict[str, Any], text: str | bytes) -> bool:
     """快速判断是否有模式匹配 (有则提前终止)。
 
     :param automaton: 自动机。
@@ -122,7 +117,7 @@ def fast_aho_has_match(automaton: dict, text: str) -> bool:
     outputs = automaton["outputs"]
     fail = automaton["fail"]
     node = 0
-    for ch in text:
+    for ch in as_text(text):
         cb = ord(ch)
         while node != 0 and cb not in trie[node]:
             node = fail[node] if node > 0 else 0
@@ -132,12 +127,13 @@ def fast_aho_has_match(automaton: dict, text: str) -> bool:
     return False
 
 
-def fast_char_bigrams(text: str) -> list[str]:
+def fast_char_bigrams(text: str | bytes) -> list[str]:
     """字符级 bigram 提取 (跳过空白)。
 
     :param text: 输入文本。
     :returns: bigram 字符串列表。
     """
+    text = as_text(text)
     if len(text) < 2:
         return [text] if text else []
     chars = [ch for ch in text if ch > " "]
@@ -181,29 +177,30 @@ def fast_cosine_similarity(vec_a: dict[str, float], vec_b: dict[str, float]) -> 
     return max(-1.0, min(sim, 1.0))
 
 
-def fast_match_keywords(text: str, patterns: tuple[str, ...]) -> list[str]:
+def fast_match_keywords(text: str | bytes, patterns: Iterable[str | bytes]) -> list[str]:
     """一次性构建 + 扫描,返回命中的关键词列表。
 
     :param text: 文本。
-    :param patterns: 关键词元组。
+    :param patterns: 可迭代的关键词。
     :returns: 命中关键词列表。
     """
-    if not patterns or not text:
+    text = as_text(text)
+    if not text:
         return []
     am = _build_automaton(patterns)
     return fast_ahocorasick_search(am, text)
 
 
-def fast_meme_count(texts: list[str], memes: tuple[str, ...]) -> int:
+def fast_meme_count(texts: Iterable[str | bytes], memes: Iterable[str | bytes]) -> int:
     """统计弹幕列表中命中梗词的条数。
 
     :param texts: 弹幕文本列表。
-    :param memes: 梗词元组。
+    :param memes: 可迭代的梗词。
     :returns: 命中条数。
     """
-    if not memes or not texts:
-        return 0
     am = _build_automaton(memes)
+    if len(am["trie"]) == 1:
+        return 0
     count = 0
     for t in texts:
         if fast_aho_has_match(am, t):

@@ -136,7 +136,7 @@ class TestAtomicInstall:
             ok, _ = check_installed_models(Path(tmpdir) / "nonexistent")
             assert not ok
 
-    @pytest.mark.parametrize("locked", ["backup", "activation", "rollback"])
+    @pytest.mark.parametrize("locked", ["staging", "backup", "activation", "rollback"])
     def test_lock_failure_preserves_installed_engine(
         self, tmp_path: Path, monkeypatch: MonkeyPatch, locked: str
     ) -> None:
@@ -150,13 +150,19 @@ class TestAtomicInstall:
         replace = os.replace
 
         def locked_replace(src: Path, dst: Path) -> None:
+            if locked == "staging" and Path(src) == source:
+                raise PermissionError(13, "engine locked", str(src))
             if (locked == "backup" and src == target) or (
-                locked != "backup" and dst == target and (".incoming-" in src.name or locked == "rollback")
+                locked in {"activation", "rollback"}
+                and dst == target
+                and (".incoming-" in src.name or locked == "rollback")
             ):
                 raise PermissionError(13, "engine locked", str(src))
             replace(src, dst)
 
         monkeypatch.setattr(os, "replace", locked_replace)
+        if locked == "staging":
+            monkeypatch.setattr(os, "rename", locked_replace)
         with pytest.raises(PermissionError, match="engine locked"):
             install_engine_from_staging(tmp_path, "funasr_nano", source)
         if locked != "rollback":

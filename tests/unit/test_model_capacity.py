@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 
 import pytest
@@ -61,6 +62,9 @@ def test_default_https_port_and_case_preserve_official_model_cap() -> None:
     ("endpoint", "model", "expected"),
     [
         ("https://api.deepseek.com", "deepseek-flash", 393216),
+        ("https://api.deepseek.com/v1", "deepseek-v4-pro", 393216),
+        ("https://api.openai.com/v1", "gpt-4o", 16384),
+        ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-max-2025-01-25", 8192),
         ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", 32768),
         ("https://api.minimax.cn/v1", "MiniMax-M3.1-Flash", 524288),
         ("https://api.xiaomimimo.com/v1", "mimo-v2.6-pro", 131072),
@@ -81,11 +85,39 @@ def test_shared_context_accounts_for_multibyte_messages_and_full_response_schema
     assert output_budget(provider, 1048576, messages, schema) < output_budget(provider, 1048576, messages)
 
 
-def test_custom_capacity_preserves_old_defaults_and_allows_large_explicit_limits() -> None:
+def test_inline_frames_count_once_each_without_discounting_text_remote_urls_or_schema() -> None:
     provider = route()
-    assert output_budget(provider, DEFAULT_OUTPUT_TOKENS, []) == 65536
+    prefix = "data:image/jpeg;base64,"
+    data = base64.b64encode(bytes(262144)).decode("ascii")
+    frame = {"type": "image_url", "image_url": {"url": prefix + data, "detail": "low"}}
+    text = {"type": "text", "text": "保留正文 " + prefix + data[:200]}
+    remote = {"type": "image_url", "image_url": {"url": "https://example.invalid/frame.jpg"}}
+    messages = [{"role": "user", "content": [text, frame, remote, frame]}]
+    schema = {"type": "json_schema", "json_schema": {"description": prefix + data[:300]}}
+    compact = {"type": "image_url", "image_url": {"url": prefix, "detail": "low"}}
+    expected = [{"role": "user", "content": [text, compact, remote, compact]}]
+    size = len(json.dumps([expected, schema], ensure_ascii=False, separators=(",", ":")).encode()) + 512 + 2 * 1536
+    original = json.dumps(messages)
+    provider.context_window_tokens = 128000
+    provider.max_input_tokens = size
+    assert output_budget(provider, 4096, messages, schema) == 4096
+    provider.context_window_tokens = size + 128
+    assert output_budget(provider, 4096, messages, schema) == 128
+    provider.max_input_tokens = size - 1
+    with pytest.raises(ModelCapacityError, match="超过输入限制"):
+        output_budget(provider, 4096, messages, schema)
+    assert json.dumps(messages) == original
+
+
+def test_custom_capacity_bounds_automatic_output_and_allows_large_explicit_limits() -> None:
+    provider = route()
+    assert output_budget(provider, DEFAULT_OUTPUT_TOKENS, []) == 4096
+    assert output_budget(provider, 128, []) == 128
     before = capacity_identity(provider)
     provider.max_output_tokens = 800000
+    assert capacity_identity(provider)["policy"] != before["policy"]
+    official = route("https://api.openai.com/v1", "gpt-4o")
+    assert capacity_identity(provider)["policy"] == capacity_identity(official)["policy"]
     assert output_budget(provider, DEFAULT_OUTPUT_TOKENS, []) == 800000
     provider.context_window_tokens = 1048576
     provider.max_input_tokens = 800000

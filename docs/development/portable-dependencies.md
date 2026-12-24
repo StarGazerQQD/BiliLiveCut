@@ -37,6 +37,10 @@
 
 ## 重新加入运行依赖
 
+当前开发环境已移除 Pillow 13.0.0。单张封面诊断和评测色卡使用项目已有的 FFmpeg 与 ffprobe。色卡仍为 128×128 RGB 图片，PNG 编码字节可能改变，重新进行云端对照时请使用新评测记录，保留旧记录。若后续需要 Pillow，请先核查安全公告和实际用途。
+
+`python scripts/audit_portable_runtime_locks.py` 默认依次检查两份 Windows CPU 锁、四份 CUDA 锁及 Docker 的 CPU 和系统锁。公告查询仅对 torch 和 torchaudio 的 `+cpu`、`+cu126`、`+cu130` 使用公开版本号。安装仍校验原始 wheel 与摘要。未知后缀、同包多版本或报告缺项都会使检查失败。
+
 1. 确认真实调用方和导入名。若源码、Docker 或插件也依赖该包，同步维护对应的 `pyproject.toml` 依赖组或插件声明。项目使用 uv 管理的依赖发生变化时执行 `uv lock`。
 2. 在 `packaging/portable/locks/requirements-runtime.in` 添加经核查的精确版本。仅在缺少合适的官方 wheel 时，维护 `bootstrap-wheels.json` 中的源码和构建摘要。禁止直接改写生成锁或在用户的 `.venv` 中手工补装。
 3. 在仓库根目录、按[Portable 构建](../../packaging/portable/README.md)准备的环境运行以下命令。新包尚未列入旧锁时，生成器的 `--upgrade-package` 不适用。

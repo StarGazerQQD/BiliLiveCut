@@ -133,7 +133,7 @@ def cmd_check(
 @click.option(
     "--pipeline/--no-pipeline",
     default=None,
-    help="覆盖录制实时转写/高光分析默认值；未指定时读取运行时开关或 RECORDING_PIPELINE_ENABLED",
+    help="启用时启动共享任务队列，处理录制分析和已有待办任务。默认读取运行时开关或 RECORDING_PIPELINE_ENABLED",
     show_default=True,
 )
 @click.option(
@@ -154,32 +154,85 @@ def cmd_record(
     :param pipeline: 是否在录制同时启用转写+高光分析流水线；``None`` 使用全局默认值。
     :param produce: 是否在产生候选后自动切片与生成文案。
     """
-    from app.plugins.live_source import SourceError, SourceUnavailable
-    from app.plugins.runtime import plugin_runtime
+    from app.core import settings_store
+    from app.core.supervisor import Service, Supervisor
+    from app.db.service_ownership import ServiceOwnership
+    from app.db.session import engine
+    from app.pipeline.lifecycle import shutdown_event
+    from app.plugins.live_source import SourceError, SourceRoom, SourceUnavailable
+    from app.plugins.runtime import plugin_manager
+    from app.recording import intents
+    from app.recording.settlement import RecordingSettlement, settle_exited_recording
     from app.sources.registry import source_registry
     from app.sources.rooms import room_is_removed, room_source
+    from app.web.services.rooms import finalize_recording_requests
+    from config.launcher_settings import runtime_app_root
 
-    async def execute() -> None:
-        async with plugin_runtime():
-            from app.core import settings_store
+    def authorized_source() -> SourceRoom:
+        with get_session() as db:
+            room = db.get(LiveRoom, db_id)
+            if room is None or room_is_removed(db, db_id):
+                raise click.ClickException(f"未找到 db_id={db_id} 的直播间。")
+            if settings.require_authorization and not room.authorized:
+                raise click.ClickException("该直播间未确认授权，拒绝录制。")
+            return room_source(room, db)
 
-            pipeline_enabled = settings_store.recording_pipeline_enabled() if pipeline is None else pipeline
-            if produce and not pipeline_enabled:
-                console.print("[red]--produce 必须与 --pipeline 一起使用。[/red]")
-                raise click.exceptions.Exit(code=1)
+    async def execute(ownership: ServiceOwnership) -> None:
+        pipeline_enabled = await run_sync(settings_store.recording_pipeline_enabled) if pipeline is None else pipeline
+        if produce and not pipeline_enabled:
+            console.print("[red]--produce 必须与 --pipeline 一起使用。[/red]")
+            raise click.exceptions.Exit(code=1)
+        identity = await run_sync(authorized_source)
+        settlement = RecordingSettlement(finalize_recording_requests)
+        recorder: Recorder | None = None
 
+        def prepare_room() -> None:
+            if not source_registry.available(identity.platform):
+                raise SourceUnavailable("来源不可用，请安装并启用对应直播源插件")
             with get_session() as db:
                 room = db.get(LiveRoom, db_id)
                 if room is None or room_is_removed(db, db_id):
-                    console.print(f"[red]未找到 db_id={db_id} 的直播间。[/red]")
-                    raise click.exceptions.Exit(code=1)
+                    raise SourceUnavailable("直播间已移除，未开始新的录制")
                 if settings.require_authorization and not room.authorized:
-                    console.print("[red]该直播间未确认授权,拒绝录制。[/red]")
-                    raise click.exceptions.Exit(code=1)
-                identity = room_source(room, db)
-                if not source_registry.available(identity.platform):
-                    raise SourceUnavailable("来源不可用，请安装并启用对应直播源插件")
+                    raise SourceUnavailable("直播间授权已撤回，未开始新的录制")
+                if room_source(room, db) != identity:
+                    raise SourceUnavailable("直播来源已改变，未开始新的录制")
+                # 只同步流水线读到的自动化配置，保留房间原有开关。
+                if pipeline_enabled:
+                    room.auto_analyze = True
+                    if produce:
+                        room.auto_render = True
+                    db.add(room)
 
+        def settle_session(session_id: int) -> None:
+            with get_session() as db:
+                execution = intents.load_execution(db, session_id)
+            if execution is not None and not execution.settled:
+                settle_exited_recording(execution, finalize_recording_requests)
+
+        async def finish_recording() -> None:
+            await settlement.stop()
+            if recorder is not None and recorder.session_id is not None:
+                await run_sync(partial(settle_session, recorder.session_id))
+
+        shutdown_event.clear()
+        services = [
+            Service("plugins", plugin_manager.start, plugin_manager.stop),
+            Service("recording_settlement", settlement.start, finish_recording, settlement.request_stop),
+            Service("recording_configuration", partial(run_sync, prepare_room)),
+        ]
+        if pipeline_enabled:
+            from app.analysis.llm import close_clients
+            from app.pipeline.task_worker import get_worker
+
+            worker = get_worker()
+            services.insert(0, Service("model_connections", stop=partial(run_sync, close_clients)))
+            services.append(Service("worker", worker.start, worker.stop, worker.request_stop))
+        supervisor = Supervisor(
+            services, shutdown_event.set, shutdown_timeout_s=lambda: settings.worker_shutdown_timeout_seconds
+        )
+        ownership.supervisor = supervisor
+        async with supervisor.running():
             on_segment = None
             if pipeline_enabled:
                 from app.pipeline.orchestrator import make_pipeline_callback
@@ -195,15 +248,14 @@ def cmd_record(
                 from app.web.services.rooms import queue_recording_end
 
                 await run_sync(partial(queue_recording_end, session_id))
-                from app.core import settings_store
                 from app.core.osutil import open_path
                 from app.core.paths import clips_dir
 
-                if settings_store.upload_active():
+                if await run_sync(settings_store.upload_active):
                     return
                 path = str(clips_dir())
                 console.print(f"[green]本场录制已结束。切片处理结果可在此目录查看:[/green] {path}")
-                open_path(path)
+                await run_sync(partial(open_path, path))
 
             recorder = Recorder(
                 source_room=identity,
@@ -218,52 +270,21 @@ def cmd_record(
             except NotImplementedError:
                 pass  # Windows 下 asyncio.run 的取消进入 Recorder finally 完成收尾。
             console.print(f"开始录制 {identity.platform}:{identity.source_id}（按 Ctrl+C 停止）", markup=False)
-            from app.recording import intents
-            from app.recording.settlement import RecordingSettlement, settle_exited_recording
-            from app.web.services.rooms import finalize_recording_requests
-
-            settlement = RecordingSettlement(finalize_recording_requests)
-            activated = False
-            try:
-                await settlement.start()
-                with get_session() as db:
-                    room = db.get(LiveRoom, db_id)
-                    if room is None or room_is_removed(db, db_id):
-                        raise SourceUnavailable("直播间已移除，未开始新的录制")
-                    if settings.require_authorization and not room.authorized:
-                        raise SourceUnavailable("直播间授权已撤回，未开始新的录制")
-                    if room_source(room, db) != identity:
-                        raise SourceUnavailable("直播来源已改变，未开始新的录制")
-                    room.enabled = True
-                    # 旧场次收尾完成后才启用新请求，流水线继续读取房间级开关。
-                    if pipeline_enabled:
-                        room.auto_analyze = True
-                    if produce:
-                        room.auto_render = True
-                    db.add(room)
-                activated = True
-                await recorder.run()
-            finally:
-                try:
-                    await settlement.stop()
-                    if recorder.session_id is not None:
-                        with get_session() as db:
-                            execution = intents.load_execution(db, recorder.session_id)
-                        if execution is not None and not execution.settled:
-                            await run_sync(partial(settle_exited_recording, execution, finalize_recording_requests))
-                finally:
-                    if activated:
-                        with get_session() as db:
-                            room = db.get(LiveRoom, db_id)
-                            if room is not None:
-                                room.enabled = False
-                                db.add(room)
+            await recorder.run()
 
     try:
-        asyncio.run(execute())
+        try:
+            ownership = ServiceOwnership(runtime_app_root(), engine)
+        except TimeoutError as exc:
+            raise click.ClickException("已有实例占用应用目录或数据库，请先关闭该实例。") from exc
+        try:
+            _init_db()
+            asyncio.run(execute(ownership))
+        finally:
+            ownership.release()
     except KeyboardInterrupt:
         logger.info("已取消录制并完成收尾")
-    except click.exceptions.Exit:
+    except (click.ClickException, click.exceptions.Exit):
         raise
     except Exception as exc:
         # CLI 最外层录制边界：禁止 traceback locals 回显 FFmpeg 播放凭据。

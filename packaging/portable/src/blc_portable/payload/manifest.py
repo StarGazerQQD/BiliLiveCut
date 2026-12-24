@@ -12,13 +12,14 @@ Manifest 只描述 ZIP 内实际存在的文件，不包含未入包的文件。
 - engine_pack_api_version: Engine Pack 接口契约版本 (version.json engine_pack_schema)
 - model_set_version: 模型锁版本 (version.json model_lock_schema)
 - target_platform: 目标平台 (win_x64 / linux_x64)
-- python_abi: 目标 Python ABI (cp311 / cp312)
+- python_abi: 构建解释器的 Python ABI (cp311 / cp312)
 """
 
 from __future__ import annotations
 
 import hashlib
 import sys
+import sysconfig
 from pathlib import Path
 from typing import Any
 
@@ -124,6 +125,7 @@ from version_loader import (
 )
 from version_loader import (
     get_full_config,
+    get_python_abis,
 )
 
 
@@ -145,6 +147,27 @@ def _get_core_api_level() -> int:
 def _get_python_abi() -> str:
     """Get Python ABI tag like cp311 or cp312."""
     return f"cp{sys.version_info.major}{sys.version_info.minor}"
+
+
+def check_payload_abi(manifest: dict[str, Any], *, activated_abi: str | None = None) -> None:
+    """校验已通过结构检查的清单，仅对发行版的单一稳定 ABI 扩展允许跨版本复用。"""
+    current = _get_python_abi()
+    abis = {current, manifest["python_abi"]}
+    if activated_abi is not None:
+        abis.add(activated_abi)
+    if len(abis) == 1:
+        return
+    binaries = {name for name in manifest["files"] if name.lower().endswith((".pyd", ".so", ".dll", ".dylib"))}
+    if (
+        manifest["target_platform"] != "win_x64"
+        or sys.implementation.name != "cpython"
+        or sysconfig.get_platform() != "win-amd64"
+        or binaries != {"app/accelerators/_rust_speedups.abi3.pyd"}
+        or not abis.issubset(get_python_abis())
+    ):
+        raise ValueError(
+            f"Payload python_abi 不兼容，构建 {manifest['python_abi']}，激活 {activated_abi}，当前 {current}"
+        )
 
 
 def compute_sha256(data: bytes) -> str:
@@ -306,6 +329,10 @@ def validate_manifest(
     errors.extend(validate_manifest_schema(manifest))
     if errors:
         return errors
+    try:
+        check_payload_abi(manifest)
+    except ValueError as exc:
+        errors.append(str(exc))
 
     # ── 2. 版本 / Commit 一致性 ──
     if manifest.get("format_version") != MANIFEST_FORMAT_VERSION:

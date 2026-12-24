@@ -36,7 +36,8 @@ prune tools/native/cython
 prune docs/node_modules
 include docs/package.json
 include docs/package-lock.json
-recursive-include docs/.vuepress *.mjs *.css
+recursive-include docs/.vuepress *.mjs *.css *.vue *.svg
+include docs/.vuepress/domutils-compat/package.json
 prune docs/.vuepress/.cache
 prune docs/.vuepress/.temp
 prune docs/.vuepress/dist
@@ -46,6 +47,7 @@ recursive-include frontend *.json *.ts *.tsx *.css *.html *.js *.mjs *.svg *.md
 include frontend/e2e/source-location.mp4
 include frontend/Dockerfile
 include frontend/nginx.conf
+include frontend/15-trusted-proxy.sh
 include frontend/.oxlintrc.json
 prune frontend/node_modules
 prune frontend/dist

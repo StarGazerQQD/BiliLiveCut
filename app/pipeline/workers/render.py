@@ -10,6 +10,7 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +39,9 @@ from app.db.entities import (
     SegmentTask,
     TaskStatus,
 )
+from app.db.notifications import log_after_commit
 from app.db.session import get_session
+from app.notify.webhook import notify_clip_complete
 from app.pipeline.approval import render_approval_error
 from app.pipeline.lease import LeaseLostError, TaskLease, approved_task_candidate, still_owns_lease
 from app.pipeline.render_checkpoint import (
@@ -205,6 +208,8 @@ def _clip_for_variant(db: Session, variant: ClipVariant, candidate_id: int, medi
         )
         db.add(clip)
         db.flush()
+        # 新登记和断点恢复共用此处，复用已登记的成片无需再次提醒。
+        log_after_commit(db, partial(notify_clip_complete, candidate_id, clip.file_path, media.facts.duration))
     if clip.status == ClipStatus.REJECTED:
         raise ValueError("成片已被拒绝")
     if clip.cover_path is None and variant.cover_path and resolve_storage_path(variant.cover_path).is_file():
@@ -515,10 +520,12 @@ def _is_render_error_permanent(exc: Exception) -> bool:
     """从渲染异常提取 FFmpeg 错误类型, 判断是否永久失败。"""
     import re
 
-    from app.core.ffmpeg_errors import FfmpegErrorType, classify_ffmpeg_error, is_retryable
+    from app.core.ffmpeg_errors import FfmpegErrorType, FfmpegRenderError, classify_ffmpeg_error, is_retryable
 
+    if isinstance(exc, FfmpegRenderError):
+        return not is_retryable(exc.error_type)
     msg = str(exc)
-    m = re.search(r"\[([A-Z_]+)\]", msg)
+    m = re.search(r"\[(?:encoder=[^\s\]]+\s+)?([A-Z_]+)\]", msg)
     if m:
         type_name = m.group(1)
         try:

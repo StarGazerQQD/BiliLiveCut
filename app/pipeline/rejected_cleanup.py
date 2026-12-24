@@ -1,6 +1,7 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from loguru import logger
@@ -9,8 +10,19 @@ from sqlalchemy import String, cast, func, or_, update
 from sqlmodel import Session, select
 
 from app.core.cancellation import cancellation_requested
-from app.core.paths import storage_path_aliases
-from app.db.entities import AppSetting, CandidateStatus, ClipStatus, FinalClip, HighlightCandidate
+from app.core.paths import resolve_storage_path, storage_path_aliases, storage_root
+from app.db.entities import (
+    AppSetting,
+    CandidateStatus,
+    ClipStatus,
+    ClipVariant,
+    ClipVariantType,
+    FinalClip,
+    HighlightCandidate,
+    HighlightEvent,
+    RenderStatus,
+    ReviewStatus,
+)
 from app.db.session import get_session
 from app.recording.session_storage import get_locations
 
@@ -56,9 +68,81 @@ def _snapshot() -> list[tuple[int, FinalClip | None]]:
         return [(candidate_id, clip) for candidate_id, clip in rows]
 
 
-def _can_delete(db: Session, candidate_id: int, snapshot: FinalClip, aliases: tuple[str, ...]) -> bool:
+@dataclass(frozen=True)
+class _Removal:
+    clip: FinalClip
+    variants: tuple[ClipVariant, ...]
+    derivatives: tuple[str, ...]
+    aliases: tuple[str, ...]
+
+
+def _checked_path(value: str) -> Path:
+    resolved = resolve_storage_path(value)
+    path = Path(value)
+    if resolved != (path if path.is_absolute() else storage_root() / path):
+        raise ValueError("登记路径经过符号链接或目录跳转")
+    return resolved
+
+
+def _plan(clip: FinalClip, variants: list[ClipVariant], allowed_root: Path) -> _Removal:
+    """只认同一事件已登记的主文件及渲染器明确生成的派生文件。"""
+    aliases: set[str] = set()
+    for value in (clip.file_path, clip.cover_path):
+        if value:
+            _checked_path(value).relative_to(allowed_root)
+            aliases.update(storage_path_aliases(value))
+    owned: list[ClipVariant] = []
+    derivatives: dict[Path, str] = {}
+    suffixes = {
+        ClipVariantType.ARCHIVE: "_archive.mp4",
+        ClipVariantType.COMPRESSED: "_compressed.mp4",
+        ClipVariantType.SUBTITLED: "_subtitled.mp4",
+        ClipVariantType.NO_SUBTITLES: "_clean.mp4",
+    }
+    if clip.status == ClipStatus.REJECTED and clip.file_path and variants:
+        main = _checked_path(clip.file_path)
+        covers = storage_path_aliases(clip.cover_path) if clip.cover_path else ()
+        for variant in variants:
+            if not variant.file_path or (variant.cover_path and variant.cover_path not in covers):
+                continue
+            path = _checked_path(variant.file_path)
+            if path == main and variant.variant_type in {
+                ClipVariantType.SINGLE,
+                ClipVariantType.SUBTITLED,
+                ClipVariantType.NO_SUBTITLES,
+            }:
+                owned.append(variant)
+                continue
+            suffix = suffixes.get(variant.variant_type)
+            if suffix and path == main.with_name(main.stem + suffix):
+                owned.append(variant)
+                derivatives[path] = variant.file_path
+                aliases.update(storage_path_aliases(variant.file_path))
+    return _Removal(clip, tuple(owned), tuple(derivatives.values()), tuple(aliases))
+
+
+def _variants(rows: list[tuple[int, FinalClip | None]]) -> dict[int, list[ClipVariant]]:
+    grouped: dict[int, list[ClipVariant]] = {}
+    ids = {cid for cid, clip in rows if clip and clip.status == ClipStatus.REJECTED}
+    if ids:
+        with get_session(operation="rejected_cleanup_variants") as db:
+            for cid, variant in db.exec(
+                select(HighlightEvent.candidate_id, ClipVariant)
+                .join(ClipVariant, ClipVariant.event_id == HighlightEvent.id)
+                .where(
+                    HighlightEvent.candidate_id.in_(ids),
+                    HighlightEvent.review_status.in_([ReviewStatus.REJECTED, ReviewStatus.NOT_EXCITING]),
+                    ClipVariant.render_status == RenderStatus.DONE,
+                )
+            ):
+                grouped.setdefault(cid, []).append(variant)
+    return grouped
+
+
+def _can_delete(db: Session, candidate_id: int, plan: _Removal) -> bool:
     from app.pipeline.storage_lifecycle import _clip_is_protected
 
+    snapshot = plan.clip
     candidate = db.get(HighlightCandidate, candidate_id)
     current = db.get(FinalClip, snapshot.id)
     if (
@@ -67,23 +151,46 @@ def _can_delete(db: Session, candidate_id: int, snapshot: FinalClip, aliases: tu
         or candidate.status != CandidateStatus.REJECTED
         or current is None
         or current.candidate_id != candidate_id
-        or (current.file_path, current.cover_path) != (snapshot.file_path, snapshot.cover_path)
+        or (current.file_path, current.cover_path, current.status)
+        != (snapshot.file_path, snapshot.cover_path, snapshot.status)
     ):
         return False
+    event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate_id)).first()
+    if event is not None and (
+        event.session_id != candidate.session_id
+        or event.review_status not in {ReviewStatus.REJECTED, ReviewStatus.NOT_EXCITING}
+    ):
+        return False
+    for variant in plan.variants:
+        current_variant = db.get(ClipVariant, variant.id)
+        if (
+            event is None
+            or variant.event_id != event.id
+            or current_variant is None
+            or current_variant.model_dump() != variant.model_dump()
+        ):
+            return False
     stored = db.get(AppSetting, f"{_RECEIPT_PREFIX}{snapshot.id}")
     if stored is not None:
         receipt = _Receipt.model_validate_json(stored.value)
         if (receipt.file_path, receipt.cover_path) == (snapshot.file_path, snapshot.cover_path):
             return False
-    return not _clip_is_protected(db, current, aliases=aliases)
+    return not _clip_is_protected(
+        db, current, aliases=plan.aliases, owned_variant_ids=tuple(v.id for v in plan.variants)
+    )
 
 
-def _save_result(cursor: _Cursor, successful: list[FinalClip], candidates: set[int]) -> None:
+def _save_result(cursor: _Cursor, successful: list[_Removal], candidates: set[int]) -> None:
     with get_session(operation="rejected_cleanup_result") as db:
-        for snapshot in successful:
-            current = db.get(FinalClip, snapshot.id)
-            if current is None or (current.file_path, current.cover_path) != (snapshot.file_path, snapshot.cover_path):
+        for plan in successful:
+            snapshot = plan.clip
+            if not _can_delete(db, snapshot.candidate_id, plan):
                 continue
+            for variant in plan.variants:
+                current = db.get_one(ClipVariant, variant.id)
+                current.file_path = None
+                current.cover_path = None
+                current.render_status = RenderStatus.CLEANED
             db.merge(
                 AppSetting(
                     key=f"{_RECEIPT_PREFIX}{snapshot.id}",
@@ -147,22 +254,20 @@ def cleanup_batch(allowed_root: Path) -> int:
     if not rows:
         _save_result(_Cursor(), [], set())
         return 0
-    aliases_by_clip: dict[int, tuple[str, ...]] = {}
-    for _, clip in rows:
+    variants = _variants(rows)
+    plans: dict[int, _Removal] = {}
+    for candidate_id, clip in rows:
         if cancellation_requested():
             return 0
         if clip is not None:
-            aliases_by_clip[clip.id] = tuple(
-                alias for path in (clip.file_path, clip.cover_path) if path for alias in storage_path_aliases(path)
-            )
+            try:
+                plans[clip.id] = _plan(clip, variants.get(candidate_id, []), allowed_root.resolve())
+            except (ValueError, OSError, RuntimeError) as exc:
+                logger.warning("淘汰成片路径无法核实，保留文件 clip_id={} error={}", clip.id, type(exc).__name__)
     # 独占门内一次复核本批引用；关闭连接后才开始可能受慢存储阻塞的删除。
     with get_session(operation="rejected_cleanup_protection") as db:
-        deletable_ids = {
-            clip.id
-            for candidate_id, clip in rows
-            if clip is not None and _can_delete(db, candidate_id, clip, aliases_by_clip[clip.id])
-        }
-    successful: list[FinalClip] = []
+        deletable_ids = {clip_id for clip_id, plan in plans.items() if _can_delete(db, plan.clip.candidate_id, plan)}
+    successful: list[_Removal] = []
     candidates: set[int] = set()
     cursor: _Cursor | None = None
     cleaned = 0
@@ -175,6 +280,9 @@ def cleanup_batch(allowed_root: Path) -> int:
             continue
         if clip.id not in deletable_ids or cancellation_requested():
             continue
+        plan = plans[clip.id]
+        if not all(not cancellation_requested() and _safe_unlink(path, allowed_root) for path in plan.derivatives):
+            continue
         removed = not clip.file_path or _safe_unlink(clip.file_path, allowed_root)
         if clip.file_path and removed:
             cleaned += 1
@@ -182,7 +290,7 @@ def cleanup_batch(allowed_root: Path) -> int:
             break
         cover_removed = not clip.cover_path or _safe_unlink(clip.cover_path, allowed_root)
         if removed and cover_removed:
-            successful.append(clip)
+            successful.append(plan)
     if cursor is not None:
         _save_result(cursor, successful, candidates)
     if cleaned:

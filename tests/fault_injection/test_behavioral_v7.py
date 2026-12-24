@@ -298,7 +298,8 @@ class TestManualUploader:
         with get_session() as db:
             c = db.get(FinalClip, cid)
             assert c.status != ClipStatus.PUBLISHED, "ManualUploader 不应标记 PUBLISHED"
-            assert task.status == "success"
+            assert task.status == "manual_export_ready"
+            assert task.remote_id is None
 
 
 # ═══════════════════════════════════════════════════

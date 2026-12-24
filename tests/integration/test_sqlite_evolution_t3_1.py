@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Barrier
 from typing import TYPE_CHECKING
 
 import pytest
@@ -39,6 +41,7 @@ from app.db.entities import (
     RawSegment,
     RecordingSession,
     Transcript,
+    TrendItem,
     WebJobRecord,
 )
 from app.db.schema import (
@@ -47,14 +50,17 @@ from app.db.schema import (
     SCHEMA_V6_FINGERPRINT,
     _can_incrementally_migrate_v6,
     _db_path,
+    assure_schema,
     migrate_schema_incremental,
     validate_schema,
 )
 from app.db.session import engine, get_session, init_db
 from app.jobs.contracts import JobData
+from app.trends.collector import TrendRecord
+from app.trends.store import _hash, save_trends
 
 if TYPE_CHECKING:
-    pass
+    from pytest import MonkeyPatch
 
 
 def _sample_job(job_id: str) -> JobData:
@@ -105,6 +111,7 @@ def _downgrade_current_db_to_v6_fixture(db_path: Path) -> None:
         ):
             conn.execute(f"DROP TRIGGER IF EXISTS {trig}")
         conn.execute(f"DROP TABLE IF EXISTS {FTS5_VIRTUAL_TABLE}")
+        conn.execute("DROP TABLE IF EXISTS fts_doc_rowid")
         for tbl in (
             "web_jobs",
             "interaction_index_states",
@@ -285,6 +292,8 @@ def test_incremental_migration_v6_to_v7_migrates_blobs_backfills_fts_and_preserv
         # 验证 FTS5 对既有转写、弹幕、互动事件与知识库的全文检索回填
         hits = fts_search_documents(db, "五杀")
         assert {h.doc_type for h in hits} >= {"transcript", "danmaku", "interaction_event", "knowledge"}
+    with closing(sqlite3.connect(db_path)) as conn:
+        _assert_fts_mapping(conn)
 
 
 @pytest.mark.parametrize("fail_validation", [False, True])
@@ -301,8 +310,10 @@ def test_incremental_migration_fault_atomically_rolls_back_to_v6_snapshot(
         before_dump = tuple(conn.iterdump())
 
     def boom(conn: sqlite3.Connection) -> None:
+        assert conn.in_transaction
         if fail_validation:
             conn.execute("CREATE TABLE unexpected_after_migration(id INTEGER PRIMARY KEY)")
+            assert conn.in_transaction
             return
         raise RuntimeError("simulated disk full mid-migration")
 
@@ -325,6 +336,212 @@ def test_incremental_migration_fault_atomically_rolls_back_to_v6_snapshot(
         ver_row = conn.execute("SELECT schema_version, schema_fingerprint FROM schema_meta WHERE id=1").fetchone()
     assert ver_row == (6, SCHEMA_V6_FINGERPRINT)
     assert after_dump == before_dump
+
+
+def _legacy_trend_index(path: Path) -> None:
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("DROP INDEX ix_trend_items_content_hash")
+        conn.execute("CREATE INDEX ix_trend_items_content_hash ON trend_items(content_hash)")
+
+
+@pytest.mark.parametrize("definition", ["(title)", "(content_hash DESC)", "(content_hash) WHERE id>0"])
+def test_trend_index_upgrade_preserves_unrecognized_index(temp_db: None, definition: str) -> None:
+    path = _db_path()
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("DROP INDEX ix_trend_items_content_hash")
+        conn.execute(f"CREATE INDEX ix_trend_items_content_hash ON trend_items{definition}")
+        original = tuple(conn.iterdump())
+    with pytest.raises(RuntimeError, match="同名索引定义不符"):
+        init_db()
+    with closing(sqlite3.connect(path)) as conn:
+        assert tuple(conn.iterdump()) == original
+
+
+def _duplicate_trends(version: int) -> Path:
+    path = _db_path()
+    _legacy_trend_index(path)
+    early = datetime(2026, 1, 1, tzinfo=UTC)
+    late = datetime(2026, 1, 2, tzinfo=UTC)
+    key = _hash("web", "同题")
+    with get_session() as db:
+        db.add_all(
+            [
+                TrendItem(
+                    id=2,
+                    title="同题",
+                    content_hash=key,
+                    summary="旧",
+                    heat=30,
+                    heat_peak=91,
+                    first_seen_at=late,
+                    collected_at=late,
+                    seen_count=4,
+                    tags_json='["共用","乙"]',
+                ),
+                TrendItem(
+                    id=5,
+                    title="同题",
+                    content_hash=key,
+                    summary="最早",
+                    heat=15,
+                    first_seen_at=early,
+                    collected_at=early,
+                    tags_json='["甲","共用"]',
+                    keywords_json='["词一"]',
+                ),
+                TrendItem(
+                    id=9,
+                    title="同题",
+                    content_hash=key,
+                    summary="最新",
+                    heat=17,
+                    heat_peak=50,
+                    first_seen_at=late,
+                    collected_at=late,
+                    seen_count=7,
+                    tags_json='["丙","甲"]',
+                    keywords_json='["词二","词一"]',
+                    raw_json='{"version":3}',
+                    url="https://example.org/story",
+                ),
+                TrendItem(id=11, title="其他", content_hash="single", seen_count=5),
+            ]
+        )
+    if version == 6:
+        _downgrade_current_db_to_v6_fixture(path)
+    return path
+
+
+@pytest.mark.parametrize("version", [6, 7])
+def test_duplicate_trends_preserve_original_snapshot_and_merge_once(temp_db: None, version: int) -> None:
+    path = _duplicate_trends(version)
+    with closing(sqlite3.connect(path)) as conn:
+        original = tuple(conn.iterdump())
+        singleton = conn.execute("SELECT * FROM trend_items WHERE id=11").fetchone()
+        init_db()
+        init_db()
+        assert validate_schema()
+        assert conn.execute("SELECT * FROM trend_items WHERE id=11").fetchone() == singleton
+        assert conn.execute("SELECT id FROM trend_items ORDER BY id").fetchall() == [(2,), (11,)]
+    (backup,) = path.parent.glob("*.bak")
+    assert ("_migrate_v6_to_v7_" if version == 6 else "_before_trend_merge_") in backup.name
+    with closing(sqlite3.connect(backup)) as archived:
+        assert archived.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert tuple(archived.iterdump()) == original
+    with get_session() as db:
+        item = db.get(TrendItem, 2)
+        assert item and (item.summary, item.seen_count, item.heat, item.heat_peak) == ("最新", 12, 17, 91)
+        assert (item.raw_json, item.url) == ('{"version":3}', "https://example.org/story")
+        assert (item.first_seen_at.date().isoformat(), item.collected_at.date().isoformat()) == (
+            "2026-01-01",
+            "2026-01-02",
+        )
+        assert json.loads(item.tags_json) == ["甲", "共用", "乙", "丙"]
+        assert json.loads(item.keywords_json) == ["词一", "词二"]
+    assert save_trends([TrendRecord(source="web", title="同题", heat=20)]) == 1
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT id, seen_count FROM trend_items ORDER BY id").fetchall() == [(2, 13), (11, 5)]
+
+
+def test_trend_merge_keeps_last_nonempty_text_and_highest_observed_heat(temp_db: None) -> None:
+    path = _duplicate_trends(7)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("UPDATE trend_items SET summary=' ', category=NULL, url='invalid' WHERE id=9")
+        conn.execute("UPDATE trend_items SET category='游戏', heat=99, url='https://example.org/old' WHERE id=5")
+        conn.execute("DROP INDEX ix_trend_items_content_hash")
+    init_db()
+    with get_session() as db:
+        item = db.get(TrendItem, 2)
+        assert item and (item.summary, item.category, item.heat, item.heat_peak) == ("旧", "游戏", 17, 99)
+        assert item.url == "https://example.org/old"
+    assert validate_schema()
+
+
+@pytest.mark.parametrize("version", [6, 7])
+def test_overflowing_trend_counts_preserve_original_and_snapshot(temp_db: None, version: int) -> None:
+    path = _duplicate_trends(version)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("UPDATE trend_items SET seen_count=? WHERE id=5", (2**63 - 1,))
+        original = tuple(conn.iterdump())
+    with pytest.raises(RuntimeError, match="累计次数超出范围"):
+        init_db()
+    (snapshot,) = path.parent.glob("*.bak")
+    for source in (path, snapshot):
+        with closing(sqlite3.connect(source)) as conn:
+            assert tuple(conn.iterdump()) == original
+
+
+@pytest.mark.parametrize("version", [6, 7])
+def test_failed_trend_snapshot_prevents_changes(temp_db: None, version: int, monkeypatch: MonkeyPatch) -> None:
+    path = _duplicate_trends(version)
+    with closing(sqlite3.connect(path)) as conn:
+        original = tuple(conn.iterdump())
+
+    def denied(source: Path, destination: Path) -> Path:
+        assert source.parent.parent == path.parent and destination.suffix == ".bak"
+        raise PermissionError("snapshot write denied")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", denied)
+        with pytest.raises(RuntimeError, match="数据库备份失败"):
+            init_db()
+    assert not list(path.parent.glob("*.bak"))
+    with closing(sqlite3.connect(path)) as conn:
+        assert tuple(conn.iterdump()) == original
+
+
+@pytest.mark.parametrize("version", [6, 7])
+@pytest.mark.parametrize(("field", "value"), [("tags_json", "{"), ("keywords_json", "[1]")])
+def test_bad_trend_terms_roll_back_all_groups(temp_db: None, version: int, field: str, value: str) -> None:
+    path = _duplicate_trends(version)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("UPDATE trend_items SET content_hash='zzz' WHERE id IN (5,11)")
+        conn.execute(f"UPDATE trend_items SET {field}=? WHERE id=11", (value,))
+        original = tuple(conn.iterdump())
+    with pytest.raises(RuntimeError, match=f"11 的 {field}"):
+        init_db()
+    (snapshot,) = path.parent.glob("*.bak")
+    for source in (path, snapshot):
+        with closing(sqlite3.connect(source)) as conn:
+            assert tuple(conn.iterdump()) == original
+
+
+@pytest.mark.parametrize("version", [6, 7])
+def test_concurrent_trend_upgrade_merges_once(temp_db: None, version: int) -> None:
+    path = _duplicate_trends(version)
+    ready = Barrier(2, timeout=15)
+
+    def upgrade() -> None:
+        ready.wait()
+        assure_schema()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        attempts = [pool.submit(upgrade) for _ in range(2)]
+        for attempt in attempts:
+            attempt.result(timeout=30)
+    assert len(list(path.parent.glob("*.bak"))) == 1
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT id, seen_count FROM trend_items ORDER BY id").fetchall() == [(2, 12), (11, 5)]
+    assert validate_schema()
+
+
+@pytest.mark.parametrize("version", [6, 7])
+def test_legacy_trend_index_upgrades_once_without_changing_singletons(temp_db: None, version: int) -> None:
+    path = _db_path()
+    _legacy_trend_index(path)
+    with get_session() as db:
+        db.add(TrendItem(id=31, title="保留原条目", content_hash="first", seen_count=9))
+    if version == 6:
+        _downgrade_current_db_to_v6_fixture(path)
+    assert not validate_schema()
+    init_db()
+    init_db()
+    assert validate_schema()
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT id, seen_count FROM trend_items").fetchall() == [(31, 9)]
+        assert conn.execute(
+            """SELECT "unique", partial FROM pragma_index_list('trend_items') WHERE name='ix_trend_items_content_hash'"""
+        ).fetchall() == [(1, 0)]
 
 
 @pytest.mark.parametrize("version", [6, 7])
@@ -393,6 +610,154 @@ def test_fts_repairs_missing_interaction_trigger_and_reindexes_chat_changes(temp
         message.content = ""
         db.flush()
         assert not fts_search_documents(db, "再次更新")
+
+
+def _assert_fts_mapping(conn: sqlite3.Connection) -> None:
+    documents = conn.execute("SELECT doc_type,source_key,rowid FROM fts_search_index ORDER BY 1,2").fetchall()
+    assert conn.execute("SELECT doc_type,source_key,fts_rowid FROM fts_doc_rowid ORDER BY 1,2").fetchall() == documents
+
+
+@pytest.mark.parametrize("has_mapping", [False, True])
+def test_v7_repairs_missing_fts_triggers_and_snapshots_only_before_new_table(temp_db: None, has_mapping: bool) -> None:
+    path = _db_path()
+    with get_session() as db:
+        db.add(Danmaku(id=4, session_id=1, room_id=1, content="历史弹幕"))
+    with closing(sqlite3.connect(path)) as conn, conn:
+        names = conn.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'trg_fts_*'").fetchall()
+        for (name,) in names:
+            conn.execute(f'DROP TRIGGER "{name}"')
+        if not has_mapping:
+            conn.execute("DROP TABLE fts_doc_rowid")
+        conn.execute("UPDATE danmaku SET content='更新弹幕' WHERE id=4")
+    init_db()
+    init_db()
+    snapshots = list(path.parent.glob("*_before_fts_map_*.bak"))
+    assert len(snapshots) == int(not has_mapping)
+    if snapshots:
+        with closing(sqlite3.connect(snapshots[0])) as backup:
+            assert not backup.execute("SELECT 1 FROM sqlite_master WHERE name='fts_doc_rowid'").fetchone()
+            assert backup.execute("SELECT content FROM danmaku").fetchone() == ("更新弹幕",)
+            assert backup.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT body FROM fts_search_index WHERE doc_type='danmaku'").fetchall() == [("更新弹幕",)]
+        _assert_fts_mapping(conn)
+        conn.execute("DELETE FROM danmaku")
+        assert not conn.execute("SELECT 1 FROM fts_search_index WHERE doc_type='danmaku'").fetchone()
+        _assert_fts_mapping(conn)
+
+
+def test_failed_mapping_backfill_rolls_back_ddl_and_preserves_snapshot(temp_db: None) -> None:
+    path = _duplicate_trends(7)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("DROP TRIGGER trg_fts_knowledge_ai")
+        conn.execute("DROP TABLE fts_doc_rowid")
+        conn.execute(
+            "INSERT INTO app_settings(key,value,updated_at) VALUES ('knowledge:v1:revision:bad','{',CURRENT_TIMESTAMP)"
+        )
+        before = list(conn.iterdump())
+    from sqlalchemy.exc import OperationalError
+
+    with pytest.raises(OperationalError, match="malformed JSON"):
+        init_db()
+    (snapshot,) = path.parent.glob("*_before_fts_map_*.bak")
+    assert list(path.parent.glob("*.bak")) == [snapshot]
+    for source in (path, snapshot):
+        with closing(sqlite3.connect(source)) as conn:
+            assert list(conn.iterdump()) == before
+
+
+@pytest.mark.parametrize("foreign", ["TABLE", "VIEW"])
+def test_v7_rejects_foreign_fts_mapping_without_rewriting_it(temp_db: None, foreign: str) -> None:
+    with closing(sqlite3.connect(_db_path())) as conn, conn:
+        conn.execute("DROP TABLE fts_doc_rowid")
+        if foreign == "TABLE":
+            conn.execute("CREATE TABLE fts_doc_rowid(personal_data TEXT)")
+            conn.execute("INSERT INTO fts_doc_rowid VALUES ('保留')")
+        else:
+            conn.execute("CREATE VIEW fts_doc_rowid AS SELECT '保留'")
+    with pytest.raises(RuntimeError):
+        init_db()
+    assert not list(_db_path().parent.glob("*_before_fts_map_*.bak"))
+    with closing(sqlite3.connect(_db_path())) as conn:
+        assert conn.execute("SELECT * FROM fts_doc_rowid").fetchall() == [("保留",)]
+
+
+def test_fts_updates_and_deletes_isolate_equal_source_ids_after_vacuum(temp_db: None) -> None:
+    with get_session() as db:
+        db.add(Danmaku(id=6, session_id=1, room_id=1, content="同步弹幕"))
+        db.add(
+            InteractionEventRow(
+                id=6,
+                session_id=1,
+                event_id="evt",
+                digest="dig",
+                kind="chat",
+                source="archive",
+                body_text="同步互动",
+                record_json="{}",
+            )
+        )
+        db.add(RawSegment(id=7, session_id=1, seq=0, file_path="raw/1.ts"))
+        db.flush()
+        db.add(Transcript(id=6, segment_id=7, final_text="同步转写"))
+    with closing(sqlite3.connect(_db_path())) as conn:
+        conn.execute("VACUUM")
+    with get_session() as db:
+        assert {hit.doc_type for hit in fts_search_documents(db, "同步")} == {
+            "danmaku",
+            "interaction_event",
+            "transcript",
+        }
+        interaction = db.get_one(InteractionEventRow, 6)
+        interaction.id = 9
+        interaction.body_text = "更正互动"
+        db.delete(db.get_one(RawSegment, 7))
+        db.flush()
+        assert [hit.doc_type for hit in fts_search_documents(db, "同步")] == ["danmaku"]
+        assert [hit.source_key for hit in fts_search_documents(db, "更正互动")] == ["9"]
+        db.delete(interaction)
+        db.add(RawSegment(id=7, session_id=2, seq=0, file_path="raw/2.ts"))
+        db.flush()
+        assert not fts_search_documents(db, "更正互动")
+        assert [hit.session_id for hit in fts_search_documents(db, "同步转写")] == ["2"]
+    with closing(sqlite3.connect(_db_path())) as conn:
+        _assert_fts_mapping(conn)
+
+
+def test_chat_deletion_work_does_not_scale_with_unrelated_fts_rows(temp_db: None) -> None:
+    def delete_cost(conn: sqlite3.Connection) -> int:
+        steps = 0
+
+        def count_steps() -> int:
+            nonlocal steps
+            steps += 1
+            return 0
+
+        conn.execute("BEGIN IMMEDIATE")
+        conn.set_progress_handler(count_steps, 100)
+        try:
+            conn.execute("DELETE FROM danmaku WHERE session_id=1")
+        finally:
+            conn.set_progress_handler(None, 0)
+        assert conn.execute("SELECT count(*) FROM fts_search_index WHERE session_id='1'").fetchone() == (0,)
+        conn.rollback()
+        return steps
+
+    with get_session() as db:
+        db.add_all(Danmaku(session_id=1, room_id=1, content="目标弹幕") for _ in range(32))
+    with closing(sqlite3.connect(_db_path())) as conn:
+        small = delete_cost(conn)
+        conn.executemany(
+            "INSERT INTO danmaku(session_id,room_id,ts,msg_type,content,value) "
+            "VALUES (2,2,CURRENT_TIMESTAMP,'danmaku',?,1)",
+            [("其他弹幕",)] * 2048,
+        )
+        conn.commit()
+        large = delete_cost(conn)
+        assert conn.execute("SELECT count(*) FROM fts_search_index WHERE session_id='2'").fetchone() == (2048,)
+        assert conn.execute("SELECT count(*) FROM fts_search_index WHERE session_id='1'").fetchone() == (32,)
+        _assert_fts_mapping(conn)
+        assert 0 < large < small * 4
 
 
 def test_fts5_triggers_keep_realtime_writes_and_deletes_synchronized(temp_db: None) -> None:

@@ -5,7 +5,7 @@
 
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyFloat, PyInt, PyList, PySequence, PyString, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyFloat, PyInt, PyList, PyString};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 
@@ -300,42 +300,27 @@ pub(crate) fn pystring_utf8_bytes<'a>(
     }
 }
 
-fn collect_pattern_item(
-    item: &Bound<'_, PyAny>,
-    allow_bytes: bool,
-    sink: &mut Vec<(Vec<u8>, bool)>,
-) -> PyResult<()> {
-    if let Ok(s) = item.extract::<Bound<'_, PyString>>() {
-        let (bytes, valid) = pystring_utf8_bytes(&s)?;
-        if !bytes.is_empty() {
-            sink.push((bytes.into_owned(), valid));
-        }
-    } else if allow_bytes {
-        if let Ok(b) = item.extract::<Bound<'_, PyBytes>>() {
-            let slice = b.as_bytes();
-            if !slice.is_empty() {
-                sink.push((slice.to_vec(), std::str::from_utf8(slice).is_ok()));
-            }
-        }
+fn as_text<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyString>> {
+    if let Ok(s) = value.extract::<Bound<'py, PyString>>() {
+        return Ok(s);
     }
-    Ok(())
+    let bytes = value
+        .extract::<Bound<'py, PyBytes>>()
+        .map_err(|_| PyTypeError::new_err("expected str or bytes"))?;
+    Ok(bytes
+        .call_method1("decode", ("utf-8", "strict"))?
+        .extract()?)
 }
 
 #[pyfunction]
 pub fn fast_ahocorasick_build(patterns: &Bound<'_, PyAny>) -> PyResult<ACAutomaton> {
-    if patterns.is_instance_of::<PyDict>() {
-        return Err(PyTypeError::new_err(
-            "patterns must be a sequence of strings",
-        ));
-    }
-    let seq = patterns
-        .extract::<Bound<'_, PySequence>>()
-        .map_err(|_| PyTypeError::new_err("patterns must be a sequence of strings"))?;
-    let len = seq.len()?;
-    let mut raw = Vec::with_capacity(len);
-    for idx in 0..len {
-        let item = seq.get_item(idx)?;
-        collect_pattern_item(&item, true, &mut raw)?;
+    let mut raw = Vec::new();
+    for item in patterns.try_iter()? {
+        let s = as_text(&item?)?;
+        let (bytes, valid) = pystring_utf8_bytes(&s)?;
+        if !bytes.is_empty() {
+            raw.push((bytes.into_owned(), valid));
+        }
     }
     Ok(ACAutomaton::from_raw_patterns(raw))
 }
@@ -350,14 +335,9 @@ pub fn fast_ahocorasick_search(
         .extract::<Bound<'_, ACAutomaton>>()
         .map_err(|_| PyTypeError::new_err("first arg must be an ACAutomaton"))?;
     let am = am_cell.borrow();
-    if let Ok(s) = text.extract::<Bound<'_, PyString>>() {
-        let (bytes, _) = pystring_utf8_bytes(&s)?;
-        am.search_into_pylist(py, &bytes)
-    } else if let Ok(b) = text.extract::<Bound<'_, PyBytes>>() {
-        am.search_into_pylist(py, b.as_bytes())
-    } else {
-        Err(PyTypeError::new_err("text must be str or bytes"))
-    }
+    let s = as_text(text)?;
+    let (bytes, _) = pystring_utf8_bytes(&s)?;
+    am.search_into_pylist(py, &bytes)
 }
 
 #[pyfunction]
@@ -366,14 +346,9 @@ pub fn fast_aho_has_match(automaton: &Bound<'_, PyAny>, text: &Bound<'_, PyAny>)
         .extract::<Bound<'_, ACAutomaton>>()
         .map_err(|_| PyTypeError::new_err("first arg must be ACAutomaton"))?;
     let am = am_cell.borrow();
-    if let Ok(s) = text.extract::<Bound<'_, PyString>>() {
-        let (bytes, _) = pystring_utf8_bytes(&s)?;
-        Ok(am.has_match_bytes(&bytes))
-    } else if let Ok(b) = text.extract::<Bound<'_, PyBytes>>() {
-        Ok(am.has_match_bytes(b.as_bytes()))
-    } else {
-        Ok(false)
-    }
+    let s = as_text(text)?;
+    let (bytes, _) = pystring_utf8_bytes(&s)?;
+    Ok(am.has_match_bytes(&bytes))
 }
 
 #[pyfunction]
@@ -382,52 +357,26 @@ pub fn fast_match_keywords(
     text: &Bound<'_, PyAny>,
     patterns: &Bound<'_, PyAny>,
 ) -> PyResult<Py<PyList>> {
-    let py_str = text
-        .extract::<Bound<'_, PyString>>()
-        .map_err(|_| PyTypeError::new_err("text must be str"))?;
-    if !patterns.is_instance_of::<PyTuple>() && !patterns.is_instance_of::<PyList>() {
-        return Err(PyTypeError::new_err("patterns must be tuple or list"));
-    }
-    let (haystack, _) = pystring_utf8_bytes(&py_str)?;
+    let s = as_text(text)?;
+    let (haystack, _) = pystring_utf8_bytes(&s)?;
     if haystack.is_empty() {
         return Ok(PyList::empty(py).unbind());
     }
-    let seq = patterns.extract::<Bound<'_, PySequence>>()?;
-    let len = seq.len()?;
-    let mut raw = Vec::with_capacity(len);
-    for idx in 0..len {
-        let item = seq.get_item(idx)?;
-        collect_pattern_item(&item, false, &mut raw)?;
-    }
-    let am = ACAutomaton::from_raw_patterns(raw);
-    am.search_into_pylist(py, &haystack)
+    fast_ahocorasick_build(patterns)?.search_into_pylist(py, &haystack)
 }
 
 #[pyfunction]
 pub fn fast_meme_count(texts: &Bound<'_, PyAny>, memes: &Bound<'_, PyAny>) -> PyResult<usize> {
-    let text_list = texts
-        .extract::<Bound<'_, PyList>>()
-        .map_err(|_| PyTypeError::new_err("expected (list, tuple)"))?;
-    let meme_tuple = memes
-        .extract::<Bound<'_, PyTuple>>()
-        .map_err(|_| PyTypeError::new_err("expected (list, tuple)"))?;
-
-    let mut raw = Vec::with_capacity(meme_tuple.len());
-    for item in meme_tuple.iter() {
-        collect_pattern_item(&item, false, &mut raw)?;
-    }
-    let am = ACAutomaton::from_raw_patterns(raw);
+    let am = fast_ahocorasick_build(memes)?;
     if am.patterns.is_empty() {
         return Ok(0);
     }
-
     let mut count = 0usize;
-    for item in text_list.iter() {
-        if let Ok(s) = item.extract::<Bound<'_, PyString>>() {
-            let (bytes, _) = pystring_utf8_bytes(&s)?;
-            if am.has_match_bytes(&bytes) {
-                count += 1;
-            }
+    for item in texts.try_iter()? {
+        let s = as_text(&item?)?;
+        let (bytes, _) = pystring_utf8_bytes(&s)?;
+        if am.has_match_bytes(&bytes) {
+            count += 1;
         }
     }
     Ok(count)
@@ -439,16 +388,13 @@ pub fn danmaku_sentiment_statistics(
     texts: &Bound<'_, PyAny>,
     automaton: &Bound<'_, PyAny>,
 ) -> PyResult<(usize, usize, usize)> {
-    let text_list = texts
-        .extract::<Bound<'_, PyList>>()
-        .map_err(|_| PyTypeError::new_err("expected (list[str], ACAutomaton)"))?;
     let am_cell = automaton
         .extract::<Bound<'_, ACAutomaton>>()
-        .map_err(|_| PyTypeError::new_err("expected (list[str], ACAutomaton)"))?;
+        .map_err(|_| PyTypeError::new_err("expected an ACAutomaton"))?;
     let am = am_cell.borrow();
 
     // 快照所有元素引用，防止字符串子类 __hash__/__eq__ 回调期间篡改原列表。
-    let snapshot: Vec<Bound<'_, PyAny>> = text_list.iter().collect();
+    let snapshot = texts.try_iter()?.collect::<PyResult<Vec<_>>>()?;
     let counts = PyDict::new(py);
     let mut max_dup = 0usize;
     let mut exclamations = 0usize;
@@ -456,17 +402,15 @@ pub fn danmaku_sentiment_statistics(
     const FULLWIDTH_BANG_UTF8: &[u8] = "！".as_bytes();
 
     for item in &snapshot {
-        let s = item
-            .extract::<Bound<'_, PyString>>()
-            .map_err(|_| PyTypeError::new_err("texts must contain str"))?;
-        let next_count = match counts.get_item(item)? {
+        let s = as_text(item)?;
+        let next_count = match counts.get_item(&s)? {
             Some(prev) => prev.extract::<usize>()? + 1,
             None => 1,
         };
         if next_count > max_dup {
             max_dup = next_count;
         }
-        counts.set_item(item, next_count)?;
+        counts.set_item(&s, next_count)?;
 
         let (bytes, _) = pystring_utf8_bytes(&s)?;
         if bytes.contains(&b'!')
@@ -550,14 +494,7 @@ fn codepoints_to_pystring<'py>(py: Python<'py>, cps: &[u32]) -> PyResult<Bound<'
 
 #[pyfunction]
 pub fn fast_char_bigrams(py: Python<'_>, arg: &Bound<'_, PyAny>) -> PyResult<Py<PyList>> {
-    let py_str = if let Ok(s) = arg.extract::<Bound<'_, PyString>>() {
-        s
-    } else if let Ok(b) = arg.extract::<Bound<'_, PyBytes>>() {
-        b.call_method1("decode", ("utf-8", "strict"))?
-            .extract::<Bound<'_, PyString>>()?
-    } else {
-        return Err(PyTypeError::new_err("expected str or bytes"));
-    };
+    let py_str = as_text(arg)?;
 
     let result = PyList::empty(py);
     match py_str.to_str() {

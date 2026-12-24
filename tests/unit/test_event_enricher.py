@@ -226,7 +226,7 @@ def test_valid_structured_llm_output_is_persisted_and_idempotent(
     assert second is None
     assert len(calls) == 1
     assert len(requests) == 2
-    assert calls[0][1] == 65536
+    assert calls[0][1] == 4096
     assert "不能修改 heat_score 或 clip_score" in calls[0][0]
     with get_session() as db:
         event = db.get(HotspotEvent, event_id)

@@ -88,7 +88,7 @@ class TrendItem(SQLModel, table=True):
     heat: float = Field(default=0.0, index=True, description="最近一次相对热度(0-100)")
     heat_peak: float = Field(default=0.0, description="历史峰值热度")
     seen_count: int = Field(default=1, description="被采集到的次数(近期活跃度)")
-    content_hash: str = Field(index=True, description="去重指纹(source+title 的 SHA1)")
+    content_hash: str = Field(index=True, unique=True, description="去重指纹(source+title 的 SHA1)")
     first_seen_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME, description="首次采集时间")
     collected_at: datetime = Field(default_factory=utcnow, sa_type=UTC_DATETIME, index=True, description="最近采集时间")
     raw_json: str | None = Field(default=None, description="原始返回数据 JSON(留档)")

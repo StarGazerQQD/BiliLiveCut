@@ -14,6 +14,7 @@
   },
   "devDependencies": {
     "@vuepress/bundler-vite": "2.0.0-rc.33",
+    "domutils": "file:./.vuepress/domutils-compat",
     "katex": "0.19.1",
     "markdown-it": "15.0.3",
     "typescript": "6.0.3",
@@ -23,8 +24,12 @@
   },
   "overrides": {
     "css-what": "8.1.0",
+    "dom-serializer": "3.2.0",
+    "domutils": "$domutils",
+    "htmlparser2": "12.0.0",
     "katex": "$katex",
     "gray-matter": "npm:@11ty/gray-matter@3.0.0",
+    "parse5": "8.1.1",
     "undici": "7.30.3"
   }
 }

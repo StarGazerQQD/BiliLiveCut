@@ -62,6 +62,53 @@ def add_items(db: Session, session_id: int, seq: int, *, auxiliary: str | None =
     return transcript.id, clip.id, candidate.id
 
 
+def test_candidate_schema_includes_scores_features_and_session_source(temp_db: None) -> None:
+    from contextlib import closing
+
+    from app.web.main import app
+
+    with get_session() as db:
+        sid = add_session(db, 1)
+        _, _, cid = add_items(db, sid, 0)
+        candidate = db.get_one(HighlightCandidate, cid)
+        candidate.features_json = json.dumps({"density": 0.5})
+        candidate.highlight_score, candidate.rule_score, candidate.llm_score = 0.7, 0.8, 0.6
+    with closing(TestClient(app)) as client:
+        (row,) = client.get("/api/candidates").json()
+    assert row["score"] == row["highlight_score"] == 0.7
+    assert row["rule_score"] == 0.8 and row["llm_score"] == 0.6
+    assert row["features"] == {"density": 0.5} and row["peak_ts"]
+    assert row["session_id"] == sid and row["title_state"] == "local"
+    assert set(row) == set(app.openapi()["components"]["schemas"]["CandidateItem"]["properties"])
+
+
+def test_session_source_fields_are_declared_across_console_lists(temp_db: None) -> None:
+    from contextlib import closing
+
+    from app.db.entities import SegmentTask
+    from app.web.main import app
+
+    with get_session() as db:
+        sid = add_session(db, 1)
+        tid, _, _ = add_items(db, sid, 0)
+        db.add(SegmentTask(session_id=sid, segment_id=db.get_one(Transcript, tid).segment_id))
+    schema = app.openapi()["components"]["schemas"]
+    with closing(TestClient(app)) as client:
+        for path, model in (
+            ("recording", "RecordingSessionItem"),
+            ("sessions/history", "SessionHistoryItem"),
+            ("sessions/timeline", "SessionTimelineItem"),
+            ("clips", "ClipItem"),
+            ("transcripts", "TranscriptItem"),
+            ("tasks", "TaskQueueItem"),
+        ):
+            response = client.get(f"/api/{path}")
+            assert response.status_code == 200
+            (row,) = response.json()["tasks"] if path == "tasks" else response.json()
+            assert row["title_state"] == "local" and row["session_title"] == "录播 1"
+            assert set(row) <= set(schema[model]["properties"]), path
+
+
 def test_clip_list_returns_creation_time_and_unknown_size(temp_db: None) -> None:
     from contextlib import closing
 

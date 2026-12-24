@@ -16,8 +16,10 @@ from app.core.paths import resolve_storage_path, session_raw_dir
 from app.db.entities import AppSetting, LiveRoom, RawSegment, RecordingSchedule, RecordingSession
 from app.db.session import get_session
 from app.recording import intents
+from app.recording.recorder import Recorder
 from app.recording.recovery import recover_pending_recordings
 from app.recording.segments import register_segment
+from app.recording.source_location import SegmentCoverage
 from app.recording.writer_ownership import SessionWriter
 from app.sources.rooms import register_room, room_source
 from app.web.services import rooms
@@ -36,6 +38,40 @@ async def seed_execution() -> tuple[int, int, str, SessionWriter]:
         writer = SessionWriter.create(session_raw_dir(session.id))
         intents.bind_session(db, session.id, room.id, intent.generation, writer.identity)
         return room.id, session.id, intent.generation, writer
+
+
+async def test_live_segments_use_csv_clock_across_rescan_and_reconnect(runtime: RuntimeSource, video: Path) -> None:
+    room_id, session_id, _, writer = await seed_execution()
+    directory = session_raw_dir(session_id)
+    with get_session() as db:
+        recorder = Recorder(room_source(db.get(LiveRoom, room_id)), room_id)
+    recorder._session_id = session_id
+    prefix = "part000_0123456789ab_"
+    listing = directory / f"{prefix}segments.csv"
+    first = datetime(2026, 1, 1, tzinfo=UTC)
+    try:
+        for index, mtime in enumerate((1, 9, 12)):
+            path = directory / f"{prefix}{index:05d}.ts"
+            path.write_bytes(video.read_bytes())
+            os.utime(path, (first.timestamp() + mtime,) * 2)
+            with listing.open("a", encoding="utf-8", newline="") as stream:
+                offset = 0.000001 if index < 2 else 0.5
+                csv.writer(stream).writerow([path.name, index + offset, index + 1 + offset])
+            await recorder._scan_orphan_segments(listing, directory, prefix=prefix)
+        reconnect = directory / "part003_abcdef123456_00000.ts"
+        reconnect.write_bytes(video.read_bytes())
+        os.utime(reconnect, (first.timestamp() + 30,) * 2)
+        await recorder._register_segment(f"{reconnect.name},0,1", directory)
+        with get_session() as db:
+            rows = db.exec(select(RawSegment).order_by(RawSegment.seq)).all()
+            assert len(rows) == 4
+            assert rows[0].end_ts == rows[1].start_ts
+            assert rows[2].start_ts - rows[1].end_ts == timedelta(microseconds=499999)
+            assert rows[3].start_ts.replace(tzinfo=UTC) == first + timedelta(seconds=29)
+            window = SegmentCoverage(session_id, rows, first).renderable_range(rows[1])
+            assert window == (rows[0].start_ts, rows[1].end_ts)
+    finally:
+        writer.close()
 
 
 async def test_settlement_requires_last_writer_exit_and_preserves_only_adopted_media(
@@ -419,6 +455,95 @@ async def test_schedule_acceptance_commits_intent_and_one_successor_together(
     finally:
         await manager.stop(room.id)
     assert runtime.stream_calls == 0
+
+
+async def test_schedule_respects_protection_and_requires_a_live_signal(
+    runtime: RuntimeSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.analysis.room_config import load_room_config
+    from app.plugins.live_source import LiveStatus
+    from app.recording.schedule_runner import ScheduleRunner
+
+    room = await register_room("123", True, "external")
+    with get_session() as db:
+        saved = db.get(LiveRoom, room.id)
+        saved.auto_record = False
+        saved.schedule_enabled = True
+        db.add(saved)
+        db.add(RecordingSchedule(room_id=room.id, scheduled_at=datetime.now(UTC) - timedelta(seconds=1)))
+    manager = rooms.RecorderManager()
+    notices: list[str] = []
+    runner = ScheduleRunner(manager, notices.append)
+    calls = runtime.info_calls
+    try:
+        manager._set_recording_flags(room.id, paused=True)
+        await runner.run_due()
+        assert manager.is_paused(room.id)
+        manager._set_recording_flags(room.id, paused=False, suppress_auto_restart=True)
+        await runner.run_due()
+        assert runtime.info_calls == calls
+        with get_session() as db:
+            assert load_room_config(db.get(LiveRoom, room.id))["recording_auto_restart_suppressed"]
+        manager._set_recording_flags(room.id, suppress_auto_restart=False, wait_for_next_live=True)
+        for status, waiting in (
+            (LiveStatus.UNKNOWN, True),
+            (LiveStatus.LIVE, True),
+            (LiveStatus.OFFLINE, False),
+            (LiveStatus.OFFLINE, False),
+            (LiveStatus.UNKNOWN, False),
+        ):
+            runtime.status = status
+            if status == LiveStatus.OFFLINE:
+                monkeypatch.setattr(runtime, "title", None)
+            await runner.run_due()
+            with get_session() as db:
+                assert not db.exec(select(RecordingSchedule)).one().triggered
+                assert not db.exec(select(RecordingSession)).all()
+                assert intents.load_intent(db, room.id) is None
+                assert load_room_config(db.get(LiveRoom, room.id))["recording_wait_for_next_live"] == waiting
+        assert not notices and not runtime.stream_calls
+        runtime.status = LiveStatus.LIVE
+        await runner.run_due()
+        assert len(notices) == 1
+        with get_session() as db:
+            assert db.exec(select(RecordingSchedule)).one().triggered
+            assert intents.load_intent(db, room.id).origin == "schedule"
+    finally:
+        await manager.stop_all()
+
+
+@pytest.mark.parametrize("shutdown", [True, False])
+async def test_schedule_preserved_when_shutdown_or_pause_during_probe(runtime: RuntimeSource, shutdown: bool) -> None:
+    from app.core.cancellation import shutdown_event
+    from app.recording.schedule_runner import ScheduleRunner
+
+    room = await register_room("123", True, "external")
+    with get_session() as db:
+        saved = db.get(LiveRoom, room.id)
+        saved.schedule_enabled = True
+        db.add(saved)
+        db.add(RecordingSchedule(room_id=room.id, scheduled_at=datetime.now(UTC) - timedelta(seconds=1)))
+    runtime.requested.clear()
+    runtime.info_gate = asyncio.Event()
+    manager = rooms.RecorderManager()
+    notices: list[str] = []
+    task = asyncio.create_task(ScheduleRunner(manager, notices.append).run_due())
+    try:
+        await asyncio.wait_for(runtime.requested.wait(), 3)
+        if shutdown:
+            shutdown_event.set()
+        else:
+            manager._set_recording_flags(room.id, paused=True)
+        runtime.info_gate.set()
+        await asyncio.wait_for(task, 5)
+        assert not notices and not manager.is_running(room.id)
+        with get_session() as db:
+            assert not db.exec(select(RecordingSchedule)).one().triggered
+            assert intents.load_intent(db, room.id) is None
+    finally:
+        shutdown_event.clear()
+        runtime.info_gate.set()
+        await manager.stop_all()
 
 
 @pytest.mark.parametrize("deleted", [False, True])

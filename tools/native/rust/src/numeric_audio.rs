@@ -1,13 +1,13 @@
 //! 面向过程音频特征、PCM16 精确能量、滚动稳健基线、弹幕基线与 SRT 字幕块聚合核。
 //!
 //! 迁移自 `tools/native/cython/_cython_speedups.pyx` 的全部数值/音频/字幕热点：
-//! - 优先通过 PyO3 `PyBuffer<f64>` 零拷贝读取连续 NumPy / memoryview 内存并释放 GIL
+//! - 按缓冲区声明的字节序读取一维 NumPy 数组与 memoryview
 //! - 严格对齐非有限值异常、偶数舍入、大数/负值时间轴回退及 Unicode 码点计数
 
-use pyo3::buffer::PyBuffer;
+use pyo3::buffer::PyUntypedBuffer;
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError, PyZeroDivisionError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PySequence, PyString};
+use pyo3::types::{PyBytes, PyMemoryView, PySequence, PyString};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
@@ -31,10 +31,47 @@ fn py_max(a: f64, b: f64) -> f64 {
     }
 }
 
-/// 优先走 Buffer Protocol 零拷贝读取 `f64`，非缓冲区序列退化为逐元素提取。
+/// 显式检查格式，避免 PyO3 0.30.1 在小端平台把大端数值当成本机数值。
 pub(crate) fn extract_f64_vec(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
-    if let Ok(buffer) = PyBuffer::<f64>::get(obj) {
-        return buffer.to_vec(py);
+    match PyMemoryView::from(obj) {
+        Ok(view) => {
+            let buffer = PyUntypedBuffer::get(&view)?;
+            if buffer.dimensions() != 1 {
+                return Err(PyValueError::new_err("expected a one-dimensional buffer"));
+            }
+            let decode: Option<fn([u8; 8]) -> f64> = match buffer.format().to_bytes() {
+                b"d" | b"@d" | b"=d" => {
+                    if let Ok(native) = buffer.as_typed::<f64>() {
+                        return native.to_vec(py);
+                    }
+                    Some(f64::from_ne_bytes)
+                }
+                b"<d" => Some(f64::from_le_bytes),
+                b">d" | b"!d" => Some(f64::from_be_bytes),
+                _ => None,
+            };
+            if let Some(decode) = decode {
+                if buffer.item_size() != size_of::<f64>() {
+                    return Err(PyValueError::new_err("invalid double buffer item size"));
+                }
+                // 使用同一视图按逻辑顺序复制，兼容负步长和未对齐的内存。
+                let bytes = view.call_method0("tobytes")?.cast_into::<PyBytes>()?;
+                return bytes
+                    .as_bytes()
+                    .chunks(8)
+                    .map(|chunk| {
+                        chunk
+                            .try_into()
+                            .map(decode)
+                            .map_err(|_| PyValueError::new_err("incomplete double buffer element"))
+                    })
+                    .collect();
+            }
+            // NumPy 一维数组可以迭代，但不一定注册为 Python Sequence。
+            return obj.try_iter()?.map(|item| item?.extract::<f64>()).collect();
+        }
+        Err(err) if err.is_instance_of::<PyTypeError>(py) => {}
+        Err(err) => return Err(err),
     }
     let seq = obj.extract::<Bound<'_, PySequence>>()?;
     let len = seq.len()?;
@@ -155,6 +192,16 @@ pub fn audio_bucket_indices(
     if offsets.is_empty() {
         return Ok(groups);
     }
+    if bucket_s < 0.0 {
+        // 负桶宽涉及列表反向索引和越界错误，交给参考实现。
+        return py
+            .import("app.accelerators.python_fallback.speedups_round2")?
+            .call_method1(
+                "audio_bucket_indices",
+                (offsets, duration_s, bucket_s, count),
+            )?
+            .extract();
+    }
     if bucket_s == 0.0 {
         // 仅当确实有落入 [0.0, duration_s) 的样本时触发除零，与 Python 循环短路语义一致。
         for &offset in &offsets {
@@ -168,7 +215,12 @@ pub fn audio_bucket_indices(
         if offset < 0.0 || offset >= duration_s {
             continue;
         }
-        let quotient = (offset / bucket_s).floor();
+        // 与 Python 的浮点整除一致，先去掉余数，再修正商的舍入误差。
+        let div = (offset - offset % bucket_s) / bucket_s;
+        let mut quotient = div.floor();
+        if div - quotient > 0.5 {
+            quotient += 1.0;
+        }
         if quotient.is_nan() {
             return Err(PyValueError::new_err("cannot convert float NaN to integer"));
         }
@@ -462,6 +514,9 @@ pub fn group_srt_blocks(
     line_gap_ms: i64,
     duration_s: Option<f64>,
 ) -> PyResult<String> {
+    if min_display_ms < 0 || max_display_ms < 0 {
+        return Err(PyValueError::new_err("字幕显示时长不能为负数"));
+    }
     let seq = words.extract::<Bound<'_, PySequence>>()?;
     let n = seq.len()?;
     if n == 0 {

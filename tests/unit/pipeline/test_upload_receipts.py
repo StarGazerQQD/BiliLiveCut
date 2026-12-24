@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event, Thread, current_thread
@@ -66,7 +67,11 @@ def prepare(tmp_path: Path, *, pipeline_task: int | None = None) -> tuple[int, s
 
 @pytest.mark.parametrize("replay", [False, True])
 def test_success_receipt_exists_before_database_commit(
-    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replay: bool
+    temp_db: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    replay: bool,
+    completion_messages: Callable[[], list[str]],
 ) -> None:
     from collections import deque
 
@@ -85,7 +90,7 @@ def test_success_receipt_exists_before_database_commit(
         assert kwargs["shell"] is False
         return subprocess.CompletedProcess(args, 0, b"BV12345678901", b"")
 
-    monkeypatch.setattr(uploader.subprocess, "run", upload)
+    monkeypatch.setattr(uploader, "run_cancellable", upload)
     task_id, token, generation = prepare(tmp_path)
     result = execute_remote_upload(token)
     assert result["outcome"] == "success" and len(calls) == 1
@@ -102,6 +107,7 @@ def test_success_receipt_exists_before_database_commit(
         if isinstance(instance, (FinalClip, UploadTask, UploadAttempt)):
             loaded.append(type(instance).__name__)
 
+    assert completion_messages() == []
     event.listen(Session, "loaded_as_persistent", observe)
     try:
         if replay:
@@ -119,6 +125,28 @@ def test_success_receipt_exists_before_database_commit(
     assert not journal.read_pending_entries()
     assert execute_remote_upload(token)["already_completed"] is True
     assert len(calls) == 1
+    commit_publish_result(token, generation, result)
+    (message,) = completion_messages()
+    assert f"投稿完成 #{task.clip_id}" in message and "BV12345678901" in message
+
+
+@pytest.mark.parametrize("outcome", ["failed_retryable", "failed_permanent", "reconciliation_required"])
+def test_unsuccessful_attempt_sends_no_completion_notification(
+    temp_db: None, tmp_path: Path, outcome: str, completion_messages: Callable[[], list[str]]
+) -> None:
+    task_id, token, generation = prepare(tmp_path)
+    with get_session() as db:
+        attempt = db.exec(select(UploadAttempt).where(UploadAttempt.attempt_token == token)).one()
+        attempt.status, attempt.started_at = "in_progress", datetime.now(UTC)
+        task = db.get(UploadTask, task_id)
+        assert task is not None
+        task.status = UploadStatus.UPLOADING
+        db.add_all([attempt, task])
+    commit_publish_result(token, generation, {"outcome": outcome})
+    with get_session() as db:
+        task = db.get(UploadTask, task_id)
+        assert task is not None and task.status == outcome
+    assert completion_messages() == []
 
 
 def test_fresh_heartbeat_protects_long_upload_but_expiry_requires_reconciliation(temp_db: None, tmp_path: Path) -> None:
@@ -144,7 +172,7 @@ def test_fresh_heartbeat_protects_long_upload_but_expiry_requires_reconciliation
 
 
 def test_old_generation_receipt_cannot_complete_new_upload(
-    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, completion_messages: Callable[[], list[str]]
 ) -> None:
     monkeypatch.setattr(journal, "_JOURNAL_DIR", tmp_path / "journal")
     task_id, token, generation = prepare(tmp_path)
@@ -161,6 +189,7 @@ def test_old_generation_receipt_cannot_complete_new_upload(
         task = db.get(UploadTask, task_id)
         assert task is not None and task.status == "queued" and task.remote_id is None
         assert db.exec(select(UploadAttempt).where(UploadAttempt.attempt_token == token)).one().remote_id == "BV_old"
+    assert completion_messages() == []
 
 
 def test_normal_commit_keeps_conflicting_receipt_for_reconciliation(
@@ -213,7 +242,7 @@ def test_prepared_upload_revalidates_exact_request_before_sending(
     def unexpected_upload(*args: object, **kwargs: object) -> None:
         pytest.fail("失效准备记录不得触发外部命令")
 
-    monkeypatch.setattr(uploader.subprocess, "run", unexpected_upload)
+    monkeypatch.setattr(uploader, "run_cancellable", unexpected_upload)
     result = execute_remote_upload(token)
     assert result["outcome"] == "failed_permanent" and not result["request_may_have_been_sent"]
     with get_session() as db:

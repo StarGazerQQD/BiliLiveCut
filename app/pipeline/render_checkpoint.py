@@ -5,7 +5,7 @@ import hashlib
 import json
 import math
 from dataclasses import asdict, dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session, select
@@ -15,21 +15,18 @@ from app.clipping.core import probe_media
 from app.clipping.danmaku import render_danmaku_rows
 from app.clipping.drafts import _snapshot
 from app.clipping.models import ClipOptions
+from app.clipping.subtitles import default_template
+from app.clipping.title_cards import title_card_inputs
 from app.core.paths import resolve_storage_path
 from app.db.entities import (
     AppSetting,
     ClipVariant,
     HighlightEvent,
-    IntroTemplate,
-    LiveRoom,
     RawSegment,
-    RecordingSession,
     SegmentTask,
-    SubtitleTemplate,
     Transcript,
 )
 from app.pipeline.lease import TaskLease, approved_task_candidate
-from app.recording.metadata import session_title_at
 
 
 class MediaFacts(BaseModel):
@@ -95,7 +92,11 @@ def verify_media(path: str, expected: MediaFacts | None = None, *, cover: bool =
 
 def render_input_fingerprint(db: Session, task: SegmentTask, options: ClipOptions | None = None) -> str:
     """绑定实际候选、素材、字幕、弹幕、片头与编码选项，不包含处理状态。"""
-    options = options or ClipOptions.from_settings()
+    data = _render_inputs(db, task, options or ClipOptions.from_settings())
+    return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+
+
+def _render_inputs(db: Session, task: SegmentTask, options: ClipOptions) -> dict[str, object]:
     candidate = approved_task_candidate(db, task)
     candidate_values = _snapshot(candidate)
     candidate_values.pop("status")
@@ -130,6 +131,9 @@ def render_input_fingerprint(db: Session, task: SegmentTask, options: ClipOption
         "segments": segment_values,
         "options": asdict(options),
     }
+    if options.remove_silence:
+        # 旧成片只裁音频，不能复用到音画共用时间窗的渲染任务。
+        data["silence_trim_version"] = 2
     if options.subtitle and segments:
         data["transcripts"] = [
             _snapshot(row)
@@ -139,11 +143,9 @@ def render_input_fingerprint(db: Session, task: SegmentTask, options: ClipOption
                 .order_by(Transcript.segment_id)
             ).all()
         ]
-        subtitle_template = db.exec(
-            select(SubtitleTemplate).where(
-                SubtitleTemplate.is_default == True,  # noqa: E712
-            )
-        ).first()
+        subtitle_template = default_template(db)
+        if subtitle_template is not None:
+            data["subtitle_format"] = "ass-v1"
         data["subtitle_template"] = _snapshot(subtitle_template) if subtitle_template is not None else None
     if options.danmaku and options.danmaku_opacity > 0:
         lag, rows = render_danmaku_rows(
@@ -154,22 +156,14 @@ def render_input_fingerprint(db: Session, task: SegmentTask, options: ClipOption
             options.danmaku_duration_s,
         )
         data["danmaku"] = {"lag_s": lag, "rows": [(timestamp.isoformat(), content) for timestamp, content in rows]}
-    template = db.exec(select(IntroTemplate).where(IntroTemplate.is_default == True)).first()  # noqa: E712
-    if template is None:
-        template = db.exec(select(IntroTemplate)).first()
-    if template is not None and (
-        (template.intro_enabled and template.intro_text) or (template.outro_enabled and template.outro_text)
-    ):
-        session = db.get(RecordingSession, task.session_id)
-        room = db.get(LiveRoom, session.room_id) if session is not None and session.room_id else None
-        data["title_cards"] = {
-            "render_version": 3,
-            "template": _snapshot(template),
-            "date": date.today().isoformat(),
-            "streamer_name": room.uploader_name if room is not None else "",
-            "room_title": session_title_at(db, task.session_id, candidate.start_ts),
-        }
-    return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+        if rows and options.danmaku_mode == "scroll":
+            # 首版滚道全程独占，不能将旧排版成片复用到允许同一行多条滚动的任务。
+            data["scroll_layout_version"] = 2
+    cards = title_card_inputs(db, candidate)
+    if cards is not None:
+        template, variables = cards
+        data["title_cards"] = {"render_version": 5, "template": _snapshot(template), "variables": variables}
+    return data
 
 
 class RenderCheckpoint(BaseModel):

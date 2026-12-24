@@ -16,6 +16,7 @@ from sqlmodel import Session, select
 from app.core.config import get_settings
 from app.db.entities import AppSetting
 from app.db.session import get_session
+from app.notify._cooldown import reserve_alert
 from app.notify.mail import MailConfig, MailError, transmit
 
 SMTP_KEYS = frozenset({"smtp_host", "smtp_port", "smtp_security", "smtp_user", "smtp_password", "smtp_from", "smtp_to"})
@@ -195,6 +196,7 @@ def confirm_verification(challenge_id: str, code: str) -> dict[str, object]:
 
 def send_verified_email(subject: str, body: str, *, html: bool = False, alert_key: str | None = None) -> bool:
     """所有运行邮件共用验证闸门；连接告警按房间/类型持久去重。"""
+    alert = None
     with get_session() as db:
         db.connection().exec_driver_sql("BEGIN IMMEDIATE")
         config, values = _configuration(db)
@@ -204,22 +206,26 @@ def send_verified_email(subject: str, body: str, *, html: bool = False, alert_ke
         if alert_key:
             if not values["notify_on_connection"]:
                 return False
-            key = "mail:alert:" + hashlib.sha256(alert_key.encode()).hexdigest()
-            recent = db.get(AppSetting, key)
-            now = time.time()
-            if recent and now - float(recent.value) < values["notify_connection_cooldown_s"]:
+            cooldown = values["notify_connection_cooldown_s"]
+            if not isinstance(cooldown, int):
+                raise ValueError("连接提醒冷却时间应为整数")
+            alert = reserve_alert(db, "mail", alert_key, cooldown_s=cooldown, now=time.time())
+            if alert is None:
                 return False
-            recent = recent or AppSetting(key=key)
-            recent.value = str(now)
-            db.add(recent)
     error = None
+    delivered = False
     try:
         transmit(config, subject, body, html=html)
+        delivered = True
     except MailError as exc:
         error = str(exc)
         logger.warning("邮件通知未送达：{}", error)
-    with get_session() as db:
-        row = db.get(AppSetting, _DELIVERY_KEY) or AppSetting(key=_DELIVERY_KEY)
-        row.value = json.dumps({"at": time.time(), "ok": error is None, "error": error}, ensure_ascii=False)
-        db.add(row)
-    return error is None
+    finally:
+        with get_session() as db:
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            now = time.time()
+            if alert is None or alert.finish(db, delivered=delivered, now=now):
+                row = db.get(AppSetting, _DELIVERY_KEY) or AppSetting(key=_DELIVERY_KEY)
+                row.value = json.dumps({"at": now, "ok": delivered, "error": error}, ensure_ascii=False)
+                db.add(row)
+    return delivered

@@ -106,6 +106,13 @@ describe("API authentication and backoff", () => {
     expect(fetch).toHaveBeenCalledOnce();
     expect(getPauseUntil()).toBeGreaterThan(Date.now() + 29000);
   });
+  it("an overlapping backoff cannot shorten a longer pause", async () => {
+    const { getPauseUntil, pauseRequests } = await import("./client");
+    const until = new Date(Date.now() + 90000).toUTCString();
+    pauseRequests(until);
+    pauseRequests("5", 30);
+    expect(getPauseUntil()).toBe(Date.parse(until));
+  });
   it("rejects HTML fallback responses instead of treating them as valid data", async () => {
     const response = new Response("<html/>", {
       headers: { "Content-Type": "text/html" },

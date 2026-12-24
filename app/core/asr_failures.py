@@ -26,6 +26,10 @@ class DeviceFailure(BaseModel):
     message: str = Field(min_length=1, max_length=1000)
 
 
+class ASRRequestError(RuntimeError):
+    """当前识别请求的输入或结果不可用，模型进程仍可接收后续请求。"""
+
+
 class ASRDeviceError(RuntimeError):
     """设备不可用；仅携带已确认故障记录的异常可以跳过重复重试。"""
 

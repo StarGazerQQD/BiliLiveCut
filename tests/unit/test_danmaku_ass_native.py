@@ -15,6 +15,70 @@ from app.accelerators.python_fallback import speedups_round2 as reference
 from app.sources.bilibili import danmaku
 
 
+@pytest.mark.parametrize(
+    ("name", "value", "reason"),
+    [
+        ("duration", float("nan"), "剪辑时长"),
+        ("duration", 901, "剪辑时长"),
+        ("width", -1, "分辨率"),
+        ("height", 0, "分辨率"),
+        ("font_size_opt", 0, "字号"),
+        ("font_size_opt", 121, "字号"),
+        ("max_lines", -1, "行数"),
+        ("max_lines", 21, "行数"),
+        ("opacity", 1.1, "不透明度"),
+        ("opacity", float("nan"), "不透明度"),
+        ("lifetime", float("inf"), "显示时长"),
+        ("lifetime", 0, "显示时长"),
+        ("max_text", 0, "字数"),
+    ],
+)
+def test_ass_rejects_invalid_settings_even_without_messages(name: str, value: float, reason: str) -> None:
+    options = {
+        "duration": 10.0,
+        "width": 1920,
+        "height": 1080,
+        "mode": "scroll",
+        "font_size_opt": 36,
+        "max_lines": 10,
+        "color_hex": "FFFFFF",
+        "opacity": 0.8,
+        "lifetime": 5.0,
+        "max_text": 120,
+    }
+    options[name] = value
+    for backend in (reference, dispatcher):
+        with pytest.raises(ValueError, match=reason):
+            backend.render_danmaku_ass_content([], [], **options)
+
+
+def test_ass_rejects_nonfinite_message_time() -> None:
+    for backend in (reference, dispatcher):
+        with pytest.raises(ValueError, match="弹幕时间"):
+            backend.render_danmaku_ass_content(
+                [float("nan")], ["甲"], 10, 1920, 1080, "top", 36, 1, "FFFFFF", 1, 2, 120
+            )
+
+
+@pytest.mark.parametrize(
+    ("offsets", "texts", "visible"),
+    [
+        ([0, 0.224, 0.226], ["甲", "乙", "丙"], ["甲", "丙"]),
+        ([0, 1, 1.1], ["甲", "长" * 100, "乙"], ["甲", "乙"]),
+        ([-1.5, -1.49, -0.5], ["甲", "乙", "丙"], ["甲", "丙"]),
+        ([0, 0.001, 6], ["甲", "乙", "丙"], ["甲", "丙"]),
+        ([0, 1, 2, 3, 4, 5], list("甲乙丙丁戊己"), list("甲乙丙丁戊己")),
+    ],
+)
+def test_scroll_reuse_checks_entry_and_catch_up_on_rounded_ass_timeline(
+    offsets: list[float], texts: list[str], visible: list[str]
+) -> None:
+    for backend in (reference, dispatcher):
+        ass = backend.render_danmaku_ass_content(offsets, texts, 12, 1920, 1080, "scroll", 36, 1, "FFFFFF", 1, 6, 120)
+        assert ass is not None
+        assert [line.rsplit("}", 1)[-1] for line in ass.splitlines() if line.startswith("Dialogue:")] == visible
+
+
 def test_render_danmaku_ass_content_parity_across_modes_and_unicode_controls() -> None:
     rng = random.Random(202605)
     offsets = array("d")

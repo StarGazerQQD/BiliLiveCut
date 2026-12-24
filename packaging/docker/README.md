@@ -1,6 +1,6 @@
 # BiliLiveCut Docker 部署
 
-本目录提供 BiliLiveCut `v0.1.20.6-Alpha` 的 CPU 镜像。构建上下文为仓库根目录；后端容器以 UID/GID 1000 的 `appuser` 运行单实例 API 服务，内含 FFmpeg、中文字体、统一 Rust 原生加速扩展（静态链接 `libsais`）及配套 CPU PyTorch/TorchAudio。业务操作见[使用指南](../../docs/features/README.md)。
+本目录提供 BiliLiveCut 的 CPU 镜像。后端容器以 UID/GID 1000 的 `appuser` 运行单实例 API 服务，内含 FFmpeg、中文字体、统一 Rust 原生加速扩展（静态链接 `libsais`）及配套 CPU PyTorch/TorchAudio。业务操作见[使用指南](../../docs/features/README.md)。
 
 ## 前后端服务
 
@@ -12,11 +12,13 @@ python packaging/portable/config/version_loader.py --docker-context "$BLC_DOCKER
 docker build -t bili-live-cut:latest -f "$BLC_DOCKER_CONTEXT/packaging/docker/Dockerfile" "$BLC_DOCKER_CONTEXT"
 ```
 
-同一终端运行下方的 Compose 命令也会使用该目录。直接用开发工作区作为上下文时，Docker 按上下文自带的版本信息构建。
+同一终端运行下方的 Compose 命令时，前后端都使用 `BLC_DOCKER_CONTEXT` 指定的目录。未设置或留空时，两者都使用仓库根目录。运行时的配置和数据挂载路径仍相对于 Compose 文件解析。
 
 Compose 同时构建后端 `app` 和前端 `frontend`。浏览器访问宿主机 `8000`，由 Nginx 提供 React 静态页面，并同源代理 API 和媒体到仅在容器网络暴露的 `app:8000`。前端镜像在构建阶段使用 Node.js 24，运行阶段只有 Nginx；后端保持 FastAPI，不返回业务页面。
 
-不要额外发布后端 8000 端口。`FORWARDED_ALLOW_IPS=*` 仅用于这个封闭的后端网络，让认证与限流取得前端传递的真实来源；后端单独对外发布时必须收紧可信代理配置。自配 HTTPS 入口时，应让后端接收到正确的 Host、Origin 与协议，保持认证 Cookie 和 CSRF 校验一致。
+不要额外发布后端 8000 端口。Compose 后端只信任前端容器的固定地址，默认在 `172.30.247.0/24` 网络使用 `172.30.247.3`。若该网段已占用，在启动 Compose 的终端设置 `BLC_DOCKER_NETWORK_PREFIX` 为可用私有网段的前三段，例如 `172.29.246`。升级已有部署时先停止并移除旧容器和旧网络（`docker compose -f packaging/docker/compose.yaml down`，请先结束录制，保留挂载目录和卷），再运行下方的启动命令。
+
+单独运行后端镜像时默认仅信任回环地址。若由网桥上的 HTTPS 代理直连后端，给代理分配固定地址，并在 `docker run` 中用 `-e FORWARDED_ALLOW_IPS=192.0.2.7/32` 指定后端实际看到的代理地址，示例地址须替换。仅允许该代理访问后端，保留外部 Host，覆盖客户端提供的 `X-Forwarded-For` 和 `X-Forwarded-Proto`，分别传递真实客户端 IP 和 `https`。不要信任整个网桥或填入 `*`。这些参数属于容器部署环境，请勿写入应用的 `.env`。
 
 ## 构建成本与资源占用
 
@@ -44,6 +46,8 @@ Compose 同时构建后端 `app` 和前端 `frontend`。浏览器访问宿主机
 空闲占用来自没有录制任务、没有加载 ASR 模型的环境。功能验收包含转写依赖导入、音视频处理和网页登录，未测量实际模型推理的资源需求。真实录制、转写和渲染时，CPU、内存及磁盘需求会随并发房间数、模型、视频参数和保留时长变化，应按自己的工作量再测量。
 
 较大的依赖主要包括 PyTorch、本地转写引擎及其配套库、Playwright 内部驱动、FFmpeg 和中文字体。编译器、Rust 工具链等只留在构建阶段，生成的中间层和下载缓存仍会占用宿主磁盘。部署时应为镜像和构建缓存预留十余 GB 或更多空间，模型与录制数据另计；镜像与缓存存在共享层，各项逻辑大小不宜直接相加。
+
+容器入口会移除空白的 `HF_ENDPOINT`，让 Hugging Face 客户端使用默认地址。显式填写的非空地址会原样传给应用进程。
 
 ### 查看占用与清理构建缓存
 
@@ -130,26 +134,17 @@ X-Forwarded-* 来源；代理与服务看到的 Origin 必须一致，否则修�
 
 默认前端按直接 HTTP 入口配置，主动覆盖来访的转发头。外层 TLS 代理通过 HTTP 连接前端时，需要为该部署单独配置可信来源，否则后端会看到 HTTP，导致 HTTPS Origin 校验失败。
 
-复制当前 `frontend/nginx.conf` 为部署专用配置，在现有 `server` 块之前加入下面的 `http` 级指令。将示例地址 `192.0.2.10/32` 替换为前端实际看到的 TLS 代理来源地址，两个位置须一致，不能填写所有客户端网段。
+在仓库根目录运行 Compose 前，将下方的示例地址换成前端实际看到的 TLS 代理地址。多个代理 IP 或 CIDR 以逗号分隔。更新配置后重新创建前端容器。
 
-```nginx
-set_real_ip_from 192.0.2.10/32;
-real_ip_header X-Forwarded-For;
-real_ip_recursive on;
-geo $realip_remote_addr $blc_trusted_tls_proxy {
-    default 0;
-    192.0.2.10/32 1;
-}
-map "$blc_trusted_tls_proxy:$http_x_forwarded_proto" $blc_request_scheme {
-    default $scheme;
-    "1:https" https;
-    "1:http" http;
-}
+```bash
+export FRONTEND_TRUSTED_PROXY_IPS=192.0.2.10/32
+docker compose -f packaging/docker/compose.yaml up --build -d --wait
+docker compose -f packaging/docker/compose.yaml exec frontend nginx -t
 ```
 
-在该副本的所有 API `location` 中，将 `proxy_set_header X-Forwarded-Proto $scheme;` 改为 `proxy_set_header X-Forwarded-Proto $blc_request_scheme;`。保留 `Host $http_host`、`X-Forwarded-For $remote_addr` 和清空 `X-Real-IP` 的规则。外层代理必须覆盖来访的 X-Forwarded-For 与 X-Forwarded-Proto，传入实际来源、单个 `https` 值和原始 Host；不要转发用户自行声明的协议。
+外层代理必须覆盖来访的 `X-Forwarded-For` 与 `X-Forwarded-Proto`，传入实际来源、单个 `https` 值和原始 Host。Nginx 使用连接对端判断协议是否可信，逐跳确定客户端地址。留空时忽略外层转发头，无需自行挂载配置文件。先前挂载过旧版配置的部署应先移除该挂载。
 
-把该完整副本只读挂载到前端容器 `/etc/nginx/conf.d/default.conf`，部署前执行 `nginx -t`。若 Docker Desktop 或 NAT 让代理和普通来访请求呈现同一个原始来源地址，应先将前端入口限制为仅 TLS 代理可访问，不能把共享地址直接当作可信代理。重建后通过真实 HTTPS 入口验证 `/auth/status`、登录和修改请求，确认 Cookie 带 Secure、同源修改成功、跨源修改被拒绝。此配置不使用 `FRONTEND_TRUSTED_PROXY_IPS`，该环境变量只作用于 Python 前端。
+若 Docker Desktop 或 NAT 让代理和普通来访请求呈现同一个原始来源地址，应先将前端入口限制为仅 TLS 代理可访问，不能把共享地址直接当作可信代理。重建后通过真实 HTTPS 入口验证 `/auth/status`、登录和修改请求，确认 Cookie 带 Secure、同源修改成功、跨源修改被拒绝。
 
 指令语义见 Nginx 官方 [realip](https://nginx.org/en/docs/http/ngx_http_realip_module.html)、[geo](https://nginx.org/en/docs/http/ngx_http_geo_module.html) 与 [map](https://nginx.org/en/docs/http/ngx_http_map_module.html) 文档。
 
@@ -237,7 +232,7 @@ uv pip compile packaging/docker/requirements-system.in \
 context="$(mktemp -d)"
 python packaging/portable/config/version_loader.py --docker-context "$context"
 docker build -t bili-live-cut:docker-test -f "$context/packaging/docker/Dockerfile" "$context"
-docker build -t bili-live-cut-frontend:docker-test -f frontend/Dockerfile .
+docker build -t bili-live-cut-frontend:docker-test -f "$context/frontend/Dockerfile" "$context"
 uv run --no-project --python 3.12 --with pip-audit==2.10.1 python scripts/audit_docker_runtime.py
 uv run --no-project --python 3.12 --with playwright==1.65.3 playwright install --with-deps chromium
 uv run --no-project --python 3.12 --with playwright==1.65.3 python scripts/smoke_docker.py --browser

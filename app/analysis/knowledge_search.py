@@ -8,6 +8,7 @@ from sqlalchemy import text
 from sqlmodel import Session
 
 from app.analysis.knowledge import REVISION, Category, Decision, Scope, Version, scope_for
+from app.db.schema import rebuild_knowledge_index
 
 
 class SearchPage(BaseModel):
@@ -95,29 +96,10 @@ def vocabulary_uses(db: Session, entry: str, sequence: int, *, offset: int, limi
     return [VocabularyUse(kind=kind, reference=ref, status=status) for kind, ref, status in rows]
 
 
-def _index(db: Session, *, rebuild: bool = False) -> None:
-    conn = db.connection()
-    if rebuild:
-        conn.exec_driver_sql("DROP TABLE IF EXISTS temp.knowledge_fts")
-    conn.exec_driver_sql(
-        "CREATE VIRTUAL TABLE IF NOT EXISTS temp.knowledge_fts USING fts5(topic,body,tokenize='trigram')"
-    )
-    # 权威修订只追加，索引与当前连接共存；事务回滚时增量也随之撤回。
-    conn.exec_driver_sql(
-        """INSERT INTO temp.knowledge_fts(rowid,topic,body)
-           SELECT rowid, json_extract(value,'$.statement.topic'), json_extract(value,'$.statement.body')
-             || char(10) || coalesce(json_extract(value,'$.statement.vocabulary.term'),'')
-             || char(10) || coalesce(json_extract(value,'$.statement.vocabulary.variant'),'')
-           FROM main.app_settings
-           WHERE rowid > coalesce((SELECT max(rowid) FROM temp.knowledge_fts),0) AND key GLOB ?""",
-        (REVISION + "*",),
-    )
-
-
 def rebuild_index(db: Session) -> int:
-    """丢弃当前连接的派生索引，从主库修订重新生成。"""
-    _index(db, rebuild=True)
-    return db.connection().exec_driver_sql("SELECT count(*) FROM temp.knowledge_fts").scalar_one()
+    """从主库的全部修订重新生成共享全文索引。"""
+    db.flush()
+    return rebuild_knowledge_index(db.connection())
 
 
 def search(
@@ -182,14 +164,16 @@ def search(
         args["material"] = mentioned_in
     query = query.strip()
     if query:
-        _index(db)
         if len(query) >= 3 and "\x00" not in query:
-            conditions.append("s.rowid IN (SELECT rowid FROM temp.knowledge_fts WHERE knowledge_fts MATCH :phrase)")
+            conditions.append(
+                "s.key IN (SELECT source_key FROM main.fts_search_index "
+                "WHERE doc_type='knowledge' AND body MATCH :phrase)"
+            )
             args["phrase"] = '"' + query.replace('"', '""') + '"'
         else:
             conditions.append(
-                "s.rowid IN (SELECT rowid FROM temp.knowledge_fts "
-                "WHERE instr(lower(topic),lower(:q)) OR instr(lower(body),lower(:q)))"
+                "s.key IN (SELECT source_key FROM main.fts_search_index "
+                "WHERE doc_type='knowledge' AND instr(lower(body),lower(:q)))"
             )
             args["q"] = query
     where = " FROM main.app_settings s WHERE " + " AND ".join(conditions)

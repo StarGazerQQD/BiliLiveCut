@@ -87,6 +87,41 @@ def test_queue_filters_before_pagination_and_counts_all_history(review_client: T
         assert mine["total"] == 1 and mine["items"][0]["id"] == ids[-1]
 
 
+def test_queue_excludes_broken_events_before_pagination_but_detail_rejects_them(review_client: TestClient) -> None:
+    from app.db.entities import HighlightCandidate, HighlightEvent
+    from app.db.session import get_session
+
+    now = datetime.now(UTC)
+    with get_session() as db:
+        for index in range(1, 5):
+            db.add(
+                HighlightCandidate(
+                    id=index,
+                    session_id=1,
+                    peak_ts=now,
+                    start_ts=now,
+                    end_ts=now,
+                    dedup_hash=f"partial-{index}",
+                    created_at=now,
+                )
+            )
+            db.flush()
+            if index != 2:
+                db.add(HighlightEvent(candidate_id=index, session_id=2 if index == 3 else 1))
+    auth = ("alice", "alice-pass")
+    with review_client as client:
+        response = client.get("/review/api/queue?limit=1&offset=1", auth=auth)
+        assert response.status_code == 200
+        page = response.json()
+        assert page["counts"]["pending"] == page["total"] == 2
+        assert not page["has_more"] and [row["id"] for row in page["items"]] == [4]
+        for broken in (2, 3):
+            assert client.get(f"/review/api/{broken}", auth=auth).status_code == 409
+    with get_session() as db:
+        assert len(db.exec(select(HighlightCandidate)).all()) == 4
+        assert len(db.exec(select(HighlightEvent)).all()) == 3
+
+
 def test_only_admin_sees_existing_clip_paths(review_client: TestClient) -> None:
     from app.db.entities import FinalClip
     from app.db.session import get_session
@@ -746,6 +781,25 @@ def test_admin_can_force_take_over_claim(review_client: TestClient) -> None:
     assert edit_conflict.status_code == 409
     assert takeover.status_code == 200
     assert takeover.json()["claim"]["claimed_by"] == "admin"
+
+
+def test_reviewer_rejects_wrong_method_and_unlisted_actions(review_client: TestClient) -> None:
+    auth = ("alice", "alice-pass")
+    with review_client as client:
+        for method, url in (
+            ("POST", "/api/events"),
+            ("PATCH", "/api/jobs/job-1"),
+            ("GET", "/api/jobs/job-1/cancel"),
+            ("DELETE", "/api/clips/1/cover"),
+            ("POST", "/review/api/1/preview"),
+            ("PUT", "/review/api/1/review"),
+            ("POST", "/review/api/1/draft"),
+            ("GET", "/review/api/audit"),
+            ("POST", "/review/api/1/unknown"),
+        ):
+            assert client.request(method, url, auth=auth).status_code == 403, (method, url)
+        assert client.get("/api/jobs/missing", auth=auth).status_code == 404
+        assert client.get("/review/api/queue", auth=auth).status_code == 200
 
 
 def test_review_queue_api_exposes_filter_counts_and_claims(review_client: TestClient) -> None:

@@ -1482,8 +1482,8 @@ def _draft_dedup_hash(draft: dict[str, Any]) -> str:
     """为缺少业务键的异常计算结果生成稳定候选指纹。"""
     start = draft.get("start_ts")
     end = draft.get("end_ts")
-    start_value = start.timestamp() if hasattr(start, "timestamp") else str(start)
-    end_value = end.timestamp() if hasattr(end, "timestamp") else str(end)
+    start_value = datetime_epoch(start) if isinstance(start, datetime) else str(start)
+    end_value = datetime_epoch(end) if isinstance(end, datetime) else str(end)
     return hashlib.sha256(f"{draft.get('session_id', '')}:{start_value}:{end_value}".encode()).hexdigest()
 
 
@@ -2129,9 +2129,10 @@ def _score_segment_draft(
     snapshot = replace(snapshot, review=review)
 
     # 去重只改变入选状态，仍保留完整证据和计算字段用于原位重评。
+    start_epoch, end_epoch = datetime_epoch(start_ts), datetime_epoch(end_ts)
     duplicate = selected and _is_duplicate(
         session_id,
-        (start_ts.timestamp(), end_ts.timestamp()),
+        (start_epoch, end_epoch),
         cfg.iou_threshold,
         peak_ts=peak_ts,
         cooldown_s=cfg.cooldown_s,
@@ -2199,9 +2200,7 @@ def _score_segment_draft(
         plugin_payload,
     )
 
-    dedup_hash_val = hashlib.sha256(
-        f"{session_id}:{start_ts.timestamp():.1f}:{end_ts.timestamp():.1f}".encode()
-    ).hexdigest()
+    dedup_hash_val = hashlib.sha256(f"{session_id}:{start_epoch:.1f}:{end_epoch:.1f}".encode()).hexdigest()
 
     return {
         "decision": (

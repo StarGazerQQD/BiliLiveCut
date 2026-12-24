@@ -12,6 +12,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from app.jobs.contracts import JobStatus
+from app.recording.source_location import SourceLocation
 
 TimestampValue = str | datetime | None
 
@@ -314,26 +315,81 @@ class PipelineProgressResponse(ApiContractModel):
     progress_pct: float = 0.0
 
 
-class RecordingSessionItem(ApiContractModel):
+class SessionSource(ApiContractModel):
+    """场次来源，缺失关联时保留来源标签和标题状态。"""
+
+    room_db_id: int | None
+    room_id: int | None
+    platform: str | None
+    source_id: str | None
+    uploader_name: str | None
+    room_title: str | None
+    source_label: str
+    session_title: str | None
+    title_snapshot: dict[str, JsonValue] | None
+    title_state: str
+
+
+class RecordingSessionItem(SessionSource):
     """录制会话列表条目。"""
 
     id: int
-    room_id: int | None = None
-    room_db_id: int | None = None
-    platform: str | None = None
     status: str
-    session_title: str | None = None
-    uploader_name: str | None = None
+    stream_format: str | None
+    last_reconnected_at: TimestampValue
+    segments: int
+    pipeline_enabled: bool | None
     started_at: TimestampValue = None
     ended_at: TimestampValue = None
     reconnect_count: int = 0
     error_message: str | None = None
 
 
-class SessionHistoryItem(ApiContractModel):
-    """历史场次聚合检索条目。"""
+class SessionTimelineItem(SessionSource):
+    """场次时间线概览和处理进度。"""
 
-    session_id: int | None = None
+    session_id: int
+    status: str
+    started_at: TimestampValue
+    ended_at: TimestampValue
+    started_at_gmt8: TimestampValue
+    ended_at_gmt8: TimestampValue
+    duration_s: float | None
+    segment_count: int
+    highlight_count: int
+    candidate_count: int
+    hotspot_count: int
+    hotspot_only_count: int
+    timeline_count: int
+    pending_review_count: int
+    rejected_count: int
+    processing_state: str
+    timeline_url: str
+
+
+class SessionHistoryItem(SessionSource):
+    """已关联场次的历史聚合条目。"""
+
+    session_id: int
+    status: str
+    started_at: TimestampValue
+    ended_at: TimestampValue
+    started_at_gmt8: TimestampValue
+    ended_at_gmt8: TimestampValue
+    transcript_count: int
+    danmaku_count: int
+    clip_count: int
+    matching_count: int | None
+    danmaku_evidence: dict[str, JsonValue]
+
+
+class UnlinkedSessionHistoryItem(ApiContractModel):
+    """未关联场次的合并分组，不推断所属房间。"""
+
+    session_id: None
+    status: Literal["unknown"]
+    transcript_count: int
+    clip_count: int
     session_title: str | None = None
     uploader_name: str | None = None
     platform: str | None = None
@@ -342,7 +398,7 @@ class SessionHistoryItem(ApiContractModel):
     matching_count: int | None = None
 
 
-class TranscriptItem(ApiContractModel):
+class TranscriptItem(SessionSource):
     """分段语音转写条目。"""
 
     id: int
@@ -355,6 +411,26 @@ class TranscriptItem(ApiContractModel):
     manual_text: str | None = None
     language: str | None = None
     backend: str | None = None
+    primary_backend: str | None
+    source_location: SourceLocation | None
+    source_text: str | None
+    corrections: list[dict[str, JsonValue]]
+    scope: Literal["full_segment"]
+    evidence_id: str | None
+    timing_precision: Literal["word", "sentence", "segment", "unknown"]
+    source_start_s: float | None
+    source_end_s: float | None
+    summary: str | None
+    refinement_summary: str
+    summary_status: str | None = None
+    context_summary: str | None = None
+    summary_needs_context: bool | None = None
+    summary_error: str | None = None
+    llm_refined: bool
+    result_type: JsonValue
+    audio_evidence: JsonValue
+    source_file_name: str | None
+    source_mp4_available: bool
     revision: str | None = None
     created_at: TimestampValue = None
 
@@ -368,13 +444,16 @@ class DanmakuOverviewResponse(ApiContractModel):
     sessions: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class ClipItem(ApiContractModel):
+class ClipItem(SessionSource):
     """成品切片条目。"""
 
     id: int
     candidate_id: int | None = None
     session_id: int | None = None
     display_number: int | None = None
+    file_path: str
+    cover_path: str | None
+    publish_suggestion: str | None
     title: str | None = ""
     description: str | None = ""
     status: str = "generated"
@@ -400,14 +479,45 @@ class ManualUploadConfirmResponse(ApiContractModel):
     clip_id: int
 
 
-class CandidateItem(ApiContractModel):
+class SystemLogItem(ApiContractModel):
+    """控制台系统日志，来源模块和事件名称允许缺失。"""
+
+    id: int
+    level: str
+    module: str | None
+    event: str | None
+    message: str
+    created_at: TimestampValue
+
+
+class EventVariantItem(ApiContractModel):
+    """事件的成品版本，未生成的文件和媒体信息可为空。"""
+
+    id: int
+    variant_type: str
+    has_subtitles: bool
+    resolution: str | None
+    file_path: str | None
+    file_hash: str | None
+    render_status: str
+    version_number: int
+    duration_s: float | None
+    created_at: TimestampValue
+
+
+class CandidateItem(SessionSource):
     """高光候选列表条目。"""
 
     id: int
     session_id: int
-    start_ts: TimestampValue = None
-    end_ts: TimestampValue = None
-    score: float | None = None
+    start_ts: str
+    end_ts: str
+    peak_ts: TimestampValue
+    score: float
+    highlight_score: float
+    rule_score: float
+    llm_score: float
+    features: JsonValue
     status: str
     review_status: str | None = None
     reason: str | None = None
@@ -438,7 +548,7 @@ class BatchCandidatesResponse(ApiContractModel):
 # ── 任务队列、主题、插件、运维与人工审片契约 ─────────────────────────────
 
 
-class TaskQueueItem(ApiContractModel):
+class TaskQueueItem(SessionSource):
     """持久化分段任务条目。"""
 
     id: int | None = None
@@ -451,6 +561,8 @@ class TaskQueueItem(ApiContractModel):
     created_at: str | None = None
     started_at: str | None = None
     completed_at: str | None = None
+    processing_time_ms: int | None
+    total_elapsed_ms: int | None
     claimed_by: str | None = None
     candidate_id: int | None = None
     event_id: int | None = None
@@ -468,11 +580,33 @@ class TopicItem(ApiContractModel):
     """主题/合集条目。"""
 
     id: int
-    session_id: int | None = None
-    title: str | None = ""
-    summary: str | None = None
-    status: str | None = "active"
-    is_collection: bool = False
+    session_id: int
+    title: str | None
+    summary: str | None
+    keywords: JsonValue
+    entities: JsonValue
+    confidence: float
+    status: str
+    is_collection: bool
+    event_count: int
+    event_ids: list[int]
+    created_at: TimestampValue
+    source: SessionSource
+
+
+class TopicEventLink(ApiContractModel):
+    """主题中的事件关联及人工排序。"""
+
+    event_id: int
+    confidence: float
+    sort_order: int
+    is_manual: bool
+
+
+class TopicDetail(TopicItem):
+    """详情额外返回每条事件关联。"""
+
+    events: list[TopicEventLink]
 
 
 class TopicListResponse(ApiContractModel):
@@ -540,10 +674,10 @@ class MonitorOverviewResponse(ApiContractModel):
     """运行状态运维面板响应。"""
 
     disk: dict[str, Any]
-    raw_size_gb: float
+    raw_size_gb: float | None
     accelerators: AcceleratorStatus
     hf_endpoint_configured: bool
-    clips_size_gb: float
+    clips_size_gb: float | None
     disk_safe: bool
     disk_safe_message: str
     cpu_percent: float | None = None
@@ -742,12 +876,45 @@ class TrendCollectResponse(ApiContractModel):
     count: int | None = None
 
 
+class CollectionClip(ApiContractModel):
+    """合集可选用的成品。"""
+
+    id: int
+    file_path: str
+    duration_s: float | None
+    title: str | None
+
+
+class CollectionEvent(ApiContractModel):
+    """合集编辑器按章节顺序展示的事件。"""
+
+    event_id: int
+    candidate_id: int
+    score: float
+    reason: str | None
+    start_ts: TimestampValue
+    end_ts: TimestampValue
+    duration_s: float
+    clip: CollectionClip | None
+    sort_order: int
+    chapter_title: str | None
+
+
+class CollectionOverlap(ApiContractModel):
+    """相邻事件重叠或间隔。"""
+
+    index: int
+    overlap_s: float
+    gap_s: float | None = None
+    mergeable: bool
+
+
 class CollectionDetailResponse(ApiContractModel):
     """合集编辑详情响应。"""
 
-    topic: TopicItem
-    events: list[dict[str, Any]]
-    overlaps: list[dict[str, Any]]
+    topic: TopicDetail
+    events: list[CollectionEvent]
+    overlaps: list[CollectionOverlap]
     total_duration_s: float = 0.0
 
 

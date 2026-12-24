@@ -219,30 +219,58 @@ def current_budget(*, sync_native: bool = True) -> ResourceBudget:
     return budget
 
 
-def ffmpeg_thread_args(budget: ResourceBudget | None = None) -> list[str]:
-    """生成受当前主机预算约束的 FFmpeg 线程参数列表。"""
+def ffmpeg_thread_args(budget: ResourceBudget | None = None, *, streams: int = 1) -> list[str]:
+    """同一进程的并行输入或输出分别均分线程预算，每路至少一个线程。"""
+    if streams < 1:
+        raise ValueError("并行流数必须为正整数")
     resolved = current_budget() if budget is None else budget
-    return ["-threads", str(max(1, resolved.ffmpeg_threads))]
+    return ["-threads", str(max(1, resolved.ffmpeg_threads // streams))]
 
 
-def apply_subprocess_priority(pid: int, priority: ProcessPriorityLevel | None = None) -> bool:
+def ffmpeg_filter_args(budget: ResourceBudget) -> list[str]:
+    """显式限制复杂滤镜的线程池，避免默认按主机全部核心调度。"""
+    return ["-filter_complex_threads", str(max(1, budget.ffmpeg_threads))]
+
+
+def apply_subprocess_priority(
+    pid: int, priority: ProcessPriorityLevel | None = None, *, windows_baseline: int | None = None
+) -> bool:
     """对后台媒体/推理子进程施加 OS 调度优先级避让；直播录制上下文跳过降级。"""
     if pid <= 0 or is_current_context_recording():
         return False
     target = current_budget(sync_native=False).process_priority if priority is None else priority
-    if target == "normal":
+    # 新进程默认继承父进程优先级，常驻进程则需要显式恢复先前调低的优先级。
+    if target == "normal" and priority is None:
         return True
     try:
         proc = psutil.Process(pid)
         if sys.platform == "win32":
-            win_class = (
-                getattr(psutil, "IDLE_PRIORITY_CLASS", 0x00000040)
-                if target == "idle"
-                else getattr(psutil, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000)
-            )
-            proc.nice(win_class)
+            classes = {
+                "normal": windows_baseline if windows_baseline is not None else psutil.NORMAL_PRIORITY_CLASS,
+                "below_normal": (
+                    psutil.IDLE_PRIORITY_CLASS
+                    if windows_baseline == psutil.IDLE_PRIORITY_CLASS
+                    else psutil.BELOW_NORMAL_PRIORITY_CLASS
+                ),
+                "idle": psutil.IDLE_PRIORITY_CLASS,
+            }
+            proc.nice(classes[target])
         else:
-            proc.nice(19 if target == "idle" else 10)
+            value = {"normal": 0, "below_normal": 10, "idle": 19}[target]
+            if priority is not None:
+                inherited = psutil.Process().nice()
+                value = inherited if target == "normal" else max(value, inherited)
+            proc.nice(value)
+            if sys.platform == "linux" and priority is not None:
+                # Linux 的 nice 按线程生效，常驻推理进程已有的工作线程也要同步。
+                for thread in proc.threads():
+                    if thread.id == pid:
+                        continue
+                    try:
+                        os.setpriority(os.PRIO_PROCESS, thread.id, value)
+                    except ProcessLookupError:
+                        # 取到线程列表后，短命线程可能已经退出。
+                        continue
         return True
     except (psutil.Error, OSError, ValueError):
         return False

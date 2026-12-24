@@ -166,6 +166,31 @@ export function PerformancePage() {
   });
   const currentValues = draft.value.values;
   const canEdit = !busy && !configQuery.isError && draft.value.revision != null;
+  const latest = configQuery.data?.revision;
+  const newer =
+    draft.dirty &&
+    typeof latest === "number" &&
+    draft.value.revision != null &&
+    latest > draft.value.revision;
+  function keepEdits() {
+    if (!canEdit || !newer || configQuery.isFetching) return;
+    const values = { ...serverDefaults };
+    for (const [key, value] of Object.entries(currentValues)) {
+      const original = draft.value.original[key];
+      if (value === original) continue;
+      if (
+        typeof original === "number" &&
+        typeof value === "string" &&
+        value.trim() &&
+        Number(value) === original
+      )
+        continue;
+      values[key] = value;
+    }
+    draft.update({ revision: latest, original: serverDefaults, values });
+    setError("");
+    toast.info("已采用最新版本号，核对修改后再保存。");
+  }
   function update(values: Row) {
     draft.update({ ...draft.value, values });
   }
@@ -390,12 +415,21 @@ export function PerformancePage() {
               {configQuery.isError && (
                 <p role="alert">配置读取失败，请刷新后再试。</p>
               )}
-              {draft.dirty &&
-                draft.value.revision !== configQuery.data?.revision && (
+              {newer && (
+                <div className="space-y-2">
                   <p role="status">
-                    其他页面已更新配置。请核对草稿，放弃修改后按新配置重新编辑。
+                    其他页面已更新配置。可保留改动并读取其余字段的最新值，也可以放弃修改。
                   </p>
-                )}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={!canEdit || configQuery.isFetching}
+                    onClick={keepEdits}
+                  >
+                    采用最新版本号并保留当前草稿
+                  </Button>
+                </div>
+              )}
               {error && (
                 <p role="alert" className="error-panel text-sm">
                   {error}；未保存的修改草稿已保留。

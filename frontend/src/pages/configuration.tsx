@@ -97,11 +97,23 @@ const effects: Record<string, string> = {
 };
 type Change = { action: "value" | "clear" | "reset"; value?: unknown };
 
+function baseValue(field: Row, revision: unknown) {
+  // 凭据不回显，无法判断两次读取的值是否相同。
+  return JSON.stringify([
+    field.source,
+    field.type,
+    field.secret ? revision : field.value,
+  ]);
+}
+
 export default function ConfigurationPage() {
   const query = useApi("/api/settings/configuration", false);
   const modelQuery = useApi("/api/model-configuration", false);
   const cache = useQueryClient();
-  const draft = useDraft<Row>("configuration", {});
+  const draft = useDraft<Record<string, Change & { base: string }>>(
+    "configuration",
+    {},
+  );
   const [params, setParams] = useSearchParams();
   const { hash } = useLocation();
   const rebuild = useRef<HTMLDivElement>(null);
@@ -132,10 +144,26 @@ export default function ConfigurationPage() {
   }
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [conflict, setConflict] = useState(false);
-  const view = draft.dirty ? obj(draft.value.view) : obj(query.data);
-  const changes = obj(draft.value.changes) as Record<string, Change>;
-  const eligible = rows(view.fields).filter(
+  const [conflict, setConflict] = useState<{ revision: unknown } | false>(
+    false,
+  );
+  const view = obj(query.data);
+  const changes = draft.value;
+  const fields = rows(view.fields);
+  const byKey = new Map(fields.map((field) => [String(field.key), field]));
+  const conflicts = Object.keys(changes).filter((key) => {
+    const field = byKey.get(key);
+    return (
+      !field ||
+      field.editable === false ||
+      changes[key].base !== baseValue(field, view.revision)
+    );
+  });
+  const invalid =
+    query.isError || view.revision == null || view.revision === "";
+  const canSave =
+    draft.dirty && !saving && !invalid && !conflict && !conflicts.length;
+  const eligible = fields.filter(
     (field) => advanced || !!search.trim() || common.has(String(field.key)),
   );
   const visible = eligible.filter(
@@ -179,20 +207,52 @@ export default function ConfigurationPage() {
     window.scrollTo({ top: 0, left: 0, behavior: "instant" });
   }, [group, hash, query.isPending]);
   function change(key: string, next: Change) {
-    setError("");
-    draft.update({ view, changes: { ...changes, [key]: next } });
+    const field = byKey.get(key);
+    if (!field) return;
+    if (!conflict) setError("");
+    const updated = { ...changes };
+    if (
+      next.action === "value" &&
+      (field.secret
+        ? next.value === ""
+        : Object.is(next.value, field.value) ||
+          (typeof field.value === "number" &&
+            next.value === String(field.value)))
+    ) {
+      delete updated[key];
+    } else {
+      updated[key] = {
+        ...next,
+        base: changes[key]?.base ?? baseValue(field, view.revision),
+      };
+    }
+    if (Object.keys(updated).length) draft.update(updated);
+    else {
+      draft.reset();
+      setConflict(false);
+      setError("");
+    }
   }
   async function reload() {
     const result = await query.refetch();
-    if (!result.isError && result.data && draft.dirty) {
-      draft.update({ view: result.data, changes });
+    const revision = obj(result.data).revision;
+    if (
+      result.isError ||
+      revision == null ||
+      revision === "" ||
+      (conflict && revision === conflict.revision)
+    ) {
+      setError("未能读取新版本，请重试。");
+    } else {
       setConflict(false);
-      toast.info("已读取最新配置；草稿已保留，请核对当前值后再保存");
+      setError("");
+      if (draft.dirty)
+        toast.info("已读取最新配置，草稿已保留，请核对当前值后再保存");
     }
   }
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!Object.keys(changes).length || saving) return;
+    if (!canSave) return;
     setSaving(true);
     setError("");
     try {
@@ -203,13 +263,15 @@ export default function ConfigurationPage() {
         if (entry.action === "clear") clear.push(key);
         else if (entry.action === "reset") reset.push(key);
         else {
-          const field = rows(view.fields).find((item) => item.key === key);
+          const field = byKey.get(key);
           const value = entry.value;
           if (field && (field.type === "integer" || field.type === "number")) {
             values[key] = numericValue(
               value,
               text(field.label, key),
               field.type === "integer",
+              typeof field.minimum === "number" ? field.minimum : undefined,
+              typeof field.maximum === "number" ? field.maximum : undefined,
             );
           } else if (field?.type === "array" && typeof value === "string") {
             values[key] = value
@@ -244,7 +306,11 @@ export default function ConfigurationPage() {
       );
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "保存失败");
-      setConflict(reason instanceof ApiError && reason.status === 409);
+      setConflict(
+        reason instanceof ApiError && reason.status === 409
+          ? { revision: view.revision }
+          : false,
+      );
     } finally {
       setSaving(false);
     }
@@ -388,11 +454,60 @@ export default function ConfigurationPage() {
                   <Button
                     type="button"
                     variant="outline"
+                    disabled={query.isFetching || saving}
                     onClick={() => void reload()}
                   >
                     读取最新值并核对
                   </Button>
                 )}
+              </div>
+            )}
+            {conflicts.length > 0 && (
+              <div role="alert" className="error-panel">
+                <div>
+                  <p>以下配置已变更，请核对服务器当前值。</p>
+                  {conflicts.map((key) => {
+                    const field = byKey.get(key);
+                    return (
+                      <p key={key}>
+                        {text(field?.label, key)} ·{" "}
+                        {!field || field.editable === false
+                          ? "已不可编辑，请放弃修改"
+                          : field.secret
+                            ? "凭据不回显，请确认是否覆盖"
+                            : JSON.stringify(field.value)}
+                      </p>
+                    );
+                  })}
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={
+                    invalid ||
+                    !!conflict ||
+                    saving ||
+                    query.isFetching ||
+                    conflicts.some(
+                      (key) =>
+                        !byKey.has(key) || byKey.get(key)?.editable === false,
+                    )
+                  }
+                  onClick={() => {
+                    const updated = { ...changes };
+                    for (const key of conflicts) {
+                      const field = byKey.get(key);
+                      if (field)
+                        updated[key] = {
+                          ...changes[key],
+                          base: baseValue(field, view.revision),
+                        };
+                    }
+                    draft.update(updated);
+                  }}
+                >
+                  已核对最新值，保留我的修改
+                </Button>
               </div>
             )}
             <fieldset disabled={saving} className="space-y-8">
@@ -610,10 +725,7 @@ export default function ConfigurationPage() {
                 >
                   放弃修改
                 </Button>
-                <Button
-                  type="submit"
-                  disabled={saving || !Object.keys(changes).length}
-                >
+                <Button type="submit" disabled={!canSave}>
                   {saving ? (
                     <LoaderCircle className="size-4 animate-spin" />
                   ) : draft.dirty ? (

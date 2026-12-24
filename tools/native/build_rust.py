@@ -213,7 +213,7 @@ def build(
 
     :param target_dir: 可选输出目录；省略时写入默认 ``app/accelerators``。
     :param abi3: 为 True 时输出跨 Python 3.11+ 通用的 ``.abi3.pyd`` / ``.abi3.so`` 文件名。
-    :param prune_stale: 为 True 时一并清理目标目录中旧多语言扩展与不匹配的旧 ABI 产物。
+    :param prune_stale: 默认清理已淘汰的扩展，为 True 时还清理其他 ABI 的 Rust 产物。
     :returns: True 如果编译成功。
     """
     destination_dir = TARGET_DIR if target_dir is None else Path(target_dir)
@@ -254,10 +254,7 @@ def build(
     dst = destination_dir / f"_rust_speedups{ext}"
     destination_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dst)
-    for legacy in ("_rust_speedups.pyd", "_rust_speedups.so"):
-        (destination_dir / legacy).unlink(missing_ok=True)
-    if prune_stale:
-        prune_stale_native_artifacts(destination_dir, keep_names={dst.name})
+    prune_stale_native_artifacts(destination_dir, keep_names={dst.name} if prune_stale else None)
     _report(f"复制: {src.name} → {dst}")
     _report("Rust 扩展已就绪 [OK]")
     return True

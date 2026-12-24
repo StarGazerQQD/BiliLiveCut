@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import func, or_
 from sqlmodel import Session, select
 
+from app.clipping.drafts import is_collection_clip
 from app.core import settings_store
 from app.core.execution import run_sync
 from app.core.media_usage import media_reference_scope
@@ -72,7 +73,9 @@ def publish_candidate(candidate_id: int) -> dict[str, Any]:
             CandidateStatus.MERGED,
         ):
             raise ValueError("候选不存在或当前状态不可发布")
-        clips = db.exec(select(FinalClip).where(FinalClip.candidate_id == candidate_id).limit(2)).all()
+        clips = db.exec(
+            select(FinalClip).where(FinalClip.candidate_id == candidate_id, ~is_collection_clip()).limit(2)
+        ).all()
         if len(clips) != 1:
             raise ValueError("候选尚无成品" if not clips else "候选有多个成品，请选择具体成品发布")
         clip = clips[0]
@@ -132,10 +135,14 @@ async def submit_publication(item_id: int, owner: str, *, candidate: bool = Fals
 
 def _check_upload_task(task_id: int) -> None:
     from app.db.entities import UploadTask
+    from app.publishing.state_machine import UNCERTAIN_UPLOAD_STATUSES
 
     with get_session() as db:
-        if db.get(UploadTask, task_id) is None:
+        upload = db.get(UploadTask, task_id)
+        if upload is None:
             raise ValueError(f"上传任务不存在: id={task_id}")
+        if upload.status in UNCERTAIN_UPLOAD_STATUSES:
+            raise ClipConflict("请先核对平台是否收到稿件")
 
 
 async def submit_upload_retry(task_id: int, owner: str) -> dict[str, Any]:
@@ -164,8 +171,10 @@ async def retry_upload(task_id: int, owner: str = "system") -> dict[str, Any]:
     return await submit_upload_retry(task_id, owner)
 
 
-def open_clips_directory(*, session_id: int | None = None, unknown_session: bool = False) -> str:
-    """在本机文件管理器打开切片目录(供"打开目录"按钮使用)。
+def open_clips_directory(
+    *, session_id: int | None = None, unknown_session: bool = False, allow_desktop: bool = False
+) -> str:
+    """返回所选成品目录，仅在本机授权时打开文件管理器。
 
     :returns: 切片目录路径。
     """
@@ -174,7 +183,8 @@ def open_clips_directory(*, session_id: int | None = None, unknown_session: bool
             if db.get(RecordingSession, session_id) is None:
                 raise ValueError("录制场次不存在")
     path = str(session_clips_dir(session_id) if session_id is not None or unknown_session else clips_dir())
-    open_path(path)
+    if allow_desktop:
+        open_path(path)
     return path
 
 

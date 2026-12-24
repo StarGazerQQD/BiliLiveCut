@@ -1,10 +1,9 @@
 """Portable Full bundle build script.
 
-Output: BiliLiveCut-Portable-Full-v{version}-x64.zip
-Contents: EXE + Portable Python + offline Wheels + FFmpeg (no models)
+Output: BiliLiveCut-Portable-Full-{version}-x64.zip
+Contents: launcher, Portable Python, offline wheels including Silero VAD, FFmpeg and FFprobe.
 
-Note: Models are NOT bundled in Full. Four ASR engine models are provided
-by a separate Engine Pack.
+ASR weights come from a verified installation, a compatible Engine Pack or an online download.
 """
 
 from __future__ import annotations
@@ -137,10 +136,9 @@ def build_full_bundle() -> Path:
     - portable-python/ (relocatable Python runtime with venv support)
     - vendor/wheels/ (offline dependency packages)
     - bin/ffmpeg.exe, bin/ffprobe.exe
-    - README.txt, LICENSE.txt, checksums.json, SHA256SUMS.txt, CRC32SUMS.txt
+    - README.txt, LICENSE.txt, checksums.json
 
-    Note: Full does NOT include engine models. Models are provided
-    by a separate Engine Pack.
+    The build manifest and checksum lists are written alongside the ZIP.
 
     :returns: Path to generated ZIP file.
     :raises RuntimeError: When critical components are missing.
@@ -249,19 +247,23 @@ def build_full_bundle() -> Path:
 BiliLiveCut Portable Full {RELEASE_VERSION}
 ============================================
 
-Complete launch package -- no extra downloads during installation.
+Offline runtime and dependencies. ASR weights are supplied separately.
 
 Compared to Lite:
   - Built-in relocatable Python with venv support (no system Python required)
   - Built-in offline Wheels (no network for dependency install)
+  - Silero VAD included in the runtime dependencies
   - Built-in FFmpeg/FFprobe (no system FFmpeg required)
 
-No models included:
-  - Four ASR engine models are provided by a separate Engine Pack.
+Local speech models:
+  - Fun-ASR-Nano-2512 is the default. Qwen3-ASR-0.6B and SenseVoice-Small are optional.
+  - The launcher reuses verified models. Missing weights require a compatible Engine Pack
+    or an online download.
   - Place a trusted, content-compatible BiliLiveCut-EnginePack-*.zip next to EXE.
     Release provenance may differ. Schema, model identity, revisions and every
     file hash must pass; archive digest calculation alone is not verification.
-  - Without Engine Pack, only missing or changed engine models are downloaded online.
+  - For offline setup, run BiliLiveCut-Portable.exe --offline --engine-pack "path-to-pack.zip"
+    with the path to your compatible pack.
 
 File structure:
   BiliLiveCut-Portable.exe    # Launcher (double-click to run)
@@ -275,15 +277,15 @@ First launch:
   -> Extract source code from built-in Payload
   -> Detect portable-python
   -> Install dependencies (--no-index, vendor/wheels plus wheels from the EXE)
-  -> Detect Engine Pack or download models online
+  -> Verify selected models and prepare missing weights from the pack or online
   -> Start web console
 
-Data directories (generated after run):
-  data/       Database
-  storage/    Recording files and clips
-  models/     Four ASR engine models (installed from Engine Pack or online)
-  logs/       Log files
-  .env        Configuration file
+Default locations:
+  storage/blc.db  SQLite database (overridden by DATABASE_URL)
+  storage/        Recording files and clips
+  models/         Installed speech models
+  logs/           Log files
+  .env            Configuration file
 
 Source:
   Source baseline commit: [see checksums.json]

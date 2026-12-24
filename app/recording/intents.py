@@ -1,6 +1,7 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
@@ -9,8 +10,9 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session, select
 
+from app.analysis.room_config import merge_room_config
 from app.core.paths import to_storage_relative
-from app.db.entities import AppSetting
+from app.db.entities import AppSetting, LiveRoom
 from app.plugins.live_source import SourceRoom
 from app.recording.writer_ownership import WriterIdentity
 
@@ -215,6 +217,7 @@ def finish(
     cooldown: bool,
     shutdown: bool,
     cooldown_seconds: float,
+    duration_limit_reached: bool = False,
 ) -> None:
     """终态和意图分类同事务完成；旧执行及人工撤销不能恢复新请求。"""
     record = load_execution(db, session_id)
@@ -230,6 +233,13 @@ def finish(
         or intent.state not in {"accepted", "running"}
     ):
         return
+    if duration_limit_reached and not blocked:
+        room = db.get(LiveRoom, record.room_id)
+        if room is not None and room.auto_record:
+            room.room_config_json = json.dumps(
+                merge_room_config(room, {"recording_wait_for_next_live": True}), ensure_ascii=False
+            )
+            db.add(room)
     intent.reason = reason
     intent.state = "blocked" if blocked else "cooldown" if shutdown or cooldown else "stopped"
     intent.resume_requested = shutdown and not blocked

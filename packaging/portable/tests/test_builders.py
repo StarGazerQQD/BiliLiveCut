@@ -311,6 +311,14 @@ class TestFullBuilder:
                 "vendor/wheels/demo-1-cp312-none-win_amd64.whl",
             }
             assert {"BiliLiveCut-Portable.exe", "LICENSE.txt", "bin/ffmpeg.exe", "bin/ffprobe.exe"} <= files
+            assert full.FULL_NAME == f"BiliLiveCut-Portable-Full-{full.RELEASE_VERSION}-x64"
+            readme = archive.read(f"{full.FULL_NAME}/README.txt").decode("utf-8")
+            assert "storage/blc.db" in readme and "DATABASE_URL" in readme
+            assert "Silero VAD included" in readme and "ASR weights are supplied separately" in readme
+            assert "Fun-ASR-Nano-2512 is the default" in readme
+            assert "Qwen3-ASR-0.6B and SenseVoice-Small are optional" in readme
+            assert "--offline --engine-pack" in readme and "online download" in readme
+            assert "Four ASR" not in readme and "data/" not in readme
             metadata = json.loads(archive.read(f"{full.FULL_NAME}/checksums.json"))
             assert metadata["exe_sha256"] == hashlib.sha256(b"MZ-lite").hexdigest()
         assert all((bundle_inputs / "portable-python" / name).is_file() for name in omit)

@@ -12,8 +12,18 @@ from sqlmodel import select
 
 from app.core.cancellation import shutdown_event
 from app.core.media_usage import media_reference_scope
-from app.core.paths import clips_dir
-from app.db.entities import AppSetting, CandidateStatus, ClipStatus, FinalClip, HighlightCandidate
+from app.core.paths import clips_dir, to_storage_relative
+from app.db.entities import (
+    AppSetting,
+    CandidateStatus,
+    ClipStatus,
+    ClipVariant,
+    FinalClip,
+    HighlightCandidate,
+    HighlightEvent,
+    UploadAttempt,
+    UploadTask,
+)
 from app.db.session import get_session
 from app.pipeline import storage_lifecycle
 
@@ -51,6 +61,109 @@ def _seed(count: int, *, single_candidate: bool = False, covers: bool = False) -
             )
             files.append(path)
     return files
+
+
+def _rejected_outputs() -> tuple[Path, Path]:
+    from app.pipeline.rejection import reject_candidate_and_outputs
+
+    (primary,) = _seed(1, covers=True)
+    derivative = primary.with_name(primary.stem + "_compressed.mp4")
+    derivative.write_bytes(b"compressed")
+    with get_session() as db:
+        db.add(HighlightEvent(id=1, candidate_id=1, session_id=1))
+        db.flush()
+        for kind, path in (("single", primary), ("subtitled", primary), ("compressed", derivative)):
+            db.add(
+                ClipVariant(event_id=1, variant_type=kind, file_path=to_storage_relative(path), render_status="done")
+            )
+        reject_candidate_and_outputs(db, 1, rejected_by="reviewer")
+    return primary, derivative
+
+
+def test_rejected_clip_releases_own_variants_without_removing_unregistered_files(temp_db: None) -> None:
+    primary, derivative = _rejected_outputs()
+    untouched = primary.with_name(primary.stem + "_archive.mp4")
+    untouched.write_bytes(b"unregistered")
+    assert storage_lifecycle.cleanup_rejected_candidates() == 1
+    assert not primary.exists() and not primary.with_suffix(".jpg").exists() and not derivative.exists()
+    assert untouched.read_bytes() == b"unregistered"
+    with get_session() as db:
+        assert db.get_one(HighlightCandidate, 1).status == CandidateStatus.CLEANED
+        variants = db.exec(select(ClipVariant)).all()
+        assert len(variants) == 3
+        assert all(row.file_path is None and row.render_status == "cleaned" for row in variants)
+    assert storage_lifecycle.cleanup_rejected_candidates() == 0
+
+
+@pytest.mark.parametrize("guard", ["foreign", "collection", "queued", "hold", "upload", "shared"])
+def test_rejected_variants_keep_live_or_shared_references(temp_db: None, guard: str) -> None:
+    primary, derivative = _rejected_outputs()
+    with get_session() as db:
+        if guard == "hold":
+            db.get_one(HighlightEvent, 1).review_status = "hold"
+        elif guard == "upload":
+            db.add(UploadTask(id=1, clip_id=1, status="failed"))
+            db.flush()
+            db.add(UploadAttempt(upload_task_id=1, clip_id=1, attempt_token="test", status="remote_result_unknown"))
+        elif guard == "shared":
+            db.add(FinalClip(candidate_id=2, file_path=str(derivative), status=ClipStatus.REJECTED))
+        else:
+            if guard == "foreign":
+                now = datetime(2026, 11, 1)
+                db.add(
+                    HighlightCandidate(id=2, session_id=1, dedup_hash="other", peak_ts=now, start_ts=now, end_ts=now)
+                )
+                db.flush()
+                db.add(HighlightEvent(id=2, candidate_id=2, session_id=1))
+                db.flush()
+            db.add(
+                ClipVariant(
+                    event_id=2 if guard == "foreign" else 1,
+                    variant_type="collection_chapter" if guard == "collection" else "single",
+                    file_path=str(primary),
+                    render_status="queued" if guard == "queued" else "done",
+                )
+            )
+    assert storage_lifecycle.cleanup_rejected_candidates() == 0
+    assert primary.exists() and derivative.exists()
+    with get_session() as db:
+        assert db.get_one(HighlightCandidate, 1).status == CandidateStatus.REJECTED
+
+
+def test_invalid_variant_reference_does_not_block_other_rejections(temp_db: None) -> None:
+    primary, derivative = _rejected_outputs()
+    with get_session() as db:
+        db.add(ClipVariant(event_id=1, variant_type="archive", file_path="../bad.mp4", render_status="done"))
+        now = datetime(2026, 11, 1)
+        db.add(
+            HighlightCandidate(
+                id=2, session_id=1, start_ts=now, peak_ts=now, end_ts=now, dedup_hash="valid", status="rejected"
+            )
+        )
+        db.flush()
+        other = clips_dir() / "other.mp4"
+        other.write_bytes(b"other")
+        db.add(FinalClip(candidate_id=2, file_path=str(other), status="rejected"))
+    assert storage_lifecycle.cleanup_rejected_candidates() == 1
+    assert primary.exists() and derivative.exists() and not other.exists()
+
+
+def test_derivative_failure_retains_variant_identity_and_allows_retry(temp_db: None) -> None:
+    primary, derivative = _rejected_outputs()
+    derivative.unlink()
+    derivative.mkdir()
+    storage_lifecycle.cleanup_rejected_candidates()
+    with get_session() as db:
+        assert db.get_one(HighlightCandidate, 1).status == CandidateStatus.REJECTED
+        assert db.get(AppSetting, "rejected_cleanup:clip:1") is None
+        assert all(row.file_path for row in db.exec(select(ClipVariant)))
+    derivative.rmdir()
+    derivative.write_bytes(b"retry")
+    for _ in range(2):
+        storage_lifecycle.cleanup_rejected_candidates()
+    assert not primary.exists() and not derivative.exists()
+    with get_session() as db:
+        assert db.get_one(HighlightCandidate, 1).status == CandidateStatus.CLEANED
 
 
 @pytest.mark.parametrize("single_candidate", [False, True])

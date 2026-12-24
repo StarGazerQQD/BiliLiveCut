@@ -733,6 +733,29 @@ class TestOpenPath:
         args = mock_popen.call_args[0][0]
         assert args[0] == "xdg-open"
 
+    @pytest.mark.parametrize("platform", ["linux", "darwin"])
+    def test_desktop_launcher_is_reaped_off_caller_thread(self, monkeypatch: MonkeyPatch, platform: str) -> None:
+        from threading import Event, current_thread
+
+        from app.core.osutil import open_path
+
+        caller = current_thread()
+        waited = Event()
+        process = MagicMock()
+
+        def wait() -> int:
+            if current_thread() is not caller:
+                waited.set()
+            return 0
+
+        process.wait.side_effect = wait
+        monkeypatch.setattr(sys, "platform", platform)
+        monkeypatch.setenv("DISPLAY", ":0")
+        monkeypatch.setattr(subprocess, "Popen", lambda _args: process)
+        assert open_path(".")
+        assert waited.wait(2)
+        process.wait.assert_called_once_with()
+
     def test_subprocess_exception_returns_false(self, monkeypatch: MonkeyPatch) -> None:
         """Popen exception returns False gracefully."""
         monkeypatch.setattr(sys, "platform", "linux")

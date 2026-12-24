@@ -13,8 +13,11 @@ import re
 import sys
 from array import array
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from statistics import median
+from typing import NamedTuple
+
+from app.accelerators.python_fallback.speedups import fast_char_bigrams, fast_cosine_similarity
 
 
 def normalize_asr_text(text: str) -> str:
@@ -28,9 +31,11 @@ _DANMAKU_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]{2,}")
 
 
 def representative_danmaku_statistics(
-    messages: Sequence[str | None], reaction_words: set[str], humor_words: tuple[str, ...]
+    messages: Iterable[str | None], reaction_words: Iterable[str], humor_words: Iterable[str]
 ) -> list[tuple[str, str, int, int, float, float, float]]:
     """每条规范化正文只计算一次代表弹幕评分。"""
+    reaction_words = frozenset(reaction_words)
+    humor_words = tuple(humor_words)
     unique: dict[str, tuple[str, int, int]] = {}
     for index, content in enumerate(messages):
         text = _DANMAKU_SPACE_PATTERN.sub(" ", str(content or "")).strip()
@@ -232,8 +237,6 @@ def cluster_similarity_matrix(items: list[dict]) -> list[list[float]]:
     """
     from datetime import datetime as _dt
 
-    from app.accelerators.dispatcher import fast_char_bigrams
-
     n = len(items)
     if n < 2:
         return [[0.0] * n for _ in range(n)]
@@ -290,8 +293,6 @@ def _pairwise_sim(
     tsb,
 ) -> float:
     """快速两两事件相似度 — 使用预计算的 bigram Counter 和 kw set。"""
-    from app.accelerators.dispatcher import fast_cosine_similarity
-
     sim_text = 0.0
     if ta and tb and va and vb:
         total_docs = max(len(va), len(vb), 2)
@@ -356,12 +357,30 @@ def group_srt_blocks(
     *,
     duration_s: float | None = None,
 ) -> str:
-    """把词级条目聚合成 SRT 字幕块 — V0.1.10 优化版。
+    """按同一断句和时间边界规则生成 SRT 字幕块。"""
+    rows = group_subtitle_rows(words, max_chars, min_display_ms, max_display_ms, line_gap_ms, duration_s=duration_s)
+    if duration_s is None:
+        return "\n".join(f"{i}\n{_fmt_time(s)} --> {_fmt_time(e)}\n{text}\n" for i, (s, e, text) in enumerate(rows, 1))
+    return "\n".join(
+        f"{i}\n{_fmt_milliseconds(round(s * 1000))} --> {_fmt_milliseconds(round(e * 1000))}\n{text}\n"
+        for i, (s, e, text) in enumerate(rows, 1)
+    )
 
-    优化: 单遍聚合 + 手动 fmt,避免 Python divmod+f-string 热点。
-    """
+
+def group_subtitle_rows(
+    words: list[tuple[float, float, str]],
+    max_chars: int,
+    min_display_ms: int,
+    max_display_ms: int,
+    line_gap_ms: int,
+    *,
+    duration_s: float | None,
+) -> list[tuple[float, float, str]]:
+    """将词级条目聚合为起止秒和正文，指定时长时限制到下一句和片尾。"""
+    if min_display_ms < 0 or max_display_ms < 0:
+        raise ValueError("字幕显示时长不能为负数")
     if not words:
-        return ""
+        return []
 
     bs: list[float] = []  # blocks_start
     be: list[float] = []  # blocks_end
@@ -391,7 +410,7 @@ def group_srt_blocks(
         be.append(cur_end)
         bt.append(cur_text)
 
-    lines: list[str] = []
+    rows: list[tuple[float, float, str]] = []
     limit = None if duration_s is None else round(duration_s * 1000)
     for i in range(len(bs)):
         s, e = bs[i], be[i]
@@ -401,17 +420,15 @@ def group_srt_blocks(
         elif dur_ms > max_display_ms:
             e = s + max_display_ms / 1000.0
         if limit is None:
-            lines.append(f"{i + 1}\n{_fmt_time(s)} --> {_fmt_time(e)}\n{bt[i]}\n")
+            rows.append((s, e, bt[i]))
         else:
             start_ms = _time_milliseconds(s)
             end_ms = min(_time_milliseconds(e), limit, _time_milliseconds(bs[i + 1]) if i + 1 < len(bs) else limit)
             if start_ms < end_ms:
                 content = bt[i].rstrip() if i + 1 == len(bs) else bt[i]
-                lines.append(
-                    f"{len(lines) + 1}\n{_fmt_milliseconds(start_ms)} --> {_fmt_milliseconds(end_ms)}\n{content}\n"
-                )
+                rows.append((start_ms / 1000, end_ms / 1000, content))
 
-    return "\n".join(lines)
+    return rows
 
 
 def _time_milliseconds(t: float) -> int:
@@ -1139,6 +1156,24 @@ def _ass_timestamp_fallback(seconds: float) -> str:
     return f"{hours}:{minutes:02d}:{secs:02d}.{centis:02d}"
 
 
+class _AssMotion(NamedTuple):
+    start: int
+    end: int
+    x1: float
+    x2: float
+    width: float
+
+    def left(self, tick: int) -> float:
+        return self.x1 + (self.x2 - self.x1) * (tick - self.start) / (self.end - self.start)
+
+    def follows(self, previous: _AssMotion) -> bool:
+        if self.start < previous.start or self.end < previous.end:
+            return False
+        # 匀速轨迹的间距是线性函数，只需核对重叠首尾。预留描边与坐标舍入误差。
+        gap = previous.width + 2.02
+        return self.x1 >= previous.left(self.start) + gap and self.left(previous.end) >= previous.x2 + gap
+
+
 def render_danmaku_ass_content(
     offsets_s: Sequence[float],
     texts: Sequence[str | None],
@@ -1154,18 +1189,32 @@ def render_danmaku_ass_content(
     max_text: int = 120,
 ) -> str | None:
     """面向过程单遍生成 ASS 弹幕文件内容（Python 参考实现）。"""
+    if not 0 < duration <= 900:
+        raise ValueError("弹幕剪辑时长必须在 0~900 秒内")
+    if not 1 <= width <= 16384 or not 1 <= height <= 16384:
+        raise ValueError("弹幕烧录需要有效的画面分辨率")
     if mode not in {"scroll", "top", "bottom"}:
         raise ValueError("弹幕模式无效")
+    if not 12 <= font_size_opt <= 120 or not 1 <= max_lines <= 20:
+        raise ValueError("弹幕字号或行数超出范围")
     if len(color_hex) != 6 or any(ch not in "0123456789abcdefABCDEF" for ch in color_hex):
         raise ValueError("弹幕颜色必须是六位 RGB 十六进制值")
+    if not 0 <= opacity <= 1:
+        raise ValueError("弹幕不透明度必须在 0~1 之间")
+    if not 2 <= lifetime <= 20:
+        raise ValueError("弹幕显示时长必须在 2~20 秒之间")
+    if max_text <= 0:
+        raise ValueError("弹幕字数上限必须为正数")
     n = min(len(offsets_s), len(texts))
+    if any(not math.isfinite(offsets_s[i]) for i in range(n)):
+        raise ValueError("弹幕时间必须为有限值")
     if n == 0:
         return None
     font_size = font_size_opt * height / 1080
     line_height = font_size * 1.4
     margin = height * 0.03
     lines = min(max_lines, max(1, int((height * 0.8 - margin) / line_height)))
-    available = [-math.inf] * lines
+    lanes: list[_AssMotion | None] = [None] * lines
     color = color_hex.upper()
     alpha = round((1 - opacity) * 255)
     primary = f"&H{alpha:02X}{color[4:6]}{color[2:4]}{color[:2]}"
@@ -1188,20 +1237,26 @@ def render_danmaku_ass_content(
         if not text:
             continue
         at = float(offsets_s[i])
-        lane = next((idx for idx, free_at in enumerate(available) if free_at <= at), None)
-        if lane is None:
-            continue
         end = min(duration, at + lifetime)
         begin = max(0.0, at)
-        if round(begin * 100) >= round(end * 100):
+        if begin >= end:
             continue
-        available[lane] = at + lifetime
+        start_tick, end_tick = round(begin * 100), round(end * 100)
+        if start_tick >= end_tick:
+            continue
+        text_width = font_size * (len(text) + 1)
+        velocity = (width + text_width) / lifetime
+        x1 = width - (begin - at) * velocity
+        x2 = width - (end - at) * velocity
+        motion = _AssMotion(start_tick, end_tick, x1, x2, text_width)
+        lane = next((idx for idx, prev in enumerate(lanes) if prev is None or prev.end <= start_tick), None)
+        if lane is None and mode == "scroll":
+            lane = next((idx for idx, prev in enumerate(lanes) if prev is not None and motion.follows(prev)), None)
+        if lane is None:
+            continue
+        lanes[lane] = motion
         y = margin + lane * line_height
         if mode == "scroll":
-            text_width = font_size * (len(text) + 1)
-            velocity = (width + text_width) / lifetime
-            x1 = width - (begin - at) * velocity
-            x2 = width - (end - at) * velocity
             tag = f"\\an7\\move({x1:.2f},{y:.2f},{x2:.2f},{y:.2f})"
         else:
             if len(text) > capacity:

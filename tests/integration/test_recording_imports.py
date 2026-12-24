@@ -257,6 +257,47 @@ def test_invalid_comments_and_audio_publish_no_tasks(temp_db: None, monkeypatch:
         prepare_import(JobContext(silent_id, threading.Event()), silent_id)
 
 
+@pytest.mark.parametrize("error", ["分段失败", None])
+async def test_restart_sealed_import_requeues_same_job_once(
+    temp_db: None, monkeypatch: MonkeyPatch, error: str | None
+) -> None:
+    from app.db import job_store
+    from app.web.main import _rate_buckets, app
+    from app.web.routers import recording_imports
+    from app.web.services.background_jobs import WebJobManager
+    from tests.integration.test_background_jobs import _wait_for_status
+
+    import_id = _ready_import(monkeypatch)
+    record = get_import(import_id)
+    assert record.sealed and record.uploads_complete()
+    record.job_id = import_id
+    with get_session() as db:
+        save_import(db, record)
+    job_store.fail(JobAttempt(import_id, 1), error)
+    manager = WebJobManager()
+    monkeypatch.setattr(recording_imports, "web_job_manager", manager)
+    _rate_buckets.clear()
+    endpoint = f"/api/recording-imports/{import_id}/start"
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+            with recording_imports.import_lock(import_id):
+                assert (await client.post(endpoint)).status_code == 409
+            original = job_store.get_job(import_id)
+            assert original and original["attempt"] == 1 and original["status"] == ("failed" if error else "cancelled")
+            response = await client.post(endpoint)
+            assert response.status_code == 202
+            job = response.json()["job"]
+            assert (job["id"], job["status"], job["attempt"]) == (import_id, "queued", 2)
+            done = await _wait_for_status(import_id, {"succeeded"}, timeout_s=20)
+            repeated = (await client.post(endpoint)).json()
+            assert repeated["job"]["attempt"] == done["attempt"] == 2
+            assert repeated["session_id"] == done["result"]["session_id"] == get_import(import_id).session_id
+        with get_session() as db:
+            assert len(db.exec(select(RecordingSession)).all()) == 1
+    finally:
+        await manager.stop()
+
+
 def test_cancelled_import_can_resume_without_duplicate_records(temp_db: None, monkeypatch: MonkeyPatch) -> None:
     import_id = _ready_import(monkeypatch)
     cancelled = threading.Event()

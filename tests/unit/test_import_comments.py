@@ -30,6 +30,35 @@ def test_formats_share_media_relative_timeline(tmp_path: Path, suffix: str, text
     assert report.empty_count == report.outside_count == 0
 
 
+def test_xml_skips_recorder_metadata_without_counting_nested_events(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    from app.recording import import_comments
+
+    path = tmp_path / "metadata.xml"
+    xml = (
+        '<i><d p="1.25,1" user="a">甲</d>'
+        '<RecorderInfo><RoomId>123</RoomId><Extra><d p="invalid">忽略</d></Extra></RecorderInfo>'
+        '<metadata><room><title>标题</title></room></metadata><d p="1.25,1" user="b">乙</d></i>'
+    )
+    path.write_text(xml, encoding="utf-8")
+    monkeypatch.setattr(import_comments, "MAX_EVENTS", 2)
+    report = preprocess_comments(path, 10)
+    assert [(e.offset_s, e.text, e.user) for e in report.events] == [(1.25, "甲", "a"), (1.25, "乙", "b")]
+    monkeypatch.setattr(import_comments, "MAX_EVENTS", 1)
+    with pytest.raises(ValueError, match="事件"):
+        preprocess_comments(path, 10)
+
+
+@pytest.mark.parametrize("depth", [32, 33])
+def test_xml_metadata_depth_is_bounded(tmp_path: Path, depth: int) -> None:
+    path = tmp_path / "depth.xml"
+    path.write_text("<i>" + "<a>" * (depth - 1) + "</a>" * (depth - 1) + "</i>", encoding="utf-8")
+    if depth == 32:
+        assert not preprocess_comments(path, 10).events
+    else:
+        with pytest.raises(ValueError, match="深度"):
+            preprocess_comments(path, 10)
+
+
 def test_sort_preserves_duplicates_and_reports_dropped_rows(tmp_path: Path) -> None:
     path = tmp_path / "comments.json"
     path.write_text(
@@ -65,6 +94,7 @@ def test_ass_text_commas_multiline_and_drawings(tmp_path: Path) -> None:
         ("xml", '<!DOCTYPE i [<!ENTITY a "attack">]><i><d p="1">&a;</d></i>'),
         ("xml", "<i>"),
         ("xml", "<not_bilibili />"),
+        ("xml", '<i><d p="1"><b>嵌套正文</b></d></i>'),
         ("json", '[{"time":NaN,"text":"x"}]'),
         ("json", '[{"time":true,"text":"x"}]'),
         ("json", '[{"time":1,"text":2}]'),

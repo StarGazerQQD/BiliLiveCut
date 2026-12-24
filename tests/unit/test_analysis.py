@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import numpy as np
 
@@ -183,6 +183,42 @@ def test_danmaku_baseline_keeps_buckets_across_batches_and_excludes_window_edges
         for offset in [0, 30] + [31] * 513 + [41] * 3 + [91] * 7:
             db.add(Danmaku(session_id=17, room_id=1, ts=start + timedelta(seconds=offset), content="样本"))
     assert _danmaku_baseline(17, start, start, start + timedelta(seconds=30)) == (0.7, 523)
+
+
+def test_danmaku_window_and_baseline_are_invariant_under_timezone_changes(temp_db: None) -> None:
+    from app.analysis.highlight import _danmaku_score, danmaku_score_explain, danmaku_sentiment_score
+    from app.db.entities import Danmaku
+    from app.db.session import get_session
+
+    start = datetime(2026, 2, 1, 19, 0, tzinfo=UTC)
+    end = start + timedelta(seconds=12)
+    east = timezone(timedelta(hours=8))
+    with get_session() as db:
+        for offset in range(25):
+            db.add(Danmaku(session_id=17, room_id=1, ts=start + timedelta(seconds=offset), content="666!!!"))
+    expected = danmaku_score_explain(17, start, end)
+    assert expected["window_danmaku_count"] == 13
+    assert expected["baseline_count"] == 12
+    assert danmaku_score_explain(17, start.astimezone(east), end.replace(tzinfo=None)) == expected
+    for scorer in (_danmaku_score, danmaku_sentiment_score):
+        assert scorer(17, start, end) == scorer(17, start.astimezone(east), end.astimezone(east)) > 0
+
+
+def test_candidate_interval_and_dedup_hash_treat_database_values_as_utc(temp_db: None) -> None:
+    from app.analysis.highlight import _is_duplicate
+    from app.db.entities import HighlightCandidate
+    from app.db.session import get_session
+    from app.pipeline.workers.analyze import _draft_dedup_hash
+
+    start = datetime(2026, 2, 1, 23, 59, tzinfo=UTC)
+    end = start + timedelta(seconds=100)
+    with get_session() as db:
+        db.add(HighlightCandidate(session_id=7, start_ts=start, end_ts=end, peak_ts=start, dedup_hash="utc"))
+    assert _is_duplicate(7, (start.timestamp(), end.timestamp()), 0.9)
+    assert not _is_duplicate(7, (start.timestamp() - 28800, end.timestamp() - 28800), 0.9)
+    assert _draft_dedup_hash({"start_ts": start, "end_ts": end}) == _draft_dedup_hash(
+        {"start_ts": start.replace(tzinfo=None), "end_ts": end.replace(tzinfo=None)}
+    )
 
 
 def test_danmaku_baseline_accepts_sqlmodel_scalar_rows(temp_db: None) -> None:

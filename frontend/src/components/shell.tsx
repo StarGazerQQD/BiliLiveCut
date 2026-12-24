@@ -38,7 +38,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { logout, useAuth, changePassword } from "@/api/auth";
-import { getPauseUntil, useApi } from "@/api/client";
+import { ApiError, getPauseUntil, useApi } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -231,7 +231,11 @@ export function Shell() {
       setNow(value);
       if (value >= pause) {
         setPause(0);
-        void query.invalidateQueries();
+        void query.invalidateQueries({
+          queryKey: ["api"],
+          predicate: ({ state }) =>
+            state.error instanceof ApiError && state.error.status === 429,
+        });
       }
     }, 1000);
     return () => clearInterval(timer);
@@ -528,7 +532,7 @@ export function PasswordButton() {
     <FormDialog
       id="admin-password"
       title="修改后台密码"
-      description="修改后所有旧会话会退出，需要使用新密码重新登录。"
+      description="关闭弹窗会清空密码输入。修改后所有旧会话会退出，需要使用新密码重新登录。"
       trigger={<Button variant="outline">修改后台密码</Button>}
       fields={[
         {

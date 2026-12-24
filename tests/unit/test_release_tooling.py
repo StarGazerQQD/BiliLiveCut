@@ -5,11 +5,14 @@ from __future__ import annotations
 import ast
 import hashlib
 import io
+import os
+import subprocess
 import sys
 import sysconfig
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 import yaml
@@ -111,6 +114,36 @@ def test_ci_gate_runs_shared_checks_with_current_python(monkeypatch: MonkeyPatch
         "--all-files",
         "--show-diff-on-failure",
     ]
+
+
+@pytest.mark.parametrize("release", [False, True])
+def test_gates_isolate_wheel_build_and_disable_downloads(monkeypatch: MonkeyPatch, release: bool) -> None:
+    from scripts import ci_gate, release_gate
+
+    gate = release_gate if release else ci_gate
+    wheel = "tests/integration/test_wheel_frontend.py"
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], *, cwd: str, env: dict[str, str] | None) -> subprocess.CompletedProcess[bytes]:
+        if cmd[1:3] == ["-m", "pytest"]:
+            assert env is not None and env["ASR_NO_MODEL_DOWNLOAD"] == "1"
+            assert "--fail-on-skip" in cmd
+            calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, int(wheel in cmd))
+
+    monkeypatch.setenv("ASR_NO_MODEL_DOWNLOAD", "0")
+    monkeypatch.setattr(sys, "argv", [gate.__file__])
+    monkeypatch.setattr(subprocess, "run", run)
+    assert gate.main() == 1
+    assert os.environ["ASR_NO_MODEL_DOWNLOAD"] == "0"
+    [wheel_cmd] = [cmd for cmd in calls if cmd[3] == wheel]
+    assert "--timeout=900" in wheel_cmd and not any(arg.startswith("--cov") for arg in wheel_cmd)
+    [main_cmd] = [cmd for cmd in calls if cmd[3] == "tests/"]
+    assert f"--ignore={wheel}" in main_cmd
+    assert ("--cov=app" in main_cmd) == (not release)
+    assert all("--timeout=120" in cmd for cmd in calls if cmd[3] != wheel)
+    assert len({next(arg for arg in cmd if arg.startswith("--basetemp=")) for cmd in calls}) == len(calls)
+    assert not gate._pytest(wheel)
 
 
 def test_ci_gate_uses_workspace_local_pytest_directories(monkeypatch: MonkeyPatch) -> None:
@@ -346,6 +379,9 @@ def test_rust_build_streams_cargo_output(monkeypatch: MonkeyPatch, tmp_path: Pat
     target_dir.mkdir()
     for suffix in (".pyd", ".so", ".another-abi.so"):
         (target_dir / f"_rust_speedups{suffix}").touch()
+    legacy = ["_cython_speedups.cp311-win_amd64.pyd", "_c_speedups.abi3.so", "_repeat_speedups.so"]
+    for name in [*legacy, "_c_speedups.py", "unrelated.pyd"]:
+        (target_dir / name).touch()
 
     observed_kwargs: dict[str, object] = {}
 
@@ -371,6 +407,9 @@ def test_rust_build_streams_cargo_output(monkeypatch: MonkeyPatch, tmp_path: Pat
     assert not (target_dir / "_rust_speedups.pyd").exists()
     assert not (target_dir / "_rust_speedups.so").exists()
     assert (target_dir / "_rust_speedups.another-abi.so").exists()
+    assert all(not (target_dir / name).exists() for name in legacy)
+    assert (target_dir / "_c_speedups.py").exists()
+    assert (target_dir / "unrelated.pyd").exists()
 
 
 def test_payload_checksum_gate_requires_exact_files_and_hashes(tmp_path: Path) -> None:
@@ -420,12 +459,92 @@ def test_windows_payload_jobs_run_on_windows_and_verify_native_modules() -> None
     assert "Full Bundle native acceleration OK" in release_source
 
 
+@pytest.mark.parametrize("size", [None, 500_000, 500_001])
+def test_release_gates_wheel_on_uncompressed_javascript_size(tmp_path: Path, size: int | None) -> None:
+    workflow = yaml.safe_load((run_ruff.REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["build-sdist"]["steps"]
+    [check] = [step for step in steps if step.get("run") == "python scripts/_check_wheel_assets.py dist/*.whl"]
+    build = next(i for i, step in enumerate(steps) if "python -m build " in step.get("run", ""))
+    upload = next(i for i, step in enumerate(steps) if step.get("uses", "").startswith("actions/upload-artifact@"))
+    assert build < steps.index(check) < upload
+    assert "if" not in check and not check.get("continue-on-error", False)
+    wheel = tmp_path / "example.whl"
+    with ZipFile(wheel, "w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("app/web/ui/media-auth.js", b"x")
+        if size is not None:
+            archive.writestr("app/web/ui/assets/entry.js", b"x")
+            archive.writestr("app/web/ui/assets/lazy.js", b"x" * size)
+    result = subprocess.run(
+        [sys.executable, "-X", "utf8", str(run_ruff.REPO_ROOT / "scripts/_check_wheel_assets.py"), str(wheel)],
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if size == 500_000:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode != 0
+        assert ("缺少前端" if size is None else "lazy.js 超过 500 kB") in result.stderr
+
+
+def test_release_runs_portable_suite_on_verified_payload_before_upload() -> None:
+    workflow = yaml.safe_load((run_ruff.REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["build-payload"]["steps"]
+    install = next(i for i, step in enumerate(steps) if ".[dev,web]" in step.get("run", ""))
+    build = next(i for i, step in enumerate(steps) if "python build_payload.py" in step.get("run", ""))
+    verify = next(i for i, step in enumerate(steps) if "Payload contract OK" in step.get("run", ""))
+    upload = next(i for i, step in enumerate(steps) if step.get("uses", "").startswith("actions/upload-artifact@"))
+    [test] = [step for step in steps if "python -m pytest packaging/portable/tests/" in step.get("run", "")]
+    assert install < build < verify < steps.index(test) < upload
+    assert "--fail-on-skip" in test["run"] and test["env"]["ASR_NO_MODEL_DOWNLOAD"] == "1"
+    assert "if" not in test and not test.get("continue-on-error", False)
+
+
 def test_release_notes_read_tag_only_from_environment() -> None:
     workflow = yaml.safe_load((run_ruff.REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
     step = next(item for item in workflow["jobs"]["release"]["steps"] if item.get("id") == "changelog")
     assert step["env"]["RELEASE_VERSION"] == "${{ steps.tag.outputs.tag }}"
     assert "${{" not in step["run"]
     assert 'os.environ["RELEASE_VERSION"]' in step["run"]
+
+
+@pytest.mark.parametrize(
+    ("tag", "body"),
+    [
+        ("v0.2.0", "正式"),
+        ("v0.2.0-Alpha", "系列"),
+        ("v0.2.0.4-Alpha", "修订"),
+        ("v0.2.0.4-RC.1", "候选"),
+        ("v0.2.0.4-Beta", None),
+        ("v0.2.0.5-Alpha", None),
+    ],
+)
+def test_release_notes_select_exact_tag_or_fail(tmp_path: Path, tag: str, body: str | None) -> None:
+    workflow = yaml.safe_load((run_ruff.REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+    step = next(item for item in workflow["jobs"]["release"]["steps"] if item.get("id") == "changelog")
+    code = step["run"].split("'PYEOF'\n", 1)[1].split("\nPYEOF", 1)[0]
+    (tmp_path / "CHANGELOG.md").write_text(
+        "## V0.2.0.40 Alpha\n其他\n## V0.2.0.4 Alpha\n修订\n## V0.2.0.4 RC.1\n候选\n"
+        "## V0.2.0 Alpha (2026-11-01)\n系列\n## V0.2.0.5 Alpha\n一\n## V0.2.0.5 Alpha\n二\n"
+        "## V0.2.0\n正式\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", code],
+        env={**os.environ, "RELEASE_VERSION": tag},
+        cwd=tmp_path,
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if body is None:
+        assert result.returncode != 0 and "expected exactly one section" in result.stderr
+        assert not result.stdout
+    else:
+        assert result.returncode == 0, result.stderr
+        heading, actual = result.stdout.strip().splitlines()
+        assert heading.removesuffix(" (2026-11-01)") == "## V" + tag[1:].replace("-", " ")
+        assert actual == body
 
 
 def test_release_full_suite_budget_preserves_required_checks() -> None:
@@ -464,20 +583,30 @@ def test_release_gate_audits_portable_runtime_locks() -> None:
 
     assert '"scripts/audit_portable_runtime_locks.py"' in source
 
+    workflow = yaml.safe_load((run_ruff.REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["test"]["steps"]
+    [audit] = [step for step in steps if step.get("run") == "python scripts/audit_portable_runtime_locks.py"]
+    install = next(i for i, step in enumerate(steps) if ".[dev,web]" in step.get("run", ""))
+    full = next(i for i, step in enumerate(steps) if step.get("run") == "python scripts/release_audit.py")
+    assert install < steps.index(audit) < full
+    assert "if" not in audit and not audit.get("continue-on-error", False)
 
-def test_source_manifest_job_installs_declared_backend() -> None:
+
+@pytest.mark.parametrize(("workflow", "job"), [("release.yml", "build-sdist"), ("ci.yml", "lint")])
+def test_source_manifest_job_installs_declared_backend(workflow: str, job: str) -> None:
     """禁用构建隔离的 source manifest 校验必须显式预装声明的 setuptools 构建后端。"""
-    release_workflow = yaml.safe_load(
-        (run_ruff.REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    spec = yaml.safe_load((run_ruff.REPO_ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8"))
+    steps = spec["jobs"][job]["steps"]
+    install_step = next(
+        step for step in steps if "pip install" in step.get("run", "") and "check-manifest" in step["run"]
     )
-    steps = release_workflow["jobs"]["build-sdist"]["steps"]
-    install_step = next(step for step in steps if step.get("name") == "Install build tools")
+    validate = next(step for step in steps if step.get("name") == "Validate source manifest")
 
+    assert steps.index(install_step) < steps.index(validate)
+    assert not validate.get("continue-on-error", False)
     assert '"setuptools>=84.2.1"' in install_step["run"]
     assert "Cython" not in install_step["run"]
-    assert "--no-build-isolation" in next(
-        step["run"] for step in steps if step.get("name") == "Validate source manifest"
-    )
+    assert "--no-build-isolation" in validate["run"]
 
 
 def test_direct_setup_builds_install_declared_backend_requirements() -> None:

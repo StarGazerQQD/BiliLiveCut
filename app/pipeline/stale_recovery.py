@@ -27,7 +27,13 @@ from app.db.entities import SegmentStatus as OldStatus
 from app.db.session import get_session
 from app.pipeline.lifecycle import now_utc
 from app.pipeline.recovery_budget import consume_recovery, has_saved_asr
-from app.pipeline.stage_result import enqueue_next, make_stage_key, record_queue_entry, release_lease
+from app.pipeline.stage_result import (
+    enqueue_next,
+    make_stage_key,
+    record_queue_entry,
+    release_lease,
+    requeue_interrupted,
+)
 from app.publishing.state_machine import (
     PUBLISH_TASK_STAGES as _PUBLISH_STAGES,
 )
@@ -253,14 +259,14 @@ def recover_orphans() -> None:
 
 
 def release_stopped_computations(worker_id: str) -> int:
-    """撤销关闭宽限后计算线程的租约，迟到的 LLM/ASR 结果不得写入。"""
+    """撤销关闭宽限后转写、分析和渲染的写入权，保留尚待核实的投稿。"""
     with get_session() as db:
         if db.get_bind().dialect.name == "sqlite":
             db.connection().exec_driver_sql("BEGIN IMMEDIATE")
         tasks = db.exec(
             select(SegmentTask).where(
                 SegmentTask.claimed_by == worker_id,
-                SegmentTask.stage.in_([TaskStatus.TRANSCRIBING, TaskStatus.ANALYZING]),
+                SegmentTask.stage.in_([TaskStatus.TRANSCRIBING, TaskStatus.ANALYZING, TaskStatus.RENDERING]),
             )
         ).all()
         for task in tasks:
@@ -274,10 +280,7 @@ def release_stopped_computations(worker_id: str) -> int:
                 task.lease_token,
                 task.started_at,
             )
-            task.stage = resume_stage(task.stage)
-            record_queue_entry(task)
-            task.stage_key = make_stage_key(task.segment_id, task.stage)
-            release_lease(task)
+            requeue_interrupted(task, resume_stage(task.stage))
             db.add(task)
         return len(tasks)
 

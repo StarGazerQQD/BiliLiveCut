@@ -112,10 +112,15 @@ def contiguous_recording_range(
     return _coerce_datetime_like(start, current_segment.start_ts), _coerce_datetime_like(end, current_segment.start_ts)
 
 
+def _utc_naive(value: datetime) -> datetime:
+    """按数据库约定返回无时区的 UTC 时间。"""
+    return value.astimezone(UTC).replace(tzinfo=None) if value.tzinfo is not None else value
+
+
 def _coerce_datetime_like(value: datetime, reference: datetime) -> datetime:
     """把 UTC 时间统一成与参考值相同的时区表示。"""
     if reference.tzinfo is None:
-        return value.astimezone(UTC).replace(tzinfo=None) if value.tzinfo is not None else value
+        return _utc_naive(value)
     if value.tzinfo is None:
         return value.replace(tzinfo=UTC).astimezone(reference.tzinfo)
     return value.astimezone(reference.tzinfo)
@@ -228,7 +233,7 @@ def _audio_events_score(auxiliary_json: str | None) -> tuple[float, list[str]]:
     return min(score, 1.0), contributions
 
 
-def danmaku_sentiment_score(session_id: int, start_ts: object, end_ts: object) -> float:
+def danmaku_sentiment_score(session_id: int, start_ts: datetime | None, end_ts: datetime | None) -> float:
     """基于弹幕文本的情绪分析(规则:重复率、感叹号密度、特定梗命中)。
 
     完全不依赖 AI/ML,仅用启发式规则评估弹幕是否处于"炸裂"状态。
@@ -242,18 +247,11 @@ def danmaku_sentiment_score(session_id: int, start_ts: object, end_ts: object) -
     :param end_ts: 窗口结束时间(datetime)。
     :returns: 0-1 的弹幕情绪分。
     """
-    import datetime as _dtmod
-
-    def _naive(dt: object) -> _dtmod.datetime:
-        if not isinstance(dt, _dtmod.datetime):
-            return _dtmod.datetime.min.replace(tzinfo=None)
-        return dt.replace(tzinfo=None) if dt.tzinfo else dt
-
     if start_ts is None or end_ts is None:
         return 0.0
 
-    start_n = _naive(start_ts)
-    end_n = _naive(end_ts)
+    start_n = _utc_naive(start_ts)
+    end_n = _utc_naive(end_ts)
 
     # 直接按时间窗查询弹幕文本(SQL 级时间过滤,避免全表扫描)。
     window_texts: list[str] = []
@@ -469,14 +467,14 @@ def _is_duplicate(
     :param cooldown_s: 峰值冷却时间。
     :returns: 重复或落入冷却簇返回 ``True``。
     """
-    from app.analysis.timeline import datetime_distance_s
+    from app.analysis.timeline import datetime_distance_s, datetime_epoch
 
     with get_session() as db:
         rows = db.exec(select(HighlightCandidate).where(HighlightCandidate.session_id == session_id)).all()
     for c in rows:
         if c.id == exclude_candidate_id:
             continue
-        existing = (c.start_ts.timestamp(), c.end_ts.timestamp())
+        existing = (datetime_epoch(c.start_ts), datetime_epoch(c.end_ts))
         if temporal_iou(interval, existing) >= iou_threshold:
             return True
         if peak_ts is not None and cooldown_s > 0:
@@ -513,9 +511,9 @@ _DANMAKU_CENTER_WEIGHT_PEAK = 3.0  # 中心权重峰值倍数
 
 def _danmaku_baseline(
     session_id: int,
-    before_end: object,
-    window_start: object,
-    window_end: object,
+    before_end: datetime,
+    window_start: datetime | None,
+    window_end: datetime | None,
 ) -> tuple[float, int]:
     """计算弹幕基线速率(条/秒)。
 
@@ -528,23 +526,17 @@ def _danmaku_baseline(
     :param window_end: 候选窗口终点(用于排除)。
     :returns: ``(baseline_rate, total_baseline_count)``。
     """
-    from datetime import datetime as _datetime
-    from datetime import timedelta
-
     from app.db.entities import Danmaku
 
-    def _n(dt: _datetime) -> _datetime:
-        return dt.replace(tzinfo=None) if getattr(dt, "tzinfo", None) else dt
-
-    before_n = _n(before_end)  # type: ignore[arg-type]
-    baseline_start = before_n - timedelta(minutes=_DANMAKU_BASELINE_MINUTES)  # type: ignore[operator]
+    before_n = _utc_naive(before_end)
+    baseline_start = before_n - timedelta(minutes=_DANMAKU_BASELINE_MINUTES)
 
     def measure(*, whole_session: bool) -> tuple[float, int]:
         query = select(Danmaku.ts).where(Danmaku.session_id == session_id, Danmaku.msg_type == "danmaku")
         if not whole_session:
             query = query.where(Danmaku.ts >= baseline_start, Danmaku.ts < before_n)
         elif window_start is not None and window_end is not None:
-            query = query.where((Danmaku.ts < window_start) | (Danmaku.ts > window_end))
+            query = query.where((Danmaku.ts < _utc_naive(window_start)) | (Danmaku.ts > _utc_naive(window_end)))
         base = None
         offsets_s = array("d")
         with get_session() as db:
@@ -562,25 +554,20 @@ def _danmaku_baseline(
 
 def _danmaku_score_internal(
     session_id: int,
-    start_ts: object,
-    end_ts: object,
+    start_ts: datetime | None,
+    end_ts: datetime | None,
     *,
     precomputed_baseline: tuple[float, int] | None = None,
     window_rows: list[tuple[datetime, float]] | None = None,
 ) -> float:
     """使用零拷贝 Rust 中心加权核与滚动基线核计算窗口弹幕热度分。"""
-    from datetime import datetime as _datetime
-
     from app.db.entities import Danmaku
 
     if start_ts is None or end_ts is None:
         return 0.0
 
-    def _n(dt: _datetime) -> _datetime:
-        return dt.replace(tzinfo=None) if getattr(dt, "tzinfo", None) else dt
-
-    start_n = _n(start_ts)  # type: ignore[arg-type]
-    end_n = _n(end_ts)  # type: ignore[arg-type]
+    start_n = _utc_naive(start_ts)
+    end_n = _utc_naive(end_ts)
 
     if window_rows is None:
         with get_session() as db:
@@ -598,7 +585,7 @@ def _danmaku_score_internal(
     if not window_rows or len(window_rows) < _DANMAKU_MIN_SAMPLES:
         return 0.0
 
-    window_seconds = (end_n - start_n).total_seconds()  # type: ignore[operator]
+    window_seconds = (end_n - start_n).total_seconds()
     if window_seconds <= 0:
         return 0.0
 
@@ -606,8 +593,7 @@ def _danmaku_score_internal(
     offsets_s = array("d")
     values = array("d")
     for ts_dt, value in window_rows:
-        t = _n(ts_dt)  # type: ignore[arg-type]
-        offsets_s.append((t - start_n).total_seconds())  # type: ignore[operator]
+        offsets_s.append((_utc_naive(ts_dt) - start_n).total_seconds())
         values.append(float(value))
 
     window_rate = danmaku_center_weighted_rate(
@@ -633,7 +619,7 @@ def _danmaku_score_internal(
     )
 
 
-def _danmaku_score(session_id: int, start_ts: object, end_ts: object) -> float:
+def _danmaku_score(session_id: int, start_ts: datetime | None, end_ts: datetime | None) -> float:
     """查询会话弹幕并计算给定时间窗的弹幕热度分(P0 重构版)。
 
     - 当前窗口速率:统计 start_ts~end_ts 内弹幕,靠近中心时刻加权。
@@ -651,24 +637,21 @@ def _danmaku_score(session_id: int, start_ts: object, end_ts: object) -> float:
 _DEFAULT_DANMAKU_SCORE = _danmaku_score
 
 
-def danmaku_score_explain(session_id: int, start_ts: object, end_ts: object) -> dict:
+def danmaku_score_explain(
+    session_id: int, start_ts: datetime | None, end_ts: datetime | None
+) -> dict[str, int | float | str]:
     """返回弹幕评分的可解释数据,供审核页面展示。
 
     :returns: 包含 ``window_count``、``window_rate``、``baseline_rate``、
         ``ratio``、``score`` 等字段的字典。
     """
-    from datetime import datetime as _datetime
-
     from app.db.entities import Danmaku
 
     if start_ts is None or end_ts is None:
         return {"window_count": 0, "window_rate": 0.0, "baseline_rate": 0.0, "ratio": 0.0, "score": 0.0}
 
-    def _n(dt: _datetime) -> _datetime:
-        return dt.replace(tzinfo=None) if getattr(dt, "tzinfo", None) else dt
-
-    start_n = _n(start_ts)  # type: ignore[arg-type]
-    end_n = _n(end_ts)  # type: ignore[arg-type]
+    start_n = _utc_naive(start_ts)
+    end_n = _utc_naive(end_ts)
 
     with get_session() as db:
         window_rows = list(
@@ -683,7 +666,7 @@ def danmaku_score_explain(session_id: int, start_ts: object, end_ts: object) -> 
         )
 
     window_count = len(window_rows)
-    window_seconds = (end_n - start_n).total_seconds()  # type: ignore[operator]
+    window_seconds = (end_n - start_n).total_seconds()
     window_rate = window_count / max(window_seconds, 1)
 
     baseline_rate, baseline_count = _danmaku_baseline(

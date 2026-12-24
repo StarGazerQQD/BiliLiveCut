@@ -108,6 +108,31 @@ class SessionWriter:
             raise
 
     @contextmanager
+    def staging_winner(self, prefix: str) -> Iterator[None]:
+        """用独占证明文件暂存唯一胜出前缀，数据库提交成功后才清空。"""
+        if self._descriptor is None:
+            raise RuntimeError("录制 writer 占用已关闭")
+        with os.fdopen(os.dup(self._descriptor), "r+b") as journal:
+            if journal.seek(0, os.SEEK_END):
+                raise RuntimeError("尚有未登记的胜出线路")
+            journal.write(prefix.encode("ascii"))
+            journal.flush()
+            os.fsync(journal.fileno())
+            yield
+            journal.truncate(0)
+
+    def pending_winner(self) -> str | None:
+        """清算取得原 writer 后读取交接记录，旧版空文件无需补登记。"""
+        if self._descriptor is None:
+            raise RuntimeError("录制 writer 占用已关闭")
+        with os.fdopen(os.dup(self._descriptor), "rb") as journal:
+            journal.seek(0)
+            data = journal.read(129)
+        if len(data) > 128:
+            raise ValueError("胜出线路前缀长度异常")
+        return data.decode("ascii") if data else None
+
+    @contextmanager
     def spawn_options(self) -> Iterator[dict[str, Any]]:
         """仅向指定子进程继承私有副本，启动完成或失败后关闭宿主副本。"""
         if self._descriptor is None:

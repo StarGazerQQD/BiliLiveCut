@@ -42,7 +42,7 @@ def verify_runtime(app_root: Path) -> tuple[bool, list[str]]:
 
 def checked_release(app_root: Path) -> tuple[Path, dict[str, Any]]:
     """校验激活记录，并返回对应目录及同一次读取的清单。"""
-    from blc_portable.payload.manifest import MANIFEST_FORMAT_VERSION, validate_manifest_schema
+    from blc_portable.payload.manifest import MANIFEST_FORMAT_VERSION, check_payload_abi, validate_manifest_schema
 
     from . import _find_embedded_manifest, get_releases_dir
     from .installer import build_release_id
@@ -61,7 +61,6 @@ def checked_release(app_root: Path) -> tuple[Path, dict[str, Any]]:
     ):
         raise ValueError("Release 目录无效或缺少 app/cli.py")
     expected = {
-        "python_abi": f"cp{sys.version_info.major}{sys.version_info.minor}",
         "platform": sys.platform,
         "architecture": "x64" if sys.maxsize > 2**32 else "x86",
     }
@@ -76,12 +75,12 @@ def checked_release(app_root: Path) -> tuple[Path, dict[str, Any]]:
     schema_errors = validate_manifest_schema(manifest)
     if schema_errors or manifest["format_version"] != MANIFEST_FORMAT_VERSION:
         raise ValueError("; ".join(schema_errors) or "Payload manifest format_version 不匹配")
+    check_payload_abi(manifest, activated_abi=info["python_abi"])
     for key, field in (
         ("portable_release_version", "release_version"),
         ("core_source_commit", "source_commit"),
         ("core_source_commit_short", "source_commit_short"),
         ("builder_commit", "builder_commit"),
-        ("python_abi", "python_abi"),
         ("payload_sha256", "payload_sha256"),
     ):
         if manifest[key] != info[field]:

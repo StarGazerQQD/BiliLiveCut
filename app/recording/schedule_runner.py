@@ -9,6 +9,7 @@ from typing import Protocol
 from loguru import logger
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.cancellation import shutdown_event
 from app.core.config import settings
 from app.core.execution import run_sync
 from app.core.sanitize import safe_exception_summary
@@ -70,8 +71,10 @@ class ScheduleRunner:
                 logger.opt(exception=exc).error("预约调度异常: {}", safe_exception_summary(exc))
 
     async def run_due(self) -> None:
-        """每个到期预约仅产生一个后继，失败和已录制也完成本次调度。"""
+        """关机和等待开播时保留预约，已经录制或终态错误仍只生成一个后继。"""
         for item in await run_sync(get_due_schedules):
+            if shutdown_event.is_set():
+                return
             error: str | None = None
             started = False
             try:
@@ -86,6 +89,8 @@ class ScheduleRunner:
                     if not started:
                         continue
             except (ValueError, RuntimeError) as exc:
+                if shutdown_event.is_set():
+                    return
                 error = safe_exception_summary(exc)
                 logger.warning("预约触发失败 room={}: {}", item["room_id"], error)
             await run_sync(partial(complete_schedule_occurrence, item["id"], error=error))

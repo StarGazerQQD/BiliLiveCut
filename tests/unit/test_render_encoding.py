@@ -47,6 +47,30 @@ def test_clip_command_uses_selected_encoder_and_backend_quality(
     assert command[-1] == str(tmp_path / "clip.mp4")
 
 
+@pytest.mark.parametrize(
+    ("code", "stderr", "permanent"),
+    [(139, b"", True), (-11, b"Connection timed out", True), (1, b"Connection timed out", False), (1, b"", True)],
+)
+def test_render_worker_preserves_encoder_exit_classification(
+    tmp_path: Path, monkeypatch: MonkeyPatch, code: int, stderr: bytes, permanent: bool
+) -> None:
+    from app.core.ffmpeg_errors import FfmpegRenderError
+    from app.pipeline.workers.render import _is_render_error_permanent
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(command, code, b"", stderr)
+
+    monkeypatch.setattr(core, "run_cancellable", run)
+    with pytest.raises(RuntimeError, match="encoder=nvidia") as caught:
+        core._run_ffmpeg_clip(
+            tmp_path / "list.txt", tmp_path / "clip.mp4", 0, 3, ClipOptions(video_encoder="nvidia"), None
+        )
+    assert isinstance(caught.value, FfmpegRenderError) and caught.value.return_code == code
+    assert _is_render_error_permanent(caught.value) is permanent
+    assert _is_render_error_permanent(RuntimeError(str(caught.value))) is permanent
+    assert _is_render_error_permanent(RuntimeError("变体失败 [PROCESS_CRASH]: Connection timed out"))
+
+
 def test_missing_hardware_encoder_fails_without_cpu_retry(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
     calls: list[list[str]] = []
 
@@ -149,7 +173,6 @@ def test_render_variants_uses_single_pass_split_in_balanced_and_serializes_in_ec
 
     monkeypatch.setattr(core, "run_cancellable", fake_run)
     monkeypatch.setattr(core, "_media_has_audio_stream", lambda *_a, **_k: True)
-    monkeypatch.setattr(core, "_attach_title_cards", lambda *_a, **_k: 0.0)
     monkeypatch.setattr(core, "probe_media", lambda _p: (3.0, 1920, 1080))
     monkeypatch.setattr(core, "resolve_storage_path", lambda p: Path(p))
     monkeypatch.setattr(core, "to_storage_relative", lambda p: str(p))
@@ -163,10 +186,13 @@ def test_render_variants_uses_single_pass_split_in_balanced_and_serializes_in_ec
     core._render_variants(clip, opts, tmp_path / "concat.txt", 1.5, 3.0, srt, variants=balanced_variants)
     assert len(calls) == 1
     assert "-filter_complex" in calls[0]
+    threads = core.current_budget().ffmpeg_threads
+    assert int(calls[0][calls[0].index("-filter_complex_threads") + 1]) == threads
     outputs = calls[0][calls[0].index("-filter_complex") + 2 :]
     for _ in range(3):
         end = next(index for index, arg in enumerate(outputs) if arg.endswith(".mp4"))
         assert outputs[:end].count("-threads") == 1
+        assert int(outputs[outputs.index("-threads") + 1]) == max(1, threads // 3)
         outputs = outputs[end + 1 :]
     fg = calls[0][calls[0].index("-filter_complex") + 1]
     assert "asplit=3" in fg
@@ -182,3 +208,75 @@ def test_render_variants_uses_single_pass_split_in_balanced_and_serializes_in_ec
     assert all("-filter_complex" not in cmd for cmd in calls)
     assert all(cmd[cmd.index("-i") + 2 :].count("-threads") == 1 for cmd in calls)
     assert [v.variant_type for v in eco_variants] == ["archive", "compressed", "subtitled"]
+
+
+@pytest.mark.parametrize(
+    ("encoder", "code", "diagnostic", "serial"),
+    [
+        ("nvidia", 1, b"OpenEncodeSessionEx failed: out of memory (10)", True),
+        ("intel", 1, b"Maximum number of concurrent encoding sessions reached", True),
+        ("nvidia", 139, b"OpenEncodeSessionEx failed: out of memory (10)", False),
+        ("nvidia", 1, b"Unknown encoder 'h264_nvenc'", False),
+        ("nvidia", 1, b"Out of memory", False),
+        ("cpu", 1, b"OpenEncodeSessionEx failed: out of memory (10)", False),
+    ],
+)
+def test_only_hardware_session_exhaustion_retries_variants_serially(
+    temp_db: None, tmp_path: Path, monkeypatch: MonkeyPatch, encoder: str, code: int, diagnostic: bytes, serial: bool
+) -> None:
+    from datetime import UTC, datetime
+
+    from app.core.configuration import ConfigurationChange, save_configuration
+    from app.db.entities import ClipVariant, FinalClip, HighlightCandidate, HighlightEvent
+    from app.db.session import get_session
+
+    save_configuration(
+        ConfigurationChange(values={"performance_profile": "balanced", "performance_hw_encode_concurrency": 3})
+    )
+    with get_session() as db:
+        now = datetime.now(UTC)
+        db.add(HighlightCandidate(id=1, session_id=1, peak_ts=now, start_ts=now, end_ts=now, dedup_hash="serial"))
+        db.flush()
+        db.add(HighlightEvent(candidate_id=1, session_id=1))
+
+    calls: list[list[str]] = []
+    outputs: list[Path] = []
+
+    def encode(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        calls.append(command)
+        if len(calls) == 1:
+            outputs.extend(Path(arg) for arg in command if arg.endswith(".mp4"))
+            assert len(outputs) == 3
+            for file in outputs:
+                file.write_bytes(b"partial")
+            return subprocess.CompletedProcess(command, code, b"", diagnostic)
+        if len(calls) == 2:
+            assert all(not file.exists() for file in outputs)
+        Path(command[-1]).write_bytes(b"encoded")
+        return subprocess.CompletedProcess(command, 0, b"", b"")
+
+    def probe(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        assert "-show_entries" in command and Path(command[-1]).read_bytes() == b"encoded"
+        return subprocess.CompletedProcess(command, 0, b'{"streams":[{"duration":3,"height":180,"width":320}]}', b"")
+
+    monkeypatch.setattr(core, "run_cancellable", encode)
+    monkeypatch.setattr(core.subprocess, "run", probe)
+    variants: list[ClipVariant] = []
+    clip = FinalClip(candidate_id=1, file_path=str(tmp_path / "sample.mp4"))
+    subtitle = tmp_path / "sub.srt"
+    subtitle.write_text("1\n00:00:00,000 --> 00:00:01,000\n测试\n", encoding="utf-8")
+
+    def render() -> None:
+        core._render_variants(
+            clip, ClipOptions(video_encoder=encoder), tmp_path / "list.txt", 0, 3, subtitle, variants=variants
+        )
+
+    if serial:
+        render()
+        assert len(calls) == 4 and len(variants) == 3
+        assert all(command.count("-c:v") == 1 and "libx264" not in command for command in calls[1:])
+    else:
+        with pytest.raises(RuntimeError, match="单遍派生变体渲染失败"):
+            render()
+        assert len(calls) == 1 and not variants
+        assert all(not file.exists() for file in outputs)

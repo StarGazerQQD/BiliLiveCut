@@ -24,7 +24,7 @@ from loguru import logger
 from app.accelerators.dispatcher import batch_grayscale_frame_metrics
 from app.core.config import settings
 from app.core.process_control import run_cancellable
-from app.core.resource_governor import ffmpeg_thread_args
+from app.core.resource_governor import current_budget, ffmpeg_filter_args, ffmpeg_thread_args, sync_native_threads
 from app.core.sanitize import safe_exception_summary
 
 _RAW_BATCH_SIZE = 12
@@ -103,12 +103,12 @@ def _analysis_dimensions(src_w: int, src_h: int) -> tuple[int, int]:
 
 def _extract_single_raw_gray(
     video_path: Path,
-    ts: float,
+    ts: float | None,
     width: int,
     height: int,
     cancel_check: Callable[[], bool] | None = None,
 ) -> bytes | None:
-    """单帧灰度裸流回退提取（仅当批量定位遇到容器末尾不足帧时使用）。"""
+    """提取单帧灰度裸流，供批量定位回退和单张图片诊断使用。"""
     frame_bytes = width * height
     cmd = [
         settings.ffmpeg_path,
@@ -116,8 +116,8 @@ def _extract_single_raw_gray(
         "-v",
         "error",
         *ffmpeg_thread_args(),
-        "-ss",
-        f"{ts:.3f}",
+        # 单张 JPEG 可能无法寻址，连定位到零也会跳过唯一的一帧。
+        *(["-ss", f"{ts:.3f}"] if ts is not None else []),
         "-i",
         str(video_path),
         *ffmpeg_thread_args(),
@@ -150,15 +150,17 @@ def _extract_raw_grayscale_candidates(
     for offset in range(0, len(timestamps), _RAW_BATCH_SIZE):
         batch = timestamps[offset : offset + _RAW_BATCH_SIZE]
         m = len(batch)
+        budget = current_budget()
         cmd = [
             settings.ffmpeg_path,
             "-hide_banner",
             "-v",
             "error",
+            *ffmpeg_filter_args(budget),
         ]
         filter_parts: list[str] = []
         for idx, (_orig_idx, ts) in enumerate(batch):
-            cmd += [*ffmpeg_thread_args(), "-ss", f"{ts:.3f}", "-i", str(video_path)]
+            cmd += [*ffmpeg_thread_args(budget, streams=m), "-ss", f"{ts:.3f}", "-i", str(video_path)]
             filter_parts.append(
                 f"[{idx}:v:0]trim=start=0,setpts=PTS-STARTPTS,trim=end_frame=1,"
                 f"scale={width}:{height}:flags=fast_bilinear,format=gray[v{idx}]"
@@ -174,7 +176,7 @@ def _extract_raw_grayscale_candidates(
             ";".join(filter_parts),
             "-map",
             out_label,
-            *ffmpeg_thread_args(),
+            *ffmpeg_thread_args(budget),
             "-fps_mode",
             "passthrough",
             "-f",
@@ -262,27 +264,15 @@ def _decode_image_to_gray(image_path: str | Path) -> tuple[bytes, int, int] | No
     p = Path(image_path)
     if not p.is_file():
         return None
-    try:
-        from PIL import Image as PILImage
-
-        with PILImage.open(p) as img:
-            gray = img.convert("L")
-            width, height = gray.size
-            if width <= 0 or height <= 0:
-                return None
-            return gray.tobytes(), width, height
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        import cv2
-
-        arr = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
-        if arr is None or arr.ndim != 2:
-            return None
-        height, width = arr.shape
-        return arr.tobytes(), int(width), int(height)
-    except Exception:  # noqa: BLE001
+    _, width, height = _probe_video_meta(p)
+    if width <= 0 or height <= 0 or width * height > 64 * 1024 * 1024:
         return None
+    try:
+        raw = _extract_single_raw_gray(p, None, width, height)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("封面图片解码失败 file={}: {}", p, safe_exception_summary(exc))
+        return None
+    return (raw, width, height) if raw is not None else None
 
 
 def _detect_blur(image_path: str | Path) -> float:
@@ -328,6 +318,7 @@ def _score_frames(
     if not raw_frames:
         return []
     packed_stream = b"".join(frame for _, _, frame in raw_frames)
+    sync_native_threads()
     metrics = batch_grayscale_frame_metrics(packed_stream, analysis_w, analysis_h)
     scored_candidates: list[tuple[float, int, float, float, float]] = []
     for (orig_idx, ts, gray_bytes), (brightness, blur) in zip(raw_frames, metrics, strict=True):

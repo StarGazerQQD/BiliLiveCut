@@ -225,8 +225,27 @@ def test_authorization_revision_rolls_back_with_failed_configuration_commit(
     assert llm_providers.active_providers()[0].api_key == "local-bad-key"
 
 
-def test_legacy_zero_revision_and_deleted_connection_identity_are_preserved(temp_db: None) -> None:
+def test_legacy_empty_endpoint_rejection_preserves_stored_record_and_revision(temp_db: None) -> None:
     provider = llm_providers.LLMProvider(id="existing", name="旧配置", base_url="", api_key="old", model="model")
+    saved = json.dumps([provider.to_dict()])
+    with get_session() as db:
+        db.add(AppSetting(key="llm_providers", value=saved))
+    provider.name = "仅名称改变"
+    with pytest.raises(ValueError, match="服务地址"):
+        llm_providers.save_providers([provider])
+    with get_session() as db:
+        assert db.get_one(AppSetting, "llm_providers").value == saved
+        assert authorization_revisions(db) == {}
+    provider.base_url = "https://model.example/v1"
+    llm_providers.save_providers([provider])
+    assert authorization_revisions()["legacy-existing"] > 0
+    assert model_configuration_view().connections[0].base_url == provider.base_url
+
+
+def test_legacy_zero_revision_and_deleted_connection_identity_are_preserved(temp_db: None) -> None:
+    provider = llm_providers.LLMProvider(
+        id="existing", name="旧配置", base_url="https://model.example/v1", api_key="old", model="model"
+    )
     # 安装前已存在的配置保持零身份，不因补充记录或显示名称触发收费恢复。
     with get_session() as db:
         db.add(AppSetting(key="llm_providers", value=json.dumps([provider.to_dict()])))

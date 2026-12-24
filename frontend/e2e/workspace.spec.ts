@@ -577,6 +577,9 @@ test("room sampling rules retain defaults, preserve errors and only update the s
   const buttons = page.getByRole("button", { name: "弹幕保留", exact: true });
   await buttons.nth(0).click();
   const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText(
+    "秒内已识别的消息总数计算，包括本条和未入库的消息",
+  );
   const ordinary = dialog
     .getByLabel("普通弹幕保留率（%）", { exact: false })
     .first();
@@ -712,6 +715,56 @@ test("recording rooms explain why deletion is unavailable", async ({
     page.getByRole("button", { name: "删除", exact: true }),
   ).toBeDisabled();
   await expect(page.getByText("停止录制后可删除")).toBeVisible();
+});
+
+test("workspace styles keep the waveform, room badges, drop area and save controls usable", async ({
+  page,
+}) => {
+  await page.route("**/api/dashboard", (route) =>
+    route.fulfill({
+      json: {
+        rooms: [
+          { id: 1, running: true },
+          { id: 2, running: false },
+        ],
+        counts: {},
+      },
+    }),
+  );
+  await page.goto("/");
+  const bars = page.locator(".hero-wave > *");
+  await expect(bars).toHaveCount(36);
+  await expect(bars.first()).toBeVisible();
+  expect(
+    await bars.evaluateAll((items) =>
+      items.every(
+        (item) =>
+          item.getBoundingClientRect().width > 0 &&
+          getComputedStyle(item).backgroundColor !== "rgba(0, 0, 0, 0)",
+      ),
+    ),
+  ).toBe(true);
+  const badges = page.locator(".room-avatar");
+  await expect(badges).toHaveCount(2);
+  await expect(badges.first()).toHaveCSS("display", "grid");
+  expect(
+    await badges.evaluateAll(
+      (items) =>
+        new Set(items.map((item) => getComputedStyle(item).color)).size,
+    ),
+  ).toBe(2);
+  await page.goto("/imports");
+  await expect(page.locator(".import-dropzone")).toHaveCSS(
+    "border-top-style",
+    "dashed",
+  );
+  await page.goto("/settings/configuration");
+  const bar = page.locator(".save-bar");
+  await expect(bar).toHaveCSS("position", "sticky");
+  await expect(bar.getByRole("button", { name: /保存/ })).toBeInViewport();
+  expect(
+    await bar.evaluate((item) => item.scrollWidth <= item.clientWidth),
+  ).toBe(true);
 });
 
 test("workspace renders and opens every navigation page without errors", async ({
@@ -1553,18 +1606,21 @@ test("removes a learned alias while preserving the room dictionary", async ({
   );
   const writes: unknown[] = [];
   await page.route("**/api/rooms/19", async (route) => {
-    writes.push(route.request().postDataJSON().room_config);
+    const patch = route.request().postDataJSON().room_config;
+    writes.push(patch);
     await route.fulfill({ json: { status: "updated" } });
   });
   await page.goto("/rooms");
   await page.getByRole("button", { name: "词典", exact: true }).click();
   await page.getByLabel("从字幕学习的别名").fill("{}");
   await page.getByRole("button", { name: "保存修改" }).click();
-  await expect
-    .poll(() => writes)
-    .toEqual([
-      expect.objectContaining({ ...room_config, learned_aliases: {} }),
-    ]);
+  await expect.poll(() => writes).toEqual([{ learned_aliases: {} }]);
+  const latest = { ...room_config, hotwords: ["保留", "新词"] };
+  expect({ ...latest, ...(writes[0] as object) }).toEqual({
+    ...room_config,
+    hotwords: ["保留", "新词"],
+    learned_aliases: {},
+  });
 });
 
 test("Lark settings save without sending and only test on explicit action", async ({

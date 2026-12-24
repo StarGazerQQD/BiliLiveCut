@@ -194,12 +194,15 @@ async def test_transient_http_retry_after_does_not_extend_call_budget(
 
 
 @pytest.mark.parametrize("failure", [httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError])
+@pytest.mark.parametrize("handshake", ["success", "timeout", "rejected", "stop"])
 async def test_network_recovery_retries_login_while_anonymous_socket_remains_active(
-    monkeypatch: pytest.MonkeyPatch, failure: type[httpx.RequestError]
+    monkeypatch: pytest.MonkeyPatch, failure: type[httpx.RequestError], handshake: str
 ) -> None:
     logged_calls = 0
     connected = asyncio.Event()
     closed = asyncio.Event()
+    uids: list[int] = []
+    closed_uids: list[int] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
         nonlocal logged_calls
@@ -215,33 +218,55 @@ async def test_network_recovery_retries_login_while_anonymous_socket_remains_act
 
     class Socket:
         authenticated = False
+        uid = -1
 
         async def send(self, message: bytes) -> None:
-            pass
+            _, op, body = next(danmaku._iter_raw(message))
+            if op == danmaku.OP_AUTH:
+                self.uid = json.loads(body)["uid"]
+                uids.append(self.uid)
 
         async def recv(self) -> bytes:
             if not self.authenticated:
+                assert not closed.is_set()
+                if self.uid == 456 and logged_calls == 2:
+                    if handshake == "timeout":
+                        raise TimeoutError("auth timeout")
+                    if handshake == "rejected":
+                        return danmaku.encode_packet(danmaku.OP_AUTH_REPLY, b'{"code":-101}')
+                    if handshake == "stop":
+                        client.stop()
+                        await asyncio.Event().wait()
                 self.authenticated = True
                 return danmaku.encode_packet(danmaku.OP_AUTH_REPLY, b'{"code":0}')
+            if self.uid == 456:
+                assert closed.is_set()
+                client.stop()
             await asyncio.Event().wait()
             raise AssertionError("unreachable")
 
     @asynccontextmanager
     async def connect(*args: object, **kwargs: object) -> AsyncIterator[Socket]:
         connected.set()
+        ws = Socket()
         try:
-            yield Socket()
+            yield ws
         finally:
-            closed.set()
+            closed_uids.append(ws.uid)
+            if ws.uid == 0:
+                closed.set()
 
     http_boundary(monkeypatch, respond)
     monkeypatch.setattr("websockets.connect", connect)
     client = danmaku.DanmakuClient(123, 4, cookie="DedeUserID=456; SESSDATA=secret", login_retry_interval_s=0.01)
     access = await client._select_access()
     assert not access.uses_cookie and client._login_failures == 0
-    recovered = await asyncio.wait_for(client._consume_access(access), 1)
-    assert recovered is not None and recovered.uses_cookie and recovered.uid == 456
-    assert logged_calls == 2 and closed.is_set() and client._login_failures == 0
+    await asyncio.wait_for(client._consume_access(access), 2)
+    retried = handshake in {"timeout", "rejected"}
+    assert uids == ([0, 456, 456] if retried else [0, 456])
+    assert sorted(closed_uids) == uids and closed.is_set()
+    assert logged_calls == (3 if retried else 2)
+    assert client._login_failures == int(handshake == "rejected")
     assert not client.login_disabled
 
 
