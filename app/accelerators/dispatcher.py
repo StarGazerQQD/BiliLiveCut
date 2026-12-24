@@ -79,7 +79,7 @@ _REQUIRED_EXPORTS = """
     fast_cosine_similarity fast_meme_count fast_match_keywords danmaku_sentiment_statistics
     representative_danmaku_statistics normalize_asr_text normalize_asr_with_indexes interval_conflicts
     audio_bucket_indices consecutive_repeat_details review_text_statistics pcm16_statistics
-    pcm16_waveform_peaks PcmStreamAccumulator grayscale_frame_metrics batch_grayscale_frame_metrics
+    pcm16_float32 pcm16_waveform_peaks PcmStreamAccumulator grayscale_frame_metrics batch_grayscale_frame_metrics
     unpack_bilibili_danmaku_frames render_danmaku_ass_content audio_peak_offsets find_silence_ranges
     robust_relative_uplift danmaku_text_features danmaku_baseline_rate danmaku_center_weighted_rate
     detect_hotspot_ticks_soa group_srt_blocks cluster_similarity_matrix cluster_candidate_groups
@@ -377,6 +377,13 @@ def review_text_statistics(text: str, hotwords: list[str] | None = None) -> tupl
     if _rust_backend is None:
         return _fallback_round2.review_text_statistics(text, hotwords)
     return _rust_backend.review_text_statistics(text, hotwords)
+
+
+def pcm16_float32(raw: bytes) -> bytes:
+    """对一帧不可变 PCM16 进行归一化。"""
+    if not isinstance(raw, bytes):
+        raise TypeError("PCM16 帧必须是 bytes")
+    return (_rust_backend or _fallback_round2).pcm16_float32(raw)
 
 
 def pcm16_statistics(raw: bytes) -> tuple[int, int, int]:
@@ -898,6 +905,7 @@ __all__ = [
     "create_pcm_stream_accumulator",
     "text_novelty",
     "pcm16_statistics",
+    "pcm16_float32",
     "pcm16_waveform_peaks",
     "consecutive_repeat_details",
     "review_text_statistics",

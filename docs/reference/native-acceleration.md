@@ -50,7 +50,7 @@ BiliLiveCut 只保留当前 `app.accelerators` 原生接口。业务代码统一
 - `app.accelerators._rust_speedups`：全量原生加速底座，涵盖 Aho-Corasick 平铺 DFA 多模式匹配、字符 bigram、余弦相似度、任意周期连续重复检测（静态链接 `libsais`）、PCM16 统计、音频峰值/静音与信号分桶、稳健滚动基线、弹幕基线/情绪/代表统计、SRT 组装、Unicode ASR 规范化、词项新颖度、ASR 复核统计、有界 rayon 并行聚类矩阵及并查集/簇内统计。
 - `app.accelerators.python_fallback`：与每个原生函数逐项等价的可测试纯 Python 参考实现。
 
-FFmpeg 管道的 PCM16 数据由流式累加器逐块计算 RMS，内存数组路径保留 NumPy 向量化计算。
+FFmpeg 管道的 PCM16 数据由流式累加器逐块计算 RMS，长音频的统计直接借用不可变字节。ASR 子进程每次按协议请求最多 256 KiB，在 Rust 中逐帧转换为本机 float32。最多一小时的分段预分配一个输出数组，更长的分段按实收帧增长。输出只读，仍校验每帧长度、总采样数和采样率。内存数组路径保留 NumPy 向量化计算。
 FFmpeg 解码和 Brotli 解压由各自的原生组件处理，数据库查询、LLM/ASR 调度和文件发布由 Python 负责协调。
 
 ## 构建与诊断
@@ -73,7 +73,7 @@ Windows x64 便携包使用 `build_rust.py --abi3` 生成 `_rust_speedups.abi3.p
 
 Lite 打包前会核验已有的 ZIP 和清单。只有原生文件仅包含该稳定 ABI 扩展，且构建、激活和当前解释器都属于发行配置支持的 Windows x64 CPython 版本时，才允许跨版本复用。其他载荷要求三个 ABI 一致。各解释器仍使用各自的依赖锁文件。
 
-Docker 同样构建 Rust 弹幕与矩阵内核，并在真实容器验收中确认加载成功。PCM 内核只读取主机内存中的小端 PCM16 字节，返回 Python 整数统计；不接收 CUDA 张量，不修改样本、设备配置或模型加载路径。没有编译扩展时使用等价 Python 参考实现。
+Docker 同样构建 Rust 弹幕与矩阵内核，并在真实容器验收中确认加载成功。PCM 统计函数只读取主机内存中的小端 PCM16 字节，返回 Python 整数统计。归一化函数输出 float32 字节。两者均不接收 CUDA 张量，不修改样本、设备配置或模型加载路径。没有编译扩展时使用等价 Python 参考实现。
 
 Rust Python 绑定固定为 PyO3 0.30.1，构建使用 Rust 1.85 或更新版本并遵守 Cargo.lock。扩展显式要求 GIL。
 

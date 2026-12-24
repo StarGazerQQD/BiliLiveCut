@@ -142,9 +142,9 @@ pub fn pcm16_statistics(py: Python<'_>, raw: &Bound<'_, PyAny>) -> PyResult<(usi
     if slice.len() <= 131_072 {
         Ok(compute_pcm16_stats(slice))
     } else {
-        let owned = slice.to_vec();
+        // PyBytes 在整个调用期间持有不可变数据，无须复制长录音。
         Ok(crate::profile::detach(py, move || {
-            compute_pcm16_stats(&owned)
+            compute_pcm16_stats(slice)
         }))
     }
 }

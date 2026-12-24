@@ -120,6 +120,15 @@ def audio_bucket_indices(times: Sequence[float], duration_s: float, bucket_s: fl
     return groups
 
 
+def pcm16_float32(raw: bytes) -> bytes:
+    """将小端 PCM16 音频帧转换为本机字节序 float32。"""
+    import numpy as np
+
+    if len(raw) % 2:
+        raise ValueError("无效的 PCM16 帧长度")
+    return np.multiply(np.frombuffer(raw, dtype="<i2"), np.float32(1 / 32768), dtype=np.float32).tobytes()
+
+
 def pcm16_statistics(raw: bytes) -> tuple[int, int, int]:
     """汇总小端 PCM16 字节的样本数、精确整数平方和与绝对峰值。"""
     if not isinstance(raw, bytes):

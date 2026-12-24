@@ -9,6 +9,23 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
+/// 单遍完成小端 PCM16 到本机字节序 float32 的转换和缩放。
+#[pyfunction]
+pub fn pcm16_float32<'py>(py: Python<'py>, raw: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+    if raw.len() % 2 != 0 || raw.len() > isize::MAX as usize / 2 {
+        return Err(PyValueError::new_err("无效的 PCM16 帧长度"));
+    }
+    PyBytes::new_with(py, raw.len() * 2, |output| {
+        crate::profile::detach(py, || {
+            for (src, dst) in raw.chunks_exact(2).zip(output.chunks_exact_mut(4)) {
+                let value = f32::from(i16::from_le_bytes([src[0], src[1]])) * (1.0 / 32768.0);
+                dst.copy_from_slice(&value.to_ne_bytes());
+            }
+        });
+        Ok(())
+    })
+}
+
 /// 审片波形单遍峰值分桶核：替代 Python `struct.unpack_from("<h", ...)` 双层循环。
 #[pyfunction]
 pub fn pcm16_waveform_peaks(py: Python<'_>, raw: &[u8], resolution: isize) -> PyResult<Vec<f64>> {
