@@ -326,6 +326,35 @@ def test_review_counts_preserve_utc_truncation_across_midnight_and_batches(temp_
         assert review_danmaku_counts(db, 1, start, end, origin, 3) == [*expected, 1]
 
 
+def test_review_density_does_not_materialize_whole_window(temp_db: None) -> None:
+    import tracemalloc
+
+    from app.web.services.danmaku_statistics import review_danmaku_counts
+
+    start = datetime(2026, 1, 1)
+    end = start + timedelta(seconds=10)
+    origin = int(start.replace(tzinfo=UTC).timestamp())
+    with get_session() as db:
+        db.connection().exec_driver_sql(
+            """WITH RECURSIVE batches(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM batches WHERE n<256)
+               INSERT INTO danmaku(session_id, room_id, ts, msg_type, value)
+               SELECT 1,1,'2026-01-01 00:00:00.000001','danmaku',1 FROM batches a CROSS JOIN batches b"""
+        )
+        tracing = tracemalloc.is_tracing()
+        if not tracing:
+            tracemalloc.start()
+        try:
+            before = tracemalloc.get_traced_memory()[0]
+            tracemalloc.reset_peak()
+            counts = review_danmaku_counts(db, 1, start, end, origin, 2)
+            peak = tracemalloc.get_traced_memory()[1] - before
+        finally:
+            if not tracing:
+                tracemalloc.stop()
+        assert counts == [65536, 0]
+        assert peak < 7 * 1024 * 1024
+
+
 def _job(index: int) -> JobData:
     timestamp = (datetime(2026, 10, 25, tzinfo=UTC) + timedelta(seconds=index % 5)).isoformat()
     return JobData(

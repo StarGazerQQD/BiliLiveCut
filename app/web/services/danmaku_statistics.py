@@ -26,9 +26,11 @@ def review_danmaku_counts(
         .order_by(Danmaku.ts.asc())
     )
     counts = [0] * buckets
-    rows = db.scalars(statement)
+    # 同时限制 ORM 底层取行量和交给原生函数的批次，避免先缓存整个窗口。
+    batch_size = 4096
+    rows = db.scalars(statement).yield_per(batch_size)
     try:
-        for batch in rows.partitions(4096):
+        for batch in rows.partitions(batch_size):
             for i, n in dispatcher.review_second_runs(batch):
                 stamp = int(datetime_epoch(datetime.fromisoformat(batch[i])))
                 idx = (stamp - origin) // bucket_s
