@@ -28,7 +28,7 @@ from app.analysis.editorial_contracts import (
     TimeRange,
 )
 from app.analysis.timeline import datetime_epoch
-from app.analysis.transcript_windows import extract_transcript_window
+from app.analysis.transcript_windows import TranscriptWindowCache, extract_transcript_window
 from app.analysis.transcription.content import refined_transcript_text
 from app.analysis.transcription.quality import assess_transcript_quality
 from app.analysis.transcription.timing import stored_sentences
@@ -142,7 +142,8 @@ def _window_words(
         zero = datetime_epoch(datetime.fromisoformat(utc_start)) - origin - offset
         selected = extract_transcript_window(
             "",
-            json.dumps(timing["words"]),
+            None,
+            decoded_words=timing["words"],
             start_s=max(offset, window.start_s - zero),
             end_s=min(end, window.end_s - zero),
             duration_s=end,
@@ -226,6 +227,7 @@ def _context_window(
     truncated = location.status != "located"
     sections = media.sections(location)
     counts = Counter(section.segment.id for section in sections)
+    word_cache = TranscriptWindowCache()
     for section in sections:
         segment = section.segment
         assert segment.start_ts is not None
@@ -250,6 +252,7 @@ def _context_window(
                 start_s=section.start_s,
                 end_s=section.end_s,
                 duration_s=section.file_duration,
+                word_cache=word_cache if counts[segment.id] > 1 else None,
                 whole_words_only=True,
                 sentences=stored_sentences(transcript.auxiliary_json),
             )

@@ -70,10 +70,11 @@ def asr_timing(
             sentences.append({"text": segment.text.strip(), "start": start + segment.start, "end": start + segment.end})
     precision = full_text_precision(
         text if text is not None else result.final_text or result.text,
-        json.dumps(words),
+        None,
         sentences,
         start,
         end,
+        decoded_words=words,
     )
     return {
         "scope": scope,

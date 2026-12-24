@@ -423,7 +423,7 @@ pub fn text_novelty(
 // ── 代表弹幕评分与统计核 ──────────────────────────────────────────
 
 #[inline]
-fn is_python_whitespace(ch: char) -> bool {
+pub(crate) fn is_python_whitespace(ch: char) -> bool {
     ch.is_whitespace() || ('\x1c'..='\x1f').contains(&ch)
 }
 

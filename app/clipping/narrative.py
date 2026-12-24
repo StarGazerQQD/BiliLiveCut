@@ -12,7 +12,7 @@ from sqlmodel import Session, select
 from app.accelerators.dispatcher import group_subtitle_rows
 from app.analysis.interaction_index import active_records, current_index
 from app.analysis.timeline import datetime_epoch
-from app.analysis.transcript_windows import extract_transcript_window
+from app.analysis.transcript_windows import TranscriptWindowCache, extract_transcript_window
 from app.analysis.transcription.timing import stored_sentences
 from app.clipping.approved_sources import for_render, subtitle_rows
 from app.clipping.subtitles import break_settings, default_template
@@ -177,6 +177,7 @@ def _captions(
     at: int,
     length: int,
     settings: tuple[int, int, int, int],
+    word_cache: TranscriptWindowCache,
 ) -> list[TimelineCue]:
     duration = raw.duration_s
     if not duration and raw.end_ts and raw.start_ts:
@@ -189,6 +190,7 @@ def _captions(
         start_s=left_s,
         end_s=right_s,
         duration_s=duration,
+        word_cache=word_cache,
         sentences=stored_sentences(t.auxiliary_json),
     )
     rows = [(s["start"], s["end"], s["text"]) for s in window.sentences]
@@ -220,6 +222,7 @@ def compile_timeline(
     """按同一展示帧率解析预览与导出，缺失区间仍占据原选时长。"""
     _, candidate, event = context(db, sid, cid)
     maps = session_maps(db, {r.session_id for r in draft.ranges})
+    word_cache = TranscriptWindowCache()
     view = NarrativeView(draft=draft)
     paths: dict[int, Path] = {}
     captions: dict[int, Transcript | None] = {}
@@ -297,7 +300,17 @@ def compile_timeline(
                 t = approved.get(seg.id) if approved is not None else captions.get(seg.id)
                 if t and span.source_start_s is not None and span.source_end_s is not None:
                     view.cues.extend(
-                        _captions(t, seg, span.source_start_s, span.source_end_s, clock_us, begin, length, settings)
+                        _captions(
+                            t,
+                            seg,
+                            span.source_start_s,
+                            span.source_end_s,
+                            clock_us,
+                            begin,
+                            length,
+                            settings,
+                            word_cache,
+                        )
                     )
             view.pieces.append(
                 TimelinePiece(

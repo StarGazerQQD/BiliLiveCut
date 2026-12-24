@@ -33,6 +33,7 @@ mod profile;
 mod repeat;
 mod text_match;
 mod text_stats;
+mod words;
 
 // ── 有界并行线程池控制 (主机资源避让与动态节流接口) ──────────────────
 
@@ -544,6 +545,8 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(profile::_profile_detach, m)?)?;
     m.add_class::<text_match::ACAutomaton>()?;
     m.add_class::<audio_stream::PcmStreamAccumulator>()?;
+    m.add_class::<words::WordTimelineIndex>()?;
+    m.add_function(wrap_pyfunction!(words::join_word_tokens, m)?)?;
     m.add_function(wrap_pyfunction!(audio_stream::pcm16_waveform_peaks, m)?)?;
     m.add_function(wrap_pyfunction!(audio_stream::pcm16_float32, m)?)?;
     m.add_function(wrap_pyfunction!(image_metrics::grayscale_frame_metrics, m)?)?;

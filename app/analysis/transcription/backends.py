@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from app.accelerators.dispatcher import levenshtein_distance, review_text_statistics
+from app.accelerators.dispatcher import create_word_index, levenshtein_distance, review_text_statistics
 from app.analysis.asr_metrics import measure_time
 from app.analysis.model_pool import model_pool
 from app.analysis.transcription.models import (  # single source of truth — no duplicates
@@ -321,8 +321,11 @@ class FunASRBackend:
         if not text and "text" not in res:
             raise ValueError("Nano 返回了无效的转写文本")
         words = _nano_words(res.get("timestamps"), text, start, end)
-        for segment in segments:
-            segment.words = [word for word in words if segment.start <= word.start and word.end <= segment.end]
+        if segments and words:
+            timeline = create_word_index(tuple(("", word.start, word.end) for word in words))
+            groups = timeline.contained_many([(s.start, s.end) for s in segments])
+            for segment, indices in zip(segments, groups, strict=True):
+                segment.words = [words[i] for i in indices]
         if text and not segments:
             segments.append(
                 ASRSegmentResult(

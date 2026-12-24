@@ -20,7 +20,7 @@ from math import isfinite
 from pathlib import Path
 from threading import Lock
 from types import ModuleType
-from typing import Any, NamedTuple, TypedDict
+from typing import Any, NamedTuple, Protocol, TypedDict
 
 from rapidfuzz.distance import Levenshtein
 
@@ -84,7 +84,7 @@ _REQUIRED_EXPORTS = """
     unpack_bilibili_danmaku_frames render_danmaku_ass_content audio_peak_offsets find_silence_ranges
     robust_relative_uplift danmaku_text_features danmaku_baseline_rate danmaku_center_weighted_rate
     detect_hotspot_ticks_soa group_srt_blocks cluster_similarity_matrix cluster_candidate_groups
-    group_subtitle_rows render_styled_subtitle_events
+    group_subtitle_rows render_styled_subtitle_events WordTimelineIndex join_word_tokens
     cluster_groups novelty_features novelty_from_features text_novelty set_native_max_threads get_native_max_threads
 """.split()
 
@@ -325,6 +325,42 @@ def representative_danmaku_statistics(
     if _rust_backend is None:
         return _fallback_round2.representative_danmaku_statistics(messages, reaction_words, humor_words)
     return _rust_backend.representative_danmaku_statistics(messages, reaction_words, humor_words)
+
+
+class WordTimeline(Protocol):
+    """索引返回原始词序号，调用方保留文本及业务对象。"""
+
+    def overlap(self, left: float, right: float) -> list[int]:
+        """选择相交词。"""
+        ...
+
+    def uncovered(self, left: float, right: float, text: str) -> list[int] | None:
+        """仅返回未完全覆盖句子的相交词序号。"""
+        ...
+
+    def contained_many(self, ranges: list[tuple[float, float]]) -> list[list[int]]:
+        """按闭区间批量选择完整词。"""
+        ...
+
+
+def create_word_index(entries: tuple[tuple[str, float, float], ...]) -> WordTimeline:
+    """对单次分析的不可变词快照建索引，遇到孤立代理码点时保留原字符串。"""
+    if _rust_backend is None:
+        return _fallback_round2.WordTimelineIndex(entries)
+    try:
+        return _rust_backend.WordTimelineIndex(entries)
+    except UnicodeEncodeError:
+        return _fallback_round2.WordTimelineIndex(entries)
+
+
+def join_word_tokens(tokens: list[str]) -> str:
+    """恢复转写词间空格和控制空白。"""
+    if _rust_backend is None:
+        return _fallback_round2.join_word_tokens(tokens)
+    try:
+        return _rust_backend.join_word_tokens(tokens)
+    except UnicodeEncodeError:
+        return _fallback_round2.join_word_tokens(tokens)
 
 
 def normalize_asr_text(text: str) -> str:
@@ -943,6 +979,9 @@ __all__ = [
     "novelty_from_features",
     "audio_bucket_indices",
     "bucket_audio_features",
+    "create_word_index",
+    "WordTimeline",
+    "join_word_tokens",
     "bucket_danmaku_features",
     "batch_grayscale_frame_metrics",
     "normalize_asr_text",

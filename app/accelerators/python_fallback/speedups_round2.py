@@ -12,12 +12,63 @@ import math
 import re
 import sys
 from array import array
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from statistics import median
 from typing import NamedTuple
 
 from app.accelerators.python_fallback.speedups import fast_char_bigrams, fast_cosine_similarity
+
+
+class WordTimelineIndex:
+    """按原始序号返回相交或完整包含的词，兼容乱序和嵌套时间范围。"""
+
+    def __init__(self, entries: tuple[tuple[str, float, float], ...]) -> None:
+        if any(not math.isfinite(a) or not math.isfinite(b) or b < a for _, a, b in entries):
+            raise ValueError("词时间范围无效")
+        self.entries = entries
+        self.order = sorted(range(len(entries)), key=lambda i: entries[i][1])
+        self.starts = [entries[i][1] for i in self.order]
+        self.ends: list[float] = []
+        for i in self.order:
+            self.ends.append(max(self.ends[-1] if self.ends else -math.inf, entries[i][2]))
+
+    def overlap(self, left: float, right: float) -> list[int]:
+        """零时长词遵循左闭右开区间。"""
+        indices = self.order[bisect_left(self.ends, left) : bisect_left(self.starts, right)]
+        return sorted(
+            i for i in indices if self.entries[i][2] > left or left <= self.entries[i][1] == self.entries[i][2]
+        )
+
+    def uncovered(self, left: float, right: float, text: str) -> list[int] | None:
+        """句内词与句子忽略空白后相同则无需替换。"""
+        indices = self.overlap(left, right)
+        actual = "".join(self.entries[i][0] for i in indices)
+        return None if "".join(actual.split()) == "".join(text.split()) else indices
+
+    def contained_many(self, ranges: list[tuple[float, float]]) -> list[list[int]]:
+        """供应商句时间使用闭区间，允许零时长词位于右端点。"""
+        return [
+            sorted(
+                i
+                for i in self.order[bisect_left(self.starts, a) : bisect_right(self.starts, b)]
+                if self.entries[i][2] <= b
+            )
+            for a, b in ranges
+        ]
+
+
+def join_word_tokens(tokens: list[str]) -> str:
+    """仅在两个 ASCII 字母数字之间补空格。"""
+    result = ""
+    for token in tokens:
+        if not token:
+            continue
+        if result and result[-1].isascii() and result[-1].isalnum() and token[0].isascii() and token[0].isalnum():
+            result += " "
+        result += token
+    return re.sub(r"[\t\r\f\v]+", " ", result).strip()
 
 
 def normalize_asr_text(text: str) -> str:
