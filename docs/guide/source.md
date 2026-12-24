@@ -127,7 +127,7 @@ blc start --host 127.0.0.1 --port 8000
 
 按[第一次完成工作流](quick-start.md)进行短时间录制，或[导入已有录播](../features/recording-import.md)，再验证转写、分析、审核与剪辑。Web 页面能打开不代表模型推理与完整链路已经验收。
 
-再次启动时使用同一源码版本、配置和运行目录，通常只需运行 `start`。升级前保留旧环境，当前 Alpha 版本不直接迁移历史数据库；使用新目录初始化当前版本，具体见[升级说明](getting-started.md#升级前保留旧环境)。
+再次启动时使用同一源码版本、配置和运行目录，通常只需运行 `start`。升级前请停机备份，保留旧环境并先在副本上验证。兼容的 Schema 7 库通过校验后可以复用。符合条件的 Schema 6 本地 SQLite 文件会先生成快照，再就地升级到 Schema 7。Schema 5 仅可用作重建媒体库的来源。更换工作目录时请核对 `DATABASE_URL` 和 `STORAGE_ROOT`，详见[升级说明](getting-started.md#升级前保留旧环境)。
 
 ## 使用 wheel 发行包
 
