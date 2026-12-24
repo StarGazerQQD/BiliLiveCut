@@ -76,7 +76,7 @@ def _load_abi3_module(binary_path: Path) -> ModuleType:
 
 _REQUIRED_EXPORTS = """
     fast_aho_has_match fast_ahocorasick_build fast_ahocorasick_search fast_char_bigrams
-    fast_cosine_similarity fast_meme_count fast_match_keywords danmaku_sentiment_statistics
+    fast_cosine_similarity fast_meme_count fast_match_keywords danmaku_sentiment_statistics text_similarity_many
     representative_danmaku_statistics normalize_asr_text normalize_asr_with_indexes interval_conflicts
     audio_bucket_indices consecutive_repeat_details review_text_statistics pcm16_statistics
     pcm16_float32 pcm16_waveform_peaks PcmStreamAccumulator grayscale_frame_metrics batch_grayscale_frame_metrics
@@ -758,6 +758,23 @@ def _cluster_inputs(items: list[ClusterItem]) -> tuple[list[str], list[list[str]
     return texts, keywords, timestamps
 
 
+def text_similarity_many(source: str, targets: list[str], *, threshold: float | None = None) -> list[float]:
+    """批量比较正文。阈值附近按 Python 的累加顺序复核，避免浮点误差改变边界。"""
+    if not source or not targets:
+        return [0.0] * len(targets)
+    if _rust_backend is None:
+        return _fallback_round2.text_similarity_many(source, targets)
+    try:
+        scores = _rust_backend.text_similarity_many(source, targets)
+    except UnicodeEncodeError:
+        return _fallback_round2.text_similarity_many(source, targets)
+    if threshold is not None:
+        for i, score in enumerate(scores):
+            if abs(score - threshold) <= 1e-12:
+                scores[i] = _fallback_round2.text_similarity_many(source, [targets[i]])[0]
+    return scores
+
+
 def cluster_similarity_matrix(items: list[ClusterItem]) -> list[list[float]]:
     """计算 N×N 相似度矩阵并选择当前最快可用后端。"""
     if not items:
@@ -911,6 +928,7 @@ __all__ = [
     "review_text_statistics",
     "audio_peak_offsets",
     "cluster_similarity_matrix",
+    "text_similarity_many",
     "danmaku_baseline_rate",
     "danmaku_center_weighted_rate",
     "danmaku_text_features",

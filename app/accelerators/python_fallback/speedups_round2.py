@@ -238,6 +238,24 @@ def danmaku_text_features(
     return max(0.0, min(1.0, repetition)), intensity, max(0.0, min(1.0, high_emotion)), representatives
 
 
+def text_similarity_many(source: str, targets: list[str]) -> list[float]:
+    """按原词频插入顺序计算一对多文本相似度，保留阈值附近的浮点结果。"""
+    left = Counter(fast_char_bigrams(source))
+
+    def similarity(text: str) -> float:
+        right = Counter(fast_char_bigrams(text))
+        if not left or not right:
+            return 0.0
+        total = max(len(left), len(right), 2)
+        shared, unique = math.log(1 + total / 2), math.log(1 + total / 1.5)
+        return fast_cosine_similarity(
+            {k: v * (shared if k in right else unique) for k, v in left.items()},
+            {k: v * (shared if k in left else unique) for k, v in right.items()},
+        )
+
+    return [similarity(text) for text in targets]
+
+
 def cluster_similarity_matrix(items: list[dict]) -> list[list[float]]:
     """计算 NxN 相似度矩阵(对称,对角=1.0)。
 

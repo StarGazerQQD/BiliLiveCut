@@ -201,6 +201,18 @@ fn weighted_cosine(a: &HashMap<u64, f64>, b: &HashMap<u64, f64>) -> f64 {
     }
 }
 
+/// 在同一批候选中复用源文本频率表，每次只保留一个目标的频率表。
+#[pyfunction]
+fn text_similarity_many(py: Python<'_>, source: String, targets: Vec<String>) -> Vec<f64> {
+    crate::profile::detach(py, move || {
+        let source = char_bigrams(&source);
+        targets
+            .into_iter()
+            .map(|target| weighted_cosine(&source, &char_bigrams(&target)))
+            .collect()
+    })
+}
+
 /// 使用每个候选预先构建的关键词集合。
 fn keyword_jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
     if a.is_empty() || b.is_empty() {
@@ -582,6 +594,7 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(danmaku_text_features, m)?)?;
     m.add_function(wrap_pyfunction!(cluster_groups, m)?)?;
     m.add_function(wrap_pyfunction!(cluster_candidate_groups, m)?)?;
+    m.add_function(wrap_pyfunction!(text_similarity_many, m)?)?;
     m.add_function(wrap_pyfunction!(set_native_max_threads, m)?)?;
     m.add_function(wrap_pyfunction!(get_native_max_threads, m)?)?;
     Ok(())

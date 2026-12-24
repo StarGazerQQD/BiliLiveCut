@@ -579,6 +579,18 @@ def test_missing_archive_uses_database_records_until_original_returns(temp_db: N
         assert not next(copies(db, saved.record.event.id)).record.active
 
 
+def test_suggest_preserves_rules_around_similarity_matches(temp_db: None, tmp_path: Path) -> None:
+    sid = _session(tmp_path, _room(), START, ["明天一起看星空吗。", "SC#44明天一起看星空吧。", "SC#12好的。"])
+    _archive(sid).append([_sc(12, 71, "明天一起看星空吧")], event_format="raw")
+    refresh(sid)
+    with get_session() as db:
+        source = list_events(db, sid, "", "sc", 0, 10).items[0].record.event
+        phrases = {i.record.event.text: i.record.event.id for i in list_events(db, sid, "", "speech", 0, 10).items}
+    edges = suggest(sid, source.id, sid)
+    assert [edge.target for edge in edges] == [phrases["明天一起看星空吗。"], phrases["SC#12好的。"]]
+    assert edges[0].strength == "topic"
+
+
 def test_sentence_boundaries_namespaces_and_unanswered_chat(temp_db: None, tmp_path: Path) -> None:
     sid = _session(
         tmp_path, _room(), START, ["谢谢大家。SC#12谢谢。", "没有开始演唱《春日》。", "谢谢小雨送来的所有礼物。"]
