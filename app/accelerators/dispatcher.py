@@ -77,7 +77,8 @@ def _load_abi3_module(binary_path: Path) -> ModuleType:
 _REQUIRED_EXPORTS = """
     fast_aho_has_match fast_ahocorasick_build fast_ahocorasick_search fast_char_bigrams
     fast_cosine_similarity fast_meme_count fast_match_keywords danmaku_sentiment_statistics text_similarity_many
-    representative_danmaku_statistics normalize_asr_text normalize_asr_with_indexes interval_conflicts
+    representative_danmaku_statistics representative_danmaku_choices
+    normalize_asr_text normalize_asr_with_indexes interval_conflicts
     audio_bucket_indices bucket_audio_features bucket_danmaku_features
     consecutive_repeat_details asr_quality_statistics review_text_statistics pcm16_statistics
     pcm16_float32 pcm16_waveform_peaks PcmStreamAccumulator grayscale_frame_metrics batch_grayscale_frame_metrics
@@ -325,6 +326,17 @@ def representative_danmaku_statistics(
     if _rust_backend is None:
         return _fallback_round2.representative_danmaku_statistics(messages, reaction_words, humor_words)
     return _rust_backend.representative_danmaku_statistics(messages, reaction_words, humor_words)
+
+
+def representative_danmaku_choices(
+    messages: Iterable[str | None], reaction_words: Iterable[str], humor_words: Iterable[str], limit: int
+) -> list[tuple[str, int, str]]:
+    """仅返回入选的原始正文、次数和角色，保留一次性输入。"""
+    if limit <= 0:
+        return []
+    if _rust_backend is None:
+        return _fallback_round2.representative_danmaku_choices(messages, reaction_words, humor_words, limit)
+    return _rust_backend.representative_danmaku_choices(messages, reaction_words, humor_words, min(limit, sys.maxsize))
 
 
 class WordTimeline(Protocol):
@@ -982,6 +994,7 @@ __all__ = [
     "interval_conflicts",
     "danmaku_sentiment_statistics",
     "representative_danmaku_statistics",
+    "representative_danmaku_choices",
     "novelty_features",
     "novelty_from_features",
     "audio_bucket_indices",

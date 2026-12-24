@@ -127,6 +127,54 @@ def representative_danmaku_statistics(
     return result
 
 
+class _DanmakuStat(NamedTuple):
+    key: str
+    text: str
+    count: int
+    first_index: int
+    reaction: float
+    information: float
+    humor: float
+
+
+def representative_danmaku_choices(
+    messages: Iterable[str | None], reaction_words: Iterable[str], humor_words: Iterable[str], limit: int
+) -> list[tuple[str, int, str]]:
+    """按角色优先选取不同消息，剩余名额按次数和信息量补足。"""
+    if limit <= 0:
+        return []
+    stats = [_DanmakuStat(*row) for row in representative_danmaku_statistics(messages, reaction_words, humor_words)]
+    chosen: list[tuple[str, int, str]] = []
+    for role in ("reaction", "information", "humorous"):
+        if role == "reaction":
+            best = min(
+                (s for s in stats if s.reaction > 0),
+                key=lambda s: (-s.count, -s.reaction, s.first_index, s.key),
+                default=None,
+            )
+        elif role == "information":
+            best = min(
+                (s for s in stats if s.information > 0),
+                key=lambda s: (-s.information, -s.count, s.first_index, s.key),
+                default=None,
+            )
+        else:
+            best = min(
+                (s for s in stats if s.humor > 0),
+                key=lambda s: (-s.humor, -s.information, -s.count, s.first_index, s.key),
+                default=None,
+            )
+        if best is not None:
+            chosen.append((best.text, best.count, role))
+            stats.remove(best)
+            if len(chosen) == limit:
+                return chosen
+    stats.sort(key=lambda s: (-s.count, -s.information, s.first_index, s.key))
+    for item in stats[: limit - len(chosen)]:
+        chosen.append((item.text, item.count, "reaction" if item.reaction > 0 else "information"))
+    return chosen
+
+
 def normalize_asr_with_indexes(text: str) -> tuple[str, list[int]]:
     """保留展开后的每个字符到原始码点位置的映射。"""
     characters: list[str] = []

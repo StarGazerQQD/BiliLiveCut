@@ -180,6 +180,22 @@ def test_representative_statistics_keep_entire_iterators_on_unicode_fallback(sou
     assert expected[1][2] == 2 and expected[1][4] == 1.0 and expected[2][6] > 0
     for backend in (reference, dispatcher):
         assert backend.representative_danmaku_statistics(iter(messages), iter(reactions), iter(humor)) == expected
+        assert backend.representative_danmaku_choices(iter(messages), iter(reactions), iter(humor), 3) == [
+            ("绝妙", 2, "reaction"),
+            ("大反转", 1, "humorous"),
+            ("开头", 1, "information"),
+        ]
+
+
+@pytest.mark.parametrize("limit", [-1, 0, 1, 2, 3, 4, 50, 10**30])
+def test_representative_selection_preserves_ties_first_spelling_and_tail(limit: int) -> None:
+    messages = ["哦", "啊", "剧本的笑点分析", "剧本的笑点解读", "AB", "aB", "CD", "cd", None, "", "哈" * 121]
+    expected = reference.representative_danmaku_choices(messages, ["啊", "哦"], ["笑"], limit)
+    actual = dispatcher.representative_danmaku_choices(iter(messages), ["啊", "哦"], ["笑"], limit)
+    assert actual == expected
+    assert [text for text, _, _ in actual] == ["哦", "剧本的笑点分析", "剧本的笑点解读", "AB", "CD", "啊"][
+        : max(limit, 0)
+    ]
 
 
 def test_representative_choice_keeps_original_spelling_and_roles() -> None:

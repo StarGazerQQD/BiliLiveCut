@@ -477,12 +477,122 @@ pub fn representative_danmaku_statistics<'py>(
     reaction_words: &Bound<'py, PyAny>,
     humor_words: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
+    representative_rows(py, messages, reaction_words, humor_words, None)
+}
+
+#[pyfunction]
+pub fn representative_danmaku_choices<'py>(
+    py: Python<'py>,
+    messages: &Bound<'py, PyAny>,
+    reaction_words: &Bound<'py, PyAny>,
+    humor_words: &Bound<'py, PyAny>,
+    limit: usize,
+) -> PyResult<Bound<'py, PyAny>> {
+    representative_rows(py, messages, reaction_words, humor_words, Some(limit))
+}
+
+struct Representative {
+    key: String,
+    text: String,
+    count: usize,
+    first_index: usize,
+    reaction: f64,
+    information: f64,
+    humor: f64,
+}
+
+fn select_rows(mut rows: Vec<Representative>, limit: usize) -> Vec<(String, usize, &'static str)> {
+    let limit = limit.min(rows.len());
+    let mut chosen = Vec::with_capacity(limit);
+    let stable = |a: &Representative, b: &Representative| {
+        a.first_index
+            .cmp(&b.first_index)
+            .then_with(|| a.key.cmp(&b.key))
+    };
+    let information = |a: &Representative, b: &Representative| {
+        b.information
+            .total_cmp(&a.information)
+            .then_with(|| b.count.cmp(&a.count))
+            .then_with(|| stable(a, b))
+    };
+    for role in ["reaction", "information", "humorous"] {
+        if chosen.len() == limit {
+            return chosen;
+        }
+        let best = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| match role {
+                "reaction" => row.reaction > 0.0,
+                "information" => row.information > 0.0,
+                _ => row.humor > 0.0,
+            })
+            .min_by(|(_, a), (_, b)| match role {
+                "reaction" => b
+                    .count
+                    .cmp(&a.count)
+                    .then_with(|| b.reaction.total_cmp(&a.reaction))
+                    .then_with(|| stable(a, b)),
+                "information" => information(a, b),
+                _ => b.humor.total_cmp(&a.humor).then_with(|| information(a, b)),
+            });
+        if let Some((index, _)) = best {
+            let row = rows.swap_remove(index);
+            chosen.push((row.text, row.count, role));
+        }
+    }
+    let rest = limit - chosen.len();
+    if rest > 0 {
+        let by_count = |a: &Representative, b: &Representative| {
+            b.count
+                .cmp(&a.count)
+                .then_with(|| b.information.total_cmp(&a.information))
+                .then_with(|| stable(a, b))
+        };
+        if rest < rows.len() {
+            rows.select_nth_unstable_by(rest, by_count);
+            rows.truncate(rest);
+        }
+        rows.sort_unstable_by(by_count);
+        for row in rows {
+            chosen.push((
+                row.text,
+                row.count,
+                if row.reaction > 0.0 {
+                    "reaction"
+                } else {
+                    "information"
+                },
+            ));
+        }
+    }
+    chosen
+}
+
+fn representative_rows<'py>(
+    py: Python<'py>,
+    messages: &Bound<'py, PyAny>,
+    reaction_words: &Bound<'py, PyAny>,
+    humor_words: &Bound<'py, PyAny>,
+    limit: Option<usize>,
+) -> PyResult<Bound<'py, PyAny>> {
     let collected_msgs: Vec<Bound<'py, PyAny>> = messages.try_iter()?.collect::<PyResult<_>>()?;
     let reactions = reaction_words.try_iter()?.collect::<PyResult<Vec<_>>>()?;
     let humor = humor_words.try_iter()?.collect::<PyResult<Vec<_>>>()?;
     // 任意一组输入都可能触发 Unicode 回退，不能把已经消费过的迭代器传回 Python。
     let fallback = || {
         let fb = py.import("app.accelerators.python_fallback.speedups_round2")?;
+        if let Some(limit) = limit {
+            return fb.call_method1(
+                "representative_danmaku_choices",
+                (
+                    PyList::new(py, &collected_msgs)?,
+                    PyList::new(py, &reactions)?,
+                    PyList::new(py, &humor)?,
+                    limit,
+                ),
+            );
+        }
         fb.call_method1(
             "representative_danmaku_statistics",
             (
@@ -610,9 +720,35 @@ pub fn representative_danmaku_statistics<'py>(
         } else {
             0.0
         };
-        result.push((key, text, count, first_index, reaction, information, humor));
+        result.push(Representative {
+            key,
+            text,
+            count,
+            first_index,
+            reaction,
+            information,
+            humor,
+        });
     }
-    Ok(PyList::new(py, result)?.into_any())
+    if let Some(limit) = limit {
+        let choices = crate::profile::detach(py, move || select_rows(result, limit));
+        return Ok(PyList::new(py, choices)?.into_any());
+    }
+    Ok(PyList::new(
+        py,
+        result.into_iter().map(|r| {
+            (
+                r.key,
+                r.text,
+                r.count,
+                r.first_index,
+                r.reaction,
+                r.information,
+                r.humor,
+            )
+        }),
+    )?
+    .into_any())
 }
 
 // ── ASR 复核文本字符与热词冲突统计核 ──────────────────────────────

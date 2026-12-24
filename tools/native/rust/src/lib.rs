@@ -676,6 +676,10 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
         text_stats::representative_danmaku_statistics,
         m
     )?)?;
+    m.add_function(wrap_pyfunction!(
+        text_stats::representative_danmaku_choices,
+        m
+    )?)?;
     m.add_function(wrap_pyfunction!(text_stats::review_text_statistics, m)?)?;
     m.add_function(wrap_pyfunction!(cluster_similarity_matrix, m)?)?;
     m.add_function(wrap_pyfunction!(danmaku_text_features, m)?)?;
