@@ -466,6 +466,45 @@ def test_release_notes_read_tag_only_from_environment() -> None:
     assert 'os.environ["RELEASE_VERSION"]' in step["run"]
 
 
+@pytest.mark.parametrize(
+    ("tag", "body"),
+    [
+        ("v0.2.0", "正式"),
+        ("v0.2.0-Alpha", "系列"),
+        ("v0.2.0.4-Alpha", "修订"),
+        ("v0.2.0.4-RC.1", "候选"),
+        ("v0.2.0.4-Beta", None),
+        ("v0.2.0.5-Alpha", None),
+    ],
+)
+def test_release_notes_select_exact_tag_or_fail(tmp_path: Path, tag: str, body: str | None) -> None:
+    workflow = yaml.safe_load((run_ruff.REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+    step = next(item for item in workflow["jobs"]["release"]["steps"] if item.get("id") == "changelog")
+    code = step["run"].split("'PYEOF'\n", 1)[1].split("\nPYEOF", 1)[0]
+    (tmp_path / "CHANGELOG.md").write_text(
+        "## V0.2.0.40 Alpha\n其他\n## V0.2.0.4 Alpha\n修订\n## V0.2.0.4 RC.1\n候选\n"
+        "## V0.2.0 Alpha (2026-11-01)\n系列\n## V0.2.0.5 Alpha\n一\n## V0.2.0.5 Alpha\n二\n"
+        "## V0.2.0\n正式\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", code],
+        env={**os.environ, "RELEASE_VERSION": tag},
+        cwd=tmp_path,
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if body is None:
+        assert result.returncode != 0 and "expected exactly one section" in result.stderr
+        assert not result.stdout
+    else:
+        assert result.returncode == 0, result.stderr
+        heading, actual = result.stdout.strip().splitlines()
+        assert heading.removesuffix(" (2026-11-01)") == "## V" + tag[1:].replace("-", " ")
+        assert actual == body
+
+
 def test_release_full_suite_budget_preserves_required_checks() -> None:
     workflow = yaml.safe_load((run_ruff.REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
     job = workflow["jobs"]["test"]

@@ -728,17 +728,16 @@ jobs:
           RELEASE_VERSION: ${{ steps.tag.outputs.tag }}
         run: |
           cat > /tmp/extract_notes.py << 'PYEOF'
-          import re, sys, os
-          version = os.environ["RELEASE_VERSION"].removeprefix("v").split("-", 1)[0]
+          import os, re
+          version = os.environ["RELEASE_VERSION"].removeprefix("v").replace("-", " ", 1)
           with open("CHANGELOG.md", "r", encoding="utf-8") as f:
               content = f.read()
-          escaped = re.escape(version)
-          pattern = re.compile(rf"(##\s+V{escaped}(?:\s+Alpha)?.+?)(?=\n## |\Z)", re.DOTALL | re.IGNORECASE)
-          m = pattern.search(content)
-          if m:
-              print(m.group(1).strip())
-          else:
-              print(f"Release {version}")
+          heading = rf"^##[ \t]+V{re.escape(version)}(?:[ \t]+\(\d{{4}}-\d{{2}}-\d{{2}}\))?[ \t]*$"
+          matches = list(re.finditer(heading, content, re.MULTILINE | re.IGNORECASE))
+          if len(matches) != 1:
+              raise SystemExit(f"CHANGELOG.md: expected exactly one section for V{version}, found {len(matches)}")
+          section = content[matches[0].start():]
+          print(re.split(r"\n(?=##[ \t]+)", section, maxsplit=1)[0].strip())
           PYEOF
           python /tmp/extract_notes.py > /tmp/release_notes.md
           cat /tmp/release_notes.md
