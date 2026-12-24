@@ -9371,6 +9371,71 @@
         "title": "SummaryVerificationPresentation",
         "type": "object"
       },
+      "SystemLogItem": {
+        "additionalProperties": true,
+        "description": "控制台系统日志，来源模块和事件名称允许缺失。",
+        "properties": {
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "event": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "level": {
+            "title": "Level",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "module": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Module"
+          }
+        },
+        "required": [
+          "id",
+          "level",
+          "module",
+          "event",
+          "message",
+          "created_at"
+        ],
+        "title": "SystemLogItem",
+        "type": "object"
+      },
       "TaskQueueItem": {
         "additionalProperties": true,
         "description": "持久化分段任务条目。",
@@ -13398,8 +13463,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": true,
-                    "type": "object"
+                    "$ref": "#/components/schemas/SystemLogItem"
                   },
                   "title": "Response Get Logs Api Logs Get",
                   "type": "array"

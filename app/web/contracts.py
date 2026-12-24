@@ -400,6 +400,17 @@ class ManualUploadConfirmResponse(ApiContractModel):
     clip_id: int
 
 
+class SystemLogItem(ApiContractModel):
+    """控制台系统日志，来源模块和事件名称允许缺失。"""
+
+    id: int
+    level: str
+    module: str | None
+    event: str | None
+    message: str
+    created_at: TimestampValue
+
+
 class EventVariantItem(ApiContractModel):
     """事件的成品版本，未生成的文件和媒体信息可为空。"""
 

@@ -51,6 +51,16 @@ def test_date_filter_queries_history_before_applying_limit(logs_client, start, e
     assert [row["message"] for row in response.json()] == ["当天起点"]
 
 
+def test_log_schema_describes_nullable_event_and_module(logs_client: TestClient) -> None:
+    (row,) = logs_client.get("/api/logs", params={"limit": 1}).json()
+    assert row["event"] is None and row["module"] is None
+    schema = logs_client.get("/openapi.json").json()
+    endpoint = schema["paths"]["/api/logs"]["get"]
+    items = endpoint["responses"]["200"]["content"]["application/json"]["schema"]["items"]
+    model = items["$ref"].split("/")[-1]
+    assert set(schema["components"]["schemas"][model]["properties"]) == set(row)
+
+
 def test_unfiltered_logs_keep_the_limit_and_latest_first(logs_client):
     response = logs_client.get("/api/logs", params={"limit": 1000})
     assert response.status_code == 200

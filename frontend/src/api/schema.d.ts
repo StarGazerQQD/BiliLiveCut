@@ -6967,6 +6967,26 @@ export interface components {
             total_nodes: number;
         };
         /**
+         * SystemLogItem
+         * @description 控制台系统日志，来源模块和事件名称允许缺失。
+         */
+        SystemLogItem: {
+            /** Created At */
+            created_at: string | null;
+            /** Event */
+            event: string | null;
+            /** Id */
+            id: number;
+            /** Level */
+            level: string;
+            /** Message */
+            message: string;
+            /** Module */
+            module: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * TaskQueueItem
          * @description 持久化分段任务条目。
          */
@@ -9060,9 +9080,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["SystemLogItem"][];
                 };
             };
             /** @description Validation Error */
