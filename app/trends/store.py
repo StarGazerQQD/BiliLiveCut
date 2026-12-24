@@ -14,7 +14,7 @@ from datetime import timedelta
 from loguru import logger
 from sqlmodel import select
 
-from app.accelerators.dispatcher import fast_match_keywords
+from app.accelerators.dispatcher import distinct_keyword_hits
 from app.db.entities import TrendItem, utcnow
 from app.db.session import get_session
 from app.trends.collector import TrendRecord, trend_to_dict, trend_url
@@ -113,6 +113,8 @@ def recent_trends(limit: int = 50, days: int | None = None) -> list[TrendItem]:
             cutoff = utcnow() - timedelta(days=days)
             stmt = stmt.where(TrendItem.collected_at >= cutoff)
         stmt = stmt.order_by(TrendItem.heat.desc())  # type: ignore[attr-defined]
+        if limit >= 0:
+            stmt = stmt.limit(limit)
         return list(db.exec(stmt).all()[:limit])
 
 
@@ -146,6 +148,10 @@ def relevance_score(text: str, term_weights: list[tuple[str, float]]) -> tuple[f
     """
     if not text or not term_weights:
         return 0.0, []
+    return _score_terms(text, _prepare_terms(term_weights))
+
+
+def _prepare_terms(term_weights: list[tuple[str, float]]) -> dict[str, tuple[str, float]]:
     # 匹配和去重使用同一键，展示时保留热度最高的原始拼写。
     terms: dict[str, tuple[str, float]] = {}
     for raw, weight in term_weights:
@@ -155,14 +161,37 @@ def relevance_score(text: str, term_weights: list[tuple[str, float]]) -> tuple[f
         key = label.casefold()
         if key not in terms or weight > terms[key][1]:
             terms[key] = (label, max(0.0, weight))
-    if not terms:
-        return 0.0, []
-    hits = fast_match_keywords(text.casefold(), tuple(terms))
+    return terms
+
+
+def _score_terms(text: str, terms: dict[str, tuple[str, float]]) -> tuple[float, list[str]]:
+    hits = distinct_keyword_hits(text.casefold(), tuple(terms))
     if not hits:
         return 0.0, []
-    ordered = sorted(dict.fromkeys(hits), key=lambda key: terms[key][1], reverse=True)
+    ordered = sorted(hits, key=lambda key: terms[key][1], reverse=True)
     score = min(sum(terms[key][1] for key in ordered) / 2.0, 1.0)
     return score, [terms[key][0] for key in ordered]
+
+
+class SegmentTrends:
+    """按需读取本分段的热词快照，下一分段重新查询。"""
+
+    def __init__(self, days: int) -> None:
+        self.days = days
+        self._terms: dict[str, tuple[str, float]] | None = None
+
+    def score(self, text: str) -> tuple[float, list[str]]:
+        """同一批分桶共享词权重，不缓存分段正文。"""
+        if not text:
+            return 0.0, []
+        if self._terms is None:
+            term_weights: list[tuple[str, float]] = []
+            for it in recent_trends(limit=500, days=self.days):
+                weight = max(0.0, min(it.heat / 100.0, 1.0))
+                for kw in json.loads(it.keywords_json or "[]"):
+                    term_weights.append((kw, weight))
+            self._terms = _prepare_terms(term_weights)
+        return _score_terms(text, self._terms)
 
 
 def match_text(text: str, days: int = 7) -> tuple[float, list[str]]:
@@ -172,15 +201,7 @@ def match_text(text: str, days: int = 7) -> tuple[float, list[str]]:
     :param days: 近期窗口(天)。
     :returns: ``(score, matched_terms)``。
     """
-    if not text:
-        return 0.0, []
-    items = recent_trends(limit=500, days=days)
-    term_weights: list[tuple[str, float]] = []
-    for it in items:
-        weight = max(0.0, min(it.heat / 100.0, 1.0))
-        for kw in json.loads(it.keywords_json or "[]"):
-            term_weights.append((kw, weight))
-    return relevance_score(text, term_weights)
+    return SegmentTrends(days).score(text)
 
 
 def style_reference(days: int = 7, top_titles: int = 8, top_tags: int = 12) -> dict:

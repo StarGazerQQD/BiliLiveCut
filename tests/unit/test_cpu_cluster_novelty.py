@@ -77,6 +77,14 @@ def test_text_novelty_preserves_unicode_rules(current: str, baseline: str, inclu
     )
 
 
+@pytest.mark.parametrize(
+    "text",
+    ["\x1c\x1d\x1e\x1f\u3000", "ABCİK中文测试两个字😀", "甲乙\ud800丙丁A\udfffB", "_ __ ________ _________", "一龥鿿"],
+)
+def test_novelty_borrowed_tokens_preserve_lexical_and_entity_boundaries(text: str) -> None:
+    assert dispatcher.novelty_features(text) == reference.novelty_features(text)
+
+
 def test_text_novelty_known_scores_and_missing_entity_statistic() -> None:
     assert dispatcher.text_novelty("AB 新鲜", "ab 日常") == (0.5, 1.0 - 1.0 / 3.0, 0.5)
     assert dispatcher.text_novelty("AB 新鲜", "ab 日常", include_entities=False) == (0.5, 1.0 - 1.0 / 3.0, None)

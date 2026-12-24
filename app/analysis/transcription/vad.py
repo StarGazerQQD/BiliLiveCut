@@ -1,15 +1,17 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
-import importlib.resources
 import tempfile
 import wave
+from dataclasses import dataclass
+from importlib.util import find_spec
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, BinaryIO
 
 import numpy as np
 
+from app.accelerators import dispatcher
 from app.analysis.transcription.onnx_runtime import create_governed_onnx_session, governed_onnx_threads
 from app.core.config import settings
 
@@ -21,7 +23,31 @@ if TYPE_CHECKING:
 _load_lock = Lock()
 _BLOCK_FRAMES = 16_000 * 60
 _MAX_CACHED_SESSIONS = 4
-_session_cache: dict[tuple[int, str], SileroVADSequence] = {}
+# 按当前 NumPy 标量提升规则保留 Silero SDK 对阈值临界值的判断。
+_SILENCE_THRESHOLD = 0.35 if np.float32(0.35) < 0.35 else float(np.float32(0.35))
+_session_cache: dict[tuple[int, str, str], SileroVADSequence | _NativeSequence] = {}
+
+
+@dataclass(frozen=True)
+class _NativeSequence:
+    session: ort.InferenceSession
+
+    def audio_forward(self, audio: NDArray[np.float32]) -> NDArray[np.float32]:
+        """保留每条音频独立的循环状态，块间传递前一帧的末尾 64 个样本。"""
+        native = dispatcher.require_native_backend()
+        hidden = np.zeros((1, 1, 128), dtype=np.float32)
+        cell = np.zeros_like(hidden)
+        result = np.empty((audio.size + 511) // 512, dtype=np.float32)
+        for start in range(0, audio.size, 512 * 512):
+            chunk = audio[max(0, start - 64) : start + 512 * 512].astype(np.float32, copy=False)
+            block = np.frombuffer(native.silero_block(chunk.tobytes(), start == 0), dtype=np.float32).reshape(-1, 576)
+            values, hidden, cell = self.session.run(
+                ["speech_probs", "hn", "cn"], {"input": block, "h": hidden, "c": cell}
+            )
+            if values.size != len(block):
+                raise ValueError("Silero 概率数与帧数不符")
+            result[start // 512 : start // 512 + len(block)] = values.reshape(-1)
+        return result
 
 
 def _read_block(stream: wave.Wave_read, frames: int) -> NDArray[np.float32]:
@@ -56,8 +82,11 @@ def read_pcm(source: str | BinaryIO) -> NDArray[np.float32]:
 
 
 def _silero_sequence_onnx_path() -> Path:
-    resource = importlib.resources.files("silero_vad.data").joinpath("silero_vad_16k_sequence.onnx")
-    return Path(str(resource))
+    # 查询顶层包的位置，避免为了定位 ONNX 文件执行导入 Torch 的包初始化代码。
+    package = find_spec("silero_vad")
+    if package is None or not package.origin:
+        raise ModuleNotFoundError("找不到 silero-vad 模型包")
+    return Path(package.origin).parent / "data" / "silero_vad_16k_sequence.onnx"
 
 
 def _build_governed_silero_sequence(session: ort.InferenceSession) -> SileroVADSequence:
@@ -77,11 +106,12 @@ def _effective_vad_device(device: str | None = None) -> str:
     return aux if aux in {"dml", "directml"} else "cpu"
 
 
-def _load_model(*, threads: int | None = None, device: str | None = None) -> SileroVADSequence:
-    """加载免 PyTorch 依赖、受 ``Performance Governor`` 线程与 DirectML 策略管控的 ONNX VAD 会话。"""
+def _load_model(*, threads: int | None = None, device: str | None = None) -> SileroVADSequence | _NativeSequence:
+    """加载受 ``Performance Governor`` 线程与 DirectML 策略管控的 ONNX VAD 会话。"""
     effective_threads = governed_onnx_threads(max_threads=4) if threads is None else max(1, int(threads))
     effective_device = _effective_vad_device(device)
-    key = (effective_threads, effective_device)
+    backend = dispatcher.get_backend()
+    key = (effective_threads, effective_device, backend)
     cached = _session_cache.get(key)
     if cached is not None:
         return cached
@@ -90,7 +120,7 @@ def _load_model(*, threads: int | None = None, device: str | None = None) -> Sil
         preferred_device=effective_device,
         explicit_threads=effective_threads,
     )
-    model = _build_governed_silero_sequence(session)
+    model = _NativeSequence(session) if backend == "Rust" else _build_governed_silero_sequence(session)
     if len(_session_cache) >= _MAX_CACHED_SESSIONS:
         _session_cache.pop(next(iter(_session_cache)))
     _session_cache[key] = model
@@ -104,9 +134,19 @@ def speech_spans(
     min_speech_ms: int = 0,
     device: str | None = None,
 ) -> list[tuple[int, int]]:
-    """使用免 Torch 的受控 ONNX Runtime Silero 序列模型返回音频内的人声采样区间。"""
+    """使用受控 ONNX Runtime Silero 序列模型返回音频内的人声采样区间。"""
     with _load_lock:
         model = _load_model(device=device)
+    if isinstance(model, _NativeSequence):
+        audio = np.asarray(samples)
+        while audio.ndim > 1 and audio.shape[0] == 1:
+            audio = audio[0]
+        if audio.ndim > 1:
+            raise ValueError("Silero 需要单声道音频")
+        probs = model.audio_forward(audio.reshape(-1))
+        return dispatcher.require_native_backend().silero_spans(
+            probs.tobytes(), audio.size, max_seconds, min_speech_ms, _SILENCE_THRESHOLD
+        )
     from silero_vad.sequence_vad import get_speech_timestamps_sequence
 
     spans = get_speech_timestamps_sequence(

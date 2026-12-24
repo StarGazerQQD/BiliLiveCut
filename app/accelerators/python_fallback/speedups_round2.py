@@ -12,12 +12,63 @@ import math
 import re
 import sys
 from array import array
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from statistics import median
 from typing import NamedTuple
 
 from app.accelerators.python_fallback.speedups import fast_char_bigrams, fast_cosine_similarity
+
+
+class WordTimelineIndex:
+    """按原始序号返回相交或完整包含的词，兼容乱序和嵌套时间范围。"""
+
+    def __init__(self, entries: tuple[tuple[str, float, float], ...]) -> None:
+        if any(not math.isfinite(a) or not math.isfinite(b) or b < a for _, a, b in entries):
+            raise ValueError("词时间范围无效")
+        self.entries = entries
+        self.order = sorted(range(len(entries)), key=lambda i: entries[i][1])
+        self.starts = [entries[i][1] for i in self.order]
+        self.ends: list[float] = []
+        for i in self.order:
+            self.ends.append(max(self.ends[-1] if self.ends else -math.inf, entries[i][2]))
+
+    def overlap(self, left: float, right: float) -> list[int]:
+        """零时长词遵循左闭右开区间。"""
+        indices = self.order[bisect_left(self.ends, left) : bisect_left(self.starts, right)]
+        return sorted(
+            i for i in indices if self.entries[i][2] > left or left <= self.entries[i][1] == self.entries[i][2]
+        )
+
+    def uncovered(self, left: float, right: float, text: str) -> list[int] | None:
+        """句内词与句子忽略空白后相同则无需替换。"""
+        indices = self.overlap(left, right)
+        actual = "".join(self.entries[i][0] for i in indices)
+        return None if "".join(actual.split()) == "".join(text.split()) else indices
+
+    def contained_many(self, ranges: list[tuple[float, float]]) -> list[list[int]]:
+        """供应商句时间使用闭区间，允许零时长词位于右端点。"""
+        return [
+            sorted(
+                i
+                for i in self.order[bisect_left(self.starts, a) : bisect_right(self.starts, b)]
+                if self.entries[i][2] <= b
+            )
+            for a, b in ranges
+        ]
+
+
+def join_word_tokens(tokens: list[str]) -> str:
+    """仅在两个 ASCII 字母数字之间补空格。"""
+    result = ""
+    for token in tokens:
+        if not token:
+            continue
+        if result and result[-1].isascii() and result[-1].isalnum() and token[0].isascii() and token[0].isalnum():
+            result += " "
+        result += token
+    return re.sub(r"[\t\r\f\v]+", " ", result).strip()
 
 
 def normalize_asr_text(text: str) -> str:
@@ -76,6 +127,54 @@ def representative_danmaku_statistics(
     return result
 
 
+class _DanmakuStat(NamedTuple):
+    key: str
+    text: str
+    count: int
+    first_index: int
+    reaction: float
+    information: float
+    humor: float
+
+
+def representative_danmaku_choices(
+    messages: Iterable[str | None], reaction_words: Iterable[str], humor_words: Iterable[str], limit: int
+) -> list[tuple[str, int, str]]:
+    """按角色优先选取不同消息，剩余名额按次数和信息量补足。"""
+    if limit <= 0:
+        return []
+    stats = [_DanmakuStat(*row) for row in representative_danmaku_statistics(messages, reaction_words, humor_words)]
+    chosen: list[tuple[str, int, str]] = []
+    for role in ("reaction", "information", "humorous"):
+        if role == "reaction":
+            best = min(
+                (s for s in stats if s.reaction > 0),
+                key=lambda s: (-s.count, -s.reaction, s.first_index, s.key),
+                default=None,
+            )
+        elif role == "information":
+            best = min(
+                (s for s in stats if s.information > 0),
+                key=lambda s: (-s.information, -s.count, s.first_index, s.key),
+                default=None,
+            )
+        else:
+            best = min(
+                (s for s in stats if s.humor > 0),
+                key=lambda s: (-s.humor, -s.information, -s.count, s.first_index, s.key),
+                default=None,
+            )
+        if best is not None:
+            chosen.append((best.text, best.count, role))
+            stats.remove(best)
+            if len(chosen) == limit:
+                return chosen
+    stats.sort(key=lambda s: (-s.count, -s.information, s.first_index, s.key))
+    for item in stats[: limit - len(chosen)]:
+        chosen.append((item.text, item.count, "reaction" if item.reaction > 0 else "information"))
+    return chosen
+
+
 def normalize_asr_with_indexes(text: str) -> tuple[str, list[int]]:
     """保留展开后的每个字符到原始码点位置的映射。"""
     characters: list[str] = []
@@ -118,6 +217,57 @@ def audio_bucket_indices(times: Sequence[float], duration_s: float, bucket_s: fl
         index = min(int(offset // bucket_s), count - 1)
         groups[index].append(position)
     return groups
+
+
+def bucket_audio_features(
+    times: Sequence[float], rms: Sequence[float], duration_s: float, bucket_s: float, count: int
+) -> list[tuple[float, float, float, float, float] | None]:
+    """按输入顺序保留首个峰值，并保留 NumPy 对特殊数值的处理。"""
+    import numpy as np
+
+    size = min(len(times), len(rms))
+    offsets = np.asarray(times[:size], dtype=np.float64)
+    levels = np.asarray(rms[:size], dtype=np.float64)
+    result: list[tuple[float, float, float, float, float] | None] = []
+    for indexes in audio_bucket_indices(offsets, duration_s, bucket_s, count):
+        if not indexes:
+            result.append(None)
+            continue
+        values = levels[indexes]
+        i = int(np.argmax(values))
+        peak = float(values[i])
+        result.append(
+            (
+                float(np.mean(values)),
+                peak,
+                float(offsets[indexes[i]]),
+                float(np.mean(values < 0.15)),
+                max(0.0, peak - float(np.median(values))),
+            )
+        )
+    return result
+
+
+def bucket_danmaku_features(
+    rows: list[tuple[float, str, str]], tokens: Sequence[str], duration_s: float, bucket_s: float, count: int
+) -> list[tuple[int, int, float, float, float, tuple[str, ...]]]:
+    """空白文本仍计入总条数，有效文本才参与情绪和复读统计。"""
+    groups = audio_bucket_indices([row[0] for row in rows], duration_s, bucket_s, count)
+    result = []
+    for indexes in groups:
+        users = {rows[i][1] for i in indexes if rows[i][1]}
+        texts = [value for i in indexes if (value := " ".join(rows[i][2].split()))]
+        result.append((len(indexes), len(users), *danmaku_text_features(texts, tokens)))
+    return result
+
+
+def pcm16_float32(raw: bytes) -> bytes:
+    """将小端 PCM16 音频帧转换为本机字节序 float32。"""
+    import numpy as np
+
+    if len(raw) % 2:
+        raise ValueError("无效的 PCM16 帧长度")
+    return np.multiply(np.frombuffer(raw, dtype="<i2"), np.float32(1 / 32768), dtype=np.float32).tobytes()
 
 
 def pcm16_statistics(raw: bytes) -> tuple[int, int, int]:
@@ -227,6 +377,24 @@ def danmaku_text_features(
     intensity = max(0.0, min(1.0, punctuation_rate * 0.45 + high_emotion * 0.55))
     representatives = tuple(text for text, _count in counts.most_common(3))
     return max(0.0, min(1.0, repetition)), intensity, max(0.0, min(1.0, high_emotion)), representatives
+
+
+def text_similarity_many(source: str, targets: list[str]) -> list[float]:
+    """按原词频插入顺序计算一对多文本相似度，保留阈值附近的浮点结果。"""
+    left = Counter(fast_char_bigrams(source))
+
+    def similarity(text: str) -> float:
+        right = Counter(fast_char_bigrams(text))
+        if not left or not right:
+            return 0.0
+        total = max(len(left), len(right), 2)
+        shared, unique = math.log(1 + total / 2), math.log(1 + total / 1.5)
+        return fast_cosine_similarity(
+            {k: v * (shared if k in right else unique) for k, v in left.items()},
+            {k: v * (shared if k in left else unique) for k, v in right.items()},
+        )
+
+    return [similarity(text) for text in targets]
 
 
 def cluster_similarity_matrix(items: list[dict]) -> list[list[float]]:
@@ -566,6 +734,26 @@ def _repeat_z(symbols: list[str]) -> list[int]:
         if index + length > right:
             left, right = index, index + length
     return matches
+
+
+def asr_quality_statistics(
+    text: str, min_length: int, dominance: float, repair: bool
+) -> tuple[int, int, int, int, int, int]:
+    """计算退化判定的基础数据，按需定位原始字符串中的修复边界。"""
+    normalized, indices = normalize_asr_with_indexes(text) if repair else (normalize_asr_text(text), [])
+    length = len(normalized)
+    if not length or length < min_length:
+        return length, 0, 0, 0, 0, 0
+    dominant = max(Counter(normalized).values())
+    if not repair and dominant / length >= dominance:
+        return length, dominant, 0, 0, 0, 0
+    start, unit, repeats = consecutive_repeat_details(normalized)
+    coverage = unit * repeats
+    keep = remove = 0
+    if repair and repeats >= 3 and unit:
+        keep = indices[start + 2 * unit - 1] + 1
+        remove = indices[start + coverage - 1] + 1
+    return length, dominant, coverage, repeats, keep, remove
 
 
 def consecutive_repeat_details(text: str) -> tuple[int, int, int]:
@@ -1077,6 +1265,7 @@ def unpack_bilibili_danmaku_frames(
     max_decode_packets: int = 10_000,
     max_decode_depth: int = 8,
     filter_persistable: bool = False,
+    live_events_only: bool = False,
 ) -> list[tuple[int, int | str | None]]:
     """面向过程拆解 B 站直播弹幕协议复合帧（Python 参考实现，严格保留防炸弹预算）。"""
     import struct
@@ -1123,8 +1312,11 @@ def unpack_bilibili_danmaku_frames(
                         continue
                     walk(expanded, cur_depth + 1)
                 else:
-                    if filter_persistable and not any(m in body for m in _BILI_PERSISTABLE_MARKERS):
-                        continue
+                    if b"\\u" not in body:
+                        if live_events_only and b"LIVE" not in body and b"PREPARING" not in body:
+                            continue
+                        if filter_persistable and not any(m in body for m in _BILI_PERSISTABLE_MARKERS):
+                            continue
                     try:
                         out.append((5, body.decode("utf-8", errors="strict")))
                     except UnicodeDecodeError:
@@ -1149,11 +1341,34 @@ def _ass_plain_text_fallback(value: str | None, max_text: int) -> str:
 
 
 def _ass_timestamp_fallback(seconds: float) -> str:
-    ticks = max(0, round(seconds * 100))
+    return _ass_ticks(max(0, round(seconds * 100)))
+
+
+def _ass_ticks(ticks: int) -> str:
     hours, rem = divmod(ticks, 360000)
     minutes, rem = divmod(rem, 6000)
     secs, centis = divmod(rem, 100)
     return f"{hours}:{minutes:02d}:{secs:02d}.{centis:02d}"
+
+
+def render_styled_subtitle_events(
+    words: list[tuple[float, float, str]],
+    max_chars: int,
+    min_display_ms: int,
+    max_display_ms: int,
+    line_gap_ms: int,
+    *,
+    duration_s: float | None,
+) -> str:
+    """使用剪辑相对时间生成只含普通文本的 ASS 事件。"""
+    rows = group_subtitle_rows(words, max_chars, min_display_ms, max_display_ms, line_gap_ms, duration_s=duration_s)
+    events: list[str] = []
+    for start, end, text in rows:
+        left, right = round(start * 100), round(end * 100)
+        text = _ass_plain_text_fallback(text, 0)
+        if text and right > left:
+            events.append(f"Dialogue: 0,{_ass_ticks(left)},{_ass_ticks(right)},Default,,0,0,0,,{text}\n")
+    return "".join(events)
 
 
 class _AssMotion(NamedTuple):

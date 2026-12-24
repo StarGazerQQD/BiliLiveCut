@@ -6,9 +6,33 @@ import json
 
 import pytest
 
+from app.accelerators.dispatcher import create_word_index, join_word_tokens
+from app.accelerators.python_fallback import speedups_round2
 from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.models import ASRSegmentResult, ASRTranscriptResult, Word
 from app.analysis.transcription.timing import asr_timing, stored_sentences
+
+
+def test_word_index_distinguishes_touching_and_contained_words() -> None:
+    entries = (("c", 2.0, 2.0), ("a", 0.0, 3.0), ("b", 1.0, 2.0), ("话", 0.0, 1.0))
+    for index in (create_word_index(entries), speedups_round2.WordTimelineIndex(entries)):
+        assert index.contained_many([(1.0, 2.0), (2.0, 2.0), (0.0, 1.0)]) == [[0, 2], [0], [3]]
+        assert index.overlap(1.0, 2.0) == [1, 2]
+        assert index.overlap(1.0, 1.0) == [1]
+        assert index.uncovered(1.0, 2.0, "a\x1c b") is None
+        assert index.uncovered(1.0, 2.0, "a") == [1, 2]
+
+
+def test_token_join_and_decoded_validation() -> None:
+    for tokens in [["a", "b", "字", "c", "\t", "\r", "\n", "d"], ["\ud802", "词"], ["", "\x1c", "🎶"]]:
+        assert join_word_tokens(tokens) == speedups_round2.join_word_tokens(tokens)
+    for bad in [
+        [{"w": "错", "start": 2, "end": 1}],
+        [{"w": "错", "start": 0, "end": 1, "extra": 1}],
+        [{"w": "错", "start": "nan", "end": 1}],
+    ]:
+        with pytest.raises(ValueError, match="第 0 项"):
+            extract_transcript_window("", None, start_s=0, end_s=3, duration_s=3, decoded_words=bad)
 
 
 def test_window_coordinates_and_provider_only_sentence_evidence() -> None:

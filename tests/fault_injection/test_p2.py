@@ -186,6 +186,41 @@ class TestApplyAliases:
         assert "审判" in result
 
 
+@pytest.mark.parametrize(
+    "source,aliases,expected,changed",
+    [
+        ("AAa", {"aa": "x", "xa": "y"}, "y", {"aa", "xa"}),
+        ("bcabc", {"ab": "X", "bc": "Y"}, "YXc", {"ab", "bc"}),
+        ("thP", {"THP": "ThP", "thp": r"\1"}, r"\1", {"THP", "thp"}),
+        ("ABC", {"abc": "ABC"}, "ABC", set()),
+        ("abc", {"abc": "K", "k": "完成"}, "完成", {"abc", "k"}),
+        ("İıſK", {"i": "1", "s": "2", "k": "3"}, "1123", {"i", "s", "k"}),
+        ("é\ud800", {"É": "E"}, "E\ud800", {"É"}),
+        ("中文abc", {"中": "X", "中文": "Y"}, "Yabc", {"中文"}),
+    ],
+)
+def test_alias_priority_cascades_and_literal_replacements(
+    source: str, aliases: dict[str, str], expected: str, changed: set[str]
+) -> None:
+    applied = {"已有"}
+    assert apply_aliases(source, aliases, applied=applied) == expected
+    assert applied == changed | {"已有"}
+
+
+def test_expanding_aliases_preserve_text_and_applied_keys_on_native_handoff() -> None:
+    from app.accelerators import dispatcher
+
+    aliases = {"a": "b" * 64, "b": "答" * 64}
+    source = "a" * 350
+    if dispatcher.get_backend() == "Rust":
+        native = dispatcher.require_native_backend()
+        matcher = native.fast_ahocorasick_build(tuple(aliases))
+        assert native.apply_ordered_aliases(matcher, source, tuple(aliases.values())) is None
+    applied = {"已有"}
+    assert apply_aliases(source, aliases, applied=applied) == "答" * (len(source) * 64 * 64)
+    assert applied == {"已有", "a", "b"}
+
+
 class TestExtraKeywords:
     """额外关键词匹配。"""
 

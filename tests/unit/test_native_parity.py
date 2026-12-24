@@ -15,6 +15,7 @@ import importlib.machinery
 import importlib.util
 import os
 import runpy
+import shutil
 import sys
 import sysconfig
 import weakref
@@ -85,6 +86,38 @@ def test_rejected_extension_is_removed_from_both_import_caches(
     assert sys.modules.get(name) is loaded
 
 
+def test_stale_specific_extension_rechecks_neighboring_stable_abi(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.accelerators
+    from app.accelerators import dispatcher
+
+    name = "app.accelerators._rust_speedups"
+    suffix = ".abi3.pyd" if sys.platform == "win32" else ".abi3.so"
+    stable = tmp_path / ("_rust_speedups" + suffix)
+    preferred = tmp_path / ("_rust_speedups" + sysconfig.get_config_var("EXT_SUFFIX"))
+    obsolete = ModuleType(name)
+    obsolete.__spec__ = importlib.machinery.ModuleSpec(name, None, origin=str(preferred))
+    monkeypatch.setattr(app.accelerators, "__path__", [str(tmp_path)])
+    monkeypatch.setitem(sys.modules, name, obsolete)
+    monkeypatch.setitem(vars(app.accelerators), "_rust_speedups", obsolete)
+    stable.touch()
+    with pytest.raises(ImportError):
+        runpy.run_path(dispatcher.__file__)
+    assert name not in sys.modules
+    assert not hasattr(app.accelerators, "_rust_speedups")
+    monkeypatch.setitem(sys.modules, name, None)
+    assert runpy.run_path(dispatcher.__file__)["get_backend"]() == "python"
+    if dispatcher.get_backend() == "Rust":
+        shutil.copy2(dispatcher.get_native_abi_info()["origin"], stable)
+        monkeypatch.setitem(sys.modules, name, obsolete)
+        monkeypatch.setitem(vars(app.accelerators), "_rust_speedups", obsolete)
+        namespace = runpy.run_path(dispatcher.__file__)
+        assert namespace["get_native_abi_info"]()["origin"] == str(stable)
+        assert namespace["require_native_backend"]() is sys.modules[name] is app.accelerators._rust_speedups
+        assert namespace["fast_match_keywords"]("房间测试", ("房间",)) == ["房间"]
+
+
 def test_native_automaton_releases_input_collection() -> None:
     from app.accelerators import dispatcher
 
@@ -102,6 +135,16 @@ def test_native_automaton_releases_input_collection() -> None:
     del patterns
     assert ref() is None
     assert _rust_speedups.fast_aho_has_match(automaton, "星星")
+
+
+def test_long_keyword_scan_preserves_duplicate_suffixes_across_result_batches() -> None:
+    from app.accelerators.dispatcher import fast_match_keywords
+
+    words = ("a", "bc", "abc", "c", "c")
+    for count in (1638, 1639, 3277):
+        assert fast_match_keywords("abc" * count, words) == ["a", "abc", "bc", "c", "c"] * count
+    assert fast_match_keywords("月" * 4096, ("月", "月")) == ["月"] * 8192
+    assert not fast_match_keywords("夜" * 4096, words)
 
 
 def test_sentiment_uses_an_immutable_snapshot_of_meme_lists() -> None:
@@ -529,7 +572,7 @@ class TestCythonRound2Parity:
             words, max_chars=20, line_gap_ms=200
         )
 
-    @pytest.mark.parametrize("dtype", [">f8", "<f8", "=f8", "f4"])
+    @pytest.mark.parametrize("dtype", [">f8", "<f8", "=f8", "f4", ">f4", "<f4", "=f4"])
     def test_audio_buckets_respect_buffer_byte_order_and_strides(self, dtype: str) -> None:
         import numpy as np
 
@@ -544,6 +587,17 @@ class TestCythonRound2Parity:
         values = np.array([0.5, 1.5, 2.5], dtype=dtype)
         assert native.audio_bucket_indices(values, 3.0, 1.0, 3) == [[0], [1], [2]]
         assert native.audio_bucket_indices(memoryview(values)[::-2], 3.0, 1.0, 3) == [[1], [], [0]]
+        unaligned = np.ndarray(3, buffer=bytearray(values.nbytes + 1), offset=1, dtype=dtype)
+        unaligned[:] = values
+        unaligned.flags.writeable = False
+        assert dispatcher._numeric_buffer(unaligned) is unaligned
+        assert dispatcher.audio_bucket_indices(unaligned[::-1], 3.0, 1.0, 3) == [[2], [1], [0]]
+        assert native.audio_bucket_indices(memoryview(unaligned), 3.0, 1.0, 3) == [[0], [1], [2]]
+        special = np.array([np.nan, np.inf, -np.inf, 1.0, 2.0, 4.0], dtype=dtype)
+        assert dispatcher.robust_relative_uplift(5.0, special) == dispatcher.robust_relative_uplift(5.0, (1, 2, 4))
+        if values.itemsize == 8:
+            precise = np.array([2**24 + 1.5], dtype=dtype)
+            assert dispatcher.audio_bucket_indices(precise, 2**24 + 2, 2**24 + 1, 2) == [[], [0]]
         with pytest.raises(ValueError, match="one-dimensional"):
             native.audio_bucket_indices(values.reshape(3, 1), 3.0, 1.0, 3)
 

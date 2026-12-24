@@ -36,6 +36,17 @@ def test_rolling_filters_nonfinite_and_preserves_boundaries(current: float, hist
     assert all(a == b or math.isnan(a) and math.isnan(b) for a, b in zip(history, before, strict=True))
 
 
+@pytest.mark.parametrize("size", [33, 34, 4095, 4096])
+def test_median_partition_preserves_repeated_values_and_even_middle_pair(size: int) -> None:
+    history = np.repeat([1.0, 9.0], [size // 2, size - size // 2])
+    np.random.default_rng(123).shuffle(history)
+    before = history.copy()
+    assert native.robust_relative_uplift(10.0, history) == pytest.approx(
+        reference.robust_relative_uplift(10.0, history), rel=0, abs=1e-15
+    )
+    np.testing.assert_array_equal(history, before)
+
+
 def test_rolling_random_inputs_non_contiguous_views_and_negative_domain() -> None:
     rng = random.Random(189)
     for size in [1, 2, 3, 31, 32, 33, 128, 513]:

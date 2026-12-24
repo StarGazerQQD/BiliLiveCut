@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+import sys
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import FrameType
 
+import pytest
 from sqlmodel import select
 
 from app.analysis.reanalysis import (
@@ -29,6 +35,7 @@ from app.db.entities import (
 from app.db.session import get_session
 from app.pipeline.task_context import event_first_context, update_event_first_context
 from app.web.services.transcripts import (
+    TranscriptRetranscribeConflict,
     _clean_alias_term,
     correct_transcript,
     derive_aliases_from_correction,
@@ -242,6 +249,36 @@ def test_reanalysis_never_partially_resets_when_any_task_is_active(temp_db: None
     with get_session() as db:
         assert db.get(HighlightCandidate, auto_candidate_id) is not None
         assert db.get(HighlightCandidate, human_candidate_id) is not None
+
+
+def test_alias_learning_releases_writer_and_detects_competing_edit(temp_db: None, tmp_path: Path) -> None:
+    sid, *_ = _seed_session()
+    row = list_transcripts(session_id=sid)[0]
+    calls = 0
+
+    def observe(frame: FrameType, event: str, arg: object) -> None:
+        nonlocal calls
+        if event != "call" or frame.f_code is not derive_aliases_from_correction.__code__:
+            return
+        calls += 1
+        with closing(sqlite3.connect(tmp_path / "test.db", timeout=0)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            writer.execute("UPDATE transcripts SET final_text=? WHERE id=?", ("并发校正", row["id"]))
+            writer.commit()
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        correct_transcript(row["id"], "片段校正", scope="segment", expected_revision=row["revision"])
+        correct_transcript(row["id"], "禁用学习", learn_dictionary=False)
+        assert calls == 0
+        with pytest.raises(TranscriptRetranscribeConflict, match="草稿仍保留"):
+            correct_transcript(row["id"], "不能覆盖")
+    finally:
+        sys.setprofile(previous)
+    assert calls == 1
+    with get_session() as db:
+        assert db.get_one(Transcript, row["id"]).final_text == "并发校正"
 
 
 def test_manual_transcript_correction_learns_room_alias_and_requeues_analysis(temp_db: None) -> None:

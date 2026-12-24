@@ -1,6 +1,6 @@
 # Portable 安装与构建
 
-**源码版本 `v0.2.0.4-Alpha`** · 包版本 `0.2.0.4-alpha`
+**源码版本 `v0.2.1-Alpha`** · 包版本 `0.2.1-alpha`
 
 未打标签的构建会显示 `dev` 和实际提交号。下载前请核对发布页的版本、文件名与校验清单。Full 构建会核对固定版本 FFmpeg 的 SHA-256。安装模型或运行时遇到文件占用时，请先关闭占用文件的程序，保留原目录和备份再重试。
 
@@ -164,7 +164,7 @@ Web 端口可在控制台“配置 → 功能开关 → Web 管理端口”保�
 
 ### 方式二：下载 Full 版（自带 Python、依赖和 FFmpeg）
 
-校验 `BiliLiveCut-Portable-Full-0.2.0.4-alpha-x64.zip`，解压到可写目录后双击 `BiliLiveCut-Portable.exe`。启动器从 `portable-python/`、`vendor/wheels/` 和 `bin/` 使用随包 Python、依赖和 FFmpeg。完全离线启动还需要有效的本地模型或独立 Engine Pack。包内 `LICENSE.txt` 是项目代码的 MIT License。
+校验 `BiliLiveCut-Portable-Full-0.2.1-alpha-x64.zip`，解压到可写目录后双击 `BiliLiveCut-Portable.exe`。启动器从 `portable-python/`、`vendor/wheels/` 和 `bin/` 使用随包 Python、依赖和 FFmpeg。完全离线启动还需要有效的本地模型或独立 Engine Pack。包内 `LICENSE.txt` 是项目代码的 MIT License。
 
 ### 运行依赖锁维护
 
@@ -229,7 +229,7 @@ packaging/portable/                     # ★ 即插即用分发版根目录 (�
 ├── runtime/                  # ★ Runtime 版本管理
 │   ├── current.json          #   当前激活的 Release 信息
 │   └── releases/
-│       └── 0.2.0.4-alpha+<source-sha>+<payload-hash>/  # 内容寻址的固定版本源码
+│       └── 0.2.1-alpha+<source-sha>+<payload-hash>/  # 内容寻址的固定版本源码
 │
 ├── .venv/                    # Python 虚拟环境（launcher.exe 自动创建）
 ├── models/                   # 仅安装选定的 ASR 模型
@@ -488,6 +488,6 @@ BILIUP_UPLOAD_CMD=                          # 自定义上传命令模板
 
 Portable 构建机需要 Node.js 24 与 npm。Payload 从已冻结的源码提交提取 `frontend/`，执行 `npm ci` 和 `npm run build`，仅把 `frontend/dist/` 加入 Payload；不打包 node_modules 或前端开发源码。运行 Portable 无需 Node.js，Launcher 调用 `start` 启动独立前端和本机 API 进程。
 
-发布时在要交付的提交上创建并推送标签（例如 `v0.2.0.4-Alpha`）。工作流将标签解析为完整提交 SHA，从同一提交构建 Payload、启动器、wheel 和 sdist。启动器、`blc version` 和 Web 工作台显示标签与短 SHA，完整 SHA 随包保存。手动运行 Release 时选择同一提交并填写已有标签。本地从无发布标签的 HEAD 构建时使用开发版本。
+发布时在要交付的提交上创建并推送标签（例如 `v0.2.1-Alpha`）。工作流将标签解析为完整提交 SHA，从同一提交构建 Payload、启动器、wheel 和 sdist。启动器、`blc version` 和 Web 工作台显示标签与短 SHA，完整 SHA 随包保存。手动运行 Release 时选择同一提交并填写已有标签。本地从无发布标签的 HEAD 构建时使用开发版本。
 
 若同一标签已有 Release，工作流核对已上传附件的 SHA-256，只补传缺失附件。已存在的同名附件若内容不同、缺少摘要或上传未完成，工作流会在补传前停止，并报告文件名。已有草稿在附件齐备后发布，已发布条目保留原有说明和发布设置。开启 immutable releases 后，GitHub 会锁定已发布的标签和附件。

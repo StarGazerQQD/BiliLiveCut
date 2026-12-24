@@ -10,19 +10,23 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from multiprocessing import Pipe
 from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import numpy as np
 import psutil
 import pytest
 
 from app.analysis.transcription.process_pool import (
+    _PCM_FRAME_BYTES,
     ASRProcessExitError,
     ASRProcessPool,
     ASRShutdownError,
     ASRTimeoutError,
     RemoteASRError,
+    _read_pcm,
 )
 from app.core.config import settings
 from app.core.runtime_settings import effective_settings
@@ -158,6 +162,59 @@ def _pcm_request(mode: str) -> dict[str, object]:
             "peak": 1 / 32768,
         },
     }
+
+
+def test_pcm_reader_streams_all_int16_values_and_one_final_sample() -> None:
+    from app.accelerators.dispatcher import pcm16_float32
+    from app.accelerators.python_fallback import speedups_round2
+    from app.analysis.transcription.audio_normalization import _pcm16_evidence
+
+    raw = np.arange(-32768, 32768, dtype="<i2").tobytes() * 2 + b"\x00\x80"
+    assert pcm16_float32(raw) == speedups_round2.pcm16_float32(raw)
+    with pytest.raises(ValueError, match="帧长度"):
+        pcm16_float32(raw[:-1])
+    evidence = _pcm16_evidence(raw)
+    offsets: list[tuple[int, int]] = []
+
+    def ready(kind: str, *, offset: int, size: int) -> None:
+        assert kind == "ready_for_pcm"
+        offsets.append((offset, size))
+
+    def send(writer: Connection) -> None:
+        with writer:
+            writer.send_bytes(raw[:_PCM_FRAME_BYTES])
+            writer.send_bytes(raw[_PCM_FRAME_BYTES:])
+
+    reader, writer = Pipe(duplex=False)
+    with ThreadPoolExecutor(max_workers=1) as pool, reader:
+        future = pool.submit(send, writer)
+        buf = _read_pcm(reader, {"audio_evidence": vars(evidence), "audio_path": "test.wav"}, ready)
+        future.result()
+    assert offsets == [(0, _PCM_FRAME_BYTES), (_PCM_FRAME_BYTES, 2)]
+    assert buf.evidence == evidence and buf.source_path == "test.wav"
+    assert buf.samples.dtype == np.float32 and buf.samples.flags.c_contiguous and not buf.samples.flags.writeable
+    np.testing.assert_array_equal(buf.samples, np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768)
+
+
+def test_short_frame_with_excessive_declared_count_fails_without_preallocation() -> None:
+    reader, writer = Pipe(duplex=False)
+    with reader, writer:
+        writer.send_bytes(b"\x00\x00")
+        with pytest.raises(ValueError, match="帧不完整"):
+            _read_pcm(
+                reader,
+                {
+                    "audio_path": "test.wav",
+                    "audio_evidence": {
+                        "sample_rate": 16000,
+                        "sample_count": 2**62,
+                        "duration_s": 1,
+                        "rms": 0,
+                        "peak": 0,
+                    },
+                },
+                lambda *args, **kwargs: None,
+            )
 
 
 @pytest.mark.parametrize("mode", ["before_pcm", "after_first_frame"])

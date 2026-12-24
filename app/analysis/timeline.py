@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlmodel import Session, select
 
-from app.accelerators.dispatcher import interval_conflicts, representative_danmaku_statistics
+from app.accelerators.dispatcher import interval_conflicts, representative_danmaku_choices
 from app.core.config import settings
 from app.db.entities import Danmaku, DanmakuType
 from app.db.session import get_session
@@ -37,19 +36,6 @@ _REACTION_WORDS = {
     "牛逼",
 }
 _HUMOR_WORDS = ("哈哈", "笑", "绷", "草", "乐", "典", "节目效果", "梗")
-
-
-@dataclass(slots=True)
-class _DanmakuStat:
-    """一条规范化弹幕的稳定统计。"""
-
-    key: str
-    text: str
-    count: int
-    first_index: int
-    reaction: float
-    information: float
-    humor: float
 
 
 def align_danmaku_window(
@@ -116,66 +102,10 @@ def select_representative_danmaku(
     """
     if limit <= 0:
         return []
-    stats = [_DanmakuStat(*row) for row in representative_danmaku_statistics(messages, _REACTION_WORDS, _HUMOR_WORDS)]
-    if not stats:
-        return []
-
-    chosen: list[tuple[_DanmakuStat, str]] = []
-    used: set[str] = set()
-
-    def choose(
-        candidates: Sequence[_DanmakuStat],
-        role: str,
-        key: Callable[[_DanmakuStat], tuple[object, ...]],
-    ) -> None:
-        if len(chosen) >= limit:
-            return
-        available = [item for item in candidates if item.key not in used]
-        if not available:
-            return
-        selected = min(available, key=key)
-        chosen.append((selected, role))
-        used.add(selected.key)
-
-    reactions = [item for item in stats if item.reaction > 0.0]
-    choose(
-        reactions,
-        "reaction",
-        lambda item: (-item.count, -item.reaction, item.first_index, item.key),
-    )
-    informative = [item for item in stats if item.information > 0.0]
-    choose(
-        informative,
-        "information",
-        lambda item: (-item.information, -item.count, item.first_index, item.key),
-    )
-    humorous = [item for item in stats if item.humor > 0.0]
-    choose(
-        humorous,
-        "humorous",
-        lambda item: (
-            -item.humor,
-            -item.information,
-            -item.count,
-            item.first_index,
-            item.key,
-        ),
-    )
-    for item in sorted(
-        (item for item in stats if item.key not in used),
-        key=lambda item: (-item.count, -item.information, item.first_index, item.key),
-    ):
-        if len(chosen) >= limit:
-            break
-        role = "reaction" if item.reaction > 0.0 else "information"
-        chosen.append((item, role))
-        used.add(item.key)
-
-    result: list[dict[str, object]] = []
-    for item, role in chosen:
-        payload: dict[str, object] = {"text": item.text, "count": item.count, "role": role}
-        result.append(payload)
-    return result
+    return [
+        {"text": text, "count": count, "role": role}
+        for text, count, role in representative_danmaku_choices(messages, _REACTION_WORDS, _HUMOR_WORDS, limit)
+    ]
 
 
 def source_signals(features: dict[str, float], *, keyword_hits: list[str] | None = None) -> list[str]:

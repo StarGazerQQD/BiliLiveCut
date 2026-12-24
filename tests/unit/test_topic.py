@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from app.accelerators.dispatcher import text_similarity_many
+from app.accelerators.python_fallback import speedups_round2
 from app.analysis.topic_cluster import (
     TOPIC_CONFIDENCE_HIGH,
     TOPIC_CONFIDENCE_LOW,
@@ -12,6 +14,16 @@ from app.analysis.topic_cluster import (
     keyword_overlap,
     text_similarity,
 )
+
+
+@pytest.mark.parametrize("source", ["", " ", "啊", "x😃\x1c中ab abc", "abc" * 240, "a\ud800b"])
+def test_one_to_many_similarity_preserves_order_and_threshold(source: str) -> None:
+    targets = ["", " ", "中", "x😃中ababc", "x😃中ab abc", "abc", source, source] * 20
+    expected = speedups_round2.text_similarity_many(source, targets)
+    scores = text_similarity_many(source, targets, threshold=expected[4])
+    assert scores == pytest.approx(expected, abs=1e-12)
+    assert scores[4] == expected[4]
+    assert text_similarity_many(source, []) == []
 
 
 class TestTextSimilarity:

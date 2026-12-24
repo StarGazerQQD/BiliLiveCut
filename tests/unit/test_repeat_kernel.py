@@ -1,4 +1,4 @@
-"""独立 C++ 内核的可观察行为：穷举、Unicode、周期边界和并发调用。"""
+"""Rust 重复检测内核的可观察行为：穷举、Unicode、周期边界和并发调用。"""
 
 from __future__ import annotations
 
@@ -158,6 +158,16 @@ def test_byte_and_integer_suffix_alphabet_boundary(alphabet: int) -> None:
     prefix = "".join(random.Random(alphabet).choices(unit, k=512)) + unit[0]
     text = prefix + unit * 3 + unit[-1]
     assert kernel.consecutive_repeat_details(text) == (513, alphabet, 3)
+
+
+@pytest.mark.parametrize("alphabet", [96, 256, 257, 333, 334, 512, 1024])
+def test_suffix_workspace_is_local_to_each_call(alphabet: int) -> None:
+    unit = "".join(chr(i * 257) for i in range(alphabet))
+    prefix = "".join(random.Random(alphabet).choices(unit, k=4 * alphabet)) + unit[0]
+    text = prefix + unit * 3 + unit[-1]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(kernel.consecutive_repeat_details, [text] * 8))
+    assert results == [(len(prefix), alphabet, 3)] * 8
 
 
 @pytest.mark.parametrize("size", [97, 128, 255, 256, 257, 511, 512])

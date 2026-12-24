@@ -3,14 +3,42 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass
+from datetime import datetime
 
-from sqlalchemy import String, cast, func
+from sqlalchemy import String, cast, func, type_coerce
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql import Select, Subquery
 from sqlmodel import Session, select
 
+from app.accelerators import dispatcher
 from app.analysis.source_policy import danmaku_view_from_metadata
+from app.analysis.timeline import datetime_epoch
 from app.db.entities import AppSetting, Danmaku, LiveRoom, RecordingSession
+
+
+def review_danmaku_counts(
+    db: Session, session_id: int, start: datetime, end: datetime, origin: int, buckets: int, bucket_s: int = 5
+) -> list[int]:
+    """流式统计审片窗口，保留原查询的边界和按 UTC 整秒取桶的顺序。"""
+    statement = (
+        select(type_coerce(Danmaku.ts, String))
+        .where(Danmaku.session_id == session_id, Danmaku.ts >= start, Danmaku.ts <= end, Danmaku.msg_type == "danmaku")
+        .order_by(Danmaku.ts.asc())
+    )
+    counts = [0] * buckets
+    # 同时限制 ORM 底层取行量和交给原生函数的批次，避免先缓存整个窗口。
+    batch_size = 4096
+    rows = db.scalars(statement).yield_per(batch_size)
+    try:
+        for batch in rows.partitions(batch_size):
+            for i, n in dispatcher.review_second_runs(batch):
+                stamp = int(datetime_epoch(datetime.fromisoformat(batch[i])))
+                idx = (stamp - origin) // bucket_s
+                if 0 <= idx < buckets:
+                    counts[idx] += n
+    finally:
+        rows.close()
+    return counts
 
 
 class _OrderedWeightSum:
@@ -70,7 +98,12 @@ def _page_counts(db: Session, session_ids: tuple[int, ...]) -> dict[int, tuple[i
     connection = db.connection().connection.dbapi_connection
     if not isinstance(connection, sqlite3.Connection):
         raise RuntimeError("弹幕精确热度聚合要求当前受支持的 SQLite 数据库")
-    connection.create_aggregate("blc_ordered_weight_sum", 1, _OrderedWeightSum)
+    aggregate = (
+        dispatcher.require_native_backend().OrderedWeightSum
+        if dispatcher.get_backend() == "Rust"
+        else _OrderedWeightSum
+    )
+    connection.create_aggregate("blc_ordered_weight_sum", 1, aggregate)
     # 保留原查询按主键读取时的逐值 float 左折叠，不能改用补偿 SUM 或分批合计。
     # 排序子查询兼容 SQLite 3.44 以前的版本，不使用新聚合 ORDER BY 语法。
     ordered = (

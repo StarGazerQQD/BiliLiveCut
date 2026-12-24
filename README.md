@@ -5,13 +5,21 @@
 [![License](https://img.shields.io/github/license/StarGazerQQD/BiliLiveCut)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-online-00AEEC?logo=readthedocs&logoColor=white)](https://stargazerqqd.github.io/BiliLiveCut/)
 
-**源码版本 `v0.2.0.4-Alpha`** · [更新记录](CHANGELOG.md) · [已发布安装包](https://github.com/StarGazerQQD/BiliLiveCut/releases)
+**源码版本 `v0.2.1-Alpha`** · [更新记录](CHANGELOG.md) · [已发布安装包](https://github.com/StarGazerQQD/BiliLiveCut/releases)
 
 面向 Bilibili 直播的自动切片工具：**录制 → 转写 → 识别高光 → 人工审核 → 生成切片与文案 → 可选上传**。通过 Web 控制台管理直播间、录制场次、转写、候选和成品。
 
-## v0.2.0.4-Alpha 更新要点
+## v0.2.1-Alpha 更新要点
 
-本分支的包版本为 `0.2.0.4-alpha`，详见[本版完整更新记录](CHANGELOG.md#v0204-alpha)。未打标签的构建显示 `dev` 和提交号。可下载的安装包以 Releases 页面为准。
+本分支的包版本为 `0.2.1-alpha`，详见[本版完整更新记录](CHANGELOG.md#v021-alpha)。未打标签的构建显示 `dev` 和提交号。可下载的安装包以 Releases 页面为准。
+
+- **多房间录制**复用各房间的关键词和梗词表。监听开播、下播时先筛选相关消息，互动索引保留跨批次的重复收件次数和内容冲突。
+- **转写与高光分析**按块处理 PCM 和 Silero VAD，复用词级时间索引。热点分桶、主题聚类、弹幕统计和 ASS 字幕增加原生计算路径。
+- **导入、审片与导出**分批处理本地弹幕及审片密度。Shotcut 工程分批写入标记，随工程提供两条可编辑的 SRT 和时间线 JSON。
+
+从源码升级时，请按[原生加速说明](docs/reference/native-acceleration.md)重新构建第 3 版业务接口，在「运行状态」确认实际后端。查看[复测方法和性能边界](docs/reference/native-acceleration.md#性能复测)。
+
+### [v0.2.0.4-Alpha 更新回顾](docs/changelog/CHANGELOG_PRE_0.2.0.md#v0204-alpha)
 
 - 在控制台搜索录制预约和设置子页，从首页直接进入对应作业。插件扫描失败会显示目录和原因。
 - 通知设置冲突时保留草稿。可逐项清空可选密钥、管理全局高光词和房间学习的别名。
@@ -21,7 +29,7 @@
 - 投稿结果未知时，请先在平台查证。确定未收稿后，管理员可在「上传与发布」选择「确认平台未收稿」，再决定是否重试。详见[投稿核对说明](docs/features/publishing.md)。
 - 数据库仍使用 Schema 7，模型包格式仍为 Schema 5。升级前请[停机备份](#使用与升级注意事项)。原生扩展业务接口已升至第 2 版，旧源码环境请[重新构建原生扩展](docs/reference/native-acceleration.md)。
 
-### [v0.2.0.3-Alpha 更新回顾](CHANGELOG.md#v0203-alpha)
+### [v0.2.0.3-Alpha 更新回顾](docs/changelog/CHANGELOG_PRE_0.2.0.md#v0203-alpha)
 
 - **升级前请停止服务并独立备份运行目录。** 数据库格式已升至 Schema 7。符合条件的 Schema 6 本地库首次启动时会自动生成快照并就地升级，请先在副本上验证。
 - 升级前会核对旧库的表结构、约束和外键引用。修复转写全文检索的场次归属和知识库正文索引，保留缺少房间关联的场次。
@@ -39,7 +47,7 @@
 - 提前清理原片前会核对成片摘要、视频时长和实际选用的原片。断流重连造成多份录像时间重叠时，未用于剪辑的原片仍按保留期限管理。
 - 校正转写时，正文和重分析登记一起保存。网感采集会区分模型请求失败与成功返回空列表。手动投稿确认后，可在上传列表核对填写的稿件号。
 
-### [v0.2.0.2-Alpha 更新回顾](CHANGELOG.md#v0202-alpha)
+### [v0.2.0.2-Alpha 更新回顾](docs/changelog/CHANGELOG_PRE_0.2.0.md#v0202-alpha)
 
 - 录制页按数据库中的房间编号停止录制。房间页可继续录制，预约页可切换启用状态，录播导入页可重试失败或取消的预处理。知识库支持直接访问和刷新。
 - 批量发布按候选关联查找唯一成品。删除仍被引用的候选时会说明原因，批次中的其他候选可继续处理。正在渲染、发布或已经发布的内容受到撤销保护。
@@ -50,7 +58,7 @@
 - 片头日期取自候选片段的录制时刻，取消默认片头模板后新剪辑不再添加标题卡。启用字幕时，默认字幕模板的字体、颜色、位置等样式会烧录到画面。叙事剪辑的预览和 Shotcut 导出按同一套字数和停顿规则合并词级字幕，每个选区独立断句。
 - Windows 便携版构建会校验指定版本的 FFmpeg。安装模型或运行时遇到文件占用时保留可恢复的旧文件。开发用 `blc db-reset` 会备份并重建数据库，执行前须停止服务并独立备份数据。正常升级无需执行此命令。
 
-审片分页、模型草稿和便携版依赖变化见 [v0.2.0.1-Alpha 更新日志](CHANGELOG.md#v0201-alpha)。其他版本可在[历史版本索引](docs/changelog/CHANGELOG_INDEX.md)中查找。
+审片分页、模型草稿和便携版依赖变化见 [v0.2.0.1-Alpha 更新日志](docs/changelog/CHANGELOG_PRE_0.2.0.md#v0201-alpha)。其他版本可在[历史版本索引](docs/changelog/CHANGELOG_INDEX.md)中查找。
 
 ## 核心功能
 

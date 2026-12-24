@@ -102,6 +102,8 @@ def test_local_asr_keeps_nonempty_windows_only_for_valid_partial_output(
                 output.append({"text": "主播介绍了挑战规则。" if tensor.numel() == 64000 else "最后完成了挑战。"})
         return output
 
+    # 该用例通过 Silero SDK 边界提供已知人声窗口，原生路径另用真实 ONNX 对照。
+    monkeypatch.setattr(vad.dispatcher, "_rust_backend", None)
     monkeypatch.setattr(sequence_vad, "get_speech_timestamps_sequence", detect)
     sdk = SimpleNamespace(generate=generate)
     monkeypatch.setitem(sys.modules, "funasr", SimpleNamespace(AutoModel=lambda **kwargs: sdk))

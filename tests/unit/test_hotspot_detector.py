@@ -127,7 +127,7 @@ def test_reconnection_gap_does_not_supply_zero_counts_or_messages() -> None:
     )
     for index in (5, 6):
         builder = _BucketBuilder()
-        builder.danmaku_texts.append("未覆盖")
+        builder.danmaku_features = (1, 1, 1.0, 0.0, 0.0, ("未覆盖",))
         buckets[index] = builder.freeze(
             start_ts=buckets[index].start_ts, end_ts=buckets[index].end_ts, previous_audio_mean=None
         )

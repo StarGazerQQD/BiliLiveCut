@@ -57,6 +57,37 @@ fn is_py_alnum_char(py: Python<'_>, ch: char) -> PyResult<bool> {
     Ok(rare_alnum_casefold(py, ch)?.is_some())
 }
 
+// 预取本次出现的少见码点，纯数值扫描期间不持有缓存锁，也不调用 Python。
+fn normalize_long(py: Python<'_>, valid: &str, indexed: bool) -> PyResult<(String, Vec<usize>)> {
+    let mut folded = HashMap::new();
+    for ch in valid
+        .chars()
+        .filter(|ch| !ch.is_ascii() && !is_cjk_ideograph(*ch as u32))
+    {
+        if let std::collections::hash_map::Entry::Vacant(entry) = folded.entry(ch) {
+            entry.insert(rare_alnum_casefold(py, ch)?);
+        }
+    }
+    Ok(crate::profile::detach(py, move || {
+        let mut out = String::with_capacity(valid.len());
+        let mut indices = Vec::new();
+        for (i, ch) in valid.chars().enumerate() {
+            if ch.is_ascii_alphanumeric() || is_cjk_ideograph(ch as u32) {
+                out.push(ch.to_ascii_lowercase());
+                if indexed {
+                    indices.push(i);
+                }
+            } else if let Some(Some(s)) = folded.get(&ch) {
+                out.push_str(s);
+                if indexed {
+                    indices.resize(indices.len() + s.chars().count(), i);
+                }
+            }
+        }
+        (out, indices)
+    }))
+}
+
 /// 按 CPython Unicode 分类和完整 casefold 规范化 ASR 文本。
 #[pyfunction]
 pub fn normalize_asr_text(py: Python<'_>, text: &Bound<'_, PyAny>) -> PyResult<String> {
@@ -65,6 +96,7 @@ pub fn normalize_asr_text(py: Python<'_>, text: &Bound<'_, PyAny>) -> PyResult<S
         .map_err(|_| PyTypeError::new_err("text must be str"))?;
 
     match py_str.to_str() {
+        Ok(valid) if valid.len() >= 4096 => Ok(normalize_long(py, valid, false)?.0),
         Ok(valid) => {
             let mut out = String::with_capacity(valid.len());
             for ch in valid.chars() {
@@ -116,6 +148,7 @@ pub fn normalize_asr_with_indexes(
         .map_err(|_| PyTypeError::new_err("text must be str"))?;
 
     match py_str.to_str() {
+        Ok(valid) if valid.len() >= 4096 => normalize_long(py, valid, true),
         Ok(valid) => {
             let mut out = String::with_capacity(valid.len());
             let mut indexes = Vec::with_capacity(valid.len());
@@ -178,115 +211,80 @@ fn novelty_word_kind(cp: u32) -> u8 {
     }
 }
 
-fn scan_novelty_tokens_cps(cps: &[u32], entities: bool) -> HashSet<String> {
-    let size = cps.len();
-    let mut index = 0usize;
-    let mut result = HashSet::new();
+/// 分词前只保留本批字符串。实体在原文上匹配，词项在小写文本上匹配。
+#[derive(Default)]
+pub(crate) struct NoveltyInput {
+    raw: String,
+    lowered: Option<String>,
+}
 
-    while index < size {
-        let kind = novelty_word_kind(cps[index]);
-        if kind == 0 {
-            index += 1;
-            continue;
-        }
-        let start = index;
-        let mut has_alnum = false;
-        while index < size {
-            let cp = cps[index];
-            if novelty_word_kind(cp) != kind {
-                break;
-            }
-            if kind == 1 && cp != 95 {
-                has_alnum = true;
-            }
-            index += 1;
-        }
-        let length = index - start;
-        if kind == 2 && length < 2 {
-            continue;
-        }
-        if entities {
-            if has_alnum || (2..=8).contains(&length) {
-                let token: String = cps[start..index]
-                    .iter()
-                    .filter_map(|&cp| char::from_u32(cp))
-                    .map(|c| c.to_ascii_lowercase())
-                    .collect();
-                result.insert(token);
-            }
-        } else if kind == 1 {
-            let token: String = cps[start..index]
-                .iter()
-                .filter_map(|&cp| char::from_u32(cp))
-                .map(|c| c.to_ascii_lowercase())
-                .collect();
-            result.insert(token);
-        } else {
-            let mut pair_buf = [0u8; 8];
-            for pos in start..(index - 1) {
-                let c1 = char::from_u32(cps[pos]).unwrap();
-                let c2 = char::from_u32(cps[pos + 1]).unwrap();
-                let n1 = c1.encode_utf8(&mut pair_buf).len();
-                let n2 = c2.encode_utf8(&mut pair_buf[n1..]).len();
-                let bg = std::str::from_utf8(&pair_buf[..n1 + n2]).unwrap();
-                result.insert(bg.to_owned());
-            }
-        }
+fn novelty_string(text: &Bound<'_, PyString>) -> PyResult<String> {
+    if let Ok(raw) = text.to_str() {
+        return Ok(raw.to_owned());
     }
-    result
+    // 孤立代理码点是分词边界，不能丢弃后把两侧词项合并。
+    let (bytes, _) = pystring_utf8_bytes(text)?;
+    Ok(decode_surrogatepass_codepoints(&bytes)
+        .into_iter()
+        .map(|cp| char::from_u32(cp).unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect())
 }
 
-fn scan_novelty_tokens_utf8(source: &str, entities: bool) -> HashSet<String> {
-    let cps: Vec<u32> = source.chars().map(|c| c as u32).collect();
-    scan_novelty_tokens_cps(&cps, entities)
-}
-
-pub(crate) fn extract_novelty_sets(
-    py_str: &Bound<'_, PyString>,
-    include_entities: bool,
-) -> PyResult<(HashSet<String>, Option<HashSet<String>>)> {
-    match py_str.to_str() {
-        Ok(raw) => {
-            let has_non_ascii_non_cjk = raw
-                .chars()
-                .any(|c| !c.is_ascii() && !is_cjk_ideograph(c as u32));
-            let lexical = if has_non_ascii_non_cjk {
-                let lowered = py_str
-                    .call_method0("lower")?
-                    .extract::<Bound<'_, PyString>>()?;
-                if let Ok(low_str) = lowered.to_str() {
-                    scan_novelty_tokens_utf8(low_str, false)
-                } else {
-                    let (low_bytes, _) = pystring_utf8_bytes(&lowered)?;
-                    let low_cps = decode_surrogatepass_codepoints(&low_bytes);
-                    scan_novelty_tokens_cps(&low_cps, false)
-                }
-            } else {
-                scan_novelty_tokens_utf8(raw, false)
-            };
-            let entities = if include_entities {
-                Some(scan_novelty_tokens_utf8(raw, true))
-            } else {
-                None
-            };
-            Ok((lexical, entities))
-        }
-        Err(_) => {
-            let (raw_bytes, _) = pystring_utf8_bytes(py_str)?;
-            let cps = decode_surrogatepass_codepoints(&raw_bytes);
-            let lowered = py_str
+impl NoveltyInput {
+    pub(crate) fn from_python(text: &Bound<'_, PyString>) -> PyResult<Self> {
+        let mut raw = novelty_string(text)?;
+        let lowered = if raw
+            .chars()
+            .any(|c| !c.is_ascii() && !is_cjk_ideograph(c as u32))
+        {
+            let lower = text
                 .call_method0("lower")?
                 .extract::<Bound<'_, PyString>>()?;
-            let (low_bytes, _) = pystring_utf8_bytes(&lowered)?;
-            let low_cps = decode_surrogatepass_codepoints(&low_bytes);
-            let lexical = scan_novelty_tokens_cps(&low_cps, false);
-            let entities = if include_entities {
-                Some(scan_novelty_tokens_cps(&cps, true))
-            } else {
-                None
-            };
-            Ok((lexical, entities))
+            Some(novelty_string(&lower)?)
+        } else {
+            None
+        };
+        // ASCII 大小写不改变原文实体边界。非 ASCII 的展开只能影响词项。
+        raw.make_ascii_lowercase();
+        Ok(Self { raw, lowered })
+    }
+
+    pub(crate) fn nonempty(&self) -> bool {
+        !self.raw.trim_matches(is_python_whitespace).is_empty()
+    }
+
+    pub(crate) fn tokens(&self, entities: bool) -> HashSet<&str> {
+        let text = if entities {
+            self.raw.as_str()
+        } else {
+            self.lowered.as_deref().unwrap_or(&self.raw)
+        };
+        let mut tokens = HashSet::new();
+        let mut chars = text.char_indices().peekable();
+        while let Some((start, first)) = chars.next() {
+            let kind = novelty_word_kind(first as u32);
+            if kind == 0 {
+                continue;
+            }
+            let mut length = 1;
+            let mut has_alnum = first.is_ascii_alphanumeric();
+            while let Some((_, ch)) = chars.next_if(|&(_, ch)| novelty_word_kind(ch as u32) == kind)
+            {
+                length += 1;
+                has_alnum |= ch.is_ascii_alphanumeric();
+            }
+            let end = chars.peek().map_or(text.len(), |&(i, _)| i);
+            if !entities && kind == 2 {
+                // 这里只含 U+4E00 到 U+9FFF，所有字符均占三个 UTF-8 字节。
+                for i in 1..length {
+                    let pos = start + (i - 1) * 3;
+                    tokens.insert(&text[pos..pos + 6]);
+                }
+            } else if !entities || has_alnum || (2..=8).contains(&length) {
+                tokens.insert(&text[start..end]);
+            }
         }
+        tokens
     }
 }
 
@@ -298,9 +296,10 @@ pub fn novelty_features<'py>(
     let py_str = text
         .extract::<Bound<'py, PyString>>()
         .map_err(|_| PyTypeError::new_err("text must be str"))?;
-    let (lex, ent) = extract_novelty_sets(&py_str, true)?;
-    let lex_set = PySet::new(py, lex.iter().map(String::as_str))?;
-    let ent_set = PySet::new(py, ent.unwrap().iter().map(String::as_str))?;
+    let input = NoveltyInput::from_python(&py_str)?;
+    let (lex, ent) = crate::profile::detach(py, || (input.tokens(false), input.tokens(true)));
+    let lex_set = PySet::new(py, lex)?;
+    let ent_set = PySet::new(py, ent)?;
     Ok((lex_set, ent_set))
 }
 
@@ -368,17 +367,10 @@ pub fn novelty_from_features(
     Ok((novelty, change, entity_change))
 }
 
-fn hashset_intersection_count(left: &HashSet<String>, right: &HashSet<String>) -> usize {
-    if left.len() <= right.len() {
-        left.iter().filter(|k| right.contains(*k)).count()
-    } else {
-        right.iter().filter(|k| left.contains(*k)).count()
-    }
-}
-
 #[pyfunction]
 #[pyo3(signature = (current, baseline, *, include_entities=true))]
 pub fn text_novelty(
+    py: Python<'_>,
     current: &Bound<'_, PyAny>,
     baseline: &Bound<'_, PyAny>,
     include_entities: bool,
@@ -390,44 +382,47 @@ pub fn text_novelty(
         .extract::<Bound<'_, PyString>>()
         .map_err(|_| PyTypeError::new_err("baseline must be str"))?;
 
-    let (cur_lex, cur_ent) = extract_novelty_sets(&cur_str, include_entities)?;
-    let (base_lex, base_ent) = extract_novelty_sets(&base_str, include_entities)?;
-
-    let common = hashset_intersection_count(&cur_lex, &base_lex);
-    let union_size = cur_lex.len() + base_lex.len() - common;
-    let novelty = if !cur_lex.is_empty() {
-        ((cur_lex.len() - common) as f64) / (cur_lex.len() as f64)
-    } else {
-        0.0
-    };
-    let change = if union_size > 0 {
-        1.0 - (common as f64) / (union_size as f64)
-    } else {
-        0.0
-    };
-    let entity_change = if include_entities {
-        let ce = cur_ent.unwrap();
-        let be = base_ent.unwrap();
-        if ce.is_empty() {
-            Some(0.0)
+    let cur = NoveltyInput::from_python(&cur_str)?;
+    let base = NoveltyInput::from_python(&base_str)?;
+    Ok(crate::profile::detach(py, move || {
+        let cur_lex = cur.tokens(false);
+        let base_lex = base.tokens(false);
+        let common = cur_lex.intersection(&base_lex).count();
+        let union_size = cur_lex.len() + base_lex.len() - common;
+        let novelty = if !cur_lex.is_empty() {
+            ((cur_lex.len() - common) as f64) / (cur_lex.len() as f64)
         } else {
-            let ec = hashset_intersection_count(&ce, &be);
-            Some(((ce.len() - ec) as f64) / (ce.len() as f64))
-        }
-    } else {
-        None
-    };
-    Ok((novelty, change, entity_change))
+            0.0
+        };
+        let change = if union_size > 0 {
+            1.0 - (common as f64) / (union_size as f64)
+        } else {
+            0.0
+        };
+        let entity_change = if include_entities {
+            let ce = cur.tokens(true);
+            let be = base.tokens(true);
+            if ce.is_empty() {
+                Some(0.0)
+            } else {
+                let ec = ce.intersection(&be).count();
+                Some(((ce.len() - ec) as f64) / (ce.len() as f64))
+            }
+        } else {
+            None
+        };
+        (novelty, change, entity_change)
+    }))
 }
 
 // ── 代表弹幕评分与统计核 ──────────────────────────────────────────
 
 #[inline]
-fn is_python_whitespace(ch: char) -> bool {
+pub(crate) fn is_python_whitespace(ch: char) -> bool {
     ch.is_whitespace() || ('\x1c'..='\x1f').contains(&ch)
 }
 
-fn collapse_python_whitespace(raw: &str) -> String {
+pub(crate) fn collapse_python_whitespace(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for part in raw.split(is_python_whitespace) {
         if part.is_empty() {
@@ -439,6 +434,101 @@ fn collapse_python_whitespace(raw: &str) -> String {
         out.push_str(part);
     }
     out
+}
+
+/// 只归并有可靠单笔编号的重复收件，保留原始位置。
+#[pyfunction]
+pub fn archive_receipts(
+    py: Python<'_>,
+    rows: Vec<(String, String, String, String, String)>,
+) -> Vec<(usize, usize)> {
+    crate::profile::detach(py, move || {
+        let mut positions: HashMap<_, usize> = HashMap::new();
+        let mut counts: Vec<(usize, usize)> = Vec::with_capacity(rows.len());
+        for (index, row) in rows.iter().enumerate() {
+            if !row.1.is_empty() {
+                let position = *positions.entry(row).or_insert(counts.len());
+                if position < counts.len() {
+                    counts[position].1 += 1;
+                    continue;
+                }
+            }
+            counts.push((index, 1));
+        }
+        counts
+    })
+}
+
+/// 批处理解析器已读出的普通秒数行。复杂时间码、标签和异常行留给原解析路径精确诊断。
+#[pyfunction]
+pub fn normalize_comment_batch(
+    py: Python<'_>,
+    rows: &Bound<'_, PyList>,
+    duration: f64,
+    offset: f64,
+) -> PyResult<Option<(Vec<(f64, String, Option<String>)>, usize, usize)>> {
+    use pyo3::types::{PyBool, PyFloat, PyInt};
+    let mut inputs = Vec::with_capacity(rows.len());
+    for row in rows.iter() {
+        let start = row.get_item(0)?;
+        if !row.get_item(1)?.is_none() {
+            return Ok(None);
+        }
+        let point = if start.is_instance_of::<PyString>() {
+            let s = start.extract::<String>()?;
+            let Ok(value) = s.parse::<f64>() else {
+                return Ok(None);
+            };
+            value
+        } else if start.is_instance_of::<PyFloat>()
+            || (start.is_instance_of::<PyInt>() && !start.is_instance_of::<PyBool>())
+        {
+            start.extract::<f64>()?
+        } else {
+            return Ok(None);
+        };
+        let text = row.get_item(2)?;
+        let user = row.get_item(3)?;
+        if !point.is_finite()
+            || !text.is_instance_of::<PyString>()
+            || (!user.is_none() && !user.is_instance_of::<PyString>())
+        {
+            return Ok(None);
+        }
+        inputs.push((
+            point,
+            text.extract::<String>()?,
+            user.extract::<Option<String>>()?,
+        ));
+    }
+    Ok(crate::profile::detach(py, move || {
+        let mut events = Vec::with_capacity(inputs.len());
+        let (mut empty, mut outside) = (0, 0);
+        for (point, raw, user) in inputs {
+            if raw.contains(['<', '&']) || user.as_deref().is_some_and(|s| s.chars().count() > 200)
+            {
+                return None;
+            }
+            let text = collapse_python_whitespace(&raw);
+            if text.chars().count() > 4000 {
+                return None;
+            }
+            let point = point + offset;
+            if text.is_empty() {
+                empty += 1;
+            } else if point < 0.0 || point >= duration {
+                outside += 1;
+            } else {
+                let user = user
+                    .as_deref()
+                    .map(|s| s.trim_matches(is_python_whitespace))
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                events.push((point, text, user));
+            }
+        }
+        Some((events, empty, outside))
+    }))
 }
 
 fn count_danmaku_tokens(text: &str) -> usize {
@@ -482,12 +572,122 @@ pub fn representative_danmaku_statistics<'py>(
     reaction_words: &Bound<'py, PyAny>,
     humor_words: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
+    representative_rows(py, messages, reaction_words, humor_words, None)
+}
+
+#[pyfunction]
+pub fn representative_danmaku_choices<'py>(
+    py: Python<'py>,
+    messages: &Bound<'py, PyAny>,
+    reaction_words: &Bound<'py, PyAny>,
+    humor_words: &Bound<'py, PyAny>,
+    limit: usize,
+) -> PyResult<Bound<'py, PyAny>> {
+    representative_rows(py, messages, reaction_words, humor_words, Some(limit))
+}
+
+struct Representative {
+    key: String,
+    text: String,
+    count: usize,
+    first_index: usize,
+    reaction: f64,
+    information: f64,
+    humor: f64,
+}
+
+fn select_rows(mut rows: Vec<Representative>, limit: usize) -> Vec<(String, usize, &'static str)> {
+    let limit = limit.min(rows.len());
+    let mut chosen = Vec::with_capacity(limit);
+    let stable = |a: &Representative, b: &Representative| {
+        a.first_index
+            .cmp(&b.first_index)
+            .then_with(|| a.key.cmp(&b.key))
+    };
+    let information = |a: &Representative, b: &Representative| {
+        b.information
+            .total_cmp(&a.information)
+            .then_with(|| b.count.cmp(&a.count))
+            .then_with(|| stable(a, b))
+    };
+    for role in ["reaction", "information", "humorous"] {
+        if chosen.len() == limit {
+            return chosen;
+        }
+        let best = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| match role {
+                "reaction" => row.reaction > 0.0,
+                "information" => row.information > 0.0,
+                _ => row.humor > 0.0,
+            })
+            .min_by(|(_, a), (_, b)| match role {
+                "reaction" => b
+                    .count
+                    .cmp(&a.count)
+                    .then_with(|| b.reaction.total_cmp(&a.reaction))
+                    .then_with(|| stable(a, b)),
+                "information" => information(a, b),
+                _ => b.humor.total_cmp(&a.humor).then_with(|| information(a, b)),
+            });
+        if let Some((index, _)) = best {
+            let row = rows.swap_remove(index);
+            chosen.push((row.text, row.count, role));
+        }
+    }
+    let rest = limit - chosen.len();
+    if rest > 0 {
+        let by_count = |a: &Representative, b: &Representative| {
+            b.count
+                .cmp(&a.count)
+                .then_with(|| b.information.total_cmp(&a.information))
+                .then_with(|| stable(a, b))
+        };
+        if rest < rows.len() {
+            rows.select_nth_unstable_by(rest, by_count);
+            rows.truncate(rest);
+        }
+        rows.sort_unstable_by(by_count);
+        for row in rows {
+            chosen.push((
+                row.text,
+                row.count,
+                if row.reaction > 0.0 {
+                    "reaction"
+                } else {
+                    "information"
+                },
+            ));
+        }
+    }
+    chosen
+}
+
+fn representative_rows<'py>(
+    py: Python<'py>,
+    messages: &Bound<'py, PyAny>,
+    reaction_words: &Bound<'py, PyAny>,
+    humor_words: &Bound<'py, PyAny>,
+    limit: Option<usize>,
+) -> PyResult<Bound<'py, PyAny>> {
     let collected_msgs: Vec<Bound<'py, PyAny>> = messages.try_iter()?.collect::<PyResult<_>>()?;
     let reactions = reaction_words.try_iter()?.collect::<PyResult<Vec<_>>>()?;
     let humor = humor_words.try_iter()?.collect::<PyResult<Vec<_>>>()?;
     // 任意一组输入都可能触发 Unicode 回退，不能把已经消费过的迭代器传回 Python。
     let fallback = || {
         let fb = py.import("app.accelerators.python_fallback.speedups_round2")?;
+        if let Some(limit) = limit {
+            return fb.call_method1(
+                "representative_danmaku_choices",
+                (
+                    PyList::new(py, &collected_msgs)?,
+                    PyList::new(py, &reactions)?,
+                    PyList::new(py, &humor)?,
+                    limit,
+                ),
+            );
+        }
         fb.call_method1(
             "representative_danmaku_statistics",
             (
@@ -615,9 +815,35 @@ pub fn representative_danmaku_statistics<'py>(
         } else {
             0.0
         };
-        result.push((key, text, count, first_index, reaction, information, humor));
+        result.push(Representative {
+            key,
+            text,
+            count,
+            first_index,
+            reaction,
+            information,
+            humor,
+        });
     }
-    Ok(PyList::new(py, result)?.into_any())
+    if let Some(limit) = limit {
+        let choices = crate::profile::detach(py, move || select_rows(result, limit));
+        return Ok(PyList::new(py, choices)?.into_any());
+    }
+    Ok(PyList::new(
+        py,
+        result.into_iter().map(|r| {
+            (
+                r.key,
+                r.text,
+                r.count,
+                r.first_index,
+                r.reaction,
+                r.information,
+                r.humor,
+            )
+        }),
+    )?
+    .into_any())
 }
 
 // ── ASR 复核文本字符与热词冲突统计核 ──────────────────────────────

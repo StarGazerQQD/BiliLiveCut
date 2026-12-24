@@ -19,7 +19,6 @@
 from __future__ import annotations
 
 import json
-import math
 import re
 from collections import Counter
 
@@ -31,6 +30,7 @@ from app.accelerators.dispatcher import (
     cluster_candidate_groups,
     fast_char_bigrams,
     fast_cosine_similarity,
+    text_similarity_many,
 )
 from app.core.resource_governor import sync_native_threads
 from app.db.entities import (
@@ -97,24 +97,7 @@ def text_similarity(text_a: str, text_b: str) -> float:
     :param text_b: 文本 B。
     :returns: 0-1 相似度。
     """
-    if not text_a or not text_b:
-        return 0.0
-    # 计算词频。
-    freq_a = Counter(_char_bigrams(text_a))
-    freq_b = Counter(_char_bigrams(text_b))
-    # 小的 IDF 惩罚:对极高频 bigram 打折扣。
-    total_docs = max(len(freq_a), len(freq_b), 2)
-
-    def idf_weight(freq: Counter[str]) -> dict[str, float]:
-        result = {}
-        for k, v in freq.items():
-            df = 1 if k in freq_a and k in freq_b else 0.5
-            result[k] = v * math.log(1 + total_docs / (df + 1))
-        return result
-
-    wa = idf_weight(freq_a)
-    wb = idf_weight(freq_b)
-    return fast_cosine_similarity(wa, wb)
+    return text_similarity_many(text_a, [text_b])[0] if text_a and text_b else 0.0
 
 
 def keyword_overlap(keywords_a: list[str], keywords_b: list[str]) -> float:

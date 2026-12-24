@@ -64,6 +64,29 @@ def test_audio_indices_reject_nan_without_index_conversion() -> None:
         dispatcher.audio_bucket_indices([math.nan], 10.0, 1.0, 10)
 
 
+@pytest.mark.parametrize("size", [0, 1, 7, 8, 9, 127, 128, 129, 511, 8192, 8193])
+def test_fused_audio_buckets_match_numpy_reductions(size: int) -> None:
+    values = np.random.default_rng(size).normal(size=size).astype(">f8")[::-1]
+    args = (np.zeros(size + 1), values, 2.0, 1.0, 2)
+    assert dispatcher.bucket_audio_features(*args) == reference.bucket_audio_features(*args)
+
+
+@pytest.mark.parametrize("word", ["欢呼", "代\ud800码"])
+def test_message_buckets_preserve_users_order_empty_text_and_time_bounds(word: str) -> None:
+    rows = [
+        (-1.0, "x", word),
+        (0.0, "a", "  "),
+        (0.1, "a", "\x1c哈\t哈！ "),
+        (0.2, "", word),
+        (1.0, "b", "哈"),
+        (2.0, "b", word),
+    ]
+    stats = dispatcher.bucket_danmaku_features(rows, ["哈"], 2.0, 1.0, 3)
+    assert stats == reference.bucket_danmaku_features(rows, ["哈"], 2.0, 1.0, 3)
+    assert stats[0][:2] == (3, 1) and stats[0][-1] == ("哈 哈！", word)
+    assert stats[1][:2] == (1, 1) and stats[2][0] == 0
+
+
 def test_audio_buckets_keep_exact_numpy_statistics_and_first_peak() -> None:
     times = np.array([0.9, 0.2, 1.0, 0.1, 1.1, 2.0], dtype=np.float32)
     rms = np.array([0.8, 0.8, 0.1, 0.01, 0.9, 1.0], dtype=np.float32)
@@ -157,6 +180,22 @@ def test_representative_statistics_keep_entire_iterators_on_unicode_fallback(sou
     assert expected[1][2] == 2 and expected[1][4] == 1.0 and expected[2][6] > 0
     for backend in (reference, dispatcher):
         assert backend.representative_danmaku_statistics(iter(messages), iter(reactions), iter(humor)) == expected
+        assert backend.representative_danmaku_choices(iter(messages), iter(reactions), iter(humor), 3) == [
+            ("绝妙", 2, "reaction"),
+            ("大反转", 1, "humorous"),
+            ("开头", 1, "information"),
+        ]
+
+
+@pytest.mark.parametrize("limit", [-1, 0, 1, 2, 3, 4, 50, 10**30])
+def test_representative_selection_preserves_ties_first_spelling_and_tail(limit: int) -> None:
+    messages = ["哦", "啊", "剧本的笑点分析", "剧本的笑点解读", "AB", "aB", "CD", "cd", None, "", "哈" * 121]
+    expected = reference.representative_danmaku_choices(messages, ["啊", "哦"], ["笑"], limit)
+    actual = dispatcher.representative_danmaku_choices(iter(messages), ["啊", "哦"], ["笑"], limit)
+    assert actual == expected
+    assert [text for text, _, _ in actual] == ["哦", "剧本的笑点分析", "剧本的笑点解读", "AB", "CD", "啊"][
+        : max(limit, 0)
+    ]
 
 
 def test_representative_choice_keeps_original_spelling_and_roles() -> None:
@@ -248,6 +287,40 @@ def test_interval_kernel_keeps_strict_distance_and_iou_threshold(
     assert dispatcher.interval_conflicts(
         peak, start, end, selected, cooldown, threshold
     ) == reference.interval_conflicts(peak, start, end, selected, cooldown, threshold)
+
+
+def test_trailing_empty_subtitle_group_does_not_shorten_final_row() -> None:
+    words = [(0.0, 0.1, "字\x1c"), (0.5, 0.6, "")]
+    assert dispatcher.group_subtitle_rows(words, 14, 800, 5000, 200, duration_s=1.0) == [(0.0, 0.8, "字")]
+
+
+@pytest.mark.parametrize("duration", [None, 0.0, 0.335, 3.0, 8e12])
+def test_narrative_rows_and_subtitle_formats_share_boundaries(duration: float | None) -> None:
+    rng = random.Random(210)
+    for _ in range(40):
+        words = [
+            (
+                i / 20,
+                i / 20 + rng.choice([0.001, 0.025, 0.1]),
+                rng.choice(["", "字\t", "🧭", "い", "{\\n}", "\u200b", "a\x1c"]),
+            )
+            for i in range(50)
+        ]
+        args = (words, rng.randint(1, 10), 10, 150, 20)
+        for fn in ("group_subtitle_rows", "group_srt_blocks", "render_styled_subtitle_events"):
+            assert getattr(dispatcher, fn)(*args, duration_s=duration) == getattr(reference, fn)(
+                *args, duration_s=duration
+            )
+
+
+@pytest.mark.parametrize("text", ["\ud800\x00字", " \u200b 文\u3000本 \x1d"])
+def test_subtitle_preserves_unusual_source_and_sanitizes_events(text: str) -> None:
+    for fn in ("group_subtitle_rows", "group_srt_blocks", "render_styled_subtitle_events"):
+        for start in (-0.5, 0.0):
+            args = ([(start, 0.117, text)], 15, 100, 1000, 200)
+            assert getattr(dispatcher, fn)(*args, duration_s=1.0) == getattr(reference, fn)(*args, duration_s=1.0)
+        with pytest.raises(ValueError, match="有限值"):
+            getattr(dispatcher, fn)([(0.0, math.nan, text)], 12, 300, 1000, 80, duration_s=1.0)
 
 
 def test_bounded_srt_trims_overlap_and_clip_end_without_parsing_generated_text() -> None:

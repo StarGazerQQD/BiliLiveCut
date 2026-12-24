@@ -17,10 +17,10 @@
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Sequence
 from copy import deepcopy
 
+from app.accelerators.dispatcher import rewrite_aliases
 from app.analysis.danmaku_sampling import DanmakuSamplingPolicy
 from app.db.entities import LiveRoom
 
@@ -196,13 +196,7 @@ def apply_aliases(text: str, aliases: dict[str, str], *, applied: set[str] | Non
     """
     if not aliases:
         return text
-    # 按键长度降序替换,优先匹配长词。
-    for wrong, correct in sorted(aliases.items(), key=lambda x: -len(x[0])):
-        updated = re.sub(re.escape(wrong), lambda _, replacement=correct: replacement, text, flags=re.IGNORECASE)
-        if applied is not None and updated != text:
-            applied.add(wrong)
-        text = updated
-    return text
+    return rewrite_aliases(text, aliases, applied)
 
 
 def match_extra_keywords(text: str, extra_keywords: Sequence[str]) -> list[str]:

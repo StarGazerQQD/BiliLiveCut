@@ -9,6 +9,140 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
+const FRAME: usize = 512;
+const CONTEXT: usize = 64;
+
+/// 只接收当前块及其前缀上下文，直接写入 ONNX 输入的连续内存。
+#[pyfunction]
+pub fn silero_block<'py>(
+    py: Python<'py>,
+    raw: &[u8],
+    first: bool,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let prefix = if first { 0 } else { CONTEXT };
+    if raw.len() % 4 != 0 || raw.len() / 4 <= prefix || raw.len() / 4 - prefix > FRAME * 512 {
+        return Err(PyValueError::new_err("无效的 Silero 帧块长度"));
+    }
+    let frames = (raw.len() / 4 - prefix).div_ceil(FRAME);
+    let width = (FRAME + CONTEXT) * 4;
+    PyBytes::new_with(py, frames * width, |output| {
+        crate::profile::detach(py, || {
+            for (i, dst) in output.chunks_exact_mut(width).enumerate() {
+                let offset = i * FRAME + prefix;
+                let start = offset.saturating_sub(CONTEXT) * 4;
+                let target = CONTEXT.saturating_sub(offset) * 4;
+                let count = (raw.len() - start).min(width - target);
+                dst[target..target + count].copy_from_slice(&raw[start..start + count]);
+            }
+        });
+        Ok(())
+    })
+}
+
+/// Silero 6.3 的 16 kHz 区间规则。最长停顿并列时取最早一次。
+#[pyfunction]
+pub fn silero_spans(
+    py: Python<'_>,
+    raw: &[u8],
+    samples: usize,
+    max_seconds: f64,
+    min_ms: f64,
+    silence_threshold: f64,
+) -> PyResult<Vec<(usize, usize)>> {
+    if raw.len() % 4 != 0 || raw.len() / 4 != samples.div_ceil(FRAME) {
+        return Err(PyValueError::new_err("Silero 概率数与帧数不符"));
+    }
+    Ok(crate::profile::detach(py, || {
+        const PAD: usize = 6400;
+        let limit = max_seconds * 16000.0 - FRAME as f64 - (2 * PAD) as f64;
+        let minimum = min_ms * 16.0;
+        let mut spans = Vec::new();
+        let mut begin = None;
+        let mut pause = None;
+        let mut longest = (0, 0);
+        for (i, bytes) in raw.chunks_exact(4).enumerate() {
+            let p = f32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            let now = i * FRAME;
+            if p >= 0.5 {
+                if let Some(end) = pause.take() {
+                    let gap = now - end;
+                    if gap > 1568 && gap > longest.1 {
+                        longest = (end, gap);
+                    }
+                }
+                if begin.is_none() {
+                    begin = Some(now);
+                    continue;
+                }
+            }
+            let Some(start) = begin else {
+                continue;
+            };
+            if (now - start) as f64 > limit {
+                if longest.1 == 0 {
+                    spans.push((start, now));
+                    begin = if pause.is_some() || f64::from(p) < silence_threshold {
+                        None
+                    } else {
+                        Some(now)
+                    };
+                    pause = None;
+                    continue;
+                }
+                spans.push((start, longest.0));
+                begin = Some(longest.0 + longest.1);
+                longest = (0, 0);
+                pause = None;
+            }
+            if f64::from(p) < silence_threshold {
+                let end = *pause.get_or_insert(now);
+                if now - end >= 32000 {
+                    if (end - start) as f64 > minimum {
+                        spans.push((start, end));
+                    }
+                    begin = None;
+                    pause = None;
+                    longest = (0, 0);
+                }
+            }
+        }
+        if let Some(start) = begin {
+            if (samples - start) as f64 > minimum {
+                spans.push((start, samples));
+            }
+        }
+        // 相邻区间各分一半可用间隙，奇数间隙保留一个样本。
+        let mut previous = 0;
+        for i in 0..spans.len() {
+            let next = spans
+                .get(i + 1)
+                .map_or(PAD, |s| ((s.0 - spans[i].1) / 2).min(PAD));
+            let (left, right) = &mut spans[i];
+            *left = left.saturating_sub(if i == 0 { PAD } else { previous });
+            *right = right.saturating_add(next).min(samples);
+            previous = next;
+        }
+        spans
+    }))
+}
+
+/// 单遍完成小端 PCM16 到本机字节序 float32 的转换和缩放。
+#[pyfunction]
+pub fn pcm16_float32<'py>(py: Python<'py>, raw: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+    if raw.len() % 2 != 0 || raw.len() > isize::MAX as usize / 2 {
+        return Err(PyValueError::new_err("无效的 PCM16 帧长度"));
+    }
+    PyBytes::new_with(py, raw.len() * 2, |output| {
+        crate::profile::detach(py, || {
+            for (src, dst) in raw.chunks_exact(2).zip(output.chunks_exact_mut(4)) {
+                let value = f32::from(i16::from_le_bytes([src[0], src[1]])) * (1.0 / 32768.0);
+                dst.copy_from_slice(&value.to_ne_bytes());
+            }
+        });
+        Ok(())
+    })
+}
+
 /// 审片波形单遍峰值分桶核：替代 Python `struct.unpack_from("<h", ...)` 双层循环。
 #[pyfunction]
 pub fn pcm16_waveform_peaks(py: Python<'_>, raw: &[u8], resolution: isize) -> PyResult<Vec<f64>> {
@@ -21,7 +155,7 @@ pub fn pcm16_waveform_peaks(py: Python<'_>, raw: &[u8], resolution: isize) -> Py
         return Ok(vec![0.0; resolution]);
     }
     let valid = &raw[..sample_count * 2];
-    let peaks = py.detach(|| {
+    let peaks = crate::profile::detach(py, || {
         let mut out = Vec::with_capacity(resolution);
         for i in 0..resolution {
             let start = (i * sample_count) / resolution;
@@ -145,7 +279,7 @@ impl PcmStreamAccumulator {
         let mut total_cnt = self.total_samples;
         let mut out_bytes = std::mem::take(&mut self.frame_rms_le_bytes);
 
-        py.detach(|| {
+        crate::profile::detach(py, || {
             let mut slice = chunk;
             if let Some(lo) = pending.take() {
                 let hi = slice[0];

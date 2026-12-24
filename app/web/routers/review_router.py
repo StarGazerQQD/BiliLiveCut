@@ -406,13 +406,13 @@ def get_review_audit(request: Request, limit: int = 100) -> dict:
 def get_review_data(request: Request, candidate_id: int) -> dict:
     """获取审片所需的完整数据:候选详情+转写+弹幕解释+评分曲线+前后上下文。"""
     from app.db.entities import (
-        Danmaku,
         FinalClip,
         HighlightCandidate,
         RawSegment,
         RecordingSession,
     )
     from app.db.session import get_session
+    from app.web.services.danmaku_statistics import review_danmaku_counts
     from app.web.services.source_identity import source_identities_for_sessions, unknown_source_identity
 
     with get_session() as db:
@@ -476,28 +476,10 @@ def get_review_data(request: Request, candidate_id: int) -> dict:
             if session:
                 query_start = ctx_start.replace(tzinfo=None) if ctx_start.tzinfo else ctx_start
                 query_end = ctx_end.replace(tzinfo=None) if ctx_end.tzinfo else ctx_end
-                danmaku_rows = db.exec(
-                    _sql_select(Danmaku.ts)
-                    .where(
-                        Danmaku.session_id == c.session_id,
-                        Danmaku.ts >= query_start,
-                        Danmaku.ts <= query_end,
-                        Danmaku.msg_type == "danmaku",
-                    )
-                    .order_by(Danmaku.ts.asc())
-                ).all()
-
                 bucket_s = 5
-                t0 = ctx_start
-                total_s = (ctx_end - ctx_start).total_seconds()
-                num_buckets = max(1, int(total_s / bucket_s))
-                counts = [0] * num_buckets
-                t0_ts = int(datetime_epoch(t0))
-                for ts in danmaku_rows:
-                    ts_ts = int(datetime_epoch(ts))
-                    idx = (ts_ts - t0_ts) // bucket_s
-                    if 0 <= idx < num_buckets:
-                        counts[idx] += 1
+                num_buckets = max(1, int((ctx_end - ctx_start).total_seconds() / bucket_s))
+                t0_ts = int(datetime_epoch(ctx_start))
+                counts = review_danmaku_counts(db, c.session_id, query_start, query_end, t0_ts, num_buckets, bucket_s)
                 for i, cnt in enumerate(counts):
                     danmaku_buckets.append(
                         {

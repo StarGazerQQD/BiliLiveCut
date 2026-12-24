@@ -2,16 +2,21 @@
 
 使用方式和参数以当前指南为准；历史更新描述当时行为，不作为旧配置或数据库可迁移的承诺。
 
-- [v0.2.0.4-Alpha 当前版本更新](../../CHANGELOG.md#v0204-alpha)
-- [v0.2.0.3-Alpha 更新回顾](../../CHANGELOG.md#v0203-alpha)
-- [v0.2.0.2-Alpha 更新及安全修复](../../CHANGELOG.md#v0202-alpha)
+- [v0.2.1-Alpha 当前版本更新](../../CHANGELOG.md#v021-alpha)
+- [v0.2.0.4-Alpha 更新回顾](../changelog/CHANGELOG_PRE_0.2.0.md#v0204-alpha)
+- [v0.2.0.3-Alpha 更新回顾](../changelog/CHANGELOG_PRE_0.2.0.md#v0203-alpha)
+- [v0.2.0.2-Alpha 更新及安全修复](../changelog/CHANGELOG_PRE_0.2.0.md#v0202-alpha)
 - [历史版本索引](../changelog/CHANGELOG_INDEX.md)按系列列出每个版本，点击文件名可阅读该系列的完整记录。
 - [第三方模型声明](../../packaging/portable/licenses/THIRD_PARTY_NOTICES.md)：模型与依赖的许可边界。
 
 项目采用 MIT License，第三方组件和模型分别适用自己的许可证。原生内核的第三方来源见[重复检测参考](../reference/repeat-cpu-kernel.md#第三方来源)。
 
+## v0.2.1-Alpha
+
+这次更新覆盖多房间词表、语音分段、热点分析、字幕和 Shotcut 工程导出。源码用户升级后请重新构建 Rust 扩展并在「运行状态」核对计算后端。[查看构建说明](../reference/native-acceleration.md#构建与诊断) · [查看性能复测](../reference/native-acceleration.md#性能复测)
+
 ## v0.2.0.1-Alpha
 
-[阅读完整更新日志](../../CHANGELOG.md#v0201-alpha) · [查看发布附件](https://github.com/StarGazerQQD/BiliLiveCut/releases/tag/v0.2.0.1-Alpha)
+[阅读完整更新日志](../changelog/CHANGELOG_PRE_0.2.0.md#v0201-alpha) · [查看发布附件](https://github.com/StarGazerQQD/BiliLiveCut/releases/tag/v0.2.0.1-Alpha)
 
 这一版修复了审片队列点击“下一页”仍停在第一页的问题。模型输出未通过校验时，可以分别查看采用版本和本次草稿，并在“校验问题”中查看重试结果。Windows Lite 和 Full 的新安装移除了 `orjson` 和 `aiofiles`，复用旧环境时请参阅[便携版依赖变更说明](../development/portable-dependencies.md)。

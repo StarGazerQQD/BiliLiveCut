@@ -402,6 +402,7 @@ def test_explicit_transcript_scope_checks_editor_revision_and_preserves_other_ro
         "现场正确名",
         aliases={"错名": "正确名"},
         scope="session",
+        learn_dictionary=False,
         expected_revision=row["revision"],
         reason="专名",
     )

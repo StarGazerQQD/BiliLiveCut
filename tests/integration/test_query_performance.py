@@ -277,6 +277,84 @@ def test_danmaku_overview_preserves_order_float_sum_and_missing_sources(
     assert "ORDER BY danmaku.id" in aggregates[0]
 
 
+def test_danmaku_page_counts_follow_writes_without_regrouping_floats(temp_db: None) -> None:
+    from app.web.services.danmaku_statistics import _page_counts
+
+    with get_session() as db:
+        rows = [
+            Danmaku(session_id=sid, room_id=1, value=weight) for weight in [1e16, 1.0, -1e16, 0.125] for sid in (2, 1)
+        ]
+        db.add_all(rows)
+        db.flush()
+        assert _page_counts(db, (1, 2, 3)) == {1: (4, 0.125), 2: (4, 0.125)}
+        rows[-1].value = 0.1
+        db.delete(rows[-2])
+        db.flush()
+        assert _page_counts(db, (1, 2)) == {1: (4, 0.1), 2: (3, 0.0)}
+        assert _page_counts(db, ()) == {}
+
+
+@pytest.mark.parametrize("year", [1969, 2026])
+def test_review_counts_preserve_utc_truncation_across_midnight_and_batches(temp_db: None, year: int) -> None:
+    from app.analysis.timeline import datetime_epoch
+    from app.web.services.danmaku_statistics import review_danmaku_counts
+
+    start = datetime(year, 12, 31, 23, 59, 55, 250000)
+    end = start + timedelta(seconds=11)
+    origin = int(datetime_epoch(start))
+    times = (
+        [start - timedelta(microseconds=1), start]
+        + [start + timedelta(microseconds=749999)] * 4097
+        + [
+            start + timedelta(microseconds=4749999),
+            start + timedelta(microseconds=4750000),
+            end,
+            end + timedelta(microseconds=1),
+        ]
+    )
+    expected = [0, 0]
+    for stamp in times:
+        idx = (int(datetime_epoch(stamp)) - origin) // 5
+        if start <= stamp <= end and 0 <= idx < len(expected):
+            expected[idx] += 1
+    with get_session() as db:
+        db.add_all([Danmaku(session_id=1, room_id=1, ts=t) for t in times])
+        db.add(Danmaku(session_id=1, room_id=1, ts=start, msg_type="gift"))
+        db.add(Danmaku(session_id=2, room_id=1, ts=start))
+        db.flush()
+        assert review_danmaku_counts(db, 1, start, end, origin, 2) == expected
+        assert review_danmaku_counts(db, 1, start, end, origin, 3) == [*expected, 1]
+
+
+def test_review_density_does_not_materialize_whole_window(temp_db: None) -> None:
+    import tracemalloc
+
+    from app.web.services.danmaku_statistics import review_danmaku_counts
+
+    start = datetime(2026, 1, 1)
+    end = start + timedelta(seconds=10)
+    origin = int(start.replace(tzinfo=UTC).timestamp())
+    with get_session() as db:
+        db.connection().exec_driver_sql(
+            """WITH RECURSIVE batches(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM batches WHERE n<256)
+               INSERT INTO danmaku(session_id, room_id, ts, msg_type, value)
+               SELECT 1,1,'2026-01-01 00:00:00.000001','danmaku',1 FROM batches a CROSS JOIN batches b"""
+        )
+        tracing = tracemalloc.is_tracing()
+        if not tracing:
+            tracemalloc.start()
+        try:
+            before = tracemalloc.get_traced_memory()[0]
+            tracemalloc.reset_peak()
+            counts = review_danmaku_counts(db, 1, start, end, origin, 2)
+            peak = tracemalloc.get_traced_memory()[1] - before
+        finally:
+            if not tracing:
+                tracemalloc.stop()
+        assert counts == [65536, 0]
+        assert peak < 7 * 1024 * 1024
+
+
 def _job(index: int) -> JobData:
     timestamp = (datetime(2026, 10, 25, tzinfo=UTC) + timedelta(seconds=index % 5)).isoformat()
     return JobData(

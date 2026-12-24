@@ -7,7 +7,7 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyFloat, PyInt, PyList, PyString};
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 /// 超过该状态数时自动回退为紧凑排序边二分转移，避免极端大词表预展开 256 宽表占用过多内存。
 const DENSE_DFA_MAX_STATES: usize = 2048;
@@ -84,6 +84,19 @@ pub struct ACAutomaton {
 }
 
 impl ACAutomaton {
+    pub(crate) fn for_emotions(tokens: &[String], rows: usize) -> Option<Self> {
+        // 空模式在 contains 中恒匹配，不能按自动机的空模式忽略规则处理。
+        if rows < 128 || tokens.len() < 4 || tokens.iter().any(String::is_empty) {
+            return None;
+        }
+        Some(Self::from_raw_patterns(
+            tokens
+                .iter()
+                .map(|s| (s.as_bytes().to_vec(), true))
+                .collect(),
+        ))
+    }
+
     fn from_raw_patterns(raw_patterns: Vec<(Vec<u8>, bool)>) -> Self {
         let mut nodes = vec![TrieBuildNode::new()];
         let mut patterns = Vec::with_capacity(raw_patterns.len());
@@ -247,9 +260,41 @@ impl ACAutomaton {
         false
     }
 
+    fn matches<'a>(&'a self, haystack: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
+        let mut state = 0;
+        haystack.iter().flat_map(move |&byte| {
+            state = if self.dense_goto.is_empty() {
+                self.sparse_step(state, byte)
+            } else {
+                self.dense_goto[(state << 8) | byte as usize] as usize
+            };
+            let (first, last) = self.output_ranges[state];
+            self.flat_outputs[first as usize..last as usize]
+                .iter()
+                .map(|&id| id as usize)
+        })
+    }
+
     fn search_into_pylist<'py>(&self, py: Python<'py>, haystack: &[u8]) -> PyResult<Py<PyList>> {
         let out = PyList::empty(py);
         if self.patterns.is_empty() || haystack.is_empty() {
+            return Ok(out.unbind());
+        }
+        if haystack.len() >= 4096 {
+            // 迭代器保留自动机状态和当前后缀位置，避免额外保存全部命中编号。
+            const BATCH: usize = 8192;
+            let mut matches = self.matches(haystack);
+            let mut ids = Vec::new();
+            loop {
+                ids.clear();
+                crate::profile::detach(py, || ids.extend(matches.by_ref().take(BATCH)));
+                for &id in &ids {
+                    out.append(self.patterns[id].to_pystring(py)?)?;
+                }
+                if ids.len() < BATCH {
+                    break;
+                }
+            }
             return Ok(out.unbind());
         }
         let mut state = 0usize;
@@ -312,6 +357,94 @@ fn as_text<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyString>> {
         .extract()?)
 }
 
+/// 按首次命中顺序返回不同词项的编号，避免为高频重复命中创建 Python 字符串。
+#[pyfunction]
+pub fn unique_keyword_ids(
+    py: Python<'_>,
+    matcher: &ACAutomaton,
+    text: &Bound<'_, PyString>,
+) -> PyResult<Vec<usize>> {
+    let (bytes, _) = pystring_utf8_bytes(text)?;
+    Ok(crate::profile::detach(py, || {
+        let mut seen = vec![false; matcher.patterns.len()];
+        let mut ids = Vec::new();
+        for id in matcher.matches(&bytes) {
+            if !seen[id] {
+                ids.push(id);
+                seen[id] = true;
+                if ids.len() == seen.len() {
+                    break;
+                }
+            }
+        }
+        ids
+    }))
+}
+
+/// 每轮只执行当前能命中的最优先规则，随后只在后续规则中重新匹配，保留级联语义。
+#[pyfunction]
+pub fn apply_ordered_aliases(
+    py: Python<'_>,
+    matcher: &ACAutomaton,
+    source: &str,
+    replacements: Vec<String>,
+) -> Option<(String, Vec<usize>)> {
+    // 大幅扩写时由原正则从头处理，避免将中间结果逐轮复制和扩容。
+    const MAX_BYTES: usize = 4 * 1024 * 1024;
+    if source.len() > MAX_BYTES || replacements.len() != matcher.patterns.len() {
+        return None;
+    }
+    crate::profile::detach(py, move || {
+        let mut text = String::new();
+        text.try_reserve_exact(source.len()).ok()?;
+        text.push_str(source);
+        let mut folded = String::new();
+        let mut applied = Vec::new();
+        let mut cursor = 0;
+        while cursor < matcher.patterns.len() {
+            // 这四个码点在 Python IGNORECASE 中可匹配 ASCII，但 UTF-8 字节长度不同。
+            if text.contains(['İ', 'ı', 'ſ', 'K']) {
+                return None;
+            }
+            folded.clear();
+            folded.try_reserve_exact(text.len()).ok()?;
+            folded.push_str(&text);
+            folded.make_ascii_lowercase();
+            let Some(id) = matcher
+                .matches(folded.as_bytes())
+                .filter(|&id| id >= cursor)
+                .min()
+            else {
+                break;
+            };
+            cursor = id + 1;
+            let pattern = std::str::from_utf8(&matcher.patterns[id].bytes).ok()?;
+            let mut size = text.len();
+            if replacements[id].len() > pattern.len() {
+                let growth = replacements[id].len() - pattern.len();
+                size = size.checked_add(growth.checked_mul(folded.matches(pattern).count())?)?;
+                if size > MAX_BYTES {
+                    return None;
+                }
+            }
+            let mut rewritten = String::new();
+            rewritten.try_reserve_exact(size).ok()?;
+            let mut start = 0;
+            for (index, _) in folded.match_indices(pattern) {
+                rewritten.push_str(&text[start..index]);
+                rewritten.push_str(&replacements[id]);
+                start = index + pattern.len();
+            }
+            rewritten.push_str(&text[start..]);
+            if rewritten != text {
+                applied.push(id);
+                text = rewritten;
+            }
+        }
+        Some((text, applied))
+    })
+}
+
 #[pyfunction]
 pub fn fast_ahocorasick_build(patterns: &Bound<'_, PyAny>) -> PyResult<ACAutomaton> {
     let mut raw = Vec::new();
@@ -322,7 +455,9 @@ pub fn fast_ahocorasick_build(patterns: &Bound<'_, PyAny>) -> PyResult<ACAutomat
             raw.push((bytes.into_owned(), valid));
         }
     }
-    Ok(ACAutomaton::from_raw_patterns(raw))
+    Ok(crate::profile::detach(patterns.py(), move || {
+        ACAutomaton::from_raw_patterns(raw)
+    }))
 }
 
 #[pyfunction]
@@ -348,7 +483,12 @@ pub fn fast_aho_has_match(automaton: &Bound<'_, PyAny>, text: &Bound<'_, PyAny>)
     let am = am_cell.borrow();
     let s = as_text(text)?;
     let (bytes, _) = pystring_utf8_bytes(&s)?;
-    Ok(am.has_match_bytes(&bytes))
+    let matcher: &ACAutomaton = &am;
+    Ok(if bytes.len() >= 4096 {
+        crate::profile::detach(text.py(), || matcher.has_match_bytes(&bytes))
+    } else {
+        matcher.has_match_bytes(&bytes)
+    })
 }
 
 #[pyfunction]
@@ -372,14 +512,18 @@ pub fn fast_meme_count(texts: &Bound<'_, PyAny>, memes: &Bound<'_, PyAny>) -> Py
         return Ok(0);
     }
     let mut count = 0usize;
+    let mut batch = Vec::with_capacity(512);
     for item in texts.try_iter()? {
         let s = as_text(&item?)?;
         let (bytes, _) = pystring_utf8_bytes(&s)?;
-        if am.has_match_bytes(&bytes) {
-            count += 1;
+        batch.push(bytes.into_owned());
+        if batch.len() == 512 {
+            count += crate::profile::detach(texts.py(), || {
+                batch.drain(..).filter(|b| am.has_match_bytes(b)).count()
+            });
         }
     }
-    Ok(count)
+    Ok(count + batch.iter().filter(|b| am.has_match_bytes(b)).count())
 }
 
 #[pyfunction]
@@ -395,6 +539,31 @@ pub fn danmaku_sentiment_statistics(
 
     // 快照所有元素引用，防止字符串子类 __hash__/__eq__ 回调期间篡改原列表。
     let snapshot = texts.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+    // 不可变内置字符串可直接借用缓冲区。子类仍需尊重 Python 的哈希与比较回调。
+    let plain: Option<Vec<&str>> = snapshot
+        .iter()
+        .map(|s| s.cast_exact::<PyString>().ok()?.to_str().ok())
+        .collect();
+    if let Some(plain) = plain {
+        let matcher: &ACAutomaton = &am;
+        return Ok(crate::profile::detach(py, move || {
+            let mut counts = HashMap::<&str, usize>::new();
+            for text in plain {
+                *counts.entry(text).or_default() += 1;
+            }
+            let (mut peak, mut exclamations, mut hits) = (0, 0, 0);
+            for (text, count) in counts {
+                peak = peak.max(count);
+                if text.contains('!') || text.contains('！') {
+                    exclamations += count;
+                }
+                if matcher.has_match_bytes(text.as_bytes()) {
+                    hits += count;
+                }
+            }
+            (peak, exclamations, hits)
+        }));
+    }
     let counts = PyDict::new(py);
     let mut max_dup = 0usize;
     let mut exclamations = 0usize;

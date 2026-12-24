@@ -6,7 +6,7 @@
 //! - `danmaku_center_weighted_rate`：零拷贝计算高光候选窗口中心分段线性加权弹幕速率。
 
 use crate::numeric_audio::{extract_f64_vec, finite_median_in_place};
-use crate::text_stats::extract_novelty_sets;
+use crate::text_stats::NoveltyInput;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PySequence, PyString};
@@ -199,28 +199,43 @@ pub type TriggeredTickRow = (
 pub fn detect_hotspot_ticks_soa(
     py: Python<'_>,
     valid_mask: Vec<u16>,
-    dm_count: Vec<f64>,
-    dm_users: Vec<f64>,
-    dm_rep: Vec<f64>,
-    dm_int: Vec<f64>,
-    dm_emo: Vec<f64>,
+    dm_count: &Bound<'_, PyAny>,
+    dm_users: &Bound<'_, PyAny>,
+    dm_rep: &Bound<'_, PyAny>,
+    dm_int: &Bound<'_, PyAny>,
+    dm_emo: &Bound<'_, PyAny>,
     rep_msg_ids: Vec<Vec<u32>>,
     msg_vocab_size: usize,
-    aud_mean: Vec<f64>,
-    aud_peak: Vec<f64>,
-    aud_chg: Vec<f64>,
-    aud_sil: Vec<f64>,
-    aud_loc: Vec<f64>,
-    sv_int: Vec<f64>,
+    aud_mean: &Bound<'_, PyAny>,
+    aud_peak: &Bound<'_, PyAny>,
+    aud_chg: &Bound<'_, PyAny>,
+    aud_sil: &Bound<'_, PyAny>,
+    aud_loc: &Bound<'_, PyAny>,
+    sv_int: &Bound<'_, PyAny>,
     asr_texts: &Bound<'_, PySequence>,
-    asr_kw: Vec<f64>,
-    asr_rate: Vec<f64>,
-    trend: Vec<f64>,
+    asr_kw: &Bound<'_, PyAny>,
+    asr_rate: &Bound<'_, PyAny>,
+    trend: &Bound<'_, PyAny>,
     baseline_count: usize,
     tick_count: usize,
     min_baseline_buckets: usize,
     detection_threshold: f64,
 ) -> PyResult<Vec<TriggeredTickRow>> {
+    use crate::numeric_audio::extract_f64_vec;
+    let dm_count = extract_f64_vec(py, dm_count)?;
+    let dm_users = extract_f64_vec(py, dm_users)?;
+    let dm_rep = extract_f64_vec(py, dm_rep)?;
+    let dm_int = extract_f64_vec(py, dm_int)?;
+    let dm_emo = extract_f64_vec(py, dm_emo)?;
+    let aud_mean = extract_f64_vec(py, aud_mean)?;
+    let aud_peak = extract_f64_vec(py, aud_peak)?;
+    let aud_chg = extract_f64_vec(py, aud_chg)?;
+    let aud_sil = extract_f64_vec(py, aud_sil)?;
+    let aud_loc = extract_f64_vec(py, aud_loc)?;
+    let sv_int = extract_f64_vec(py, sv_int)?;
+    let asr_kw = extract_f64_vec(py, asr_kw)?;
+    let asr_rate = extract_f64_vec(py, asr_rate)?;
+    let trend = extract_f64_vec(py, trend)?;
     let n = valid_mask.len();
     if tick_count == 0 {
         return Err(PyValueError::new_err("tick_count 必须大于 0"));
@@ -252,63 +267,40 @@ pub fn detect_hotspot_ticks_soa(
     let baseline_count = baseline_count.min(n);
     let tick_count = tick_count.min(n);
 
-    // 在进入无 GIL 数值扫描前，一次性将每桶 ASR 文本分词并映射为紧凑 u32 Token ID。
-    let mut lex_intern: HashMap<String, u32> = HashMap::new();
-    let mut ent_intern: HashMap<String, u32> = HashMap::new();
-    let mut bucket_lex_ids: Vec<Vec<u32>> = Vec::with_capacity(n);
-    let mut bucket_ent_ids: Vec<Vec<u32>> = Vec::with_capacity(n);
-    let mut asr_nonempty: Vec<bool> = Vec::with_capacity(n);
-
-    for i in 0..n {
-        if valid_mask[i] & BIT_ASR_TEXT == 0 {
-            bucket_lex_ids.push(Vec::new());
-            bucket_ent_ids.push(Vec::new());
-            asr_nonempty.push(false);
+    let mut inputs = Vec::with_capacity(n);
+    for &mask in &valid_mask[..n] {
+        if mask & BIT_ASR_TEXT == 0 {
+            inputs.push(NoveltyInput::default());
             continue;
         }
-        let item = asr_texts.get_item(i)?;
-        if item.is_none() {
-            bucket_lex_ids.push(Vec::new());
-            bucket_ent_ids.push(Vec::new());
-            asr_nonempty.push(false);
-            continue;
-        }
-        let py_s = item.extract::<Bound<'_, PyString>>()?;
-        let stripped = py_s
-            .call_method0("strip")?
-            .extract::<Bound<'_, PyString>>()?;
-        let is_nonempty = stripped.len()? > 0;
-        asr_nonempty.push(is_nonempty);
-        if !is_nonempty {
-            bucket_lex_ids.push(Vec::new());
-            bucket_ent_ids.push(Vec::new());
-            continue;
-        }
-        let (lex_set, ent_opt) = extract_novelty_sets(&stripped, true)?;
-        let ent_set = ent_opt.unwrap();
-
-        let mut l_ids = Vec::with_capacity(lex_set.len());
-        for tok in lex_set {
-            let next_id = lex_intern.len() as u32;
-            let id = *lex_intern.entry(tok).or_insert(next_id);
-            l_ids.push(id);
-        }
-        let mut e_ids = Vec::with_capacity(ent_set.len());
-        for tok in ent_set {
-            let next_id = ent_intern.len() as u32;
-            let id = *ent_intern.entry(tok).or_insert(next_id);
-            e_ids.push(id);
-        }
-        bucket_lex_ids.push(l_ids);
-        bucket_ent_ids.push(e_ids);
+        let item = asr_texts.get_item(inputs.len())?;
+        inputs.push(if item.is_none() {
+            NoveltyInput::default()
+        } else {
+            NoveltyInput::from_python(&item.extract::<Bound<'_, PyString>>()?)?
+        });
     }
 
-    let lex_vocab_len = lex_intern.len();
-    let ent_vocab_len = ent_intern.len();
-    drop(lex_intern);
-    drop(ent_intern);
-
-    let triggered = py.detach(move || {
+    let triggered = crate::profile::detach(py, move || {
+        let asr_nonempty: Vec<_> = inputs.iter().map(NoveltyInput::nonempty).collect();
+        // 先在当前批次借用词项切片编号，再释放词表和文本，仅保留滑窗需要的编号。
+        let encode = |entities| {
+            let mut ids = HashMap::new();
+            let mut buckets = Vec::with_capacity(n);
+            for input in &inputs {
+                let tokens = input.tokens(entities);
+                let mut row = Vec::with_capacity(tokens.len());
+                for token in tokens {
+                    let next = ids.len() as u32;
+                    row.push(*ids.entry(token).or_insert(next));
+                }
+                buckets.push(row);
+            }
+            (buckets, ids.len())
+        };
+        let (bucket_lex_ids, lex_vocab_len) = encode(false);
+        let (bucket_ent_ids, ent_vocab_len) = encode(true);
+        drop(inputs);
         let mut out: Vec<TriggeredTickRow> = Vec::new();
         let mut lex_stamps = TokenStampTable::new(lex_vocab_len);
         let mut ent_stamps = TokenStampTable::new(ent_vocab_len);
@@ -697,7 +689,7 @@ pub fn danmaku_center_weighted_rate(
     if size == 0 {
         return Ok(0.0);
     }
-    let rate = py.detach(move || {
+    let rate = crate::profile::detach(py, move || {
         let mut weighted_sum = 0.0;
         let span = peak_weight - 1.0;
         for i in 0..size {

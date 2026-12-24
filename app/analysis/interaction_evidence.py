@@ -9,6 +9,7 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel
 
+from app.accelerators.dispatcher import archive_receipts
 from app.analysis.knowledge import stable_id
 from app.analysis.source_history import SourceRevision
 from app.analysis.transcript_windows import extract_transcript_window, full_text_precision
@@ -107,7 +108,6 @@ def _event(row: ArchiveRecord) -> Interaction | None:
     parsed = parse_stream_message(raw)
     data = raw.get("data")
     payload = data if isinstance(data, dict) else {}
-    clock = bilibili_clock(raw)
     if isinstance(parsed, DanmakuMessage):
         item = Interaction(
             id="",
@@ -145,6 +145,7 @@ def _event(row: ArchiveRecord) -> Interaction | None:
         )
     else:
         return None
+    clock = bilibili_clock(raw)
     item.occurred = clock.occurred_at if clock else None
     return item
 
@@ -154,13 +155,17 @@ def archive_events(sid: int, origin: str, room: tuple[str, str] | None) -> dict[
     stream, boundary = open_archive_snapshot(sid)
     result: dict[str, Interaction] = {}
     first_by_id: dict[tuple[EventKind, str], str] = {}
+    batch: list[Interaction] = []
+    batch_bytes = 0
     with stream:
         header = ArchiveHeader.model_validate_json(stream.readline(65536))
         if room != (header.platform, header.source_id):
             raise ValueError("弹幕档案与所登记的直播间不一致")
         number = 0
-        while stream.tell() < boundary:
-            line = stream.readline(min(boundary - stream.tell(), 4 * 1024 * 1024 + 1))
+        remaining = boundary - stream.tell()
+        while remaining > 0:
+            line = stream.readline(min(remaining, 4 * 1024 * 1024 + 1))
+            remaining -= len(line)
             if not line.endswith(b"\n"):
                 raise ValueError("弹幕原档记录过长或不完整")
             number += 1
@@ -175,21 +180,45 @@ def archive_events(sid: int, origin: str, room: tuple[str, str] | None) -> dict[
             event = _event(row)
             if event is None:
                 continue
-            signature = stable_id(event.kind, event.uid or "", event.text, str(event.occurred or ""))
-            if event.upstream:
-                key = stable_id(origin, event.kind, event.upstream, signature)
-                first = first_by_id.setdefault((event.kind, event.upstream), key)
-                event.identity = "platform" if first == key else "conflict"
-                if first != key:
-                    result[first].identity = "conflict"
-                if key in result:
-                    result[key].receipts += 1
-                    continue
-            else:
-                key = stable_id(origin, "observation", str(number), signature, row.received_at.isoformat())
-            event.id, event.received, event.record = key, row.received_at, number
-            result[key] = event
+            event.received, event.record = row.received_at, number
+            batch.append(event)
+            batch_bytes += len(line)
+            if len(batch) >= 256 or batch_bytes >= 4 * 1024 * 1024:
+                _merge_observations(batch, origin, result, first_by_id)
+                batch.clear()
+                batch_bytes = 0
+        if batch:
+            _merge_observations(batch, origin, result, first_by_id)
     return result
+
+
+def _merge_observations(
+    batch: list[Interaction],
+    origin: str,
+    result: dict[str, Interaction],
+    first_by_id: dict[tuple[EventKind, str], str],
+) -> None:
+    """先合并批内重投，再按持久化签名跨批次判定冲突。"""
+    signatures = [(e.kind, e.upstream or "", e.uid or "", e.text, str(e.occurred or "")) for e in batch]
+    positions = archive_receipts(signatures) if any(e.upstream for e in batch) else ((i, 1) for i in range(len(batch)))
+    for index, count in positions:
+        event = batch[index]
+        kind, _, uid, text, occurred = signatures[index]
+        signature = stable_id(kind, uid, text, occurred)
+        if event.upstream:
+            key = stable_id(origin, event.kind, event.upstream, signature)
+            first = first_by_id.setdefault((event.kind, event.upstream), key)
+            event.identity = "platform" if first == key else "conflict"
+            if first != key:
+                result[first].identity = "conflict"
+            if key in result:
+                result[key].receipts += count
+                continue
+        else:
+            assert event.received is not None and event.record is not None
+            key = stable_id(origin, "observation", str(event.record), signature, event.received.isoformat())
+        event.id, event.receipts = key, count
+        result[key] = event
 
 
 def speech_events(

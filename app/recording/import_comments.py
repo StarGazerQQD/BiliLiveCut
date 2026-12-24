@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.accelerators.dispatcher import normalize_comment_batch
 from app.core.http_limits import MAX_COMMENT_BYTES
 
 MAX_EVENTS = 300_000
@@ -18,7 +19,7 @@ _MAX_XML_DEPTH = 32
 COMMENT_SUFFIXES = {".xml", ".json", ".srt", ".ass"}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CommentEvent:
     """已校验的媒体相对时间与纯文本，不把字幕冒充 ASR 结果。"""
 
@@ -187,18 +188,46 @@ def preprocess_comments(path: Path, duration_s: float, *, offset_s: float = 0.0)
     text = _decode(data).replace("\r\n", "\n").replace("\r", "\n")
     parser = {".xml": _xml, ".json": _json, ".srt": _srt, ".ass": _ass}[path.suffix.lower()]
     rows = parser(text)
+    del text, data
     if len(rows) > MAX_EVENTS:
         raise ValueError(f"弹幕最多允许 {MAX_EVENTS} 条事件")
     events: list[CommentEvent] = []
     empty = outside = 0
-    for index, (start, end, content, user) in enumerate(rows, 1):
+    for first in range(0, len(rows), 1024):
+        batch = rows[first : first + 1024]
+        normalized = normalize_comment_batch(batch, duration_s, offset_s)
+        if normalized is None:
+            result = _normalize_rows(batch, first, duration_s, offset_s)
+            events.extend(result.events)
+            empty += result.empty_count
+            outside += result.outside_count
+        else:
+            accepted, skipped, excluded = normalized
+            events.extend(CommentEvent(*event) for event in accepted)
+            empty += skipped
+            outside += excluded
+    if outside and not events:
+        raise ValueError("所有非空事件均在视频时间范围外，请检查时间偏移或所选文件")
+    events.sort(key=lambda event: event.offset_s)
+    return CommentReport(events, empty, outside)
+
+
+def _normalize_rows(
+    rows: list[tuple[object, object, object, object]], first: int, duration_s: float, offset_s: float
+) -> CommentReport:
+    events: list[CommentEvent] = []
+    empty = outside = 0
+    for index, (start, end, content, user) in enumerate(rows, first + 1):
         try:
             point = _seconds(start)
             if end is not None and _seconds(end) < point:
                 raise ValueError("结束时间早于开始时间")
             if not isinstance(content, str) or (user is not None and not isinstance(user, str)):
                 raise ValueError("文本和用户必须是字符串")
-            content = html.unescape(re.sub(r"<[^>]*>", "", content))
+            if "<" in content:
+                content = re.sub(r"<[^>]*>", "", content)
+            if "&" in content:
+                content = html.unescape(content)
             content = " ".join(content.split())
             if len(content) > 4000 or (user is not None and len(user) > 200):
                 raise ValueError("单条文本不能超过 4000 字符，用户名不能超过 200 字符")
@@ -211,7 +240,4 @@ def preprocess_comments(path: Path, duration_s: float, *, offset_s: float = 0.0)
             outside += 1
         else:
             events.append(CommentEvent(point, content, user.strip() or None if user else None))
-    if outside and not events:
-        raise ValueError("所有非空事件均在视频时间范围外，请检查时间偏移或所选文件")
-    events.sort(key=lambda event: event.offset_s)
     return CommentReport(events, empty, outside)

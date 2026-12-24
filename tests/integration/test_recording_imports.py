@@ -175,6 +175,20 @@ def test_real_media_import_is_atomic_idempotent_and_aligned(temp_db: None, monke
         assert all(task.stage == "queued_for_analysis" for task in db.exec(select(SegmentTask)).all())
 
 
+def test_bulk_import_keeps_defaults_and_equal_timestamp_order(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    from app.db.entities import DanmakuType
+
+    import_id = _ready_import(monkeypatch)
+    path = upload_path(get_import(import_id), "comments")
+    path.write_text("<i>" + "".join(f'<d p="1">{i}</d>' for i in range(1001)) + "</i>", encoding="utf-8")
+    prepare_import(JobContext(import_id, threading.Event()), import_id)
+    with get_session() as db:
+        rows = db.exec(select(Danmaku).order_by(Danmaku.id)).all()
+        assert [row.content for row in rows] == [str(i) for i in range(1001)]
+        assert all(row.msg_type == DanmakuType.DANMAKU and row.value == 1.0 for row in rows)
+        assert len({row.ts for row in rows}) == 1
+
+
 def test_no_comments_is_unavailable_evidence(temp_db: None, monkeypatch: MonkeyPatch) -> None:
     from app.analysis.hotspot_detector import build_segment_signal_buckets
 

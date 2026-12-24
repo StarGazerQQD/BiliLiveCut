@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, cast
 import numpy as np
 from loguru import logger
 
-from app.accelerators.dispatcher import pcm16_statistics
+from app.accelerators.dispatcher import pcm16_float32, pcm16_statistics
 from app.core import resource_governor
 from app.core.config import settings
 from app.core.execution import resource_scope
@@ -67,10 +67,36 @@ def pcm16_buffer(raw: bytes | bytearray, evidence: AudioEvidence, source_path: s
     """将已校验的单声道 PCM 转为各本地引擎共用的只读样本。"""
     if evidence.sample_rate != _ASR_SAMPLE_RATE or not raw or len(raw) != evidence.sample_count * 2:
         raise ValueError("ASR PCM 长度或采样率与音频信息不符")
-    samples = np.frombuffer(raw, dtype="<i2").astype(np.float32)
-    samples *= np.float32(1.0 / 32768.0)
+    samples = np.multiply(np.frombuffer(raw, dtype="<i2"), np.float32(1 / 32768), dtype=np.float32)
     samples.flags.writeable = False
     return NormalizedAudioBuffer(samples=samples, evidence=evidence, source_path=source_path)
+
+
+def pcm16_frame_buffer(frames: Iterator[bytes], evidence: AudioEvidence, source_path: str) -> NormalizedAudioBuffer:
+    """按收到的帧逐段归一化，避免同时持有整段原始采样和浮点数组。"""
+    count = evidence.sample_count
+    if evidence.sample_rate != _ASR_SAMPLE_RATE or type(count) is not int or count <= 0:
+        raise ValueError("ASR PCM 长度或采样率与音频信息不符")
+    # 常规分段只分配一次。超过一小时的声明按实收长度增长，避免由畸形头部触发巨额预分配。
+    samples = np.empty(count, dtype=np.float32) if count <= 3600 * _ASR_SAMPLE_RATE else None
+    growing = bytearray()
+    offset = 0
+    for frame in frames:
+        end = offset + len(frame) // 2
+        if not frame or end > count:
+            raise ValueError("ASR PCM 帧长度与音频信息不符")
+        converted = pcm16_float32(frame)
+        if samples is None:
+            growing.extend(converted)
+        else:
+            samples[offset:end] = np.frombuffer(converted, dtype=np.float32)
+        offset = end
+    if offset != count:
+        raise ValueError("ASR PCM 帧不完整")
+    if samples is None:
+        samples = np.frombuffer(memoryview(growing).toreadonly(), dtype=np.float32)
+    samples.flags.writeable = False
+    return NormalizedAudioBuffer(samples, evidence, source_path)
 
 
 def decode_asr_audio_in_memory(

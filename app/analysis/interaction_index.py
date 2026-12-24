@@ -15,6 +15,7 @@ from app.analysis.interaction_evidence import EventKind, Interaction, archive_ev
 from app.analysis.knowledge import KnowledgeConflict, MissingKnowledgeScope, scope_for, stable_id
 from app.analysis.session_coverage import session_asr_coverage
 from app.analysis.source_history import REVISION_PREFIX, ensure_history, source_address
+from app.analysis.timeline import datetime_epoch
 from app.db.entities import (
     AppSetting,
     Danmaku,
@@ -429,6 +430,25 @@ _ACTIVE_JOIN = """ FROM interaction_members m
    WHERE m.session_id = :sid AND m.active = 1
      AND (e.kind != 'speech' OR EXISTS (
           SELECT 1 FROM current_audio a WHERE a.sid = :sid AND a.rev = e.revision)) """
+
+
+def timeline_markers(db: Session, sid: int, lag: float) -> Iterator[tuple[float, str]] | None:
+    """读取当前场次已发布的非语音标记，仅在只有接收时间时扣除弹幕延迟。"""
+    if current_index(db, sid) is None:
+        return None
+    rows = db.connection().execute(
+        text("""
+        SELECT e.stamp, coalesce(nullif(e.body_text, ''),e.kind),
+               CASE WHEN :lag=0 THEN 0
+                    WHEN json_extract(e.record_json,'$.event.media_offset_at') IS NULL
+                     AND json_extract(e.record_json,'$.event.occurred') IS NULL THEN :lag ELSE 0 END
+          FROM interaction_members m JOIN interaction_events e
+            ON e.session_id=m.session_id AND e.event_id=m.event_id AND e.digest=m.digest
+         WHERE m.session_id=:sid AND m.active=1 AND e.kind!='speech' AND e.stamp!=''
+    """),
+        {"sid": sid, "lag": lag},
+    )
+    return ((datetime_epoch(datetime.fromisoformat(stamp)) - delay, body) for stamp, body, delay in rows)
 
 
 def active_records(db: Session, sid: int, kind: EventKind | None = None) -> Iterator[EventRecord]:

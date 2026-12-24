@@ -79,6 +79,18 @@ def test_scroll_reuse_checks_entry_and_catch_up_on_rounded_ass_timeline(
         assert [line.rsplit("}", 1)[-1] for line in ass.splitlines() if line.startswith("Dialogue:")] == visible
 
 
+def test_ass_flat_rows_keep_empty_boundaries_fullwidth_punctuation_and_rare_characters() -> None:
+    rows = [None, "", "白\u3000\u3000空", "🦢\ud800𝄞", None, "\u202e", "结尾"]
+    rows.extend(f"左{chr(cp)}右" for cp in (*range(0x3000, 0x3040), *range(0xFF01, 0xFF61)))
+    offsets = array("d", (4.0 * i for i in range(len(rows))))
+    args = (offsets, rows, 800.0, 1920, 1080, "top", 38, 12, "ff8800", 0.75, 6.0, 120)
+    expected = reference.render_danmaku_ass_content(*args)
+    assert expected is not None
+    assert expected.count("Dialogue:") == len(rows) - 4
+    assert dispatcher.render_danmaku_ass_content(*args) == expected
+    assert dispatcher.render_danmaku_ass_content(*args) == expected
+
+
 def test_render_danmaku_ass_content_parity_across_modes_and_unicode_controls() -> None:
     rng = random.Random(202605)
     offsets = array("d")

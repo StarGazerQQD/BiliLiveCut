@@ -111,20 +111,21 @@ def _send_request(connection: Connection, request: dict[str, Any], report: Calla
 
 
 def _read_pcm(connection: Connection, request: dict[str, Any], emit: Callable[..., None]) -> NormalizedAudioBuffer:
-    from app.analysis.transcription.audio_normalization import AudioEvidence, pcm16_buffer
+    from app.analysis.transcription.audio_normalization import AudioEvidence, pcm16_frame_buffer
 
     evidence = AudioEvidence(**request["audio_evidence"])
-    remaining = evidence.sample_count * 2
-    raw = bytearray()
-    while remaining > 0:
-        size = min(remaining, _PCM_FRAME_BYTES)
-        emit("ready_for_pcm", offset=len(raw), size=size)
-        frame = connection.recv_bytes(maxlength=size)
-        if len(frame) != size:
-            raise ValueError("ASR PCM 帧不完整")
-        raw.extend(frame)
-        remaining -= size
-    return pcm16_buffer(raw, evidence, request["audio_path"])
+
+    def frames() -> Iterator[bytes]:
+        total = evidence.sample_count * 2
+        for offset in range(0, total, _PCM_FRAME_BYTES):
+            size = min(total - offset, _PCM_FRAME_BYTES)
+            emit("ready_for_pcm", offset=offset, size=size)
+            frame = connection.recv_bytes(maxlength=size)
+            if len(frame) != size:
+                raise ValueError("ASR PCM 帧不完整")
+            yield frame
+
+    return pcm16_frame_buffer(frames(), evidence, request["audio_path"])
 
 
 def _receive(connection: Connection) -> dict[str, Any]:

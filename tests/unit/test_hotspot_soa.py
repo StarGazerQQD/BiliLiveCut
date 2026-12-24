@@ -99,6 +99,14 @@ def _oop_reference_detect(detector: HotspotDetector, session_id: int, buckets: l
     return detector._merge_detections(session_id, detections)
 
 
+def test_float_columns_support_lists_and_strided_big_endian_views() -> None:
+    cols = _pack_signal_buckets_soa(_build_mixed_buckets(81))
+    assert isinstance(cols[1], array) and cols[1].typecode == "d"
+    expected = dispatcher.detect_hotspot_ticks_soa(*cols, 9, 2, 3, 0.45)
+    for values in [list(cols[1]), np.asarray(cols[1][::-1], dtype=">f8")[::-1]]:
+        assert dispatcher.detect_hotspot_ticks_soa(cols[0], values, *cols[2:], 9, 2, 3, 0.45) == expected
+
+
 def test_soa_hotspot_kernel_matches_python_fallback_and_oop_reference() -> None:
     cfg = HotspotDetectorConfig(
         bucket_s=10.0,

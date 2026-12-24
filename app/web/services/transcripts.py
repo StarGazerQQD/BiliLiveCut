@@ -60,6 +60,15 @@ _SOURCE_EXPORT_LOCKS_GUARD = threading.Lock()
 _GMT8 = timezone(timedelta(hours=8), name="GMT+8")
 
 
+def _correction_target(db: Session, transcript_id: int, expected_revision: str | None) -> Transcript:
+    transcript = db.get(Transcript, transcript_id)
+    if transcript is None:
+        raise TranscriptNotFoundError("转写不存在")
+    if expected_revision is not None and expected_revision != _editing_revision(transcript):
+        raise TranscriptRetranscribeConflict("转写已更新，请核对最新原文后再提交；校正草稿仍保留")
+    return transcript
+
+
 def correct_transcript(
     transcript_id: int,
     corrected_text: str,
@@ -81,12 +90,25 @@ def correct_transcript(
 
     from app.analysis.source_history import append_revision, correction_sources, ensure_history, remember_hint_sources
 
+    if scope is not None and not expected_revision:
+        raise ValueError("请先读取当前转写版本后再提交校正")
+    source: tuple[int, str] | None = None
+    learned: dict[str, str] = {}
+    if scope in {"session", "creator"} or (scope is None and learn_dictionary):
+        # 比较长文本前释放读连接。写入时重新读取，防止覆盖计算期间的并发校正。
+        with get_session() as reader:
+            snapshot = _correction_target(reader, transcript_id, expected_revision)
+            source = snapshot.segment_id, snapshot.final_text
+            if expected_revision is None:
+                expected_revision = _editing_revision(snapshot)
+        learned = {**derive_aliases_from_correction(source[1], corrected), **(aliases or {})}
+
     with get_session() as db:
         if db.get_bind().dialect.name == "sqlite":
             db.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        transcript = db.get(Transcript, transcript_id)
-        if transcript is None:
-            raise TranscriptNotFoundError("转写不存在")
+        transcript = _correction_target(db, transcript_id, expected_revision)
+        if source is not None and source != (transcript.segment_id, transcript.final_text):
+            raise TranscriptRetranscribeConflict("转写原文或关联片段已更新，请核对后再提交；校正草稿仍保留")
         segment = db.get(RawSegment, transcript.segment_id)
         if segment is None:
             raise TranscriptNotFoundError("转写对应的原始片段不存在")
@@ -94,17 +116,9 @@ def correct_transcript(
 
         session = db.get(RecordingSession, segment.session_id)
         room = db.get(LiveRoom, session.room_id) if session is not None else None
-        if scope is not None and not expected_revision:
-            raise ValueError("请先读取当前转写版本后再提交校正")
-        if expected_revision is not None and expected_revision != _editing_revision(transcript):
-            raise TranscriptRetranscribeConflict("转写已更新，请核对最新原文后再提交；校正草稿仍保留")
         ensure_history(db, transcript)
         roots = correction_sources(db, segment, source_message_ids or [])
         original = transcript.final_text
-        inferred = derive_aliases_from_correction(original, corrected)
-        learned = {**inferred, **(aliases or {})}
-        if scope == "segment" or (scope is None and not learn_dictionary):
-            learned = {}
         if scope is None and room is not None and learned:
             from app.analysis.room_config import learn_room_aliases
 

@@ -1,0 +1,137 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import math
+import platform
+import random
+import sys
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from pathlib import Path
+from threading import Barrier
+from time import perf_counter_ns
+
+import psutil
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from app.accelerators import dispatcher as native  # noqa: E402
+from app.accelerators.python_fallback import speedups, speedups_round2  # noqa: E402
+
+Case = tuple[Callable[[], object], object]
+
+
+def _percentiles(samples: list[int]) -> dict[str, float]:
+    ordered = sorted(samples)
+    return {f"p{p}_ms": ordered[math.ceil(len(ordered) * p / 100) - 1] / 1e6 for p in (50, 95, 99)}
+
+
+def _peak_rss() -> int:
+    if sys.platform == "win32":
+        return psutil.Process().memory_info().peak_wset
+    import resource
+
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak if sys.platform == "darwin" else peak * 1024
+
+
+def _case(name: str, room: int) -> Case:
+    rng = random.Random(room)
+    if name == "pcm":
+        raw = rng.randbytes(262144)
+        return partial(native.pcm16_statistics, raw), speedups_round2.pcm16_statistics(raw)
+    words = tuple(f"{room:02x}{rng.getrandbits(40):010x}" for _ in range(1524))
+    text = "测试".join(words[::97])
+    return partial(native.fast_match_keywords, text, words), speedups.fast_match_keywords(text, words)
+
+
+def _run(cases: list[Case], count: int, barrier: Barrier) -> tuple[list[int], int | None]:
+    profile = native.require_native_backend()._profile_detach if native.get_backend() == "Rust" else None
+    samples: list[int] = []
+    barrier.wait(timeout=30)
+    if profile:
+        profile(True)
+    try:
+        for index in range(count):
+            call, expected = cases[index % len(cases)]
+            start = perf_counter_ns()
+            actual = call()
+            samples.append(perf_counter_ns() - start)
+            if actual != expected:
+                raise ValueError(f"房间索引 {index % len(cases)} 的输出与 Python 参考值不一致")
+    finally:
+        detached = profile(False) if profile else None
+    return samples, detached
+
+
+def _cache_counts() -> tuple[int, int]:
+    counters = [native._keyword_automaton.cache_info(), native._large_keyword_automaton.cache_info()]
+    return sum(x.hits for x in counters), sum(x.misses for x in counters)
+
+
+async def measure(name: str, rooms: int, workers: int, count: int) -> dict[str, object]:
+    """预热真实分派路径后测量调用分布、独立工作线程的让行时间与事件循环延迟。"""
+    if not 1 <= workers <= rooms <= 16 or count < max(100, rooms):
+        raise ValueError("需要 1 至 16 个房间，线程数不超过房间数，每线程至少 100 次调用")
+    initial = psutil.Process().memory_info().rss
+    cases = [_case(name, room) for room in range(rooms)]
+    for call, expected in cases:
+        if call() != expected:
+            raise ValueError("预热输出与 Python 参考值不一致")
+    hits, misses = _cache_counts()
+    delays: list[int] = []
+    barrier = Barrier(workers)
+    loop = asyncio.get_running_loop()
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        start = perf_counter_ns()
+        pending = asyncio.gather(
+            *(loop.run_in_executor(pool, _run, cases[i::workers], count, barrier) for i in range(workers))
+        )
+        while not pending.done():
+            deadline = perf_counter_ns() + 1_000_000
+            await asyncio.sleep(0.001)
+            delays.append(max(0, perf_counter_ns() - deadline))
+        results = await pending
+        elapsed = perf_counter_ns() - start
+    end_hits, end_misses = _cache_counts()
+    samples = [value for batch, _ in results for value in batch]
+    detached = sum(value for _, value in results if value is not None) if results[0][1] is not None else None
+    return {
+        "case": name,
+        "rooms": rooms,
+        "workers": workers,
+        "calls": len(samples),
+        "backend": native.get_backend(),
+        "python": platform.python_version(),
+        "cpu": platform.processor(),
+        "rss_before_bytes": initial,
+        "peak_rss_bytes": _peak_rss(),
+        "elapsed_ms": elapsed / 1e6,
+        "latency": _percentiles(samples),
+        "detached_ns": detached,
+        "detached_ratio": detached / sum(samples) if detached is not None else None,
+        "heartbeat_samples": len(delays),
+        "loop_delay": _percentiles(delays) if delays else None,
+        "cache_hits": end_hits - hits,
+        "cache_misses": end_misses - misses,
+    }
+
+
+def main() -> None:
+    """每个进程仅运行一个工况，防止上一轮缓存和历史内存峰值影响本次测量。"""
+    parser = argparse.ArgumentParser(description=main.__doc__)
+    parser.add_argument("case", choices=("pcm", "keywords"))
+    parser.add_argument("--rooms", type=int, default=4)
+    parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--count", type=int, default=1000)
+    args = parser.parse_args()
+    print(json.dumps(asyncio.run(measure(args.case, args.rooms, args.workers, args.count)), ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

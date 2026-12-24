@@ -18,19 +18,22 @@
 
 use pyo3::prelude::*;
 use rayon::prelude::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 mod audio_stream;
+mod buckets;
 mod danmaku_ass;
 mod hotspot_soa;
 mod image_metrics;
 mod numeric_audio;
+mod profile;
 mod repeat;
 mod text_match;
 mod text_stats;
+mod words;
 
 // ── 有界并行线程池控制 (主机资源避让与动态节流接口) ──────────────────
 
@@ -149,29 +152,31 @@ fn get_native_max_threads() -> usize {
 // ── 字符 bigram 提取 ────────────────────────────────────────────
 
 /// 提取中文字符级 bigram (与 Python `fast_char_bigrams` 等价的 Rust 实现)。
-fn char_bigrams(text: &str) -> HashMap<u64, f64> {
-    // Python 的单字符快速路径保留 ASCII 空白；多字符输入才过滤空白。
-    if text.len() == 1 {
-        return HashMap::from([(((u64::from(text.as_bytes()[0]) + 1) << 21), 1.0)]);
+fn char_bigrams(text: &str) -> Vec<(u64, f64)> {
+    // Python 对单个 ASCII 字符保留空白，多字符输入才过滤空白。
+    let mut chars = text
+        .chars()
+        .filter(|&ch| text.len() == 1 || ch > ' ')
+        .map(|ch| u64::from(ch) + 1);
+    let Some(mut previous) = chars.next() else {
+        return Vec::new();
+    };
+    let mut keys = Vec::with_capacity(chars.size_hint().1.unwrap_or(0).min(4096));
+    for current in chars {
+        keys.push((previous << 21) | current);
+        previous = current;
     }
-    let chars: Vec<char> = text.chars().filter(|ch| *ch > ' ').collect();
-    if chars.is_empty() {
-        return HashMap::new();
+    if keys.is_empty() {
+        return vec![(previous << 21, 1.0)];
     }
-    if chars.len() == 1 {
-        return HashMap::from([(((u64::from(chars[0]) + 1) << 21), 1.0)]);
-    }
-    let mut bigrams: HashMap<u64, f64> = HashMap::with_capacity(chars.len() - 1);
-    for w in chars.windows(2) {
-        // 两个码点各占 21 位；低位零保留给单字符，避免字符串分配且保持无歧义。
-        let bg = ((u64::from(w[0]) + 1) << 21) | (u64::from(w[1]) + 1);
-        *bigrams.entry(bg).or_insert(0.0) += 1.0;
-    }
-    bigrams
+    keys.sort_unstable();
+    keys.chunk_by(|a, b| a == b)
+        .map(|run| (run[0], run.len() as f64))
+        .collect()
 }
 
-/// 在频率表上直接累加 TF-IDF 余弦，避免每对候选分配两张加权字典。
-fn weighted_cosine(a: &HashMap<u64, f64>, b: &HashMap<u64, f64>) -> f64 {
+/// 两个有序频率表只扫描一次，各自的独有项也计入范数。
+fn weighted_cosine(mut a: &[(u64, f64)], mut b: &[(u64, f64)]) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
@@ -179,33 +184,59 @@ fn weighted_cosine(a: &HashMap<u64, f64>, b: &HashMap<u64, f64>) -> f64 {
     let shared = (1.0 + total_docs / 2.0).ln();
     let unique = (1.0 + total_docs / 1.5).ln();
     let (mut dot, mut na, mut nb) = (0.0, 0.0, 0.0);
-    for (key, &count) in a {
-        if let Some(&other) = b.get(key) {
-            let va = count * shared;
-            dot += va * (other * shared);
-            na += va * va;
-        } else {
-            let va = count * unique;
-            na += va * va;
+    while let (Some(&(ka, ca)), Some(&(kb, cb))) = (a.first(), b.first()) {
+        match ka.cmp(&kb) {
+            std::cmp::Ordering::Equal => {
+                let (va, vb) = (ca * shared, cb * shared);
+                dot += va * vb;
+                na += va * va;
+                nb += vb * vb;
+                a = &a[1..];
+                b = &b[1..];
+            }
+            std::cmp::Ordering::Less => {
+                na += (ca * unique).powi(2);
+                a = &a[1..];
+            }
+            std::cmp::Ordering::Greater => {
+                nb += (cb * unique).powi(2);
+                b = &b[1..];
+            }
         }
     }
-    for (key, &count) in b {
-        let vb = count * if a.contains_key(key) { shared } else { unique };
-        nb += vb * vb;
+    for &(_, count) in a {
+        na += (count * unique).powi(2);
     }
-    if na == 0.0 || nb == 0.0 {
-        0.0
-    } else {
-        (dot / (na.sqrt() * nb.sqrt())).min(1.0)
+    for &(_, count) in b {
+        nb += (count * unique).powi(2);
     }
+    (dot / (na.sqrt() * nb.sqrt())).min(1.0)
+}
+
+/// 在同一批候选中复用源文本频率表，每次只保留一个目标的频率表。
+#[pyfunction]
+fn text_similarity_many(py: Python<'_>, source: String, targets: Vec<String>) -> Vec<f64> {
+    crate::profile::detach(py, move || {
+        let source = char_bigrams(&source);
+        targets
+            .into_iter()
+            .map(|target| weighted_cosine(&source, &char_bigrams(&target)))
+            .collect()
+    })
 }
 
 /// 使用每个候选预先构建的关键词集合。
-fn keyword_jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
+fn keyword_jaccard(a: &[usize], b: &[usize]) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
-    let inter = a.intersection(b).count();
+    let (mut i, mut j, mut inter) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        let (left, right) = (a[i], b[j]);
+        inter += usize::from(left == right);
+        i += usize::from(left <= right);
+        j += usize::from(left >= right);
+    }
     inter as f64 / (a.len() + b.len() - inter) as f64
 }
 
@@ -230,11 +261,16 @@ fn time_proximity(ta: Option<i64>, tb: Option<i64>) -> f64 {
 /// 将非负相似度精确舍入到四位小数，与 Python round 的二进制输入、偶数舍入一致。
 /// 使用 u128 保留乘 10000 后的全部位，避免浮点乘法先舍入改变半值判断。
 pub(crate) fn round_similarity(score: f64) -> f64 {
+    f64::from(similarity_units(score)) / 10000.0
+}
+
+/// 相似度和波形幅度均在 0 到 1 之间，万分位值可无损存入 u16。
+fn similarity_units(score: f64) -> u16 {
     let bits = score.to_bits();
     let exponent = ((bits >> 52) & 0x7ff) as i32;
     let shift = 1075 - exponent;
     if shift >= 128 {
-        return 0.0;
+        return 0;
     }
     let mantissa = (bits & ((1u64 << 52) - 1)) | (1u64 << 52);
     let scaled = u128::from(mantissa) * 10000;
@@ -244,38 +280,51 @@ pub(crate) fn round_similarity(score: f64) -> f64 {
     if remainder > halfway || (remainder == halfway && rounded & 1 != 0) {
         rounded += 1;
     }
-    rounded as f64 / 10000.0
+    rounded as u16
 }
 
 // ── 单对相似度 ──────────────────────────────────────────────────
 
-/// 计算两个候选事件的全维度综合相似度。
-fn pairwise_sim(
-    t_a: &str,
-    bg_a: &HashMap<u64, f64>,
-    kw_a: &HashSet<String>,
-    ts_a: Option<i64>,
-    t_b: &str,
-    bg_b: &HashMap<u64, f64>,
-    kw_b: &HashSet<String>,
-    ts_b: Option<i64>,
-) -> f64 {
-    // 文本相似度 (TF-IDF 余弦)
-    let sim_text = if !t_a.is_empty() && !t_b.is_empty() && !bg_a.is_empty() && !bg_b.is_empty() {
-        weighted_cosine(bg_a, bg_b)
-    } else {
-        0.0
-    };
+struct Candidate {
+    bigrams: Vec<(u64, f64)>,
+    keywords: Vec<usize>,
+    timestamp: Option<i64>,
+}
 
-    // 关键词重叠
-    let sim_kw = keyword_jaccard(kw_a, kw_b);
+fn prepare_candidates(
+    texts: &[String],
+    keywords: Vec<Vec<String>>,
+    timestamps: &[Option<i64>],
+) -> Vec<Candidate> {
+    let mut ids = HashMap::new();
+    texts
+        .iter()
+        .zip(keywords)
+        .zip(timestamps)
+        .map(|((text, words), &timestamp)| {
+            let mut keywords: Vec<_> = words
+                .into_iter()
+                .map(|word| {
+                    let next = ids.len();
+                    *ids.entry(word).or_insert(next)
+                })
+                .collect();
+            keywords.sort_unstable();
+            keywords.dedup();
+            Candidate {
+                bigrams: char_bigrams(text),
+                keywords,
+                timestamp,
+            }
+        })
+        .collect()
+}
 
-    // 时间接近度
-    let time_sim = time_proximity(ts_a, ts_b);
-
-    let score = sim_text * 0.55 + sim_kw * 0.25 + time_sim * 0.20;
-    // round to 4 decimal places (match Python `round(score, 4)`)
-    round_similarity(score)
+fn pairwise_sim(a: &Candidate, b: &Candidate) -> u16 {
+    let text = weighted_cosine(&a.bigrams, &b.bigrams);
+    let keywords = keyword_jaccard(&a.keywords, &b.keywords);
+    let time = time_proximity(a.timestamp, b.timestamp);
+    similarity_units(text * 0.55 + keywords * 0.25 + time * 0.20)
 }
 
 // ── PyO3 入口 ────────────────────────────────────────────────────
@@ -300,10 +349,10 @@ fn cluster_similarity_matrix(
         ));
     }
 
-    py.detach(move || similarity_matrix(&texts, keywords, &timestamps))
+    profile::detach(py, move || similarity_matrix(&texts, keywords, &timestamps))
 }
 
-/// 计算和消费矩阵均留在 Rust 内，避免为聚类创建 N² 个 Python 浮点对象。
+/// 显式请求矩阵时仍填充上下三角，以兼容读取整行的调用方。
 fn similarity_matrix(
     texts: &[String],
     keywords: Vec<Vec<String>>,
@@ -315,25 +364,12 @@ fn similarity_matrix(
         return Ok(vec![vec![0.0; n]; n]);
     }
 
-    let bigrams: Vec<HashMap<u64, f64>> = texts.iter().map(|t| char_bigrams(t)).collect();
-    let keywords: Vec<HashSet<String>> = keywords
-        .into_iter()
-        .map(|v| v.into_iter().collect())
-        .collect();
+    let candidates = prepare_candidates(texts, keywords, timestamps);
     let mut matrix = vec![vec![0.0; n]; n];
     let compute = |(i, row): (usize, &mut Vec<f64>)| {
         row[i] = 1.0;
         for (j, value) in row.iter_mut().enumerate().skip(i + 1) {
-            *value = pairwise_sim(
-                &texts[i],
-                &bigrams[i],
-                &keywords[i],
-                timestamps[i],
-                &texts[j],
-                &bigrams[j],
-                &keywords[j],
-                timestamps[j],
-            );
+            *value = f64::from(pairwise_sim(&candidates[i], &candidates[j])) / 10000.0;
         }
     };
     // 更轻的成对运算提高并行分界，单线程限流或小矩阵直接串行执行避免线程唤醒开销。
@@ -371,9 +407,48 @@ fn cluster_candidate_groups(
             "threshold must be finite",
         ));
     }
-    py.detach(move || {
-        let matrix = similarity_matrix(&texts, keywords, &timestamps)?;
-        Ok(group_matrix(&matrix, threshold))
+    profile::detach(py, move || {
+        let n = texts.len();
+        if n < 2 {
+            return Ok(Vec::new());
+        }
+        let candidates = prepare_candidates(&texts, keywords, &timestamps);
+        let mut offsets = Vec::with_capacity(n);
+        let mut count = 0usize;
+        for i in 0..n {
+            offsets.push(count);
+            count = count
+                .checked_add(n - i - 1)
+                .ok_or_else(|| pyo3::exceptions::PyMemoryError::new_err("cluster size overflow"))?;
+        }
+        let mut scores = Vec::new();
+        scores
+            .try_reserve_exact(count)
+            .map_err(|e| pyo3::exceptions::PyMemoryError::new_err(e.to_string()))?;
+        scores.resize(count, 0u16);
+        // 按对数均分工作量。每块只定位一次起始行，遇到行尾再移到下一行。
+        const BLOCK: usize = 2048;
+        let fill = |(index, block): (usize, &mut [u16])| {
+            let start = index * BLOCK;
+            let mut i = offsets.partition_point(|&offset| offset <= start) - 1;
+            let mut j = i + 1 + (start - offsets[i]);
+            for score in block {
+                *score = pairwise_sim(&candidates[i], &candidates[j]);
+                j += 1;
+                if j == n {
+                    i += 1;
+                    j = i + 1;
+                }
+            }
+        };
+        if let Some(pool) = native_pool(n >= 128)? {
+            pool.install(|| scores.par_chunks_mut(BLOCK).enumerate().for_each(fill));
+        } else {
+            scores.chunks_mut(BLOCK).enumerate().for_each(fill);
+        }
+        Ok(group_by_score(n, threshold, |i, j| {
+            f64::from(scores[offsets[i] + (j - i - 1)]) / 10000.0
+        }))
     })
 }
 
@@ -384,8 +459,20 @@ fn cluster_candidate_groups(
 /// :returns: (复读率, 情绪强度, 高情绪命中率, 高频代表消息)。
 #[pyfunction]
 fn danmaku_text_features(
+    py: Python<'_>,
     texts: Vec<String>,
     high_emotion_tokens: Vec<String>,
+) -> (f64, f64, f64, Vec<String>) {
+    profile::detach(py, move || {
+        let matcher = text_match::ACAutomaton::for_emotions(&high_emotion_tokens, texts.len());
+        summarize_messages(&texts, &high_emotion_tokens, matcher.as_ref())
+    })
+}
+
+fn summarize_messages(
+    texts: &[String],
+    high_emotion_tokens: &[String],
+    matcher: Option<&text_match::ACAutomaton>,
 ) -> (f64, f64, f64, Vec<String>) {
     if texts.is_empty() {
         return (0.0, 0.0, 0.0, Vec::new());
@@ -397,12 +484,17 @@ fn danmaku_text_features(
     for (index, text) in texts.iter().enumerate() {
         let entry = counts.entry(text.as_str()).or_insert((0, index));
         entry.0 += 1;
+    }
+    for (&text, &(count, _)) in &counts {
         if text.contains('!') || text.contains('！') || text.contains('?') || text.contains('？')
         {
-            punctuation_hits += 1;
+            punctuation_hits += count;
         }
-        if high_emotion_tokens.iter().any(|token| text.contains(token)) {
-            emotion_hits += 1;
+        if matcher.map_or_else(
+            || high_emotion_tokens.iter().any(|token| text.contains(token)),
+            |ac| ac.has_match_bytes(text.as_bytes()),
+        ) {
+            emotion_hits += count;
         }
     }
 
@@ -469,15 +561,20 @@ fn cluster_groups(
             "cluster matrix must be square and finite; threshold must be finite",
         ));
     }
-    Ok(py.detach(move || group_matrix(&matrix, threshold)))
+    Ok(profile::detach(py, move || {
+        group_by_score(n, threshold, |i, j| matrix[i][j])
+    }))
 }
 
-fn group_matrix(matrix: &[Vec<f64>], threshold: f64) -> Vec<(usize, Vec<usize>, f64)> {
-    let n = matrix.len();
+fn group_by_score(
+    n: usize,
+    threshold: f64,
+    score: impl Fn(usize, usize) -> f64,
+) -> Vec<(usize, Vec<usize>, f64)> {
     let mut parent: Vec<usize> = (0..n).collect();
-    for (i, row) in matrix.iter().enumerate() {
-        for (j, &similarity) in row.iter().enumerate().skip(i + 1) {
-            if similarity >= threshold {
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if score(i, j) >= threshold {
                 let a = find_root(&mut parent, i);
                 let b = find_root(&mut parent, j);
                 if a != b {
@@ -502,7 +599,7 @@ fn group_matrix(matrix: &[Vec<f64>], threshold: f64) -> Vec<(usize, Vec<usize>, 
         let mut count = 0usize;
         for (position, &a) in members.iter().enumerate() {
             for &b in &members[position + 1..] {
-                total += matrix[a][b];
+                total += score(a, b);
                 count += 1;
             }
         }
@@ -516,10 +613,18 @@ fn group_matrix(matrix: &[Vec<f64>], threshold: f64) -> Vec<(usize, Vec<usize>, 
 #[pymodule(gil_used = true)]
 fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Python ABI 与业务接口独立演进。修改不兼容的参数或返回值时同步递增。
-    m.add("BLC_API_VERSION", 2)?;
+    m.add("BLC_API_VERSION", 3)?;
+    m.add_function(wrap_pyfunction!(profile::_profile_detach, m)?)?;
     m.add_class::<text_match::ACAutomaton>()?;
     m.add_class::<audio_stream::PcmStreamAccumulator>()?;
+    m.add_class::<words::WordTimelineIndex>()?;
+    m.add_class::<numeric_audio::OrderedWeightSum>()?;
+    m.add_function(wrap_pyfunction!(numeric_audio::review_second_runs, m)?)?;
+    m.add_function(wrap_pyfunction!(words::join_word_tokens, m)?)?;
     m.add_function(wrap_pyfunction!(audio_stream::pcm16_waveform_peaks, m)?)?;
+    m.add_function(wrap_pyfunction!(audio_stream::pcm16_float32, m)?)?;
+    m.add_function(wrap_pyfunction!(audio_stream::silero_block, m)?)?;
+    m.add_function(wrap_pyfunction!(audio_stream::silero_spans, m)?)?;
     m.add_function(wrap_pyfunction!(image_metrics::grayscale_frame_metrics, m)?)?;
     m.add_function(wrap_pyfunction!(
         image_metrics::batch_grayscale_frame_metrics,
@@ -539,6 +644,8 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m
     )?)?;
     m.add_function(wrap_pyfunction!(text_match::fast_ahocorasick_build, m)?)?;
+    m.add_function(wrap_pyfunction!(text_match::apply_ordered_aliases, m)?)?;
+    m.add_function(wrap_pyfunction!(text_match::unique_keyword_ids, m)?)?;
     m.add_function(wrap_pyfunction!(text_match::fast_ahocorasick_search, m)?)?;
     m.add_function(wrap_pyfunction!(text_match::fast_aho_has_match, m)?)?;
     m.add_function(wrap_pyfunction!(text_match::fast_match_keywords, m)?)?;
@@ -550,21 +657,39 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m
     )?)?;
     m.add_function(wrap_pyfunction!(repeat::consecutive_repeat_details, m)?)?;
+    m.add_function(wrap_pyfunction!(repeat::asr_quality_statistics, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::pcm16_statistics, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::interval_conflicts, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::audio_bucket_indices, m)?)?;
+    m.add_function(wrap_pyfunction!(buckets::bucket_audio_features, m)?)?;
+    m.add_function(wrap_pyfunction!(buckets::bucket_danmaku_features, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::audio_peak_offsets, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::find_silence_ranges, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::robust_relative_uplift, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::danmaku_baseline_rate, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::group_srt_blocks, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        numeric_audio::render_shotcut_project_assets,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(numeric_audio::group_subtitle_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        numeric_audio::render_styled_subtitle_events,
+        m
+    )?)?;
     m.add_function(wrap_pyfunction!(text_stats::normalize_asr_text, m)?)?;
     m.add_function(wrap_pyfunction!(text_stats::normalize_asr_with_indexes, m)?)?;
     m.add_function(wrap_pyfunction!(text_stats::novelty_features, m)?)?;
+    m.add_function(wrap_pyfunction!(text_stats::normalize_comment_batch, m)?)?;
+    m.add_function(wrap_pyfunction!(text_stats::archive_receipts, m)?)?;
     m.add_function(wrap_pyfunction!(text_stats::novelty_from_features, m)?)?;
     m.add_function(wrap_pyfunction!(text_stats::text_novelty, m)?)?;
     m.add_function(wrap_pyfunction!(
         text_stats::representative_danmaku_statistics,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
+        text_stats::representative_danmaku_choices,
         m
     )?)?;
     m.add_function(wrap_pyfunction!(text_stats::review_text_statistics, m)?)?;
@@ -572,6 +697,7 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(danmaku_text_features, m)?)?;
     m.add_function(wrap_pyfunction!(cluster_groups, m)?)?;
     m.add_function(wrap_pyfunction!(cluster_candidate_groups, m)?)?;
+    m.add_function(wrap_pyfunction!(text_similarity_many, m)?)?;
     m.add_function(wrap_pyfunction!(set_native_max_threads, m)?)?;
     m.add_function(wrap_pyfunction!(get_native_max_threads, m)?)?;
     Ok(())

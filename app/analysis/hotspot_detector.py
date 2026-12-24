@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import re
+from array import array
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -13,12 +14,11 @@ from typing import TYPE_CHECKING, cast
 
 import numpy as np
 from loguru import logger
-from numpy.typing import NDArray
 from sqlmodel import Session, select
 
 from app.accelerators.dispatcher import (
-    audio_bucket_indices,
-    danmaku_text_features,
+    bucket_audio_features,
+    bucket_danmaku_features,
     detect_hotspot_ticks_soa,
     robust_relative_uplift,
     text_novelty,
@@ -32,6 +32,7 @@ from app.analysis.transcription.timing import stored_sentences
 from app.core.config import settings
 from app.db.entities import Danmaku, DanmakuType, LiveRoom, RawSegment, RecordingSession, Transcript
 from app.db.session import get_session
+from app.trends.store import SegmentTrends
 
 if TYPE_CHECKING:
     from app.analysis.audio import AudioFeatures
@@ -249,50 +250,39 @@ def _pack_signal_buckets_soa(
     buckets: Sequence[SignalBucket],
 ) -> tuple[
     list[int],
-    list[float],
-    list[float],
-    list[float],
-    list[float],
-    list[float],
+    array[float],
+    array[float],
+    array[float],
+    array[float],
+    array[float],
     list[list[int]],
     int,
-    list[float],
-    list[float],
-    list[float],
-    list[float],
-    list[float],
-    list[float],
+    array[float],
+    array[float],
+    array[float],
+    array[float],
+    array[float],
+    array[float],
     list[str | None],
-    list[float],
-    list[float],
-    list[float],
+    array[float],
+    array[float],
+    array[float],
 ]:
     """将 ``SignalBucket`` 序列打包为面向过程 SoA 连续列与紧凑整数消息 ID。"""
     n = len(buckets)
     valid_mask = [0] * n
-    dm_count = [0.0] * n
-    dm_users = [0.0] * n
-    dm_rep = [0.0] * n
-    dm_int = [0.0] * n
-    dm_emo = [0.0] * n
+    dm_count, dm_users, dm_rep, dm_int, dm_emo = (array("d", [0.0]) * n for _ in range(5))
     rep_msg_ids: list[list[int]] = [[] for _ in range(n)]
     msg_intern: dict[str, int] = {}
-    aud_mean = [0.0] * n
-    aud_peak = [0.0] * n
-    aud_chg = [0.0] * n
-    aud_sil = [0.0] * n
-    aud_loc = [0.0] * n
-    sv_int = [0.0] * n
+    aud_mean, aud_peak, aud_chg, aud_sil, aud_loc, sv_int = (array("d", [0.0]) * n for _ in range(6))
     asr_texts: list[str | None] = [None] * n
-    asr_kw = [0.0] * n
-    asr_rate = [0.0] * n
-    trend = [0.0] * n
+    asr_kw, asr_rate, trend = (array("d", [0.0]) * n for _ in range(3))
 
     for idx, b in enumerate(buckets):
         mask = 0
         if b.danmaku_count is not None:
             mask |= _BIT_DM_COUNT
-            dm_count[idx] = float(b.danmaku_count)
+            dm_count[idx] = b.danmaku_count
             if b.representative_messages:
                 ids: list[int] = []
                 for msg in b.representative_messages:
@@ -304,46 +294,46 @@ def _pack_signal_buckets_soa(
                 rep_msg_ids[idx] = ids
         if b.danmaku_unique_users is not None:
             mask |= _BIT_DM_USERS
-            dm_users[idx] = float(b.danmaku_unique_users)
+            dm_users[idx] = b.danmaku_unique_users
         if b.danmaku_repetition is not None:
             mask |= _BIT_DM_REP
-            dm_rep[idx] = float(b.danmaku_repetition)
+            dm_rep[idx] = b.danmaku_repetition
         if b.danmaku_intensity is not None:
             mask |= _BIT_DM_INT
-            dm_int[idx] = float(b.danmaku_intensity)
+            dm_int[idx] = b.danmaku_intensity
         if b.danmaku_high_emotion is not None:
             mask |= _BIT_DM_EMO
-            dm_emo[idx] = float(b.danmaku_high_emotion)
+            dm_emo[idx] = b.danmaku_high_emotion
         if b.audio_rms_mean is not None:
             mask |= _BIT_AUD_MEAN
-            aud_mean[idx] = float(b.audio_rms_mean)
+            aud_mean[idx] = b.audio_rms_mean
         if b.audio_rms_peak is not None:
             mask |= _BIT_AUD_PEAK
-            aud_peak[idx] = float(b.audio_rms_peak)
+            aud_peak[idx] = b.audio_rms_peak
         if b.audio_energy_change is not None:
             mask |= _BIT_AUD_CHG
-            aud_chg[idx] = float(b.audio_energy_change)
+            aud_chg[idx] = b.audio_energy_change
         if b.audio_silence_ratio is not None:
             mask |= _BIT_AUD_SIL
-            aud_sil[idx] = float(b.audio_silence_ratio)
+            aud_sil[idx] = b.audio_silence_ratio
         if b.audio_local_peak is not None:
             mask |= _BIT_AUD_LOC
-            aud_loc[idx] = float(b.audio_local_peak)
+            aud_loc[idx] = b.audio_local_peak
         if b.sensevoice_intensity is not None:
             mask |= _BIT_SV_INT
-            sv_int[idx] = float(b.sensevoice_intensity)
+            sv_int[idx] = b.sensevoice_intensity
         if b.asr_text is not None:
             mask |= _BIT_ASR_TEXT
             asr_texts[idx] = b.asr_text
         if b.asr_keyword_score is not None:
             mask |= _BIT_ASR_KW
-            asr_kw[idx] = float(b.asr_keyword_score)
+            asr_kw[idx] = b.asr_keyword_score
         if b.asr_speech_rate is not None:
             mask |= _BIT_ASR_RATE
-            asr_rate[idx] = float(b.asr_speech_rate)
+            asr_rate[idx] = b.asr_speech_rate
         if b.trend_score is not None:
             mask |= _BIT_TREND
-            trend[idx] = float(b.trend_score)
+            trend[idx] = b.trend_score
         valid_mask[idx] = mask
 
     return (
@@ -614,6 +604,7 @@ def _segment_signal_buckets(
     _fill_audio(builders, audio_features, duration_s, cfg.bucket_s)
     _fill_transcript(builders, transcript, duration_s, cfg.bucket_s)
     _fill_sensevoice(builders, transcript, duration_s, cfg.bucket_s)
+    trends = SegmentTrends(settings.trend_match_days) if settings.trend_enabled else None
 
     buckets: list[SignalBucket] = []
     previous_audio_mean: float | None = None
@@ -627,6 +618,7 @@ def _segment_signal_buckets(
             previous_audio_mean=previous_audio_mean,
             keywords=keywords,
             aliases=aliases,
+            trends=trends,
         )
         previous_audio_mean = bucket.audio_rms_mean
         buckets.append(bucket)
@@ -657,10 +649,8 @@ class _BucketBuilder:
 
     def __init__(self) -> None:
         self.danmaku_available = False
-        self.danmaku_total = 0
-        self.danmaku_users: set[str] = set()
-        self.danmaku_texts: list[str] = []
-        self.audio_values: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None
+        self.danmaku_features: tuple[int, int, float, float, float, tuple[str, ...]] = (0, 0, 0.0, 0.0, 0.0, ())
+        self.audio_features: tuple[float, float, float, float, float] | None = None
         self.asr_tokens: list[dict[str, object]] = []
         self.speech_units = 0.0
         self.sensevoice_available = False
@@ -674,26 +664,11 @@ class _BucketBuilder:
         previous_audio_mean: float | None,
         aliases: dict[str, str] | None = None,
         keywords: Sequence[str] = (),
+        trends: SegmentTrends | None = None,
     ) -> SignalBucket:
         """冻结为只读信号桶并计算桶内派生特征。"""
-        count = self.danmaku_total
-        repetition, intensity, high_emotion, messages = danmaku_text_features(
-            self.danmaku_texts,
-            _HIGH_EMOTION_TOKENS,
-        )
-        audio_mean: float | None = None
-        audio_peak: float | None = None
-        silence_ratio: float | None = None
-        local_peak: float | None = None
-        peak_offset_s: float | None = None
-        if self.audio_values is not None:
-            offsets, values = self.audio_values
-            audio_mean = float(np.mean(values))
-            peak_index = int(np.argmax(values))
-            audio_peak = float(values[peak_index])
-            peak_offset_s = float(offsets[peak_index])
-            silence_ratio = float(np.mean(values < 0.15))
-            local_peak = max(0.0, audio_peak - float(np.median(values)))
+        count, users, repetition, intensity, high_emotion, messages = self.danmaku_features
+        audio_mean, audio_peak, peak_offset_s, silence_ratio, local_peak = self.audio_features or (None,) * 5
         energy_change = (
             abs(audio_mean - previous_audio_mean)
             if audio_mean is not None and previous_audio_mean is not None
@@ -712,13 +687,13 @@ class _BucketBuilder:
         if settings.trend_enabled and asr_text:
             from app.analysis.highlight import _trend_score
 
-            trend_score, matched = _trend_score(asr_text)
+            trend_score, matched = _trend_score(asr_text, trends.score if trends else None)
             trend_terms = tuple(matched)
         return SignalBucket(
             start_ts=start_ts,
             end_ts=end_ts,
             danmaku_count=count if self.danmaku_available else None,
-            danmaku_unique_users=len(self.danmaku_users) if self.danmaku_available else None,
+            danmaku_unique_users=users if self.danmaku_available else None,
             danmaku_repetition=repetition if self.danmaku_available else None,
             danmaku_intensity=intensity if self.danmaku_available else None,
             danmaku_high_emotion=high_emotion if self.danmaku_available else None,
@@ -750,17 +725,12 @@ def _fill_danmaku(
 ) -> None:
     lag_s = settings.danmaku_event_lag_s if lag_s is None else lag_s
     start_epoch = datetime_epoch(start_ts)
-    for row in rows:
-        offset_s = datetime_epoch(row.ts) - lag_s - start_epoch
-        index = _bucket_index(offset_s, duration_s, bucket_s, len(builders))
-        if index is None:
-            continue
-        builders[index].danmaku_total += 1
-        content = re.sub(r"\s+", " ", row.content or "").strip()
-        if content:
-            builders[index].danmaku_texts.append(content)
-        if row.user:
-            builders[index].danmaku_users.add(row.user)
+    if not rows:
+        return
+    inputs = [(datetime_epoch(row.ts) - lag_s - start_epoch, row.user or "", row.content or "") for row in rows]
+    stats = bucket_danmaku_features(inputs, _HIGH_EMOTION_TOKENS, duration_s, bucket_s, len(builders))
+    for builder, features in zip(builders, stats, strict=True):
+        builder.danmaku_features = features
 
 
 def _fill_audio(
@@ -771,14 +741,9 @@ def _fill_audio(
 ) -> None:
     if features is None or features.rms.size == 0 or features.times.size == 0:
         return
-    size = min(features.rms.size, features.times.size)
-    times = np.asarray(features.times[:size], dtype=np.float64)
-    values = np.asarray(features.rms[:size], dtype=np.float64)
-    for builder, indexes in zip(
-        builders, audio_bucket_indices(times, duration_s, bucket_s, len(builders)), strict=True
-    ):
-        if indexes:
-            builder.audio_values = (times[indexes], values[indexes])
+    stats = bucket_audio_features(features.times, features.rms, duration_s, bucket_s, len(builders))
+    for builder, row in zip(builders, stats, strict=True):
+        builder.audio_features = row
 
 
 def _fill_transcript(

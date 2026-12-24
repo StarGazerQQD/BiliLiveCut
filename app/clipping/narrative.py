@@ -10,9 +10,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlmodel import Session, select
 
 from app.accelerators.dispatcher import group_subtitle_rows
-from app.analysis.interaction_index import active_records, current_index
+from app.analysis.interaction_index import timeline_markers
 from app.analysis.timeline import datetime_epoch
-from app.analysis.transcript_windows import extract_transcript_window
+from app.analysis.transcript_windows import TranscriptWindowCache, extract_transcript_window
 from app.analysis.transcription.timing import stored_sentences
 from app.clipping.approved_sources import for_render, subtitle_rows
 from app.clipping.subtitles import break_settings, default_template
@@ -177,6 +177,7 @@ def _captions(
     at: int,
     length: int,
     settings: tuple[int, int, int, int],
+    word_cache: TranscriptWindowCache,
 ) -> list[TimelineCue]:
     duration = raw.duration_s
     if not duration and raw.end_ts and raw.start_ts:
@@ -189,6 +190,7 @@ def _captions(
         start_s=left_s,
         end_s=right_s,
         duration_s=duration,
+        word_cache=word_cache,
         sentences=stored_sentences(t.auxiliary_json),
     )
     rows = [(s["start"], s["end"], s["text"]) for s in window.sentences]
@@ -220,27 +222,19 @@ def compile_timeline(
     """按同一展示帧率解析预览与导出，缺失区间仍占据原选时长。"""
     _, candidate, event = context(db, sid, cid)
     maps = session_maps(db, {r.session_id for r in draft.ranges})
+    word_cache = TranscriptWindowCache()
     view = NarrativeView(draft=draft)
     paths: dict[int, Path] = {}
     captions: dict[int, Transcript | None] = {}
     settings = break_settings(default_template(db))
     markers: dict[int, list[tuple[int, str]]] = {}
     for source_sid, media in maps.items():
-        points = []
-        if current_index(db, source_sid) is None:
+        points = timeline_markers(db, source_sid, media.lag)
+        if points is None:
             view.unindexed_sessions.append(source_sid)
+            markers[source_sid] = []
         else:
-            for record in active_records(db, source_sid):
-                msg = record.event
-                if msg.kind == "speech":
-                    continue
-                pos = msg.media_offset_at or msg.occurred
-                stamp = (
-                    datetime_epoch(pos) if pos else datetime_epoch(msg.received) - media.lag if msg.received else None
-                )
-                if stamp is not None:
-                    points.append((round((stamp - media.origin) * US), msg.text or msg.kind))
-        markers[source_sid] = sorted(points)
+            markers[source_sid] = sorted((round((stamp - media.origin) * US), text) for stamp, text in points)
     for index, r in enumerate(draft.ranges):
         media = maps.get(r.session_id)
         at = view.frames
@@ -297,7 +291,17 @@ def compile_timeline(
                 t = approved.get(seg.id) if approved is not None else captions.get(seg.id)
                 if t and span.source_start_s is not None and span.source_end_s is not None:
                     view.cues.extend(
-                        _captions(t, seg, span.source_start_s, span.source_end_s, clock_us, begin, length, settings)
+                        _captions(
+                            t,
+                            seg,
+                            span.source_start_s,
+                            span.source_end_s,
+                            clock_us,
+                            begin,
+                            length,
+                            settings,
+                            word_cache,
+                        )
                     )
             view.pieces.append(
                 TimelinePiece(

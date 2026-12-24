@@ -9,10 +9,10 @@ from typing import Literal
 from pydantic import AwareDatetime, BaseModel
 from sqlmodel import Session, select
 
+from app.accelerators.dispatcher import text_similarity_many
 from app.analysis.interaction_evidence import Interaction
 from app.analysis.interaction_index import EDGE, EventHit, active_records, edge_id, index_state, lookup
 from app.analysis.knowledge import KnowledgeConflict
-from app.analysis.topic_cluster import text_similarity
 from app.db.entities import InteractionEdgeRow
 from app.db.session import get_session
 
@@ -154,7 +154,11 @@ _REFERENCE = re.compile(r"(SC|留言|订单|消息)\s*[#＃]\s*([A-Za-z0-9_-]+)"
 _NAMESPACES = {"sc": "sc", "留言": "chat", "消息": "chat", "订单": "gift"}
 
 
-def _suggest(a: Interaction, b: Interaction, *, same_session: bool) -> tuple[Relation, Strength, str] | None:
+_Match = tuple[Relation, Strength, str]
+_TOPIC_MIN = 0.55
+
+
+def _suggest(a: Interaction, b: Interaction, *, same_session: bool) -> _Match | Literal["compare"] | None:
     first, second = a.media_offset_at or a.occurred or a.received, b.occurred or b.received
     if first is None or second is None or (b.until or second) < first:
         return None
@@ -186,14 +190,14 @@ def _suggest(a: Interaction, b: Interaction, *, same_session: bool) -> tuple[Rel
         return "reply", strength, "回应提到同类消息编号"
     if len(a.text.strip()) >= 5 and a.text.strip() in b.text:
         return "reply", "possible", "回应包含原句，需核对说话对象"
-    if len(a.text.strip()) >= 4 and len(b.text.strip()) >= 4 and text_similarity(a.text, b.text) >= 0.55:
-        return "reply", "topic", "仅文本主题相似"
+    if len(a.text.strip()) >= 4 and len(b.text.strip()) >= 4:
+        return "compare"
     return None
 
 
 def suggest(sid: int, eid: str, target_sid: int) -> list[Edge]:
     """只比较编辑选择的另一场或本场，不将同名不同主播的记录自动串联。"""
-    matches = []
+    matches: list[tuple[EventHit, _Match]] = []
     with get_session() as db:
         selected = lookup(db, sid, eid)
         if not selected.record.active:
@@ -204,15 +208,30 @@ def suggest(sid: int, eid: str, target_sid: int) -> list[Edge]:
         source = selected.record.event
         if selected.record.community != before[1].community:
             return []
-        for record in active_records(db, target_sid, "speech"):
-            event = record.event
-            if source.id == event.id or (
-                source.revision and source.revision == event.revision and (event.offset or 0) <= (source.offset or 0)
-            ):
-                continue
-            match = _suggest(source, event, same_session=sid == target_sid)
-            if match:
-                matches.append((EventHit(session_id=target_sid, record=record), match))
+        speech = active_records(db, target_sid, "speech")
+        while batch := list(islice(speech, 128)):
+            candidates = []
+            texts = []
+            for record in batch:
+                event = record.event
+                if source.id == event.id or (
+                    source.revision
+                    and source.revision == event.revision
+                    and (event.offset or 0) <= (source.offset or 0)
+                ):
+                    continue
+                rule = _suggest(source, event, same_session=sid == target_sid)
+                if rule is not None:
+                    candidates.append((record, rule))
+                    if rule == "compare":
+                        texts.append(event.text)
+            scores = iter(text_similarity_many(source.text, texts, threshold=_TOPIC_MIN))
+            for record, rule in candidates:
+                if rule == "compare":
+                    if next(scores) < _TOPIC_MIN:
+                        continue
+                    rule = ("reply", "topic", "仅文本主题相似")
+                matches.append((EventHit(session_id=target_sid, record=record), rule))
     result = []
     pending = iter(matches)
     while chunk := list(islice(pending, 64)):
