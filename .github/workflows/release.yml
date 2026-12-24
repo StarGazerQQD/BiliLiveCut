@@ -86,6 +86,9 @@ jobs:
       - name: Shared pre-commit checks
         run: python -m pre_commit run --all-files --show-diff-on-failure
 
+      - name: Audit portable and Docker runtime locks
+        run: python scripts/audit_portable_runtime_locks.py
+
       - name: Release audit (full)
         run: python scripts/release_audit.py
 

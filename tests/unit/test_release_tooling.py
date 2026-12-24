@@ -541,6 +541,14 @@ def test_release_gate_audits_portable_runtime_locks() -> None:
 
     assert '"scripts/audit_portable_runtime_locks.py"' in source
 
+    workflow = yaml.safe_load((run_ruff.REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["test"]["steps"]
+    [audit] = [step for step in steps if step.get("run") == "python scripts/audit_portable_runtime_locks.py"]
+    install = next(i for i, step in enumerate(steps) if ".[dev,web]" in step.get("run", ""))
+    full = next(i for i, step in enumerate(steps) if step.get("run") == "python scripts/release_audit.py")
+    assert install < steps.index(audit) < full
+    assert "if" not in audit and not audit.get("continue-on-error", False)
+
 
 @pytest.mark.parametrize(("workflow", "job"), [("release.yml", "build-sdist"), ("ci.yml", "lint")])
 def test_source_manifest_job_installs_declared_backend(workflow: str, job: str) -> None:
