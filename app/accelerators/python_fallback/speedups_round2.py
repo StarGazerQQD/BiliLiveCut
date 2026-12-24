@@ -16,6 +16,8 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 from statistics import median
 
+from app.accelerators.python_fallback.speedups import fast_char_bigrams, fast_cosine_similarity
+
 
 def normalize_asr_text(text: str) -> str:
     """保留 Unicode 字母数字并执行完整 casefold。"""
@@ -234,8 +236,6 @@ def cluster_similarity_matrix(items: list[dict]) -> list[list[float]]:
     """
     from datetime import datetime as _dt
 
-    from app.accelerators.dispatcher import fast_char_bigrams
-
     n = len(items)
     if n < 2:
         return [[0.0] * n for _ in range(n)]
@@ -292,8 +292,6 @@ def _pairwise_sim(
     tsb,
 ) -> float:
     """快速两两事件相似度 — 使用预计算的 bigram Counter 和 kw set。"""
-    from app.accelerators.dispatcher import fast_cosine_similarity
-
     sim_text = 0.0
     if ta and tb and va and vb:
         total_docs = max(len(va), len(vb), 2)
