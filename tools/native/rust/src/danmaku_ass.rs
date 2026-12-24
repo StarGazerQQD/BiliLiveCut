@@ -313,28 +313,50 @@ pub fn render_danmaku_ass_content(
     offsets_s: &Bound<'_, PyAny>,
     texts: &Bound<'_, PySequence>,
     duration: f64,
-    width: usize,
-    height: usize,
+    width: isize,
+    height: isize,
     mode: &str,
-    font_size_opt: usize,
-    max_lines: usize,
+    font_size_opt: isize,
+    max_lines: isize,
     color_hex: &str,
     opacity: f64,
     lifetime: f64,
-    max_text: usize,
+    max_text: isize,
 ) -> PyResult<Option<String>> {
+    if !(duration > 0.0 && duration <= 900.0) {
+        return Err(PyValueError::new_err("弹幕剪辑时长必须在 0~900 秒内"));
+    }
+    if !(1..=16384).contains(&width) || !(1..=16384).contains(&height) {
+        return Err(PyValueError::new_err("弹幕烧录需要有效的画面分辨率"));
+    }
     let mode_code: u8 = match mode {
         "scroll" => 0,
         "top" => 1,
         "bottom" => 2,
         _ => return Err(PyValueError::new_err("弹幕模式无效")),
     };
+    if !(12..=120).contains(&font_size_opt) || !(1..=20).contains(&max_lines) {
+        return Err(PyValueError::new_err("弹幕字号或行数超出范围"));
+    }
     if color_hex.len() != 6 || !color_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(PyValueError::new_err("弹幕颜色必须是六位 RGB 十六进制值"));
     }
+    if !(0.0..=1.0).contains(&opacity) {
+        return Err(PyValueError::new_err("弹幕不透明度必须在 0~1 之间"));
+    }
+    if !(2.0..=20.0).contains(&lifetime) {
+        return Err(PyValueError::new_err("弹幕显示时长必须在 2~20 秒之间"));
+    }
+    if max_text <= 0 {
+        return Err(PyValueError::new_err("弹幕字数上限必须为正数"));
+    }
+    let max_text = max_text as usize;
 
     let off_vec = extract_f64_vec(py, offsets_s)?;
     let n = off_vec.len().min(texts.len()?);
+    if !off_vec[..n].iter().all(|v| v.is_finite()) {
+        return Err(PyValueError::new_err("弹幕时间必须为有限值"));
+    }
     if n == 0 {
         return Ok(None);
     }
@@ -379,7 +401,7 @@ pub fn render_danmaku_ass_content(
         let line_height = font_size * 1.4;
         let margin = h_f * 0.03;
         let raw_lines = ((h_f * 0.8 - margin) / line_height).trunc() as isize;
-        let lines = (max_lines as isize).min(raw_lines.max(1)) as usize;
+        let lines = max_lines.min(raw_lines.max(1)) as usize;
         let mut available = vec![f64::NEG_INFINITY; lines];
 
         let alpha = ((1.0 - opacity) * 255.0).round_ties_even() as i64;

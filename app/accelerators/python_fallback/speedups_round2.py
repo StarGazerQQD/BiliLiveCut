@@ -1170,11 +1170,25 @@ def render_danmaku_ass_content(
     max_text: int = 120,
 ) -> str | None:
     """面向过程单遍生成 ASS 弹幕文件内容（Python 参考实现）。"""
+    if not 0 < duration <= 900:
+        raise ValueError("弹幕剪辑时长必须在 0~900 秒内")
+    if not 1 <= width <= 16384 or not 1 <= height <= 16384:
+        raise ValueError("弹幕烧录需要有效的画面分辨率")
     if mode not in {"scroll", "top", "bottom"}:
         raise ValueError("弹幕模式无效")
+    if not 12 <= font_size_opt <= 120 or not 1 <= max_lines <= 20:
+        raise ValueError("弹幕字号或行数超出范围")
     if len(color_hex) != 6 or any(ch not in "0123456789abcdefABCDEF" for ch in color_hex):
         raise ValueError("弹幕颜色必须是六位 RGB 十六进制值")
+    if not 0 <= opacity <= 1:
+        raise ValueError("弹幕不透明度必须在 0~1 之间")
+    if not 2 <= lifetime <= 20:
+        raise ValueError("弹幕显示时长必须在 2~20 秒之间")
+    if max_text <= 0:
+        raise ValueError("弹幕字数上限必须为正数")
     n = min(len(offsets_s), len(texts))
+    if any(not math.isfinite(offsets_s[i]) for i in range(n)):
+        raise ValueError("弹幕时间必须为有限值")
     if n == 0:
         return None
     font_size = font_size_opt * height / 1080
