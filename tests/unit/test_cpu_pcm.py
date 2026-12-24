@@ -170,6 +170,8 @@ def test_waveform_peaks_exact_rounding_across_all_int16_values() -> None:
     assert dispatcher.pcm16_waveform_peaks(raw, 400) == py_peaks(raw, 400)
     assert dispatcher.pcm16_waveform_peaks(b"\x00\x00", 8) == [0.0] * 8
     assert dispatcher.pcm16_waveform_peaks(b"", 0) == []
+    for resolution in (-100, -1, 0):
+        assert dispatcher.pcm16_waveform_peaks(raw, resolution) == py_peaks(raw, resolution) == []
 
 
 @pytest.mark.parametrize("chunk_step", [1, 3, 17, 1601, 65536])

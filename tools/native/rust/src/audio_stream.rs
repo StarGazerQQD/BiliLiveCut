@@ -11,10 +11,11 @@ use pyo3::types::PyBytes;
 
 /// 审片波形单遍峰值分桶核：替代 Python `struct.unpack_from("<h", ...)` 双层循环。
 #[pyfunction]
-pub fn pcm16_waveform_peaks(py: Python<'_>, raw: &[u8], resolution: usize) -> PyResult<Vec<f64>> {
-    if resolution == 0 {
+pub fn pcm16_waveform_peaks(py: Python<'_>, raw: &[u8], resolution: isize) -> PyResult<Vec<f64>> {
+    if resolution <= 0 {
         return Ok(Vec::new());
     }
+    let resolution = resolution as usize;
     let sample_count = raw.len() / 2;
     if sample_count < resolution {
         return Ok(vec![0.0; resolution]);
