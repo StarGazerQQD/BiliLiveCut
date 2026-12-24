@@ -466,6 +466,25 @@
         "description": "高光候选列表条目。",
         "properties": {
           "end_ts": {
+            "title": "End Ts",
+            "type": "string"
+          },
+          "features": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "highlight_score": {
+            "title": "Highlight Score",
+            "type": "number"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "llm_score": {
+            "title": "Llm Score",
+            "type": "number"
+          },
+          "peak_ts": {
             "anyOf": [
               {
                 "type": "string"
@@ -478,11 +497,18 @@
                 "type": "null"
               }
             ],
-            "title": "End Ts"
+            "title": "Peak Ts"
           },
-          "id": {
-            "title": "Id",
-            "type": "integer"
+          "platform": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform"
           },
           "reason": {
             "anyOf": [
@@ -506,44 +532,136 @@
             ],
             "title": "Review Status"
           },
-          "score": {
+          "room_db_id": {
             "anyOf": [
               {
-                "type": "number"
+                "type": "integer"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Score"
+            "title": "Room Db Id"
+          },
+          "room_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Id"
+          },
+          "room_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Title"
+          },
+          "rule_score": {
+            "title": "Rule Score",
+            "type": "number"
+          },
+          "score": {
+            "title": "Score",
+            "type": "number"
           },
           "session_id": {
             "title": "Session Id",
             "type": "integer"
           },
-          "start_ts": {
+          "session_title": {
             "anyOf": [
               {
-                "type": "string"
-              },
-              {
-                "format": "date-time",
                 "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Start Ts"
+            "title": "Session Title"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "source_label": {
+            "title": "Source Label",
+            "type": "string"
+          },
+          "start_ts": {
+            "title": "Start Ts",
+            "type": "string"
           },
           "status": {
             "title": "Status",
             "type": "string"
+          },
+          "title_snapshot": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Snapshot"
+          },
+          "title_state": {
+            "title": "Title State",
+            "type": "string"
+          },
+          "uploader_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploader Name"
           }
         },
         "required": [
+          "room_db_id",
+          "room_id",
+          "platform",
+          "source_id",
+          "uploader_name",
+          "room_title",
+          "source_label",
+          "session_title",
+          "title_snapshot",
+          "title_state",
           "id",
           "session_id",
+          "start_ts",
+          "end_ts",
+          "peak_ts",
+          "score",
+          "highlight_score",
+          "rule_score",
+          "llm_score",
+          "features",
           "status"
         ],
         "title": "CandidateItem",

@@ -3387,21 +3387,52 @@ export interface components {
          */
         CandidateItem: {
             /** End Ts */
-            end_ts?: string | null;
+            end_ts: string;
+            features: components["schemas"]["JsonValue"];
+            /** Highlight Score */
+            highlight_score: number;
             /** Id */
             id: number;
+            /** Llm Score */
+            llm_score: number;
+            /** Peak Ts */
+            peak_ts: string | null;
+            /** Platform */
+            platform: string | null;
             /** Reason */
             reason?: string | null;
             /** Review Status */
             review_status?: string | null;
+            /** Room Db Id */
+            room_db_id: number | null;
+            /** Room Id */
+            room_id: number | null;
+            /** Room Title */
+            room_title: string | null;
+            /** Rule Score */
+            rule_score: number;
             /** Score */
-            score?: number | null;
+            score: number;
             /** Session Id */
             session_id: number;
+            /** Session Title */
+            session_title: string | null;
+            /** Source Id */
+            source_id: string | null;
+            /** Source Label */
+            source_label: string;
             /** Start Ts */
-            start_ts?: string | null;
+            start_ts: string;
             /** Status */
             status: string;
+            /** Title Snapshot */
+            title_snapshot: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
+            /** Title State */
+            title_state: string;
+            /** Uploader Name */
+            uploader_name: string | null;
         } & {
             [key: string]: unknown;
         };

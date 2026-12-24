@@ -314,6 +314,21 @@ class PipelineProgressResponse(ApiContractModel):
     progress_pct: float = 0.0
 
 
+class SessionSource(ApiContractModel):
+    """场次来源，缺失关联时保留来源标签和标题状态。"""
+
+    room_db_id: int | None
+    room_id: int | None
+    platform: str | None
+    source_id: str | None
+    uploader_name: str | None
+    room_title: str | None
+    source_label: str
+    session_title: str | None
+    title_snapshot: dict[str, JsonValue] | None
+    title_state: str
+
+
 class RecordingSessionItem(ApiContractModel):
     """录制会话列表条目。"""
 
@@ -426,14 +441,19 @@ class EventVariantItem(ApiContractModel):
     created_at: TimestampValue
 
 
-class CandidateItem(ApiContractModel):
+class CandidateItem(SessionSource):
     """高光候选列表条目。"""
 
     id: int
     session_id: int
-    start_ts: TimestampValue = None
-    end_ts: TimestampValue = None
-    score: float | None = None
+    start_ts: str
+    end_ts: str
+    peak_ts: TimestampValue
+    score: float
+    highlight_score: float
+    rule_score: float
+    llm_score: float
+    features: JsonValue
     status: str
     review_status: str | None = None
     reason: str | None = None
