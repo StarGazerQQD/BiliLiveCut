@@ -76,7 +76,8 @@ def _load_abi3_module(binary_path: Path) -> ModuleType:
 
 
 _REQUIRED_EXPORTS = """
-    fast_aho_has_match fast_ahocorasick_build fast_ahocorasick_search fast_char_bigrams apply_ordered_aliases
+    fast_aho_has_match fast_ahocorasick_build fast_ahocorasick_search fast_char_bigrams
+    apply_ordered_aliases unique_keyword_ids
     fast_cosine_similarity fast_meme_count fast_match_keywords danmaku_sentiment_statistics text_similarity_many
     representative_danmaku_statistics representative_danmaku_choices
     normalize_asr_text normalize_asr_with_indexes interval_conflicts
@@ -303,6 +304,19 @@ def rewrite_aliases(text: str, aliases: dict[str, str], applied: set[str] | None
             applied.add(wrong)
         text = updated
     return text
+
+
+def distinct_keyword_hits(text: str, patterns: tuple[str, ...]) -> list[str]:
+    """保留首次命中顺序和全部后缀，普通关键词接口仍返回重复命中。"""
+    words = tuple(dict.fromkeys(word for word in patterns if word))
+    if not text or not words:
+        return []
+    if _rust_backend is not None:
+        matcher = _cached_automaton(words)
+        if matcher is None:
+            matcher = fast_ahocorasick_build(words)
+        return [words[i] for i in _rust_backend.unique_keyword_ids(matcher, text)]
+    return list(dict.fromkeys(fast_match_keywords(text, words)))
 
 
 def fast_match_keywords(text: str | bytes, patterns: Iterable[str | bytes]) -> list[str]:
@@ -1070,6 +1084,7 @@ __all__ = [
     "fast_cosine_similarity",
     "fast_match_keywords",
     "rewrite_aliases",
+    "distinct_keyword_hits",
     "fast_meme_count",
     "find_silence_ranges",
     "get_backend",

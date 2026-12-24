@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 from array import array
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 
@@ -483,18 +484,19 @@ def _is_duplicate(
     return False
 
 
-def _trend_score(text: str) -> tuple[float, list[str]]:
+def _trend_score(text: str, score: Callable[[str], tuple[float, list[str]]] | None = None) -> tuple[float, list[str]]:
     """计算片段文本与网感资料库近期热门内容的关联度。
 
     采集/查询失败不应影响评分主流程,异常时返回 0。
 
     :param text: 片段转写文本。
+    :param score: 同一分段复用的热词评分函数。
     :returns: ``(score, matched_terms)``。
     """
     try:
         from app.trends import store as trend_store
 
-        return trend_store.match_text(text, days=settings.trend_match_days)
+        return score(text) if score is not None else trend_store.match_text(text, days=settings.trend_match_days)
     except Exception as exc:  # noqa: BLE001 — 资料库异常不应中断评分
         logger.warning("网感关联度计算失败: {}", exc)
         return 0.0, []

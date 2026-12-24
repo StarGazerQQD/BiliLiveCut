@@ -360,6 +360,30 @@ fn as_text<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyString>> {
         .extract()?)
 }
 
+/// 按首次命中顺序返回不同词项的编号，避免为高频重复命中创建 Python 字符串。
+#[pyfunction]
+pub fn unique_keyword_ids(
+    py: Python<'_>,
+    matcher: &ACAutomaton,
+    text: &Bound<'_, PyString>,
+) -> PyResult<Vec<usize>> {
+    let (bytes, _) = pystring_utf8_bytes(text)?;
+    Ok(crate::profile::detach(py, || {
+        let mut seen = vec![false; matcher.patterns.len()];
+        let mut ids = Vec::new();
+        for id in matcher.matches(&bytes) {
+            if !seen[id] {
+                ids.push(id);
+                seen[id] = true;
+                if ids.len() == seen.len() {
+                    break;
+                }
+            }
+        }
+        ids
+    }))
+}
+
 /// 每轮只执行当前能命中的最优先规则，随后只在后续规则中重新匹配，保留级联语义。
 #[pyfunction]
 pub fn apply_ordered_aliases(

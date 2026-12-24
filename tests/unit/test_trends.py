@@ -91,6 +91,23 @@ def test_mixed_case_terms_count_once_at_maximum_heat() -> None:
         assert store.relevance_score("ai DeepSeek DEEPSEEK", terms) == (0.75, ["DeepSeek", "AI"])
 
 
+def test_distinct_hits_preserve_suffix_order_and_casefold() -> None:
+    weights = [("bc", 0.5), ("abc", 0.5), ("Straße", 0.5)]
+    assert store.relevance_score("abc" * 200 + " STRASSE", weights) == (0.75, ["abc", "bc", "Straße"])
+
+
+def test_segment_trends_are_lazy_and_refreshed_between_segments(temp_db: None) -> None:
+    segment = store.SegmentTrends(7)
+    assert segment.score("") == (0.0, [])
+    store.save_trends([TrendRecord(source="b", title="t1", tags=["吃鸡"], heat=90)])
+    assert segment.score("吃鸡") == (0.45, ["吃鸡"])
+    store.save_trends([TrendRecord(source="b", title="t2", tags=["新话题"], heat=80)])
+    assert segment.score("新话题") == (0.0, [])
+    assert store.SegmentTrends(7).score("新话题") == (0.4, ["新话题"])
+    assert len(store.recent_trends(limit=-1)) == 1
+    assert not store.recent_trends(limit=0)
+
+
 def test_relevance_score_ignores_short_terms() -> None:
     """长度小于 2 的热词应被忽略,避免噪声误命中。"""
     score, matched = store.relevance_score("abc", [("a", 1.0)])

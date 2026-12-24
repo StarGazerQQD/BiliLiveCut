@@ -32,6 +32,7 @@ from app.analysis.transcription.timing import stored_sentences
 from app.core.config import settings
 from app.db.entities import Danmaku, DanmakuType, LiveRoom, RawSegment, RecordingSession, Transcript
 from app.db.session import get_session
+from app.trends.store import SegmentTrends
 
 if TYPE_CHECKING:
     from app.analysis.audio import AudioFeatures
@@ -603,6 +604,7 @@ def _segment_signal_buckets(
     _fill_audio(builders, audio_features, duration_s, cfg.bucket_s)
     _fill_transcript(builders, transcript, duration_s, cfg.bucket_s)
     _fill_sensevoice(builders, transcript, duration_s, cfg.bucket_s)
+    trends = SegmentTrends(settings.trend_match_days) if settings.trend_enabled else None
 
     buckets: list[SignalBucket] = []
     previous_audio_mean: float | None = None
@@ -616,6 +618,7 @@ def _segment_signal_buckets(
             previous_audio_mean=previous_audio_mean,
             keywords=keywords,
             aliases=aliases,
+            trends=trends,
         )
         previous_audio_mean = bucket.audio_rms_mean
         buckets.append(bucket)
@@ -661,6 +664,7 @@ class _BucketBuilder:
         previous_audio_mean: float | None,
         aliases: dict[str, str] | None = None,
         keywords: Sequence[str] = (),
+        trends: SegmentTrends | None = None,
     ) -> SignalBucket:
         """冻结为只读信号桶并计算桶内派生特征。"""
         count, users, repetition, intensity, high_emotion, messages = self.danmaku_features
@@ -683,7 +687,7 @@ class _BucketBuilder:
         if settings.trend_enabled and asr_text:
             from app.analysis.highlight import _trend_score
 
-            trend_score, matched = _trend_score(asr_text)
+            trend_score, matched = _trend_score(asr_text, trends.score if trends else None)
             trend_terms = tuple(matched)
         return SignalBucket(
             start_ts=start_ts,
