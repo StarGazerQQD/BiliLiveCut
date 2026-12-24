@@ -203,7 +203,10 @@ fn fast_ascii_or_cjk_props(cp: u32) -> Option<u8> {
         }
         return Some(flags);
     }
-    if (0x4E00..=0x9FFF).contains(&cp) {
+    if cp == 0x3000 {
+        return Some(PROP_IS_SPACE);
+    }
+    if matches!(cp, 0x3001..=0x303F | 0x4E00..=0x9FFF | 0xFF01..=0xFF60) {
         return Some(0);
     }
     if (0xD800..=0xDFFF).contains(&cp) {
@@ -297,19 +300,28 @@ pub(crate) fn subtitle_properties(
     py: Python<'_>,
     words: &[(f64, f64, String)],
 ) -> PyResult<HashMap<u32, u8>> {
+    rare_properties(
+        py,
+        words.iter().flat_map(|(_, _, s)| s.chars().map(u32::from)),
+    )
+}
+
+/// 只在首次遇到本批次的少见码点时查询共享缓存，渲染阶段不持有锁。
+fn rare_properties(
+    py: Python<'_>,
+    codepoints: impl Iterator<Item = u32>,
+) -> PyResult<HashMap<u32, u8>> {
     let mut flags = HashMap::new();
     let mut category = None;
-    for (_, _, text) in words {
-        for cp in text.chars().map(u32::from) {
-            if fast_ascii_or_cjk_props(cp).is_some() || flags.contains_key(&cp) {
-                continue;
-            }
-            if category.is_none() {
-                category = Some(py.import("unicodedata")?.getattr("category")?);
-            }
-            if let Some(ref lookup) = category {
-                flags.insert(cp, ensure_rare_ass_props_cached(py, lookup, cp)?);
-            }
+    for cp in codepoints {
+        if fast_ascii_or_cjk_props(cp).is_some() || flags.contains_key(&cp) {
+            continue;
+        }
+        if category.is_none() {
+            category = Some(py.import("unicodedata")?.getattr("category")?);
+        }
+        if let Some(ref lookup) = category {
+            flags.insert(cp, ensure_rare_ass_props_cached(py, lookup, cp)?);
         }
     }
     Ok(flags)
@@ -432,37 +444,24 @@ pub fn render_danmaku_ass_content(
         return Ok(None);
     }
 
-    let mut unicodedata_cat: Option<Bound<'_, PyAny>> = None;
-    let mut rows_cps: Vec<Vec<u32>> = Vec::with_capacity(n);
+    let mut bounds = Vec::with_capacity(n + 1);
+    let mut codepoints = Vec::new();
+    bounds.push(0);
     for i in 0..n {
         let item = texts.get_item(i)?;
-        if item.is_none() {
-            rows_cps.push(Vec::new());
-            continue;
-        }
-        let py_s = item.extract::<Bound<'_, PyString>>()?;
-        let cps: Vec<u32> = match py_s.to_str() {
-            Ok(s) => s.chars().map(|c| c as u32).collect(),
-            Err(_) => {
-                let (raw, _) = pystring_utf8_bytes(&py_s)?;
-                decode_surrogatepass_codepoints(&raw)
-            }
-        };
-        for &cp in &cps {
-            if fast_ascii_or_cjk_props(cp).is_none() {
-                if unicodedata_cat.is_none() {
-                    unicodedata_cat = Some(py.import("unicodedata")?.getattr("category")?);
+        if !item.is_none() {
+            let py_s = item.extract::<Bound<'_, PyString>>()?;
+            match py_s.to_str() {
+                Ok(s) => codepoints.extend(s.chars().map(u32::from)),
+                Err(_) => {
+                    let (raw, _) = pystring_utf8_bytes(&py_s)?;
+                    codepoints.extend(decode_surrogatepass_codepoints(&raw));
                 }
-                ensure_rare_ass_props_cached(py, unicodedata_cat.as_ref().unwrap(), cp)?;
             }
         }
-        rows_cps.push(cps);
+        bounds.push(codepoints.len());
     }
-
-    let rare_snapshot: HashMap<u32, u8> = UNICODE_ASS_CACHE
-        .get()
-        .map(|lock| lock.read().unwrap().clone())
-        .unwrap_or_default();
+    let rare_snapshot = rare_properties(py, codepoints.iter().copied())?;
     let color_upper = color_hex.to_ascii_uppercase();
 
     let rendered = crate::profile::detach(py, move || {
@@ -498,10 +497,11 @@ pub fn render_danmaku_ass_content(
         let mut clean_chars: Vec<char> = Vec::with_capacity(128);
 
         for i in 0..n {
-            if rows_cps[i].is_empty() {
+            let row = &codepoints[bounds[i]..bounds[i + 1]];
+            if row.is_empty() {
                 continue;
             }
-            sanitize_ass_plain_text(&rows_cps[i], max_text, &rare_snapshot, &mut clean_chars);
+            sanitize_ass_plain_text(row, max_text, &rare_snapshot, &mut clean_chars);
             if clean_chars.is_empty() {
                 continue;
             }
