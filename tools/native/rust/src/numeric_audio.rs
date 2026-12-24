@@ -99,7 +99,7 @@ pub(crate) fn extract_f64_vec(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResul
     Ok(out)
 }
 
-/// 原地计算全有限 `f64` 缓冲区的中位数（小输入走插入排序，长输入走 `sort_unstable_by`）。
+/// 原地求中位数。长窗口只划分中点，偶数长度时左半区的最大值是另一个中间值。
 pub(crate) fn finite_median_in_place(values: &mut [f64]) -> f64 {
     debug_assert!(!values.is_empty());
     let size = values.len();
@@ -120,7 +120,12 @@ pub(crate) fn finite_median_in_place(values: &mut [f64]) -> f64 {
             values[j] = val;
         }
     } else {
-        values.sort_unstable_by(f64::total_cmp);
+        let (left, middle, _) = values.select_nth_unstable_by(size / 2, f64::total_cmp);
+        if size % 2 == 1 {
+            return *middle;
+        }
+        let lower = left.iter().copied().max_by(f64::total_cmp).unwrap();
+        return (lower + *middle) / 2.0;
     }
     if size % 2 == 1 {
         values[size / 2]
