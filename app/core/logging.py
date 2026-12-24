@@ -91,6 +91,18 @@ def _retain_file_logs(directory: Path, _rotated_files: list[str]) -> None:
             print(f"过期日志清理失败，已保留文件：{safe_exception_summary(exc)}", file=sys.stderr)
 
 
+@dataclass(frozen=True, slots=True)
+class _StandardOrigin:
+    name: str
+    function: str | None
+    line: int
+    message: str
+
+
+class _FormattedDiagnostic(str):
+    """同一条记录经多个 Loguru 补丁处理时只拼接一次诊断上下文。"""
+
+
 class _ApplicationLogHandler(logging.Handler):
     """将流水线使用的标准 logging 接入同一文件和数据库诊断通道。"""
 
@@ -102,25 +114,25 @@ class _ApplicationLogHandler(logging.Handler):
             client, method, path, protocol, status = record.args
             record.args = (client, method, str(path).split("?", 1)[0], protocol, status)
         message = sanitize_diagnostic(record.getMessage(), limit=32768)
-        logger.bind(_stdlib_origin=(record.name, record.funcName, record.lineno)).opt(exception=record.exc_info).log(
-            record.levelname, "{}", message
-        )
+        origin = _StandardOrigin(record.name, record.funcName, record.lineno, message)
+        logger.bind(_stdlib_origin=origin).opt(exception=record.exc_info).log(record.levelname, "{}", message)
         if record.exc_info and record.exc_info[1]:
             message += "\n" + safe_exception_summary(record.exc_info[1])
         # 后续已有标准处理器（包括控制台）也不能重新输出原始异常/参数。
         record.msg, record.args, record.exc_info, record.exc_text = message, (), None, None
+        if record.stack_info:
+            record.stack_info = sanitize_diagnostic(record.stack_info, limit=8192)
 
 
 def _safe_record(record: Record) -> None:
     """在所有 sink 之前保留安全上下文和异常链；不渲染局部变量或命令参数。"""
     context = record["extra"]
-    if context.get("_diagnostic_formatted"):
-        return
-    context["_diagnostic_formatted"] = True
-    origin = context.pop("_stdlib_origin", None)
-    if origin is not None:
-        record["name"], record["function"], record["line"] = origin
     message = record["message"]
+    if isinstance(message, _FormattedDiagnostic) and record["exception"] is None:
+        return
+    origin = context.pop("_stdlib_origin", None)
+    if isinstance(origin, _StandardOrigin):
+        record["name"], record["function"], record["line"] = origin.name, origin.function, origin.line
     if context:
         # 只输出定位任务所需的标识，避免意外序列化整个配置或请求对象。
         fields = ("task_id", "job_id", "session_id", "room_id", "segment_id", "platform", "stage", "operation")
@@ -140,7 +152,10 @@ def _safe_record(record: Record) -> None:
                 error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
         # Loguru 原始异常渲染会绕过正文脱敏（并可能输出 locals）。
         record["exception"] = None
-    record["message"] = sanitize_diagnostic(message, limit=32768)
+    # 只复用标准入口已脱敏且未被上下文、异常或其他补丁改变的正文。
+    if not isinstance(origin, _StandardOrigin) or origin.message != message:
+        message = sanitize_diagnostic(message, limit=32768)
+    record["message"] = _FormattedDiagnostic(message)
 
 
 # 初始化文件/数据库 sink 前的启动诊断也必须脱敏。

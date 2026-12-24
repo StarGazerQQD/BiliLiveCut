@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import cProfile
 import io
 import json
 import logging
@@ -144,6 +145,25 @@ def test_loguru_file_and_database_keep_one_context_and_safe_trace(
         assert text.count("task_id=765") == 1
         assert "TimeoutError" in text and "test_diagnostics.py:" in text
         assert "private-" not in text
+
+
+def test_standard_logger_sanitizes_plain_message_once_and_rejects_forged_markers() -> None:
+    messages: list[str] = []
+    handler = logger.add(messages.append, format="{message}", level="WARNING")
+    record = logging.LogRecord("app.test", logging.WARNING, __file__, 1, "token=%s", ("private-value",), None)
+    try:
+        with cProfile.Profile() as profile:
+            _ApplicationLogHandler().emit(record)
+        assert sum(s.callcount for s in profile.getstats() if s.code is sanitize_diagnostic.__code__) == 1
+        logger.bind(_diagnostic_formatted=True, _stdlib_origin=("x", "y", 1)).warning("token=private-direct")
+        record.stack_info = "token=private-stack"
+        with logger.contextualize(stage="token=private-stage", task_id=4123):
+            _ApplicationLogHandler().emit(record)
+    finally:
+        logger.remove(handler)
+    assert len(messages) == 3
+    assert messages[-1].count("task_id=4123") == 1
+    assert "private-" not in "".join(messages) + logging.Formatter().format(record)
 
 
 def test_standard_logger_bridge_preserves_caller(monkeypatch: pytest.MonkeyPatch) -> None:
