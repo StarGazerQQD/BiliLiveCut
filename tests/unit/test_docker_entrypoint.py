@@ -181,6 +181,26 @@ def test_existing_data_is_preserved_and_command_is_execed(tmp_path: Path) -> Non
     assert (tmp_path / "cache/modelscope").is_dir()
 
 
+@pytest.mark.parametrize("endpoint", [None, "", "  \t", "https://mirror.example"])
+def test_docker_passes_only_configured_hub_endpoint(tmp_path: Path, endpoint: str | None) -> None:
+    entrypoint = load_entrypoint()
+    env = environment(tmp_path)
+    if endpoint is not None:
+        env["HF_ENDPOINT"] = endpoint
+    with (
+        patch.object(entrypoint.os, "environ", env),
+        patch.object(entrypoint.sys, "argv", ["entrypoint.py", "blc", "serve"]),
+        patch.object(entrypoint.os, "execvpe") as execute,
+    ):
+        assert entrypoint.main() == 0
+    passed = execute.call_args.args[2]
+    if endpoint and endpoint.strip():
+        assert passed["HF_ENDPOINT"] == endpoint
+    else:
+        assert "HF_ENDPOINT" not in passed
+    assert env.get("HF_ENDPOINT") == endpoint
+
+
 def test_initialization_does_not_pass_a_plaintext_default_password(tmp_path: Path) -> None:
     entrypoint = load_entrypoint()
     env = environment(tmp_path)
