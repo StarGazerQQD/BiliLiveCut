@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 mod audio_stream;
+mod buckets;
 mod danmaku_ass;
 mod hotspot_soa;
 mod image_metrics;
@@ -397,8 +398,16 @@ fn cluster_candidate_groups(
 /// :returns: (复读率, 情绪强度, 高情绪命中率, 高频代表消息)。
 #[pyfunction]
 fn danmaku_text_features(
+    py: Python<'_>,
     texts: Vec<String>,
     high_emotion_tokens: Vec<String>,
+) -> (f64, f64, f64, Vec<String>) {
+    profile::detach(py, move || summarize_messages(&texts, &high_emotion_tokens))
+}
+
+fn summarize_messages(
+    texts: &[String],
+    high_emotion_tokens: &[String],
 ) -> (f64, f64, f64, Vec<String>) {
     if texts.is_empty() {
         return (0.0, 0.0, 0.0, Vec::new());
@@ -570,6 +579,8 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(numeric_audio::pcm16_statistics, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::interval_conflicts, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::audio_bucket_indices, m)?)?;
+    m.add_function(wrap_pyfunction!(buckets::bucket_audio_features, m)?)?;
+    m.add_function(wrap_pyfunction!(buckets::bucket_danmaku_features, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::audio_peak_offsets, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::find_silence_ranges, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::robust_relative_uplift, m)?)?;

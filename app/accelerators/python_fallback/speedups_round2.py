@@ -120,6 +120,48 @@ def audio_bucket_indices(times: Sequence[float], duration_s: float, bucket_s: fl
     return groups
 
 
+def bucket_audio_features(
+    times: Sequence[float], rms: Sequence[float], duration_s: float, bucket_s: float, count: int
+) -> list[tuple[float, float, float, float, float] | None]:
+    """按输入顺序保留首个峰值，并保留 NumPy 对特殊数值的处理。"""
+    import numpy as np
+
+    size = min(len(times), len(rms))
+    offsets = np.asarray(times[:size], dtype=np.float64)
+    levels = np.asarray(rms[:size], dtype=np.float64)
+    result: list[tuple[float, float, float, float, float] | None] = []
+    for indexes in audio_bucket_indices(offsets, duration_s, bucket_s, count):
+        if not indexes:
+            result.append(None)
+            continue
+        values = levels[indexes]
+        i = int(np.argmax(values))
+        peak = float(values[i])
+        result.append(
+            (
+                float(np.mean(values)),
+                peak,
+                float(offsets[indexes[i]]),
+                float(np.mean(values < 0.15)),
+                max(0.0, peak - float(np.median(values))),
+            )
+        )
+    return result
+
+
+def bucket_danmaku_features(
+    rows: list[tuple[float, str, str]], tokens: Sequence[str], duration_s: float, bucket_s: float, count: int
+) -> list[tuple[int, int, float, float, float, tuple[str, ...]]]:
+    """空白文本仍计入总条数，有效文本才参与情绪和复读统计。"""
+    groups = audio_bucket_indices([row[0] for row in rows], duration_s, bucket_s, count)
+    result = []
+    for indexes in groups:
+        users = {rows[i][1] for i in indexes if rows[i][1]}
+        texts = [value for i in indexes if (value := " ".join(rows[i][2].split()))]
+        result.append((len(indexes), len(users), *danmaku_text_features(texts, tokens)))
+    return result
+
+
 def pcm16_float32(raw: bytes) -> bytes:
     """将小端 PCM16 音频帧转换为本机字节序 float32。"""
     import numpy as np

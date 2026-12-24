@@ -64,6 +64,29 @@ def test_audio_indices_reject_nan_without_index_conversion() -> None:
         dispatcher.audio_bucket_indices([math.nan], 10.0, 1.0, 10)
 
 
+@pytest.mark.parametrize("size", [0, 1, 7, 8, 9, 127, 128, 129, 511, 8192, 8193])
+def test_fused_audio_buckets_match_numpy_reductions(size: int) -> None:
+    values = np.random.default_rng(size).normal(size=size).astype(">f8")[::-1]
+    args = (np.zeros(size + 1), values, 2.0, 1.0, 2)
+    assert dispatcher.bucket_audio_features(*args) == reference.bucket_audio_features(*args)
+
+
+@pytest.mark.parametrize("word", ["欢呼", "代\ud800码"])
+def test_message_buckets_preserve_users_order_empty_text_and_time_bounds(word: str) -> None:
+    rows = [
+        (-1.0, "x", word),
+        (0.0, "a", "  "),
+        (0.1, "a", "\x1c哈\t哈！ "),
+        (0.2, "", word),
+        (1.0, "b", "哈"),
+        (2.0, "b", word),
+    ]
+    stats = dispatcher.bucket_danmaku_features(rows, ["哈"], 2.0, 1.0, 3)
+    assert stats == reference.bucket_danmaku_features(rows, ["哈"], 2.0, 1.0, 3)
+    assert stats[0][:2] == (3, 1) and stats[0][-1] == ("哈 哈！", word)
+    assert stats[1][:2] == (1, 1) and stats[2][0] == 0
+
+
 def test_audio_buckets_keep_exact_numpy_statistics_and_first_peak() -> None:
     times = np.array([0.9, 0.2, 1.0, 0.1, 1.1, 2.0], dtype=np.float32)
     rms = np.array([0.8, 0.8, 0.1, 0.01, 0.9, 1.0], dtype=np.float32)

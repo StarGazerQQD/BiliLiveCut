@@ -234,30 +234,34 @@ pub fn audio_bucket_indices(
         if offset < 0.0 || offset >= duration_s {
             continue;
         }
-        // 与 Python 的浮点整除一致，先去掉余数，再修正商的舍入误差。
-        let div = (offset - offset % bucket_s) / bucket_s;
-        let mut quotient = div.floor();
-        if div - quotient > 0.5 {
-            quotient += 1.0;
-        }
-        if quotient.is_nan() {
-            return Err(PyValueError::new_err("cannot convert float NaN to integer"));
-        }
-        if quotient.is_infinite() {
-            return Err(PyOverflowError::new_err(
-                "cannot convert float infinity to integer",
-            ));
-        }
-        let idx = if quotient <= 0.0 {
-            0usize
-        } else if quotient >= (group_count - 1) as f64 {
-            group_count - 1
-        } else {
-            quotient as usize
-        };
-        groups[idx].push(position);
+        groups[bucket_index(offset, bucket_s, group_count)?].push(position);
     }
     Ok(groups)
+}
+
+pub(crate) fn bucket_index(offset: f64, bucket_s: f64, group_count: usize) -> PyResult<usize> {
+    // 与 Python 的浮点整除一致，先去掉余数，再修正商的舍入误差。
+    let div = (offset - offset % bucket_s) / bucket_s;
+    let mut quotient = div.floor();
+    if div - quotient > 0.5 {
+        quotient += 1.0;
+    }
+    if quotient.is_nan() {
+        return Err(PyValueError::new_err("cannot convert float NaN to integer"));
+    }
+    if quotient.is_infinite() {
+        return Err(PyOverflowError::new_err(
+            "cannot convert float infinity to integer",
+        ));
+    }
+    let idx = if quotient <= 0.0 {
+        0usize
+    } else if quotient >= (group_count - 1) as f64 {
+        group_count - 1
+    } else {
+        quotient as usize
+    };
+    Ok(idx)
 }
 
 /// 选择按能量排序且彼此分离的局部峰值偏移。

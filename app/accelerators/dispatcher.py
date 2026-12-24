@@ -78,7 +78,8 @@ _REQUIRED_EXPORTS = """
     fast_aho_has_match fast_ahocorasick_build fast_ahocorasick_search fast_char_bigrams
     fast_cosine_similarity fast_meme_count fast_match_keywords danmaku_sentiment_statistics text_similarity_many
     representative_danmaku_statistics normalize_asr_text normalize_asr_with_indexes interval_conflicts
-    audio_bucket_indices consecutive_repeat_details review_text_statistics pcm16_statistics
+    audio_bucket_indices bucket_audio_features bucket_danmaku_features
+    consecutive_repeat_details review_text_statistics pcm16_statistics
     pcm16_float32 pcm16_waveform_peaks PcmStreamAccumulator grayscale_frame_metrics batch_grayscale_frame_metrics
     unpack_bilibili_danmaku_frames render_danmaku_ass_content audio_peak_offsets find_silence_ranges
     robust_relative_uplift danmaku_text_features danmaku_baseline_rate danmaku_center_weighted_rate
@@ -359,6 +360,34 @@ def audio_bucket_indices(times: Sequence[float], duration_s: float, bucket_s: fl
     if _rust_backend is not None:
         return _rust_backend.audio_bucket_indices(_numeric_buffer(times), duration_s, bucket_s, count)
     return _fallback_round2.audio_bucket_indices(times, duration_s, bucket_s, count)
+
+
+def bucket_audio_features(
+    times: Sequence[float], rms: Sequence[float], duration_s: float, bucket_s: float, count: int
+) -> list[tuple[float, float, float, float, float] | None]:
+    """一次完成音频分桶、首个峰值和静音占比统计。"""
+    if _rust_backend is not None and count > 0 and bucket_s > 0 and isfinite(bucket_s):
+        result = _rust_backend.bucket_audio_features(
+            _numeric_buffer(times), _numeric_buffer(rms), duration_s, bucket_s, count
+        )
+        if result is not None:
+            return result
+    return _fallback_round2.bucket_audio_features(times, rms, duration_s, bucket_s, count)
+
+
+def bucket_danmaku_features(
+    rows: list[tuple[float, str, str]], tokens: Sequence[str], duration_s: float, bucket_s: float, count: int
+) -> list[tuple[int, int, float, float, float, tuple[str, ...]]]:
+    """按桶汇总弹幕条数、用户数、情绪和代表消息。"""
+    if _rust_backend is not None and count > 0 and bucket_s > 0 and isfinite(bucket_s):
+        try:
+            result = _rust_backend.bucket_danmaku_features(rows, tokens, duration_s, bucket_s, count)
+        except UnicodeEncodeError:
+            return _fallback_round2.bucket_danmaku_features(rows, tokens, duration_s, bucket_s, count)
+        return [
+            (n, users, rep, intensity, emotion, tuple(texts)) for n, users, rep, intensity, emotion, texts in result
+        ]
+    return _fallback_round2.bucket_danmaku_features(rows, tokens, duration_s, bucket_s, count)
 
 
 def consecutive_repeat_details(text: str) -> tuple[int, int, int]:
@@ -913,6 +942,8 @@ __all__ = [
     "novelty_features",
     "novelty_from_features",
     "audio_bucket_indices",
+    "bucket_audio_features",
+    "bucket_danmaku_features",
     "batch_grayscale_frame_metrics",
     "normalize_asr_text",
     "normalize_asr_with_indexes",

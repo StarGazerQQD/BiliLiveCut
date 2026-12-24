@@ -427,7 +427,7 @@ fn is_python_whitespace(ch: char) -> bool {
     ch.is_whitespace() || ('\x1c'..='\x1f').contains(&ch)
 }
 
-fn collapse_python_whitespace(raw: &str) -> String {
+pub(crate) fn collapse_python_whitespace(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for part in raw.split(is_python_whitespace) {
         if part.is_empty() {

@@ -199,28 +199,43 @@ pub type TriggeredTickRow = (
 pub fn detect_hotspot_ticks_soa(
     py: Python<'_>,
     valid_mask: Vec<u16>,
-    dm_count: Vec<f64>,
-    dm_users: Vec<f64>,
-    dm_rep: Vec<f64>,
-    dm_int: Vec<f64>,
-    dm_emo: Vec<f64>,
+    dm_count: &Bound<'_, PyAny>,
+    dm_users: &Bound<'_, PyAny>,
+    dm_rep: &Bound<'_, PyAny>,
+    dm_int: &Bound<'_, PyAny>,
+    dm_emo: &Bound<'_, PyAny>,
     rep_msg_ids: Vec<Vec<u32>>,
     msg_vocab_size: usize,
-    aud_mean: Vec<f64>,
-    aud_peak: Vec<f64>,
-    aud_chg: Vec<f64>,
-    aud_sil: Vec<f64>,
-    aud_loc: Vec<f64>,
-    sv_int: Vec<f64>,
+    aud_mean: &Bound<'_, PyAny>,
+    aud_peak: &Bound<'_, PyAny>,
+    aud_chg: &Bound<'_, PyAny>,
+    aud_sil: &Bound<'_, PyAny>,
+    aud_loc: &Bound<'_, PyAny>,
+    sv_int: &Bound<'_, PyAny>,
     asr_texts: &Bound<'_, PySequence>,
-    asr_kw: Vec<f64>,
-    asr_rate: Vec<f64>,
-    trend: Vec<f64>,
+    asr_kw: &Bound<'_, PyAny>,
+    asr_rate: &Bound<'_, PyAny>,
+    trend: &Bound<'_, PyAny>,
     baseline_count: usize,
     tick_count: usize,
     min_baseline_buckets: usize,
     detection_threshold: f64,
 ) -> PyResult<Vec<TriggeredTickRow>> {
+    use crate::numeric_audio::extract_f64_vec;
+    let dm_count = extract_f64_vec(py, dm_count)?;
+    let dm_users = extract_f64_vec(py, dm_users)?;
+    let dm_rep = extract_f64_vec(py, dm_rep)?;
+    let dm_int = extract_f64_vec(py, dm_int)?;
+    let dm_emo = extract_f64_vec(py, dm_emo)?;
+    let aud_mean = extract_f64_vec(py, aud_mean)?;
+    let aud_peak = extract_f64_vec(py, aud_peak)?;
+    let aud_chg = extract_f64_vec(py, aud_chg)?;
+    let aud_sil = extract_f64_vec(py, aud_sil)?;
+    let aud_loc = extract_f64_vec(py, aud_loc)?;
+    let sv_int = extract_f64_vec(py, sv_int)?;
+    let asr_kw = extract_f64_vec(py, asr_kw)?;
+    let asr_rate = extract_f64_vec(py, asr_rate)?;
+    let trend = extract_f64_vec(py, trend)?;
     let n = valid_mask.len();
     if tick_count == 0 {
         return Err(PyValueError::new_err("tick_count 必须大于 0"));
