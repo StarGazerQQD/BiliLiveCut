@@ -708,6 +708,51 @@ def test_empty_keywords_are_ignored_by_both_matchers() -> None:
         assert not backend.fast_aho_has_match(backend.fast_ahocorasick_build(("",)), "abc")
 
 
+def test_matching_accepts_single_pass_inputs_and_valid_utf8() -> None:
+    from app.accelerators import dispatcher
+    from app.accelerators.python_fallback import speedups
+
+    word = "高能".encode()
+    texts = ["高能!", "高能!".encode(), "正常"]
+    for backend in (speedups, dispatcher, dispatcher._rust_backend):
+        if backend is None:
+            continue
+        am = backend.fast_ahocorasick_build(iter([word]))
+        assert backend.fast_aho_has_match(am, word)
+        assert backend.fast_ahocorasick_search(am, word) == ["高能"]
+        assert backend.fast_char_bigrams(word) == ["高能"]
+        assert backend.fast_match_keywords(word, iter([word, "能"])) == ["高能", "能"]
+        assert backend.fast_match_keywords("高能", iter(["高能"])) == ["高能"]
+        assert backend.fast_meme_count(iter(texts), [word]) == 2
+    assert dispatcher.danmaku_sentiment_statistics(iter(texts), iter([word])) == (2, 2, 2)
+    assert dispatcher.danmaku_sentiment_statistics(iter(()), [word]) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("raw", [b"a\xff", b"\xf0\x80", b"\xed\xa0\x80"])
+def test_matching_rejects_malformed_utf8_even_after_a_match(raw: bytes) -> None:
+    from app.accelerators import dispatcher
+    from app.accelerators.python_fallback import speedups
+
+    for backend in (speedups, dispatcher, dispatcher._rust_backend):
+        if backend is None:
+            continue
+        am = backend.fast_ahocorasick_build(["a"])
+        with pytest.raises(UnicodeDecodeError):
+            backend.fast_ahocorasick_build(iter(["a", raw]))
+        with pytest.raises(UnicodeDecodeError):
+            backend.fast_ahocorasick_search(am, raw)
+        with pytest.raises(UnicodeDecodeError):
+            backend.fast_aho_has_match(am, raw)
+        with pytest.raises(UnicodeDecodeError):
+            backend.fast_match_keywords("a", iter([raw]))
+        with pytest.raises(UnicodeDecodeError):
+            backend.fast_meme_count(iter(["a", raw]), ["a"])
+        with pytest.raises(UnicodeDecodeError):
+            backend.fast_char_bigrams(raw)
+    with pytest.raises(UnicodeDecodeError):
+        dispatcher.danmaku_sentiment_statistics(iter([raw]), ["a"])
+
+
 def test_keyword_and_sentiment_keep_lone_surrogates_distinct() -> None:
     from app.accelerators import dispatcher
 

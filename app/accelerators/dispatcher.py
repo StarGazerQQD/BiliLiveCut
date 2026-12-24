@@ -23,6 +23,7 @@ from typing import Any, TypedDict
 from rapidfuzz.distance import Levenshtein
 
 from app.accelerators.python_fallback import speedups_round2 as _fallback_round2
+from app.accelerators.python_fallback.speedups import as_text
 
 
 class ClusterItem(TypedDict, total=False):
@@ -83,7 +84,7 @@ _REQUIRED_EXPORTS = """
 
 
 def _native_incompatibility(module: object) -> str | None:
-    if getattr(module, "BLC_API_VERSION", None) != 1:
+    if getattr(module, "BLC_API_VERSION", None) != 2:
         return "业务接口版本不匹配"
     for symbol in _REQUIRED_EXPORTS:
         if not callable(getattr(module, symbol, None)):
@@ -190,40 +191,41 @@ def _large_keyword_automaton(patterns: tuple[str, ...]) -> object:
     return fast_ahocorasick_build(patterns)
 
 
-def fast_match_keywords(text: str, patterns: tuple[str, ...]) -> list[str]:
+def fast_match_keywords(text: str | bytes, patterns: Iterable[str | bytes]) -> list[str]:
     """复用有界关键词自动机；按完整词表隔离房间和配置变更。"""
-    if not text or not patterns:
+    text = as_text(text)
+    if not text:
+        return []
+    words = tuple(patterns)
+    if not words:
         return []
     # 合并全局与房间词表后，较大的自动机仅保留最近一份，避免挤占常用词表。
-    if len(patterns) <= 1024 + 500 and all(isinstance(word, str) for word in patterns):
-        words = tuple(patterns)
+    if len(words) <= 1024 + 500 and all(isinstance(word, str) for word in words):
         size = sum(map(len, words))
         if size <= 8192:
             return fast_ahocorasick_search(_keyword_automaton(words), text)
         # 大小写转换可能将一个码点展开为两个。
         if size <= 2 * (1024 * 128 + 500 * 80):
             return fast_ahocorasick_search(_large_keyword_automaton(words), text)
-    return _uncached_match_keywords(text, patterns)
+    return _uncached_match_keywords(text, words)
 
 
-def danmaku_sentiment_statistics(texts: list[str], memes: Sequence[str]) -> tuple[int, int, int]:
+def danmaku_sentiment_statistics(texts: Iterable[str | bytes], memes: Iterable[str | bytes]) -> tuple[int, int, int]:
     """复用梗词自动机并合并重复率与感叹号统计，不修改情绪公式。"""
-    if not texts:
-        return 0, 0, 0
-    memes = tuple(memes)
+    words = tuple(map(as_text, memes))
+    automaton = (
+        _keyword_automaton(words) if len(words) <= 64 and sum(map(len, words)) <= 512 else fast_ahocorasick_build(words)
+    )
     if _rust_backend is not None:
-        automaton = (
-            _keyword_automaton(memes)
-            if len(memes) <= 64 and sum(map(len, memes)) <= 512
-            else fast_ahocorasick_build(memes)
-        )
         return _native_sentiment_statistics(texts, automaton)
     counts: dict[str, int] = {}
     exclamations = 0
-    for text in texts:
+    hits = 0
+    for text in map(as_text, texts):
         counts[text] = counts.get(text, 0) + 1
         exclamations += "!" in text or "！" in text
-    return max(counts.values()), exclamations, fast_meme_count(texts, memes)
+        hits += fast_aho_has_match(automaton, text)
+    return max(counts.values(), default=0), exclamations, hits
 
 
 def levenshtein_distance(a: str, b: str) -> int:

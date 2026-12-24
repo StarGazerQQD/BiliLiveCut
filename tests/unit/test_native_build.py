@@ -15,7 +15,8 @@ def test_native_api_requires_version_and_callable_exports() -> None:
     from app.accelerators import dispatcher
 
     assert "版本" in str(dispatcher._native_incompatibility(SimpleNamespace()))
-    incomplete = SimpleNamespace(BLC_API_VERSION=1, fast_aho_has_match=None)
+    assert "版本" in str(dispatcher._native_incompatibility(SimpleNamespace(BLC_API_VERSION=1)))
+    incomplete = SimpleNamespace(BLC_API_VERSION=2, fast_aho_has_match=None)
     assert "fast_aho_has_match" in str(dispatcher._native_incompatibility(incomplete))
     if dispatcher._rust_backend is not None:
         assert dispatcher._native_incompatibility(dispatcher._rust_backend) is None
