@@ -376,6 +376,8 @@ def group_subtitle_rows(
     duration_s: float | None,
 ) -> list[tuple[float, float, str]]:
     """将词级条目聚合为起止秒和正文，指定时长时限制到下一句和片尾。"""
+    if min_display_ms < 0 or max_display_ms < 0:
+        raise ValueError("字幕显示时长不能为负数")
     if not words:
         return []
 

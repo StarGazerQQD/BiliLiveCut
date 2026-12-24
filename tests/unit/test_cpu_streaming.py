@@ -243,6 +243,16 @@ def test_bounded_srt_trims_overlap_and_clip_end_without_parsing_generated_text()
     assert reference.group_srt_blocks(words, max_chars=1, duration_s=1.0) == expected
 
 
+@pytest.mark.parametrize("words", [[], [(0.0, 0.8, "甲")]])
+@pytest.mark.parametrize(("minimum", "maximum"), [(800, -400), (-1, 1000)])
+def test_srt_rejects_negative_display_time_before_formatting(
+    words: list[tuple[float, float, str]], minimum: int, maximum: int
+) -> None:
+    for backend in (dispatcher, reference):
+        with pytest.raises(ValueError, match="字幕显示时长不能为负数"):
+            backend.group_srt_blocks(words, min_display_ms=minimum, max_display_ms=maximum)
+
+
 @pytest.mark.parametrize("duration", [0.0, 1.001, 60.031, 3601.01])
 def test_bounded_srt_preserves_millisecond_rounding_and_renumbering(duration: float) -> None:
     words = [(1.001, 1.002, "甲"), (59.999999, 60.01, "乙"), (60.02, 60.025, "丙"), (3600.2, 3600.21, "丁")]

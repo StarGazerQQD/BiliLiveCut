@@ -514,6 +514,9 @@ pub fn group_srt_blocks(
     line_gap_ms: i64,
     duration_s: Option<f64>,
 ) -> PyResult<String> {
+    if min_display_ms < 0 || max_display_ms < 0 {
+        return Err(PyValueError::new_err("字幕显示时长不能为负数"));
+    }
     let seq = words.extract::<Bound<'_, PySequence>>()?;
     let n = seq.len()?;
     if n == 0 {
