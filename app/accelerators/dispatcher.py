@@ -11,7 +11,7 @@ import importlib.machinery
 import logging
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime as _dt
 from functools import lru_cache
 from importlib.util import find_spec, module_from_spec, spec_from_loader
@@ -243,7 +243,7 @@ def _float64_contiguous(values: Sequence[float]) -> Any:
 
 
 def representative_danmaku_statistics(
-    messages: Sequence[str | None], reaction_words: set[str], humor_words: tuple[str, ...]
+    messages: Iterable[str | None], reaction_words: Iterable[str], humor_words: Iterable[str]
 ) -> list[tuple[str, str, int, int, float, float, float]]:
     """一次生成代表弹幕排序所需的全部稳定统计。"""
     if _rust_backend is None:

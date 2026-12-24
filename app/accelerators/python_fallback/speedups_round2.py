@@ -13,7 +13,7 @@ import re
 import sys
 from array import array
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from statistics import median
 
 
@@ -28,9 +28,11 @@ _DANMAKU_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]{2,}")
 
 
 def representative_danmaku_statistics(
-    messages: Sequence[str | None], reaction_words: set[str], humor_words: tuple[str, ...]
+    messages: Iterable[str | None], reaction_words: Iterable[str], humor_words: Iterable[str]
 ) -> list[tuple[str, str, int, int, float, float, float]]:
     """每条规范化正文只计算一次代表弹幕评分。"""
+    reaction_words = frozenset(reaction_words)
+    humor_words = tuple(humor_words)
     unique: dict[str, tuple[str, int, int]] = {}
     for index, content in enumerate(messages):
         text = _DANMAKU_SPACE_PATTERN.sub(" ", str(content or "")).strip()

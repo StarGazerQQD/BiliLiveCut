@@ -483,33 +483,35 @@ pub fn representative_danmaku_statistics<'py>(
     humor_words: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let collected_msgs: Vec<Bound<'py, PyAny>> = messages.try_iter()?.collect::<PyResult<_>>()?;
+    let reactions = reaction_words.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+    let humor = humor_words.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+    // 任意一组输入都可能触发 Unicode 回退，不能把已经消费过的迭代器传回 Python。
+    let fallback = || {
+        let fb = py.import("app.accelerators.python_fallback.speedups_round2")?;
+        fb.call_method1(
+            "representative_danmaku_statistics",
+            (
+                PyList::new(py, &collected_msgs)?,
+                PyList::new(py, &reactions)?,
+                PyList::new(py, &humor)?,
+            ),
+        )
+    };
 
     let mut reaction_set: HashSet<String> = HashSet::new();
-    for item_res in reaction_words.try_iter()? {
-        let item = item_res?;
+    for item in &reactions {
         let s = item.extract::<Bound<'_, PyString>>()?;
         let Ok(valid) = s.to_str() else {
-            let fb = py.import("app.accelerators.python_fallback.speedups_round2")?;
-            let py_msgs = PyList::new(py, &collected_msgs)?;
-            return fb.call_method1(
-                "representative_danmaku_statistics",
-                (py_msgs, reaction_words, humor_words),
-            );
+            return fallback();
         };
         reaction_set.insert(valid.to_owned());
     }
 
     let mut humor_vec: Vec<String> = Vec::new();
-    for item_res in humor_words.try_iter()? {
-        let item = item_res?;
+    for item in &humor {
         let s = item.extract::<Bound<'_, PyString>>()?;
         let Ok(valid) = s.to_str() else {
-            let fb = py.import("app.accelerators.python_fallback.speedups_round2")?;
-            let py_msgs = PyList::new(py, &collected_msgs)?;
-            return fb.call_method1(
-                "representative_danmaku_statistics",
-                (py_msgs, reaction_words, humor_words),
-            );
+            return fallback();
         };
         humor_vec.push(valid.to_owned());
     }
@@ -532,12 +534,7 @@ pub fn representative_danmaku_statistics<'py>(
             item.str()?
         };
         let Ok(raw) = py_s.to_str() else {
-            let fb = py.import("app.accelerators.python_fallback.speedups_round2")?;
-            let py_msgs = PyList::new(py, &collected_msgs)?;
-            return fb.call_method1(
-                "representative_danmaku_statistics",
-                (py_msgs, reaction_words, humor_words),
-            );
+            return fallback();
         };
         let cleaned = collapse_python_whitespace(raw);
         if cleaned.is_empty() {

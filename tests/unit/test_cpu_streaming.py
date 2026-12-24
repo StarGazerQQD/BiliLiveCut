@@ -145,6 +145,20 @@ def test_representative_statistics_preserve_scores_order_and_frequency(messages:
     ) == reference.representative_danmaku_statistics(messages, _REACTION_WORDS, _HUMOR_WORDS)
 
 
+@pytest.mark.parametrize("source", ["messages", "reactions", "humor", "none"])
+def test_representative_statistics_keep_entire_iterators_on_unicode_fallback(source: str) -> None:
+    messages = ["开头", "绝妙", "大反转", "绝妙"]
+    reactions = ["绝妙"]
+    humor = ["反转"]
+    inputs = {"messages": messages, "reactions": reactions, "humor": humor}
+    if source in inputs:
+        inputs[source].append("\ud800")
+    expected = reference.representative_danmaku_statistics(messages, reactions, humor)
+    assert expected[1][2] == 2 and expected[1][4] == 1.0 and expected[2][6] > 0
+    for backend in (reference, dispatcher):
+        assert backend.representative_danmaku_statistics(iter(messages), iter(reactions), iter(humor)) == expected
+
+
 def test_representative_choice_keeps_original_spelling_and_roles() -> None:
     result = select_representative_danmaku(["666", "666", "一起讲解这个游戏的剧情", "笑死节目效果太好了"], limit=3)
     assert result[0] == {"text": "666", "count": 2, "role": "reaction"}
