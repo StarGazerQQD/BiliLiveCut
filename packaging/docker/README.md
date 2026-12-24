@@ -1,6 +1,6 @@
 # BiliLiveCut Docker 部署
 
-本目录提供 BiliLiveCut `v0.1.20.6-Alpha` 的 CPU 镜像。构建上下文为仓库根目录；后端容器以 UID/GID 1000 的 `appuser` 运行单实例 API 服务，内含 FFmpeg、中文字体、统一 Rust 原生加速扩展（静态链接 `libsais`）及配套 CPU PyTorch/TorchAudio。业务操作见[使用指南](../../docs/features/README.md)。
+本目录提供 BiliLiveCut 的 CPU 镜像。后端容器以 UID/GID 1000 的 `appuser` 运行单实例 API 服务，内含 FFmpeg、中文字体、统一 Rust 原生加速扩展（静态链接 `libsais`）及配套 CPU PyTorch/TorchAudio。业务操作见[使用指南](../../docs/features/README.md)。
 
 ## 前后端服务
 
@@ -12,7 +12,7 @@ python packaging/portable/config/version_loader.py --docker-context "$BLC_DOCKER
 docker build -t bili-live-cut:latest -f "$BLC_DOCKER_CONTEXT/packaging/docker/Dockerfile" "$BLC_DOCKER_CONTEXT"
 ```
 
-同一终端运行下方的 Compose 命令也会使用该目录。直接用开发工作区作为上下文时，Docker 按上下文自带的版本信息构建。
+同一终端运行下方的 Compose 命令时，前后端都使用 `BLC_DOCKER_CONTEXT` 指定的目录。未设置或留空时，两者都使用仓库根目录。运行时的配置和数据挂载路径仍相对于 Compose 文件解析。
 
 Compose 同时构建后端 `app` 和前端 `frontend`。浏览器访问宿主机 `8000`，由 Nginx 提供 React 静态页面，并同源代理 API 和媒体到仅在容器网络暴露的 `app:8000`。前端镜像在构建阶段使用 Node.js 24，运行阶段只有 Nginx；后端保持 FastAPI，不返回业务页面。
 
@@ -230,7 +230,7 @@ uv pip compile packaging/docker/requirements-system.in \
 context="$(mktemp -d)"
 python packaging/portable/config/version_loader.py --docker-context "$context"
 docker build -t bili-live-cut:docker-test -f "$context/packaging/docker/Dockerfile" "$context"
-docker build -t bili-live-cut-frontend:docker-test -f frontend/Dockerfile .
+docker build -t bili-live-cut-frontend:docker-test -f "$context/frontend/Dockerfile" "$context"
 uv run --no-project --python 3.12 --with pip-audit==2.10.1 python scripts/audit_docker_runtime.py
 uv run --no-project --python 3.12 --with playwright==1.65.3 playwright install --with-deps chromium
 uv run --no-project --python 3.12 --with playwright==1.65.3 python scripts/smoke_docker.py --browser

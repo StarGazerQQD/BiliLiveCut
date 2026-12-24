@@ -23,6 +23,20 @@ def test_invalid_trusted_proxy_network_is_rejected(value: str) -> None:
         Settings(_env_file=None, frontend_trusted_proxy_ips=value)
 
 
+def test_compose_builds_both_images_from_the_same_export() -> None:
+    root = Path(__file__).resolve().parents[2]
+    services = yaml.safe_load((root / "packaging/docker/compose.yaml").read_text(encoding="utf-8"))["services"]
+    workflow = yaml.safe_load((root / ".github/workflows/docker.yml").read_text(encoding="utf-8"))
+    commands = [s.get("run", "") for s in workflow["jobs"]["docker-test"]["steps"]]
+    for name, dockerfile in (("app", "packaging/docker/Dockerfile"), ("frontend", "frontend/Dockerfile")):
+        assert services[name]["build"] == {"context": "${BLC_DOCKER_CONTEXT:-../..}", "dockerfile": dockerfile}
+        assert any(
+            'context="$RUNNER_TEMP/docker-context"' in command
+            and f'--file "$context/{dockerfile}" "$context"' in command
+            for command in commands
+        )
+
+
 def test_compose_forwards_only_the_proxy_setting_and_uses_one_header_policy() -> None:
     root = Path(__file__).resolve().parents[2]
     compose = yaml.safe_load((root / "packaging/docker/compose.yaml").read_text(encoding="utf-8"))

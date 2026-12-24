@@ -1,10 +1,10 @@
-# BiliLiveCut 容器编排 (V0.1.20.6 Alpha)
+# BiliLiveCut 容器编排
 # 用法:
 #   docker compose -f packaging/docker/compose.yaml up --build
 #   打开 http://localhost:8000
 #
 # 说明:
-# - 构建上下文为仓库根目录，Dockerfile 在 packaging/docker/Dockerfile
+# - 前后端共用 BLC_DOCKER_CONTEXT，默认使用仓库根目录
 # - 运行产物(数据库、录制片段、切片、清单、日志)持久化到 ./storage 宿主目录;
 # - 配置通过 .env 注入(不要把 .env 提交到版本库);
 # - MVP 使用 SQLite + 进程内 asyncio,无需额外的 Redis/Celery。
@@ -13,7 +13,7 @@
 services:
   app:
     build:
-      context: ${BLC_DOCKER_CONTEXT:-../..}
+      context: &source_context "${BLC_DOCKER_CONTEXT:-../..}"
       dockerfile: packaging/docker/Dockerfile
     image: bili-live-cut:latest
     container_name: bili-live-cut
@@ -44,7 +44,7 @@ services:
 
   frontend:
     build:
-      context: ../..
+      context: *source_context
       dockerfile: frontend/Dockerfile
     image: bili-live-cut-frontend:latest
     environment:
