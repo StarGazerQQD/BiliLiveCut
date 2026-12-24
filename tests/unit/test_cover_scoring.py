@@ -42,6 +42,15 @@ def test_sharp_checkerboard_scores_higher_laplacian_variance_than_flat_frame() -
     assert batch[1][1] == pytest.approx(chk_v, rel=1e-12)
 
 
+@pytest.mark.parametrize("width", [4097, 4098, 4099, 8196])
+def test_extreme_laplacian_partial_and_full_blocks(width: int) -> None:
+    row = (b"\x00\xff" * width)[:width]
+    frame = (row + bytes(255 - x for x in row)) * 4
+    expected = reference.grayscale_frame_metrics(frame, width, 8)
+    assert expected == (127.5, 1020.0**2)
+    assert dispatcher.batch_grayscale_frame_metrics(frame * 9, width, 8) == [expected] * 9
+
+
 def test_grayscale_metrics_reject_invalid_dimensions_and_buffer_lengths() -> None:
     for fn in (dispatcher.grayscale_frame_metrics, reference.grayscale_frame_metrics):
         with pytest.raises(ValueError):

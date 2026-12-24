@@ -54,22 +54,28 @@ pub(crate) fn compute_grayscale_metrics(pixels: &[u8], width: usize, height: usi
                 lap_sq_sum += (lap * lap) as u128;
             }
 
-            // 无分支连续内部行 x in 1..(width - 1)
-            let mut row_bright: u64 = 0;
-            let mut row_lap: i64 = 0;
-            let mut row_lap_sq: u128 = 0;
-            for x in 1..(width - 1) {
-                let c = row[x] as i64;
-                let lap =
-                    (top[x] as i64) + (bot[x] as i64) + (row[x - 1] as i64) + (row[x + 1] as i64)
+            // 单点绝对值不超过 1020，4096 × 1020² < 2³²。块尾再拓宽累加。
+            const BLOCK: usize = 4096;
+            for first in (1..width - 1).step_by(BLOCK) {
+                let mut bright = 0u32;
+                let mut sum = 0i32;
+                let mut squares = 0u32;
+                for x in first..(first + BLOCK).min(width - 1) {
+                    let c = i16::from(row[x]);
+                    let lap = i16::from(top[x])
+                        + i16::from(bot[x])
+                        + i16::from(row[x - 1])
+                        + i16::from(row[x + 1])
                         - 4 * c;
-                row_bright += c as u64;
-                row_lap += lap;
-                row_lap_sq += (lap * lap) as u128;
+                    let lap = i32::from(lap);
+                    bright += c as u32;
+                    sum += lap;
+                    squares += (lap * lap) as u32;
+                }
+                brightness_sum += u64::from(bright);
+                lap_sum += i64::from(sum);
+                lap_sq_sum += u128::from(squares);
             }
-            brightness_sum += row_bright;
-            lap_sum += row_lap;
-            lap_sq_sum += row_lap_sq;
 
             // 右边界像素 x = width - 1（x_right = width - 2）
             {
@@ -156,19 +162,20 @@ pub fn batch_grayscale_frame_metrics(
     }
     let frame_count = raw_stream.len() / frame_bytes;
     crate::profile::detach(py, || {
-        let results = if let Some(pool) = native_pool(frame_count >= 8)? {
-            pool.install(|| {
+        let results =
+            if let Some(pool) = native_pool(frame_count > 1 && raw_stream.len() >= 256 * 1024)? {
+                pool.install(|| {
+                    raw_stream
+                        .par_chunks_exact(frame_bytes)
+                        .map(|frame| compute_grayscale_metrics(frame, width, height))
+                        .collect()
+                })
+            } else {
                 raw_stream
-                    .par_chunks_exact(frame_bytes)
+                    .chunks_exact(frame_bytes)
                     .map(|frame| compute_grayscale_metrics(frame, width, height))
                     .collect()
-            })
-        } else {
-            raw_stream
-                .chunks_exact(frame_bytes)
-                .map(|frame| compute_grayscale_metrics(frame, width, height))
-                .collect()
-        };
+            };
         Ok(results)
     })
 }
