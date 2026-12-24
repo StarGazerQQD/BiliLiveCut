@@ -688,6 +688,26 @@ def _repeat_z(symbols: list[str]) -> list[int]:
     return matches
 
 
+def asr_quality_statistics(
+    text: str, min_length: int, dominance: float, repair: bool
+) -> tuple[int, int, int, int, int, int]:
+    """计算退化判定的基础数据，按需定位原始字符串中的修复边界。"""
+    normalized, indices = normalize_asr_with_indexes(text) if repair else (normalize_asr_text(text), [])
+    length = len(normalized)
+    if not length or length < min_length:
+        return length, 0, 0, 0, 0, 0
+    dominant = max(Counter(normalized).values())
+    if not repair and dominant / length >= dominance:
+        return length, dominant, 0, 0, 0, 0
+    start, unit, repeats = consecutive_repeat_details(normalized)
+    coverage = unit * repeats
+    keep = remove = 0
+    if repair and repeats >= 3 and unit:
+        keep = indices[start + 2 * unit - 1] + 1
+        remove = indices[start + coverage - 1] + 1
+    return length, dominant, coverage, repeats, keep, remove
+
+
 def consecutive_repeat_details(text: str) -> tuple[int, int, int]:
     """分治检测任意长度的连续重复，O(N log N) 时间、O(N) 空间。"""
     symbols = list(text)

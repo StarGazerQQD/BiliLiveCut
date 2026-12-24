@@ -480,6 +480,83 @@ fn map_repeat_err(err: &'static str) -> PyErr {
     }
 }
 
+// 四元组全不相同时，任何长度至少为二的周期都无法连续出现三次。
+// 仍需检测单字重复，确保短循环的覆盖率与完整算法相同。
+fn quality_repeat(points: &[u32], dominant: usize) -> Result<RepeatResult, &'static str> {
+    if dominant < 3 {
+        return Ok(RepeatResult::default());
+    }
+    // 超长输入直接使用后缀数组，限制四元组集合的辅助空间。
+    if (513..=16384).contains(&points.len()) {
+        let mut seen = std::collections::HashSet::new();
+        if points.windows(4).all(|group| seen.insert(group)) {
+            return Ok(small_repeat(points, 1));
+        }
+    }
+    find_repeat_impl(points, true)
+}
+
+/// 仅返回长度、最高单字频次、连续覆盖长度、重复次数和可删除原文区间。
+#[pyfunction]
+pub fn asr_quality_statistics(
+    py: Python<'_>,
+    text: &Bound<'_, PyAny>,
+    min_length: usize,
+    dominance: f64,
+    repair: bool,
+) -> PyResult<(usize, usize, usize, usize, usize, usize)> {
+    let (normalized, indexes) = if repair {
+        crate::text_stats::normalize_asr_with_indexes(py, text)?
+    } else {
+        (crate::text_stats::normalize_asr_text(py, text)?, Vec::new())
+    };
+    crate::profile::detach(py, move || {
+        let points: Vec<u32> = normalized.chars().map(u32::from).collect();
+        let len = points.len();
+        if len == 0 || len < min_length {
+            return Ok((len, 0, 0, 0, 0, 0));
+        }
+        if len > MAX_REPEAT_CODEPOINTS {
+            return Err(PyOverflowError::new_err(
+                "repeat input exceeds signed 32-bit index limit",
+            ));
+        }
+        let low = points.iter().copied().min().unwrap_or(0);
+        let high = points.iter().copied().max().unwrap_or(0);
+        // 码点密集时直接寻址，稀疏输入保留按不同字符数增长的计数表。
+        let dominant = if (high - low) as usize <= len.saturating_mul(8).min(65535) {
+            let mut counts = vec![0u32; (high - low) as usize + 1];
+            for &cp in &points {
+                counts[(cp - low) as usize] += 1;
+            }
+            counts.into_iter().max().unwrap_or(0) as usize
+        } else {
+            let mut counts = std::collections::HashMap::<u32, usize>::new();
+            for &cp in &points {
+                *counts.entry(cp).or_default() += 1;
+            }
+            counts.into_values().max().unwrap_or(0)
+        };
+        if !repair && dominant as f64 / len as f64 >= dominance {
+            return Ok((len, dominant, 0, 0, 0, 0));
+        }
+        let result = quality_repeat(&points, dominant).map_err(map_repeat_err)?;
+        let start = result.start as usize;
+        let unit = result.unit as usize;
+        let repeats = result.repeats as usize;
+        let coverage = unit * repeats;
+        let (keep, remove) = if repair && repeats >= 3 && unit > 0 {
+            (
+                indexes[start + 2 * unit - 1] + 1,
+                indexes[start + coverage - 1] + 1,
+            )
+        } else {
+            (0, 0)
+        };
+        Ok((len, dominant, coverage, repeats, keep, remove))
+    })
+}
+
 /// 返回覆盖最长、周期最短、起点最早的三次以上连续重复 `(start, unit, repeats)`。
 #[pyfunction]
 pub fn consecutive_repeat_details(

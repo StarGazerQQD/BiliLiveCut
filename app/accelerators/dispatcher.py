@@ -79,7 +79,7 @@ _REQUIRED_EXPORTS = """
     fast_cosine_similarity fast_meme_count fast_match_keywords danmaku_sentiment_statistics text_similarity_many
     representative_danmaku_statistics normalize_asr_text normalize_asr_with_indexes interval_conflicts
     audio_bucket_indices bucket_audio_features bucket_danmaku_features
-    consecutive_repeat_details review_text_statistics pcm16_statistics
+    consecutive_repeat_details asr_quality_statistics review_text_statistics pcm16_statistics
     pcm16_float32 pcm16_waveform_peaks PcmStreamAccumulator grayscale_frame_metrics batch_grayscale_frame_metrics
     unpack_bilibili_danmaku_frames render_danmaku_ass_content audio_peak_offsets find_silence_ranges
     robust_relative_uplift danmaku_text_features danmaku_baseline_rate danmaku_center_weighted_rate
@@ -424,6 +424,13 @@ def bucket_danmaku_features(
             (n, users, rep, intensity, emotion, tuple(texts)) for n, users, rep, intensity, emotion, texts in result
         ]
     return _fallback_round2.bucket_danmaku_features(rows, tokens, duration_s, bucket_s, count)
+
+
+def asr_quality_statistics(
+    text: str, min_length: int, dominance: float, repair: bool
+) -> tuple[int, int, int, int, int, int]:
+    """在同一后端内完成规范化、最高单字计数和重复检测。"""
+    return (_rust_backend or _fallback_round2).asr_quality_statistics(text, min_length, dominance, repair)
 
 
 def consecutive_repeat_details(text: str) -> tuple[int, int, int]:
@@ -995,6 +1002,7 @@ __all__ = [
     "pcm16_float32",
     "pcm16_waveform_peaks",
     "consecutive_repeat_details",
+    "asr_quality_statistics",
     "review_text_statistics",
     "audio_peak_offsets",
     "cluster_similarity_matrix",

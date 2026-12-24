@@ -9,11 +9,26 @@ from typing import TYPE_CHECKING
 
 from app.accelerators.dispatcher import pcm16_statistics
 from app.analysis.transcription.audio_normalization import normalized_asr_audio, normalized_asr_audio_window
-from app.analysis.transcription.quality import assess_transcript_quality, repair_local_decode_loop
+from app.analysis.transcription.quality import assess_transcript_quality, repair_local_decode_loop, repair_with_quality
 from app.core.config import settings
 
 if TYPE_CHECKING:
     from _pytest.monkeypatch import MonkeyPatch
+
+
+def test_repair_quality_belongs_to_selected_text_even_after_exhaustion() -> None:
+    prefix = "".join(chr(0x5100 + i) for i in range(780))
+    loops = ["ßab!" * 4, "中文复读" * 5, "大家晚上好，" * 6, "另外一个循环" * 6]
+    for size in range(5):
+        text = prefix + "".join(loops[:size])
+        result, quality = repair_with_quality(text)
+        assert result.changed == (0 < size <= 3)
+        assert quality == assess_transcript_quality(result.text)
+        assert result.original_ratio == assess_transcript_quality(text).repetition_ratio
+        if size == 4:
+            assert result.text == text and not quality.usable
+    assert assess_transcript_quality(prefix + "哈哈哈").repetition_ratio == 3 / (len(prefix) + 3)
+    assert repair_with_quality("哈" * 20, max_ratio=1.0)[0].text == "哈哈"
 
 
 def test_quality_accepts_normal_transcript() -> None:

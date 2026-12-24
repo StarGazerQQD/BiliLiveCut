@@ -579,6 +579,7 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m
     )?)?;
     m.add_function(wrap_pyfunction!(repeat::consecutive_repeat_details, m)?)?;
+    m.add_function(wrap_pyfunction!(repeat::asr_quality_statistics, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::pcm16_statistics, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::interval_conflicts, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::audio_bucket_indices, m)?)?;

@@ -24,7 +24,7 @@ from app.analysis.transcription.models import (  # single source — no duplicat
 )
 from app.analysis.transcription.quality import (
     assess_transcript_quality,
-    repair_local_decode_loop,
+    repair_with_quality,
     transcript_quality_payload,
 )
 from app.analysis.transcription.qwen import QwenASRBackend
@@ -93,6 +93,7 @@ class ASRPipeline:
         from app.analysis.transcription.remote import OpenAICompatibleBackend
 
         name = settings.asr_primary
+        quality = None
         if name == "openai_compatible":
             result = OpenAICompatibleBackend().transcribe(audio_path, initial_prompt, checkpoint=checkpoint)
         elif name in ("funasr_nano", "qwen3_asr"):
@@ -115,7 +116,7 @@ class ASRPipeline:
                     raise ASRUnavailableError(str(exc)) from exc
                 raise
             if result.result_type == "speech":
-                repair = repair_local_decode_loop(result.final_text or result.text)
+                repair, quality = repair_with_quality(result.final_text or result.text)
                 if repair.changed:
                     result.text = result.final_text = repair.text
                     result.metadata["repetition_repair"] = {
@@ -127,7 +128,8 @@ class ASRPipeline:
             raise ValueError(f"原配置的转写引擎 {name} 已退出支持，请在设置中重新选择主引擎")
         require_final_result(result)
         if result.result_type == "speech":
-            quality = assess_transcript_quality(result.final_text or result.text)
+            if quality is None:
+                quality = assess_transcript_quality(result.final_text or result.text)
             if not quality.usable:
                 raise ASRRequestError(f"ASRQualityError: {name} 输出不可用：{quality.reason}")
         return result

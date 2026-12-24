@@ -6,11 +6,12 @@
 
 from __future__ import annotations
 
-from collections import Counter
 from dataclasses import dataclass
 
-from app.accelerators.dispatcher import consecutive_repeat_details as _max_consecutive_repeat_details
-from app.accelerators.dispatcher import normalize_asr_text, normalize_asr_with_indexes
+from app.accelerators.dispatcher import asr_quality_statistics, normalize_asr_with_indexes
+
+_MIN_LENGTH = 12
+_DOMINANCE = 0.72
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,46 +51,31 @@ def transcript_quality_payload(quality: TranscriptQuality) -> dict[str, object]:
     }
 
 
-def _normalize_text(text: str) -> str:
-    """保留字母、数字和中日韩文字，去除标点与空白。"""
-    return normalize_asr_text(text)
-
-
-def _max_consecutive_repeat(text: str) -> tuple[int, int]:
-    """返回最长连续重复覆盖字符数及重复次数。"""
-    _, unit_length, repeats = _max_consecutive_repeat_details(text)
-    return unit_length * repeats, repeats
-
-
 def repair_local_decode_loop(text: str, *, max_ratio: float = 0.35) -> RepetitionRepair:
     """折叠占比较小的局部连续复读，同时保留两次自然强调。
 
     整段退化或覆盖比例较高的结果不会被修补，仍由上层切换备用 ASR。
     仅修复精确的连续字符重复，不对语义相近的正常复述做模糊替换。
     """
-    original_quality = assess_transcript_quality(text)
-    if original_quality.reason != "degenerate_repetition" or original_quality.repetition_ratio > max_ratio:
-        return RepetitionRepair(text, False, 0, original_quality.repetition_ratio)
+    return repair_with_quality(text, max_ratio=max_ratio)[0]
 
+
+def repair_with_quality(text: str, *, max_ratio: float = 0.35) -> tuple[RepetitionRepair, TranscriptQuality]:
+    """返回实际采用正文的质量，避免修复后重复扫描同一正文。"""
+    original, keep, remove = _measure(text, repair=True)
+    ratio = original.repetition_ratio
     repaired = text
     removed = 0
-    for _ in range(3):
-        normalized, raw_indexes = _normalize_with_indexes(repaired)
-        start, unit_length, repeats = _max_consecutive_repeat_details(normalized)
-        if repeats < 4 or unit_length <= 0:
-            break
-        keep_end_index = start + unit_length * 2 - 1
-        remove_end_index = start + unit_length * repeats - 1
-        if remove_end_index >= len(raw_indexes):
-            break
-        raw_keep_end = raw_indexes[keep_end_index] + 1
-        raw_remove_end = raw_indexes[remove_end_index] + 1
-        removed += raw_remove_end - raw_keep_end
-        repaired = repaired[:raw_keep_end] + repaired[raw_remove_end:]
-        if assess_transcript_quality(repaired).usable:
-            return RepetitionRepair(repaired, True, removed, original_quality.repetition_ratio)
-
-    return RepetitionRepair(text, False, 0, original_quality.repetition_ratio)
+    if original.reason == "degenerate_repetition" and ratio <= max_ratio:
+        for attempt in range(3):
+            if remove <= keep:
+                break
+            removed += remove - keep
+            repaired = repaired[:keep] + repaired[remove:]
+            current, keep, remove = _measure(repaired, repair=attempt < 2)
+            if current.usable:
+                return RepetitionRepair(repaired, True, removed, ratio), current
+    return RepetitionRepair(text, False, 0, ratio), original
 
 
 def _normalize_with_indexes(text: str) -> tuple[str, list[int]]:
@@ -107,23 +93,27 @@ def assess_transcript_quality(text: str) -> TranscriptQuality:
     :param text: 待检查的 ASR 文本。
     :returns: 结构化质量结果。
     """
-    normalized = _normalize_text(text)
-    length = len(normalized)
+    return _measure(text, repair=False)[0]
+
+
+def _measure(text: str, *, repair: bool) -> tuple[TranscriptQuality, int, int]:
+    length, dominant, repeat_coverage, repeat_count, keep, remove = asr_quality_statistics(
+        text, _MIN_LENGTH, _DOMINANCE, repair
+    )
     if length == 0:
-        return TranscriptQuality(False, "empty_output", 0.0, 0)
-    if length < 12:
-        return TranscriptQuality(True, None, 0.0, length)
-
-    dominant_ratio = max(Counter(normalized).values()) / length
-    if dominant_ratio >= 0.72:
-        return TranscriptQuality(False, "degenerate_repetition", dominant_ratio, length)
-
-    repeat_coverage, repeat_count = _max_consecutive_repeat(normalized)
+        return TranscriptQuality(False, "empty_output", 0.0, 0), 0, 0
+    if length < _MIN_LENGTH:
+        return TranscriptQuality(True, None, 0.0, length), 0, 0
+    if repeat_count < 4:
+        keep = remove = 0
+    dominant_ratio = dominant / length
+    if dominant_ratio >= _DOMINANCE:
+        return TranscriptQuality(False, "degenerate_repetition", dominant_ratio, length), keep, remove
     repetition_ratio = repeat_coverage / length
     local_decode_loop = repeat_count >= 4 and repeat_coverage >= 16
     clearly_repeated = repeat_count >= 4 and repeat_coverage >= 12 and repetition_ratio >= 0.45
     long_repeated_block = repeat_count >= 3 and repeat_coverage >= 18 and repetition_ratio >= 0.60
     if local_decode_loop or clearly_repeated or long_repeated_block:
-        return TranscriptQuality(False, "degenerate_repetition", repetition_ratio, length)
+        return TranscriptQuality(False, "degenerate_repetition", repetition_ratio, length), keep, remove
 
-    return TranscriptQuality(True, None, repetition_ratio, length)
+    return TranscriptQuality(True, None, repetition_ratio, length), 0, 0
