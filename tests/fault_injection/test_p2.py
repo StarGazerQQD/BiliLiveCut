@@ -186,6 +186,27 @@ class TestApplyAliases:
         assert "审判" in result
 
 
+@pytest.mark.parametrize(
+    "source,aliases,expected,changed",
+    [
+        ("AAa", {"aa": "x", "xa": "y"}, "y", {"aa", "xa"}),
+        ("bcabc", {"ab": "X", "bc": "Y"}, "YXc", {"ab", "bc"}),
+        ("thP", {"THP": "ThP", "thp": r"\1"}, r"\1", {"THP", "thp"}),
+        ("ABC", {"abc": "ABC"}, "ABC", set()),
+        ("abc", {"abc": "K", "k": "完成"}, "完成", {"abc", "k"}),
+        ("İıſK", {"i": "1", "s": "2", "k": "3"}, "1123", {"i", "s", "k"}),
+        ("é\ud800", {"É": "E"}, "E\ud800", {"É"}),
+        ("中文abc", {"中": "X", "中文": "Y"}, "Yabc", {"中文"}),
+    ],
+)
+def test_alias_priority_cascades_and_literal_replacements(
+    source: str, aliases: dict[str, str], expected: str, changed: set[str]
+) -> None:
+    applied = {"已有"}
+    assert apply_aliases(source, aliases, applied=applied) == expected
+    assert applied == changed | {"已有"}
+
+
 class TestExtraKeywords:
     """额外关键词匹配。"""
 

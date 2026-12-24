@@ -260,6 +260,21 @@ impl ACAutomaton {
         false
     }
 
+    fn matches<'a>(&'a self, haystack: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
+        let mut state = 0;
+        haystack.iter().flat_map(move |&byte| {
+            state = if self.dense_goto.is_empty() {
+                self.sparse_step(state, byte)
+            } else {
+                self.dense_goto[(state << 8) | byte as usize] as usize
+            };
+            let (first, last) = self.output_ranges[state];
+            self.flat_outputs[first as usize..last as usize]
+                .iter()
+                .map(|&id| id as usize)
+        })
+    }
+
     fn search_into_pylist<'py>(&self, py: Python<'py>, haystack: &[u8]) -> PyResult<Py<PyList>> {
         let out = PyList::empty(py);
         if self.patterns.is_empty() || haystack.is_empty() {
@@ -343,6 +358,52 @@ fn as_text<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyString>> {
     Ok(bytes
         .call_method1("decode", ("utf-8", "strict"))?
         .extract()?)
+}
+
+/// 每轮只执行当前能命中的最优先规则，随后只在后续规则中重新匹配，保留级联语义。
+#[pyfunction]
+pub fn apply_ordered_aliases(
+    py: Python<'_>,
+    matcher: &ACAutomaton,
+    mut text: String,
+    replacements: Vec<String>,
+) -> Option<(String, Vec<usize>)> {
+    if replacements.len() != matcher.patterns.len() {
+        return None;
+    }
+    crate::profile::detach(py, move || {
+        let mut applied = Vec::new();
+        let mut cursor = 0;
+        while cursor < matcher.patterns.len() {
+            // 这四个码点在 Python IGNORECASE 中可匹配 ASCII，但 UTF-8 字节长度不同。
+            if text.contains(['İ', 'ı', 'ſ', 'K']) {
+                return None;
+            }
+            let folded = text.to_ascii_lowercase();
+            let Some(id) = matcher
+                .matches(folded.as_bytes())
+                .filter(|&id| id >= cursor)
+                .min()
+            else {
+                break;
+            };
+            cursor = id + 1;
+            let pattern = std::str::from_utf8(&matcher.patterns[id].bytes).ok()?;
+            let mut rewritten = String::with_capacity(text.len());
+            let mut start = 0;
+            for (index, _) in folded.match_indices(pattern) {
+                rewritten.push_str(&text[start..index]);
+                rewritten.push_str(&replacements[id]);
+                start = index + pattern.len();
+            }
+            rewritten.push_str(&text[start..]);
+            if rewritten != text {
+                applied.push(id);
+                text = rewritten;
+            }
+        }
+        Some((text, applied))
+    })
 }
 
 #[pyfunction]

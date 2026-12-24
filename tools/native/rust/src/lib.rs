@@ -640,6 +640,7 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m
     )?)?;
     m.add_function(wrap_pyfunction!(text_match::fast_ahocorasick_build, m)?)?;
+    m.add_function(wrap_pyfunction!(text_match::apply_ordered_aliases, m)?)?;
     m.add_function(wrap_pyfunction!(text_match::fast_ahocorasick_search, m)?)?;
     m.add_function(wrap_pyfunction!(text_match::fast_aho_has_match, m)?)?;
     m.add_function(wrap_pyfunction!(text_match::fast_match_keywords, m)?)?;

@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.machinery
 import logging
 import os
+import re
 import sys
 from collections import OrderedDict
 from collections.abc import Iterable, Sequence
@@ -75,7 +76,7 @@ def _load_abi3_module(binary_path: Path) -> ModuleType:
 
 
 _REQUIRED_EXPORTS = """
-    fast_aho_has_match fast_ahocorasick_build fast_ahocorasick_search fast_char_bigrams
+    fast_aho_has_match fast_ahocorasick_build fast_ahocorasick_search fast_char_bigrams apply_ordered_aliases
     fast_cosine_similarity fast_meme_count fast_match_keywords danmaku_sentiment_statistics text_similarity_many
     representative_danmaku_statistics representative_danmaku_choices
     normalize_asr_text normalize_asr_with_indexes interval_conflicts
@@ -267,6 +268,41 @@ def _cached_automaton(words: tuple[str | bytes, ...]) -> object | None:
     if size <= _large_keyword_automaton.budget:
         return _large_keyword_automaton.get(words, size)
     return None
+
+
+@lru_cache(maxsize=16)
+def _alias_plan(entries: tuple[tuple[str, str], ...]) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    ordered = sorted(entries, key=lambda pair: -len(pair[0]))
+    keys = tuple(key for key, _ in ordered)
+    patterns = (
+        tuple(key.lower() for key in keys)
+        if all(re.fullmatch(r"[\x00-\x7f\u3000-\u30ff\u4e00-\u9fff]+", key) for key in keys)
+        else ()
+    )
+    return keys, tuple(value for _, value in ordered), patterns
+
+
+def rewrite_aliases(text: str, aliases: dict[str, str], applied: set[str] | None) -> str:
+    """按长度和原始顺序重写。复杂 Unicode 规则保留 Python 正则语义。"""
+    keys, values, patterns = _alias_plan(tuple(aliases.items()))
+    if _rust_backend is not None and patterns:
+        matcher = _cached_automaton(patterns)
+        if matcher is not None:
+            try:
+                result = _rust_backend.apply_ordered_aliases(matcher, text, values)
+            except UnicodeEncodeError:
+                result = None
+            if result is not None:
+                rewritten, indices = result
+                if applied is not None:
+                    applied.update(keys[i] for i in indices)
+                return rewritten if indices else text
+    for wrong, correct in zip(keys, values, strict=True):
+        updated = re.sub(re.escape(wrong), lambda _, replacement=correct: replacement, text, flags=re.IGNORECASE)
+        if applied is not None and updated != text:
+            applied.add(wrong)
+        text = updated
+    return text
 
 
 def fast_match_keywords(text: str | bytes, patterns: Iterable[str | bytes]) -> list[str]:
@@ -1033,6 +1069,7 @@ __all__ = [
     "fast_char_bigrams",
     "fast_cosine_similarity",
     "fast_match_keywords",
+    "rewrite_aliases",
     "fast_meme_count",
     "find_silence_ranges",
     "get_backend",
