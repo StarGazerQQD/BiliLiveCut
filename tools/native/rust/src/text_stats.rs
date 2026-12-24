@@ -436,6 +436,78 @@ pub(crate) fn collapse_python_whitespace(raw: &str) -> String {
     out
 }
 
+/// 批处理解析器已读出的普通秒数行。复杂时间码、标签和异常行留给原解析路径精确诊断。
+#[pyfunction]
+pub fn normalize_comment_batch(
+    py: Python<'_>,
+    rows: &Bound<'_, PyList>,
+    duration: f64,
+    offset: f64,
+) -> PyResult<Option<(Vec<(f64, String, Option<String>)>, usize, usize)>> {
+    use pyo3::types::{PyBool, PyFloat, PyInt};
+    let mut inputs = Vec::with_capacity(rows.len());
+    for row in rows.iter() {
+        let start = row.get_item(0)?;
+        if !row.get_item(1)?.is_none() {
+            return Ok(None);
+        }
+        let point = if start.is_instance_of::<PyString>() {
+            let s = start.extract::<String>()?;
+            let Ok(value) = s.parse::<f64>() else {
+                return Ok(None);
+            };
+            value
+        } else if start.is_instance_of::<PyFloat>()
+            || (start.is_instance_of::<PyInt>() && !start.is_instance_of::<PyBool>())
+        {
+            start.extract::<f64>()?
+        } else {
+            return Ok(None);
+        };
+        let text = row.get_item(2)?;
+        let user = row.get_item(3)?;
+        if !point.is_finite()
+            || !text.is_instance_of::<PyString>()
+            || (!user.is_none() && !user.is_instance_of::<PyString>())
+        {
+            return Ok(None);
+        }
+        inputs.push((
+            point,
+            text.extract::<String>()?,
+            user.extract::<Option<String>>()?,
+        ));
+    }
+    Ok(crate::profile::detach(py, move || {
+        let mut events = Vec::with_capacity(inputs.len());
+        let (mut empty, mut outside) = (0, 0);
+        for (point, raw, user) in inputs {
+            if raw.contains(['<', '&']) || user.as_deref().is_some_and(|s| s.chars().count() > 200)
+            {
+                return None;
+            }
+            let text = collapse_python_whitespace(&raw);
+            if text.chars().count() > 4000 {
+                return None;
+            }
+            let point = point + offset;
+            if text.is_empty() {
+                empty += 1;
+            } else if point < 0.0 || point >= duration {
+                outside += 1;
+            } else {
+                let user = user
+                    .as_deref()
+                    .map(|s| s.trim_matches(is_python_whitespace))
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                events.push((point, text, user));
+            }
+        }
+        Some((events, empty, outside))
+    }))
+}
+
 fn count_danmaku_tokens(text: &str) -> usize {
     let chars: Vec<char> = text.chars().collect();
     let size = chars.len();

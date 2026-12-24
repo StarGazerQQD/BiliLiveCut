@@ -74,6 +74,19 @@ def test_sort_preserves_duplicates_and_reports_dropped_rows(tmp_path: Path) -> N
     assert report.empty_count == 1
 
 
+def test_comment_batches_preserve_order_and_absolute_error_location(tmp_path: Path) -> None:
+    path = tmp_path / "batch.xml"
+    first = '<d p="1.5" user=" 用户 ">甲　 乙</d>' * 1024
+    path.write_text(f'<i>{first}<d p="1.5">&amp;lt;文本&amp;gt;</d></i>', encoding="utf-8")
+    result = preprocess_comments(path, 2, offset_s=-0.5)
+    assert len(result.events) == 1025
+    assert result.events[0].text == "甲 乙" and result.events[0].user == "用户"
+    assert result.events[-1].text == "<文本>" and result.events[-1].offset_s == 1.0
+    path.write_text(f'<i>{first}<d p="bad">无效</d></i>', encoding="utf-8")
+    with pytest.raises(ValueError, match="第 1025 条"):
+        preprocess_comments(path, 2)
+
+
 def test_ass_text_commas_multiline_and_drawings(tmp_path: Path) -> None:
     path = tmp_path / "events.ass"
     path.write_text(

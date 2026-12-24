@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
+from sqlalchemy import insert
 from sqlmodel import Session, select
 
 from app.core.config import settings
@@ -296,19 +297,21 @@ def _publish_import(
     )
     bind_new_storage(db, session, record.locations.model_copy(update={"import_id": record.id}))
     assert session.id is not None
-    for index, event in enumerate(report.events):
-        if index % 1000 == 0:
-            context.check_cancelled()
-            db.flush()
-        # 本地来源没有平台房号，使用所属本地来源主键（平台标签明确为 local）。
-        db.add(
-            Danmaku(
-                session_id=session.id,
-                room_id=room.id,
-                ts=origin + timedelta(seconds=event.offset_s),
-                content=event.text,
-                user=event.user,
-            )
+    for first in range(0, len(report.events), 1000):
+        context.check_cancelled()
+        # 与场次和分段共用事务。本地房号取来源主键，按稳定时间序列提交同秒弹幕。
+        db.connection().execute(
+            insert(Danmaku),
+            [
+                {
+                    "session_id": session.id,
+                    "room_id": room.id,
+                    "ts": origin + timedelta(seconds=event.offset_s),
+                    "content": event.text,
+                    "user": event.user,
+                }
+                for event in report.events[first : first + 1000]
+            ],
         )
     for seq, (path, start, end) in enumerate(parts):
         context.check_cancelled()

@@ -77,7 +77,7 @@ def _load_abi3_module(binary_path: Path) -> ModuleType:
 
 _REQUIRED_EXPORTS = """
     fast_aho_has_match fast_ahocorasick_build fast_ahocorasick_search fast_char_bigrams
-    apply_ordered_aliases unique_keyword_ids
+    apply_ordered_aliases unique_keyword_ids normalize_comment_batch
     fast_cosine_similarity fast_meme_count fast_match_keywords danmaku_sentiment_statistics text_similarity_many
     representative_danmaku_statistics representative_danmaku_choices
     normalize_asr_text normalize_asr_with_indexes interval_conflicts
@@ -955,6 +955,18 @@ def cluster_groups(matrix: list[list[float]], threshold: float) -> list[tuple[in
     return _rust_backend.cluster_groups(matrix, threshold)
 
 
+def normalize_comment_batch(
+    rows: list[tuple[object, object, object, object]], duration: float, offset: float
+) -> tuple[list[tuple[float, str, str | None]], int, int] | None:
+    """复杂输入沿用逐行格式校验，保留完整错误位置。"""
+    if _rust_backend is None:
+        return None
+    try:
+        return _rust_backend.normalize_comment_batch(rows, duration, offset)
+    except (UnicodeEncodeError, OverflowError):
+        return None
+
+
 def novelty_features(text: str) -> tuple[set[str], set[str]]:
     """抽取滚动检测可复用的词项和实体，不保留全局文本缓存。"""
     if _rust_backend is None:
@@ -1085,6 +1097,7 @@ __all__ = [
     "fast_match_keywords",
     "rewrite_aliases",
     "distinct_keyword_hits",
+    "normalize_comment_batch",
     "fast_meme_count",
     "find_silence_ranges",
     "get_backend",
