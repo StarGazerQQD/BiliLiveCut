@@ -207,6 +207,20 @@ def test_alias_priority_cascades_and_literal_replacements(
     assert applied == changed | {"已有"}
 
 
+def test_expanding_aliases_preserve_text_and_applied_keys_on_native_handoff() -> None:
+    from app.accelerators import dispatcher
+
+    aliases = {"a": "b" * 64, "b": "答" * 64}
+    source = "a" * 350
+    if dispatcher.get_backend() == "Rust":
+        native = dispatcher.require_native_backend()
+        matcher = native.fast_ahocorasick_build(tuple(aliases))
+        assert native.apply_ordered_aliases(matcher, source, tuple(aliases.values())) is None
+    applied = {"已有"}
+    assert apply_aliases(source, aliases, applied=applied) == "答" * (len(source) * 64 * 64)
+    assert applied == {"已有", "a", "b"}
+
+
 class TestExtraKeywords:
     """额外关键词匹配。"""
 

@@ -386,13 +386,19 @@ pub fn unique_keyword_ids(
 pub fn apply_ordered_aliases(
     py: Python<'_>,
     matcher: &ACAutomaton,
-    mut text: String,
+    source: &str,
     replacements: Vec<String>,
 ) -> Option<(String, Vec<usize>)> {
-    if replacements.len() != matcher.patterns.len() {
+    // 大幅扩写时由原正则从头处理，避免将中间结果逐轮复制和扩容。
+    const MAX_BYTES: usize = 4 * 1024 * 1024;
+    if source.len() > MAX_BYTES || replacements.len() != matcher.patterns.len() {
         return None;
     }
     crate::profile::detach(py, move || {
+        let mut text = String::new();
+        text.try_reserve_exact(source.len()).ok()?;
+        text.push_str(source);
+        let mut folded = String::new();
         let mut applied = Vec::new();
         let mut cursor = 0;
         while cursor < matcher.patterns.len() {
@@ -400,7 +406,10 @@ pub fn apply_ordered_aliases(
             if text.contains(['İ', 'ı', 'ſ', 'K']) {
                 return None;
             }
-            let folded = text.to_ascii_lowercase();
+            folded.clear();
+            folded.try_reserve_exact(text.len()).ok()?;
+            folded.push_str(&text);
+            folded.make_ascii_lowercase();
             let Some(id) = matcher
                 .matches(folded.as_bytes())
                 .filter(|&id| id >= cursor)
@@ -410,7 +419,16 @@ pub fn apply_ordered_aliases(
             };
             cursor = id + 1;
             let pattern = std::str::from_utf8(&matcher.patterns[id].bytes).ok()?;
-            let mut rewritten = String::with_capacity(text.len());
+            let mut size = text.len();
+            if replacements[id].len() > pattern.len() {
+                let growth = replacements[id].len() - pattern.len();
+                size = size.checked_add(growth.checked_mul(folded.matches(pattern).count())?)?;
+                if size > MAX_BYTES {
+                    return None;
+                }
+            }
+            let mut rewritten = String::new();
+            rewritten.try_reserve_exact(size).ok()?;
             let mut start = 0;
             for (index, _) in folded.match_indices(pattern) {
                 rewritten.push_str(&text[start..index]);
