@@ -48,10 +48,19 @@ export default function ImportsPage() {
   const commentsRef = useRef<HTMLInputElement>(null);
   const data = obj(query.data);
   const imports = rows(data.imports);
-  const record = obj(draft.value.record);
-  const videos = (draft.value.videos || []) as File[];
-  const comments = (draft.value.comments || []) as File[];
   const batch = draft.value.batch as ImportItem[] | undefined;
+  const pending = batch?.find((item) => !item.submitted);
+  const record =
+    pending?.record ?? pending?.declaration ?? obj(draft.value.record);
+  const declared = !!record.id || !!batch;
+  const videos = pending?.video
+    ? [pending.video]
+    : ((draft.value.videos || []) as File[]);
+  const comments = pending?.comments
+    ? [pending.comments]
+    : ((draft.value.comments || []) as File[]);
+  const commentsLocked =
+    !!record.comments_uploaded || (declared && !record.comments_name);
   const videoLimit = number(data.max_video_bytes) || 50 * 1024 ** 3;
   const commentLimit = number(data.max_comment_bytes) || 32 * 1024 ** 2;
   let plan: ImportPair[] = [];
@@ -66,13 +75,23 @@ export default function ImportsPage() {
   function update(value: Row): void {
     draft.update({ ...draft.value, ...value });
   }
+  function choose(input: HTMLInputElement, kind: "videos" | "comments") {
+    const files = Array.from(input.files || []);
+    input.value = "";
+    select(files, kind);
+  }
   function select(files: File[], kind: "videos" | "comments"): void {
-    if (!files.length) return;
-    if (record.id && files.length !== 1) {
+    if (
+      !files.length ||
+      progress.busy ||
+      (kind === "videos" ? record.video_uploaded : commentsLocked)
+    )
+      return;
+    if (declared && files.length !== 1) {
       toast.error("继续已有记录时请选择一份同名文件");
       return;
     }
-    if (record.id) {
+    if (declared) {
       const expected =
         record[kind === "videos" ? "video_name" : "comments_name"];
       if (!expected || files[0].name !== expected) {
@@ -100,9 +119,14 @@ export default function ImportsPage() {
       );
       return;
     }
-    update({
-      [kind]: files,
-    });
+    if (batch && pending) {
+      const field = kind === "videos" ? "video" : "comments";
+      update({
+        batch: batch.map((item) =>
+          item === pending ? { ...item, [field]: files[0] } : item,
+        ),
+      });
+    } else update({ [kind]: files });
   }
   async function submit(): Promise<void> {
     if (progress.busy) return;
@@ -151,13 +175,12 @@ export default function ImportsPage() {
           return { ...pair, declaration };
         });
       }
-      const snapshot = { ...draft.value, batch: queue };
-      draft.update(snapshot);
+      draft.update({ batch: queue });
       await runImportBatch(queue, (index, next) => {
         queue = queue.map((item, position) =>
           position === index ? next : item,
         );
-        draft.update({ ...snapshot, batch: queue });
+        draft.update({ batch: queue });
       });
       draft.reset();
       toast.success("录播已提交，预处理和分析在后台继续");
@@ -244,18 +267,20 @@ export default function ImportsPage() {
                   {record.id || batch ? "继续未完成的导入" : "导入录播"}
                 </h2>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  可多选视频，弹幕按文件名配对
+                  {declared
+                    ? "可重新选择尚未上传的同名文件"
+                    : "可多选视频，弹幕按文件名配对"}
                 </p>
               </div>
             </div>
-            <fieldset disabled={progress.busy || !!batch} className="space-y-5">
+            <fieldset disabled={progress.busy} className="space-y-5">
               <div className="space-y-2">
                 <Label htmlFor="import-title">录播标题</Label>
                 <Input
                   id="import-title"
                   maxLength={200}
-                  value={String(draft.value.title || "")}
-                  disabled={!!record.id}
+                  value={String(record.title ?? draft.value.title ?? "")}
+                  disabled={declared}
                   placeholder="可留空使用文件名；多段时作为标题前缀"
                   onChange={(event) => update({ title: event.target.value })}
                 />
@@ -265,8 +290,7 @@ export default function ImportsPage() {
                 onDragOver={(event) => event.preventDefault()}
                 onDrop={(event) => {
                   event.preventDefault();
-                  if (!progress.busy && !batch && !record.video_uploaded)
-                    select(Array.from(event.dataTransfer.files), "videos");
+                  select(Array.from(event.dataTransfer.files), "videos");
                 }}
               >
                 <Film className="mb-3 size-8 text-primary/70" />
@@ -301,12 +325,11 @@ export default function ImportsPage() {
                   ref={videoRef}
                   hidden
                   type="file"
-                  multiple={!record.id}
+                  multiple={!declared}
+                  disabled={!!record.video_uploaded}
                   accept=".mp4,.mkv,.flv,.ts,.mov,.webm,.m4v"
                   aria-label="选择录播视频"
-                  onChange={(event) =>
-                    select(Array.from(event.target.files || []), "videos")
-                  }
+                  onChange={(event) => choose(event.currentTarget, "videos")}
                 />
               </div>
               <div className="rounded-xl border p-4">
@@ -320,7 +343,7 @@ export default function ImportsPage() {
                     variant="outline"
                     size="sm"
                     type="button"
-                    disabled={!!record.comments_uploaded}
+                    disabled={commentsLocked}
                     onClick={() => commentsRef.current?.click()}
                   >
                     {record.comments_uploaded ? "已上传" : "选择弹幕"}
@@ -337,12 +360,11 @@ export default function ImportsPage() {
                   ref={commentsRef}
                   hidden
                   type="file"
-                  multiple={!record.id}
+                  multiple={!declared}
+                  disabled={commentsLocked}
                   accept=".xml,.json,.srt,.ass"
                   aria-label="选择弹幕文件"
-                  onChange={(event) =>
-                    select(Array.from(event.target.files || []), "comments")
-                  }
+                  onChange={(event) => choose(event.currentTarget, "comments")}
                 />
                 <div className="mt-4 flex items-center gap-3">
                   <Label htmlFor="import-offset" className="shrink-0 text-xs">
@@ -354,8 +376,8 @@ export default function ImportsPage() {
                     step="any"
                     min={-604800}
                     max={604800}
-                    value={String(draft.value.offset_s ?? 0)}
-                    disabled={!!record.id}
+                    value={String(record.offset_s ?? draft.value.offset_s ?? 0)}
+                    disabled={declared}
                     onChange={(event) =>
                       update({ offset_s: event.target.value })
                     }

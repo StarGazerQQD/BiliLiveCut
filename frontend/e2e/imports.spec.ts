@@ -5,6 +5,7 @@ test("batch imports retain matching and acknowledged files across retry and navi
 }) => {
   const records = new Map<string, Record<string, unknown>>();
   const uploaded: string[] = [];
+  const commentBodies: string[] = [];
   const submitted: string[] = [];
   let fail = true;
   await page.route("**/*", async (route) => {
@@ -34,6 +35,8 @@ test("batch imports retain matching and acknowledged files across retry and navi
       const record = records.get(id)!;
       if (operation === "files") {
         uploaded.push(`${record.video_name}:${kind}`);
+        if (kind === "comments")
+          commentBodies.push(request.postDataBuffer()!.toString());
         if (record.video_name === "录像10.mp4" && kind === "comments" && fail) {
           fail = false;
           return route.fulfill({
@@ -74,6 +77,17 @@ test("batch imports retain matching and acknowledged files across retry and navi
     page.getByRole("button", { name: "继续上传并分析", exact: true }),
   ).toBeVisible();
   await expect(queue).toContainText("已提交 1 段");
+  await expect(page.getByLabel("选择录播视频")).toBeDisabled();
+  const retry = page.getByLabel("选择弹幕文件");
+  await expect(retry).toBeEnabled();
+  await retry.setInputFiles(files(["错名.xml"]));
+  await expect(
+    page.getByText("请重新选择 录像10.mp4.xml", { exact: true }),
+  ).toBeVisible();
+  await retry.setInputFiles([
+    { ...files(["录像10.mp4.xml"])[0], buffer: Buffer.from("corrected") },
+  ]);
+  await expect(retry).toHaveValue("");
   await page.evaluate(() => {
     history.pushState({}, "", "/rooms");
     dispatchEvent(new PopStateEvent("popstate"));
@@ -91,6 +105,7 @@ test("batch imports retain matching and acknowledged files across retry and navi
     .click();
   await expect(queue).toHaveCount(0);
   expect(submitted).toEqual(["录像2.mp4", "录像10.mp4"]);
+  expect(commentBodies).toEqual(["fixture", "fixture", "corrected"]);
   expect(uploaded).toEqual([
     "录像2.mp4:video",
     "录像2.mp4:comments",
@@ -227,11 +242,13 @@ test("a wrong resume filename can be corrected before the queue is frozen", asyn
     page.getByText("请重新选择 saved.mp4", { exact: true }),
   ).toBeVisible();
   expect(uploads).toBe(0);
+  await expect(input).toHaveValue("");
   await input.setInputFiles({
     name: "saved.mp4",
     mimeType: "video/mp4",
     buffer: Buffer.from("video"),
   });
+  await expect(input).toHaveValue("");
   await page
     .getByRole("button", { name: "继续上传并分析", exact: true })
     .click();
