@@ -824,6 +824,17 @@
             ],
             "title": "Candidate Id"
           },
+          "cover_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cover Path"
+          },
           "created_at": {
             "anyOf": [
               {
@@ -874,6 +885,10 @@
             "default": 0.0,
             "title": "Duration S"
           },
+          "file_path": {
+            "title": "File Path",
+            "type": "string"
+          },
           "file_size": {
             "anyOf": [
               {
@@ -889,6 +904,61 @@
             "title": "Id",
             "type": "integer"
           },
+          "platform": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform"
+          },
+          "publish_suggestion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Publish Suggestion"
+          },
+          "room_db_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Db Id"
+          },
+          "room_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Id"
+          },
+          "room_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Title"
+          },
           "session_id": {
             "anyOf": [
               {
@@ -899,6 +969,32 @@
               }
             ],
             "title": "Session Id"
+          },
+          "session_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Title"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "source_label": {
+            "title": "Source Label",
+            "type": "string"
           },
           "status": {
             "default": "generated",
@@ -923,10 +1019,52 @@
             ],
             "default": "",
             "title": "Title"
+          },
+          "title_snapshot": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Snapshot"
+          },
+          "title_state": {
+            "title": "Title State",
+            "type": "string"
+          },
+          "uploader_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploader Name"
           }
         },
         "required": [
-          "id"
+          "room_db_id",
+          "room_id",
+          "platform",
+          "source_id",
+          "uploader_name",
+          "room_title",
+          "source_label",
+          "session_title",
+          "title_snapshot",
+          "title_state",
+          "id",
+          "file_path",
+          "cover_path",
+          "publish_suggestion"
         ],
         "title": "ClipItem",
         "type": "object"
@@ -7118,6 +7256,32 @@
             "title": "Id",
             "type": "integer"
           },
+          "last_reconnected_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Reconnected At"
+          },
+          "pipeline_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pipeline Enabled"
+          },
           "platform": {
             "anyOf": [
               {
@@ -7156,6 +7320,21 @@
             ],
             "title": "Room Id"
           },
+          "room_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Title"
+          },
+          "segments": {
+            "title": "Segments",
+            "type": "integer"
+          },
           "session_title": {
             "anyOf": [
               {
@@ -7166,6 +7345,21 @@
               }
             ],
             "title": "Session Title"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "source_label": {
+            "title": "Source Label",
+            "type": "string"
           },
           "started_at": {
             "anyOf": [
@@ -7186,6 +7380,35 @@
             "title": "Status",
             "type": "string"
           },
+          "stream_format": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stream Format"
+          },
+          "title_snapshot": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Snapshot"
+          },
+          "title_state": {
+            "title": "Title State",
+            "type": "string"
+          },
           "uploader_name": {
             "anyOf": [
               {
@@ -7199,8 +7422,22 @@
           }
         },
         "required": [
+          "room_db_id",
+          "room_id",
+          "platform",
+          "source_id",
+          "uploader_name",
+          "room_title",
+          "source_label",
+          "session_title",
+          "title_snapshot",
+          "title_state",
           "id",
-          "status"
+          "status",
+          "stream_format",
+          "last_reconnected_at",
+          "segments",
+          "pipeline_enabled"
         ],
         "title": "RecordingSessionItem",
         "type": "object"
@@ -8326,8 +8563,23 @@
       },
       "SessionHistoryItem": {
         "additionalProperties": true,
-        "description": "历史场次聚合检索条目。",
+        "description": "已关联场次的历史聚合条目。",
         "properties": {
+          "clip_count": {
+            "title": "Clip Count",
+            "type": "integer"
+          },
+          "danmaku_count": {
+            "title": "Danmaku Count",
+            "type": "integer"
+          },
+          "danmaku_evidence": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Danmaku Evidence",
+            "type": "object"
+          },
           "ended_at": {
             "anyOf": [
               {
@@ -8342,6 +8594,21 @@
               }
             ],
             "title": "Ended At"
+          },
+          "ended_at_gmt8": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At Gmt8"
           },
           "matching_count": {
             "anyOf": [
@@ -8365,7 +8632,7 @@
             ],
             "title": "Platform"
           },
-          "session_id": {
+          "room_db_id": {
             "anyOf": [
               {
                 "type": "integer"
@@ -8374,7 +8641,33 @@
                 "type": "null"
               }
             ],
-            "title": "Session Id"
+            "title": "Room Db Id"
+          },
+          "room_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Id"
+          },
+          "room_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Title"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "integer"
           },
           "session_title": {
             "anyOf": [
@@ -8386,6 +8679,21 @@
               }
             ],
             "title": "Session Title"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "source_label": {
+            "title": "Source Label",
+            "type": "string"
           },
           "started_at": {
             "anyOf": [
@@ -8402,6 +8710,47 @@
             ],
             "title": "Started At"
           },
+          "started_at_gmt8": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At Gmt8"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "title_snapshot": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Snapshot"
+          },
+          "title_state": {
+            "title": "Title State",
+            "type": "string"
+          },
+          "transcript_count": {
+            "title": "Transcript Count",
+            "type": "integer"
+          },
           "uploader_name": {
             "anyOf": [
               {
@@ -8414,6 +8763,29 @@
             "title": "Uploader Name"
           }
         },
+        "required": [
+          "room_db_id",
+          "room_id",
+          "platform",
+          "source_id",
+          "uploader_name",
+          "room_title",
+          "source_label",
+          "session_title",
+          "title_snapshot",
+          "title_state",
+          "session_id",
+          "status",
+          "started_at",
+          "ended_at",
+          "started_at_gmt8",
+          "ended_at_gmt8",
+          "transcript_count",
+          "danmaku_count",
+          "clip_count",
+          "matching_count",
+          "danmaku_evidence"
+        ],
         "title": "SessionHistoryItem",
         "type": "object"
       },
@@ -8667,6 +9039,261 @@
           "status"
         ],
         "title": "SessionSummaryPresentation",
+        "type": "object"
+      },
+      "SessionTimelineItem": {
+        "additionalProperties": true,
+        "description": "场次时间线概览和处理进度。",
+        "properties": {
+          "candidate_count": {
+            "title": "Candidate Count",
+            "type": "integer"
+          },
+          "duration_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration S"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "ended_at_gmt8": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At Gmt8"
+          },
+          "highlight_count": {
+            "title": "Highlight Count",
+            "type": "integer"
+          },
+          "hotspot_count": {
+            "title": "Hotspot Count",
+            "type": "integer"
+          },
+          "hotspot_only_count": {
+            "title": "Hotspot Only Count",
+            "type": "integer"
+          },
+          "pending_review_count": {
+            "title": "Pending Review Count",
+            "type": "integer"
+          },
+          "platform": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform"
+          },
+          "processing_state": {
+            "title": "Processing State",
+            "type": "string"
+          },
+          "rejected_count": {
+            "title": "Rejected Count",
+            "type": "integer"
+          },
+          "room_db_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Db Id"
+          },
+          "room_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Id"
+          },
+          "room_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Title"
+          },
+          "segment_count": {
+            "title": "Segment Count",
+            "type": "integer"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "integer"
+          },
+          "session_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Title"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "source_label": {
+            "title": "Source Label",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "started_at_gmt8": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At Gmt8"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "timeline_count": {
+            "title": "Timeline Count",
+            "type": "integer"
+          },
+          "timeline_url": {
+            "title": "Timeline Url",
+            "type": "string"
+          },
+          "title_snapshot": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Snapshot"
+          },
+          "title_state": {
+            "title": "Title State",
+            "type": "string"
+          },
+          "uploader_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploader Name"
+          }
+        },
+        "required": [
+          "room_db_id",
+          "room_id",
+          "platform",
+          "source_id",
+          "uploader_name",
+          "room_title",
+          "source_label",
+          "session_title",
+          "title_snapshot",
+          "title_state",
+          "session_id",
+          "status",
+          "started_at",
+          "ended_at",
+          "started_at_gmt8",
+          "ended_at_gmt8",
+          "duration_s",
+          "segment_count",
+          "highlight_count",
+          "candidate_count",
+          "hotspot_count",
+          "hotspot_only_count",
+          "timeline_count",
+          "pending_review_count",
+          "rejected_count",
+          "processing_state",
+          "timeline_url"
+        ],
+        "title": "SessionTimelineItem",
         "type": "object"
       },
       "SessionTitlesResponse": {
@@ -9955,6 +10582,61 @@
             "title": "Max Retries",
             "type": "integer"
           },
+          "platform": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform"
+          },
+          "processing_time_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Processing Time Ms"
+          },
+          "room_db_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Db Id"
+          },
+          "room_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Id"
+          },
+          "room_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Title"
+          },
           "segment_id": {
             "title": "Segment Id",
             "type": "integer"
@@ -9962,6 +10644,32 @@
           "session_id": {
             "title": "Session Id",
             "type": "integer"
+          },
+          "session_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Title"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "source_label": {
+            "title": "Source Label",
+            "type": "string"
           },
           "stage": {
             "title": "Stage",
@@ -9977,12 +10685,64 @@
               }
             ],
             "title": "Started At"
+          },
+          "title_snapshot": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Snapshot"
+          },
+          "title_state": {
+            "title": "Title State",
+            "type": "string"
+          },
+          "total_elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Elapsed Ms"
+          },
+          "uploader_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploader Name"
           }
         },
         "required": [
+          "room_db_id",
+          "room_id",
+          "platform",
+          "source_id",
+          "uploader_name",
+          "room_title",
+          "source_label",
+          "session_title",
+          "title_snapshot",
+          "title_state",
           "segment_id",
           "session_id",
-          "stage"
+          "stage",
+          "processing_time_ms",
+          "total_elapsed_ms"
         ],
         "title": "TaskQueueItem",
         "type": "object"
@@ -10723,6 +11483,9 @@
         "additionalProperties": true,
         "description": "分段语音转写条目。",
         "properties": {
+          "audio_evidence": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
           "backend": {
             "anyOf": [
               {
@@ -10733,6 +11496,27 @@
               }
             ],
             "title": "Backend"
+          },
+          "context_summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Summary"
+          },
+          "corrections": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              "type": "object"
+            },
+            "title": "Corrections",
+            "type": "array"
           },
           "created_at": {
             "anyOf": [
@@ -10749,6 +11533,17 @@
             ],
             "title": "Created At"
           },
+          "evidence_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Id"
+          },
           "id": {
             "title": "Id",
             "type": "integer"
@@ -10764,6 +11559,10 @@
             ],
             "title": "Language"
           },
+          "llm_refined": {
+            "title": "Llm Refined",
+            "type": "boolean"
+          },
           "manual_text": {
             "anyOf": [
               {
@@ -10774,6 +11573,28 @@
               }
             ],
             "title": "Manual Text"
+          },
+          "platform": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform"
+          },
+          "primary_backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary Backend"
           },
           "raw_text": {
             "anyOf": [
@@ -10797,6 +11618,13 @@
             ],
             "title": "Refined Text"
           },
+          "refinement_summary": {
+            "title": "Refinement Summary",
+            "type": "string"
+          },
+          "result_type": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
           "revision": {
             "anyOf": [
               {
@@ -10807,6 +11635,44 @@
               }
             ],
             "title": "Revision"
+          },
+          "room_db_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Db Id"
+          },
+          "room_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Id"
+          },
+          "room_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Title"
+          },
+          "scope": {
+            "const": "full_segment",
+            "title": "Scope",
+            "type": "string"
           },
           "segment_id": {
             "anyOf": [
@@ -10841,6 +11707,134 @@
             ],
             "title": "Session Id"
           },
+          "session_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Title"
+          },
+          "source_end_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source End S"
+          },
+          "source_file_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source File Name"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "source_label": {
+            "title": "Source Label",
+            "type": "string"
+          },
+          "source_location": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_mp4_available": {
+            "title": "Source Mp4 Available",
+            "type": "boolean"
+          },
+          "source_start_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Start S"
+          },
+          "source_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Text"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "summary_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Error"
+          },
+          "summary_needs_context": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Needs Context"
+          },
+          "summary_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Status"
+          },
           "text": {
             "anyOf": [
               {
@@ -10851,10 +11845,75 @@
               }
             ],
             "title": "Text"
+          },
+          "timing_precision": {
+            "enum": [
+              "word",
+              "sentence",
+              "segment",
+              "unknown"
+            ],
+            "title": "Timing Precision",
+            "type": "string"
+          },
+          "title_snapshot": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Snapshot"
+          },
+          "title_state": {
+            "title": "Title State",
+            "type": "string"
+          },
+          "uploader_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploader Name"
           }
         },
         "required": [
-          "id"
+          "room_db_id",
+          "room_id",
+          "platform",
+          "source_id",
+          "uploader_name",
+          "room_title",
+          "source_label",
+          "session_title",
+          "title_snapshot",
+          "title_state",
+          "id",
+          "primary_backend",
+          "source_location",
+          "source_text",
+          "corrections",
+          "scope",
+          "evidence_id",
+          "timing_precision",
+          "source_start_s",
+          "source_end_s",
+          "summary",
+          "refinement_summary",
+          "llm_refined",
+          "result_type",
+          "audio_evidence",
+          "source_file_name",
+          "source_mp4_available"
         ],
         "title": "TranscriptItem",
         "type": "object"
@@ -10886,6 +11945,111 @@
           }
         },
         "title": "TrendsOverviewResponse",
+        "type": "object"
+      },
+      "UnlinkedSessionHistoryItem": {
+        "additionalProperties": true,
+        "description": "未关联场次的合并分组，不推断所属房间。",
+        "properties": {
+          "clip_count": {
+            "title": "Clip Count",
+            "type": "integer"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "matching_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matching Count"
+          },
+          "platform": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "null"
+          },
+          "session_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Title"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "const": "unknown",
+            "title": "Status",
+            "type": "string"
+          },
+          "transcript_count": {
+            "title": "Transcript Count",
+            "type": "integer"
+          },
+          "uploader_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploader Name"
+          }
+        },
+        "required": [
+          "session_id",
+          "status",
+          "transcript_count",
+          "clip_count"
+        ],
+        "title": "UnlinkedSessionHistoryItem",
         "type": "object"
       },
       "UpdateRoomRequest": {
@@ -15555,7 +16719,14 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/SessionHistoryItem"
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/SessionHistoryItem"
+                      },
+                      {
+                        "$ref": "#/components/schemas/UnlinkedSessionHistoryItem"
+                      }
+                    ]
                   },
                   "title": "Response Get Session History Api Sessions History Get",
                   "type": "array"
@@ -15632,7 +16803,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/ApiContractModel"
+                    "$ref": "#/components/schemas/SessionTimelineItem"
                   },
                   "title": "Response Get Session Timelines Api Sessions Timeline Get",
                   "type": "array"

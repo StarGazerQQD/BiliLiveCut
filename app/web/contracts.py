@@ -12,6 +12,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from app.jobs.contracts import JobStatus
+from app.recording.source_location import SourceLocation
 
 TimestampValue = str | datetime | None
 
@@ -329,26 +330,66 @@ class SessionSource(ApiContractModel):
     title_state: str
 
 
-class RecordingSessionItem(ApiContractModel):
+class RecordingSessionItem(SessionSource):
     """录制会话列表条目。"""
 
     id: int
-    room_id: int | None = None
-    room_db_id: int | None = None
-    platform: str | None = None
     status: str
-    session_title: str | None = None
-    uploader_name: str | None = None
+    stream_format: str | None
+    last_reconnected_at: TimestampValue
+    segments: int
+    pipeline_enabled: bool | None
     started_at: TimestampValue = None
     ended_at: TimestampValue = None
     reconnect_count: int = 0
     error_message: str | None = None
 
 
-class SessionHistoryItem(ApiContractModel):
-    """历史场次聚合检索条目。"""
+class SessionTimelineItem(SessionSource):
+    """场次时间线概览和处理进度。"""
 
-    session_id: int | None = None
+    session_id: int
+    status: str
+    started_at: TimestampValue
+    ended_at: TimestampValue
+    started_at_gmt8: TimestampValue
+    ended_at_gmt8: TimestampValue
+    duration_s: float | None
+    segment_count: int
+    highlight_count: int
+    candidate_count: int
+    hotspot_count: int
+    hotspot_only_count: int
+    timeline_count: int
+    pending_review_count: int
+    rejected_count: int
+    processing_state: str
+    timeline_url: str
+
+
+class SessionHistoryItem(SessionSource):
+    """已关联场次的历史聚合条目。"""
+
+    session_id: int
+    status: str
+    started_at: TimestampValue
+    ended_at: TimestampValue
+    started_at_gmt8: TimestampValue
+    ended_at_gmt8: TimestampValue
+    transcript_count: int
+    danmaku_count: int
+    clip_count: int
+    matching_count: int | None
+    danmaku_evidence: dict[str, JsonValue]
+
+
+class UnlinkedSessionHistoryItem(ApiContractModel):
+    """未关联场次的合并分组，不推断所属房间。"""
+
+    session_id: None
+    status: Literal["unknown"]
+    transcript_count: int
+    clip_count: int
     session_title: str | None = None
     uploader_name: str | None = None
     platform: str | None = None
@@ -357,7 +398,7 @@ class SessionHistoryItem(ApiContractModel):
     matching_count: int | None = None
 
 
-class TranscriptItem(ApiContractModel):
+class TranscriptItem(SessionSource):
     """分段语音转写条目。"""
 
     id: int
@@ -370,6 +411,26 @@ class TranscriptItem(ApiContractModel):
     manual_text: str | None = None
     language: str | None = None
     backend: str | None = None
+    primary_backend: str | None
+    source_location: SourceLocation | None
+    source_text: str | None
+    corrections: list[dict[str, JsonValue]]
+    scope: Literal["full_segment"]
+    evidence_id: str | None
+    timing_precision: Literal["word", "sentence", "segment", "unknown"]
+    source_start_s: float | None
+    source_end_s: float | None
+    summary: str | None
+    refinement_summary: str
+    summary_status: str | None = None
+    context_summary: str | None = None
+    summary_needs_context: bool | None = None
+    summary_error: str | None = None
+    llm_refined: bool
+    result_type: JsonValue
+    audio_evidence: JsonValue
+    source_file_name: str | None
+    source_mp4_available: bool
     revision: str | None = None
     created_at: TimestampValue = None
 
@@ -383,13 +444,16 @@ class DanmakuOverviewResponse(ApiContractModel):
     sessions: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class ClipItem(ApiContractModel):
+class ClipItem(SessionSource):
     """成品切片条目。"""
 
     id: int
     candidate_id: int | None = None
     session_id: int | None = None
     display_number: int | None = None
+    file_path: str
+    cover_path: str | None
+    publish_suggestion: str | None
     title: str | None = ""
     description: str | None = ""
     status: str = "generated"
@@ -484,7 +548,7 @@ class BatchCandidatesResponse(ApiContractModel):
 # ── 任务队列、主题、插件、运维与人工审片契约 ─────────────────────────────
 
 
-class TaskQueueItem(ApiContractModel):
+class TaskQueueItem(SessionSource):
     """持久化分段任务条目。"""
 
     id: int | None = None
@@ -497,6 +561,8 @@ class TaskQueueItem(ApiContractModel):
     created_at: str | None = None
     started_at: str | None = None
     completed_at: str | None = None
+    processing_time_ms: int | None
+    total_elapsed_ms: int | None
     claimed_by: str | None = None
     candidate_id: int | None = None
     event_id: int | None = None

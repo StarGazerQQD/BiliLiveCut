@@ -12,15 +12,16 @@ from starlette.background import BackgroundTask
 
 from app.analysis.editorial_samples import SampleSplit, assign, split_for
 from app.web.contracts import (
-    ApiContractModel,
     DanmakuOverviewResponse,
     RecordingSessionItem,
     RetranscribeResponse,
     SessionActionRequestedResponse,
     SessionHistoryItem,
+    SessionTimelineItem,
     SessionTitlesResponse,
     TranscriptCorrectionResponse,
     TranscriptItem,
+    UnlinkedSessionHistoryItem,
 )
 from app.web.editorial_contracts import EditorialTimelineResponse
 from app.web.media_response import MediaFileResponse
@@ -76,7 +77,7 @@ def get_recording() -> list[dict[str, Any]]:
     return rooms_service.recording_status()
 
 
-@router.get("/sessions/timeline", response_model=list[ApiContractModel])
+@router.get("/sessions/timeline", response_model=list[SessionTimelineItem])
 def get_session_timelines(
     limit: int = 30, room_db_id: int | None = None, session_id: int | None = None
 ) -> list[dict[str, Any]]:
@@ -86,7 +87,7 @@ def get_session_timelines(
     return list_session_timelines(limit=limit, room_db_id=room_db_id, session_id=session_id)
 
 
-@router.get("/sessions/history", response_model=list[SessionHistoryItem])
+@router.get("/sessions/history", response_model=list[SessionHistoryItem | UnlinkedSessionHistoryItem])
 def get_session_history(
     limit: int | None = Query(default=None, ge=1, le=500),
     offset: int = Query(default=0, ge=0),

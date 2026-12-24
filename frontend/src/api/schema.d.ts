@@ -3509,6 +3509,8 @@ export interface components {
         ClipItem: {
             /** Candidate Id */
             candidate_id?: number | null;
+            /** Cover Path */
+            cover_path: string | null;
             /** Created At */
             created_at?: string | null;
             /**
@@ -3523,12 +3525,30 @@ export interface components {
              * @default 0
              */
             duration_s: number | null;
+            /** File Path */
+            file_path: string;
             /** File Size */
             file_size?: number | null;
             /** Id */
             id: number;
+            /** Platform */
+            platform: string | null;
+            /** Publish Suggestion */
+            publish_suggestion: string | null;
+            /** Room Db Id */
+            room_db_id: number | null;
+            /** Room Id */
+            room_id: number | null;
+            /** Room Title */
+            room_title: string | null;
             /** Session Id */
             session_id?: number | null;
+            /** Session Title */
+            session_title: string | null;
+            /** Source Id */
+            source_id: string | null;
+            /** Source Label */
+            source_label: string;
             /**
              * Status
              * @default generated
@@ -3541,6 +3561,14 @@ export interface components {
              * @default
              */
             title: string | null;
+            /** Title Snapshot */
+            title_snapshot: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
+            /** Title State */
+            title_state: string;
+            /** Uploader Name */
+            uploader_name: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -6105,25 +6133,45 @@ export interface components {
             error_message?: string | null;
             /** Id */
             id: number;
+            /** Last Reconnected At */
+            last_reconnected_at: string | null;
+            /** Pipeline Enabled */
+            pipeline_enabled: boolean | null;
             /** Platform */
-            platform?: string | null;
+            platform: string | null;
             /**
              * Reconnect Count
              * @default 0
              */
             reconnect_count: number;
             /** Room Db Id */
-            room_db_id?: number | null;
+            room_db_id: number | null;
             /** Room Id */
-            room_id?: number | null;
+            room_id: number | null;
+            /** Room Title */
+            room_title: string | null;
+            /** Segments */
+            segments: number;
             /** Session Title */
-            session_title?: string | null;
+            session_title: string | null;
+            /** Source Id */
+            source_id: string | null;
+            /** Source Label */
+            source_label: string;
             /** Started At */
             started_at?: string | null;
             /** Status */
             status: string;
+            /** Stream Format */
+            stream_format: string | null;
+            /** Title Snapshot */
+            title_snapshot: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
+            /** Title State */
+            title_state: string;
             /** Uploader Name */
-            uploader_name?: string | null;
+            uploader_name: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -6578,23 +6626,55 @@ export interface components {
         };
         /**
          * SessionHistoryItem
-         * @description 历史场次聚合检索条目。
+         * @description 已关联场次的历史聚合条目。
          */
         SessionHistoryItem: {
+            /** Clip Count */
+            clip_count: number;
+            /** Danmaku Count */
+            danmaku_count: number;
+            /** Danmaku Evidence */
+            danmaku_evidence: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
             /** Ended At */
-            ended_at?: string | null;
+            ended_at: string | null;
+            /** Ended At Gmt8 */
+            ended_at_gmt8: string | null;
             /** Matching Count */
-            matching_count?: number | null;
+            matching_count: number | null;
             /** Platform */
-            platform?: string | null;
+            platform: string | null;
+            /** Room Db Id */
+            room_db_id: number | null;
+            /** Room Id */
+            room_id: number | null;
+            /** Room Title */
+            room_title: string | null;
             /** Session Id */
-            session_id?: number | null;
+            session_id: number;
             /** Session Title */
-            session_title?: string | null;
+            session_title: string | null;
+            /** Source Id */
+            source_id: string | null;
+            /** Source Label */
+            source_label: string;
             /** Started At */
-            started_at?: string | null;
+            started_at: string | null;
+            /** Started At Gmt8 */
+            started_at_gmt8: string | null;
+            /** Status */
+            status: string;
+            /** Title Snapshot */
+            title_snapshot: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
+            /** Title State */
+            title_state: string;
+            /** Transcript Count */
+            transcript_count: number;
             /** Uploader Name */
-            uploader_name?: string | null;
+            uploader_name: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -6681,6 +6761,70 @@ export interface components {
              */
             transcript_count: number;
             verification?: components["schemas"]["SummaryVerificationPresentation"];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * SessionTimelineItem
+         * @description 场次时间线概览和处理进度。
+         */
+        SessionTimelineItem: {
+            /** Candidate Count */
+            candidate_count: number;
+            /** Duration S */
+            duration_s: number | null;
+            /** Ended At */
+            ended_at: string | null;
+            /** Ended At Gmt8 */
+            ended_at_gmt8: string | null;
+            /** Highlight Count */
+            highlight_count: number;
+            /** Hotspot Count */
+            hotspot_count: number;
+            /** Hotspot Only Count */
+            hotspot_only_count: number;
+            /** Pending Review Count */
+            pending_review_count: number;
+            /** Platform */
+            platform: string | null;
+            /** Processing State */
+            processing_state: string;
+            /** Rejected Count */
+            rejected_count: number;
+            /** Room Db Id */
+            room_db_id: number | null;
+            /** Room Id */
+            room_id: number | null;
+            /** Room Title */
+            room_title: string | null;
+            /** Segment Count */
+            segment_count: number;
+            /** Session Id */
+            session_id: number;
+            /** Session Title */
+            session_title: string | null;
+            /** Source Id */
+            source_id: string | null;
+            /** Source Label */
+            source_label: string;
+            /** Started At */
+            started_at: string | null;
+            /** Started At Gmt8 */
+            started_at_gmt8: string | null;
+            /** Status */
+            status: string;
+            /** Timeline Count */
+            timeline_count: number;
+            /** Timeline Url */
+            timeline_url: string;
+            /** Title Snapshot */
+            title_snapshot: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
+            /** Title State */
+            title_state: string;
+            /** Uploader Name */
+            uploader_name: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -7133,14 +7277,40 @@ export interface components {
              * @default 3
              */
             max_retries: number;
+            /** Platform */
+            platform: string | null;
+            /** Processing Time Ms */
+            processing_time_ms: number | null;
+            /** Room Db Id */
+            room_db_id: number | null;
+            /** Room Id */
+            room_id: number | null;
+            /** Room Title */
+            room_title: string | null;
             /** Segment Id */
             segment_id: number;
             /** Session Id */
             session_id: number;
+            /** Session Title */
+            session_title: string | null;
+            /** Source Id */
+            source_id: string | null;
+            /** Source Label */
+            source_label: string;
             /** Stage */
             stage: string;
             /** Started At */
             started_at?: string | null;
+            /** Title Snapshot */
+            title_snapshot: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
+            /** Title State */
+            title_state: string;
+            /** Total Elapsed Ms */
+            total_elapsed_ms: number | null;
+            /** Uploader Name */
+            uploader_name: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -7422,30 +7592,97 @@ export interface components {
          * @description 分段语音转写条目。
          */
         TranscriptItem: {
+            audio_evidence: components["schemas"]["JsonValue"];
             /** Backend */
             backend?: string | null;
+            /** Context Summary */
+            context_summary?: string | null;
+            /** Corrections */
+            corrections: {
+                [key: string]: components["schemas"]["JsonValue"];
+            }[];
             /** Created At */
             created_at?: string | null;
+            /** Evidence Id */
+            evidence_id: string | null;
             /** Id */
             id: number;
             /** Language */
             language?: string | null;
+            /** Llm Refined */
+            llm_refined: boolean;
             /** Manual Text */
             manual_text?: string | null;
+            /** Platform */
+            platform: string | null;
+            /** Primary Backend */
+            primary_backend: string | null;
             /** Raw Text */
             raw_text?: string | null;
             /** Refined Text */
             refined_text?: string | null;
+            /** Refinement Summary */
+            refinement_summary: string;
+            result_type: components["schemas"]["JsonValue"];
             /** Revision */
             revision?: string | null;
+            /** Room Db Id */
+            room_db_id: number | null;
+            /** Room Id */
+            room_id: number | null;
+            /** Room Title */
+            room_title: string | null;
+            /**
+             * Scope
+             * @constant
+             */
+            scope: "full_segment";
             /** Segment Id */
             segment_id?: number | null;
             /** Segment Seq */
             segment_seq?: number | null;
             /** Session Id */
             session_id?: number | null;
+            /** Session Title */
+            session_title: string | null;
+            /** Source End S */
+            source_end_s: number | null;
+            /** Source File Name */
+            source_file_name: string | null;
+            /** Source Id */
+            source_id: string | null;
+            /** Source Label */
+            source_label: string;
+            source_location: components["schemas"]["SourceLocation"] | null;
+            /** Source Mp4 Available */
+            source_mp4_available: boolean;
+            /** Source Start S */
+            source_start_s: number | null;
+            /** Source Text */
+            source_text: string | null;
+            /** Summary */
+            summary: string | null;
+            /** Summary Error */
+            summary_error?: string | null;
+            /** Summary Needs Context */
+            summary_needs_context?: boolean | null;
+            /** Summary Status */
+            summary_status?: string | null;
             /** Text */
             text?: string | null;
+            /**
+             * Timing Precision
+             * @enum {string}
+             */
+            timing_precision: "word" | "sentence" | "segment" | "unknown";
+            /** Title Snapshot */
+            title_snapshot: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
+            /** Title State */
+            title_state: string;
+            /** Uploader Name */
+            uploader_name: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -7469,6 +7706,37 @@ export interface components {
             items?: {
                 [key: string]: unknown;
             }[];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * UnlinkedSessionHistoryItem
+         * @description 未关联场次的合并分组，不推断所属房间。
+         */
+        UnlinkedSessionHistoryItem: {
+            /** Clip Count */
+            clip_count: number;
+            /** Ended At */
+            ended_at?: string | null;
+            /** Matching Count */
+            matching_count?: number | null;
+            /** Platform */
+            platform?: string | null;
+            /** Session Id */
+            session_id: null;
+            /** Session Title */
+            session_title?: string | null;
+            /** Started At */
+            started_at?: string | null;
+            /**
+             * Status
+             * @constant
+             */
+            status: "unknown";
+            /** Transcript Count */
+            transcript_count: number;
+            /** Uploader Name */
+            uploader_name?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -10350,7 +10618,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SessionHistoryItem"][];
+                    "application/json": (components["schemas"]["SessionHistoryItem"] | components["schemas"]["UnlinkedSessionHistoryItem"])[];
                 };
             };
             /** @description Validation Error */
@@ -10383,7 +10651,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ApiContractModel"][];
+                    "application/json": components["schemas"]["SessionTimelineItem"][];
                 };
             };
             /** @description Validation Error */
