@@ -1,7 +1,7 @@
 """操作系统相关的小工具。
 
 目前提供跨平台"在文件管理器中打开目录"的能力,用于上传模块关闭时在直播结束后
-弹出切片所在目录。所有操作都吞掉异常(无图形环境/无权限时不应导致流程失败)。
+弹出切片所在目录。无图形环境或无权限时返回失败，不影响录制。
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from threading import Thread
 
 from loguru import logger
 
@@ -35,12 +36,16 @@ def open_path(path: str | Path, *, existing_directory: bool = False) -> bool:
     try:
         if sys.platform.startswith("win"):
             os.startfile(target)  # type: ignore[attr-defined]  # noqa: S606 - 仅打开本机目录
-        elif sys.platform == "darwin":
-            subprocess.Popen(["open", target])
         else:
-            subprocess.Popen(["xdg-open", target])
+            process = subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", target])
+            try:
+                Thread(target=process.wait, name="desktop-opener-wait", daemon=True).start()
+            except RuntimeError:
+                # 解释器关闭时可能拒绝启动新线程，已启动的子进程仍需回收。
+                logger.warning("无法启动目录打开进程的回收线程，等待进程退出")
+                process.wait()
         logger.info("已请求打开目录: {}", target)
         return True
-    except Exception as exc:  # noqa: BLE001 — 打开目录失败不应影响主流程
+    except (OSError, ValueError, NotImplementedError, subprocess.SubprocessError) as exc:
         logger.warning("打开目录失败 {}: {}", target, exc)
         return False
