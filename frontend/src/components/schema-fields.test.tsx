@@ -26,6 +26,54 @@ it("preserves nullable numbers and rejects empty or fractional integer values", 
   ).toEqual({ n: 1.2 });
 });
 
+it("clears nullable numeric fields even when the key is required and has a default", () => {
+  const property = {
+    anyOf: [{ $ref: "#/$defs/count" }, { type: "null" }],
+    default: 2,
+  };
+  const schema = {
+    type: "object",
+    required: ["count"],
+    $defs: { count: { type: "integer", minimum: 0, maximum: 3 } },
+    properties: { count: property },
+  };
+  let saved: unknown;
+  function Editor() {
+    const [value, setValue] = useState<unknown>({ count: null });
+    return (
+      <SchemaFields
+        schema={schema}
+        value={value}
+        onChange={(draft) => {
+          setValue(draft);
+          saved = normalizeSchema(schema, draft);
+        }}
+      />
+    );
+  }
+  render(<Editor />);
+  const field = screen.getByRole("spinbutton");
+  expect(field).toHaveValue(null);
+  expect(field).not.toBeRequired();
+  fireEvent.change(field, { target: { value: "0" } });
+  expect(saved).toEqual({ count: 0 });
+  fireEvent.change(field, { target: { value: "" } });
+  expect(saved).toEqual({ count: null });
+  expect(normalizeSchema(schema, { count: "3" })).toEqual({ count: 3 });
+  for (const count of ["-1", "4", "2.5", false, undefined]) {
+    expect(() => normalizeSchema(schema, { count })).toThrow();
+  }
+});
+
+it("applies decimal bounds and treats blank nullable input as null", () => {
+  const schema = { type: "number", minimum: -0.25, maximum: 0, nullable: true };
+  expect(normalizeSchema(schema, "  ")).toBeNull();
+  expect(normalizeSchema(schema, "-0.25")).toBe(-0.25);
+  expect(normalizeSchema(schema, "0")).toBe(0);
+  expect(() => normalizeSchema(schema, "-0.26")).toThrow("不能小于");
+  expect(() => normalizeSchema(schema, "0.01")).toThrow("不能大于");
+});
+
 it("only clears optional numbers explicitly marked as clearable", () => {
   const field = { name: "n", type: "number" as const, label: "数量" };
   const plugin = { ...field, clearOnEmpty: true };

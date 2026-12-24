@@ -270,6 +270,8 @@ export default function ConfigurationPage() {
               value,
               text(field.label, key),
               field.type === "integer",
+              typeof field.minimum === "number" ? field.minimum : undefined,
+              typeof field.maximum === "number" ? field.maximum : undefined,
             );
           } else if (field?.type === "array" && typeof value === "string") {
             values[key] = value

@@ -104,7 +104,15 @@ function resolve(schema: Row, root: Row): Row {
     );
     const metadata = { ...schema };
     delete metadata.anyOf;
-    return { ...metadata, ...resolve(branch, root) };
+    const resolved = resolve(branch, root);
+    return {
+      ...metadata,
+      ...resolved,
+      nullable:
+        schema.nullable === true ||
+        resolved.nullable === true ||
+        schema.anyOf.some((entry) => obj(entry).type === "null"),
+    };
   }
   return schema;
 }
@@ -118,7 +126,9 @@ export function fieldSpec(
   return {
     name,
     label: labelFor(name, schema),
-    required,
+    required:
+      required &&
+      !(schema.nullable === true && (type === "integer" || type === "number")),
     description:
       typeof schema.description === "string" ? schema.description : undefined,
     type:
@@ -211,7 +221,7 @@ export function SchemaFields({
             <FormField
               key={key}
               field={field}
-              value={current[key] ?? child.default}
+              value={current[key] === undefined ? child.default : current[key]}
               onChange={(next) => onChange({ ...current, [key]: next })}
               disabled={disabled}
             />
@@ -325,13 +335,18 @@ export function normalizeSchema(
   }
   if (schema.type === "number" || schema.type === "integer") {
     if (
-      value === null &&
-      (raw.nullable === true ||
-        (Array.isArray(raw.anyOf) &&
-          raw.anyOf.some((entry) => obj(entry).type === "null")))
+      schema.nullable === true &&
+      (value === null || (typeof value === "string" && !value.trim()))
     )
       return null;
-    return numericValue(value, "数值配置", schema.type === "integer");
+    const field = fieldSpec("数值配置", schema);
+    return numericValue(
+      value,
+      field.label,
+      schema.type === "integer",
+      field.min,
+      field.max,
+    );
   }
   return value;
 }
