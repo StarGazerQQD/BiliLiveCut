@@ -283,6 +283,38 @@ def test_archive_fixed_queries_scope_withdrawal_and_reopening(temp_db: None, tmp
         assert found["items"][0]["location"]["spans"][0]["source_start_s"] == 1
 
 
+def test_archive_coalesces_retries_across_batches_without_losing_conflicts(temp_db: None, tmp_path: Path) -> None:
+    from app.analysis.interaction_evidence import archive_events
+    from app.analysis.knowledge import stable_id
+
+    sid = _session(tmp_path, _room(), START, [])
+    writer = _archive(sid)
+    first = _sc(101, 71, "甲")
+    other = _sc(101, 71, "乙")
+    writer.append([first] * 4096 + [other, first, other], event_format="raw")
+    assert not writer.error
+    events = archive_events(sid, "origin", ("bilibili", "123"))
+    assert [(e.text, e.record, e.receipts, e.identity) for e in events.values()] == [
+        ("甲", 1, 4097, "conflict"),
+        ("乙", 4097, 2, "conflict"),
+    ]
+    for event in events.values():
+        signature = stable_id("sc", "71", event.text, str(event.occurred))
+        assert event.id == stable_id("origin", "sc", "101", signature)
+    bad = dict(
+        kind="raw",
+        session_id=sid,
+        platform="bilibili",
+        source_id="456",
+        received_at=START.isoformat(),
+        payload={"cmd": "ONLINE_RANK_COUNT"},
+    )
+    with archive_path(sid).open("ab") as stream:
+        stream.write(json.dumps(bad).encode() + b"\n")
+    with pytest.raises(ValueError, match="场次或房间"):
+        archive_events(sid, "origin", ("bilibili", "123"))
+
+
 def test_unfiltered_archive_preserves_distinct_payments_and_unknown_identity(temp_db: None, tmp_path: Path) -> None:
     sid = _session(tmp_path, _room(), START, [])
     writer = _archive(sid)

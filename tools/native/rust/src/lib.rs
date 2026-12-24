@@ -673,6 +673,7 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(text_stats::normalize_asr_with_indexes, m)?)?;
     m.add_function(wrap_pyfunction!(text_stats::novelty_features, m)?)?;
     m.add_function(wrap_pyfunction!(text_stats::normalize_comment_batch, m)?)?;
+    m.add_function(wrap_pyfunction!(text_stats::archive_receipts, m)?)?;
     m.add_function(wrap_pyfunction!(text_stats::novelty_from_features, m)?)?;
     m.add_function(wrap_pyfunction!(text_stats::text_novelty, m)?)?;
     m.add_function(wrap_pyfunction!(

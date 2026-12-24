@@ -77,7 +77,7 @@ def _load_abi3_module(binary_path: Path) -> ModuleType:
 
 _REQUIRED_EXPORTS = """
     fast_aho_has_match fast_ahocorasick_build fast_ahocorasick_search fast_char_bigrams
-    apply_ordered_aliases unique_keyword_ids normalize_comment_batch
+    apply_ordered_aliases unique_keyword_ids normalize_comment_batch archive_receipts
     fast_cosine_similarity fast_meme_count fast_match_keywords danmaku_sentiment_statistics text_similarity_many
     representative_danmaku_statistics representative_danmaku_choices
     normalize_asr_text normalize_asr_with_indexes interval_conflicts
@@ -955,6 +955,18 @@ def cluster_groups(matrix: list[list[float]], threshold: float) -> list[tuple[in
     return _rust_backend.cluster_groups(matrix, threshold)
 
 
+def archive_receipts(rows: list[tuple[str, str, str, str, str]]) -> list[tuple[int, int]]:
+    """按事件种类、单笔编号、用户、正文和发生时间合并批内重投，返回首次位置和次数。"""
+    if _rust_backend is not None:
+        return _rust_backend.archive_receipts(rows)
+    first: dict[tuple[str, str, str, str, str], int] = {}
+    counts: dict[int, int] = {}
+    for index, row in enumerate(rows):
+        position = first.setdefault(row, index) if row[1] else index
+        counts[position] = counts.get(position, 0) + 1
+    return list(counts.items())
+
+
 def normalize_comment_batch(
     rows: list[tuple[object, object, object, object]], duration: float, offset: float
 ) -> tuple[list[tuple[float, str, str | None]], int, int] | None:
@@ -1098,6 +1110,7 @@ __all__ = [
     "rewrite_aliases",
     "distinct_keyword_hits",
     "normalize_comment_batch",
+    "archive_receipts",
     "fast_meme_count",
     "find_silence_ranges",
     "get_backend",

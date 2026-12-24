@@ -436,6 +436,29 @@ pub(crate) fn collapse_python_whitespace(raw: &str) -> String {
     out
 }
 
+/// 只归并有可靠单笔编号的重复收件，保留原始位置。
+#[pyfunction]
+pub fn archive_receipts(
+    py: Python<'_>,
+    rows: Vec<(String, String, String, String, String)>,
+) -> Vec<(usize, usize)> {
+    crate::profile::detach(py, move || {
+        let mut positions: HashMap<_, usize> = HashMap::new();
+        let mut counts: Vec<(usize, usize)> = Vec::with_capacity(rows.len());
+        for (index, row) in rows.iter().enumerate() {
+            if !row.1.is_empty() {
+                let position = *positions.entry(row).or_insert(counts.len());
+                if position < counts.len() {
+                    counts[position].1 += 1;
+                    continue;
+                }
+            }
+            counts.push((index, 1));
+        }
+        counts
+    })
+}
+
 /// 批处理解析器已读出的普通秒数行。复杂时间码、标签和异常行留给原解析路径精确诊断。
 #[pyfunction]
 pub fn normalize_comment_batch(
