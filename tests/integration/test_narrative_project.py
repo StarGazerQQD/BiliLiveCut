@@ -3,9 +3,11 @@ from __future__ import annotations
 import io
 import json
 import sqlite3
+import zipfile
 from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
@@ -28,6 +30,9 @@ from app.recording.library_rebuild import LibraryRebuild, LibrarySource, rebuild
 from app.web.routers.interactions import router as interactions
 from app.web.routers.narrative import router
 from tests.integration.test_interactions import START, _archive, _room, _sc, _session
+
+if TYPE_CHECKING:
+    from pytest import MonkeyPatch
 
 
 def _range(sid: int, start: float, end: float, label: str) -> dict[str, object]:
@@ -81,6 +86,23 @@ def test_shotcut_marker_batches_preserve_xml_and_raw_tracks(tmp_path: Path) -> N
         assert archive.read("subtitles.srt").decode() == _subtitles(cues, view.frames, interaction=False)
         assert archive.read("danmaku.srt").decode() == _subtitles(cues, view.frames, interaction=True)
         assert json.loads(archive.read("timeline.json")) == view.model_dump(mode="json")
+
+
+def test_streaming_markers_reserve_zip64_only_for_large_members(monkeypatch: MonkeyPatch) -> None:
+    from app.clipping.narrative_project import _write_project
+
+    # 在标准库边界降低容量阈值，真实写入并解压两种 ZIP 成员。
+    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", 4096)
+    for count in (1, 50):
+        buf = io.BytesIO()
+        root = ET.Element("mlt")
+        marks = ET.SubElement(root, "properties")
+        markers = [("&测试" * 8, "00:00:00.000", True)] * count
+        with ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            _write_project(archive, root, marks, markers)
+        with ZipFile(buf) as archive:
+            assert (archive.getinfo("timeline.mlt").extract_version >= 45) == (count == 50)
+            assert len(ET.fromstring(archive.read("timeline.mlt")).findall("./properties/properties")) == count
 
 
 def test_marker_projection_applies_delay_only_to_received_time(temp_db: None, tmp_path: Path) -> None:

@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from app.accelerators import dispatcher
 from app.clipping.narrative import FPS, NarrativeError, NarrativeView, TimelineCue
@@ -82,7 +82,16 @@ def _write_project(archive: ZipFile, root: ET.Element, marks: ET.Element, marker
         raise NarrativeError("工程标记插入点缺失")
     template = _marker_template(empty=False)
     empty = _marker_template(empty=True)
-    with archive.open("timeline.mlt", "w") as stream:
+    # 写入前按 UTF-8 与 XML 转义的最大展开长度预留 ZIP64，关闭成员时由标准库写入实际大小。
+    member = ZipInfo("timeline.mlt")
+    member.compress_type = archive.compression
+    member.file_size = (
+        len(head)
+        + len(tail)
+        + len(markers) * (len(template) + len(str(len(markers))))
+        + sum(5 * len(body) + 2 * len(clock) for body, clock, _ in markers)
+    )
+    with archive.open(member, "w") as stream:
         stream.write(head)
         batch = bytearray()
         for index, (body, clock, cut) in enumerate(markers):
