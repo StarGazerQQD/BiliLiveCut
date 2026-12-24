@@ -403,12 +403,16 @@ fn danmaku_text_features(
     texts: Vec<String>,
     high_emotion_tokens: Vec<String>,
 ) -> (f64, f64, f64, Vec<String>) {
-    profile::detach(py, move || summarize_messages(&texts, &high_emotion_tokens))
+    profile::detach(py, move || {
+        let matcher = text_match::ACAutomaton::for_emotions(&high_emotion_tokens, texts.len());
+        summarize_messages(&texts, &high_emotion_tokens, matcher.as_ref())
+    })
 }
 
 fn summarize_messages(
     texts: &[String],
     high_emotion_tokens: &[String],
+    matcher: Option<&text_match::ACAutomaton>,
 ) -> (f64, f64, f64, Vec<String>) {
     if texts.is_empty() {
         return (0.0, 0.0, 0.0, Vec::new());
@@ -420,12 +424,17 @@ fn summarize_messages(
     for (index, text) in texts.iter().enumerate() {
         let entry = counts.entry(text.as_str()).or_insert((0, index));
         entry.0 += 1;
+    }
+    for (&text, &(count, _)) in &counts {
         if text.contains('!') || text.contains('！') || text.contains('?') || text.contains('？')
         {
-            punctuation_hits += 1;
+            punctuation_hits += count;
         }
-        if high_emotion_tokens.iter().any(|token| text.contains(token)) {
-            emotion_hits += 1;
+        if matcher.map_or_else(
+            || high_emotion_tokens.iter().any(|token| text.contains(token)),
+            |ac| ac.has_match_bytes(text.as_bytes()),
+        ) {
+            emotion_hits += count;
         }
     }
 

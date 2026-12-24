@@ -171,6 +171,7 @@ fn compute_pcm16_stats(raw: &[u8]) -> (usize, u128, i32) {
 /// 以纯数值坐标检查候选区间与已选集合是否冲突（冷却距离或包含端点的 IoU 阈值）。
 #[pyfunction]
 pub fn interval_conflicts(
+    py: Python<'_>,
     peak: f64,
     start: f64,
     end: f64,
@@ -178,19 +179,27 @@ pub fn interval_conflicts(
     cooldown_s: f64,
     iou_threshold: f64,
 ) -> bool {
-    for (other_peak, other_start, other_end) in selected {
-        let intersection = py_max(0.0, py_min(end, other_end) - py_max(start, other_start));
-        let union = py_max(0.0, py_max(end, other_end) - py_min(start, other_start));
-        let overlap = if union != 0.0 {
-            intersection / union
-        } else {
-            0.0
-        };
-        if (peak - other_peak).abs() < cooldown_s || overlap >= iou_threshold {
-            return true;
+    let large = selected.len() >= 256;
+    let check = move || {
+        for (other_peak, other_start, other_end) in selected {
+            let intersection = py_max(0.0, py_min(end, other_end) - py_max(start, other_start));
+            let union = py_max(0.0, py_max(end, other_end) - py_min(start, other_start));
+            let overlap = if union != 0.0 {
+                intersection / union
+            } else {
+                0.0
+            };
+            if (peak - other_peak).abs() < cooldown_s || overlap >= iou_threshold {
+                return true;
+            }
         }
+        false
+    };
+    if large {
+        crate::profile::detach(py, check)
+    } else {
+        check()
     }
-    false
 }
 
 /// 为主机端 RMS 时间轴构建稳定分桶下标列表，保留边界排除与非有限商异常语义。
@@ -230,13 +239,15 @@ pub fn audio_bucket_indices(
         }
         return Ok(groups);
     }
-    for (position, &offset) in offsets.iter().enumerate() {
-        if offset < 0.0 || offset >= duration_s {
-            continue;
+    crate::profile::detach(py, move || {
+        for (position, &offset) in offsets.iter().enumerate() {
+            if offset < 0.0 || offset >= duration_s {
+                continue;
+            }
+            groups[bucket_index(offset, bucket_s, group_count)?].push(position);
         }
-        groups[bucket_index(offset, bucket_s, group_count)?].push(position);
-    }
-    Ok(groups)
+        Ok(groups)
+    })
 }
 
 pub(crate) fn bucket_index(offset: f64, bucket_s: f64, group_count: usize) -> PyResult<usize> {
@@ -392,11 +403,23 @@ pub fn robust_relative_uplift(
     if !current.is_finite() || raw.is_empty() {
         return Ok(0.0);
     }
-    let mut clean: Vec<f64> = raw.into_iter().filter(|v| v.is_finite()).collect();
-    if clean.is_empty() {
+    let stats = crate::profile::detach(py, move || {
+        let mut clean: Vec<f64> = raw.into_iter().filter(|v| v.is_finite()).collect();
+        if clean.is_empty() {
+            return None;
+        }
+        let baseline = finite_median_in_place(&mut clean);
+        if !baseline.is_finite() || current <= baseline {
+            return Some((baseline, 0.0));
+        }
+        for v in &mut clean {
+            *v = (*v - baseline).abs();
+        }
+        Some((baseline, finite_median_in_place(&mut clean)))
+    });
+    let Some((baseline, mad)) = stats else {
         return Ok(0.0);
-    }
-    let baseline = finite_median_in_place(&mut clean);
+    };
     if !baseline.is_finite() {
         let fb = py.import("app.accelerators.python_fallback.speedups_round2")?;
         return fb
@@ -406,10 +429,6 @@ pub fn robust_relative_uplift(
     if current <= baseline {
         return Ok(0.0);
     }
-    for v in &mut clean {
-        *v = (*v - baseline).abs();
-    }
-    let mad = finite_median_in_place(&mut clean);
     let scale = py_max(1e-3, baseline.abs() * 0.10);
     let denom = baseline + scale;
     if denom == 0.0 {
@@ -453,38 +472,43 @@ pub fn danmaku_baseline_rate(
             .extract::<(f64, usize)>();
     }
 
-    let mut buckets: HashMap<i64, usize> = HashMap::new();
-    let mut prev_idx: Option<i64> = None;
-    let mut run = 0usize;
-    for &t in &ts {
-        let q = (t - t0) / bucket_s;
-        if !q.is_finite() || q.abs() >= (i64::MAX as f64) {
-            let fb = py.import("app.accelerators.python_fallback.speedups_round2")?;
-            return fb
-                .call_method1("danmaku_baseline_rate", (timestamps_seconds, bucket_s))?
-                .extract::<(f64, usize)>();
-        }
-        let idx = q.trunc() as i64;
-        if Some(idx) == prev_idx {
-            run += 1;
-        } else {
-            if let Some(p) = prev_idx {
-                *buckets.entry(p).or_insert(0) += run;
+    let result = crate::profile::detach(py, move || {
+        let mut buckets: HashMap<i64, usize> = HashMap::new();
+        let mut prev_idx: Option<i64> = None;
+        let mut run = 0usize;
+        for &t in &ts {
+            let q = (t - t0) / bucket_s;
+            if !q.is_finite() || q.abs() >= (i64::MAX as f64) {
+                return None;
             }
-            prev_idx = Some(idx);
-            run = 1;
+            let idx = q.trunc() as i64;
+            if Some(idx) == prev_idx {
+                run += 1;
+            } else {
+                if let Some(p) = prev_idx {
+                    *buckets.entry(p).or_insert(0) += run;
+                }
+                prev_idx = Some(idx);
+                run = 1;
+            }
         }
-    }
-    if let Some(p) = prev_idx {
-        *buckets.entry(p).or_insert(0) += run;
-    }
+        if let Some(p) = prev_idx {
+            *buckets.entry(p).or_insert(0) += run;
+        }
 
-    let mut rates: Vec<f64> = buckets
-        .values()
-        .map(|&count| (count as f64) / bucket_s)
-        .collect();
-    let med = finite_median_in_place(&mut rates);
-    Ok((med, n))
+        let mut rates: Vec<f64> = buckets
+            .values()
+            .map(|&count| (count as f64) / bucket_s)
+            .collect();
+        let med = finite_median_in_place(&mut rates);
+        Some((med, n))
+    });
+    if let Some(rate) = result {
+        return Ok(rate);
+    }
+    py.import("app.accelerators.python_fallback.speedups_round2")?
+        .call_method1("danmaku_baseline_rate", (timestamps_seconds, bucket_s))?
+        .extract()
 }
 
 #[inline]

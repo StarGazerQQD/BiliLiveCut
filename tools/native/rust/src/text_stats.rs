@@ -57,6 +57,37 @@ fn is_py_alnum_char(py: Python<'_>, ch: char) -> PyResult<bool> {
     Ok(rare_alnum_casefold(py, ch)?.is_some())
 }
 
+// 预取本次出现的少见码点，纯数值扫描期间不持有缓存锁，也不调用 Python。
+fn normalize_long(py: Python<'_>, valid: &str, indexed: bool) -> PyResult<(String, Vec<usize>)> {
+    let mut folded = HashMap::new();
+    for ch in valid
+        .chars()
+        .filter(|ch| !ch.is_ascii() && !is_cjk_ideograph(*ch as u32))
+    {
+        if let std::collections::hash_map::Entry::Vacant(entry) = folded.entry(ch) {
+            entry.insert(rare_alnum_casefold(py, ch)?);
+        }
+    }
+    Ok(crate::profile::detach(py, move || {
+        let mut out = String::with_capacity(valid.len());
+        let mut indices = Vec::new();
+        for (i, ch) in valid.chars().enumerate() {
+            if ch.is_ascii_alphanumeric() || is_cjk_ideograph(ch as u32) {
+                out.push(ch.to_ascii_lowercase());
+                if indexed {
+                    indices.push(i);
+                }
+            } else if let Some(Some(s)) = folded.get(&ch) {
+                out.push_str(s);
+                if indexed {
+                    indices.resize(indices.len() + s.chars().count(), i);
+                }
+            }
+        }
+        (out, indices)
+    }))
+}
+
 /// 按 CPython Unicode 分类和完整 casefold 规范化 ASR 文本。
 #[pyfunction]
 pub fn normalize_asr_text(py: Python<'_>, text: &Bound<'_, PyAny>) -> PyResult<String> {
@@ -65,6 +96,7 @@ pub fn normalize_asr_text(py: Python<'_>, text: &Bound<'_, PyAny>) -> PyResult<S
         .map_err(|_| PyTypeError::new_err("text must be str"))?;
 
     match py_str.to_str() {
+        Ok(valid) if valid.len() >= 4096 => Ok(normalize_long(py, valid, false)?.0),
         Ok(valid) => {
             let mut out = String::with_capacity(valid.len());
             for ch in valid.chars() {
@@ -116,6 +148,7 @@ pub fn normalize_asr_with_indexes(
         .map_err(|_| PyTypeError::new_err("text must be str"))?;
 
     match py_str.to_str() {
+        Ok(valid) if valid.len() >= 4096 => normalize_long(py, valid, true),
         Ok(valid) => {
             let mut out = String::with_capacity(valid.len());
             let mut indexes = Vec::with_capacity(valid.len());

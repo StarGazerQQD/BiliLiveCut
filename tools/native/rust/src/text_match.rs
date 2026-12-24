@@ -7,7 +7,7 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyFloat, PyInt, PyList, PyString};
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 /// 超过该状态数时自动回退为紧凑排序边二分转移，避免极端大词表预展开 256 宽表占用过多内存。
 const DENSE_DFA_MAX_STATES: usize = 2048;
@@ -84,6 +84,19 @@ pub struct ACAutomaton {
 }
 
 impl ACAutomaton {
+    pub(crate) fn for_emotions(tokens: &[String], rows: usize) -> Option<Self> {
+        // 空模式在 contains 中恒匹配，不能按自动机的空模式忽略规则处理。
+        if rows < 128 || tokens.len() < 4 || tokens.iter().any(String::is_empty) {
+            return None;
+        }
+        Some(Self::from_raw_patterns(
+            tokens
+                .iter()
+                .map(|s| (s.as_bytes().to_vec(), true))
+                .collect(),
+        ))
+    }
+
     fn from_raw_patterns(raw_patterns: Vec<(Vec<u8>, bool)>) -> Self {
         let mut nodes = vec![TrieBuildNode::new()];
         let mut patterns = Vec::with_capacity(raw_patterns.len());
@@ -252,6 +265,26 @@ impl ACAutomaton {
         if self.patterns.is_empty() || haystack.is_empty() {
             return Ok(out.unbind());
         }
+        let scan = || {
+            let mut ids = Vec::new();
+            let mut state = 0;
+            for &byte in haystack {
+                state = if self.dense_goto.is_empty() {
+                    self.sparse_step(state, byte)
+                } else {
+                    self.dense_goto[(state << 8) | byte as usize] as usize
+                };
+                let (first, last) = self.output_ranges[state];
+                ids.extend_from_slice(&self.flat_outputs[first as usize..last as usize]);
+            }
+            ids
+        };
+        if haystack.len() >= 4096 {
+            for pat_id in crate::profile::detach(py, scan) {
+                out.append(self.patterns[pat_id as usize].to_pystring(py)?)?;
+            }
+            return Ok(out.unbind());
+        }
         let mut state = 0usize;
         if !self.dense_goto.is_empty() {
             let mut i = 0usize;
@@ -322,7 +355,9 @@ pub fn fast_ahocorasick_build(patterns: &Bound<'_, PyAny>) -> PyResult<ACAutomat
             raw.push((bytes.into_owned(), valid));
         }
     }
-    Ok(ACAutomaton::from_raw_patterns(raw))
+    Ok(crate::profile::detach(patterns.py(), move || {
+        ACAutomaton::from_raw_patterns(raw)
+    }))
 }
 
 #[pyfunction]
@@ -348,7 +383,12 @@ pub fn fast_aho_has_match(automaton: &Bound<'_, PyAny>, text: &Bound<'_, PyAny>)
     let am = am_cell.borrow();
     let s = as_text(text)?;
     let (bytes, _) = pystring_utf8_bytes(&s)?;
-    Ok(am.has_match_bytes(&bytes))
+    let matcher: &ACAutomaton = &am;
+    Ok(if bytes.len() >= 4096 {
+        crate::profile::detach(text.py(), || matcher.has_match_bytes(&bytes))
+    } else {
+        matcher.has_match_bytes(&bytes)
+    })
 }
 
 #[pyfunction]
@@ -372,14 +412,18 @@ pub fn fast_meme_count(texts: &Bound<'_, PyAny>, memes: &Bound<'_, PyAny>) -> Py
         return Ok(0);
     }
     let mut count = 0usize;
+    let mut batch = Vec::with_capacity(512);
     for item in texts.try_iter()? {
         let s = as_text(&item?)?;
         let (bytes, _) = pystring_utf8_bytes(&s)?;
-        if am.has_match_bytes(&bytes) {
-            count += 1;
+        batch.push(bytes.into_owned());
+        if batch.len() == 512 {
+            count += crate::profile::detach(texts.py(), || {
+                batch.drain(..).filter(|b| am.has_match_bytes(b)).count()
+            });
         }
     }
-    Ok(count)
+    Ok(count + batch.iter().filter(|b| am.has_match_bytes(b)).count())
 }
 
 #[pyfunction]
@@ -395,6 +439,31 @@ pub fn danmaku_sentiment_statistics(
 
     // 快照所有元素引用，防止字符串子类 __hash__/__eq__ 回调期间篡改原列表。
     let snapshot = texts.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+    // 不可变内置字符串可直接借用缓冲区。子类仍需尊重 Python 的哈希与比较回调。
+    let plain: Option<Vec<&str>> = snapshot
+        .iter()
+        .map(|s| s.cast_exact::<PyString>().ok()?.to_str().ok())
+        .collect();
+    if let Some(plain) = plain {
+        let matcher: &ACAutomaton = &am;
+        return Ok(crate::profile::detach(py, move || {
+            let mut counts = HashMap::<&str, usize>::new();
+            for text in plain {
+                *counts.entry(text).or_default() += 1;
+            }
+            let (mut peak, mut exclamations, mut hits) = (0, 0, 0);
+            for (text, count) in counts {
+                peak = peak.max(count);
+                if text.contains('!') || text.contains('！') {
+                    exclamations += count;
+                }
+                if matcher.has_match_bytes(text.as_bytes()) {
+                    hits += count;
+                }
+            }
+            (peak, exclamations, hits)
+        }));
+    }
     let counts = PyDict::new(py);
     let mut max_dup = 0usize;
     let mut exclamations = 0usize;

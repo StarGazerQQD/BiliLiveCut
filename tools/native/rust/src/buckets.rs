@@ -91,6 +91,7 @@ pub fn bucket_danmaku_features(
     count: usize,
 ) -> PyResult<Vec<MessageRow>> {
     crate::profile::detach(py, move || {
+        let matcher = crate::text_match::ACAutomaton::for_emotions(&tokens, rows.len());
         let mut groups: Vec<Messages> = (0..count).map(|_| Messages::default()).collect();
         for (t, user, text) in rows {
             if count == 0 || t < 0.0 || t >= duration {
@@ -110,7 +111,7 @@ pub fn bucket_danmaku_features(
             .into_iter()
             .map(|group| {
                 let (repeat, intensity, emotion, messages) =
-                    crate::summarize_messages(&group.texts, &tokens);
+                    crate::summarize_messages(&group.texts, &tokens, matcher.as_ref());
                 (
                     group.total,
                     group.users.len(),
