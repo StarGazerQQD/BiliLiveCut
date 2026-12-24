@@ -257,10 +257,12 @@ def levenshtein_distance(a: str, b: str) -> int:
     return Levenshtein.distance(a, b)
 
 
-def _float64_contiguous(values: Sequence[float]) -> Any:
-    """把数值序列转换为原生 Buffer Protocol 所需的连续 float64 缓冲区。"""
+def _numeric_buffer(values: Sequence[float]) -> Any:
+    """一维浮点数组保留精度和步长，其他数值序列沿用原有转换。"""
     import numpy as np
 
+    if type(values) is np.ndarray and values.ndim == 1 and values.dtype.kind == "f" and values.itemsize in (4, 8):
+        return values
     return np.ascontiguousarray(values, dtype=np.float64)
 
 
@@ -304,7 +306,7 @@ def interval_conflicts(
 def audio_bucket_indices(times: Sequence[float], duration_s: float, bucket_s: float, count: int) -> list[list[int]]:
     """为主机端 RMS 数组构建稳定分桶索引。"""
     if _rust_backend is not None:
-        return _rust_backend.audio_bucket_indices(_float64_contiguous(times), duration_s, bucket_s, count)
+        return _rust_backend.audio_bucket_indices(_numeric_buffer(times), duration_s, bucket_s, count)
     return _fallback_round2.audio_bucket_indices(times, duration_s, bucket_s, count)
 
 
@@ -453,8 +455,8 @@ def audio_peak_offsets(
     """选择按能量排序且彼此分离的局部峰值。"""
     if _rust_backend is not None:
         return _rust_backend.audio_peak_offsets(
-            _float64_contiguous(times),
-            _float64_contiguous(rms),
+            _numeric_buffer(times),
+            _numeric_buffer(rms),
             limit,
             min_distance_s,
             min_prominence,
@@ -472,8 +474,8 @@ def find_silence_ranges(
     """从 RMS 包络中提取连续静音区间。"""
     if _rust_backend is not None:
         return _rust_backend.find_silence_ranges(
-            _float64_contiguous(times),
-            _float64_contiguous(rms),
+            _numeric_buffer(times),
+            _numeric_buffer(rms),
             threshold_ratio,
             min_silence_s,
         )
@@ -482,8 +484,8 @@ def find_silence_ranges(
 
 def robust_relative_uplift(current: float, history: Sequence[float]) -> float:
     """按当前场次历史计算稳健相对增幅。"""
-    values = history if isinstance(history, (list, tuple)) else _float64_contiguous(history)
     if _rust_backend is not None:
+        values = history if isinstance(history, (list, tuple)) else _numeric_buffer(history)
         return float(_rust_backend.robust_relative_uplift(current, values))
     return _fallback_round2.robust_relative_uplift(current, history)
 

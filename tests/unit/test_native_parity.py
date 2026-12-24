@@ -562,7 +562,7 @@ class TestCythonRound2Parity:
             words, max_chars=20, line_gap_ms=200
         )
 
-    @pytest.mark.parametrize("dtype", [">f8", "<f8", "=f8", "f4"])
+    @pytest.mark.parametrize("dtype", [">f8", "<f8", "=f8", "f4", ">f4", "<f4", "=f4"])
     def test_audio_buckets_respect_buffer_byte_order_and_strides(self, dtype: str) -> None:
         import numpy as np
 
@@ -577,6 +577,17 @@ class TestCythonRound2Parity:
         values = np.array([0.5, 1.5, 2.5], dtype=dtype)
         assert native.audio_bucket_indices(values, 3.0, 1.0, 3) == [[0], [1], [2]]
         assert native.audio_bucket_indices(memoryview(values)[::-2], 3.0, 1.0, 3) == [[1], [], [0]]
+        unaligned = np.ndarray(3, buffer=bytearray(values.nbytes + 1), offset=1, dtype=dtype)
+        unaligned[:] = values
+        unaligned.flags.writeable = False
+        assert dispatcher._numeric_buffer(unaligned) is unaligned
+        assert dispatcher.audio_bucket_indices(unaligned[::-1], 3.0, 1.0, 3) == [[2], [1], [0]]
+        assert native.audio_bucket_indices(memoryview(unaligned), 3.0, 1.0, 3) == [[0], [1], [2]]
+        special = np.array([np.nan, np.inf, -np.inf, 1.0, 2.0, 4.0], dtype=dtype)
+        assert dispatcher.robust_relative_uplift(5.0, special) == dispatcher.robust_relative_uplift(5.0, (1, 2, 4))
+        if values.itemsize == 8:
+            precise = np.array([2**24 + 1.5], dtype=dtype)
+            assert dispatcher.audio_bucket_indices(precise, 2**24 + 2, 2**24 + 1, 2) == [[], [0]]
         with pytest.raises(ValueError, match="one-dimensional"):
             native.audio_bucket_indices(values.reshape(3, 1), 3.0, 1.0, 3)
 

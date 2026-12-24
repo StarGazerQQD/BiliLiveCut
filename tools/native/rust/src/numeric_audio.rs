@@ -7,7 +7,7 @@
 use pyo3::buffer::PyUntypedBuffer;
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError, PyZeroDivisionError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyMemoryView, PySequence, PyString};
+use pyo3::types::{PyBytes, PyList, PyMemoryView, PySequence, PyString, PyTuple};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
@@ -31,44 +31,61 @@ fn py_max(a: f64, b: f64) -> f64 {
     }
 }
 
+fn decode_floats<const N: usize, T: Into<f64>>(
+    view: &Bound<'_, PyMemoryView>,
+    buffer: &PyUntypedBuffer,
+    decode: fn([u8; N]) -> T,
+) -> PyResult<Vec<f64>> {
+    if buffer.item_size() != N {
+        return Err(PyValueError::new_err(
+            "invalid floating-point buffer item size",
+        ));
+    }
+    // 使用同一视图按逻辑顺序复制，兼容负步长和未对齐的内存。
+    let bytes = view.call_method0("tobytes")?.cast_into::<PyBytes>()?;
+    bytes
+        .as_bytes()
+        .chunks(N)
+        .map(|chunk| {
+            chunk
+                .try_into()
+                .map(decode)
+                .map(Into::into)
+                .map_err(|_| PyValueError::new_err("incomplete floating-point buffer element"))
+        })
+        .collect()
+}
+
 /// 显式检查格式，避免 PyO3 0.30.1 在小端平台把大端数值当成本机数值。
 pub(crate) fn extract_f64_vec(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
+    if obj.is_exact_instance_of::<PyList>() || obj.is_exact_instance_of::<PyTuple>() {
+        return obj.extract::<Vec<f64>>();
+    }
     match PyMemoryView::from(obj) {
         Ok(view) => {
             let buffer = PyUntypedBuffer::get(&view)?;
             if buffer.dimensions() != 1 {
                 return Err(PyValueError::new_err("expected a one-dimensional buffer"));
             }
-            let decode: Option<fn([u8; 8]) -> f64> = match buffer.format().to_bytes() {
+            return match buffer.format().to_bytes() {
                 b"d" | b"@d" | b"=d" => {
                     if let Ok(native) = buffer.as_typed::<f64>() {
                         return native.to_vec(py);
                     }
-                    Some(f64::from_ne_bytes)
+                    decode_floats(&view, &buffer, f64::from_ne_bytes)
                 }
-                b"<d" => Some(f64::from_le_bytes),
-                b">d" | b"!d" => Some(f64::from_be_bytes),
-                _ => None,
+                b"f" | b"@f" | b"=f" => {
+                    if let Ok(native) = buffer.as_typed::<f32>() {
+                        return Ok(native.to_vec(py)?.into_iter().map(f64::from).collect());
+                    }
+                    decode_floats(&view, &buffer, f32::from_ne_bytes)
+                }
+                b"<d" => decode_floats(&view, &buffer, f64::from_le_bytes),
+                b">d" | b"!d" => decode_floats(&view, &buffer, f64::from_be_bytes),
+                b"<f" => decode_floats(&view, &buffer, f32::from_le_bytes),
+                b">f" | b"!f" => decode_floats(&view, &buffer, f32::from_be_bytes),
+                _ => obj.try_iter()?.map(|item| item?.extract::<f64>()).collect(),
             };
-            if let Some(decode) = decode {
-                if buffer.item_size() != size_of::<f64>() {
-                    return Err(PyValueError::new_err("invalid double buffer item size"));
-                }
-                // 使用同一视图按逻辑顺序复制，兼容负步长和未对齐的内存。
-                let bytes = view.call_method0("tobytes")?.cast_into::<PyBytes>()?;
-                return bytes
-                    .as_bytes()
-                    .chunks(8)
-                    .map(|chunk| {
-                        chunk
-                            .try_into()
-                            .map(decode)
-                            .map_err(|_| PyValueError::new_err("incomplete double buffer element"))
-                    })
-                    .collect();
-            }
-            // NumPy 一维数组可以迭代，但不一定注册为 Python Sequence。
-            return obj.try_iter()?.map(|item| item?.extract::<f64>()).collect();
         }
         Err(err) if err.is_instance_of::<PyTypeError>(py) => {}
         Err(err) => return Err(err),
