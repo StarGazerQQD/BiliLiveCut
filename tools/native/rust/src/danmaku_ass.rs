@@ -305,6 +305,30 @@ fn write_ass_timestamp(out: &mut String, seconds: f64) {
     let _ = write!(out, "{hours}:{minutes:02}:{secs:02}.{centis:02}");
 }
 
+#[derive(Clone, Copy)]
+struct AssMotion {
+    start: f64,
+    end: f64,
+    x1: f64,
+    x2: f64,
+    width: f64,
+}
+
+impl AssMotion {
+    fn left(&self, tick: f64) -> f64 {
+        self.x1 + (self.x2 - self.x1) * (tick - self.start) / (self.end - self.start)
+    }
+
+    fn follows(&self, previous: &Self) -> bool {
+        if self.start < previous.start || self.end < previous.end {
+            return false;
+        }
+        // ASS 时间量化到百分之一秒，按重叠区间两端检查入场间距与追尾风险。
+        let gap = previous.width + 2.02;
+        self.x1 >= previous.left(self.start) + gap && self.left(previous.end) >= previous.x2 + gap
+    }
+}
+
 /// 面向过程单遍渲染弹幕 ASS 完整文件内容；无可见事件时返回 `None`。
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
@@ -402,7 +426,7 @@ pub fn render_danmaku_ass_content(
         let margin = h_f * 0.03;
         let raw_lines = ((h_f * 0.8 - margin) / line_height).trunc() as isize;
         let lines = max_lines.min(raw_lines.max(1)) as usize;
-        let mut available = vec![f64::NEG_INFINITY; lines];
+        let mut lanes: Vec<Option<AssMotion>> = vec![None; lines];
 
         let alpha = ((1.0 - opacity) * 255.0).round_ties_even() as i64;
         let b_hex = &color_upper[4..6];
@@ -435,15 +459,26 @@ pub fn render_danmaku_ass_content(
                 continue;
             }
             let at = off_vec[i];
-            let Some(lane) = available.iter().position(|&free_at| free_at <= at) else {
-                continue;
-            };
             let end = duration.min(at + lifetime);
             let begin = at.max(0.0);
-            if (begin * 100.0).round_ties_even() >= (end * 100.0).round_ties_even() {
+            let start_tick = (begin * 100.0).round_ties_even();
+            let end_tick = (end * 100.0).round_ties_even();
+            if start_tick >= end_tick {
                 continue;
             }
-            available[lane] = at + lifetime;
+            let text_width = font_size * ((clean_chars.len() + 1) as f64);
+            let velocity = (w_f + text_width) / lifetime;
+            let x1 = w_f - (begin - at) * velocity;
+            let x2 = w_f - (end - at) * velocity;
+            let motion = AssMotion {start: start_tick, end: end_tick, x1, x2, width: text_width};
+            let mut lane = lanes.iter().position(|prev| prev.is_none_or(|p| p.end <= start_tick));
+            if lane.is_none() && mode_code == 0 {
+                lane = lanes.iter().position(|prev| prev.as_ref().is_some_and(|p| motion.follows(p)));
+            }
+            let Some(lane) = lane else {
+                continue;
+            };
+            lanes[lane] = Some(motion);
 
             buf.push_str("Dialogue: 0,");
             write_ass_timestamp(&mut buf, begin);
@@ -453,10 +488,6 @@ pub fn render_danmaku_ass_content(
 
             if mode_code == 0 {
                 let y = margin + (lane as f64) * line_height;
-                let text_width = font_size * ((clean_chars.len() + 1) as f64);
-                let velocity = (w_f + text_width) / lifetime;
-                let x1 = w_f - (begin - at) * velocity;
-                let x2 = w_f - (end - at) * velocity;
                 let _ = write!(buf, "\\an7\\move({x1:.2},{y:.2},{x2:.2},{y:.2})\\q2}}");
             } else {
                 if clean_chars.len() > fixed_capacity {

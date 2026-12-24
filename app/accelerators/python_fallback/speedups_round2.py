@@ -15,6 +15,7 @@ from array import array
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from statistics import median
+from typing import NamedTuple
 
 from app.accelerators.python_fallback.speedups import fast_char_bigrams, fast_cosine_similarity
 
@@ -1155,6 +1156,24 @@ def _ass_timestamp_fallback(seconds: float) -> str:
     return f"{hours}:{minutes:02d}:{secs:02d}.{centis:02d}"
 
 
+class _AssMotion(NamedTuple):
+    start: int
+    end: int
+    x1: float
+    x2: float
+    width: float
+
+    def left(self, tick: int) -> float:
+        return self.x1 + (self.x2 - self.x1) * (tick - self.start) / (self.end - self.start)
+
+    def follows(self, previous: _AssMotion) -> bool:
+        if self.start < previous.start or self.end < previous.end:
+            return False
+        # 匀速轨迹的间距是线性函数，只需核对重叠首尾。预留描边与坐标舍入误差。
+        gap = previous.width + 2.02
+        return self.x1 >= previous.left(self.start) + gap and self.left(previous.end) >= previous.x2 + gap
+
+
 def render_danmaku_ass_content(
     offsets_s: Sequence[float],
     texts: Sequence[str | None],
@@ -1195,7 +1214,7 @@ def render_danmaku_ass_content(
     line_height = font_size * 1.4
     margin = height * 0.03
     lines = min(max_lines, max(1, int((height * 0.8 - margin) / line_height)))
-    available = [-math.inf] * lines
+    lanes: list[_AssMotion | None] = [None] * lines
     color = color_hex.upper()
     alpha = round((1 - opacity) * 255)
     primary = f"&H{alpha:02X}{color[4:6]}{color[2:4]}{color[:2]}"
@@ -1218,20 +1237,26 @@ def render_danmaku_ass_content(
         if not text:
             continue
         at = float(offsets_s[i])
-        lane = next((idx for idx, free_at in enumerate(available) if free_at <= at), None)
-        if lane is None:
-            continue
         end = min(duration, at + lifetime)
         begin = max(0.0, at)
-        if round(begin * 100) >= round(end * 100):
+        if begin >= end:
             continue
-        available[lane] = at + lifetime
+        start_tick, end_tick = round(begin * 100), round(end * 100)
+        if start_tick >= end_tick:
+            continue
+        text_width = font_size * (len(text) + 1)
+        velocity = (width + text_width) / lifetime
+        x1 = width - (begin - at) * velocity
+        x2 = width - (end - at) * velocity
+        motion = _AssMotion(start_tick, end_tick, x1, x2, text_width)
+        lane = next((idx for idx, prev in enumerate(lanes) if prev is None or prev.end <= start_tick), None)
+        if lane is None and mode == "scroll":
+            lane = next((idx for idx, prev in enumerate(lanes) if prev is not None and motion.follows(prev)), None)
+        if lane is None:
+            continue
+        lanes[lane] = motion
         y = margin + lane * line_height
         if mode == "scroll":
-            text_width = font_size * (len(text) + 1)
-            velocity = (width + text_width) / lifetime
-            x1 = width - (begin - at) * velocity
-            x2 = width - (end - at) * velocity
             tag = f"\\an7\\move({x1:.2f},{y:.2f},{x2:.2f},{y:.2f})"
         else:
             if len(text) > capacity:
