@@ -137,6 +137,16 @@ def test_native_automaton_releases_input_collection() -> None:
     assert _rust_speedups.fast_aho_has_match(automaton, "星星")
 
 
+def test_long_keyword_scan_preserves_duplicate_suffixes_across_result_batches() -> None:
+    from app.accelerators.dispatcher import fast_match_keywords
+
+    words = ("a", "bc", "abc", "c", "c")
+    for count in (1638, 1639, 3277):
+        assert fast_match_keywords("abc" * count, words) == ["a", "abc", "bc", "c", "c"] * count
+    assert fast_match_keywords("月" * 4096, ("月", "月")) == ["月"] * 8192
+    assert not fast_match_keywords("夜" * 4096, words)
+
+
 def test_sentiment_uses_an_immutable_snapshot_of_meme_lists() -> None:
     from app.accelerators.dispatcher import danmaku_sentiment_statistics
 

@@ -280,23 +280,20 @@ impl ACAutomaton {
         if self.patterns.is_empty() || haystack.is_empty() {
             return Ok(out.unbind());
         }
-        let scan = || {
-            let mut ids = Vec::new();
-            let mut state = 0;
-            for &byte in haystack {
-                state = if self.dense_goto.is_empty() {
-                    self.sparse_step(state, byte)
-                } else {
-                    self.dense_goto[(state << 8) | byte as usize] as usize
-                };
-                let (first, last) = self.output_ranges[state];
-                ids.extend_from_slice(&self.flat_outputs[first as usize..last as usize]);
-            }
-            ids
-        };
         if haystack.len() >= 4096 {
-            for pat_id in crate::profile::detach(py, scan) {
-                out.append(self.patterns[pat_id as usize].to_pystring(py)?)?;
+            // 迭代器保留自动机状态和当前后缀位置，避免额外保存全部命中编号。
+            const BATCH: usize = 8192;
+            let mut matches = self.matches(haystack);
+            let mut ids = Vec::new();
+            loop {
+                ids.clear();
+                crate::profile::detach(py, || ids.extend(matches.by_ref().take(BATCH)));
+                for &id in &ids {
+                    out.append(self.patterns[id].to_pystring(py)?)?;
+                }
+                if ids.len() < BATCH {
+                    break;
+                }
             }
             return Ok(out.unbind());
         }
