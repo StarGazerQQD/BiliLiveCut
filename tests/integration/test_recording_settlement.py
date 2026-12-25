@@ -205,6 +205,33 @@ async def test_final_analysis_waits_for_all_journal_batches_and_preserves_normal
         assert not read_evidence(db, session_id).interrupted
 
 
+async def test_cli_waits_for_session_work_only_until_review_or_timeout(temp_db: None) -> None:
+    from app.analysis.reanalysis import session_pipeline_pending
+    from app.commands.record import _drain_pipeline
+    from app.db.entities import SegmentTask, TaskStatus
+
+    with get_session() as db:
+        db.add(SegmentTask(id=70, segment_id=70, session_id=7, stage=TaskStatus.TRANSCRIBED))
+        db.add(SegmentTask(id=80, segment_id=80, session_id=8, stage=TaskStatus.RENDERING))
+    assert not await _drain_pipeline(7, 0)
+    for stage in (
+        TaskStatus.TRANSCRIBED,
+        TaskStatus.CANDIDATE_CREATED,
+        TaskStatus.APPROVED,
+        TaskStatus.QUEUED_FOR_RENDER,
+        TaskStatus.RENDERING,
+    ):
+        with get_session() as db:
+            db.get_one(SegmentTask, 70).stage = stage
+        assert session_pipeline_pending(7)
+    with get_session() as db:
+        db.get_one(SegmentTask, 70).stage = TaskStatus.AWAITING_REVIEW
+    assert await _drain_pipeline(7, 0)
+    with get_session() as db:
+        db.add(AppSetting(key="session_reanalysis:7", value="{}"))
+    assert session_pipeline_pending(7)
+
+
 async def test_cli_settles_multiple_batches_after_writer_exits(runtime: RuntimeSource) -> None:
     from click import ClickException
 
@@ -545,6 +572,7 @@ def test_cli_only_runs_worker_for_pipeline_and_drains_it_on_exit(
     assert result.exit_code == 0, result.output
     assert signal.getsignal(signal.SIGINT) is previous
     if pipeline:
+        assert "磁盘保护" in result.output
         with get_session() as db:
             from app.pipeline.scheduler import room_cfg_from_task
 

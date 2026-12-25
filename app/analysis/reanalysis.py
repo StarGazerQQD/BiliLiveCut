@@ -317,6 +317,32 @@ def _reset_task(task: SegmentTask, *, reason: str, rerun_asr: bool, refinement_o
     record_queue_entry(task)
 
 
+def session_pipeline_pending(session_id: int) -> bool:
+    """一次查询本场仍可自动推进的分析和渲染工作，不等待人工操作。"""
+    stages = _UNSETTLED_ANALYSIS_STAGES | {
+        TaskStatus.CANDIDATE_CREATED,
+        TaskStatus.APPROVED,
+        TaskStatus.QUEUED_FOR_RENDER,
+        TaskStatus.RENDERING,
+        TaskStatus.RENDERED,
+    }
+    request = select(AppSetting.key).where(AppSetting.key == f"{_PENDING_KEY_PREFIX}{session_id}").exists()
+    tasks = (
+        select(SegmentTask.id)
+        .where(
+            SegmentTask.session_id == session_id,
+            SegmentTask.stage.in_(stages)
+            | (
+                SegmentTask.stage.in_([TaskStatus.TRANSIENT_FAILED, TaskStatus.STALE])
+                & SegmentTask.failed_stage.in_(stages)
+            ),
+        )
+        .exists()
+    )
+    with get_session() as db:
+        return bool(db.exec(select(request | tasks)).one())
+
+
 def _session_analysis_unsettled(session_id: int) -> bool:
     """检查场次是否仍有正在提交转写或分析结果的任务。"""
     with get_session() as db:

@@ -70,6 +70,27 @@ async def _settle_session(session_id: int, timeout_s: float) -> None:
         await asyncio.sleep(0.05)
 
 
+async def _drain_pipeline(session_id: int, timeout_s: float) -> bool:
+    from app.analysis.reanalysis import session_pipeline_pending
+    from app.pipeline.storage_lifecycle import is_safe_for_new_tasks, recording_pressure
+
+    loop = asyncio.get_running_loop()
+    start = next_update = loop.time()
+    while await run_sync(partial(session_pipeline_pending, session_id)):
+        elapsed = loop.time() - start
+        if elapsed >= timeout_s:
+            console.print("本场处理等待超时，待办任务已保留。")
+            return False
+        if (await run_sync(recording_pressure)).disk_state != "ok" or not await run_sync(is_safe_for_new_tasks):
+            console.print("磁盘保护已暂停处理，待办任务已保留。")
+            return False
+        if loop.time() >= next_update:
+            console.print(f"正在处理场次 {session_id} 的尾段，已等待 {elapsed:.0f} 秒。按 Ctrl+C 可结束等待。")
+            next_update = loop.time() + 10
+        await asyncio.sleep(0.5)
+    return True
+
+
 def cmd_init() -> None:
     """初始化数据库(创建所有表,幂等)。"""
     _init_db()
@@ -272,18 +293,10 @@ def cmd_record(
                 console.print(f"[cyan]已启用实时分析流水线(转写 + 高光评分{extra})。[/cyan]")
 
             async def _on_end(session_id: int) -> None:
-                """会话结束:上传模块关闭时弹出切片目录。"""
+                """仅登记收尾请求，等待队列结束后再展示目录。"""
                 from app.web.services.rooms import queue_recording_end
 
                 await run_sync(partial(queue_recording_end, session_id))
-                from app.core.osutil import open_path
-                from app.core.paths import clips_dir
-
-                if await run_sync(settings_store.upload_active):
-                    return
-                path = str(clips_dir())
-                console.print(f"[green]本场录制已结束。切片处理结果可在此目录查看:[/green] {path}")
-                await run_sync(partial(open_path, path))
 
             recorder = Recorder(
                 source_room=identity,
@@ -300,6 +313,19 @@ def cmd_record(
                 await settlement.stop()
                 if recorder.session_id is not None:
                     await _settle_session(recorder.session_id, settings.worker_shutdown_timeout_seconds)
+            if recorder.session_id is None:
+                return
+            if pipeline_enabled and not await _drain_pipeline(
+                recorder.session_id, settings.asr_inference_max_timeout_s
+            ):
+                return
+            if not await run_sync(settings_store.upload_active):
+                from app.core.osutil import open_path
+                from app.core.paths import clips_dir
+
+                path = str(await run_sync(clips_dir))
+                console.print(f"[green]本场录制已结束。切片处理结果可在此目录查看:[/green] {path}")
+                await run_sync(partial(open_path, path))
 
     try:
         try:
@@ -312,7 +338,7 @@ def cmd_record(
         finally:
             ownership.release()
     except KeyboardInterrupt:
-        logger.info("已取消录制并完成收尾")
+        logger.info("已中断等待，未完成的工作保留供下次启动恢复")
     except (click.ClickException, click.exceptions.Exit):
         raise
     except Exception as exc:
