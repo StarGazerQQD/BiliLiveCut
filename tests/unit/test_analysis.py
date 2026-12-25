@@ -204,6 +204,40 @@ def test_danmaku_window_and_baseline_are_invariant_under_timezone_changes(temp_d
         assert scorer(17, start, end) == scorer(17, start.astimezone(east), end.astimezone(east)) > 0
 
 
+def test_candidate_query_keeps_iou_and_cooldown_boundaries(temp_db: None) -> None:
+    from app.db.entities import HighlightCandidate
+    from app.db.session import get_session
+    from app.pipeline.workers.analyze import _draft_clusters_existing
+
+    start = datetime(2026, 2, 1, 23, 59, tzinfo=UTC)
+    local = start.astimezone(timezone(timedelta(hours=8)))
+    with get_session() as db:
+        db.add(
+            HighlightCandidate(
+                session_id=7, start_ts=start, end_ts=start + timedelta(seconds=10), peak_ts=start, dedup_hash="existing"
+            )
+        )
+        db.flush()
+
+        def matches(offset: float, cooldown: float, iou: float, digest: str = "other") -> bool:
+            at = local + timedelta(seconds=offset)
+            return _draft_clusters_existing(
+                db,
+                dict(session_id=7, start_ts=at, end_ts=at + timedelta(seconds=10), peak_ts=at),
+                dedup_hash=digest,
+                cooldown_s=cooldown,
+                iou_threshold=iou,
+            )
+
+        assert matches(0, 0, 1)
+        assert not matches(0, 60, 0, "existing")
+        assert matches(5, 0, 1 / 3)
+        assert not matches(10, 10, 0.1)
+        assert matches(10, 10.000001, 0.1)
+        assert matches(600, 0, 0)
+        assert not matches(600, 0, 0.01)
+
+
 def test_candidate_interval_and_dedup_hash_treat_database_values_as_utc(temp_db: None) -> None:
     from app.analysis.highlight import _is_duplicate
     from app.db.entities import HighlightCandidate
