@@ -5,6 +5,7 @@ import os
 import socket
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -29,7 +30,9 @@ def _prepare_lifespan(
     stopped: list[str] = []
 
     def service(name: str) -> SimpleNamespace:
-        async def start() -> None:
+        async def start(*, before_recovery: Callable[[], None] | None = None) -> None:
+            if name == "web_jobs":
+                assert callable(before_recovery)
             if name == fail_start:
                 raise RuntimeError(f"start {name} failed")
 

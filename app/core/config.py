@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.model_network import model_host, proxy_url
 from app.core.recording_storage import validate_location
 from app.models.capacity import DEFAULT_OUTPUT_TOKENS
 from app.models.contracts import MAX_CONFIGURABLE_TOKENS
@@ -215,6 +216,16 @@ class Settings(BaseSettings):
 
     # ---------- AI:大模型(OpenAI 兼容协议,境内推荐 DeepSeek/通义/Kimi/GLM) ----------
     llm_daily_budget: float = Field(default=0.0, ge=0.0)
+    llm_proxy_mode: Literal["auto", "direct", "custom"] = Field(
+        default="auto",
+        description="auto 跟随环境或系统代理，direct 全部直连，custom 使用指定代理。回环与指定本地主机始终直连。",
+    )
+    llm_proxy_url: str = Field(
+        default="", max_length=2048, description="自定义 HTTP(S) 代理地址，含端口，不含账号和密码。"
+    )
+    llm_proxy_bypass_hosts: str = Field(
+        default="", max_length=2048, description="其他本地模型主机名或 IP，英文逗号分隔。无需填写回环地址。"
+    )
     llm_request_timeout_s: float = Field(default=600.0, ge=1.0, le=3600.0)
     editorial_model_max_attempts: int = Field(default=8, ge=1, le=32)
     editorial_goal: Literal["general", "explanation", "story", "interaction"] = "general"
@@ -457,6 +468,18 @@ class Settings(BaseSettings):
         """配置保存前检查路径格式。"""
         return validate_location(value)
 
+    @field_validator("llm_proxy_url")
+    @classmethod
+    def validate_model_proxy(cls, value: str) -> str:
+        """禁止通过普通配置字段写入代理凭据。"""
+        return proxy_url(value, custom=True) if value else ""
+
+    @field_validator("llm_proxy_bypass_hosts")
+    @classmethod
+    def validate_direct_hosts(cls, value: str) -> str:
+        """统一地址表示，避免重复和模糊匹配。"""
+        return ",".join(dict.fromkeys(model_host(host) for host in value.split(","))) if value.strip() else ""
+
     @field_validator("frontend_trusted_proxy_ips")
     @classmethod
     def validate_frontend_trusted_proxy_ips(cls, value: str) -> str:
@@ -511,6 +534,8 @@ class Settings(BaseSettings):
         :returns: 校验通过的 ``self``。
         :raises ValueError: 校验失败时抛出含描述性信息的异常。
         """
+        if self.llm_proxy_mode == "custom" and not self.llm_proxy_url:
+            raise ValueError("自定义模式必须填写模型代理地址")
         if (
             self.asr_primary == "openai_compatible"
             and not self.asr_remote_route_id

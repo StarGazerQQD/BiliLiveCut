@@ -82,6 +82,7 @@ class ModelCallBudget:
         self._operation = Lock()
         self._protocols: dict[tuple[str, str], ModelProtocol] = {}
         self._transport_retries: set[tuple[str, str, str]] = set()
+        self._unreachable: set[tuple[str, str, str]] = set()
         self._journal = journal
         self._prior_requests = 0
         self._last_failure: FailureCode | None = None
@@ -102,6 +103,7 @@ class ModelCallBudget:
             )
             self._protocols = {(provider, model): protocol for provider, model, protocol in state.protocols}
             self._transport_retries = set(state.transport_retries)
+            self._unreachable = set(state.unreachable)
             self._repair_scopes = set(state.repair_scopes)
 
     @property
@@ -165,6 +167,7 @@ class ModelCallBudget:
                 empty=self._empty_used,
                 protocols=self._protocols,
                 transport_retries=self._transport_retries,
+                unreachable=self._unreachable,
             )
 
     @property
@@ -290,9 +293,24 @@ class ModelCallBudget:
         self._save_allowances()
         return True
 
+    @staticmethod
+    def _route_key(connection_id: str, endpoint: str, model: str) -> tuple[str, str, str]:
+        return connection_id, hashlib.sha256(endpoint.encode()).hexdigest(), model
+
+    def connection_failed(self, connection_id: str, endpoint: str, model: str) -> None:
+        """仅在补发机会已用完且建连失败时暂停本操作中的同一路由。"""
+        key = self._route_key(connection_id, endpoint, model)
+        if key in self._transport_retries and key not in self._unreachable:
+            self._unreachable.add(key)
+            self._save_allowances()
+
+    def unreachable(self, connection_id: str, endpoint: str, model: str) -> bool:
+        """不向其他操作、端点或模型传播本次故障。"""
+        return self._route_key(connection_id, endpoint, model) in self._unreachable
+
     def claim_transport_retry(self, connection_id: str, endpoint: str, model: str) -> bool:
         """同一连接、端点和模型在整个操作中最多补发一次暂态失败请求。"""
-        identity = (connection_id, hashlib.sha256(endpoint.encode()).hexdigest(), model)
+        identity = self._route_key(connection_id, endpoint, model)
         if identity in self._transport_retries or self.interruption() is not None:
             return False
         self._transport_retries.add(identity)

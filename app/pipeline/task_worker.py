@@ -142,6 +142,10 @@ def create_task(segment_id: int, session_id: int) -> SegmentTask | None:
             return None
 
 
+class PublicationRetryRequired(ValueError):
+    """已有平台投稿记录，重试必须经过上传管理的核对与代次检查。"""
+
+
 @media_reference_scope()
 def retry_task(task_id: int) -> bool:
     """手动重试失败任务。
@@ -158,6 +162,16 @@ def retry_task(task_id: int) -> bool:
         if task.stage not in (TaskStatus.FAILED, TaskStatus.CANCELLED, TaskStatus.TRANSIENT_FAILED):
             return False
         from app.pipeline.recovery_budget import reset_recovery
+        from app.publishing.state_machine import PUBLISH_TASK_STAGES
+
+        if task.failed_stage in PUBLISH_TASK_STAGES and task.clip_id is not None:
+            from app.db.entities import UploadAttempt, UploadTask
+
+            if (
+                db.exec(select(UploadTask.id).where(UploadTask.clip_id == task.clip_id)).first() is not None
+                or db.exec(select(UploadAttempt.id).where(UploadAttempt.clip_id == task.clip_id)).first() is not None
+            ):
+                raise PublicationRetryRequired("请在“上传与发布”核对平台收稿状态，确认未收稿后使用“重试上传”")
 
         reset_recovery(db, task, all_stages=True)
         res = resume_stage(task.failed_stage or task.stage)

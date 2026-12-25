@@ -338,7 +338,7 @@ def cmd_console(
     """
     import threading
 
-    from config.service_restart import CLEANUP_UNCONFIRMED_EXIT
+    from config.service_restart import CLEANUP_UNCONFIRMED_EXIT, STARTUP_PROGRESS_ENV, startup_marker
 
     parent_stopped = threading.Event()
     parent_error: OSError | ValueError | None = None
@@ -357,7 +357,8 @@ def cmd_console(
     budget = RestartBudget()
     while not parent_stopped.is_set():
         try:
-            _console_generation(host, port, frontend_dir, parent_stopped, budget)
+            with startup_marker(os.environ.get(STARTUP_PROGRESS_ENV) if externally_supervised else None) as progress:
+                _console_generation(host, port, frontend_dir, parent_stopped, budget, progress)
             break
         except ExceptionGroup as exc:
             logger.opt(exception=exc).error("所属服务清理未确认，禁止自动重启")
@@ -390,6 +391,7 @@ def _console_generation(
     frontend_dir: str | None,
     parent_stopped: Event,
     budget: RestartBudget,
+    progress: Path,
 ) -> None:
     """运行一代前后端；所有所属进程确认退出后才返回给唯一重启监管者。"""
     import signal
@@ -405,9 +407,10 @@ def _console_generation(
     from config.service_restart import (
         MANUAL_STOP_FAILED_EXIT,
         OUTER_SHUTDOWN_LIMIT_S,
-        STARTUP_READY_LIMIT_S,
+        STARTUP_PROGRESS_ENV,
         UNRESPONSIVE_SHUTDOWN_LIMIT_S,
         ServiceReadiness,
+        mark_startup_progress,
     )
 
     directory = _frontend_directory(frontend_dir)
@@ -425,6 +428,7 @@ def _console_generation(
         probe.bind(("127.0.0.1", 0))
         api_port = probe.getsockname()[1]
     child_env = {**os.environ, "BLC_FRONTEND_PORT": str(actual_port)}
+    child_env[STARTUP_PROGRESS_ENV] = str(progress)
     child_env["_BLC_PARENT_STDIN"] = "1"
     processes: list[subprocess.Popen] = []
     owned: list[tuple[subprocess.Popen, ProcessTree]] = []
@@ -434,14 +438,12 @@ def _console_generation(
     previous_signals = {number: signal.getsignal(number) for number in shutdown_signals}
     closing = False
     force_exit = False
-    stop_signal_received = False
     health_failed = False
     frontend_bind_failed = False
     process_options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
 
     def terminate(_number: int, _frame: FrameType | None) -> None:
-        nonlocal force_exit, stop_signal_received
-        stop_signal_received = True
+        nonlocal force_exit
         parent_stopped.set()
         if closing:
             force_exit = True
@@ -453,6 +455,7 @@ def _console_generation(
     for number in shutdown_signals:
         signal.signal(number, terminate)
     try:
+        api_readiness = ServiceReadiness(time.monotonic(), progress=progress)
         owned.append(
             spawn_owned(
                 [sys.executable, "-m", "app.cli", "backend", "--host", "127.0.0.1", "--port", str(api_port)],
@@ -466,7 +469,6 @@ def _console_generation(
         from urllib.request import ProxyHandler, build_opener
 
         opener = build_opener(ProxyHandler({}))
-        deadline = time.monotonic() + STARTUP_READY_LIMIT_S
         while True:
             if parent_stopped.is_set():
                 raise KeyboardInterrupt
@@ -478,10 +480,11 @@ def _console_generation(
                         break
             except (OSError, URLError):
                 pass
-            if time.monotonic() >= deadline:
+            if failure := api_readiness.observe(ready=False, now=time.monotonic()):
                 health_failed = True
-                raise RuntimeError("等待 API 启动超时，请检查数据库与后端配置。")
+                raise RuntimeError(f"等待 API 启动超时，{failure}，请检查数据库与后端配置。")
             time.sleep(0.1)
+        mark_startup_progress(progress)
         owned.append(
             spawn_owned(
                 [
@@ -590,7 +593,11 @@ def _console_generation(
                     code = backend_code if not backend_forced and backend_code is not None and backend_code > 0 else 1
                     if frontend_bind_failed:
                         code = SERVICE_BIND_FAILED_EXIT
-                    if stop_signal_received and os.environ.get(RESTART_OWNER_ENV) == "launcher":
+                    elif (
+                        parent_stopped.is_set()
+                        and not health_failed
+                        and os.environ.get(RESTART_OWNER_ENV) == "launcher"
+                    ):
                         code = MANUAL_STOP_FAILED_EXIT
                     raise click.exceptions.Exit(code)
         finally:

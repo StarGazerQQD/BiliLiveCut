@@ -14,6 +14,7 @@ from app.analysis.chapter_contracts import CHAPTERS, ChapterEdition
 from app.analysis.model_outputs import ModelOutput, output_prefix
 from app.clipping.narrative import NarrativeDraft, narrative_key
 from app.core.recording_storage import RecordingStorage
+from app.db.import_records import STAGED_SESSIONS
 from app.db.library_identity import LIBRARY_ID_KEY
 from app.db.schema import CURRENT_SCHEMA_VERSION
 from app.recording.danmaku_journal import _MAX_LINE_BYTES, _Cursor, _Message, _record_adapter
@@ -99,9 +100,10 @@ def _verify_input(db: sqlite3.Connection, target: sqlite3.Connection) -> int:
         if db.execute(f"SELECT 1 FROM {table} WHERE id <= 0 LIMIT 1").fetchone():
             raise ValueError(f"{table} 含无效主键")
         for field, parent in relations.items():
+            published = f"AND c.session_id NOT IN ({STAGED_SESSIONS})" if table == "danmaku" else ""
             if db.execute(
                 f"SELECT 1 FROM {table} c LEFT JOIN {parent} p ON c.{field}=p.id "
-                f"WHERE c.{field} IS NOT NULL AND p.id IS NULL LIMIT 1"
+                f"WHERE c.{field} IS NOT NULL AND p.id IS NULL {published} LIMIT 1"
             ).fetchone():
                 raise ValueError(f"来源库关联缺失：{table}.{field} → {parent}")
     if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
@@ -371,7 +373,8 @@ def import_library(
         columns = [r[1] for r in target.execute(f"PRAGMA table_info({table})")]
         names = ",".join(columns)
         sql = f"INSERT INTO {table}({names}) VALUES({','.join('?' for _ in columns)})"
-        for index, original in enumerate(db.execute(f"SELECT {names} FROM {table} ORDER BY id")):
+        published = f"WHERE session_id NOT IN ({STAGED_SESSIONS})" if table == "danmaku" else ""
+        for index, original in enumerate(db.execute(f"SELECT {names} FROM {table} {published} ORDER BY id")):
             if check_cancelled and index % 1024 == 0:
                 check_cancelled()
             row = dict(original)

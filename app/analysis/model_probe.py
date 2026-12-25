@@ -13,6 +13,7 @@ from app.analysis.model_execution import ModelCallBudget
 from app.analysis.model_journal import ModelRequestJournal
 from app.core.cancellation import check_cancellation
 from app.core.config import settings
+from app.core.model_network import ModelProxyError
 from app.models.capacity import ModelCapacityError
 from app.models.configuration import ModelAuthorizationError
 from app.models.contracts import ModelProbeDiagnostic
@@ -77,7 +78,7 @@ def diagnose_provider(provider: LLMProvider) -> ModelProbeDiagnostic:
                     detail = "文本样本已通过，服务明确拒绝所请求的结构化协议。"
                 else:
                     detail = "文本样本已通过，结构化样本未通过；不能据此认定服务不支持该协议。"
-        except ModelAuthorizationError as exc:
+        except (ModelAuthorizationError, ModelProxyError) as exc:
             detail = str(exc)
         except (OpenAIError, llm.EmptyLLMResponseError, llm._StructuredFailure, ModelCapacityError, httpx.HTTPError):
             detail = "探测未完成；请检查本次请求诊断。"

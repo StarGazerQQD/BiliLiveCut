@@ -460,17 +460,23 @@ def active_records(db: Session, sid: int, kind: EventKind | None = None) -> Iter
         yield EventRecord.model_validate_json(value)
 
 
+class InvalidEventQuery(ValueError):
+    """互动检索词不能安全传入全文索引。"""
+
+
 def list_events(db: Session, sid: int, q: str, kind: EventKind | None, offset: int, limit: int) -> EventPage:
     """从关系表与 FTS5 索引分页，普通页面查询无须扫描弹幕文件或解包 JSON 成员列表。"""
     from app.analysis.transcription.vocabulary import search_terms
 
+    cleaned_q = q.strip()
+    if "\x00" in cleaned_q:
+        raise InvalidEventQuery("检索词不能包含空字符")
     if db.get(RecordingSession, sid) is None:
         raise KeyError(sid)
     state = current_index(db, sid)
     if state is None:
         return EventPage(index=None, total=0, items=[])
 
-    cleaned_q = q.strip()
     terms_list = search_terms(db, sid, cleaned_q) if cleaned_q else []
     fts_words = sorted({w for w in terms_list if len(w) >= 3})
     fts_clause = ""

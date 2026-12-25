@@ -140,6 +140,7 @@ class Recorder:
         metadata_prepared: bool = False,
         intent_generation: str | None = None,
         final_analysis: bool | None = None,
+        cli_produce: bool | None = None,
     ) -> None:
         self.source_room = source_room
         self._source: LiveSource | None = None
@@ -154,6 +155,7 @@ class Recorder:
         self._metadata_prepared = metadata_prepared
         self.intent_generation = intent_generation
         self.final_analysis = on_end is not None if final_analysis is None else final_analysis
+        self.cli_produce = cli_produce
         self.shutdown_requested = False
         self._writer: SessionWriter | None = None
         self._stop = asyncio.Event()
@@ -194,9 +196,13 @@ class Recorder:
         """返回当前录制会话 id;会话尚未创建时为 ``None``。"""
         return self._session_id
 
+    def request_stop(self) -> None:
+        """在录制事件循环中请求正常收尾，不在信号回调内写入数据库。"""
+        self._stop.set()
+
     def stop(self) -> None:
         """请求停止录制(优雅退出当前循环)。"""
-        self._stop.set()
+        self.request_stop()
         self._update_session(status=SessionStatus.STOPPING)
 
     def _remaining_duration(self) -> float:
@@ -1266,7 +1272,11 @@ class Recorder:
             self._timeline.observe(file_path, self._paths[str(file_path)], clock_offsets)
             return
         stat = file_path.stat()
-        now = end_ts or self._timeline.end_time(file_path, offsets, datetime.fromtimestamp(stat.st_mtime, UTC))
+        now = (
+            self._timeline.orphan_end_time(duration, end_ts)
+            if end_ts is not None
+            else self._timeline.end_time(file_path, offsets, datetime.fromtimestamp(stat.st_mtime, UTC))
+        )
         size = stat.st_size
 
         with get_session() as db:
@@ -1426,7 +1436,7 @@ class Recorder:
                     self.db_room_id,
                     self.source_room,
                     pipeline=self.on_segment is not None,
-                    produce=False,
+                    produce=bool(self.cli_produce),
                     origin="manual",
                 )
                 self.intent_generation = intent.generation
@@ -1440,6 +1450,7 @@ class Recorder:
                 self.intent_generation,
                 self._require_writer().identity,
                 final_analysis=self.final_analysis,
+                cli_produce=self.cli_produce,
             )
         logger.info("创建录制会话 session_id={} room={}", sid, self.db_room_id)
         return int(sid)

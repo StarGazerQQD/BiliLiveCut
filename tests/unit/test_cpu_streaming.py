@@ -289,6 +289,15 @@ def test_interval_kernel_keeps_strict_distance_and_iou_threshold(
     ) == reference.interval_conflicts(peak, start, end, selected, cooldown, threshold)
 
 
+def test_subtitle_spacing_counts_separators_before_breaking_lines() -> None:
+    words = [(0.0, 0.2, "Hello"), (0.2, 0.6, "world"), (0.6, 0.8, "！")]
+    for backend in (reference, dispatcher):
+        assert "Hello world！" in backend.group_srt_blocks(words, max_chars=12, duration_s=1.0)
+        assert "Hello world！" in backend.render_styled_subtitle_events(words, 12, 10, 5000, 200, duration_s=1.0)
+        rows = backend.group_subtitle_rows(words, 10, 10, 5000, 200, duration_s=1.0)
+        assert [row[2] for row in rows] == ["Hello", "world！"]
+
+
 def test_trailing_empty_subtitle_group_does_not_shorten_final_row() -> None:
     words = [(0.0, 0.1, "字\x1c"), (0.5, 0.6, "")]
     assert dispatcher.group_subtitle_rows(words, 14, 800, 5000, 200, duration_s=1.0) == [(0.0, 0.8, "字")]

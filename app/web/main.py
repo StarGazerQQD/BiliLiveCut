@@ -12,11 +12,13 @@
 
 from __future__ import annotations
 
+import os
 import socket
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from functools import partial
 from ipaddress import ip_address
+from pathlib import Path
 from threading import Lock
 
 import psutil
@@ -29,6 +31,7 @@ from app.core.logging import setup_logging
 from app.core.supervisor import Service, Supervisor
 from app.db.service_ownership import ServiceOwnership
 from app.db.session import init_db
+from app.recording.import_staging import recover_stages
 from app.recording.schedule_runner import ScheduleRunner
 from app.web.routers.api import router as api_router
 from app.web.routers.collection_router import collection_router
@@ -39,6 +42,7 @@ from app.web.routers.subtitle_template_router import router as subtitle_template
 from app.web.security_headers import SECURITY_HEADERS, SecurityHeadersMiddleware
 from app.web.services import notifications as notifications_service
 from app.web.services import rooms as rooms_service
+from config.service_restart import STARTUP_PROGRESS_ENV, mark_startup_progress
 
 
 def _setup_proxy_env() -> None:
@@ -104,6 +108,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 async def _application_lifespan(_app: FastAPI, ownership: ServiceOwnership) -> AsyncIterator[None]:
     """应用生命周期:启动初始化、启动 TaskWorker、自动恢复、预约调度、关闭时优雅停止。"""
     setup_logging()
+    marker = os.environ.get(STARTUP_PROGRESS_ENV)
+    progress = partial(mark_startup_progress, Path(marker)) if marker else None
     await run_sync(init_db)
     # V0.1.13: Web 安全兜底 — 启动时检查 host+password 配置
     from app.core.config import settings as _cfg_startup
@@ -180,7 +186,12 @@ async def _application_lifespan(_app: FastAPI, ownership: ServiceOwnership) -> A
             Service("plugins", plugin_manager.start, plugin_manager.stop),
             Service("recording_settlement", settlement.start, settlement.stop, settlement.request_stop),
             Service("worker", task_worker.start, task_worker.stop, task_worker.request_stop),
-            Service("web_jobs", web_job_manager.start, web_job_manager.stop, web_job_manager.request_stop),
+            Service(
+                "web_jobs",
+                partial(web_job_manager.start, before_recovery=partial(recover_stages, progress)),
+                web_job_manager.stop,
+                web_job_manager.request_stop,
+            ),
             Service("recorders", recover_recordings, rooms_service.recorder_manager.stop_all),
             Service("schedules", schedules.start, schedules.stop),
             Service("live_monitor", live_monitor.start, live_monitor.stop),

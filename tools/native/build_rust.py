@@ -95,7 +95,7 @@ def prune_stale_native_artifacts(
         if lower in {"_rust_speedups.pyd", "_rust_speedups.so"} or lower.startswith(_LEGACY_NATIVE_PREFIXES):
             entry.unlink(missing_ok=True)
             removed.append(entry)
-        elif keep and lower.startswith("_rust_speedups."):
+        elif keep_names is not None and lower.startswith("_rust_speedups."):
             entry.unlink(missing_ok=True)
             removed.append(entry)
     return removed

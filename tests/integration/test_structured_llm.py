@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+import ssl
 import time
 from collections.abc import AsyncIterator, Callable
 from functools import partialmethod
@@ -370,7 +371,16 @@ def test_untrusted_error_identifiers_are_discarded(temp_db: None, monkeypatch: M
     assert diagnostic.provider_code is None and diagnostic.parameter is None and diagnostic.request_id is None
 
 
-@pytest.mark.parametrize("failure,category", [("dns", "dns"), ("connection", "connection"), ("timeout", "timeout")])
+@pytest.mark.parametrize(
+    "failure,category",
+    [
+        ("dns", "dns"),
+        ("connection", "connection"),
+        ("timeout", "timeout"),
+        ("tls", "connection"),
+        ("proxy", "connection"),
+    ],
+)
 def test_network_failure_diagnostic_distinguishes_dns_connection_and_timeout(
     temp_db: None, monkeypatch: MonkeyPatch, failure: str, category: str
 ) -> None:
@@ -381,6 +391,10 @@ def test_network_failure_diagnostic_distinguishes_dns_connection_and_timeout(
             raise httpx.ConnectError("private-test-key", request=request) from socket.gaierror(11001, "private-input")
         if failure == "timeout":
             raise httpx.ReadTimeout("private-test-key", request=request)
+        if failure == "tls":
+            raise httpx.ConnectError("private-test-key", request=request) from ssl.SSLError("private-input")
+        if failure == "proxy":
+            raise httpx.ProxyError("private-test-key", request=request)
         raise httpx.ConnectError("private-test-key", request=request)
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
@@ -388,6 +402,8 @@ def test_network_failure_diagnostic_distinguishes_dns_connection_and_timeout(
     assert call(budget).error == ("timeout" if failure == "timeout" else "provider_error")
     assert len(budget.attempts) == 2
     assert all(attempt.diagnostic.category == category for attempt in budget.attempts)
+    expected = {"dns": "DNS", "connection": "TCP", "timeout": "时间预算", "tls": "TLS", "proxy": "代理"}
+    assert all(expected[failure] in attempt.diagnostic.summary for attempt in budget.attempts)
     assert "private-test-key" not in budget.attempts[0].model_dump_json()
     assert "private-input" not in budget.attempts[0].model_dump_json()
 
@@ -805,6 +821,34 @@ def test_unsolicited_compression_is_closed_before_body_decode(
     assert closed.is_set() and budget.attempts[0].error == "invalid_output"
 
 
+def test_invalid_system_proxy_preserves_direct_route_and_skips_accounting(
+    temp_db: None, monkeypatch: MonkeyPatch
+) -> None:
+    from app.analysis.model_probe import diagnose_provider
+    from app.core import model_network
+
+    monkeypatch.setattr(model_network, "system_proxies", lambda: {"https": "socks4://private-input:8080"})
+    config = catalog(routes=2)
+    config.connections.append(
+        ConnectionChange(id="local", name="本地服务", base_url="http://127.0.0.1:9000/v1", api_key="test")
+    )
+    config.routes[1].connection_id = "local"
+    save_model_configuration(config)
+    seen: list[str] = []
+
+    async def send(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.host)
+        return httpx.Response(200, json=response(), request=request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    diagnostic = diagnose_provider(llm.provs.active_providers("analysis")[0])
+    assert diagnostic.attempts == 0 and "代理" in diagnostic.detail and "private-input" not in diagnostic.detail
+    budget = llm.new_editorial_budget()
+    assert call(budget).value is not None
+    assert llm.call_text("模型代理测试", budget=budget)
+    assert seen == ["127.0.0.1"] * 2 and budget.request_count == 2
+
+
 def test_network_error_has_no_hidden_sdk_retry(temp_db: None, monkeypatch: MonkeyPatch) -> None:
     save_model_configuration(catalog(routes=2))
     requests: list[httpx.Request] = []
@@ -818,6 +862,32 @@ def test_network_error_has_no_hidden_sdk_retry(temp_db: None, monkeypatch: Monke
     assert call(budget).error == "provider_error"
     assert len(requests) == 4 and len(budget.attempts) == 4
     assert [attempt.provider_id for attempt in budget.attempts] == ["route0", "route0", "route1", "route1"]
+    assert call(budget).error == "provider_error"
+    assert llm.call_text("复用同一操作", budget=budget) is None
+    assert len(requests) == budget.request_count == 4
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+def test_connection_retry_does_not_disable_working_route_or_new_operation(
+    temp_db: None, monkeypatch: MonkeyPatch, failures: int
+) -> None:
+    save_model_configuration(catalog(routes=2))
+    models: list[str] = []
+
+    async def send(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        models.append(json.loads(request.content)["model"])
+        if len(models) <= failures:
+            raise httpx.ConnectError("受控连接失败", request=request)
+        return httpx.Response(200, json=response(), request=request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    budget = llm.new_editorial_budget()
+    assert llm.call_text("第一次", budget=budget)
+    assert call(budget).value is not None
+    expected = "model0" if failures == 1 else "model1"
+    assert models == ["model0"] * failures + [expected, expected]
+    assert call(llm.new_editorial_budget()).value is not None
+    assert models[-1] == "model0"
 
 
 def test_disabled_and_pre_cancelled_calls_have_no_requests(temp_db: None, transport: Transport) -> None:

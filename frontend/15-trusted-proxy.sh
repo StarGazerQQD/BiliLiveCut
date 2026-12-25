@@ -5,6 +5,11 @@ set -efu
 cd /etc/nginx/blc
 : > realip.conf
 : > trusted.geo
+# 双栈监听与上游信任列表无关。禁用 IPv6 时仍允许 IPv4 独立启动。
+: > ipv6.conf
+if [ -f /proc/net/if_inet6 ]; then
+    printf '%s\n' 'listen [::]:8080 ipv6only=on;' > ipv6.conf
+fi
 peers=${FRONTEND_TRUSTED_PROXY_IPS:-}
 [ -n "$peers" ] || exit 0
 

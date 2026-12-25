@@ -601,6 +601,54 @@ def test_resume_rejects_changed_media_or_inputs(
         assert len(db.exec(select(FinalClip)).all()) == 2
 
 
+def test_new_boundaries_discard_stale_render_and_allow_retry(temp_db: None, tmp_path: Path) -> None:
+    lease, result = seed_render(tmp_path)
+    with get_session() as db:
+        event = db.get(HighlightEvent, result["event_id"])
+        candidate = db.get(HighlightCandidate, result["candidate_id"])
+        event.adjusted_end_ts = candidate.end_ts - timedelta(milliseconds=250)
+        db.add(event)
+    render.commit_render(lease, result, 1)
+    with get_session() as db:
+        task = db.get(SegmentTask, lease.task_id)
+        assert task.stage == TaskStatus.TRANSIENT_FAILED and task.next_retry_at is not None
+        assert not task.error_is_permanent and task.claimed_by is None
+        assert not db.exec(select(FinalClip).where(FinalClip.candidate_id == result["candidate_id"])).all()
+    assert not Path(result["temp_path"]).exists()
+
+
+def test_render_fingerprint_follows_approved_subtitle_version(
+    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.analysis.source_history import append_revision
+    from app.clipping import approved_sources
+    from app.core.config import settings
+    from app.db.entities import Transcript
+
+    monkeypatch.setattr(settings, "clip_subtitle", True)
+    lease, result = seed_render(tmp_path)
+    with get_session() as db:
+        task = db.get(SegmentTask, lease.task_id)
+        event = db.get(HighlightEvent, result["event_id"])
+        candidate = db.get(HighlightCandidate, result["candidate_id"])
+        transcript = Transcript(segment_id=task.segment_id, final_text="第一版")
+        db.add(transcript)
+        db.flush()
+        approved_sources.freeze(db, candidate, event)
+        db.flush()
+        before = render_input_fingerprint(db, task)
+        transcript.final_text = "修订版"
+        append_revision(db, transcript, "manual", actor="editor")
+        db.flush()
+        assert render_input_fingerprint(db, task) == before
+        approved_sources.freeze(db, candidate, event)
+        db.flush()
+        assert render_input_fingerprint(db, task) != before
+        approved_sources.restore_version(db, candidate, 0)
+        db.flush()
+        assert render_input_fingerprint(db, task) == before
+
+
 def test_invalid_video_cannot_be_committed(temp_db: None, tmp_path: Path) -> None:
     lease, result = seed_render(tmp_path)
     Path(result["temp_path"]).write_bytes(b"not video" * 300)

@@ -12,6 +12,7 @@ from sqlmodel import select
 from app.core.config import settings
 from app.core.media_usage import media_reference_scope
 from app.core.paths import to_storage_relative
+from app.db.cleanup_index import cleanup_batch, enqueue_cleanup, finish_cleanup
 from app.db.entities import FinalClip
 from app.db.session import get_session
 from app.pipeline.storage_lifecycle import run_disk_maintenance
@@ -24,6 +25,29 @@ if TYPE_CHECKING:
 def _expire(path: Path) -> None:
     old = time.time() - (settings.raw_retention_days + 1) * 86400
     os.utime(path, (old, old))
+
+
+def test_directory_size_ignores_disappeared_files_only(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    from app.pipeline.storage_lifecycle import get_directory_size
+
+    item = tmp_path / "remaining"
+    with item.open("wb") as stream:
+        stream.truncate(12 * 1024**2)
+    original = Path.rglob
+
+    def entries(root: Path, pattern: str) -> list[Path]:
+        return [root / "removed.part", *original(root, pattern)]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rglob", entries)
+        assert get_directory_size(tmp_path) == 0.01
+
+    def denied(_entry: Path) -> os.stat_result:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(Path, "lstat", denied)
+    with pytest.raises(PermissionError):
+        get_directory_size(tmp_path)
 
 
 def test_maintenance_reclaims_only_expired_unused_preview_cache(temp_db: None) -> None:
@@ -51,6 +75,30 @@ def test_maintenance_reclaims_only_expired_unused_preview_cache(temp_db: None) -
     assert all(path.exists() for path in (viewed, shared, fresh, unknown))
     assert report["cleaned_previews"] == 3
     assert run_disk_maintenance()["cleaned_previews"] == 0
+
+
+def test_cleanup_pages_history_once_and_respects_concurrent_refresh(temp_db: None) -> None:
+    from app.db.entities import AppSetting
+
+    prefix = "recording_execution:v1:"
+    keys = [f"{prefix}{number:03d}" for number in range(130)]
+    with get_session() as db:
+        db.add_all([AppSetting(key=key) for key in keys])
+    cutoff = time.time() + 60
+    first, tokens = cleanup_batch(prefix, cutoff)
+    assert {row.key for row in first} == set(keys[:128])
+    second, rest = cleanup_batch(prefix, cutoff)
+    assert {row.key for row in second} == set(keys[128:])
+    with get_session() as db:
+        enqueue_cleanup(db, keys[0])
+    finish_cleanup(tokens | rest)
+    refreshed, new_tokens = cleanup_batch(prefix, cutoff)
+    assert [row.key for row in refreshed] == [keys[0]]
+    assert new_tokens[keys[0]] != tokens[keys[0]]
+    finish_cleanup(new_tokens)
+    assert cleanup_batch(prefix, cutoff) == ([], {})
+    with get_session() as db:
+        assert len(db.exec(select(AppSetting.key).where(AppSetting.key_prefix(prefix))).all()) == len(keys)
 
 
 def test_older_generation_needs_checkpoint_digest_and_no_live_references(temp_db: None, tmp_path: Path) -> None:
@@ -107,6 +155,9 @@ def test_older_generation_needs_checkpoint_digest_and_no_live_references(temp_db
     assert run_disk_maintenance()["cleaned_generations"] == 1
     assert not cover.exists()
     assert run_disk_maintenance()["cleaned_generations"] == 0
+    assert cleanup_batch("render_checkpoint:v1:", time.time()) == ([], {})
+    with get_session() as db:
+        assert db.get_one(AppSetting, checkpoint.key).value == checkpoint.model_dump_json()
 
 
 def test_writer_cleanup_requires_settlement_original_identity_and_exclusive_lock(temp_db: None) -> None:
@@ -150,6 +201,9 @@ def test_writer_cleanup_requires_settlement_original_identity_and_exclusive_lock
     assert not paths[1].exists()
     assert all(paths[sid].exists() for sid in (2, 3, 4))
     assert run_disk_maintenance()["cleaned_writer_locks"] == 0
+    _, pending = cleanup_batch(intents.SESSION_PREFIX, time.time())
+    assert f"{intents.SESSION_PREFIX}1" not in pending
+    assert f"{intents.SESSION_PREFIX}3" in pending
     with get_session() as db:
         assert intents.load_execution(db, 1) == ready
 

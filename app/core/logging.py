@@ -115,7 +115,12 @@ class _ApplicationLogHandler(logging.Handler):
             record.args = (client, method, str(path).split("?", 1)[0], protocol, status)
         message = sanitize_diagnostic(record.getMessage(), limit=32768)
         origin = _StandardOrigin(record.name, record.funcName, record.lineno, message)
-        logger.bind(_stdlib_origin=origin).opt(exception=record.exc_info).log(record.levelname, "{}", message)
+        level: str | int = (
+            record.levelname
+            if record.levelname in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+            else record.levelno
+        )
+        logger.bind(_stdlib_origin=origin).opt(exception=record.exc_info).log(level, "{}", message)
         if record.exc_info and record.exc_info[1]:
             message += "\n" + safe_exception_summary(record.exc_info[1])
         # 后续已有标准处理器（包括控制台）也不能重新输出原始异常/参数。
@@ -168,6 +173,12 @@ def setup_logging() -> None:
     多次调用只会生效一次,避免重复添加 handler 导致日志重复输出。
     """
     global _CONFIGURED
+    # 先脱敏再交给宿主已有的处理器，重复初始化只保留一个转发入口。
+    root = logging.getLogger()
+    root.handlers = [
+        _ApplicationLogHandler(),
+        *(handler for handler in root.handlers if not isinstance(handler, _ApplicationLogHandler)),
+    ]
     # Uvicorn 在 CLI 初始化之后可能重新配置日志，lifespan 再次调用时必须重接安全通道。
     for name in ("app", "uvicorn", "uvicorn.error", "uvicorn.access"):
         standard_logger = logging.getLogger(name)

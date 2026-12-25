@@ -115,4 +115,5 @@ def test_independent_processes_rotate_without_losing_or_duplicating_records(tmp_
         records = re.findall(rf"rotation-record:{name}:([0-9]{{4}})", text)
         assert sorted(records) == [f"{index:04d}" for index in range(700)]
         assert text.count(f"rotation-start:{name}") == text.count(f"rotation-end:{name}") == 1
+        assert text.count(f"root-record:{name}") == 1
         assert "private-rotation-token" not in text

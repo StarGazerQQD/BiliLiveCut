@@ -396,7 +396,7 @@ def _refresh_representative_danmaku(db: Session, event: HotspotEvent) -> None:
     from app.analysis.source_policy import session_danmaku_lag_s
 
     receive_start, receive_end = align_danmaku_window(
-        event.start_ts, event.end_ts, lag_s=session_danmaku_lag_s(event.session_id)
+        event.start_ts, event.end_ts, lag_s=session_danmaku_lag_s(event.session_id, db)
     )
     rows = db.exec(
         select(Danmaku)

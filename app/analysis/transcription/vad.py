@@ -28,9 +28,21 @@ _SILENCE_THRESHOLD = 0.35 if np.float32(0.35) < 0.35 else float(np.float32(0.35)
 _session_cache: dict[tuple[int, str, str], SileroVADSequence | _NativeSequence] = {}
 
 
+class _DirectMLSession:
+    """每个 DirectML 会话只允许一次 Run，帧准备和不同会话互不阻塞。"""
+
+    def __init__(self, session: ort.InferenceSession) -> None:
+        self._session = session
+        self._run_lock = Lock()
+
+    def run(self, outputs: list[str], inputs: dict[str, NDArray[np.float32]]) -> list[NDArray[np.float32]]:
+        with self._run_lock:
+            return self._session.run(outputs, inputs)
+
+
 @dataclass(frozen=True)
 class _NativeSequence:
-    session: ort.InferenceSession
+    session: ort.InferenceSession | _DirectMLSession
 
     def audio_forward(self, audio: NDArray[np.float32]) -> NDArray[np.float32]:
         """保留每条音频独立的循环状态，块间传递前一帧的末尾 64 个样本。"""
@@ -89,7 +101,7 @@ def _silero_sequence_onnx_path() -> Path:
     return Path(package.origin).parent / "data" / "silero_vad_16k_sequence.onnx"
 
 
-def _build_governed_silero_sequence(session: ort.InferenceSession) -> SileroVADSequence:
+def _build_governed_silero_sequence(session: ort.InferenceSession | _DirectMLSession) -> SileroVADSequence:
     from silero_vad.sequence_vad import DEFAULT_MAX_FRAMES, SileroVADSequence
 
     instance = SileroVADSequence.__new__(SileroVADSequence)
@@ -115,11 +127,12 @@ def _load_model(*, threads: int | None = None, device: str | None = None) -> Sil
     cached = _session_cache.get(key)
     if cached is not None:
         return cached
-    session, _provider = create_governed_onnx_session(
+    raw_session, provider = create_governed_onnx_session(
         _silero_sequence_onnx_path(),
         preferred_device=effective_device,
         explicit_threads=effective_threads,
     )
+    session = _DirectMLSession(raw_session) if provider == "DmlExecutionProvider" else raw_session
     model = _NativeSequence(session) if backend == "Rust" else _build_governed_silero_sequence(session)
     if len(_session_cache) >= _MAX_CACHED_SESSIONS:
         _session_cache.pop(next(iter(_session_cache)))

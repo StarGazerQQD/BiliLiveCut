@@ -13,6 +13,7 @@ from sqlmodel import Session, select
 
 from app.core.config import settings
 from app.db.entities import AppSetting, LiveRoom
+from app.db.import_records import next_room_id
 from app.db.session import get_session
 from app.plugins.live_source import RoomSnapshot, SourceError, SourceInvalidInput, SourceRoom
 from app.sources.registry import SourceRegistry, source_registry
@@ -142,6 +143,7 @@ def _register(source: SourceRoom, snapshot: RoomSnapshot, authorized: bool) -> L
         if canonical_match is not None and (existing is None or canonical_match.id != existing.id):
             raise SourceInvalidInput("规范地址已属于另一稳定房间身份，请检查插件解析结果")
         room = existing or LiveRoom(
+            id=next_room_id(db),
             platform=source.platform,
             room_id=int(source.source_id) if source.platform == "bilibili" else None,
             input_url=source.canonical_url,

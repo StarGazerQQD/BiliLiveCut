@@ -24,6 +24,7 @@ import math
 import os
 import re
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -69,8 +70,9 @@ from app.core.http_transport import (
     HTTPResponseInvalid,
     bounded_http_request,
 )
+from app.core.model_network import ModelProxyError, model_proxy, model_verify
 from app.core.paths import storage_root
-from app.core.sanitize import safe_exception_summary, sanitize_diagnostic
+from app.core.sanitize import sanitize_diagnostic
 from app.models.capacity import (
     DEFAULT_OUTPUT_TOKENS,
     ModelCapacityError,
@@ -220,6 +222,7 @@ def _add_spend(usd: float) -> None:
 # 长时间录制下(如4小时240个片段),每次创建新客户端会耗尽文件描述符。
 # 缓存键仅包含非敏感连接身份；复用前核对 SDK 客户端已有的完整凭据。
 _client_cache: dict[tuple[str, str], OpenAI] = {}
+_client_proxies: dict[tuple[str, str], str | None] = {}
 _client_cache_lock = threading.RLock()
 _client_active: dict[int, int] = {}
 _retired_clients: dict[int, object] = {}
@@ -246,7 +249,12 @@ def _create_or_reuse_client(provider: provs.LLMProvider) -> OpenAI:
     cache_key = (connection_id, provider.base_url)
     api_key = provider.api_key or "not-required"
     cached = _client_cache.get(cache_key)
-    if cached is not None and hmac.compare_digest(cached.api_key.encode("utf-8"), api_key.encode("utf-8")):
+    proxy = model_proxy(provider.base_url, settings)
+    if (
+        cached is not None
+        and _client_proxies.get(cache_key) == proxy
+        and hmac.compare_digest(cached.api_key.encode("utf-8"), api_key.encode("utf-8"))
+    ):
         return cached
     try:
         from openai import DEFAULT_CONNECTION_LIMITS, OpenAI
@@ -260,7 +268,9 @@ def _create_or_reuse_client(provider: provs.LLMProvider) -> OpenAI:
         max_keepalive_connections=DEFAULT_CONNECTION_LIMITS.max_keepalive_connections,
         keepalive_expiry=DEFAULT_CONNECTION_LIMITS.keepalive_expiry,
     )
-    transport = httpx.Client(transport=CancellableHTTPTransport(limits=limits), follow_redirects=True)
+    transport = httpx.Client(
+        transport=CancellableHTTPTransport(limits=limits, proxy=proxy), follow_redirects=True, trust_env=False
+    )
     try:
         client = OpenAI(api_key=api_key, base_url=provider.base_url or None, max_retries=0, http_client=transport)
     except BaseException:
@@ -269,11 +279,13 @@ def _create_or_reuse_client(provider: provs.LLMProvider) -> OpenAI:
     for key in list(_client_cache):
         if key[0] == connection_id:
             old = _client_cache.pop(key)
+            _client_proxies.pop(key, None)
             if _client_active.get(id(old), 0):
                 _retired_clients[id(old)] = old
             else:
                 _close_client(old)
     _client_cache[cache_key] = client
+    _client_proxies[cache_key] = proxy
     return client
 
 
@@ -294,6 +306,7 @@ def close_clients() -> None:
             else:
                 idle.append(client)
         _client_cache.clear()
+        _client_proxies.clear()
     for client in idle:
         _close_client(client)
     with _client_cache_lock:
@@ -612,7 +625,7 @@ def _text_attempt(
         elif isinstance(cause, _StructuredFailure):
             error = cause.code
         else:
-            diagnostic = _connection_failure_diagnostic(exc)
+            diagnostic = _connection_failure_diagnostic(exc, provider, budget)
             raise
         diagnostic = _structured_failure_diagnostic(error)
         raise _StructuredFailure(error, diagnostic) from exc
@@ -806,6 +819,7 @@ async def _fetch_structured_response(
     max_tokens: int,
     timeout: float,
     extra_body: dict[str, object] | None,
+    proxy: str | None,
     received: Callable[[], None] | None = None,
 ) -> dict[str, object]:
     from openai import AsyncOpenAI
@@ -813,6 +827,9 @@ async def _fetch_structured_response(
     # 每个请求独占客户端，取消时关闭其连接，不中断其他业务复用的同步客户端。
     async with (
         httpx.AsyncClient(
+            proxy=proxy,
+            trust_env=False,
+            verify=model_verify(),
             timeout=timeout,
             follow_redirects=provider.base_url.rstrip("/").casefold() not in DEEPSEEK_SEARCH_BASE_URLS
             and not any(isinstance(message.get("content"), list) for message in messages),
@@ -867,13 +884,16 @@ async def _bounded_structured_response(
     max_tokens: int,
     budget: ModelCallBudget,
     extra_body: dict[str, object] | None,
+    proxy: str | None,
     received: Callable[[], None] | None = None,
 ) -> tuple[dict[str, object], FailureCode | None]:
     remaining = budget.remaining_s
     deadline_limited = remaining <= settings.llm_request_timeout_s
     timeout = min(settings.llm_request_timeout_s, remaining)
     request = asyncio.create_task(
-        _fetch_structured_response(provider, messages, response_format, max_tokens, timeout, extra_body, received)
+        _fetch_structured_response(
+            provider, messages, response_format, max_tokens, timeout, extra_body, proxy, received
+        )
     )
     check: asyncio.Task[FailureCode | None] | None = None
     next_check = 0.0
@@ -1080,18 +1100,44 @@ def _http_failure_diagnostic(
     )
 
 
-def _connection_failure_diagnostic(error: BaseException) -> ModelFailureDiagnostic:
-    """依据异常类型和系统错误码识别 DNS，不保存异常中可能夹带的请求内容。"""
+def _connection_problem(error: BaseException) -> str | None:
+    """只用异常类型判断建连失败，优先保留底层错误。"""
     current: BaseException | None = error
     seen: set[int] = set()
+    problem = None
     while current is not None and id(current) not in seen and len(seen) < 8:
         seen.add(id(current))
         if isinstance(current, socket.gaierror) or (
             isinstance(current, OSError) and current.errno in {11001, 11002, socket.EAI_AGAIN, socket.EAI_NONAME}
         ):
-            return ModelFailureDiagnostic(category="dns", summary="模型服务域名解析失败，请检查 DNS 与网络连接。")
+            return "dns"
+        if isinstance(current, ssl.SSLError):
+            return "tls"
+        if isinstance(current, httpx.ProxyError):
+            problem = "proxy"
+        elif isinstance(current, (httpx.ConnectError, ConnectionRefusedError)) and problem is None:
+            problem = "connect"
         current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
-    return ModelFailureDiagnostic(category="connection", summary="无法建立或维持模型服务连接。")
+    return problem
+
+
+def _connection_failure_diagnostic(
+    error: BaseException, provider: provs.LLMProvider, budget: ModelCallBudget
+) -> ModelFailureDiagnostic:
+    """仅输出本地诊断，不记录代理地址、凭据或原始异常文本。"""
+    problem = _connection_problem(error)
+    if problem:
+        budget.connection_failed(provider.connection_id or provider.id, provider.base_url, provider.model)
+    if problem == "dns":
+        return ModelFailureDiagnostic(category="dns", summary="模型服务或代理域名解析失败，请检查 DNS 与网络连接。")
+    summaries = {
+        "tls": "模型请求 TLS 握手失败，请检查服务证书和受信任的证书链。",
+        "proxy": "模型请求的代理连接失败，请检查代理服务和认证设置。",
+        "connect": "模型请求未能建立连接，请检查 TCP 端口及模型代理设置。",
+    }
+    return ModelFailureDiagnostic(
+        category="connection", summary=summaries.get(problem or "", "模型服务连接中断或不可用。")
+    )
 
 
 def _structured_failure_diagnostic(error: FailureCode) -> ModelFailureDiagnostic | None:
@@ -1406,6 +1452,13 @@ def _structured_attempt(
             str(exc),
         )
         return _StructuredAttemptResult(StructuredCallResult(value=None, error="context_unavailable"))
+    try:
+        proxy = model_proxy(provider.base_url, settings)
+    except ModelProxyError as exc:
+        logger.warning("模型路由 {} 请求未发送，{}", provider.id, exc)
+        return _StructuredAttemptResult(
+            StructuredCallResult(value=None, error="provider_error"), issues=[OutputIssue(reason=str(exc))]
+        )
     budget.start_request(
         provider_id=provider.id,
         connection_id=provider.connection_id or provider.id,
@@ -1458,7 +1511,7 @@ def _structured_attempt(
         submitted_attachment = attachment.receipt if attachment is not None else None
         response, late_interruption = asyncio.run(
             _bounded_structured_response(
-                provider, messages, response_format, max_tokens, budget, extra_body, mark_received
+                provider, messages, response_format, max_tokens, budget, extra_body, proxy, mark_received
             )
         )
         request_id = _diagnostic_identifier(response.get("_request_id"), provider)
@@ -1537,7 +1590,7 @@ def _structured_attempt(
         diagnostic = (
             _structured_failure_diagnostic(error)
             if isinstance(exc.__cause__, _StructuredFailure)
-            else _connection_failure_diagnostic(exc)
+            else _connection_failure_diagnostic(exc, provider, budget)
         )
         retry_after_s = 1.0 if not isinstance(exc.__cause__, _StructuredFailure) else None
     finally:
@@ -1690,6 +1743,16 @@ def call_structured(
         for provider in providers:
             connection = provider.connection_id or provider.id
             if connection in rejected:
+                continue
+            if budget.unreachable(connection, provider.base_url, provider.model):
+                try:
+                    if provider.authorize is not None:
+                        provider.authorize()
+                except ModelAuthorizationError:
+                    outputs.clear()
+                    return StructuredCallResult(value=None, error="unauthorized")
+                if allow_search and provider.deepseek_search_enabled:
+                    return StructuredCallResult(value=None, error="provider_error")
                 continue
             repairing = False
             repair_reason = ""
@@ -1941,6 +2004,13 @@ def _call_text_routes(
                 _check_text_budget(call_budget, before_request=True, force_identity=True)
                 if _daily_budget() > 0 and _today_spend() >= _daily_budget():
                     raise _StructuredFailure("daily_budget")
+                if call_budget.unreachable(provider.connection_id or provider.id, provider.base_url, provider.model):
+                    if provider.authorize is not None:
+                        provider.authorize()
+                    call_budget.note_failure("provider_error")
+                    if deepseek_search:
+                        return None
+                    continue
                 context = search_context(provider, search_query or prompt, call_budget) if deepseek_search else ""
                 try:
                     return _complete(provider, prompt + context, max_tokens, extra or None, budget=call_budget)
@@ -1989,12 +2059,12 @@ def _call_text_routes(
                     call_budget.note_failure(call_budget.attempts[-1].error or "provider_error")
                 else:
                     call_budget.note_failure("provider_error")
-                logger.opt(exception=exc).warning(
-                    "模型调用失败 operation={} provider={} model={}，尝试下一已配置路由: {}",
+                logger.warning(
+                    "模型调用失败 operation={} provider={} model={} error_type={}",
                     call_budget.operation_id,
                     provider.id,
                     provider.model,
-                    safe_exception_summary(exc),
+                    type(exc).__name__,
                 )
             if deepseek_search:
                 return None

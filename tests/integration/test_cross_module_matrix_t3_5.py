@@ -432,6 +432,45 @@ def test_silence_trim_shares_clip_clock_and_persists_real_bounds(
 
 @pytest.mark.integration
 @pytest.mark.matrix
+@pytest.mark.parametrize("sound", [False, True])
+def test_changed_frame_size_keeps_second_video_and_audio_policy(temp_db: None, tmp_path: Path, sound: bool) -> None:
+    segments = []
+    for i, (width, height, color) in enumerate([(160, 120, "0x000000"), (120, 160, "0xffffff")]):
+        video = tmp_path / "storage" / "raw" / f"change{i}.ts"
+        _synthesize_video(video, width=width, height=height, duration_s=1.5, with_audio=sound, color_hex=color)
+        segments.append(RawSegment(session_id=8, seq=i, file_path=to_storage_relative(video)))
+    concat = core._write_concat_list(segments, tmp_path)
+    main = tmp_path / "storage" / "change.mp4"
+    opts = ClipOptions(video_encoder="cpu", loudnorm=False, remove_silence=False)
+    core._run_ffmpeg_clip(concat, main, 0.1, 2.7, opts, None)
+    duration, width, height, audio = probe_concat_media(str(main), None)
+    assert (width, height, audio) == (160, 120, sound)
+    assert duration == pytest.approx(2.7, abs=0.1)
+    pixels = subprocess.check_output(
+        [
+            settings.ffmpeg_path,
+            "-v",
+            "error",
+            "-ss",
+            "2",
+            "-i",
+            str(main),
+            "-frames:v",
+            "1",
+            "-pix_fmt",
+            "gray",
+            "-f",
+            "rawvideo",
+            "-",
+        ],
+        timeout=15,
+    )
+    frame = np.frombuffer(pixels, dtype=np.uint8).reshape(height, width)
+    assert frame[60, 80] > 200 and frame[60, 5] < 40
+
+
+@pytest.mark.integration
+@pytest.mark.matrix
 @pytest.mark.parametrize("first_audio", [True, False])
 @pytest.mark.parametrize("profile", ["balanced", "eco"])
 def test_mixed_audio_preserves_timeline_in_main_and_variants(

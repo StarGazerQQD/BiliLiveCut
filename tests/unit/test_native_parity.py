@@ -620,6 +620,14 @@ class TestCythonRound2Parity:
             0.15,
         )
 
+        times = np.random.default_rng(89).permutation(121).astype(np.float64)
+        times[5::12] = np.nan
+        rms = np.zeros_like(times)
+        rms[1::2] = 1.0
+        expected = fallback.audio_peak_offsets(times, rms, 60, 0.0, 0.15)
+        assert len(expected) > 20 and np.isnan(expected).any()
+        np.testing.assert_array_equal(native.audio_peak_offsets(times, rms, 60, 0.0, 0.15), expected)
+
     def test_silence_ranges_match_fallback(self) -> None:
         """连续静音区间边界必须与 Python 参考实现一致。"""
         import numpy as np

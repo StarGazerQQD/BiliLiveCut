@@ -6,13 +6,29 @@ from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlmodel import Session
+from sqlalchemy import func, text
+from sqlalchemy.sql.elements import ColumnElement
+from sqlmodel import Session, select
 
 from app.core.recording_storage import RecordingStorage
-from app.db.entities import AppSetting
-from app.db.session import get_session
+from app.db.entities import AppSetting, Danmaku, LiveRoom
 
 IMPORT_PREFIX = "recording_import:"
+STAGING_PREFIX = "import_staging:v1:"
+STAGED_SESSIONS = f"SELECT json_extract(value, '$.session_id') FROM app_settings WHERE key GLOB '{STAGING_PREFIX}*'"
+
+
+def visible_comments() -> ColumnElement[bool]:
+    """只排除正在分批写入的导入，兼容没有场次行的历史弹幕。"""
+    return Danmaku.session_id.not_in(text(f"({STAGED_SESSIONS})"))
+
+
+def next_room_id(db: Session) -> int:
+    """在房间写事务内跳过尚未发布的本地来源编号。"""
+    pending = db.exec(
+        select(func.max(func.json_extract(AppSetting.value, "$.room_id"))).where(AppSetting.key_prefix(STAGING_PREFIX))
+    ).one()
+    return max(pending or 0, db.exec(select(func.max(LiveRoom.id))).one() or 0) + 1
 
 
 class ImportRequest(BaseModel):
@@ -27,7 +43,7 @@ class ImportRequest(BaseModel):
 
 
 class ImportRecord(ImportRequest):
-    """版本化导入清单；session_id 与全部分析输入同事务提交。"""
+    """版本化导入清单，session_id 与全部分析输入在同一事务中公开。"""
 
     version: Literal[1] = 1
     id: str
@@ -60,6 +76,9 @@ def get_import(import_id: str, db: Session | None = None) -> ImportRecord:
     if len(import_id) != 32 or any(char not in "0123456789abcdef" for char in import_id):
         raise ValueError("导入编号无效")
     if db is None:
+        # 离线检索和评测只引用可见性条件，不应初始化应用引擎及目录。
+        from app.db.session import get_session
+
         with get_session() as connection:
             return get_import(import_id, connection)
     row = db.get(AppSetting, IMPORT_PREFIX + import_id)

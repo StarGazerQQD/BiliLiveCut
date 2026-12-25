@@ -920,7 +920,7 @@ def _audio_modality_score(
 
 
 def _sensevoice_modality_score(current: Sequence[SignalBucket]) -> float | None:
-    values = [bucket.sensevoice_intensity for bucket in current if bucket.sensevoice_intensity is not None]
+    values = [v for bucket in current if (v := bucket.sensevoice_intensity) is not None and math.isfinite(v)]
     return max(values) if values else None
 
 
@@ -962,7 +962,7 @@ def _asr_modality_score(
 
 
 def _trend_modality_score(current: Sequence[SignalBucket]) -> float | None:
-    values = [bucket.trend_score for bucket in current if bucket.trend_score is not None]
+    values = [v for bucket in current if (v := bucket.trend_score) is not None and math.isfinite(v)]
     return max(values) if values else None
 
 

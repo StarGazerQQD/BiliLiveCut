@@ -247,7 +247,7 @@ def _clip_window(
     if not options.remove_silence or duration <= 2:
         return original
     cmd, sound, graph, _ = _clip_input(
-        concat_list, options, None, cancel_check, budget=current_budget(), loglevel="info"
+        concat_list, options, None, cancel_check, budget=current_budget(), loglevel="info", audio_only=True
     )
     # 混合音轨会给无声视频补静音，不能把这些画面当作可删除的空白。
     if not sound or graph:
@@ -275,8 +275,22 @@ def _clip_window(
         raise FfmpegRenderError(f"首尾静音探测失败 [{kind.name}]，退出码 {result.returncode}", result.returncode, kind)
     # 音轨提前结束时，末尾没有样本，不能将静音探测的结束标记当作声音起点。
     progress = re.findall(rb"(?m)^out_time_us=(\d+)", result.stdout)
-    if not progress or int(progress[-1]) < round(duration * 1_000_000) - 1000:
+    if not progress:
         return original
+    bounds_s = _silence_bounds(duration, int(progress[-1]), diagnostic)
+    if bounds_s is None:
+        return original
+    left, right = bounds_s
+    actual_start = start + timedelta(seconds=left)
+    actual_end = start + timedelta(seconds=right)
+    return actual_start, actual_end, offset + left, (actual_end - actual_start).total_seconds()
+
+
+def _silence_bounds(duration: float, audio_end_us: int, diagnostic: str) -> tuple[float, float] | None:
+    """容纳常见 AAC 尾帧差值，按实际音轨终点确认末尾静音。"""
+    if audio_end_us < round(duration * 1_000_000) - 25_000:
+        return None
+    audio_end = min(duration, audio_end_us / 1_000_000)
     left, right = 0.0, duration
     quiet_start: float | None = None
     marker = r"(?m)^\[(?:Parsed_)?silencedetect(?:_\d+)? @ [^\]]+\] silence_(start|end): (\S+)"
@@ -287,14 +301,10 @@ def _clip_window(
             quiet_end = float(value)
             if quiet_start <= 0.001:
                 left = max(0.0, quiet_end - 0.2)
-            if quiet_end >= duration - 0.001:
+            if quiet_end >= audio_end - 0.001:
                 right = min(duration, quiet_start + 0.2)
             quiet_start = None
-    if right - left < 2:
-        return original
-    actual_start = start + timedelta(seconds=left)
-    actual_end = start + timedelta(seconds=right)
-    return actual_start, actual_end, offset + left, (actual_end - actual_start).total_seconds()
+    return (left, right) if right - left >= 2 else None
 
 
 def _build_audio_filter(options: ClipOptions) -> str:
@@ -683,9 +693,15 @@ def _build_srt(
 
 
 def _write_subtitles(
-    work_dir: Path, segments: list[RawSegment], cut_offset: float, duration: float, snapshot: ApprovedSources | None
+    work_dir: Path,
+    segments: list[RawSegment],
+    cut_offset: float,
+    duration: float,
+    snapshot: ApprovedSources | None,
+    *,
+    vertical: bool,
 ) -> Path | None:
-    name, text = _subtitle_content(segments, cut_offset, duration, snapshot, styled=True)
+    name, text = _subtitle_content(segments, cut_offset, duration, snapshot, styled=True, vertical=vertical)
     if not text:
         return None
     path = work_dir / name
@@ -694,7 +710,13 @@ def _write_subtitles(
 
 
 def _subtitle_content(
-    segments: list[RawSegment], cut_offset: float, duration: float, snapshot: ApprovedSources | None, *, styled: bool
+    segments: list[RawSegment],
+    cut_offset: float,
+    duration: float,
+    snapshot: ApprovedSources | None,
+    *,
+    styled: bool,
+    vertical: bool = False,
 ) -> tuple[str, str]:
     """从转写构造剪辑相对字幕，无词级时间戳时按正文长度与片段时长估时。
 
@@ -775,6 +797,8 @@ def _subtitle_content(
 
     entries.sort(key=lambda entry: entry[0])
     if styled and tmpl is not None:
+        if vertical:
+            tmpl = tmpl.model_copy(update={"play_res_x": _VERT_W, "play_res_y": _VERT_H})
         family, _ = _resolve_font(tmpl.font_name)
         return "sub.ass", styled_subtitles(tmpl, entries, duration, family)
     return "sub.srt", group_srt_blocks(
@@ -803,38 +827,7 @@ def _group_srt(
     :param line_gap_ms: 行间间隔(毫秒)。
     :returns: SRT 文本。
     """
-    if not words:
-        return ""
-    blocks: list[tuple[float, float, str]] = []
-    cur_text = ""
-    cur_start = words[0][0]
-    cur_end = words[0][1]
-    line_gap_s = line_gap_ms / 1000.0
-    for start, end, text in words:
-        if cur_text and (len(cur_text) + len(text) > max_chars or start - cur_end >= line_gap_s):
-            blocks.append((cur_start, cur_end, cur_text))
-            cur_text, cur_start = "", start
-        cur_text += text
-        cur_end = end
-    if cur_text:
-        blocks.append((cur_start, cur_end, cur_text))
-
-    def fmt(t: float) -> str:
-        h, rem = divmod(t, 3600)
-        m, s = divmod(rem, 60)
-        ms = int((s - int(s)) * 1000)
-        return f"{int(h):02d}:{int(m):02d}:{int(s):02d},{ms:03d}"
-
-    lines = []
-    for i, (start, end, text) in enumerate(blocks, 1):
-        # V0.1.8 P1.3:应用最短/最长显示时长。
-        dur_ms = (end - start) * 1000
-        if dur_ms < min_display_ms:
-            end = start + min_display_ms / 1000
-        elif dur_ms > max_display_ms:
-            end = start + max_display_ms / 1000
-        lines.append(f"{i}\n{fmt(start)} --> {fmt(end)}\n{text}\n")
-    return "\n".join(lines)
+    return group_srt_blocks(words, max_chars, min_display_ms, max_display_ms, line_gap_ms)
 
 
 def render_clip_to_file(
@@ -903,7 +896,9 @@ def render_clip_to_file(
 
         srt_path: _P | None = None
         if options.subtitle:
-            srt_path = _write_subtitles(work_dir, segments, cut_offset, duration, subtitle_snapshot)
+            srt_path = _write_subtitles(
+                work_dir, segments, cut_offset, duration, subtitle_snapshot, vertical=options.vertical
+            )
 
         danmaku_path = _write_clip_danmaku(segments, resolved_start_ts, duration, options, work_dir)
         cards = _prepare_cards(candidate_id, work_dir)
@@ -1081,7 +1076,9 @@ def _prepare_clip(
 
         srt_path: Path | None = None
         if options.subtitle or render_variants:
-            srt_path = _write_subtitles(work_dir, segments, cut_offset, duration, subtitle_snapshot)
+            srt_path = _write_subtitles(
+                work_dir, segments, cut_offset, duration, subtitle_snapshot, vertical=options.vertical
+            )
 
         danmaku_path = _write_clip_danmaku(segments, resolved_start_ts, duration, options, work_dir)
         cards = _prepare_cards(candidate_id, work_dir)
@@ -1391,8 +1388,9 @@ def _clip_input(
     *,
     budget: ResourceBudget,
     loglevel: str = "error",
+    audio_only: bool = False,
 ) -> tuple[list[str], bool, str, tuple[int, int] | None]:
-    """同构素材走清单，混合音轨逐段归零并按原时长补静音。"""
+    """同构素材走清单，画幅变化时归一化视频，仅混合音轨需要逐段补静音。"""
     cmd = [settings.ffmpeg_path, "-hide_banner", "-loglevel", loglevel, *ffmpeg_filter_args(budget)]
     segment_paths: list[Path] = []
     if concat_list.is_file():
@@ -1407,7 +1405,7 @@ def _clip_input(
     media = [probe_concat_media(str(seg), cancel_check) for seg in segment_paths]
     size = (_VERT_W, _VERT_H) if options.vertical else (media[0][1:3] if media else None)
     audio = {item[3] for item in media}
-    if len(audio) <= 1:
+    if len(audio) <= 1 and (audio_only or len({item[1:3] for item in media}) <= 1):
         cmd += [
             *ffmpeg_thread_args(budget),
             *options.hardware_decode_args(),
@@ -1423,6 +1421,7 @@ def _clip_input(
         return cmd, fallback_main_file is None or _media_has_audio_stream(fallback_main_file, cancel_check), "", size
 
     _, w, h, _ = media[0]
+    has_audio = True in audio
     chains: list[str] = []
     for i, (path, (seconds, _, _, sound)) in enumerate(zip(segment_paths, media, strict=True)):
         cmd += [
@@ -1435,15 +1434,17 @@ def _clip_input(
             f"[{i}:v:0]scale={w}:{h}:force_original_aspect_ratio=decrease,"
             f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS[segv{i}]"
         )
+        if not has_audio:
+            continue
         source = (
             f"[{i}:a:0]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS,apad"
             if sound
             else "anullsrc=r=48000:cl=stereo"
         )
         chains.append(f"{source},atrim=duration={seconds:.6f}[sega{i}]")
-    streams = "".join(f"[segv{i}][sega{i}]" for i in range(len(media)))
-    chains.append(f"{streams}concat=n={len(media)}:v=1:a=1[jv][ja]")
-    return cmd, True, ";".join(chains), size
+    streams = "".join(f"[segv{i}][sega{i}]" if has_audio else f"[segv{i}]" for i in range(len(media)))
+    chains.append(f"{streams}concat=n={len(media)}:v=1:a={int(has_audio)}[jv]" + ("[ja]" if has_audio else ""))
+    return cmd, has_audio, ";".join(chains), size
 
 
 def _title_timing_args(options: ClipOptions) -> list[str]:
@@ -1489,7 +1490,10 @@ def _single_clip_input(
         return cmd, True
     cmd += ["-t", f"{duration:.3f}"]
     if graph:
-        cmd += ["-filter_complex", f"{graph};[jv]{vf}[v];[ja]{af}[a]", "-map", "[v]", "-map", "[a]"]
+        filters = f"{graph};[jv]{vf}[v]" + (f";[ja]{af}[a]" if sound else "")
+        cmd += ["-filter_complex", filters, "-map", "[v]"]
+        if sound:
+            cmd += ["-map", "[a]"]
     else:
         if sound:
             cmd += ["-af", af]

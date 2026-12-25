@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -115,8 +116,10 @@ def test_payload_native_build_copies_only_windows_stable_abi(monkeypatch: Monkey
     }
     (accelerator_dir / "_rust_speedups.cp314-win_amd64.pyd").write_bytes(b"old")
     (accelerator_dir / "_rust_speedups.cpython-312-x86_64-linux-gnu.so").write_bytes(b"foreign")
+    monkeypatch.setenv("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "4")
 
-    def fake_run(command: list[str], *, cwd: str, **_kwargs: object) -> SimpleNamespace:
+    def fake_run(command: list[str], *, cwd: str, env: dict[str, str], **_kwargs: object) -> SimpleNamespace:
+        assert env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"] == "1"
         assert Path(cwd) not in (tmp_path, staging_dir)
         assert Path(command[1]).is_relative_to(cwd)
         assert Path(command[1]).read_bytes() == b"snapshot"
@@ -130,6 +133,7 @@ def test_payload_native_build_copies_only_windows_stable_abi(monkeypatch: Monkey
     staging_dir = tmp_path / "staging"
     expected["build_rust.py"].write_bytes(b"local")
     result = builder._compile_and_copy_native_modules(staging_dir)
+    assert os.environ["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"] == "4"
     assert expected["build_rust.py"].read_bytes() == b"local"
     assert (staging_dir / "app/accelerators" / expected["build_rust.py"].name).read_bytes() == b"build_rust.py"
 

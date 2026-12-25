@@ -1,6 +1,7 @@
 use crate::text_stats::is_python_whitespace;
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyUnicodeEncodeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyString;
 
 /// 词位置使用原始序号，另存按起点排序的索引和前缀最远终点。
 #[pyclass(frozen)]
@@ -71,14 +72,28 @@ impl WordTimelineIndex {
     }
 
     /// 完整句已由词证据覆盖时，无须跨语言重新创建整句词对象。
-    fn uncovered(&self, py: Python<'_>, left: f64, right: f64, text: String) -> Option<Vec<usize>> {
-        crate::profile::detach(py, || {
+    fn uncovered(
+        &self,
+        py: Python<'_>,
+        left: f64,
+        right: f64,
+        text: &Bound<'_, PyString>,
+    ) -> PyResult<Option<Vec<usize>>> {
+        let text = match text.to_str() {
+            Ok(value) => value,
+            // 原生索引中的词都能编码为 UTF-8，孤立代理码点不可能被它们覆盖。
+            Err(err) if err.is_instance_of::<PyUnicodeEncodeError>(py) => {
+                return Ok(Some(self.overlap(py, left, right)))
+            }
+            Err(err) => return Err(err),
+        };
+        Ok(crate::profile::detach(py, || {
             let found = self.overlapping(left, right);
             let chars = found
                 .iter()
                 .flat_map(|&i| self.compact[self.offsets[i]..self.offsets[i + 1]].chars());
             (!chars.eq(text.chars().filter(|&c| !is_python_whitespace(c)))).then_some(found)
-        })
+        }))
     }
 
     fn contained_many(&self, py: Python<'_>, ranges: Vec<(f64, f64)>) -> Vec<Vec<usize>> {

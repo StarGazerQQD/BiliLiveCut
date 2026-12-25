@@ -189,6 +189,56 @@ class TestStaleUploadAttemptRecovery:
             assert attempt.status == UploadStatus.RECONCILIATION_REQUIRED
 
 
+@pytest.mark.parametrize("status", ["in_progress", "reconciliation_required", "failed_permanent", "success"])
+def test_active_publisher_survives_stale_heartbeat_and_receipt_sync(temp_db: None, status: str) -> None:
+    from app.pipeline.lifecycle import _WORKER_ID, finish_execution, register_execution
+
+    stale = datetime.now(UTC) - timedelta(days=1)
+    with get_session() as db:
+        db.add(_make_final_clip(200))
+        db.flush()
+        db.add(UploadTask(id=300, clip_id=200, uploader="biliup", claimed_by="upload", status=UploadStatus.UPLOADING))
+        db.add(
+            SegmentTask(
+                id=400,
+                segment_id=1,
+                session_id=1,
+                clip_id=200,
+                stage=TaskStatus.PUBLISHING,
+                claimed_by=_WORKER_ID,
+                lease_token="current",
+                heartbeat_at=stale,
+            )
+        )
+        db.flush()
+        db.add(
+            UploadAttempt(
+                upload_task_id=300,
+                clip_id=200,
+                attempt_token="original",
+                started_at=stale,
+                status=status,
+                remote_id="BV12345678901" if status == "success" else None,
+            )
+        )
+    register_execution(400, "current")
+    try:
+        assert recover_stale_upload_attempts() == sync_segment_task_from_attempt() == 0
+        with get_session() as db:
+            assert db.get_one(SegmentTask, 400).lease_token == "current"
+            assert db.get_one(UploadTask, 300).claimed_by == "upload"
+            assert db.exec(select(UploadAttempt)).one().status == status
+            assert db.get_one(FinalClip, 200).status != "published"
+    finally:
+        finish_execution(400, "current")
+    assert recover_stale_upload_attempts() == int(status == "in_progress")
+    assert sync_segment_task_from_attempt() == 1
+    assert sync_segment_task_from_attempt() == 0
+    with get_session() as db:
+        assert db.get_one(SegmentTask, 400).lease_token is None
+        assert db.get_one(UploadTask, 300).claimed_by is None
+
+
 def test_latest_success_wins_when_receipts_have_equal_timestamps(temp_db: None) -> None:
     when = datetime.now(UTC)
     with get_session() as db:

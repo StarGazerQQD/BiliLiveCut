@@ -710,7 +710,10 @@ def danmaku_text_features(
 def review_second_runs(rows: Sequence[str]) -> Iterable[tuple[int, int]]:
     """返回同秒行的起始位置与条数，参考路径逐行解析时间。"""
     if _rust_backend is not None:
-        return _rust_backend.review_second_runs(rows)
+        try:
+            return _rust_backend.review_second_runs(rows)
+        except UnicodeEncodeError:
+            return ((i, 1) for i in range(len(rows)))
     return ((i, 1) for i in range(len(rows)))
 
 
@@ -967,7 +970,14 @@ def cluster_groups(matrix: list[list[float]], threshold: float) -> list[tuple[in
 def archive_receipts(rows: list[tuple[str, str, str, str, str]]) -> list[tuple[int, int]]:
     """按事件种类、单笔编号、用户、正文和发生时间合并批内重投，返回首次位置和次数。"""
     if _rust_backend is not None:
-        return _rust_backend.archive_receipts(rows)
+        try:
+            return _rust_backend.archive_receipts(rows)
+        except UnicodeEncodeError:
+            return _reference_receipts(rows)
+    return _reference_receipts(rows)
+
+
+def _reference_receipts(rows: list[tuple[str, str, str, str, str]]) -> list[tuple[int, int]]:
     first: dict[tuple[str, str, str, str, str], int] = {}
     counts: dict[int, int] = {}
     for index, row in enumerate(rows):

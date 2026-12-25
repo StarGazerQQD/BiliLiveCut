@@ -137,7 +137,9 @@ def test_admin_confirms_missing_submission_before_explicit_action(
         with get_session() as db:
             attempt = db.exec(select(UploadAttempt)).one()
             assert attempt.status == "failed_permanent" and attempt.error_message == original_error
-            assert db.exec(select(SegmentTask)).one().stage == "failed"
+            segment = db.exec(select(SegmentTask)).one()
+            assert segment.stage == "failed"
+            segment_task_id = segment.id
             log = db.exec(select(SystemLog).where(SystemLog.event == "upload_not_received_confirmed")).one()
             assert json.loads(log.context_json) == {
                 "actor": "local-admin",
@@ -145,6 +147,12 @@ def test_admin_confirms_missing_submission_before_explicit_action(
                 "task_id": task_id,
                 "publish_generation": 1,
             }
+        conflict = client.post(f"/api/tasks/{segment_task_id}/retry")
+        assert conflict.status_code == 409 and "重试上传" in conflict.json()["detail"]
+        assert sync_segment_task_from_attempt() == sync_segment_task_from_attempt() == 0
+        with get_session() as db:
+            assert db.get_one(SegmentTask, segment_task_id).stage == "failed"
+            assert db.get_one(UploadTask, task_id).publish_generation == 1
         if next_action == "reject":
             assert client.post(f"/api/clips/{clip_id}/reject").status_code == 200
             assert len(calls) == 1
@@ -215,6 +223,13 @@ def test_negative_confirmation_preserves_receipts_and_checks_attempt_ownership(
     if evidence == "journal":
         assert journal.write_remote_success("known", 0, task_id, clip_id, "BV12345678901")
     with closing(TestClient(app)) as client:
+        if evidence != "legacy":
+            assert (
+                client.post(
+                    f"/api/clips/{clip_id}/confirm-manual-upload", params={"submission_id": "BV98765432100"}
+                ).status_code
+                == 409
+            )
         response = client.post(
             f"/api/uploads/{task_id}/confirm-not-received",
             json={"clip_id": clip_id, "publish_generation": 0, "confirmed": True},
@@ -301,9 +316,13 @@ async def test_manager_recovers_only_exact_confirmed_upload_without_repeating_ef
     result = _upload_clip(context, {"clip_id": clip_id})
     assert result["status"] == ("manual_export_ready" if manual else "success")
     if confirm:
+        from fastapi import HTTPException
+
         from app.web.routers.clips import confirm_manual_upload
 
-        confirm_manual_upload(clip_id, submission_id="BV12345678901")
+        with pytest.raises(HTTPException) as conflict:
+            confirm_manual_upload(clip_id, submission_id="BV12345678901")
+        assert conflict.value.status_code == 409 and "上传作业" in conflict.value.detail
     assert job_store.get_job(context.job_id)["status"] == "running"
     with get_session() as db:
         assert db.get(AppSetting, f"upload_job:v1:{context.job_id}:1") is not None
@@ -326,6 +345,8 @@ async def test_manager_recovers_only_exact_confirmed_upload_without_repeating_ef
         assert restored["owner"] == "owner" and restored["recovered"]
         if interruption == "after_success":
             assert restored["result"] == result
+            if confirm:
+                assert confirm_manual_upload(clip_id, submission_id="BV12345678901")["status"] == "published"
         assert len(calls) == (0 if manual else 1)
     finally:
         await manager.stop()
@@ -382,7 +403,8 @@ def test_manual_confirmation_protects_active_upload_and_survives_recovery(
 
     from app.web.routers.clips import confirm_manual_upload
 
-    clip_id, _ = seed(tmp_path)
+    clip_id, context = seed(tmp_path)
+    job_store.fail(context.token, "interrupted")
     with get_session() as db:
         db.add(UploadTask(id=4, uploader="biliup", clip_id=clip_id, status=previous))
         db.flush()
@@ -401,13 +423,19 @@ def test_manual_confirmation_protects_active_upload_and_survives_recovery(
         assert sync_segment_task_from_attempt() == 1
         with get_session() as db:
             assert db.get(SegmentTask, 5).stage == "failed"
-    confirm_manual_upload(clip_id, submission_id="  ")
+    with pytest.raises(HTTPException) as missing:
+        confirm_manual_upload(clip_id, submission_id="  ")
+    assert missing.value.status_code == 409 and "稿件号" in missing.value.detail
+    with get_session() as db:
+        assert db.get(UploadTask, 4).status == previous
+        assert db.exec(select(UploadAttempt)).one().status == previous
+    confirm_manual_upload(clip_id, submission_id=" BV12345678901 ")
     assert sync_segment_task_from_attempt() == sync_segment_task_from_attempt() == 0
     with get_session() as db:
         assert db.get(FinalClip, clip_id).status == "published"
         assert db.get(SegmentTask, 5).stage == "completed"
         assert db.get(SegmentTask, 6).stage == "failed"
         upload = db.get(UploadTask, 4)
-        assert upload.status == "success" and upload.remote_id is None
+        assert upload.status == "success" and upload.remote_id == "BV12345678901"
         expected = "success" if previous == "reconciliation_required" else previous
         assert db.exec(select(UploadAttempt)).one().status == expected

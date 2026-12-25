@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 import subprocess
 import sys
@@ -162,6 +163,8 @@ def _build_snapshot_extensions(repo_root: Path, staging_accelerators: Path) -> d
                 encoding="utf-8",
                 errors="replace",
                 cwd=str(repo_root),
+                # Windows 并行代码生成可能改变静态数据布局，仅在便携版快照中固定生成单元。
+                env={**os.environ, "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "1"},
                 timeout=timeout,
             )
         except (OSError, _sp.SubprocessError) as exc:

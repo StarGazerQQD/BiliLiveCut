@@ -638,7 +638,8 @@ def test_console_manual_stop_reports_backend_outcome(
                 finished = [event for event in events if "stopped_at" in event]
                 assert len(finished) == 1 and finished[0]["exit_code"] == exit_code, events
                 assert stops[0]["parent_eof_at"] <= finished[0]["stopped_at"] < exited_at
-            assert actual_code == exit_code, output
+            expected_code = 79 if stop_request == "delegated_pipe" and exit_code else exit_code
+            assert actual_code == expected_code, output
         finally:
             if process.poll() is None:
                 if stop_request == "launcher_signal":

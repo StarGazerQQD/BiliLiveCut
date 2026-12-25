@@ -22,6 +22,61 @@ def test_sqlite_directory_handling_respects_driver_and_uri(tmp_path: Path, monke
     assert not list((tmp_path / "nested").iterdir())
 
 
+@pytest.mark.parametrize(
+    "url",
+    ["sqlite://", "sqlite:///:memory:", "sqlite:///file::memory:?uri=true", "sqlite:///file:db?mode=memory&uri=true"],
+)
+def test_initializing_memory_twice_validates_existing_tables(
+    temp_db: None, monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import SingletonThreadPool
+
+    from app.db import schema, session
+    from app.db.telemetry import install_database_telemetry
+
+    engine = create_engine(url, poolclass=SingletonThreadPool)
+    install_database_telemetry(engine)
+    monkeypatch.setattr(session, "engine", engine)
+    try:
+        session.init_db()
+        session.init_db()
+        assert schema.validate_schema()
+        with pytest.raises(RuntimeError, match="内存数据库"):
+            schema._db_path()
+        with engine.begin() as db:
+            db.exec_driver_sql("DROP TABLE schema_meta")
+        with pytest.raises(RuntimeError, match="不兼容"):
+            session.init_db()
+    finally:
+        engine.dispose()
+
+
+def test_file_uri_protects_existing_database(temp_db: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from sqlalchemy import create_engine
+
+    from app.db import schema, session
+    from app.db.telemetry import install_database_telemetry
+
+    path = tmp_path / "空 格.db"
+    engine = create_engine(f"sqlite:///{path.as_uri()}?uri=true")
+    install_database_telemetry(engine)
+    monkeypatch.setattr(session, "engine", engine)
+    try:
+        assert schema._db_path() == path
+        session.init_db()
+        session.init_db()
+        assert schema.validate_schema()
+        with engine.begin() as db:
+            db.exec_driver_sql("DROP TABLE schema_meta")
+        before = _dump(path)
+        with pytest.raises(RuntimeError, match="不兼容"):
+            session.init_db()
+        assert _dump(path) == before
+    finally:
+        engine.dispose()
+
+
 def test_reset_without_backup_discards_orphan_sidecars(tmp_path: Path) -> None:
     from app.db.schema import _replace_database
 

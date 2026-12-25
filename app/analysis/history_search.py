@@ -15,6 +15,7 @@ from app.analysis.interaction_index import CURRENT_AUDIO, EventHit, EventRecord
 from app.analysis.knowledge import MissingKnowledgeScope, scope_for
 from app.analysis.source_history import REVISION_PREFIX
 from app.analysis.transcription.vocabulary import search_terms
+from app.db.import_records import STAGED_SESSIONS
 from app.recording.metadata import SessionMetadata, decode_metadata
 
 ArchiveSource = Literal["archive", "database", "transcript"]
@@ -120,6 +121,7 @@ def fts_search_documents(
               FROM {FTS_TABLE_NAME}(:match)
              WHERE (:doc_type IS NULL OR doc_type = :doc_type)
                AND (:sid IS NULL OR session_id = :sid)
+               AND (doc_type != 'danmaku' OR CAST(session_id AS INTEGER) NOT IN ({STAGED_SESSIONS}))
              ORDER BY rank
              LIMIT :limit
         """
@@ -138,6 +140,7 @@ def fts_search_documents(
               FROM {FTS_TABLE_NAME}
              WHERE (:doc_type IS NULL OR doc_type = :doc_type)
                AND (:sid IS NULL OR session_id = :sid)
+               AND (doc_type != 'danmaku' OR CAST(session_id AS INTEGER) NOT IN ({STAGED_SESSIONS}))
                AND (instr(lower(body), lower(:q)) > 0 OR instr(lower(actor), lower(:q)) > 0)
              LIMIT :limit
         """

@@ -1,6 +1,6 @@
 # BiliLiveCut Portable 小白使用说明
 
-适用版本 `v0.2.1-Alpha` · Windows 10/11 x64
+适用版本 `v0.2.1.1-Alpha` · Windows 10/11 x64
 
 本版重构任务提交、执行资源、配置生效、模型路由和页面状态恢复。设置中心显示配置何时生效，同一模型连接可供不同业务独立选择模型；取消任务后不会被迟到结果改成成功。下载、录制和运行失败继续保留根因，Web 错误提供日志定位编号。启动失败记录保存在 `logs/launcher-error.log`，详细排错见[使用指南](../../docs/features/README.md#排错)。升级前应停止服务并备份；数据库完整格式校验通过时可以复用，操作边界见第 13 节。
 
@@ -71,9 +71,9 @@ Full 版不要求系统安装 Python、FFmpeg、Visual Studio、Git 或其他编
 
 ## 2. 下载正确的文件
 
-在项目的 [GitHub Releases 页面](https://github.com/StarGazerQQD/BiliLiveCut/releases) 选择已发布的版本。以下文件名以 `v0.2.1-Alpha` 为例。若该版本尚未发布，请使用可用版本对应的安装说明，校验文件须与安装包来自同一次发布。
+在项目的 [GitHub Releases 页面](https://github.com/StarGazerQQD/BiliLiveCut/releases) 选择已发布的版本。以下文件名以 `v0.2.1.1-Alpha` 为例。若该版本尚未发布，请使用可用版本对应的安装说明，校验文件须与安装包来自同一次发布。
 
-1. `BiliLiveCut-Portable-Full-0.2.1-alpha-x64.zip`
+1. `BiliLiveCut-Portable-Full-0.2.1.1-alpha-x64.zip`
 2. `SHA256SUMS.txt`
 
 不要把下面这些文件当成 Windows 小白版：
@@ -91,7 +91,7 @@ Full 版不要求系统安装 Python、FFmpeg、Visual Studio、Git 或其他编
 3. 复制并执行：
 
 ```powershell
-Get-FileHash ".\BiliLiveCut-Portable-Full-0.2.1-alpha-x64.zip" -Algorithm SHA256
+Get-FileHash ".\BiliLiveCut-Portable-Full-0.2.1.1-alpha-x64.zip" -Algorithm SHA256
 ```
 
 4. 将输出的 `Hash` 与 `SHA256SUMS.txt` 中同名文件前面的值比较。英文字母大小写不同不影响结果。
@@ -101,7 +101,7 @@ Get-FileHash ".\BiliLiveCut-Portable-Full-0.2.1-alpha-x64.zip" -Algorithm SHA256
 
 1. 新建目录，例如 `D:\BiliLiveCut`。
 2. 右键 ZIP，选择“全部解压”。
-3. 打开解压出来的 `BiliLiveCut-Portable-Full-0.2.1-alpha-x64` 文件夹。
+3. 打开解压出来的 `BiliLiveCut-Portable-Full-0.2.1.1-alpha-x64` 文件夹。
 4. 确认同一层能看到：
 
 ```text
@@ -129,12 +129,12 @@ Full 提供 CPU 运行环境和 Silero 语音活动检测组件。本地转写�
 GitHub Release 的九个附件不含独立模型包。离线使用时，可按[构建说明](README.md#构建-engine-pack)自行生成完整包，或采用可信分发者提供的兼容包。当前版本的独立包名为
 
 ```text
-BiliLiveCut-EnginePack-0.2.1-alpha.zip
+BiliLiveCut-EnginePack-0.2.1.1-alpha.zip
 ```
 
 将 ZIP 原样放到 `BiliLiveCut-Portable.exe` 同级目录，不要手动解压。Launcher 会先校验逐引擎内容身份，再把需要的模型原子安装到 `models/`。Engine Pack 内容清单仅支持 schema 5，已安装模型清单仅支持 schema 7，不迁移旧 schema。模型仓库、不可变 revision、格式、子模型/随附组件及逐文件完整性必须符合当前定义；发行版本或源码提交差异仅记录来源警告，内容相同的旧包及完整安装目录可以复用。Runtime、Payload 和数据库继续遵循各自严格身份与格式规则。
 
-如需完全离线安装，在程序目录的 PowerShell 执行 `.\BiliLiveCut-Portable.exe --offline --engine-pack ".\BiliLiveCut-EnginePack-0.2.1-alpha.zip"`，使用其他文件名时请替换引号内的路径。相对路径按运行命令时所在的目录解析。启动器会保留已验证的模型。显式指定的模型包校验失败时会报告错误。联网安装时可用 `--fallback-online` 允许补齐缺失的模型。
+如需完全离线安装，在程序目录的 PowerShell 执行 `.\BiliLiveCut-Portable.exe --offline --engine-pack ".\BiliLiveCut-EnginePack-0.2.1.1-alpha.zip"`，使用其他文件名时请替换引号内的路径。相对路径按运行命令时所在的目录解析。启动器会保留已验证的模型。显式指定的模型包校验失败时会报告错误。联网安装时可用 `--fallback-online` 允许补齐缺失的模型。
 
 ## 6. 第一次启动
 
@@ -151,15 +151,16 @@ BiliLiveCut-EnginePack-0.2.1-alpha.zip
 [6/6] 启动 Web 控制台
 ```
 
-4. 首次运行不要关闭窗口。Full 的 Python 依赖来自本地 wheelhouse，不会回退到 PyPI 镜像；模型仍可能需要联网下载。
-5. 出现类似下面的文字后，服务已经启动。若你改过 Web 端口，以黑色窗口实际打印的地址为准：
+4. 首次运行请保持窗口打开。创建虚拟环境、核对和安装依赖时，超过 10 秒的步骤每 10 秒显示已用时间和超时上限。CPU 安装上限为 10 分钟，CUDA 为 30 分钟。Full 的默认 CPU 依赖来自本地 wheelhouse，模型仍可能需要联网下载。
+5. 大库首次启动时，备份、校验和迁移会报告实际进展。启动器和控制台会在有进展时继续等待，连续 60 秒没有新进展且 HTTP 尚未就绪时触发超时，启动总上限为 6 小时。请保留升级前的备份。
+6. 出现类似下面的文字后，服务已经启动。若你改过 Web 端口，以黑色窗口实际打印的地址为准：
 
 ```text
 Starting Web console...
 http://127.0.0.1:8000
 ```
 
-6. 打开 Edge 或 Chrome，在地址栏输入：
+7. 打开 Edge 或 Chrome，在地址栏输入：
 
 ```text
 http://127.0.0.1:8000
@@ -323,6 +324,13 @@ Cookie 不是公开直播录制或弹幕采集的必需项。程序会按网页 
 ## 10. 大模型配置（可选）
 
 不配置大模型时，系统仍可使用本地规则进行高光评分。大模型用于辅助复核、文案和网感资料库，可能产生服务商费用。
+
+在设置的「大模型与预算 → 模型网络设置」调整文本、结构化输出、联网搜索、连接测试和远程转写使用的网络。修改从下一任务生效，不修改录制、弹幕和模型下载的代理。服务商基础地址仍填模型服务地址。
+
+- `auto` 优先读取目标协议的代理环境变量，再读 `ALL_PROXY`，最后读取系统静态代理。没有代理时直连。Windows 只配置了 `NO_PROXY` 也会读取系统代理。程序不执行 PAC 脚本。
+- `custom` 需要填写无账号、无密码的 HTTP(S) 代理地址和端口。代理无法连接时不会改走直连。`direct` 让所有模型直连。
+- `localhost` 和 IPv4、IPv6 回环地址始终直连。局域网模型请在「本地模型直连主机」填确切主机名或 IP，多个值用英文逗号分隔。模型直连范围独立管理，不继承系统或 `NO_PROXY` 中的其他例外。
+- 同一分析操作中，某个连接、地址与模型用完补发机会后仍无法建连，后续步骤会跳过该组合。其他可用路由仍按原策略执行。新操作会重新尝试，读取超时、限流和内容校验失败不触发这条跳过规则。
 
 需要测试时：
 
@@ -523,7 +531,7 @@ Portable 的受管 Python 子进程忽略外部 `PYTHONPATH`、`PYTHONHOME`、`P
 
 - Windows 版本，例如 Windows 11 23H2；
 - 使用 Full 还是 Lite；
-- 启动器显示的版本与提交号，例如 `v0.2.1-Alpha` 和对应短 SHA。
+- 启动器显示的版本与提交号，例如 `v0.2.1.1-Alpha` 和对应短 SHA。
 - 解压目录；
 - 问题发生在 `[1/6]`～`[6/6]` 的哪一步；
 - 黑色窗口最后 30 行文字或截图；
@@ -535,7 +543,7 @@ Portable 的受管 Python 子进程忽略外部 `PYTHONPATH`、`PYTHONHOME`、`P
 
 ## 16. 当前 Alpha 的测试边界
 
-`v0.2.1-Alpha` 是预发布版本。受控试用时请重点验证以下项目。
+`v0.2.1.1-Alpha` 是预发布版本。受控试用时请重点验证以下项目。
 
 - Full ZIP 下载、校验和解压；
 - 首次离线依赖安装；

@@ -564,12 +564,22 @@ def group_subtitle_rows(
     for start, end, text in words:
         if not math.isfinite(start) or not math.isfinite(end):
             raise ValueError("字幕时间必须为有限值")
-        if cur_text and (len(cur_text) + len(text) > max_chars or start - cur_end >= line_gap_s):
+        separate = bool(
+            cur_text
+            and text
+            and cur_text[-1].isascii()
+            and cur_text[-1].isalnum()
+            and text[0].isascii()
+            and text[0].isalnum()
+        )
+        if cur_text and (len(cur_text) + len(text) + int(separate) > max_chars or start - cur_end >= line_gap_s):
             bs.append(cur_start)
             be.append(cur_end)
             bt.append(cur_text)
             cur_text = ""
             cur_start = start
+        elif separate:
+            cur_text += " "
         cur_text += text
         cur_end = end
 
@@ -1188,7 +1198,9 @@ def detect_hotspot_ticks_soa(
                     + sil_change * 0.10
                 )
 
-        sv_vals = [sv_int[i] for i in range(index, cur_end) if valid_mask[i] & _SOA_BIT_SV_INT]
+        sv_vals = [
+            sv_int[i] for i in range(index, cur_end) if valid_mask[i] & _SOA_BIT_SV_INT and math.isfinite(sv_int[i])
+        ]
         sv_score: float | None = max(sv_vals) if sv_vals else None
 
         sem_novelty = 0.0
@@ -1217,7 +1229,9 @@ def detect_hotspot_ticks_soa(
                     sem_novelty * 0.25 + kw_score * 0.25 + ent_chg * 0.15 + topic_chg * 0.20 + rate_uplift * 0.15
                 )
 
-        tr_vals = [trend[i] for i in range(index, cur_end) if valid_mask[i] & _SOA_BIT_TREND]
+        tr_vals = [
+            trend[i] for i in range(index, cur_end) if valid_mask[i] & _SOA_BIT_TREND and math.isfinite(trend[i])
+        ]
         tr_score: float | None = max(tr_vals) if tr_vals else None
 
         modalities = (dm_score, audio_score, sv_score, asr_score, tr_score)

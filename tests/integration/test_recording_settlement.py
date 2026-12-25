@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import os
+import signal
 import sqlite3
 import sys
 from datetime import UTC, datetime
@@ -202,6 +203,62 @@ async def test_final_analysis_waits_for_all_journal_batches_and_preserves_normal
         assert db.get(AppSetting, f"session_reanalysis:{session_id}") is not None
         assert read_evidence(db, session_id).ended_at == now
         assert not read_evidence(db, session_id).interrupted
+
+
+async def test_cli_waits_for_session_work_only_until_review_or_timeout(temp_db: None) -> None:
+    from app.analysis.reanalysis import session_pipeline_pending
+    from app.commands.record import _drain_pipeline
+    from app.db.entities import SegmentTask, TaskStatus
+
+    with get_session() as db:
+        db.add(SegmentTask(id=70, segment_id=70, session_id=7, stage=TaskStatus.TRANSCRIBED))
+        db.add(SegmentTask(id=80, segment_id=80, session_id=8, stage=TaskStatus.RENDERING))
+    assert not await _drain_pipeline(7, 0)
+    for stage in (
+        TaskStatus.TRANSCRIBED,
+        TaskStatus.CANDIDATE_CREATED,
+        TaskStatus.APPROVED,
+        TaskStatus.QUEUED_FOR_RENDER,
+        TaskStatus.RENDERING,
+    ):
+        with get_session() as db:
+            db.get_one(SegmentTask, 70).stage = stage
+        assert session_pipeline_pending(7)
+    with get_session() as db:
+        db.get_one(SegmentTask, 70).stage = TaskStatus.AWAITING_REVIEW
+    assert await _drain_pipeline(7, 0)
+    with get_session() as db:
+        db.add(AppSetting(key="session_reanalysis:7", value="{}"))
+    assert session_pipeline_pending(7)
+
+
+async def test_cli_settles_multiple_batches_after_writer_exits(runtime: RuntimeSource) -> None:
+    from click import ClickException
+
+    from app.commands.record import _settle_session
+
+    room_id, sid, _, writer = await seed_execution()
+    try:
+        with pytest.raises(ClickException, match="收尾超时"):
+            await _settle_session(sid, 0)
+        with get_session() as db:
+            assert not intents.load_execution(db, sid).settled
+    finally:
+        writer.close()
+    mark_finalized(sid)
+    now = datetime.now(UTC)
+    journal = DanmakuJournal(sid)
+    journal.append_messages([Danmaku(session_id=sid, room_id=room_id, ts=now, content=str(i)) for i in range(205)])
+    journal.append_observation(
+        DanmakuEvidence(
+            status="available", intervals=[CaptureInterval(start=now, end=now)], confirmed_until=now, ended_at=now
+        )
+    )
+    await _settle_session(sid, 10)
+    await _settle_session(sid, 10)
+    with get_session() as db:
+        assert intents.load_execution(db, sid).settled
+        assert len(db.exec(select(Danmaku)).all()) == 205
 
 
 async def test_periodic_settlement_respects_persisted_no_pipeline_policy(runtime: RuntimeSource) -> None:
@@ -471,6 +528,11 @@ def test_cli_only_runs_worker_for_pipeline_and_drains_it_on_exit(
         with get_session() as db:
             return db.exec(select(RawSegment.id)).first() is not None, db.exec(select(SegmentTask.stage)).first()
 
+    previous = signal.getsignal(signal.SIGINT)
+
+    def unsupported_signal_handler(*_args: object) -> None:
+        raise NotImplementedError
+
     async def stop_source_after_progress(process: asyncio.subprocess.Process) -> None:
         try:
             async with asyncio.timeout(15):
@@ -481,9 +543,14 @@ def test_cli_only_runs_worker_for_pipeline_and_drains_it_on_exit(
                         return
                     await asyncio.sleep(0.05)
         finally:
-            assert process.stdin is not None
-            process.stdin.write(b"q\n")
-            await process.stdin.drain()
+            if pipeline:
+                handler = signal.getsignal(signal.SIGINT)
+                assert callable(handler) and handler is not previous
+                handler(signal.SIGINT, None)
+            else:
+                assert process.stdin is not None
+                process.stdin.write(b"q\n")
+                await process.stdin.drain()
 
     async def launch(*args: str, **options: object) -> asyncio.subprocess.Process:
         listing = args[args.index("-segment_list") + 1]
@@ -496,8 +563,29 @@ def test_cli_only_runs_worker_for_pipeline_and_drains_it_on_exit(
         return process
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
-    result = CliRunner().invoke(cli.app, ["record", str(room.id), "--pipeline" if pipeline else "--no-pipeline"])
+    if pipeline:
+        monkeypatch.setattr(asyncio.BaseEventLoop, "add_signal_handler", unsupported_signal_handler)
+        if os.name != "nt":
+            monkeypatch.setattr(asyncio.SelectorEventLoop, "add_signal_handler", unsupported_signal_handler)
+    options = ["--pipeline", "--produce"] if pipeline else ["--no-pipeline"]
+    result = CliRunner().invoke(cli.app, ["record", str(room.id), *options])
     assert result.exit_code == 0, result.output
+    assert signal.getsignal(signal.SIGINT) is previous
+    if pipeline:
+        assert "磁盘保护" in result.output
+        with get_session() as db:
+            from app.pipeline.scheduler import room_cfg_from_task
+
+            assert db.exec(select(RecordingSession)).one().status == "stopped"
+            saved = db.get_one(LiveRoom, room.id)
+            assert not saved.auto_analyze and not saved.auto_render
+            config = room_cfg_from_task(db.exec(select(SegmentTask)).one(), db)
+            assert config["auto_analyze"] and config["auto_render"]
+            assert config["auto_upload"] == saved.auto_upload and config["auto_approve"] == saved.auto_approve
+            other = RecordingSession(room_id=room.id)
+            db.add(other)
+            db.flush()
+            assert intents.session_automation(db, other.id, saved) == (False, False)
     assert len(monitors) == 1
     monitors[0].result()
     assert observations == [(pipeline, TaskStatus.QUEUED_FOR_ANALYSIS if pipeline else None)]

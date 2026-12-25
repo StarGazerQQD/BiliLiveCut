@@ -60,7 +60,14 @@ def test_frontend_other_socket_failure_keeps_original_classification(monkeypatch
 
 
 @pytest.fixture
-def gateway(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[tuple[int, list[dict[str, object]]]]:
+def upload_interrupted() -> threading.Event:
+    return threading.Event()
+
+
+@pytest.fixture
+def gateway(
+    tmp_path: Path, request: pytest.FixtureRequest, upload_interrupted: threading.Event
+) -> Iterator[tuple[int, list[dict[str, object]]]]:
     (tmp_path / "index.html").write_text("<main>react app</main>")
     (tmp_path / "assets").mkdir()
     (tmp_path / "assets" / "main.js").write_text("console.log('ok')")
@@ -81,10 +88,21 @@ def gateway(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[tuple[in
             self.end_headers()
             self.wfile.write(body)
 
-        def do_PUT(self):
+        def do_PUT(self) -> None:
             if self.headers.get("Transfer-Encoding") == "chunked":
                 chunks = []
-                while size := int(self.rfile.readline(), 16):
+                while True:
+                    try:
+                        header = self.rfile.readline()
+                    except ConnectionResetError:
+                        header = b""
+                    if not header:
+                        observed.append({"interrupted": b"".join(chunks)})
+                        upload_interrupted.set()
+                        return
+                    size = int(header, 16)
+                    if size == 0:
+                        break
                     chunks.append(self.rfile.read(size))
                     assert self.rfile.read(2) == b"\r\n"
                 assert self.rfile.read(2) == b"\r\n"
@@ -420,11 +438,19 @@ def test_trusted_proxy_without_client_identity_is_rejected(gateway: tuple[int, l
 
 @pytest.mark.parametrize("chunked", [False, True])
 def test_frontend_rejects_oversized_management_upload(
-    gateway: tuple[int, list[dict[str, object]]], monkeypatch: pytest.MonkeyPatch, chunked: bool
+    gateway: tuple[int, list[dict[str, object]]],
+    monkeypatch: pytest.MonkeyPatch,
+    chunked: bool,
+    upload_interrupted: threading.Event,
 ) -> None:
     from app.core import http_limits
 
     monkeypatch.setattr(http_limits, "MAX_MANAGEMENT_BYTES", 32)
-    port, _ = gateway
+    port, observed = gateway
     body = iter([b"a" * 20, b"b" * 20]) if chunked else b"a" * 40
     assert request(port, "/api/settings", "PUT", body, encode_chunked=chunked)[0] == 413
+    if chunked:
+        assert upload_interrupted.wait(3)
+        assert observed == [{"interrupted": b"a" * 20}]
+    else:
+        assert observed == []

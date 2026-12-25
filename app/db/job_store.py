@@ -6,9 +6,7 @@ import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from heapq import nlargest
-from pathlib import Path
 from threading import Lock
-from urllib.parse import unquote
 from weakref import WeakKeyDictionary
 
 from loguru import logger
@@ -22,6 +20,7 @@ from app.core.media_usage import media_reference_scope
 from app.core.sanitize import sanitize_diagnostic
 from app.db.entities import AppSetting, HighlightCandidate, HighlightEvent, WebJobRecord
 from app.db.session import get_session
+from app.db.sqlite_path import is_file_uri, sqlite_file
 from app.jobs.contracts import (
     ACTIVE,
     CANDIDATE_JOBS,
@@ -47,19 +46,16 @@ def acquire_execution() -> Callable[[], None]:
 
     if engine.url.get_backend_name() != "sqlite":
         raise RuntimeError("Web 作业执行锁当前仅支持 SQLite")
-    database = engine.url.database
-    if str(engine.url.query.get("uri", "")).lower() in {"1", "true"}:
-        if engine.url.query.get("mode") == "memory" or database == "file::memory:":
+    database = sqlite_file(engine.url)
+    if database is None:
+        if is_file_uri(engine.url):
             raise RuntimeError("Web 作业执行锁不支持共享内存 URI，请使用普通 SQLite 文件数据库")
-        if database and database.startswith("file:"):
-            database = unquote(database[5:])
-    if not database or database == ":memory:":
         with _memory_owners_lock:
             owner = _memory_owners.setdefault(engine, Lock())
         if not owner.acquire(blocking=False):
             raise RuntimeError("当前数据库已有 Web 作业执行实例，不能重复启动或恢复作业")
         return owner.release
-    path = Path(database).resolve()
+    path = database.resolve()
     try:
         return acquire_file_lock(str(path) + ".web-jobs.lock", timeout=0.0)
     except TimeoutError:

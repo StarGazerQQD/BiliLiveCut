@@ -16,13 +16,14 @@ if TYPE_CHECKING:
 def register_job_handlers(manager: JobManager) -> None:
     """向作业管理器注册全部内置处理器。"""
     from app.publishing.job_recovery import recover_upload_job
+    from app.recording.import_staging import recover_import
 
     manager.register("candidate_render", _render_candidate)
     manager.register("review_rerender", _rerender_review)
     manager.register("collection_render", _render_collection)
     manager.register("clip_upload", _upload_clip, recover=recover_upload_job)
     manager.register("upload_retry", _retry_upload, recover=recover_upload_job)
-    manager.register("local_import", _import_recording)
+    manager.register("local_import", _import_recording, recover=recover_import)
     manager.register("storage_rebuild", _rebuild_storage)
     manager.register("trend_collect", _collect_trends)
     manager.register("topic_cluster", _cluster_session_topics)

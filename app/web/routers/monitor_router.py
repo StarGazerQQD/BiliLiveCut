@@ -5,10 +5,8 @@ from __future__ import annotations
 import os
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
 
-from app.core.sanitize import safe_exception_summary
-from app.web.contracts import JobAcceptedResponse, MonitorOverviewResponse
+from app.web.contracts import AsrMetricsResponse, AsrModelsResponse, JobAcceptedResponse, MonitorOverviewResponse
 
 monitor_router = APIRouter(prefix="/api/monitor", tags=["monitor"])
 
@@ -184,31 +182,18 @@ def _get_recent_failures() -> list[dict]:
 
 
 # V0.1.12.2: ASR 指标
-@monitor_router.get("/asr-metrics")
-def get_asr_metrics() -> JSONResponse:
+@monitor_router.get("/asr-metrics", response_model=AsrMetricsResponse)
+def get_asr_metrics() -> dict[str, object]:
     """返回 ASR 调用指标 (调用次数、耗时、复核、fallback、RTF)。"""
-    try:
-        from app.analysis.asr_metrics import get_snapshot
+    from app.analysis.asr_metrics import get_snapshot
 
-        return JSONResponse(get_snapshot())
-    except Exception as exc:
-        from loguru import logger
-
-        logger.opt(exception=exc).error("ASR 监控查询失败")
-        return JSONResponse({"detail": safe_exception_summary(exc)}, status_code=500)
+    return get_snapshot()
 
 
 # V0.1.12.2: ASR 模型状态
-@monitor_router.get("/asr-models")
-def get_asr_models() -> JSONResponse:
+@monitor_router.get("/asr-models", response_model=AsrModelsResponse, response_model_exclude_unset=True)
+def get_asr_models() -> dict[str, object]:
     """返回当前已加载 ASR 模型状态。"""
-    try:
-        from app.analysis.transcription.process_pool import get_process_pool
+    from app.analysis.transcription.process_pool import get_process_pool
 
-        infos = get_process_pool().infos()
-        return JSONResponse({"models": infos})
-    except Exception as exc:
-        from loguru import logger
-
-        logger.opt(exception=exc).error("ASR 监控查询失败")
-        return JSONResponse({"detail": safe_exception_summary(exc)}, status_code=500)
+    return {"models": get_process_pool().infos()}

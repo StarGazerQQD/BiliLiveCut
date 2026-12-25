@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import signal
+import threading
 from functools import partial
+from types import FrameType
 
 import click
 from loguru import logger
@@ -19,6 +21,74 @@ from app.db.session import init_db as _init_db
 from app.recording.recorder import Recorder
 
 console = Console()
+
+
+async def _record_until_stopped(recorder: Recorder) -> None:
+    if threading.current_thread() is not threading.main_thread():
+        await recorder.run()
+        return
+    loop = asyncio.get_running_loop()
+    previous = signal.getsignal(signal.SIGINT)
+
+    def request_stop(_signum: int, _frame: FrameType | None) -> None:
+        loop.call_soon_threadsafe(recorder.request_stop)
+
+    try:
+        loop.add_signal_handler(signal.SIGINT, recorder.request_stop)
+    except NotImplementedError:
+        signal.signal(signal.SIGINT, request_stop)
+        registered = False
+    else:
+        registered = True
+    try:
+        await recorder.run()
+    finally:
+        if registered:
+            loop.remove_signal_handler(signal.SIGINT)
+        if previous is not None:
+            signal.signal(signal.SIGINT, previous)
+
+
+def _settle_batch(session_id: int) -> bool:
+    from app.recording import intents
+    from app.recording.settlement import settle_exited_recording
+    from app.web.services.rooms import finalize_recording_requests
+
+    with get_session() as db:
+        execution = intents.load_execution(db, session_id)
+    if execution is None or execution.session_id != session_id:
+        raise click.ClickException("录制执行记录缺失或身份不符，无法确认收尾状态")
+    return execution.settled or settle_exited_recording(execution, finalize_recording_requests)
+
+
+async def _settle_session(session_id: int, timeout_s: float) -> None:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_s
+    while not await run_sync(partial(_settle_batch, session_id)):
+        if loop.time() >= deadline:
+            raise click.ClickException(f"场次 {session_id} 收尾超时，尚未完成的记录已保留，将在下次启动时继续")
+        await asyncio.sleep(0.05)
+
+
+async def _drain_pipeline(session_id: int, timeout_s: float) -> bool:
+    from app.analysis.reanalysis import session_pipeline_pending
+    from app.pipeline.storage_lifecycle import is_safe_for_new_tasks, recording_pressure
+
+    loop = asyncio.get_running_loop()
+    start = next_update = loop.time()
+    while await run_sync(partial(session_pipeline_pending, session_id)):
+        elapsed = loop.time() - start
+        if elapsed >= timeout_s:
+            console.print("本场处理等待超时，待办任务已保留。")
+            return False
+        if (await run_sync(recording_pressure)).disk_state != "ok" or not await run_sync(is_safe_for_new_tasks):
+            console.print("磁盘保护已暂停处理，待办任务已保留。")
+            return False
+        if loop.time() >= next_update:
+            console.print(f"正在处理场次 {session_id} 的尾段，已等待 {elapsed:.0f} 秒。按 Ctrl+C 可结束等待。")
+            next_update = loop.time() + 10
+        await asyncio.sleep(0.5)
+    return True
 
 
 def cmd_init() -> None:
@@ -161,8 +231,7 @@ def cmd_record(
     from app.pipeline.lifecycle import shutdown_event
     from app.plugins.live_source import SourceError, SourceRoom, SourceUnavailable
     from app.plugins.runtime import plugin_manager
-    from app.recording import intents
-    from app.recording.settlement import RecordingSettlement, settle_exited_recording
+    from app.recording.settlement import RecordingSettlement
     from app.sources.registry import source_registry
     from app.sources.rooms import room_is_removed, room_source
     from app.web.services.rooms import finalize_recording_requests
@@ -184,7 +253,6 @@ def cmd_record(
             raise click.exceptions.Exit(code=1)
         identity = await run_sync(authorized_source)
         settlement = RecordingSettlement(finalize_recording_requests)
-        recorder: Recorder | None = None
 
         def prepare_room() -> None:
             if not source_registry.available(identity.platform):
@@ -197,28 +265,11 @@ def cmd_record(
                     raise SourceUnavailable("直播间授权已撤回，未开始新的录制")
                 if room_source(room, db) != identity:
                     raise SourceUnavailable("直播来源已改变，未开始新的录制")
-                # 只同步流水线读到的自动化配置，保留房间原有开关。
-                if pipeline_enabled:
-                    room.auto_analyze = True
-                    if produce:
-                        room.auto_render = True
-                    db.add(room)
-
-        def settle_session(session_id: int) -> None:
-            with get_session() as db:
-                execution = intents.load_execution(db, session_id)
-            if execution is not None and not execution.settled:
-                settle_exited_recording(execution, finalize_recording_requests)
-
-        async def finish_recording() -> None:
-            await settlement.stop()
-            if recorder is not None and recorder.session_id is not None:
-                await run_sync(partial(settle_session, recorder.session_id))
 
         shutdown_event.clear()
         services = [
             Service("plugins", plugin_manager.start, plugin_manager.stop),
-            Service("recording_settlement", settlement.start, finish_recording, settlement.request_stop),
+            Service("recording_settlement", settlement.start, settlement.stop, settlement.request_stop),
             Service("recording_configuration", partial(run_sync, prepare_room)),
         ]
         if pipeline_enabled:
@@ -237,25 +288,15 @@ def cmd_record(
             if pipeline_enabled:
                 from app.pipeline.orchestrator import make_pipeline_callback
 
-                # 传入房间主键，让回调读取刚同步的自动化配置；否则
-                # room_id=None 会按 auto_analyze=False 跳过任务登记。
                 on_segment = make_pipeline_callback(produce=produce, room_id=db_id)
                 extra = " + 自动切片/文案" if produce else ""
                 console.print(f"[cyan]已启用实时分析流水线(转写 + 高光评分{extra})。[/cyan]")
 
             async def _on_end(session_id: int) -> None:
-                """会话结束:上传模块关闭时弹出切片目录。"""
+                """仅登记收尾请求，等待队列结束后再展示目录。"""
                 from app.web.services.rooms import queue_recording_end
 
                 await run_sync(partial(queue_recording_end, session_id))
-                from app.core.osutil import open_path
-                from app.core.paths import clips_dir
-
-                if await run_sync(settings_store.upload_active):
-                    return
-                path = str(clips_dir())
-                console.print(f"[green]本场录制已结束。切片处理结果可在此目录查看:[/green] {path}")
-                await run_sync(partial(open_path, path))
 
             recorder = Recorder(
                 source_room=identity,
@@ -263,14 +304,28 @@ def cmd_record(
                 on_segment=on_segment,
                 on_end=_on_end,
                 final_analysis=pipeline_enabled,
+                cli_produce=produce if pipeline_enabled else None,
             )
-            loop = asyncio.get_running_loop()
-            try:
-                loop.add_signal_handler(signal.SIGINT, recorder.stop)
-            except NotImplementedError:
-                pass  # Windows 下 asyncio.run 的取消进入 Recorder finally 完成收尾。
             console.print(f"开始录制 {identity.platform}:{identity.source_id}（按 Ctrl+C 停止）", markup=False)
-            await recorder.run()
+            try:
+                await _record_until_stopped(recorder)
+            finally:
+                await settlement.stop()
+                if recorder.session_id is not None:
+                    await _settle_session(recorder.session_id, settings.worker_shutdown_timeout_seconds)
+            if recorder.session_id is None:
+                return
+            if pipeline_enabled and not await _drain_pipeline(
+                recorder.session_id, settings.asr_inference_max_timeout_s
+            ):
+                return
+            if not await run_sync(settings_store.upload_active):
+                from app.core.osutil import open_path
+                from app.core.paths import clips_dir
+
+                path = str(await run_sync(clips_dir))
+                console.print(f"[green]本场录制已结束。切片处理结果可在此目录查看:[/green] {path}")
+                await run_sync(partial(open_path, path))
 
     try:
         try:
@@ -283,7 +338,7 @@ def cmd_record(
         finally:
             ownership.release()
     except KeyboardInterrupt:
-        logger.info("已取消录制并完成收尾")
+        logger.info("已中断等待，未完成的工作保留供下次启动恢复")
     except (click.ClickException, click.exceptions.Exit):
         raise
     except Exception as exc:

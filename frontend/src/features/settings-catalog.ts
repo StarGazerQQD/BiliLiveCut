@@ -84,7 +84,7 @@ export const settingsCatalog = [
       {
         to: "/settings/configuration?group=llm",
         label: "模型预算与转写润色",
-        description: "控制模型调用预算、输出及转写润色策略。",
+        description: "设置模型代理、本地直连主机、调用预算及转写润色策略。",
       },
       {
         to: "/settings/configuration?group=publishing",
@@ -127,6 +127,7 @@ export const settingsCatalog = [
 ] as const;
 
 export function settingsTopic(key: string, group: string) {
+  if (group === "llm" && key.startsWith("llm_proxy_")) return "模型网络设置";
   if (group === "recording") {
     if (/danmaku|collect_danmaku/.test(key)) return "弹幕采集与连接";
     if (/live_|schedule_|room_metadata_/.test(key)) return "开播守候与预约";

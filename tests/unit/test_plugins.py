@@ -217,6 +217,64 @@ class Plugin(BasePlugin):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reexport", [False, True])
+@pytest.mark.parametrize("bytecode", [False, True])
+async def test_nested_plugin_imports_preserve_stdlib_and_reject_bytecode(
+    temp_db: None, tmp_path: Path, bytecode: bool, reexport: bool
+) -> None:
+    import py_compile
+    import sys
+
+    root = _write_plugin(tmp_path)
+    src = root / ("src.v1" if reexport else "src")
+    src.mkdir()
+    if reexport:
+        (src / "__init__.py").write_text("from .main import Plugin\n", encoding="utf-8")
+    manifest = root / "plugin.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    data["entrypoint"] = f"{src.name}/main.py:Plugin"
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    for name in ("logging", "http"):
+        (root / f"{name}.py").write_text("raise AssertionError('shadowed')", encoding="utf-8")
+    (root / "helper.py").write_text("VALUE = 'root'", encoding="utf-8")
+    helper = src / "helper.py"
+    helper.write_text("VALUE = 'nested'", encoding="utf-8")
+    if bytecode:
+        py_compile.compile(str(helper), cfile=str(helper.with_suffix(".pyc")), doraise=True)
+        helper.unlink()
+    (src / "main.py").write_text(
+        """from app.plugins import BasePlugin
+import logging, http.client
+import helper as absolute
+from pathlib import Path
+Path(__file__).with_name('loaded').touch(exist_ok=False)
+class Plugin(BasePlugin):
+    def on_enable(self, context):
+        from . import helper
+        from . import main
+        assert main.Plugin is type(self)
+        from .. import helper as parent
+        assert parent is absolute and parent.VALUE == 'root'
+        assert helper.VALUE == 'nested'
+""",
+        encoding="utf-8",
+    )
+    finders = sys.meta_path.copy()
+    manager = PluginManager(tmp_path)
+    await manager.start()
+    try:
+        if bytecode:
+            with pytest.raises(PluginStateError):
+                await manager.set_enabled("demo", True)
+        else:
+            await manager.set_enabled("demo", True)
+    finally:
+        await manager.stop()
+    assert sys.meta_path == finders
+    assert not any(name.startswith("_bililivecut_plugin_demo") for name in sys.modules)
+
+
+@pytest.mark.asyncio
 async def test_lazy_redirected_subpackage_never_executes(temp_db: None, tmp_path: Path) -> None:
     import os
     import sys

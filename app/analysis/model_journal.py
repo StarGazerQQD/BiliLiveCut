@@ -44,6 +44,7 @@ class ModelOperationState(BaseModel):
     empty_used: bool = False
     protocols: list[tuple[str, str, ModelProtocol]] = Field(default_factory=list)
     transport_retries: list[tuple[str, str, str]] = Field(default_factory=list)
+    unreachable: list[tuple[str, str, str]] = Field(default_factory=list, max_length=32)
 
 
 class ModelRequestRecord(BaseModel):
@@ -160,6 +161,7 @@ class ModelRequestJournal:
         empty: bool,
         protocols: dict[tuple[str, str], ModelProtocol],
         transport_retries: set[tuple[str, str, str]],
+        unreachable: set[tuple[str, str, str]],
     ) -> None:
         """原子保存一次性许可；回执和结束记录不经过当前领取身份检查。"""
         if self._state is None:
@@ -172,6 +174,7 @@ class ModelRequestJournal:
                 "empty_used": empty,
                 "protocols": [(provider, model, protocol) for (provider, model), protocol in sorted(protocols.items())],
                 "transport_retries": sorted(transport_retries),
+                "unreachable": sorted(unreachable),
             }
         )
         with self._write() as db:

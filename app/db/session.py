@@ -23,9 +23,11 @@ from uuid import uuid4
 from loguru import logger
 from sqlalchemy import event
 from sqlalchemy.engine import URL, Connection, Engine, make_url
+from sqlalchemy.pool import SingletonThreadPool
 from sqlmodel import Session, create_engine
 
 from app.core.config import settings
+from app.db.sqlite_path import is_file_uri
 from app.db.telemetry import install_database_telemetry, observe_session_telemetry
 
 
@@ -33,7 +35,7 @@ def _prepare_sqlite_directory(url: URL) -> None:
     """只为普通文件数据库创建目录，保留驱动对 URI 和内存库的解释。"""
     if url.get_backend_name() != "sqlite" or not url.database or url.database == ":memory:":
         return
-    if url.database.startswith("file:") and str(url.query.get("uri", "")).lower() in {"true", "yes", "1", "on"}:
+    if is_file_uri(url):
         return
     Path(url.database).parent.mkdir(parents=True, exist_ok=True)
 
@@ -44,7 +46,14 @@ _prepare_sqlite_directory(_db_url)
 # echo=False 避免污染日志;connect_args 仅对 SQLite 生效。
 # timeout:遇到锁时等待秒数,缓解多任务(录制+分析+Web)并发写的 "database is locked"。
 _connect_args = {"check_same_thread": False, "timeout": 30} if _db_url.get_backend_name() == "sqlite" else {}
-engine = create_engine(_db_url, echo=False, connect_args=_connect_args)
+engine = create_engine(
+    _db_url,
+    echo=False,
+    connect_args=_connect_args,
+    poolclass=SingletonThreadPool
+    if _db_url.get_backend_name() == "sqlite" and _db_url.query.get("mode") == "memory"
+    else None,
+)
 install_database_telemetry(engine)
 _initialization_lock = RLock()
 _database_log_lock = RLock()
@@ -66,6 +75,8 @@ if _db_url.get_backend_name() == "sqlite":
         cursor.execute("PRAGMA busy_timeout=30000")
         cursor.execute("PRAGMA synchronous=NORMAL")
         cursor.execute("PRAGMA foreign_keys=ON")
+        # REPLACE 删除旧行时也需触发全文索引清理。
+        cursor.execute("PRAGMA recursive_triggers=ON")
         cursor.close()
 
     @event.listens_for(engine, "savepoint")

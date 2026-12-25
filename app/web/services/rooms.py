@@ -465,14 +465,18 @@ class RecorderManager:
             from app.analysis.room_config import load_room_config, merge_room_config
 
             if schedule_id is not None:
+                from app.recording.schedules import schedule_expired
+
                 scheduled = db.get(RecordingSchedule, schedule_id)
+                checked_at = datetime.now(UTC)
                 if (
                     scheduled is None
                     or scheduled.room_id != db_id
                     or not scheduled.enabled
                     or scheduled.triggered
                     or not room.schedule_enabled
-                    or scheduled.scheduled_at.replace(tzinfo=UTC) > datetime.now(UTC)
+                    or scheduled.scheduled_at.replace(tzinfo=UTC) > checked_at
+                    or schedule_expired(scheduled, checked_at)
                 ):
                     return False
                 if load_room_config(room).get("recording_wait_for_next_live"):

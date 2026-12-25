@@ -43,11 +43,21 @@ def _assets(view: NarrativeView) -> tuple[str, str, list[tuple[str, str, bool]]]
     if (
         dispatcher.get_backend() == "Rust"
         and 0 <= view.frames < 2**64
-        and all(0 <= c.start < 2**64 and 0 <= c.end < 2**64 for c in view.cues)
-    ):
-        return dispatcher.require_native_backend().render_shotcut_project_assets(
-            [(c.kind, c.start, c.end, c.text) for c in view.cues], view.frames, FPS
+        and all(
+            c.kind in {"subtitle", "interaction", "cut"} and 0 <= c.start < 2**64 and 0 <= c.end < 2**64
+            for c in view.cues
         )
+    ):
+        try:
+            return dispatcher.require_native_backend().render_shotcut_project_assets(
+                [(c.kind, c.start, c.end, c.text) for c in view.cues], view.frames, FPS
+            )
+        except UnicodeEncodeError:
+            return _reference_assets(view)
+    return _reference_assets(view)
+
+
+def _reference_assets(view: NarrativeView) -> tuple[str, str, list[tuple[str, str, bool]]]:
     return (
         _subtitles(view.cues, view.frames, interaction=False),
         _subtitles(view.cues, view.frames, interaction=True),
@@ -179,7 +189,9 @@ def export_project(view: NarrativeView, paths: dict[int, Path]) -> bytes:
     out = io.BytesIO()
     with ZipFile(out, "w", compression=ZIP_DEFLATED) as archive:
         _write_project(archive, root, marks, markers)
-        archive.writestr("subtitles.srt", subtitles)
-        archive.writestr("danmaku.srt", danmaku)
-        archive.writestr("timeline.json", json.dumps(view.model_dump(mode="json"), ensure_ascii=False, indent=2))
+        archive.writestr("subtitles.srt", re.sub(r"[\ud800-\udfff]", "�", subtitles))
+        archive.writestr("danmaku.srt", re.sub(r"[\ud800-\udfff]", "�", danmaku))
+        # JSON 可无损保留孤立代理码点的转义形式，避免影响其他正常字符。
+        timeline = json.dumps(view.model_dump(), ensure_ascii=False, indent=2)
+        archive.writestr("timeline.json", timeline.encode("utf-8", "backslashreplace"))
     return out.getvalue()

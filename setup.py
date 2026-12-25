@@ -39,6 +39,18 @@ class ReleaseSdist(sdist):
         module.write_text("".join(f"{key} = {value!r}\n" for key, value in identity.items()), encoding="utf-8")
 
 
+def _prune_skipped_extensions(build_lib: str) -> None:
+    """只清理本次独立构建输出，禁止经目录链接误删源码或其他目录中的扩展。"""
+    root = Path(__file__).resolve().parent
+    output = Path(build_lib).resolve()
+    destination = output / "app" / "accelerators"
+    if destination.resolve() != destination or destination == root / "app" / "accelerators":
+        raise RuntimeError("原生扩展构建目录不能覆盖源码或重定向")
+    if destination.is_dir():
+        native = runpy.run_path(str(root / "tools" / "native" / "build_rust.py"))
+        native["prune_stale_native_artifacts"](destination, keep_names=set())
+
+
 class FrontendBuildPy(build_py):
     """普通 wheel 从锁定源码构建 UI；editable 安装保留独立开发流程。"""
 
@@ -53,6 +65,8 @@ class FrontendBuildPy(build_py):
         if web_output.exists():
             shutil.rmtree(web_output)
         super().run()
+        if _skip_extensions or _skip_rust:
+            _prune_skipped_extensions(self.build_lib)
         npm = shutil.which("npm")
         if npm is None:
             raise RuntimeError("构建 wheel 需要 Node.js 24 与 npm；安装和运行已构建的 wheel 不需要 Node.js")
@@ -91,15 +105,19 @@ class NativeBuildExt(build_ext):
     def run(self) -> None:
         """执行 setuptools 扩展构建，并在启用原生扩展时同步构建统一 Rust 模块。"""
         super().run()
-        if not _skip_extensions:
+        if _skip_extensions or _skip_rust:
+            if not (self.inplace or self.editable_mode):
+                _prune_skipped_extensions(self.build_lib)
+        else:
             self._build_rust_extension()
 
     def _build_rust_extension(self) -> None:
         """在 PEP 517 / build_ext 入口同步编译当前解释器 ABI 的 Rust 扩展。"""
-        if os.environ.get("BLC_SKIP_RUST_EXTENSION", "").strip().lower() in ("1", "true", "yes"):
-            return
         repo_root = Path(__file__).resolve().parent
         rust_script = repo_root / "tools" / "native" / "build_rust.py"
+        isolated = not (self.inplace or self.editable_mode)
+        if isolated:
+            _prune_skipped_extensions(self.build_lib)
         if not rust_script.is_file():
             return
         namespace = runpy.run_path(str(rust_script))
@@ -112,11 +130,12 @@ class NativeBuildExt(build_ext):
             return
         output_root = repo_root if self.inplace or self.editable_mode else Path(self.build_lib)
         destination = output_root / "app" / "accelerators"
-        if not build_rust_fn(destination):
+        if not build_rust_fn(destination, prune_stale=isolated):
             raise RuntimeError("Rust 原生加速扩展构建失败")
 
 
 _skip_extensions = os.environ.get("BLC_SKIP_C_EXTENSIONS", "").strip().lower() in ("1", "true", "yes")
+_skip_rust = os.environ.get("BLC_SKIP_RUST_EXTENSION", "").strip().lower() in ("1", "true", "yes")
 
 setup(
     distclass=NativeDistribution,

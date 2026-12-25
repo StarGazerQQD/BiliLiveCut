@@ -181,6 +181,8 @@ async def compare(db: sqlite3.Connection, route: LLMProvider, limit: int, rates:
 
     from app.analysis import llm
     from app.analysis.cloud_evidence import can_receive_frames
+    from app.core.config import settings
+    from app.core.model_network import model_proxy
     from app.models.capacity import output_arguments, output_budget
 
     # 先确认所有视觉输入可用，避免在色卡生成失败前已产生文本请求费用。
@@ -198,12 +200,13 @@ async def compare(db: sqlite3.Connection, route: LLMProvider, limit: int, rates:
                     route.authorize()
                 if llm._daily_budget() > 0 and llm._today_spend() >= llm._daily_budget():
                     raise ValueError("已达应用每日预算，停止评测。")
+                proxy = model_proxy(route.base_url, settings)
                 if not reserve(db, label, digest, limit):
                     continue
                 report: dict[str, object] = {"model": route.model, "started": datetime.now(UTC).isoformat()}
                 try:
                     raw = await llm._fetch_structured_response(
-                        route, messages, response_format, output, 45, llm._low_reasoning_options(route) or None
+                        route, messages, response_format, output, 45, llm._low_reasoning_options(route) or None, proxy
                     )
                 except APIStatusError as exc:
                     report["http_status"] = exc.status_code

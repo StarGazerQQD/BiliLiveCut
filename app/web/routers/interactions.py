@@ -16,7 +16,7 @@ from app.analysis.history_search import (
 )
 from app.analysis.interaction_evidence import EventKind
 from app.analysis.interaction_graph import Edge, Relation, history, link, review, suggest
-from app.analysis.interaction_index import EventPage, IndexState, list_events, lookup, refresh
+from app.analysis.interaction_index import EventPage, IndexState, InvalidEventQuery, list_events, lookup, refresh
 from app.analysis.knowledge import KnowledgeConflict
 from app.db.session import get_session
 from app.recording.source_location import SourceLocation
@@ -159,6 +159,8 @@ def events(
     with get_session() as db:
         try:
             return list_events(db, sid, q, kind, offset, limit)
+        except InvalidEventQuery as exc:
+            raise HTTPException(422, str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(404, "场次不存在") from exc
 

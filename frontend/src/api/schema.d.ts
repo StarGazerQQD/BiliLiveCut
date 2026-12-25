@@ -3273,6 +3273,147 @@ export interface components {
             session_id: number;
         };
         /**
+         * AsrBackendMetrics
+         * @description 按引擎统计语音识别的请求和时延。
+         */
+        AsrBackendMetrics: {
+            /** Avg Duration */
+            avg_duration: number;
+            /** Calls */
+            calls: number;
+            /** Failure Rate */
+            failure_rate: number;
+            /** Failures */
+            failures: number;
+            /** P50 Duration */
+            p50_duration: number;
+            /** P95 Duration */
+            p95_duration: number;
+            /** Successes */
+            successes: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * AsrMetricsResponse
+         * @description 语音识别监控快照。
+         */
+        AsrMetricsResponse: {
+            /** Backends */
+            backends: {
+                [key: string]: components["schemas"]["AsrBackendMetrics"];
+            };
+            /** Fallback Count */
+            fallback_count: number;
+            /** Oom Count */
+            oom_count: number;
+            review: components["schemas"]["AsrReviewMetrics"];
+            /** Rtf Avg */
+            rtf_avg: number;
+            /** Rtf P95 */
+            rtf_p95: number;
+            /** Rtf Samples */
+            rtf_samples: number;
+            /** Timings */
+            timings: {
+                [key: string]: components["schemas"]["AsrTiming"];
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * AsrModelInfo
+         * @description 语音模型的运行进程、设备和使用状态。
+         */
+        AsrModelInfo: {
+            /** Active Users */
+            active_users?: number | null;
+            /** Device */
+            device?: string | null;
+            /** Gpu Memory Mb */
+            gpu_memory_mb?: number | null;
+            /** Is Loaded */
+            is_loaded?: boolean | null;
+            /** Keep Loaded */
+            keep_loaded?: boolean | null;
+            /** Key */
+            key?: string | null;
+            /** Last Used At */
+            last_used_at?: number | null;
+            /** Load Duration */
+            load_duration?: number | null;
+            /** Loaded At */
+            loaded_at?: number | null;
+            /** Model Id */
+            model_id: string;
+            /** Pid */
+            pid: number | null;
+            /** Revision */
+            revision?: string | null;
+            /** Stage */
+            stage: string;
+            /** Task */
+            task: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * AsrModelsResponse
+         * @description 当前由子进程报告的语音模型。
+         */
+        AsrModelsResponse: {
+            /** Models */
+            models: components["schemas"]["AsrModelInfo"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * AsrReviewMetrics
+         * @description 语音复核的执行与采用情况。
+         */
+        AsrReviewMetrics: {
+            /** Adopted Review */
+            adopted_review: number;
+            /** Adoption Rate */
+            adoption_rate: number;
+            /** Failed */
+            failed: number;
+            /** Kept Base */
+            kept_base: number;
+            /** Manual Needed */
+            manual_needed: number;
+            /** Succeeded */
+            succeeded: number;
+            /** Text Modified */
+            text_modified: number;
+            /** Trigger Rate */
+            trigger_rate: number;
+            /** Triggered */
+            triggered: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * AsrTiming
+         * @description 语音处理阶段的耗时与中断统计。
+         */
+        AsrTiming: {
+            /** Completed */
+            completed: number;
+            /** Interrupted */
+            interrupted: number;
+            /** Last Seconds */
+            last_seconds: number;
+            /** Samples */
+            samples: number;
+            /** Total Seconds */
+            total_seconds: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * AssImportResponse
          * @description 导入 ASS 字幕模板文件响应。
          */
@@ -3848,6 +3989,10 @@ export interface components {
                 [key: string]: number;
             };
             saved?: components["schemas"]["JsonValue"];
+            /** Schema */
+            schema?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
             /**
              * Scope
              * @default global
@@ -4823,7 +4968,7 @@ export interface components {
         };
         /**
          * ImportRecord
-         * @description 版本化导入清单；session_id 与全部分析输入同事务提交。
+         * @description 版本化导入清单，session_id 与全部分析输入在同一事务中公开。
          */
         ImportRecord: {
             /** Comment Count */
@@ -6311,10 +6456,49 @@ export interface components {
             candidate: {
                 [key: string]: unknown;
             };
+            /** Danmaku Buckets */
+            danmaku_buckets: {
+                [key: string]: components["schemas"]["JsonValue"];
+            }[];
+            /** Danmaku Explain */
+            danmaku_explain: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            /** Danmaku Window */
+            danmaku_window: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            editorial: components["schemas"]["EditorialPresentation"] | null;
+            /** Existing Clips */
+            existing_clips: {
+                [key: string]: components["schemas"]["JsonValue"];
+            }[];
+            /** Features */
+            features: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
             /** Media Url */
             media_url?: string | null;
+            /** Next Candidates */
+            next_candidates: {
+                [key: string]: components["schemas"]["JsonValue"];
+            }[];
+            /** Prev Candidates */
+            prev_candidates: {
+                [key: string]: components["schemas"]["JsonValue"];
+            }[];
             /** Preview Url */
             preview_url?: string | null;
+            /** Score Breakdown */
+            score_breakdown: {
+                [key: string]: components["schemas"]["JsonValue"];
+            }[];
+            source: components["schemas"]["SessionSource"];
+            source_location: components["schemas"]["SourceLocation"] | null;
+            /** Transcript */
+            transcript: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
             /** Viewer */
             viewer: {
                 [key: string]: unknown;
@@ -6343,6 +6527,10 @@ export interface components {
          * @description 审片动作（领取、释放、草稿、边界调整、撤销、提交、重渲染）响应。
          */
         ReviewMutationResponse: {
+            /** Adjusted End Ts */
+            adjusted_end_ts?: string | null;
+            /** Adjusted Start Ts */
+            adjusted_start_ts?: string | null;
             /** Boundary */
             boundary?: {
                 [key: string]: unknown;
@@ -6357,11 +6545,27 @@ export interface components {
             draft?: {
                 [key: string]: unknown;
             } | null;
+            /** Duration S */
+            duration_s?: number | null;
+            /** End Ts */
+            end_ts?: string | null;
+            /** Event Id */
+            event_id?: number | null;
             job?: components["schemas"]["WebJobItem"] | null;
+            /** Reason */
+            reason?: string | null;
             /** Released */
             released?: boolean | null;
+            /** Review Status */
+            review_status?: string | null;
+            /** Start Ts */
+            start_ts?: string | null;
             /** Status */
             status?: string | null;
+            /** Undone */
+            undone?: string | null;
+            /** Version */
+            version?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -6370,6 +6574,10 @@ export interface components {
          * @description 人工审片队列分页响应。
          */
         ReviewQueueResponse: {
+            /** Actor */
+            actor: string;
+            /** Blind Mode */
+            blind_mode: boolean;
             /** Counts */
             counts?: {
                 [key: string]: number;
@@ -6383,6 +6591,12 @@ export interface components {
             items: {
                 [key: string]: unknown;
             }[];
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            /** Role */
+            role: string;
             /** Total */
             total: number;
         } & {
@@ -9670,7 +9884,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["AsrMetricsResponse"];
                 };
             };
         };
@@ -9690,7 +9904,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["AsrModelsResponse"];
                 };
             };
         };

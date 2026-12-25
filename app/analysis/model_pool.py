@@ -119,7 +119,7 @@ class ModelPool:
         configured_timeout = process_settings().asr_model_idle_unload_seconds
         budget = resource_governor.current_budget(sync_native=False)
         eco_active = budget.effective_profile == "eco"
-        if budget.idle_model_unload_cap_s is not None:
+        if eco_active:
             cap = int(budget.idle_model_unload_cap_s)
             timeout = min(configured_timeout, cap) if configured_timeout > 0 else cap
         else:

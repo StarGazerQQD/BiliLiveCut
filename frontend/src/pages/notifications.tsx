@@ -109,6 +109,25 @@ const larkFields: FieldSpec[] = [
   },
 ];
 
+function pendingChanges(fields: Row[], changes: Row): Row {
+  return Object.fromEntries(
+    Object.entries(changes).filter(([key, value]) => {
+      const field = fields.find((item) => item.key === key);
+      if (!field) return true;
+      if (field.secret)
+        return value === null ? Boolean(field.configured) : value !== "";
+      if (
+        typeof field.value === "number" &&
+        typeof value === "string" &&
+        value.trim()
+      ) {
+        return Number(value) !== field.value;
+      }
+      return value !== field.value;
+    }),
+  );
+}
+
 export default function NotificationsPage() {
   const configuration = useApi("/api/settings/configuration", false);
   const status = useApi("/api/settings/notifications/email", 10000);
@@ -160,18 +179,31 @@ export default function NotificationsPage() {
     ) {
       setError("未能读取新版本，已保留草稿，请重试。");
     } else {
-      draft.update({ revision, changes });
+      const remaining = pendingChanges(rows(obj(result.data).fields), changes);
+      if (Object.keys(remaining).length)
+        draft.update({ revision, changes: remaining });
+      else draft.reset();
       setConflict(false);
       setError("");
-      toast.info("已读取最新配置并保留草稿，请核对修改后再保存");
+      toast.info(
+        Object.keys(remaining).length
+          ? "已读取最新配置并保留草稿，请核对修改后再保存"
+          : "已读取最新配置，没有待保存的修改",
+      );
     }
     setBusy("");
   }
   function change(key: string, value: unknown) {
     setError("");
+    const remaining = pendingChanges(fields, { ...changes, [key]: value });
+    if (!Object.keys(remaining).length) {
+      draft.reset();
+      setConflict(false);
+      return;
+    }
     draft.update({
       revision: draft.dirty ? draft.value.revision : view.revision,
-      changes: { ...changes, [key]: value },
+      changes: remaining,
     });
   }
   async function act(

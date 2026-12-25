@@ -2,7 +2,8 @@
 
 使用方式和参数以当前指南为准；历史更新描述当时行为，不作为旧配置或数据库可迁移的承诺。
 
-- [v0.2.1-Alpha 当前版本更新](../../CHANGELOG.md#v021-alpha)
+- [v0.2.1.1-Alpha 当前版本更新](../../CHANGELOG.md#v0211-alpha)
+- [v0.2.1-Alpha 更新回顾](../../CHANGELOG.md#v021-alpha)
 - [v0.2.0.4-Alpha 更新回顾](../changelog/CHANGELOG_PRE_0.2.0.md#v0204-alpha)
 - [v0.2.0.3-Alpha 更新回顾](../changelog/CHANGELOG_PRE_0.2.0.md#v0203-alpha)
 - [v0.2.0.2-Alpha 更新及安全修复](../changelog/CHANGELOG_PRE_0.2.0.md#v0202-alpha)
@@ -10,6 +11,10 @@
 - [第三方模型声明](../../packaging/portable/licenses/THIRD_PARTY_NOTICES.md)：模型与依赖的许可边界。
 
 项目采用 MIT License，第三方组件和模型分别适用自己的许可证。原生内核的第三方来源见[重复检测参考](../reference/repeat-cpu-kernel.md#第三方来源)。
+
+## v0.2.1.1-Alpha
+
+升级前请停机并备份数据。便携版会显示依赖安装耗时，并在数据库迁移有进展时延长等待。本版还修复断流后尾片时间重叠、录播导入长时间占用写锁和投稿状态冲突。需要通过系统代理访问远程模型时，参阅[模型连接与业务路由](../guide/configuration.md#模型连接与业务路由)。[查看本版完整更新](../../CHANGELOG.md#v0211-alpha)
 
 ## v0.2.1-Alpha
 

@@ -14,10 +14,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
-from collections.abc import Callable
-from contextlib import AbstractContextManager, ExitStack, closing, nullcontext
+import time
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, closing, contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -28,6 +31,39 @@ from sqlalchemy import DateTime, inspect
 from sqlalchemy.engine import URL, Connection, make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Field, Session, SQLModel, create_engine
+
+from app.db.sqlite_path import sqlite_file
+from config.service_restart import STARTUP_PROGRESS_ENV, mark_startup_progress
+
+_startup_marker: ContextVar[Path | None] = ContextVar("schema_startup", default=None)
+
+
+@contextmanager
+def _sqlite_progress(raw: sqlite3.Connection, stage: str) -> Iterator[Callable[[], int]]:
+    """仅凭实际执行的 SQLite 指令或备份页通知监管者，不用定时器掩盖停滞。"""
+    path = _startup_marker.get()
+    started = time.monotonic()
+    next_update = started
+    next_log = started + 10
+
+    def pulse() -> int:
+        nonlocal next_update, next_log
+        now = time.monotonic()
+        if path and now >= next_update:
+            mark_startup_progress(path)
+            next_update = now + 5
+            if now >= next_log:
+                logger.bind(_skip_db=True).info("数据库{}仍在进行，已用 {:.0f} 秒", stage, now - started)
+                next_log = now + 10
+        return 0
+
+    if path:
+        raw.set_progress_handler(pulse, 100_000)
+    try:
+        yield pulse
+    finally:
+        if path:
+            raw.set_progress_handler(None, 0)
 
 
 def _get_engine():
@@ -137,10 +173,21 @@ def _snapshot_database(conn: Connection, path: Path, destination: Path) -> None:
             candidate.touch(mode=0o600, exist_ok=False)
             uri = path.resolve().as_uri() + "?mode=ro"
             with closing(sqlite3.connect(uri, uri=True)) as source, closing(sqlite3.connect(candidate)) as backup:
-                source.backup(backup)
-                backup.execute("PRAGMA journal_mode=DELETE")
-                if backup.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                    raise RuntimeError("数据库备份完整性校验失败，已停止升级")
+                with _sqlite_progress(backup, "备份及校验") as pulse:
+                    fewest_remaining: int | None = None
+
+                    def copied(status: int, remaining: int, total: int) -> None:
+                        nonlocal fewest_remaining
+                        if status in (sqlite3.SQLITE_OK, sqlite3.SQLITE_DONE) and (
+                            fewest_remaining is None or remaining < fewest_remaining
+                        ):
+                            fewest_remaining = remaining
+                            pulse()
+
+                    source.backup(backup, pages=1024, progress=copied)
+                    backup.execute("PRAGMA journal_mode=DELETE")
+                    if backup.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                        raise RuntimeError("数据库备份完整性校验失败，已停止升级")
             if destination.exists() or destination.is_symlink():
                 raise FileExistsError(destination)
             candidate.rename(destination)
@@ -149,50 +196,58 @@ def _snapshot_database(conn: Connection, path: Path, destination: Path) -> None:
     logger.info("数据库升级前已生成并校验快照: {}", destination)
 
 
-def _upgrade_legacy_indexes() -> None:
-    """在同一写事务内升级旧 v7 的网感和全文索引。"""
-    revisions = {
-        "danmaku": (("trg_fts_danmaku_ai", "trg_fts_danmaku_au", "trg_fts_danmaku_ad"), _INDEX_DANMAKU),
-        "interaction_event": (
-            ("trg_fts_interaction_events_ai", "trg_fts_interaction_events_au", "trg_fts_interaction_events_ad"),
-            _INDEX_INTERACTIONS,
+_FTS_REVISIONS = {
+    "danmaku": (("trg_fts_danmaku_ai", "trg_fts_danmaku_au", "trg_fts_danmaku_ad"), _INDEX_DANMAKU),
+    "interaction_event": (
+        ("trg_fts_interaction_events_ai", "trg_fts_interaction_events_au", "trg_fts_interaction_events_ad"),
+        _INDEX_INTERACTIONS,
+    ),
+    "knowledge": (
+        ("trg_fts_knowledge_ai", "trg_fts_knowledge_au", "trg_fts_knowledge_ad"),
+        _INDEX_KNOWLEDGE,
+    ),
+    "transcript": (
+        (
+            "trg_fts_transcripts_ai",
+            "trg_fts_transcripts_au",
+            "trg_fts_transcripts_ad",
+            "trg_fts_segments_ai",
+            "trg_fts_segments_au",
+            "trg_fts_segments_ad",
         ),
-        "knowledge": (
-            ("trg_fts_knowledge_ai", "trg_fts_knowledge_au", "trg_fts_knowledge_ad"),
-            _INDEX_KNOWLEDGE,
-        ),
-        "transcript": (
-            (
-                "trg_fts_transcripts_ai",
-                "trg_fts_transcripts_au",
-                "trg_fts_transcripts_ad",
-                "trg_fts_segments_ai",
-                "trg_fts_segments_au",
-                "trg_fts_segments_ad",
-            ),
-            _INDEX_TRANSCRIPTS,
-        ),
+        _INDEX_TRANSCRIPTS,
+    ),
+}
+
+
+def _installed_fts(conn: Connection) -> set[str] | None:
+    if not _has_fts_map(conn):
+        return None
+    # SQLite 写入 sqlite_master 时移除 IF NOT EXISTS，触发器正文与建库语句一致。
+    expected = {
+        sql.replace("CREATE TRIGGER IF NOT EXISTS ", "CREATE TRIGGER ", 1)
+        for sql in _fts_statements()
+        if sql.startswith("CREATE TRIGGER ")
+    }
+    return {
+        name
+        for name, sql in conn.exec_driver_sql("SELECT name, sql FROM sqlite_master WHERE type='trigger'")
+        if sql in expected
     }
 
-    def installed(conn: Connection) -> set[str] | None:
-        if not _has_fts_map(conn):
-            return None
-        return {
-            name
-            for name, sql in conn.exec_driver_sql("SELECT name, sql FROM sqlite_master WHERE type='trigger'")
-            if _FTS_MAP in sql
-            and (name not in {"trg_fts_knowledge_ai", "trg_fts_knowledge_au"} or _INDEX_KNOWLEDGE in sql)
-        }
 
-    def complete(names: set[str] | None) -> bool:
-        return names is not None and all(names.issuperset(required) for required, _ in revisions.values())
+def _complete_fts(names: set[str] | None) -> bool:
+    return names is not None and all(names.issuperset(required) for required, _ in _FTS_REVISIONS.values())
 
-    with logger.contextualize(_skip_db=True), _get_engine().connect() as conn:
-        names = installed(conn)
-        if complete(names) and ("content_hash",) in _unique_keys(conn, "trend_items"):
+
+def _upgrade_legacy_indexes() -> None:
+    """在同一写事务内升级旧 v7 的网感和全文索引。"""
+    with logger.contextualize(_skip_db=True), _schema_connection(None) as conn:
+        names = _installed_fts(conn)
+        if _complete_fts(names) and ("content_hash",) in _unique_keys(conn, "trend_items"):
             return
         conn.exec_driver_sql("BEGIN IMMEDIATE")
-        names = installed(conn)
+        names = _installed_fts(conn)
         needs_trend = ("content_hash",) not in _unique_keys(conn, "trend_items")
         if needs_trend and not validate_schema(conn, allow_legacy_trend_index=True):
             raise RuntimeError("等待写锁期间数据库状态已改变，已停止升级")
@@ -207,26 +262,25 @@ def _upgrade_legacy_indexes() -> None:
             conn.exec_driver_sql(f"CREATE TABLE {_MAP_DEFINITION}")
             # 旧库首次升级统一回填，避免逐个分区扫描全库。
             conn.exec_driver_sql(f"DELETE FROM {FTS5_VIRTUAL_TABLE}")
-            for _, insert in revisions.values():
+            for _, insert in _FTS_REVISIONS.values():
                 conn.exec_driver_sql(insert)
             conn.exec_driver_sql(_MAP_ROWS)
-        for kind, (required, insert) in revisions.items():
+        for kind, (required, insert) in _FTS_REVISIONS.items():
             if names is not None and names.issuperset(required):
                 continue
             for trigger in required:
                 conn.exec_driver_sql(f"DROP TRIGGER IF EXISTS {trigger}")
             if names is not None:
                 _rebuild_fts_partition(conn, kind, insert)
-        if not complete(names):
+        if not _complete_fts(names):
             ensure_fts5_schema(conn)
-        if needs_trend and not validate_schema(conn):
-            raise RuntimeError("网感资料库升级后校验失败，已停止升级")
+        if not validate_schema(conn):
+            raise RuntimeError("网感资料库或全文索引升级后校验失败，已停止升级")
         conn.commit()
 
 
-def ensure_fts5_schema(conn: object) -> None:
-    """创建持久化 FTS5 trigram 全文索引与实时同步触发器（覆盖转写、弹幕、互动事件与知识库）。"""
-    statements = (
+def _fts_statements() -> tuple[str, ...]:
+    return (
         f"""CREATE VIRTUAL TABLE IF NOT EXISTS {FTS5_VIRTUAL_TABLE} USING fts5(
                 doc_type UNINDEXED,
                 source_key UNINDEXED,
@@ -325,7 +379,11 @@ def ensure_fts5_schema(conn: object) -> None:
                 {_delete_fts("knowledge", "old.key")}
             END""",
     )
-    for sql in statements:
+
+
+def ensure_fts5_schema(conn: object) -> None:
+    """创建持久化 FTS5 trigram 全文索引与实时同步触发器（覆盖转写、弹幕、互动事件与知识库）。"""
+    for sql in _fts_statements():
         _exec_raw_sql(conn, sql)
 
 
@@ -415,9 +473,15 @@ def _compute_model_schema_fingerprint() -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _schema_connection(connection: Connection | None) -> AbstractContextManager[Connection]:
+@contextmanager
+def _schema_connection(connection: Connection | None) -> Iterator[Connection]:
     """迁移校验复用未提交的连接，普通诊断自行管理连接。"""
-    return nullcontext(connection) if connection is not None else _get_engine().connect()
+    if connection is not None:
+        yield connection
+        return
+    with _get_engine().connect() as conn:
+        with _sqlite_progress(conn.connection.driver_connection, "结构校验或迁移"):
+            yield conn
 
 
 def compute_actual_schema_fingerprint(connection: Connection | None = None) -> str:
@@ -651,7 +715,7 @@ def validate_schema(connection: Connection | None = None, *, allow_legacy_trend_
 
         # 8. 验证实际数据库与当前模型具有完全一致的表和列
         actual_fp = compute_actual_schema_fingerprint(connection)
-        ok, msg = _verify_actual_structure(connection)
+        ok, msg = _verify_actual_structure(connection, allow_legacy_fts=allow_legacy_trend_index)
         if not ok:
             logger.error("实际数据库结构不匹配: {}", msg)
             return False
@@ -692,11 +756,28 @@ def assure_schema() -> None:
 
     :raises RuntimeError: Schema 不兼容时。
     """
-    db_path = _db_path()
-    db_exists = db_path.exists()
+    marker = os.environ.pop(STARTUP_PROGRESS_ENV, None)
+    token = _startup_marker.set(Path(marker) if marker else None)
+    try:
+        _assure_schema()
+    finally:
+        _startup_marker.reset(token)
+
+
+def _assure_schema() -> None:
+    db_path = sqlite_file(_get_engine().url)
+    if db_path is None:
+        with _schema_connection(None) as conn:
+            db_exists = (
+                conn.exec_driver_sql("SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 1").first()
+                is not None
+            )
+    else:
+        db_exists = db_path.exists()
+    label = db_path or ":memory:"
 
     if not db_exists:
-        logger.info("数据库不存在, 创建新 Schema: {}", db_path)
+        logger.info("数据库不存在, 创建新 Schema: {}", label)
         with Session(_get_engine()) as db:
             try:
                 create_schema(db)
@@ -707,14 +788,14 @@ def assure_schema() -> None:
         # 创建后立即校验
         if not validate_schema():
             raise RuntimeError(
-                f"新创建的数据库 Schema 校验失败。请停止服务并保留数据库和日志以供排查。\n数据库路径: {db_path}"
+                f"新创建的数据库 Schema 校验失败。请停止服务并保留数据库和日志以供排查。\n数据库路径: {label}"
             )
-        logger.info("数据库创建并校验成功: {}", db_path)
+        logger.info("数据库创建并校验成功: {}", label)
         return
 
     from app.db.library_identity import media_library_id
 
-    if _stored_version() == 6 and _can_incrementally_migrate_v6(db_path):
+    if db_path is not None and _stored_version() == 6 and _can_incrementally_migrate_v6(db_path):
         try:
             migrate_schema_incremental(db_path)
         except _MigrationSourceChanged:
@@ -731,7 +812,7 @@ def assure_schema() -> None:
             "\n\n不兼容的数据库格式不会自动迁移、删除或覆盖。"
             "\n请停止服务并备份数据库及关联媒体，在副本上核查受支持的转换方案；"
             "也可显式配置独立的新数据库路径。不要改写版本或指纹绕过校验。"
-            f"\n\n数据库路径:\n{db_path}\n"
+            f"\n\n数据库路径:\n{label}\n"
         )
     with Session(_get_engine()) as db:
         media_library_id(db, create=True)
@@ -743,10 +824,10 @@ def assure_schema() -> None:
 
 def _db_path() -> Path:
     """获取数据库文件路径。"""
-    url = make_url(_get_settings().database_url)
-    if url.get_backend_name() == "sqlite" and url.database:
-        return Path(url.database)
-    return Path("storage/blc.db")
+    path = sqlite_file(_get_engine().url)
+    if path is None:
+        raise RuntimeError("内存数据库没有可用于备份或迁移的文件")
+    return path
 
 
 def _app_version_str() -> str:
@@ -868,7 +949,9 @@ def _has_fts_map(conn: Connection) -> bool:
     return True
 
 
-def _verify_actual_structure(connection: Connection | None = None) -> tuple[bool, str]:
+def _verify_actual_structure(
+    connection: Connection | None = None, *, allow_legacy_fts: bool = False
+) -> tuple[bool, str]:
     """验证实际数据库与当前模型具有完全一致的表和列。
 
     从 SQLModel metadata 获取预期结构, 与 PRAGMA 读取的实际结构比较。
@@ -888,7 +971,9 @@ def _verify_actual_structure(connection: Connection | None = None) -> tuple[bool
             raw_actual_tables = {row[0] for row in tables}
             if FTS5_VIRTUAL_TABLE not in raw_actual_tables:
                 return False, f"缺少全文索引虚拟表: {FTS5_VIRTUAL_TABLE}"
-            _has_fts_map(conn)
+            installed = _installed_fts(conn)
+            if not allow_legacy_fts and not _complete_fts(installed):
+                return False, "全文索引映射表缺失" if installed is None else "全文索引触发器缺失或定义不符"
             actual_tables = raw_actual_tables - _MANAGED_FTS_TABLES
 
         # 检查预期表都存在
@@ -1074,10 +1159,8 @@ def _v6_structure_error(conn: Connection) -> str | None:
 
 def _can_incrementally_migrate_v6(db_path: Path, connection: Connection | None = None) -> bool:
     """检查本地文件身份、v6 元数据、迁移目标表和 SQLite 完整性。"""
-    url = _get_engine().url
-    if url.get_backend_name() != "sqlite" or not url.database or url.database == ":memory:":
-        return False
-    if not db_path.is_file() or db_path.is_symlink() or not db_path.samefile(url.database):
+    path = sqlite_file(_get_engine().url)
+    if path is None or not db_path.is_file() or db_path.is_symlink() or not db_path.samefile(path):
         return False
     try:
         with _schema_connection(connection) as conn:
@@ -1269,7 +1352,7 @@ def migrate_schema_incremental(
         f"{target_path.stem}_migrate_v6_to_v{CURRENT_SCHEMA_VERSION}_{uuid4().hex[:8]}.bak"
     )
     # 迁移及校验的诊断照常发往文件和控制台，避免异步写回尚未通过校验的库。
-    with logger.contextualize(_skip_db=True), _get_engine().connect() as conn:
+    with logger.contextualize(_skip_db=True), _schema_connection(None) as conn:
         # 在第一条 DDL 前显式开启写事务，读者仍可使用原库，无需替换打开的文件。
         conn.exec_driver_sql("BEGIN IMMEDIATE")
         if not _can_incrementally_migrate_v6(target_path, conn):

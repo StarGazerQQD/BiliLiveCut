@@ -21,6 +21,17 @@ def test_word_index_distinguishes_touching_and_contained_words() -> None:
         assert index.overlap(1.0, 1.0) == [1]
         assert index.uncovered(1.0, 2.0, "a\x1c b") is None
         assert index.uncovered(1.0, 2.0, "a") == [1, 2]
+        assert index.uncovered(1.0, 2.0, "a\ud800b") == [1, 2]
+        assert index.uncovered(4.0, 5.0, "\udfff") == []
+
+
+def test_surrogates_keep_receipt_identity_and_review_row_order() -> None:
+    from app.accelerators.dispatcher import archive_receipts, review_second_runs
+
+    paid = ("gift", "42", "user", "礼物\ud801", "2026")
+    unknown = ("gift", "", "user", "礼物\ud801", "2026")
+    assert archive_receipts([paid, unknown, paid, unknown]) == [(0, 2), (1, 1), (3, 1)]
+    assert list(review_second_runs(["2026-01-01 00:00:00", "\ud801"])) == [(0, 1), (1, 1)]
 
 
 def test_token_join_and_decoded_validation() -> None:
@@ -33,6 +44,25 @@ def test_token_join_and_decoded_validation() -> None:
     ]:
         with pytest.raises(ValueError, match="第 0 项"):
             extract_transcript_window("", None, start_s=0, end_s=3, duration_s=3, decoded_words=bad)
+
+
+def test_partial_window_keeps_crossing_word_when_neighbor_also_contains_it() -> None:
+    result = ASRTranscriptResult(
+        text="甲乙丙",
+        segments=[
+            ASRSegmentResult(
+                i, i + 1, token, words=[Word(token, left, right)], metadata={"timestamp_source": "provider"}
+            )
+            for i, (token, left, right) in enumerate([("甲", 0.3, 1.1), ("乙", 1.2, 1.8), ("丙", 2.1, 2.8)])
+        ],
+    )
+    timing, words = asr_timing(result, "full_segment", 0, 3)
+    spans = stored_sentences(json.dumps({"asr_timing": timing}))
+    window = extract_transcript_window(
+        result.text, json.dumps(words), start_s=0, end_s=2, duration_s=3, sentences=spans, whole_words_only=True
+    )
+    assert window.precise and window.text == "甲乙"
+    assert window.words == words[:2] and not window.sentences
 
 
 def test_window_coordinates_and_provider_only_sentence_evidence() -> None:

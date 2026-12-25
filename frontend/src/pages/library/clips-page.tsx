@@ -194,7 +194,7 @@ export function ClipsPage() {
                             <FormDialog
                               id={`manual-upload-${clip.id}`}
                               title="确认手动投稿结果"
-                              description="仅在已完成平台投稿并核对结果后确认。"
+                              description="请等上传作业结束并核对平台结果。确认远程投稿时必须填写稿件号。"
                               trigger={
                                 <Button size="sm" variant="ghost">
                                   已手动投稿

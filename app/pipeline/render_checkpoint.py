@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session, select
 
 from app.analysis.editorial_review_sources import media_file_identity
+from app.clipping import approved_sources
 from app.clipping.core import probe_media
 from app.clipping.danmaku import render_danmaku_rows
 from app.clipping.drafts import _snapshot
@@ -18,6 +19,7 @@ from app.clipping.models import ClipOptions
 from app.clipping.subtitles import default_template
 from app.clipping.title_cards import title_card_inputs
 from app.core.paths import resolve_storage_path
+from app.db.cleanup_index import enqueue_cleanup
 from app.db.entities import (
     AppSetting,
     ClipVariant,
@@ -133,19 +135,29 @@ def _render_inputs(db: Session, task: SegmentTask, options: ClipOptions) -> dict
     }
     if options.remove_silence:
         # 旧成片只裁音频，不能复用到音画共用时间窗的渲染任务。
-        data["silence_trim_version"] = 2
+        data["silence_trim_version"] = 3
     if options.subtitle and segments:
-        data["transcripts"] = [
-            _snapshot(row)
-            for row in db.exec(
-                select(Transcript)
-                .where(Transcript.segment_id.in_([row.id for row in segments]))
-                .order_by(Transcript.segment_id)
-            ).all()
-        ]
+        data["subtitle_spacing_version"] = 2
+        snapshot = approved_sources.for_render(db, event, start, end)
+        if snapshot is not None:
+            rows = approved_sources.subtitle_rows(db, list(segments), snapshot)
+            data["approved_revisions"] = snapshot.revisions
+            data["transcripts"] = [
+                (segment_id, row.final_text, row.words_json, row.auxiliary_json)
+                for segment_id, row in sorted(rows.items())
+            ]
+        else:
+            data["transcripts"] = [
+                _snapshot(row)
+                for row in db.exec(
+                    select(Transcript)
+                    .where(Transcript.segment_id.in_([row.id for row in segments]))
+                    .order_by(Transcript.segment_id)
+                ).all()
+            ]
         subtitle_template = default_template(db)
         if subtitle_template is not None:
-            data["subtitle_format"] = "ass-v1"
+            data["subtitle_format"] = "ass-vertical-v2" if options.vertical else "ass-v1"
         data["subtitle_template"] = _snapshot(subtitle_template) if subtitle_template is not None else None
     if options.danmaku and options.danmaku_opacity > 0:
         lag, rows = render_danmaku_rows(
@@ -250,4 +262,5 @@ def save_checkpoint(
         cover=cover.facts if cover else None,
     )
     db.add(AppSetting(key=record.key, value=record.model_dump_json(), updated_at=datetime.now(UTC)))
+    enqueue_cleanup(db, record.key)
     return record

@@ -143,6 +143,44 @@ def test_governed_onnx_session_falls_back_to_cpu_when_hw_provider_fails(monkeypa
     assert "CPUExecutionProvider" in session.get_providers()
 
 
+@pytest.mark.parametrize("provider", ["DmlExecutionProvider", "CPUExecutionProvider"])
+def test_vad_serializes_only_the_active_directml_session(monkeypatch: MonkeyPatch, provider: str) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    import onnxruntime as ort
+
+    entered = Event()
+    overlap = Event()
+    release = Event()
+    original = ort.InferenceSession.run
+
+    def run(session: ort.InferenceSession, outputs: list[str], inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
+        if entered.is_set():
+            overlap.set()
+        entered.set()
+        assert release.wait(5)
+        return original(session, outputs, inputs)
+
+    monkeypatch.setattr(vad, "_session_cache", {})
+    monkeypatch.setattr(ort.InferenceSession, "get_providers", lambda _: [provider])
+    monkeypatch.setattr(ort.InferenceSession, "run", run)
+    model = vad._load_model(device="cpu")
+    assert isinstance(model.session, vad._DirectMLSession) == (provider == "DmlExecutionProvider")
+    samples = np.zeros(16000, dtype=np.float32)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(vad.speech_spans, samples, device="cpu")
+        try:
+            assert entered.wait(5)
+            second = executor.submit(vad.speech_spans, samples, device="cpu")
+            assert overlap.wait(2 if provider == "CPUExecutionProvider" else 0.3) == (
+                provider == "CPUExecutionProvider"
+            )
+        finally:
+            release.set()
+        assert first.result() == second.result() == []
+
+
 def test_silero_sequence_matches_sdk_across_blocks_and_partial_frames(tmp_path: Path) -> None:
     from silero_vad.sequence_vad import get_speech_timestamps_sequence
 

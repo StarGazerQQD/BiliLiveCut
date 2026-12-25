@@ -92,6 +92,27 @@ def test_dense_estimated_subtitles_do_not_overlap_or_extend_past_clip(temp_db: N
     ]
 
 
+def test_vertical_ass_uses_output_canvas_without_modifying_template(temp_db: None, tmp_path: Path) -> None:
+    from app.clipping.core import _write_subtitles
+
+    segment = RawSegment(id=7, session_id=1, seq=0, file_path="segment.ts", duration_s=3)
+    with get_session() as db:
+        db.add(SubtitleTemplate(name="layout", is_default=True, play_res_x=1280, play_res_y=720))
+        db.add(
+            Transcript(
+                segment_id=7,
+                final_text="Hello world",
+                words_json=json.dumps([{"w": "Hello", "start": 0, "end": 1}, {"w": "world", "start": 1, "end": 2}]),
+            )
+        )
+    for vertical, width, height in ((True, 1080, 1920), (False, 1280, 720)):
+        path = _write_subtitles(tmp_path, [segment], 0, 3, None, vertical=vertical)
+        assert path is not None and path.suffix == ".ass"
+        text = path.read_text(encoding="utf-8")
+        assert f"PlayResX: {width}" in text and f"PlayResY: {height}" in text
+        assert "Hello world" in text
+
+
 def test_text_only_transcript_does_not_guess_subtitles_for_a_partial_window(temp_db: None) -> None:
     segment = RawSegment(id=7, session_id=1, seq=6, file_path="segment.ts", duration_s=12)
     with get_session() as db:

@@ -449,7 +449,8 @@ pub fn audio_peak_offsets(
     if size == 0 || limit <= 0 {
         return Ok(Vec::new());
     }
-    if r_vec[..size].iter().any(|v| !v.is_finite()) {
+    // NaN 时间不满足排序比较器的传递性，在释放 GIL 前交给参考实现。
+    if r_vec[..size].iter().any(|v| !v.is_finite()) || t_vec[..size].iter().any(|v| v.is_nan()) {
         let fb = py.import("app.accelerators.python_fallback.speedups_round2")?;
         return fb
             .call_method1(
@@ -586,6 +587,10 @@ pub fn robust_relative_uplift(
     if current <= baseline {
         return Ok(0.0);
     }
+    uplift_from_stats(current, baseline, mad)
+}
+
+pub(crate) fn uplift_from_stats(current: f64, baseline: f64, mad: f64) -> PyResult<f64> {
     let scale = py_max(1e-3, baseline.abs() * 0.10);
     let denom = baseline + scale;
     if denom == 0.0 {
@@ -767,7 +772,17 @@ fn compute_subtitle_rows(words: Vec<SubtitleRow>, options: SubtitleOptions) -> V
     let last_text = words.iter().rposition(|row| !row.2.is_empty());
     for (index, (start, end, text)) in words.into_iter().enumerate() {
         let length = text.chars().count() as isize;
-        if !current.2.is_empty() && (count + length > options.max_chars || start - current.1 >= gap)
+        let separate = current
+            .2
+            .as_bytes()
+            .last()
+            .is_some_and(u8::is_ascii_alphanumeric)
+            && text
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric);
+        if !current.2.is_empty()
+            && (count + length + separate as isize > options.max_chars || start - current.1 >= gap)
         {
             emit(
                 current,
@@ -777,6 +792,10 @@ fn compute_subtitle_rows(words: Vec<SubtitleRow>, options: SubtitleOptions) -> V
             count = length;
         } else {
             current.1 = end;
+            if separate {
+                current.2.push(' ');
+                count += 1;
+            }
             current.2.push_str(&text);
             count += length;
         }

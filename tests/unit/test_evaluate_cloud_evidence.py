@@ -69,6 +69,21 @@ def test_missing_encoder_stops_vision_before_any_request(
         assert summary(db)["reserved_requests"] == 0
 
 
+def test_invalid_proxy_stops_evaluation_before_reservation(temp_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core import model_network
+
+    config = catalog(base_url="https://api.deepseek.com")
+    config.routes[0].model = "deepseek-pro"
+    save_model_configuration(config)
+    route = active_providers("analysis")[0]
+    monkeypatch.setattr(model_network, "system_proxies", lambda: {"https": "socks4://localhost:7777"})
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE requests(label TEXT PRIMARY KEY,digest TEXT,result TEXT)")
+        with pytest.raises(model_network.ModelProxyError, match="代理"):
+            asyncio.run(compare(db, route, 8, None))
+        assert summary(db)["reserved_requests"] == 0
+
+
 def test_real_sdk_benchmark_records_grounding_and_failed_requests_once(
     temp_db: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

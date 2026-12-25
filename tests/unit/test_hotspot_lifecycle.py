@@ -351,7 +351,8 @@ def test_empty_followup_confirms_event_and_saves_diverse_danmaku(temp_db: None) 
         event_end,
         text="主播说明周六晚上挑战新模式",
     )
-    receive_ts = event_start + timedelta(seconds=10, milliseconds=7500)
+    # 只有同一写事务内尚未提交的延迟记录能把这批弹幕计入热点。
+    receive_ts = event_end + timedelta(seconds=5)
     messages = ["???"] * 8 + ["666"] * 7 + ["主播说明周六晚上挑战新模式"] * 3 + ["这波节目效果太好笑了"] * 2
     with get_session() as db:
         add_danmaku_evidence(db, session_id, _START, segment_end)
@@ -364,6 +365,9 @@ def test_empty_followup_confirms_event_and_saves_diverse_danmaku(temp_db: None) 
             observed_through=event_end,
             config=_CONFIG,
         )
+        db.flush()
+        first = db.exec(select(HotspotEvent).where(HotspotEvent.event_key == "confirm:event")).one()
+        assert json.loads(first.representative_danmaku_json)
     with get_session() as db:
         reconcile_hotspot_events(
             db,

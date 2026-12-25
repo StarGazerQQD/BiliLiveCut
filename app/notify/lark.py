@@ -64,11 +64,14 @@ def send_lark(title: str, text: str) -> bool:
                     "uuid": str(uuid4()),
                 },
             )
-            response.raise_for_status()
-            result = response.json()
+            if response.status_code not in (400, 401):
+                response.raise_for_status()
+                result = response.json()
+            else:
+                result = None
             if not isinstance(result, dict) or result.get("code") != 0:
                 with _token_lock:
-                    if _cached_token and _cached_token[0] == fingerprint:
+                    if _cached_token and _cached_token[:2] == (fingerprint, token):
                         _cached_token = None
                 logger.warning("飞书消息未送达，请检查机器人权限、接收对象及应用发布状态")
                 return False

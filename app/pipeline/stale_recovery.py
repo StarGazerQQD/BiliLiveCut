@@ -344,6 +344,21 @@ def recover_pending_clips() -> int:
     return recovered
 
 
+def _active_publications(db: Session) -> set[int]:
+    """写锁内核对本进程实际在执行的发布，避免心跳迟到时提前释放。"""
+    from app.pipeline.lifecycle import _WORKER_ID, execution_active
+
+    rows = db.exec(
+        select(SegmentTask.id, SegmentTask.lease_token, SegmentTask.clip_id).where(
+            SegmentTask.stage == TaskStatus.PUBLISHING,
+            SegmentTask.claimed_by == _WORKER_ID,
+            SegmentTask.clip_id.is_not(None),
+            SegmentTask.lease_token.is_not(None),
+        )
+    )
+    return {clip for task, token, clip in rows if token and execution_active(task, token)}
+
+
 def recover_stale_upload_attempts() -> int:
     """恢复过期尝试：未发出的 PREPARED 可重试，IN_PROGRESS 需核对。
 
@@ -370,7 +385,10 @@ def recover_stale_upload_attempts() -> int:
         ).all()
 
         recovered = 0
+        active = _active_publications(db) if stale_attempts else set()
         for upload_task, attempt in stale_attempts:
+            if attempt.clip_id in active:
+                continue
             if upload_task is not None and upload_task.clip_id != attempt.clip_id:
                 logger.error("投稿尝试关联冲突，保留超时现场 attempt_id={} task_id={}", attempt.id, upload_task.id)
                 continue
@@ -516,7 +534,10 @@ def sync_segment_task_from_attempt() -> int:
                 ),
             )
         ).all()
+        active = _active_publications(db) if attempts else set()
         for clip, upload, attempt in attempts:
+            if attempt.clip_id in active:
+                continue
             if clip is None or upload is None or upload.clip_id != attempt.clip_id:
                 logger.warning("发布回执关联不一致，跳过恢复 attempt_id={} clip_id={}", attempt.id, attempt.clip_id)
                 continue

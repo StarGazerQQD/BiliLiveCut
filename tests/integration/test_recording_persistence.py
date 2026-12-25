@@ -74,6 +74,44 @@ async def test_live_segments_use_csv_clock_across_rescan_and_reconnect(runtime: 
         writer.close()
 
 
+@pytest.mark.parametrize("recover", [False, True])
+@pytest.mark.parametrize("delay", [-5, 20])
+async def test_unlisted_tail_respects_committed_end_and_real_gaps(
+    runtime: RuntimeSource, video: Path, recover: bool, delay: int
+) -> None:
+    room_id, sid, _, writer = await seed_execution()
+    directory = session_raw_dir(sid)
+    prefix = "part000_0123456789ab_"
+    first, tail = [directory / f"{prefix}{index:05d}.ts" for index in range(2)]
+    end = datetime(2026, 1, 1, tzinfo=UTC)
+    listing = directory / f"{prefix}segments.csv"
+    try:
+        for path, offset in ((first, 0), (tail, delay)):
+            path.write_bytes(video.read_bytes())
+            os.utime(path, (end.timestamp() + offset,) * 2)
+        listing.write_text(f"{first.name},0,1\n", encoding="utf-8")
+        with get_session() as db:
+            intents.adopt_attempt(db, sid, directory, prefix, listing)
+            recorder = Recorder(room_source(db.get(LiveRoom, room_id)), room_id)
+        if not recover:
+            recorder._session_id = sid
+            await recorder._scan_orphan_segments(listing, directory, prefix=prefix)
+            await recorder._scan_orphan_segments(listing, directory, prefix=prefix)
+    finally:
+        writer.close()
+    if recover:
+        assert recover_pending_recordings(rooms.finalize_recording_requests) == [sid]
+    with get_session() as db:
+        rows = db.exec(select(RawSegment).order_by(RawSegment.seq)).all()
+        assert len(rows) == 2
+        if delay < 0:
+            assert rows[1].start_ts == rows[0].end_ts
+            assert SegmentCoverage(sid, rows, end).renderable_range(rows[0]) == (rows[0].start_ts, rows[1].end_ts)
+        else:
+            assert rows[1].start_ts > rows[0].end_ts
+            assert rows[1].end_ts - rows[0].end_ts == timedelta(seconds=delay)
+
+
 async def test_settlement_requires_last_writer_exit_and_preserves_only_adopted_media(
     runtime: RuntimeSource,
     video: Path,
@@ -546,11 +584,47 @@ async def test_schedule_preserved_when_shutdown_or_pause_during_probe(runtime: R
         await manager.stop_all()
 
 
-@pytest.mark.parametrize("deleted", [False, True])
+async def test_schedule_expiry_and_temporary_source_failure(
+    runtime: RuntimeSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.db.entities import SystemLog
+    from app.plugins.live_source import SourceRateLimited
+    from app.recording.schedule_runner import ScheduleRunner
+    from app.recording.schedules import get_due_schedules
+
+    room = await register_room("123", True, "external")
+    with get_session() as db:
+        saved = db.get(LiveRoom, room.id)
+        saved.schedule_enabled = True
+        db.add(saved)
+        for recurrence, hours in (("", 24), ("daily", 25), ("weekly", 48), ("", 23)):
+            db.add(
+                RecordingSchedule(
+                    room_id=room.id, scheduled_at=datetime.now(UTC) - timedelta(hours=hours), recurrent=recurrence
+                )
+            )
+    assert sorted(item["recurrent"] for item in get_due_schedules()) == ["", "daily", "weekly"]
+    manager = rooms.RecorderManager()
+
+    async def unavailable(*args: object, **kwargs: object) -> None:
+        raise SourceRateLimited(retry_after=2)
+
+    monkeypatch.setattr(manager, "start", unavailable)
+    notices: list[str] = []
+    await ScheduleRunner(manager, notices.append).run_due()
+    assert not notices
+    with get_session() as db:
+        rows = db.exec(select(RecordingSchedule).order_by(RecordingSchedule.id)).all()
+        assert [row.enabled for row in rows] == [False, True, True, True]
+        assert not any(row.triggered for row in rows)
+        assert "过期" in db.exec(select(SystemLog).where(SystemLog.module == "schedule")).one().message
+
+
+@pytest.mark.parametrize("change", ["disable", "delete", "expire"])
 async def test_schedule_revoked_during_metadata_does_not_start_or_notify(
     runtime: RuntimeSource,
     monkeypatch: pytest.MonkeyPatch,
-    deleted: bool,
+    change: str,
 ) -> None:
     from app.recording.schedule_runner import ScheduleRunner
 
@@ -574,8 +648,11 @@ async def test_schedule_revoked_during_metadata_does_not_start_or_notify(
         await asyncio.wait_for(runtime.requested.wait(), 3)
         with get_session() as db:
             schedule = db.get(RecordingSchedule, schedule_id)
-            if deleted:
+            if change == "delete":
                 db.delete(schedule)
+            elif change == "expire":
+                schedule.scheduled_at = datetime.now(UTC) - timedelta(days=1)
+                db.add(schedule)
             else:
                 schedule.enabled = False
                 db.add(schedule)
@@ -584,7 +661,7 @@ async def test_schedule_revoked_during_metadata_does_not_start_or_notify(
         assert not notices and not manager.is_running(room.id)
         with get_session() as db:
             assert intents.load_intent(db, room.id) is None
-            if not deleted:
+            if change != "delete":
                 assert not db.get(RecordingSchedule, schedule_id).triggered
     finally:
         runtime.info_gate.set()

@@ -59,6 +59,9 @@ const common = new Set(
   ),
 );
 for (const key of [
+  "llm_proxy_mode",
+  "llm_proxy_url",
+  "llm_proxy_bypass_hosts",
   "asr_remote_route_id",
   "storage_raw_dir",
   "storage_danmaku_dir",

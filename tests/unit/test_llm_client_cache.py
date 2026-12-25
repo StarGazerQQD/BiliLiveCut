@@ -50,6 +50,7 @@ def clients(monkeypatch: MonkeyPatch) -> list[FakeClient]:
     module.APITimeoutError = APITimeoutError
     monkeypatch.setitem(sys.modules, "openai", module)
     monkeypatch.setattr(llm, "_client_cache", {})
+    monkeypatch.setattr(llm, "_client_proxies", {})
     monkeypatch.setattr(llm, "_client_active", {})
     monkeypatch.setattr(llm, "_retired_clients", {})
     return created
@@ -88,6 +89,17 @@ def test_replaces_changed_credentials_or_endpoint_and_closes_idle_connection(
     assert list(llm._client_cache) == [(changed.id, changed.base_url)]
 
 
+def test_system_proxy_change_retires_cached_client(clients: list[FakeClient], monkeypatch: MonkeyPatch) -> None:
+    from app.core import model_network
+
+    provider = LLMProvider("remote", "test", "https://example.invalid", "test-key", "test")
+    first = llm._get_client(provider)
+    monkeypatch.setattr(model_network, "system_proxies", lambda: {"https": "http://127.0.0.1:8123"})
+    replacement = llm._get_client(provider)
+    assert first is not replacement and clients[0].close_count == 1
+    assert llm._get_client(provider) is replacement
+
+
 def test_providers_with_identical_credentials_keep_independent_connections(clients: list[FakeClient]) -> None:
     provider = LLMProvider("first", "test", "https://example.invalid", "samehead-old", "test")
     first = llm._get_client(provider)
@@ -117,7 +129,7 @@ def test_failed_replacement_keeps_existing_connection(clients: list[FakeClient],
 
 
 def test_rotation_waits_for_last_active_request_even_when_it_fails(
-    clients: list[FakeClient], monkeypatch: MonkeyPatch
+    clients: list[FakeClient], monkeypatch: MonkeyPatch, temp_db: None
 ) -> None:
     provider = LLMProvider("active", "test", "https://example.invalid", "samehead-old", "test")
     entered = {name: Event() for name in ("success", "failure")}

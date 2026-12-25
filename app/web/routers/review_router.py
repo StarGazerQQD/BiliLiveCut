@@ -1202,16 +1202,14 @@ def _prepare_rerender(candidate_id: int, request: Request) -> tuple[int, datetim
 @review_router.get("/api/{candidate_id}/preview")
 def get_review_preview(candidate_id: int) -> MediaFileResponse:
     """返回候选的按需渲染预览，不要求候选已批准或已出片。"""
-    from app.db.entities import HighlightCandidate, HighlightEvent
+    from app.db.entities import HighlightCandidate
     from app.db.session import get_session
 
     with get_session() as db:
         candidate = db.get(HighlightCandidate, candidate_id)
         if candidate is None:
             raise HTTPException(status_code=404, detail="候选不存在")
-        event = db.exec(_sql_select(HighlightEvent).where(HighlightEvent.candidate_id == candidate_id)).first()
-        if event is None:
-            raise HTTPException(status_code=409, detail="候选数据不完整：缺少审核事件，请重新分析本场直播")
+        event = _require_event(db, candidate)
         start_ts = event.adjusted_start_ts or candidate.start_ts
         end_ts = event.adjusted_end_ts or candidate.end_ts
 
@@ -1255,16 +1253,14 @@ def _read_waveform(candidate_id: int, resolution: int, clip_id: int | None) -> d
 
     from app.accelerators.dispatcher import pcm16_waveform_peaks
     from app.core.resource_governor import ffmpeg_thread_args
-    from app.db.entities import HighlightCandidate, HighlightEvent
+    from app.db.entities import HighlightCandidate
     from app.db.session import get_session
 
     with get_session() as db:
         c = db.get(HighlightCandidate, candidate_id)
         if c is None:
             raise HTTPException(status_code=404, detail="候选不存在")
-        event = db.exec(_sql_select(HighlightEvent).where(HighlightEvent.candidate_id == candidate_id)).first()
-        if event is None:
-            raise HTTPException(status_code=409, detail="候选数据不完整：缺少审核事件，请重新分析本场直播")
+        event = _require_event(db, c)
         start_ts = event.adjusted_start_ts or c.start_ts
         end_ts = event.adjusted_end_ts or c.end_ts
 

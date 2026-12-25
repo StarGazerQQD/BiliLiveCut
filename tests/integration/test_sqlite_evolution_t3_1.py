@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -182,6 +183,7 @@ def test_v6_invalid_reference_preserves_original_records(temp_db: None, damage: 
 
 def test_incremental_migration_v6_to_v7_migrates_blobs_backfills_fts_and_preserves_settings(
     temp_db: None,
+    monkeypatch: MonkeyPatch,
 ) -> None:
     now_dt = datetime(2026, 10, 1, 12, 0, 0, tzinfo=UTC)
     with get_session() as db:
@@ -266,7 +268,13 @@ def test_incremental_migration_v6_to_v7_migrates_blobs_backfills_fts_and_preserv
             conn.execute("INSERT INTO app_settings(key, value, updated_at) VALUES(?, ?, CURRENT_TIMESTAMP)", (k, v))
 
     # 执行启动自动增量升级 v6 -> v7
-    init_db()
+    from config.service_restart import STARTUP_PROGRESS_ENV, startup_marker
+
+    with startup_marker() as marker:
+        monkeypatch.setenv(STARTUP_PROGRESS_ENV, str(marker))
+        os.utime(marker, (1, 1))
+        init_db()
+        assert marker.stat().st_mtime > 1
     assert validate_schema() is True
     backups = list(db_path.parent.glob("*_migrate_v6_to_v7_*.bak"))
     assert len(backups) == 1
@@ -629,7 +637,9 @@ def test_v7_repairs_missing_fts_triggers_and_snapshots_only_before_new_table(tem
         if not has_mapping:
             conn.execute("DROP TABLE fts_doc_rowid")
         conn.execute("UPDATE danmaku SET content='更新弹幕' WHERE id=4")
+    assert not validate_schema()
     init_db()
+    assert validate_schema()
     init_db()
     snapshots = list(path.parent.glob("*_before_fts_map_*.bak"))
     assert len(snapshots) == int(not has_mapping)
@@ -644,6 +654,35 @@ def test_v7_repairs_missing_fts_triggers_and_snapshots_only_before_new_table(tem
         conn.execute("DELETE FROM danmaku")
         assert not conn.execute("SELECT 1 FROM fts_search_index WHERE doc_type='danmaku'").fetchone()
         _assert_fts_mapping(conn)
+
+
+@pytest.mark.parametrize("damage", ["map", "body"])
+def test_strict_fts_check_and_replace_cleanup(temp_db: None, damage: str) -> None:
+    from app.db.session import engine
+
+    with engine.begin() as conn:
+        assert conn.exec_driver_sql("PRAGMA recursive_triggers").scalar_one() == 1
+        if damage == "map":
+            conn.exec_driver_sql("DROP TABLE fts_doc_rowid")
+        else:
+            conn.exec_driver_sql("DROP TRIGGER trg_fts_danmaku_ad")
+            conn.exec_driver_sql(
+                "CREATE TRIGGER trg_fts_danmaku_ad AFTER DELETE ON danmaku BEGIN SELECT 1 FROM fts_doc_rowid; END"
+            )
+    assert not validate_schema()
+    init_db()
+    assert validate_schema()
+    with get_session() as db:
+        db.add(Danmaku(id=7, session_id=1, room_id=1, content="旧内容"))
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT OR REPLACE INTO danmaku (id, session_id, room_id, ts, msg_type, content, value) "
+            "SELECT id, session_id, room_id, ts, msg_type, '新内容', value FROM danmaku WHERE id=7"
+        )
+        assert conn.exec_driver_sql("SELECT body FROM fts_search_index WHERE doc_type='danmaku'").scalars().all() == [
+            "新内容"
+        ]
+        _assert_fts_mapping(conn.connection.driver_connection)
 
 
 def test_failed_mapping_backfill_rolls_back_ddl_and_preserves_snapshot(temp_db: None) -> None:

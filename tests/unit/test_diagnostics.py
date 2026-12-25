@@ -219,7 +219,7 @@ async def test_uvicorn_protocol_errors_remain_safe_after_logging_reconfiguration
     from app.core import logging as log_module
 
     application_logger = logging.getLogger("app.pipeline.diagnostic_regression")
-    names = set(logging.Logger.manager.loggerDict) | {"app", "uvicorn", "uvicorn.error", "uvicorn.access"}
+    names = set(logging.Logger.manager.loggerDict) | {"", "app", "uvicorn", "uvicorn.error", "uvicorn.access"}
     for name in names:
         standard_logger = logging.getLogger(name)
         monkeypatch.setattr(standard_logger, "handlers", list(standard_logger.handlers))
@@ -228,6 +228,8 @@ async def test_uvicorn_protocol_errors_remain_safe_after_logging_reconfiguration
         monkeypatch.setattr(standard_logger, "propagate", standard_logger.propagate)
     monkeypatch.setattr(log_module, "_CONFIGURED", True)
     monkeypatch.setattr(logger._core, "patcher", _safe_record)
+    host_output = io.StringIO()
+    logging.getLogger().addHandler(logging.StreamHandler(host_output))
     log_module.setup_logging()  # CLI 已经初始化过日志。
     uvicorn.Config("app.web.main:app")  # 默认配置重新装入原始错误 handler。
     log_module.setup_logging()  # 应用 lifespan 必须恢复安全通道。
@@ -265,6 +267,7 @@ async def test_uvicorn_protocol_errors_remain_safe_after_logging_reconfiguration
 
     try:
         application_logger.warning("application logger survived reconfiguration")
+        logging.getLogger("thirdparty.transport").warning("root-sanitized token=%s", "private-root-data")
         await cycle.run_asgi(failing_app)
         logging.getLogger("uvicorn.access").info(
             '%s - "%s %s HTTP/%s" %d',
@@ -281,6 +284,8 @@ async def test_uvicorn_protocol_errors_remain_safe_after_logging_reconfiguration
     assert "h11_impl.py" in text and "model.example" in text
     assert "private-" not in text
     assert "application logger survived reconfiguration" in text
+    assert text.count("root-sanitized") == 1
+    assert "root-sanitized" in host_output.getvalue() and "private-root-data" not in host_output.getvalue()
     assert cycle.response_complete and transport.write.called
 
 
@@ -545,7 +550,8 @@ def test_cli_failure_is_safe_and_nonzero() -> None:
     assert "private-" not in result.output
 
 
-def test_doctor_summarizes_broken_database(temp_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("use_uri", [False, True])
+def test_doctor_summarizes_broken_database(temp_db: None, monkeypatch: pytest.MonkeyPatch, use_uri: bool) -> None:
     import click
     import httpx
     from rich.console import Console
@@ -555,6 +561,10 @@ def test_doctor_summarizes_broken_database(temp_db: None, monkeypatch: pytest.Mo
     from app.core.config import settings
     from app.db import schema
 
+    if use_uri:
+        from app.core.config import get_settings
+
+        monkeypatch.setattr(get_settings(), "database_url", f"sqlite:///{schema._db_path().as_uri()}?uri=true")
     Path(settings.storage_root).mkdir(parents=True, exist_ok=True)
     output = io.StringIO()
     monkeypatch.setattr(doctor, "console", Console(file=output, width=240, color_system=None))
@@ -570,6 +580,7 @@ def test_doctor_summarizes_broken_database(temp_db: None, monkeypatch: pytest.Mo
         doctor.cmd_doctor(yes=True)
     assert caught.value.exit_code == 1
     assert "no such table" in output.getvalue() and "存在关键问题需修复" in output.getvalue()
+    assert "数据库 Schema" in output.getvalue() and "尚未创建" not in output.getvalue()
     assert "ASR 设备 primary" not in output.getvalue()
 
 

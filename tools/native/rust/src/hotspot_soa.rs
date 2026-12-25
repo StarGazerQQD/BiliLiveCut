@@ -5,7 +5,7 @@
 //!   在一次 GIL 释放内完成整场全部 tick 的五模态滚动基线、动态权重重归一化与阈值筛选，仅向 Python 返回触发 tick。
 //! - `danmaku_center_weighted_rate`：零拷贝计算高光候选窗口中心分段线性加权弹幕速率。
 
-use crate::numeric_audio::{extract_f64_vec, finite_median_in_place};
+use crate::numeric_audio::{extract_f64_vec, finite_median_in_place, uplift_from_stats};
 use crate::text_stats::NoveltyInput;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -43,32 +43,24 @@ fn clamp01(v: f64) -> f64 {
     }
 }
 
-fn robust_uplift_buf(current: f64, values: &[f64], scratch: &mut Vec<f64>) -> f64 {
+fn robust_uplift_buf(current: f64, values: &[f64], scratch: &mut Vec<f64>) -> PyResult<f64> {
     if !current.is_finite() || values.is_empty() {
-        return 0.0;
+        return Ok(0.0);
     }
     scratch.clear();
     scratch.extend(values.iter().copied().filter(|v| v.is_finite()));
     if scratch.is_empty() {
-        return 0.0;
+        return Ok(0.0);
     }
     let baseline = finite_median_in_place(scratch);
     if current <= baseline {
-        return 0.0;
+        return Ok(0.0);
     }
     for v in scratch.iter_mut() {
         *v = (*v - baseline).abs();
     }
     let mad = finite_median_in_place(scratch);
-    let scale = (baseline.abs() * 0.10).max(1e-3);
-    let ratio_score = ((current + scale) / (baseline + scale)).log2() / 3.0;
-    let relative_score = ((current - baseline) / (baseline.abs() + scale)) / 2.0;
-    let robust_score = if mad <= 1e-9 {
-        0.0
-    } else {
-        ((current - baseline) / (1.4826 * mad)) / 6.0
-    };
-    clamp01(ratio_score.max(relative_score).max(robust_score))
+    uplift_from_stats(current, baseline, mad)
 }
 
 #[inline]
@@ -355,7 +347,7 @@ pub fn detect_hotspot_ticks_soa(
                     for &j in &history_base {
                         hist_buf_1.push(dm_count[j] * scale);
                     }
-                    let c_uplift = robust_uplift_buf(cur_dm_sum, &hist_buf_1, &mut scratch);
+                    let c_uplift = robust_uplift_buf(cur_dm_sum, &hist_buf_1, &mut scratch)?;
 
                     let u_uplift = if user_cur_cnt > 0 {
                         hist_buf_2.clear();
@@ -366,7 +358,7 @@ pub fn detect_hotspot_ticks_soa(
                             }
                         }
                         if hist_buf_2.len() >= min_baseline_buckets {
-                            robust_uplift_buf(user_cur_sum, &hist_buf_2, &mut scratch)
+                            robust_uplift_buf(user_cur_sum, &hist_buf_2, &mut scratch)?
                         } else {
                             0.0
                         }
@@ -422,7 +414,7 @@ pub fn detect_hotspot_ticks_soa(
                     Some(0.0)
                 } else {
                     let current_mean = cur_aud_mean_sum / (cur_aud_mean_cnt as f64);
-                    let u_mean = robust_uplift_buf(current_mean, &hist_buf_1, &mut scratch);
+                    let u_mean = robust_uplift_buf(current_mean, &hist_buf_1, &mut scratch)?;
 
                     let current_peak = (index..cur_end)
                         .map(|i| {
@@ -440,7 +432,7 @@ pub fn detect_hotspot_ticks_soa(
                             hist_buf_1.push(aud_peak[j]);
                         }
                     }
-                    let u_peak = robust_uplift_buf(current_peak, &hist_buf_1, &mut scratch);
+                    let u_peak = robust_uplift_buf(current_peak, &hist_buf_1, &mut scratch)?;
 
                     let current_chg = (index..cur_end)
                         .map(|i| {
@@ -458,7 +450,7 @@ pub fn detect_hotspot_ticks_soa(
                             hist_buf_1.push(aud_chg[j]);
                         }
                     }
-                    let u_chg = robust_uplift_buf(current_chg, &hist_buf_1, &mut scratch);
+                    let u_chg = robust_uplift_buf(current_chg, &hist_buf_1, &mut scratch)?;
 
                     let current_loc = (index..cur_end)
                         .map(|i| {
@@ -476,7 +468,7 @@ pub fn detect_hotspot_ticks_soa(
                             hist_buf_1.push(aud_loc[j]);
                         }
                     }
-                    let u_loc = robust_uplift_buf(current_loc, &hist_buf_1, &mut scratch);
+                    let u_loc = robust_uplift_buf(current_loc, &hist_buf_1, &mut scratch)?;
 
                     let mut sil_sum = 0.0;
                     let mut sil_cnt = 0usize;
@@ -512,7 +504,7 @@ pub fn detect_hotspot_ticks_soa(
             // 3. SenseVoice 模态分
             let mut sv_score: Option<f64> = None;
             for i in index..cur_end {
-                if valid_mask[i] & BIT_SV_INT != 0 {
+                if valid_mask[i] & BIT_SV_INT != 0 && sv_int[i].is_finite() {
                     sv_score = Some(match sv_score {
                         Some(prev) if prev >= sv_int[i] => prev,
                         _ => sv_int[i],
@@ -585,7 +577,7 @@ pub fn detect_hotspot_ticks_soa(
                             hist_buf_1.push(asr_rate[j]);
                         }
                     }
-                    let rate_uplift = robust_uplift_buf(cur_rate, &hist_buf_1, &mut scratch);
+                    let rate_uplift = robust_uplift_buf(cur_rate, &hist_buf_1, &mut scratch)?;
                     Some(clamp01(
                         sem_novelty * 0.25
                             + kw_score * 0.25
@@ -599,7 +591,7 @@ pub fn detect_hotspot_ticks_soa(
             // 5. Trend 模态分
             let mut tr_score: Option<f64> = None;
             for i in index..cur_end {
-                if valid_mask[i] & BIT_TREND != 0 {
+                if valid_mask[i] & BIT_TREND != 0 && trend[i].is_finite() {
                     tr_score = Some(match tr_score {
                         Some(prev) if prev >= trend[i] => prev,
                         _ => trend[i],
@@ -662,10 +654,10 @@ pub fn detect_hotspot_ticks_soa(
 
             index = cur_end;
         }
-        out
+        Ok(out)
     });
 
-    Ok(triggered)
+    triggered
 }
 
 /// 计算高光候选窗口中心分段线性加权弹幕速率。
