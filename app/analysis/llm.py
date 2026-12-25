@@ -494,6 +494,8 @@ def _complete(
     :returns: 模型输出文本。
     """
     check_cancellation()
+    if provider.authorize is not None:
+        provider.authorize()
     with _client_cache_lock:
         client = _get_client(provider)
         _client_active[id(client)] = _client_active.get(id(client), 0) + 1
@@ -1874,6 +1876,9 @@ def call_structured(
                         )
                 elif budget.request_count > previous_count:
                     outputs.append((budget.request_count, attempt))
+                elif attempt.issues and not outputs:
+                    # 所有路由都在发送前失败时保留原因，不把未发出的请求计入预算或覆盖已有草稿。
+                    outputs.append((previous_count, attempt))
                 if last.error is None or last.error in {"unauthorized", "cancelled", "deadline", "evidence_changed"}:
                     return last
                 if _wait_transport_retry(provider, budget, last.retry_after_s):

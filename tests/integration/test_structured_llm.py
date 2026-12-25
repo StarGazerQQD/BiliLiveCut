@@ -830,6 +830,31 @@ def test_unsolicited_compression_is_closed_before_body_decode(
     assert closed.is_set() and budget.attempts[0].error == "invalid_output"
 
 
+def test_proxy_preflight_respects_authorization_and_persists_no_body(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    from app.analysis.model_outputs import read_outputs
+    from app.core import model_network
+    from app.db.session import get_session
+    from app.models.configuration import ModelAuthorizationError
+
+    save_model_configuration(catalog(routes=2))
+    monkeypatch.setattr(model_network, "system_proxies", lambda: {"https": "socks4://private-input:8080"})
+    provider = llm.provs.active_providers("analysis")[0]
+
+    def deny() -> None:
+        raise ModelAuthorizationError("受控拒绝")
+
+    provider.authorize = deny
+    with pytest.raises(ModelAuthorizationError, match="受控拒绝"):
+        llm._complete(provider, "预检", 1024)
+    budget = llm.new_editorial_budget()
+    assert call(budget, output_target=(1, "hotspot", 7)).error == "provider_error"
+    assert budget.request_count == 0 and not budget.attempts
+    with get_session() as db:
+        (row,) = read_outputs(db, 1, "hotspot", 7, 0, 20)
+        assert row.status == "no_body" and row.body is None and row.number == 0
+        assert "代理" in row.issues[0].reason and "private-input" not in row.model_dump_json()
+
+
 def test_invalid_system_proxy_preserves_direct_route_and_skips_accounting(
     temp_db: None, monkeypatch: MonkeyPatch
 ) -> None:
