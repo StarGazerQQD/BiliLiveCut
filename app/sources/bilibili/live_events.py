@@ -19,8 +19,6 @@ class BilibiliLiveEvents(DanmakuConnection):
         for operation, raw in _decode_frame(frame, live_events_only=True):
             if operation != OP_MESSAGE or not isinstance(raw, dict):
                 continue
-            if raw.get("cmd") not in ("LIVE", "PREPARING"):
-                continue
             message = parse_stream_message(raw)
             if isinstance(message, LiveMessage) and message.live_time > 0:
                 await self._emit(RoomSnapshot(status=LiveStatus.LIVE))

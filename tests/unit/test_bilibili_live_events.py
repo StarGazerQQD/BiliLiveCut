@@ -68,6 +68,10 @@ async def test_live_control_channel_ignores_synthetic_live_and_never_saves_messa
         )
     )
     assert [item.status for item in snapshots] == [LiveStatus.LIVE, LiveStatus.OFFLINE]
+    nested = _frame({"data": {"cmd": "LIVE", "live_time": 1700000001}}) + _frame({"cmd": "PREPARING:1"})
+    with_suffix = _frame({"cmd": "LIVE:2", "live_time": 1700000002}) + _frame({"data": {"cmd": "PREPARING:2"}})
+    await client._process_frame(encode_packet(OP_MESSAGE, zlib.compress(nested + with_suffix), protover=2))
+    assert [item.status for item in snapshots] == [LiveStatus.LIVE, LiveStatus.OFFLINE] * 3
 
 
 async def test_real_websocket_delivers_live_bundled_with_auth_reply_and_closes(monkeypatch: pytest.MonkeyPatch) -> None:
