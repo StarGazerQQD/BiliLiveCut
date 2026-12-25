@@ -247,7 +247,7 @@ def _clip_window(
     if not options.remove_silence or duration <= 2:
         return original
     cmd, sound, graph, _ = _clip_input(
-        concat_list, options, None, cancel_check, budget=current_budget(), loglevel="info"
+        concat_list, options, None, cancel_check, budget=current_budget(), loglevel="info", audio_only=True
     )
     # 混合音轨会给无声视频补静音，不能把这些画面当作可删除的空白。
     if not sound or graph:
@@ -1391,8 +1391,9 @@ def _clip_input(
     *,
     budget: ResourceBudget,
     loglevel: str = "error",
+    audio_only: bool = False,
 ) -> tuple[list[str], bool, str, tuple[int, int] | None]:
-    """同构素材走清单，混合音轨逐段归零并按原时长补静音。"""
+    """同构素材走清单，画幅变化时归一化视频，仅混合音轨需要逐段补静音。"""
     cmd = [settings.ffmpeg_path, "-hide_banner", "-loglevel", loglevel, *ffmpeg_filter_args(budget)]
     segment_paths: list[Path] = []
     if concat_list.is_file():
@@ -1407,7 +1408,7 @@ def _clip_input(
     media = [probe_concat_media(str(seg), cancel_check) for seg in segment_paths]
     size = (_VERT_W, _VERT_H) if options.vertical else (media[0][1:3] if media else None)
     audio = {item[3] for item in media}
-    if len(audio) <= 1:
+    if len(audio) <= 1 and (audio_only or len({item[1:3] for item in media}) <= 1):
         cmd += [
             *ffmpeg_thread_args(budget),
             *options.hardware_decode_args(),
@@ -1423,6 +1424,7 @@ def _clip_input(
         return cmd, fallback_main_file is None or _media_has_audio_stream(fallback_main_file, cancel_check), "", size
 
     _, w, h, _ = media[0]
+    has_audio = True in audio
     chains: list[str] = []
     for i, (path, (seconds, _, _, sound)) in enumerate(zip(segment_paths, media, strict=True)):
         cmd += [
@@ -1435,15 +1437,17 @@ def _clip_input(
             f"[{i}:v:0]scale={w}:{h}:force_original_aspect_ratio=decrease,"
             f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS[segv{i}]"
         )
+        if not has_audio:
+            continue
         source = (
             f"[{i}:a:0]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS,apad"
             if sound
             else "anullsrc=r=48000:cl=stereo"
         )
         chains.append(f"{source},atrim=duration={seconds:.6f}[sega{i}]")
-    streams = "".join(f"[segv{i}][sega{i}]" for i in range(len(media)))
-    chains.append(f"{streams}concat=n={len(media)}:v=1:a=1[jv][ja]")
-    return cmd, True, ";".join(chains), size
+    streams = "".join(f"[segv{i}][sega{i}]" if has_audio else f"[segv{i}]" for i in range(len(media)))
+    chains.append(f"{streams}concat=n={len(media)}:v=1:a={int(has_audio)}[jv]" + ("[ja]" if has_audio else ""))
+    return cmd, has_audio, ";".join(chains), size
 
 
 def _title_timing_args(options: ClipOptions) -> list[str]:
@@ -1489,7 +1493,10 @@ def _single_clip_input(
         return cmd, True
     cmd += ["-t", f"{duration:.3f}"]
     if graph:
-        cmd += ["-filter_complex", f"{graph};[jv]{vf}[v];[ja]{af}[a]", "-map", "[v]", "-map", "[a]"]
+        filters = f"{graph};[jv]{vf}[v]" + (f";[ja]{af}[a]" if sound else "")
+        cmd += ["-filter_complex", filters, "-map", "[v]"]
+        if sound:
+            cmd += ["-map", "[a]"]
     else:
         if sound:
             cmd += ["-af", af]
