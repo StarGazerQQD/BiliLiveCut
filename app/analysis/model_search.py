@@ -20,6 +20,7 @@ from app.core.http_transport import (
     HTTPResponseInvalid,
     bounded_http_request,
 )
+from app.core.model_network import model_proxy
 from app.models.configuration import ModelAuthorizationError
 from app.models.contracts import DEEPSEEK_SEARCH_BASE_URLS
 
@@ -79,7 +80,11 @@ def search_context(provider: LLMProvider, query: str, budget: ModelCallBudget) -
         timeout = min(settings.llm_request_timeout_s, budget.remaining_s)
         limits = httpx.Limits(max_connections=1, max_keepalive_connections=0)
         with (
-            httpx.Client(transport=CancellableHTTPTransport(limits=limits), follow_redirects=False) as client,
+            httpx.Client(
+                transport=CancellableHTTPTransport(limits=limits, proxy=model_proxy(endpoint, settings)),
+                follow_redirects=False,
+                trust_env=False,
+            ) as client,
             bounded_http_request(timeout=timeout, max_response_bytes=8_388_608, check=check),
         ):
             response = client.post(

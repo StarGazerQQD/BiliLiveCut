@@ -19,6 +19,7 @@ from app.analysis.transcription.models import REMOTE_PROMPT_LIMIT, ASRSegmentRes
 from app.analysis.transcription.progress import report_progress
 from app.core.asr_failures import ASRRequestError
 from app.core.config import settings
+from app.core.model_network import model_proxy, model_verify
 
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 _MAX_TOTAL_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -188,7 +189,14 @@ class OpenAICompatibleBackend:
         response_bytes = 0
         timeout = httpx.Timeout(settings.asr_remote_timeout_s, connect=min(10.0, settings.asr_remote_timeout_s))
         try:
-            with httpx.Client(timeout=timeout, headers=headers, follow_redirects=False) as client:
+            with httpx.Client(
+                timeout=timeout,
+                headers=headers,
+                follow_redirects=False,
+                proxy=model_proxy(settings.asr_remote_base_url, settings),
+                trust_env=False,
+                verify=model_verify(),
+            ) as client:
                 for audio, offset, duration in _audio_chunks(audio_path, settings.asr_remote_chunk_s):
                     count += 1
                     digest = hashlib.sha256(audio).hexdigest()

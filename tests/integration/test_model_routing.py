@@ -299,7 +299,14 @@ def test_task_keeps_old_routes_and_asr_worker_receives_only_selected_secret(temp
     initial.routes[-1].connection_id = "asr"
     save_model_configuration(initial)
     save_configuration(
-        ConfigurationChange(values={"asr_primary": "openai_compatible", "asr_remote_route_id": "remote"})
+        ConfigurationChange(
+            values={
+                "asr_primary": "openai_compatible",
+                "asr_remote_route_id": "remote",
+                "llm_proxy_mode": "custom",
+                "llm_proxy_url": "http://localhost:8999",
+            }
+        )
     )
     with settings_scope():
         replacement = initial.model_copy(deep=True)
@@ -310,6 +317,7 @@ def test_task_keeps_old_routes_and_asr_worker_receives_only_selected_secret(temp
         assert llm_providers.active_providers("summary")[0].model == "model-summary"
         payload = asr_worker_settings()
         assert payload["asr_remote_api_key"] == "asr-key"
+        assert payload["llm_proxy_mode"] == "custom" and payload["llm_proxy_url"] == "http://localhost:8999"
         assert payload["asr_remote_model"] == "remote-asr"
         assert payload["asr_remote_route_id"] == ""
         assert "private-key" not in json.dumps(payload)

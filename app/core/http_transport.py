@@ -17,6 +17,7 @@ from anyio.abc import TaskStatus
 from anyio.from_thread import BlockingPortal, start_blocking_portal
 
 from app.core.cancellation import OperationShutdownError, check_cancellation, shutdown_event
+from app.core.model_network import model_verify
 
 
 class HTTPResponseInvalid(RuntimeError):
@@ -97,8 +98,9 @@ async def _read_response(response: httpx.Response, scope: _RequestScope | None) 
 class CancellableHTTPTransport(httpx.BaseTransport):
     """同步 SDK 的异步网络边界；复用连接池并等待被取消连接实际关闭。"""
 
-    def __init__(self, *, limits: httpx.Limits) -> None:
+    def __init__(self, *, limits: httpx.Limits, proxy: str | None = None) -> None:
         self._limits = limits
+        self._proxy = proxy
         self._lock = Lock()
         self._stack = ExitStack()
         self._portal: BlockingPortal | None = None
@@ -113,7 +115,15 @@ class CancellableHTTPTransport(httpx.BaseTransport):
                 stack = ExitStack()
                 try:
                     portal = stack.enter_context(start_blocking_portal(name="blc-model-http"))
-                    client = portal.call(partial(httpx.AsyncClient, limits=self._limits))
+                    client = portal.call(
+                        partial(
+                            httpx.AsyncClient,
+                            limits=self._limits,
+                            proxy=self._proxy,
+                            trust_env=False,
+                            verify=model_verify(),
+                        )
+                    )
                     stack.callback(portal.call, client.aclose)
                 except BaseException:
                     stack.close()
@@ -144,6 +154,11 @@ class CancellableHTTPTransport(httpx.BaseTransport):
                 raise OperationShutdownError("服务关闭，取消尚未发送的模型请求")
             response = await client.send(incoming, stream=True, follow_redirects=False)
             try:
+                if response.has_redirect_location:
+                    origin = request.url
+                    target = origin.join(response.headers["location"])
+                    if (origin.scheme, origin.host, origin.port) != (target.scheme, target.host, target.port):
+                        raise httpx.ProtocolError("拒绝模型请求跨源重定向", request=request)
                 body = await _read_response(response, scope)
             finally:
                 with CancelScope(shield=True):

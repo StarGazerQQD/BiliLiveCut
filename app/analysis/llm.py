@@ -69,6 +69,7 @@ from app.core.http_transport import (
     HTTPResponseInvalid,
     bounded_http_request,
 )
+from app.core.model_network import model_proxy, model_verify
 from app.core.paths import storage_root
 from app.core.sanitize import safe_exception_summary, sanitize_diagnostic
 from app.models.capacity import (
@@ -220,6 +221,7 @@ def _add_spend(usd: float) -> None:
 # 长时间录制下(如4小时240个片段),每次创建新客户端会耗尽文件描述符。
 # 缓存键仅包含非敏感连接身份；复用前核对 SDK 客户端已有的完整凭据。
 _client_cache: dict[tuple[str, str], OpenAI] = {}
+_client_proxies: dict[tuple[str, str], str | None] = {}
 _client_cache_lock = threading.RLock()
 _client_active: dict[int, int] = {}
 _retired_clients: dict[int, object] = {}
@@ -246,7 +248,12 @@ def _create_or_reuse_client(provider: provs.LLMProvider) -> OpenAI:
     cache_key = (connection_id, provider.base_url)
     api_key = provider.api_key or "not-required"
     cached = _client_cache.get(cache_key)
-    if cached is not None and hmac.compare_digest(cached.api_key.encode("utf-8"), api_key.encode("utf-8")):
+    proxy = model_proxy(provider.base_url, settings)
+    if (
+        cached is not None
+        and _client_proxies.get(cache_key) == proxy
+        and hmac.compare_digest(cached.api_key.encode("utf-8"), api_key.encode("utf-8"))
+    ):
         return cached
     try:
         from openai import DEFAULT_CONNECTION_LIMITS, OpenAI
@@ -260,7 +267,9 @@ def _create_or_reuse_client(provider: provs.LLMProvider) -> OpenAI:
         max_keepalive_connections=DEFAULT_CONNECTION_LIMITS.max_keepalive_connections,
         keepalive_expiry=DEFAULT_CONNECTION_LIMITS.keepalive_expiry,
     )
-    transport = httpx.Client(transport=CancellableHTTPTransport(limits=limits), follow_redirects=True)
+    transport = httpx.Client(
+        transport=CancellableHTTPTransport(limits=limits, proxy=proxy), follow_redirects=True, trust_env=False
+    )
     try:
         client = OpenAI(api_key=api_key, base_url=provider.base_url or None, max_retries=0, http_client=transport)
     except BaseException:
@@ -269,11 +278,13 @@ def _create_or_reuse_client(provider: provs.LLMProvider) -> OpenAI:
     for key in list(_client_cache):
         if key[0] == connection_id:
             old = _client_cache.pop(key)
+            _client_proxies.pop(key, None)
             if _client_active.get(id(old), 0):
                 _retired_clients[id(old)] = old
             else:
                 _close_client(old)
     _client_cache[cache_key] = client
+    _client_proxies[cache_key] = proxy
     return client
 
 
@@ -294,6 +305,7 @@ def close_clients() -> None:
             else:
                 idle.append(client)
         _client_cache.clear()
+        _client_proxies.clear()
     for client in idle:
         _close_client(client)
     with _client_cache_lock:
@@ -813,6 +825,9 @@ async def _fetch_structured_response(
     # 每个请求独占客户端，取消时关闭其连接，不中断其他业务复用的同步客户端。
     async with (
         httpx.AsyncClient(
+            proxy=model_proxy(provider.base_url, settings),
+            trust_env=False,
+            verify=model_verify(),
             timeout=timeout,
             follow_redirects=provider.base_url.rstrip("/").casefold() not in DEEPSEEK_SEARCH_BASE_URLS
             and not any(isinstance(message.get("content"), list) for message in messages),

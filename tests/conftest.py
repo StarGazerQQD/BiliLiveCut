@@ -44,6 +44,15 @@ def bili_live_feed(monkeypatch: MonkeyPatch):
 
 
 @pytest.fixture(autouse=True)
+def isolated_model_proxy_sources(monkeypatch: MonkeyPatch) -> None:
+    """模型网络测试不得从开发机读取代理或将模拟服务请求转发到外部。"""
+    from app.core import model_network
+
+    monkeypatch.setattr(model_network, "getproxies_environment", lambda: {})
+    monkeypatch.setattr(model_network, "system_proxies", lambda: {})
+
+
+@pytest.fixture(autouse=True)
 def isolated_pipeline_shutdown() -> Iterator[None]:
     """每个测试模拟独立进程，避免 Web lifespan 关闭标记污染随后直接调用的流水线。"""
     from app.analysis.transcription.process_pool import get_process_pool, reset_process_pool

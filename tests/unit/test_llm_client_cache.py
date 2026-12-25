@@ -50,6 +50,7 @@ def clients(monkeypatch: MonkeyPatch) -> list[FakeClient]:
     module.APITimeoutError = APITimeoutError
     monkeypatch.setitem(sys.modules, "openai", module)
     monkeypatch.setattr(llm, "_client_cache", {})
+    monkeypatch.setattr(llm, "_client_proxies", {})
     monkeypatch.setattr(llm, "_client_active", {})
     monkeypatch.setattr(llm, "_retired_clients", {})
     return created
@@ -86,6 +87,17 @@ def test_replaces_changed_credentials_or_endpoint_and_closes_idle_connection(
     assert clients[1].base_url == changed.base_url
     assert clients[1].close_count == 0
     assert list(llm._client_cache) == [(changed.id, changed.base_url)]
+
+
+def test_system_proxy_change_retires_cached_client(clients: list[FakeClient], monkeypatch: MonkeyPatch) -> None:
+    from app.core import model_network
+
+    provider = LLMProvider("remote", "test", "https://example.invalid", "test-key", "test")
+    first = llm._get_client(provider)
+    monkeypatch.setattr(model_network, "system_proxies", lambda: {"https": "http://127.0.0.1:8123"})
+    replacement = llm._get_client(provider)
+    assert first is not replacement and clients[0].close_count == 1
+    assert llm._get_client(provider) is replacement
 
 
 def test_providers_with_identical_credentials_keep_independent_connections(clients: list[FakeClient]) -> None:
