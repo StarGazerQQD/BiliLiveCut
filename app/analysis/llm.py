@@ -625,7 +625,7 @@ def _text_attempt(
         elif isinstance(cause, _StructuredFailure):
             error = cause.code
         else:
-            diagnostic = _connection_failure_diagnostic(exc)
+            diagnostic = _connection_failure_diagnostic(exc, provider, budget)
             raise
         diagnostic = _structured_failure_diagnostic(error)
         raise _StructuredFailure(error, diagnostic) from exc
@@ -1117,9 +1117,13 @@ def _connection_problem(error: BaseException) -> str | None:
     return problem
 
 
-def _connection_failure_diagnostic(error: BaseException) -> ModelFailureDiagnostic:
+def _connection_failure_diagnostic(
+    error: BaseException, provider: provs.LLMProvider, budget: ModelCallBudget
+) -> ModelFailureDiagnostic:
     """仅输出本地诊断，不记录代理地址、凭据或原始异常文本。"""
     problem = _connection_problem(error)
+    if problem:
+        budget.connection_failed(provider.connection_id or provider.id, provider.base_url, provider.model)
     if problem == "dns":
         return ModelFailureDiagnostic(category="dns", summary="模型服务或代理域名解析失败，请检查 DNS 与网络连接。")
     summaries = {
@@ -1575,7 +1579,7 @@ def _structured_attempt(
         diagnostic = (
             _structured_failure_diagnostic(error)
             if isinstance(exc.__cause__, _StructuredFailure)
-            else _connection_failure_diagnostic(exc)
+            else _connection_failure_diagnostic(exc, provider, budget)
         )
         retry_after_s = 1.0 if not isinstance(exc.__cause__, _StructuredFailure) else None
     finally:
@@ -1728,6 +1732,16 @@ def call_structured(
         for provider in providers:
             connection = provider.connection_id or provider.id
             if connection in rejected:
+                continue
+            if budget.unreachable(connection, provider.base_url, provider.model):
+                try:
+                    if provider.authorize is not None:
+                        provider.authorize()
+                except ModelAuthorizationError:
+                    outputs.clear()
+                    return StructuredCallResult(value=None, error="unauthorized")
+                if allow_search and provider.deepseek_search_enabled:
+                    return StructuredCallResult(value=None, error="provider_error")
                 continue
             repairing = False
             repair_reason = ""
@@ -1979,6 +1993,13 @@ def _call_text_routes(
                 _check_text_budget(call_budget, before_request=True, force_identity=True)
                 if _daily_budget() > 0 and _today_spend() >= _daily_budget():
                     raise _StructuredFailure("daily_budget")
+                if call_budget.unreachable(provider.connection_id or provider.id, provider.base_url, provider.model):
+                    if provider.authorize is not None:
+                        provider.authorize()
+                    call_budget.note_failure("provider_error")
+                    if deepseek_search:
+                        return None
+                    continue
                 context = search_context(provider, search_query or prompt, call_budget) if deepseek_search else ""
                 try:
                     return _complete(provider, prompt + context, max_tokens, extra or None, budget=call_budget)

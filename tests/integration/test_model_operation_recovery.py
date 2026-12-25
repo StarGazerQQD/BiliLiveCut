@@ -45,11 +45,14 @@ def test_restart_preserves_all_one_time_allowances_and_protocol_memory(temp_db: 
     budget = _budget(identity)
     assert budget.claim_repair() and budget.claim_context() and budget.claim_empty_retry()
     assert budget.claim_transport_retry("connection", "https://fixture.invalid/v1", "model")
+    budget.connection_failed("connection", "https://fixture.invalid/v1", "model")
     assert budget.protocol("route", "model") == "json_schema"
     assert budget.downgrade_protocol("route", "model")
     restored = _budget(identity, attempts=32, seconds=14400)
     assert not restored.claim_repair() and not restored.claim_context() and not restored.claim_empty_retry()
     assert not restored.claim_transport_retry("connection", "https://fixture.invalid/v1", "model")
+    assert restored.unreachable("connection", "https://fixture.invalid/v1", "model")
+    assert not restored.unreachable("connection", "https://other.invalid/v1", "model")
     assert restored.protocol("route", "model") == "json_object"
     assert restored.downgrade_protocol("route", "model")
     again = _budget(identity)

@@ -834,6 +834,32 @@ def test_network_error_has_no_hidden_sdk_retry(temp_db: None, monkeypatch: Monke
     assert call(budget).error == "provider_error"
     assert len(requests) == 4 and len(budget.attempts) == 4
     assert [attempt.provider_id for attempt in budget.attempts] == ["route0", "route0", "route1", "route1"]
+    assert call(budget).error == "provider_error"
+    assert llm.call_text("复用同一操作", budget=budget) is None
+    assert len(requests) == budget.request_count == 4
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+def test_connection_retry_does_not_disable_working_route_or_new_operation(
+    temp_db: None, monkeypatch: MonkeyPatch, failures: int
+) -> None:
+    save_model_configuration(catalog(routes=2))
+    models: list[str] = []
+
+    async def send(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        models.append(json.loads(request.content)["model"])
+        if len(models) <= failures:
+            raise httpx.ConnectError("受控连接失败", request=request)
+        return httpx.Response(200, json=response(), request=request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    budget = llm.new_editorial_budget()
+    assert llm.call_text("第一次", budget=budget)
+    assert call(budget).value is not None
+    expected = "model0" if failures == 1 else "model1"
+    assert models == ["model0"] * failures + [expected, expected]
+    assert call(llm.new_editorial_budget()).value is not None
+    assert models[-1] == "model0"
 
 
 def test_disabled_and_pre_cancelled_calls_have_no_requests(temp_db: None, transport: Transport) -> None:
