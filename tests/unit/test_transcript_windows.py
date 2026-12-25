@@ -65,6 +65,40 @@ def test_partial_window_keeps_crossing_word_when_neighbor_also_contains_it() -> 
     assert window.words == words[:2] and not window.sentences
 
 
+@pytest.mark.parametrize("missing_words", [False, True])
+@pytest.mark.parametrize("boundary", [2.0, 2.1])
+def test_corrected_text_keeps_cross_sentence_timing_with_optional_untimed_tail(
+    missing_words: bool, boundary: float
+) -> None:
+    source = {"timestamp_source": "provider"}
+    segments = [
+        ASRSegmentResult(
+            0,
+            2,
+            "主播玩欧神。",
+            words=[Word("主播玩", 0.1, 1), Word("欧神", 1.5, boundary), Word("。", boundary, boundary)],
+            metadata=source,
+        ),
+        ASRSegmentResult(2, 5, "今天开心", words=[Word("今天", 2.2, 2.8), Word("开心", 3.1, 4.5)], metadata=source),
+    ]
+    if missing_words:
+        segments.append(ASRSegmentResult(5, 6, "尾句", metadata=source))
+    result = ASRTranscriptResult(text="".join(segment.text for segment in segments), segments=segments)
+    edited = result.text.replace("欧神", "原神")
+    timing, words = asr_timing(result, "full_segment", 0, 6, text=edited)
+    spans = stored_sentences(json.dumps({"asr_timing": timing}))
+    assert timing["precision"] == "segment"
+    for start, end, expected in [(0, 3, words[:4]), (1.8, 5, words[2:]), (0, 6, words)]:
+        window = extract_transcript_window(
+            edited, json.dumps(words), start_s=start, end_s=end, duration_s=6, sentences=spans, whole_words_only=True
+        )
+        tail = missing_words and end == 6
+        assert window.words == expected
+        assert window.sentences == (spans[-1:] if tail else [])
+        assert window.text == "".join(str(item["w"]) for item in expected) + ("尾句" if tail else "")
+        assert window.precise == (not tail)
+
+
 def test_window_coordinates_and_provider_only_sentence_evidence() -> None:
     result = ASRTranscriptResult(
         text="第一句。下一句。",

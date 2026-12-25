@@ -85,6 +85,37 @@ class TranscriptWindowCache:
         return index
 
 
+def _sentences_to_check(
+    index: _WordIndex | None, sentences: Sequence[SentenceSpan], text: str
+) -> Sequence[SentenceSpan]:
+    """按原始词序判断覆盖，避免改字后的正文触发相邻句重复替换。"""
+    if not sentences or not index or not index.words:
+        return sentences
+    if index.compact_text == "".join(text.split()) or index.compact_text == "".join(
+        "".join(sentence["text"].split()) for sentence in sentences
+    ):
+        return ()
+
+    # 部分语音块没有词时间。跨句词和句界零时长标点按整组校验，未覆盖时仍只回退到窗内完整句。
+    remaining: list[SentenceSpan] = []
+    first = 0
+    for last, sentence in enumerate(sentences):
+        boundary = sentence["end"]
+        if last + 1 < len(sentences) and any(
+            index.words[i][1] < boundary or index.words[i][2] == boundary
+            for i in index.timeline.overlap(boundary, math.nextafter(boundary, math.inf))
+        ):
+            continue
+        if first == last:
+            remaining.append(sentence)
+        else:
+            group = sentences[first : last + 1]
+            if index.uncovered(group[0]["start"], boundary, "".join(item["text"] for item in group)) is not None:
+                remaining.extend(group)
+        first = last + 1
+    return remaining
+
+
 def extract_transcript_window(
     text: str,
     words_json: str | None,
@@ -132,9 +163,7 @@ def extract_transcript_window(
     # 句内缺少词时间时只引用完整位于窗口内的句子，避免越界引入前后文。
     selected_sentences: list[SentenceSpan] = []
     replaced: set[tuple[object, object, object]] = set()
-    # 同一个跨句词会与相邻两句相交。整份词序覆盖正文时无需按句替换。
-    covered_text = bool(sentences and index and index.words and index.compact_text == "".join(text.split()))
-    for sentence in () if covered_text else sentences:
+    for sentence in _sentences_to_check(index, sentences, text):
         if start <= sentence["start"] < sentence["end"] <= end:
             assert index is not None
             covered = index.uncovered(sentence["start"], sentence["end"], sentence["text"])
