@@ -60,14 +60,36 @@ class PluginImports(MetaPathFinder):
         """将入口作为包加载，不改动全局搜索目录。"""
         if self.name in sys.modules:
             raise ImportError("插件命名空间已被占用")
+        self.check(entry)
+        if entry.parent != self.root:
+            # 子目录入口保留实际包层级，旧式绝对导入仍以插件根目录为准。
+            root_spec = ModuleSpec(self.name, loader=None, is_package=True)
+            root_spec.submodule_search_locations = [str(self.root)]
+            sys.meta_path.insert(0, self)
+            sys.modules[self.name] = importlib.util.module_from_spec(root_spec)
+            parts = entry.parent.relative_to(self.root).parts
+            package = ".".join((self.name, *parts))
+            if any("." in part for part in parts):
+                raise ImportError("插件入口目录名不能包含点号")
+            parent = importlib.import_module(package)
+            if entry.name == "__init__.py":
+                if getattr(parent, "__file__", None) != str(entry):
+                    raise ImportError("插件入口与包来源不一致")
+                return parent
+            name = f"{package}.{entry.stem}"
+            locations = None
+        else:
+            name = self.name
+            locations = [str(self.root)]
         spec = importlib.util.spec_from_file_location(
-            self.name, entry, loader=_PluginLoader(self.name, entry, self), submodule_search_locations=[str(self.root)]
+            name, entry, loader=_PluginLoader(name, entry, self), submodule_search_locations=locations
         )
         if spec is None or spec.loader is None:
             raise ImportError("无法创建插件模块加载器")
         module = importlib.util.module_from_spec(spec)
-        sys.meta_path.insert(0, self)
-        sys.modules[self.name] = module
+        if name == self.name:
+            sys.meta_path.insert(0, self)
+        sys.modules[name] = module
         spec.loader.exec_module(module)
         return module
 
@@ -96,11 +118,13 @@ class PluginImports(MetaPathFinder):
             raise ModuleNotFoundError(fullname, name=fullname)
         for directory in spec.submodule_search_locations or ():
             self.check(Path(directory))
-        if spec.origin is not None:
-            origin = Path(spec.origin)
-            self.check(origin)
-            if isinstance(spec.loader, SourceFileLoader):
-                spec.loader = _PluginLoader(fullname, origin, self)
+        if spec.origin is None and spec.loader is None and spec.submodule_search_locations:
+            return spec
+        if not isinstance(spec.loader, SourceFileLoader) or spec.origin is None:
+            raise ImportError("插件本地模块仅支持 Python 源码")
+        origin = Path(spec.origin)
+        self.check(origin)
+        spec.loader = _PluginLoader(fullname, origin, self)
         return spec
 
     def import_local(
@@ -113,7 +137,7 @@ class PluginImports(MetaPathFinder):
     ) -> ModuleType:
         """兼容 import utils、import utils.child 和 from utils import child。"""
         first = name.partition(".")[0]
-        if not level and first and first not in sys.builtin_module_names:
+        if not level and first and first not in sys.builtin_module_names and first not in sys.stdlib_module_names:
             if PathFinder.find_spec(first, [str(self.root)]) is not None:
                 module = builtins.__import__(f"{self.name}.{name}", globals, locals, fromlist, 0)
                 return module if fromlist else sys.modules[f"{self.name}.{first}"]
