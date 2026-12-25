@@ -20,7 +20,9 @@ function affected(path: unknown, topics: Set<EventTopic>) {
     )
   )
     return true;
-  return topics.has("state") && url.startsWith("/api/");
+  return (
+    topics.has("state") && /^\/(api|(review|collection)\/api)(\/|$)/.test(url)
+  );
 }
 
 export function StateEvents() {

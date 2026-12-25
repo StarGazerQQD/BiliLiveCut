@@ -43,6 +43,8 @@ it("merges event scopes without refreshing unrelated settings and resyncs the sa
   ];
   const review = [
     "/review/api/queue?mine=true",
+    "/review/api/9/model-outputs",
+    "/review/api/9/waveform",
     "/collection/api/9",
     "/api/candidates/9",
   ];
@@ -70,8 +72,14 @@ it("merges event scopes without refreshing unrelated settings and resyncs the sa
     notify("invalidate", 3, ["jobs"]);
     await waitFor(() => expect(invalidated()).toEqual([...jobs, ...review]));
     reset();
-    notify("invalidate", 4, ["jobs"]);
-    notify("resync", 4, []);
+    const unrelated = ["api", "/review/api-other/9"];
+    client.setQueryData(unrelated, 1);
+    notify("invalidate", 4, ["state"]);
+    await waitFor(() => expect(invalidated()).toEqual(paths));
+    expect(client.getQueryState(unrelated)?.isInvalidated).toBe(false);
+    reset();
+    notify("invalidate", 5, ["jobs"]);
+    notify("resync", 5, []);
     await waitFor(() => expect(invalidated()).toEqual(paths));
   } finally {
     view.unmount();
