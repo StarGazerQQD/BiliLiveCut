@@ -3273,6 +3273,147 @@ export interface components {
             session_id: number;
         };
         /**
+         * AsrBackendMetrics
+         * @description 按引擎统计语音识别的请求和时延。
+         */
+        AsrBackendMetrics: {
+            /** Avg Duration */
+            avg_duration: number;
+            /** Calls */
+            calls: number;
+            /** Failure Rate */
+            failure_rate: number;
+            /** Failures */
+            failures: number;
+            /** P50 Duration */
+            p50_duration: number;
+            /** P95 Duration */
+            p95_duration: number;
+            /** Successes */
+            successes: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * AsrMetricsResponse
+         * @description 语音识别监控快照。
+         */
+        AsrMetricsResponse: {
+            /** Backends */
+            backends: {
+                [key: string]: components["schemas"]["AsrBackendMetrics"];
+            };
+            /** Fallback Count */
+            fallback_count: number;
+            /** Oom Count */
+            oom_count: number;
+            review: components["schemas"]["AsrReviewMetrics"];
+            /** Rtf Avg */
+            rtf_avg: number;
+            /** Rtf P95 */
+            rtf_p95: number;
+            /** Rtf Samples */
+            rtf_samples: number;
+            /** Timings */
+            timings: {
+                [key: string]: components["schemas"]["AsrTiming"];
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * AsrModelInfo
+         * @description 语音模型的运行进程、设备和使用状态。
+         */
+        AsrModelInfo: {
+            /** Active Users */
+            active_users?: number | null;
+            /** Device */
+            device?: string | null;
+            /** Gpu Memory Mb */
+            gpu_memory_mb?: number | null;
+            /** Is Loaded */
+            is_loaded?: boolean | null;
+            /** Keep Loaded */
+            keep_loaded?: boolean | null;
+            /** Key */
+            key?: string | null;
+            /** Last Used At */
+            last_used_at?: number | null;
+            /** Load Duration */
+            load_duration?: number | null;
+            /** Loaded At */
+            loaded_at?: number | null;
+            /** Model Id */
+            model_id: string;
+            /** Pid */
+            pid: number | null;
+            /** Revision */
+            revision?: string | null;
+            /** Stage */
+            stage: string;
+            /** Task */
+            task: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * AsrModelsResponse
+         * @description 当前由子进程报告的语音模型。
+         */
+        AsrModelsResponse: {
+            /** Models */
+            models: components["schemas"]["AsrModelInfo"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * AsrReviewMetrics
+         * @description 语音复核的执行与采用情况。
+         */
+        AsrReviewMetrics: {
+            /** Adopted Review */
+            adopted_review: number;
+            /** Adoption Rate */
+            adoption_rate: number;
+            /** Failed */
+            failed: number;
+            /** Kept Base */
+            kept_base: number;
+            /** Manual Needed */
+            manual_needed: number;
+            /** Succeeded */
+            succeeded: number;
+            /** Text Modified */
+            text_modified: number;
+            /** Trigger Rate */
+            trigger_rate: number;
+            /** Triggered */
+            triggered: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * AsrTiming
+         * @description 语音处理阶段的耗时与中断统计。
+         */
+        AsrTiming: {
+            /** Completed */
+            completed: number;
+            /** Interrupted */
+            interrupted: number;
+            /** Last Seconds */
+            last_seconds: number;
+            /** Samples */
+            samples: number;
+            /** Total Seconds */
+            total_seconds: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * AssImportResponse
          * @description 导入 ASS 字幕模板文件响应。
          */
@@ -9743,7 +9884,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["AsrMetricsResponse"];
                 };
             };
         };
@@ -9763,7 +9904,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["AsrModelsResponse"];
                 };
             };
         };

@@ -204,6 +204,364 @@
         "title": "ArchiveSession",
         "type": "object"
       },
+      "AsrBackendMetrics": {
+        "additionalProperties": true,
+        "description": "按引擎统计语音识别的请求和时延。",
+        "properties": {
+          "avg_duration": {
+            "title": "Avg Duration",
+            "type": "number"
+          },
+          "calls": {
+            "title": "Calls",
+            "type": "integer"
+          },
+          "failure_rate": {
+            "title": "Failure Rate",
+            "type": "number"
+          },
+          "failures": {
+            "title": "Failures",
+            "type": "integer"
+          },
+          "p50_duration": {
+            "title": "P50 Duration",
+            "type": "number"
+          },
+          "p95_duration": {
+            "title": "P95 Duration",
+            "type": "number"
+          },
+          "successes": {
+            "title": "Successes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "successes",
+          "failures",
+          "failure_rate",
+          "avg_duration",
+          "p50_duration",
+          "p95_duration"
+        ],
+        "title": "AsrBackendMetrics",
+        "type": "object"
+      },
+      "AsrMetricsResponse": {
+        "additionalProperties": true,
+        "description": "语音识别监控快照。",
+        "properties": {
+          "backends": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AsrBackendMetrics"
+            },
+            "title": "Backends",
+            "type": "object"
+          },
+          "fallback_count": {
+            "title": "Fallback Count",
+            "type": "integer"
+          },
+          "oom_count": {
+            "title": "Oom Count",
+            "type": "integer"
+          },
+          "review": {
+            "$ref": "#/components/schemas/AsrReviewMetrics"
+          },
+          "rtf_avg": {
+            "title": "Rtf Avg",
+            "type": "number"
+          },
+          "rtf_p95": {
+            "title": "Rtf P95",
+            "type": "number"
+          },
+          "rtf_samples": {
+            "title": "Rtf Samples",
+            "type": "integer"
+          },
+          "timings": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AsrTiming"
+            },
+            "title": "Timings",
+            "type": "object"
+          }
+        },
+        "required": [
+          "backends",
+          "timings",
+          "review",
+          "oom_count",
+          "fallback_count",
+          "rtf_avg",
+          "rtf_p95",
+          "rtf_samples"
+        ],
+        "title": "AsrMetricsResponse",
+        "type": "object"
+      },
+      "AsrModelInfo": {
+        "additionalProperties": true,
+        "description": "语音模型的运行进程、设备和使用状态。",
+        "properties": {
+          "active_users": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Users"
+          },
+          "device": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device"
+          },
+          "gpu_memory_mb": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gpu Memory Mb"
+          },
+          "is_loaded": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Loaded"
+          },
+          "keep_loaded": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Keep Loaded"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "load_duration": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Load Duration"
+          },
+          "loaded_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loaded At"
+          },
+          "model_id": {
+            "title": "Model Id",
+            "type": "string"
+          },
+          "pid": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pid"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          },
+          "task": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Task",
+            "type": "object"
+          }
+        },
+        "required": [
+          "model_id",
+          "pid",
+          "stage",
+          "task"
+        ],
+        "title": "AsrModelInfo",
+        "type": "object"
+      },
+      "AsrModelsResponse": {
+        "additionalProperties": true,
+        "description": "当前由子进程报告的语音模型。",
+        "properties": {
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/AsrModelInfo"
+            },
+            "title": "Models",
+            "type": "array"
+          }
+        },
+        "required": [
+          "models"
+        ],
+        "title": "AsrModelsResponse",
+        "type": "object"
+      },
+      "AsrReviewMetrics": {
+        "additionalProperties": true,
+        "description": "语音复核的执行与采用情况。",
+        "properties": {
+          "adopted_review": {
+            "title": "Adopted Review",
+            "type": "integer"
+          },
+          "adoption_rate": {
+            "title": "Adoption Rate",
+            "type": "number"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "kept_base": {
+            "title": "Kept Base",
+            "type": "integer"
+          },
+          "manual_needed": {
+            "title": "Manual Needed",
+            "type": "integer"
+          },
+          "succeeded": {
+            "title": "Succeeded",
+            "type": "integer"
+          },
+          "text_modified": {
+            "title": "Text Modified",
+            "type": "integer"
+          },
+          "trigger_rate": {
+            "title": "Trigger Rate",
+            "type": "number"
+          },
+          "triggered": {
+            "title": "Triggered",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "triggered",
+          "succeeded",
+          "failed",
+          "text_modified",
+          "kept_base",
+          "adopted_review",
+          "manual_needed",
+          "trigger_rate",
+          "adoption_rate"
+        ],
+        "title": "AsrReviewMetrics",
+        "type": "object"
+      },
+      "AsrTiming": {
+        "additionalProperties": true,
+        "description": "语音处理阶段的耗时与中断统计。",
+        "properties": {
+          "completed": {
+            "title": "Completed",
+            "type": "integer"
+          },
+          "interrupted": {
+            "title": "Interrupted",
+            "type": "integer"
+          },
+          "last_seconds": {
+            "title": "Last Seconds",
+            "type": "number"
+          },
+          "samples": {
+            "title": "Samples",
+            "type": "integer"
+          },
+          "total_seconds": {
+            "title": "Total Seconds",
+            "type": "number"
+          }
+        },
+        "required": [
+          "samples",
+          "completed",
+          "interrupted",
+          "total_seconds",
+          "last_seconds"
+        ],
+        "title": "AsrTiming",
+        "type": "object"
+      },
       "AssImportResponse": {
         "additionalProperties": true,
         "description": "导入 ASS 字幕模板文件响应。",
@@ -15668,7 +16026,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/AsrMetricsResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -15688,7 +16048,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/AsrModelsResponse"
+                }
               }
             },
             "description": "Successful Response"

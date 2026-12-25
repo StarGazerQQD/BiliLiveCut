@@ -179,6 +179,36 @@ async def test_event_variant_contract_preserves_pending_fields_and_event_scope(t
     assert set(schema["components"]["schemas"][model]["properties"]) == set(item)
 
 
+async def test_asr_monitor_responses_and_traceable_errors(temp_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.analysis import asr_metrics
+    from app.analysis.transcription import process_pool
+    from app.web.main import app
+
+    def unavailable() -> None:
+        raise OSError("private-monitor-failure")
+
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+        for resource, module, getter in (
+            ("metrics", asr_metrics, "get_snapshot"),
+            ("models", process_pool, "get_process_pool"),
+        ):
+            path = f"/api/monitor/asr-{resource}"
+            response = await client.get(path)
+            assert response.status_code == 200
+            schema = app.openapi()
+            shape = schema["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+            assert set(response.json()) == set(
+                schema["components"]["schemas"][shape["$ref"].split("/")[-1]]["properties"]
+            )
+            with monkeypatch.context() as patch:
+                patch.setattr(module, getter, unavailable)
+                error = await client.get(path)
+                assert error.status_code == 500
+                assert re.search(r"编号 [0-9a-f]{12}", error.json()["detail"])
+                assert "private-monitor-failure" not in error.text
+
+
 def test_topic_cluster_links_real_event_ids(topic_media: Path) -> None:
     from app.analysis.topic_cluster import cluster_candidates
 

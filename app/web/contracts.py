@@ -692,6 +692,80 @@ class MonitorOverviewResponse(ApiContractModel):
     checked_at: float
 
 
+class AsrBackendMetrics(ApiContractModel):
+    """按引擎统计语音识别的请求和时延。"""
+
+    calls: int
+    successes: int
+    failures: int
+    failure_rate: float
+    avg_duration: float
+    p50_duration: float
+    p95_duration: float
+
+
+class AsrTiming(ApiContractModel):
+    """语音处理阶段的耗时与中断统计。"""
+
+    samples: int
+    completed: int
+    interrupted: int
+    total_seconds: float
+    last_seconds: float
+
+
+class AsrReviewMetrics(ApiContractModel):
+    """语音复核的执行与采用情况。"""
+
+    triggered: int
+    succeeded: int
+    failed: int
+    text_modified: int
+    kept_base: int
+    adopted_review: int
+    manual_needed: int
+    trigger_rate: float
+    adoption_rate: float
+
+
+class AsrMetricsResponse(ApiContractModel):
+    """语音识别监控快照。"""
+
+    backends: dict[str, AsrBackendMetrics]
+    timings: dict[str, AsrTiming]
+    review: AsrReviewMetrics
+    oom_count: int
+    fallback_count: int
+    rtf_avg: float
+    rtf_p95: float
+    rtf_samples: int
+
+
+class AsrModelInfo(ApiContractModel):
+    """语音模型的运行进程、设备和使用状态。"""
+
+    key: str | None = None
+    model_id: str
+    device: str | None = None
+    is_loaded: bool | None = None
+    loaded_at: float | None = None
+    last_used_at: float | None = None
+    load_duration: float | None = None
+    gpu_memory_mb: float | None = None
+    keep_loaded: bool | None = None
+    revision: str | None = None
+    active_users: int | None = None
+    pid: int | None
+    stage: str
+    task: dict[str, JsonValue]
+
+
+class AsrModelsResponse(ApiContractModel):
+    """当前由子进程报告的语音模型。"""
+
+    models: list[AsrModelInfo]
+
+
 class DiskMaintenanceResponse(ApiContractModel):
     """手动触发磁盘维护结果。"""
 
