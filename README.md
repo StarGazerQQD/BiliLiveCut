@@ -173,7 +173,7 @@ blc start
 - GitHub：[GEYUANwuqi](https://github.com/GEYUANwuqi)（[PR #73](https://github.com/StarGazerQQD/BiliLiveCut/pull/73)，贡献 uv 支持、pre-commit 钩子及 [Docker 部署修复](https://github.com/StarGazerQQD/BiliLiveCut/pull/78)）
 - GitHub：[Aethey](https://github.com/Aethey)（[#85](https://github.com/StarGazerQQD/BiliLiveCut/issues/85)，反馈直播线路连接及重连问题）
 
-- GitHub：[2335181](https://github.com/2335181)（[#88](https://github.com/StarGazerQQD/BiliLiveCut/issues/88)，反馈直播间删除入口）
+- GitHub：[qiu9011](https://github.com/qiu9011)（[#88](https://github.com/StarGazerQQD/BiliLiveCut/issues/88)，反馈直播间删除入口）
 
 - Bilibili：[大口径喷子](https://space.bilibili.com/13886027)
 - Bilibili：[口米_K-Mi](https://space.bilibili.com/493488643)
