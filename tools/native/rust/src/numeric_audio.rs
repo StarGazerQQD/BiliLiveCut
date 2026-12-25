@@ -587,6 +587,10 @@ pub fn robust_relative_uplift(
     if current <= baseline {
         return Ok(0.0);
     }
+    uplift_from_stats(current, baseline, mad)
+}
+
+pub(crate) fn uplift_from_stats(current: f64, baseline: f64, mad: f64) -> PyResult<f64> {
     let scale = py_max(1e-3, baseline.abs() * 0.10);
     let denom = baseline + scale;
     if denom == 0.0 {
