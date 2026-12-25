@@ -1120,7 +1120,9 @@ def _connection_problem(error: BaseException) -> str | None:
             problem = "proxy"
         elif isinstance(current, (httpx.ConnectError, ConnectionRefusedError)) and problem is None:
             problem = "connect"
-        current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
+        # httpcore 会用 from None 隐藏上下文，同时把原始异常放在第一个参数。
+        wrapped = current.args[0] if current.args and isinstance(current.args[0], BaseException) else None
+        current = current.__cause__ or (None if current.__suppress_context__ else current.__context__) or wrapped
     return problem
 
 

@@ -371,6 +371,7 @@ def test_untrusted_error_identifiers_are_discarded(temp_db: None, monkeypatch: M
     assert diagnostic.provider_code is None and diagnostic.parameter is None and diagnostic.request_id is None
 
 
+@pytest.mark.parametrize("wrapped", [False, True])
 @pytest.mark.parametrize(
     "failure,category",
     [
@@ -382,11 +383,19 @@ def test_untrusted_error_identifiers_are_discarded(temp_db: None, monkeypatch: M
     ],
 )
 def test_network_failure_diagnostic_distinguishes_dns_connection_and_timeout(
-    temp_db: None, monkeypatch: MonkeyPatch, failure: str, category: str
+    temp_db: None, monkeypatch: MonkeyPatch, failure: str, category: str, wrapped: bool
 ) -> None:
+    import httpcore
+
     save_model_configuration(catalog())
 
     async def send(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        if wrapped and failure in {"dns", "tls"}:
+            cause = socket.gaierror(11001, "private-input") if failure == "dns" else ssl.SSLError("private-input")
+            try:
+                raise httpcore.ConnectError(cause) from None
+            except httpcore.ConnectError as exc:
+                raise httpx.ConnectError("private-test-key", request=request) from exc
         if failure == "dns":
             raise httpx.ConnectError("private-test-key", request=request) from socket.gaierror(11001, "private-input")
         if failure == "timeout":
