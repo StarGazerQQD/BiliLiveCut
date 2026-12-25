@@ -4823,7 +4823,7 @@ export interface components {
         };
         /**
          * ImportRecord
-         * @description 版本化导入清单；session_id 与全部分析输入同事务提交。
+         * @description 版本化导入清单，session_id 与全部分析输入在同一事务中公开。
          */
         ImportRecord: {
             /** Comment Count */
