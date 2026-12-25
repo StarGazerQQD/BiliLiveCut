@@ -21,6 +21,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import traceback
 from collections.abc import Sequence
 from contextlib import ExitStack
@@ -325,8 +326,11 @@ def _managed_venv_metadata_valid(
     return expected_version is None or parsed_version == expected_version
 
 
+_SETUP_PROGRESS_SECONDS = 10.0
+
+
 def _run_setup(
-    command: list[str], *, env: dict[str, str], timeout: float, check: bool = False
+    command: list[str], *, env: dict[str, str], timeout: float, check: bool = False, stage: str = ""
 ) -> subprocess.CompletedProcess[str]:
     """在受管进程树中执行环境安装，保留超时与安装错误。"""
     from app.core.process_spawn import spawn_owned
@@ -334,7 +338,21 @@ def _run_setup(
     child, tree = spawn_owned(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     with child:
         try:
-            stdout, stderr = child.communicate(timeout=timeout)
+            started = time.monotonic()
+            remaining = timeout
+            while True:
+                try:
+                    interval = min(remaining, _SETUP_PROGRESS_SECONDS) if stage else remaining
+                    stdout, stderr = child.communicate(timeout=interval)
+                    break
+                except subprocess.TimeoutExpired as exc:
+                    elapsed = time.monotonic() - started
+                    remaining = timeout - elapsed
+                    if remaining <= 0 or not stage:
+                        exc.timeout = timeout
+                        raise
+                    # 不转发 pip 输出，避免暴露索引凭据或将耗时误报为完成比例。
+                    print(f"  {stage}，已用 {elapsed:.0f} 秒，超时上限 {timeout:g} 秒", flush=True)
         finally:
             tree.terminate()
             child.wait(timeout=5)
@@ -408,7 +426,7 @@ def prepare_venv(app_root: Path) -> Path:
     print("  creating venv...")
     command = [str(system_py), "-m", "venv", str(venv_dir)]
     try:
-        result = _run_setup(command, timeout=120, env=_python_environment())
+        result = _run_setup(command, timeout=120, env=_python_environment(), stage="正在创建虚拟环境")
     except (OSError, subprocess.SubprocessError) as exc:
         if venv_dir.exists():
             _remove_managed_venv(app_root, venv_dir)
@@ -701,6 +719,7 @@ def install_dependencies(
     try:
         raw_inventory = _run_setup(
             [str(venv_python), "-m", "pip", "list", "--format=json"],
+            stage="正在核对已安装的依赖",
             timeout=30,
             check=True,
             env=_python_environment(),
@@ -780,6 +799,7 @@ def install_dependencies(
                 + install_source_flags,
                 check=True,
                 timeout=1800 if selected_runtime != "cpu" else 600,
+                stage=f"正在校验并安装依赖（{selected_runtime}）",
                 env=_python_environment(),
             )
 

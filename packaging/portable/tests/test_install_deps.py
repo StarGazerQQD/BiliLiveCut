@@ -409,6 +409,25 @@ def test_install_dependencies_rejects_full_bundle_without_wheelhouse(
         main.install_dependencies(Path(sys.executable), tmp_path)
 
 
+def test_setup_reports_elapsed_without_replaying_pip_output(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blc_portable.launcher import main
+
+    monkeypatch.setattr(main, "_SETUP_PROGRESS_SECONDS", 0.05)
+    code = "import time,sys;print('private',flush=True);time.sleep(0.3);print('done',file=sys.stderr)"
+    result = main._run_setup([sys.executable, "-c", code], env=dict(os.environ), timeout=10, stage="安装依赖")
+    assert result.stdout.strip() == "private" and result.stderr.strip() == "done"
+    progress = capsys.readouterr().out
+    assert progress.count("安装依赖，已用") >= 2 and "超时上限 10 秒" in progress
+    assert "private" not in progress and "done" not in progress
+    with pytest.raises(_sp.TimeoutExpired) as error:
+        main._run_setup(
+            [sys.executable, "-c", "import time;time.sleep(5)"], env=dict(os.environ), timeout=0.2, stage="安装依赖"
+        )
+    assert error.value.timeout == 0.2
+
+
 def test_setup_timeout_reaps_descendant_and_preserves_nonzero_exit(tmp_path: Path) -> None:
     import psutil
     from blc_portable.launcher.main import _run_setup
