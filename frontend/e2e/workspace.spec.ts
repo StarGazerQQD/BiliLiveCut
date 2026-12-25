@@ -1641,6 +1641,7 @@ test("Lark settings save without sending and only test on explicit action", asyn
       json: {
         revision: saved ? 2 : 1,
         fields: [
+          { key: "smtp_port", value: 465 },
           { key: "lark_app_id", value: "cli_test" },
           {
             key: "lark_app_secret",
@@ -1672,6 +1673,24 @@ test("Lark settings save without sending and only test on explicit action", asyn
     name: "测试发送飞书消息",
     exact: true,
   });
+  await expect(testButton).toBeDisabled();
+  await page.getByLabel("接收对象 ID", { exact: true }).fill("oc_initial");
+  await expect(testButton).toBeEnabled();
+  const port = page.getByLabel("SMTP 端口", { exact: true });
+  await port.fill("587");
+  await expect(testButton).toBeDisabled();
+  await port.fill("465");
+  await expect(testButton).toBeEnabled();
+  await page.getByRole("button", { name: "清空密钥 · App Secret" }).click();
+  await expect(testButton).toBeDisabled();
+  await page
+    .getByRole("button", { name: "保存后将清空，点击撤销 · App Secret" })
+    .click();
+  await expect(testButton).toBeEnabled();
+  await expect(
+    page.getByRole("button", { name: "保存设置", exact: true }),
+  ).toBeDisabled();
+  await page.getByLabel("接收对象 ID", { exact: true }).fill("oc_changed");
   await expect(testButton).toBeDisabled();
   await page.getByRole("button", { name: "保存设置", exact: true }).click();
   await expect(testButton).toBeEnabled();
