@@ -30,6 +30,8 @@ def lark_setup(monkeypatch):
     def handle(request):
         requests.append(request)
         reply = replies.pop(0)
+        if isinstance(reply, int):
+            return httpx.Response(reply)
         return httpx.Response(200, json=reply)
 
     monkeypatch.setattr(lark.httpx, "Client", lambda **kwargs: factory(transport=httpx.MockTransport(handle), **kwargs))
@@ -83,6 +85,20 @@ def test_invalid_auth_cannot_send_message_or_log_response(lark_setup, reply):
         lark.logger.remove(sink)
     assert len(requests) == 1
     assert "private-app-secret" not in "".join(messages)
+
+
+@pytest.mark.parametrize("status", [400, 401, 503])
+def test_lark_only_reauthenticates_after_rejection(
+    lark_setup: tuple[list[httpx.Request], list[object]], status: int
+) -> None:
+    requests, replies = lark_setup
+    auth, success = replies
+    replies[1] = status
+    assert not lark.send_lark("title", "body")
+    assert (lark._cached_token is None) == (status != 503)
+    replies.extend([success] if status == 503 else [auth, success])
+    assert lark.send_lark("next", "body")
+    assert len(requests) == (3 if status == 503 else 4)
 
 
 def test_message_rejection_invalidates_cached_token(lark_setup):
