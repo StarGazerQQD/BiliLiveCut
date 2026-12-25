@@ -16,6 +16,10 @@ if TYPE_CHECKING:
     from app.core.config import Settings
 
 
+class ModelProxyError(httpx.ProxyError):
+    """系统代理无法用于模型请求，禁止静默直连。"""
+
+
 def model_host(value: str) -> str:
     """直连清单仅接受完整主机名和 IP，拒绝端口、通配符与地址前缀。"""
     name = value.strip().removesuffix(".").lower()
@@ -88,7 +92,10 @@ def model_proxy(endpoint: str, config: Settings) -> str | None:
         candidate = platform.get(target.scheme) or platform.get("all")
     if not candidate:
         return None
-    return proxy_url(candidate if "://" in candidate else "http://" + candidate, custom=False)
+    try:
+        return proxy_url(candidate if "://" in candidate else "http://" + candidate, custom=False)
+    except ValueError:
+        raise ModelProxyError("当前代理配置不可用，请在模型网络设置中指定 HTTP(S) 代理。") from None
 
 
 def model_verify() -> ssl.SSLContext | bool:

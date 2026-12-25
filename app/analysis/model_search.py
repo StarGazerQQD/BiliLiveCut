@@ -20,7 +20,7 @@ from app.core.http_transport import (
     HTTPResponseInvalid,
     bounded_http_request,
 )
-from app.core.model_network import model_proxy
+from app.core.model_network import ModelProxyError, model_proxy
 from app.models.configuration import ModelAuthorizationError
 from app.models.contracts import DEEPSEEK_SEARCH_BASE_URLS
 
@@ -64,6 +64,10 @@ def search_context(provider: LLMProvider, query: str, budget: ModelCallBudget) -
     if provider.authorize is not None:
         provider.authorize()
     endpoint = "https://api.deepseek.com/v1/tools/search"
+    try:
+        proxy = model_proxy(endpoint, settings)
+    except ModelProxyError as exc:
+        raise SearchFailure("provider_error") from exc
     budget.start_request(
         provider_id=provider.id,
         connection_id=provider.connection_id or provider.id,
@@ -81,7 +85,7 @@ def search_context(provider: LLMProvider, query: str, budget: ModelCallBudget) -
         limits = httpx.Limits(max_connections=1, max_keepalive_connections=0)
         with (
             httpx.Client(
-                transport=CancellableHTTPTransport(limits=limits, proxy=model_proxy(endpoint, settings)),
+                transport=CancellableHTTPTransport(limits=limits, proxy=proxy),
                 follow_redirects=False,
                 trust_env=False,
             ) as client,

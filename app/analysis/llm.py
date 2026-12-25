@@ -70,7 +70,7 @@ from app.core.http_transport import (
     HTTPResponseInvalid,
     bounded_http_request,
 )
-from app.core.model_network import model_proxy, model_verify
+from app.core.model_network import ModelProxyError, model_proxy, model_verify
 from app.core.paths import storage_root
 from app.core.sanitize import sanitize_diagnostic
 from app.models.capacity import (
@@ -819,6 +819,7 @@ async def _fetch_structured_response(
     max_tokens: int,
     timeout: float,
     extra_body: dict[str, object] | None,
+    proxy: str | None,
     received: Callable[[], None] | None = None,
 ) -> dict[str, object]:
     from openai import AsyncOpenAI
@@ -826,7 +827,7 @@ async def _fetch_structured_response(
     # 每个请求独占客户端，取消时关闭其连接，不中断其他业务复用的同步客户端。
     async with (
         httpx.AsyncClient(
-            proxy=model_proxy(provider.base_url, settings),
+            proxy=proxy,
             trust_env=False,
             verify=model_verify(),
             timeout=timeout,
@@ -883,13 +884,16 @@ async def _bounded_structured_response(
     max_tokens: int,
     budget: ModelCallBudget,
     extra_body: dict[str, object] | None,
+    proxy: str | None,
     received: Callable[[], None] | None = None,
 ) -> tuple[dict[str, object], FailureCode | None]:
     remaining = budget.remaining_s
     deadline_limited = remaining <= settings.llm_request_timeout_s
     timeout = min(settings.llm_request_timeout_s, remaining)
     request = asyncio.create_task(
-        _fetch_structured_response(provider, messages, response_format, max_tokens, timeout, extra_body, received)
+        _fetch_structured_response(
+            provider, messages, response_format, max_tokens, timeout, extra_body, proxy, received
+        )
     )
     check: asyncio.Task[FailureCode | None] | None = None
     next_check = 0.0
@@ -1448,6 +1452,13 @@ def _structured_attempt(
             str(exc),
         )
         return _StructuredAttemptResult(StructuredCallResult(value=None, error="context_unavailable"))
+    try:
+        proxy = model_proxy(provider.base_url, settings)
+    except ModelProxyError as exc:
+        logger.warning("模型路由 {} 请求未发送，{}", provider.id, exc)
+        return _StructuredAttemptResult(
+            StructuredCallResult(value=None, error="provider_error"), issues=[OutputIssue(reason=str(exc))]
+        )
     budget.start_request(
         provider_id=provider.id,
         connection_id=provider.connection_id or provider.id,
@@ -1500,7 +1511,7 @@ def _structured_attempt(
         submitted_attachment = attachment.receipt if attachment is not None else None
         response, late_interruption = asyncio.run(
             _bounded_structured_response(
-                provider, messages, response_format, max_tokens, budget, extra_body, mark_received
+                provider, messages, response_format, max_tokens, budget, extra_body, proxy, mark_received
             )
         )
         request_id = _diagnostic_identifier(response.get("_request_id"), provider)

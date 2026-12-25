@@ -821,6 +821,34 @@ def test_unsolicited_compression_is_closed_before_body_decode(
     assert closed.is_set() and budget.attempts[0].error == "invalid_output"
 
 
+def test_invalid_system_proxy_preserves_direct_route_and_skips_accounting(
+    temp_db: None, monkeypatch: MonkeyPatch
+) -> None:
+    from app.analysis.model_probe import diagnose_provider
+    from app.core import model_network
+
+    monkeypatch.setattr(model_network, "system_proxies", lambda: {"https": "socks4://private-input:8080"})
+    config = catalog(routes=2)
+    config.connections.append(
+        ConnectionChange(id="local", name="本地服务", base_url="http://127.0.0.1:9000/v1", api_key="test")
+    )
+    config.routes[1].connection_id = "local"
+    save_model_configuration(config)
+    seen: list[str] = []
+
+    async def send(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.host)
+        return httpx.Response(200, json=response(), request=request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    diagnostic = diagnose_provider(llm.provs.active_providers("analysis")[0])
+    assert diagnostic.attempts == 0 and "代理" in diagnostic.detail and "private-input" not in diagnostic.detail
+    budget = llm.new_editorial_budget()
+    assert call(budget).value is not None
+    assert llm.call_text("模型代理测试", budget=budget)
+    assert seen == ["127.0.0.1"] * 2 and budget.request_count == 2
+
+
 def test_network_error_has_no_hidden_sdk_retry(temp_db: None, monkeypatch: MonkeyPatch) -> None:
     save_model_configuration(catalog(routes=2))
     requests: list[httpx.Request] = []

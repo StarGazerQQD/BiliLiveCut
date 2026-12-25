@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from app.analysis import llm
 from app.analysis.llm_providers import LLMProvider
 from app.core import model_network
-from app.core.config import Settings
+from app.core.config import Settings, settings
 from app.core.model_network import model_proxy, system_proxies
 
 if TYPE_CHECKING:
@@ -79,7 +79,13 @@ async def test_sync_and_structured_requests_follow_proxy_but_loopback_is_direct(
                 provider = LLMProvider("network", "test", base + "/v1", "test", "test")
                 assert llm._complete(provider, "test", 32) == "ok"
                 result = await llm._fetch_structured_response(
-                    provider, [{"role": "user", "content": "test"}], None, 32, 5, None
+                    provider,
+                    [{"role": "user", "content": "test"}],
+                    None,
+                    32,
+                    5,
+                    None,
+                    model_proxy(provider.base_url, settings),
                 )
                 assert result["choices"]
             assert received == ["http://model.invalid/v1/chat/completions"] * 2 + ["/v1/chat/completions"] * 2

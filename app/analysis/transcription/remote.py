@@ -19,7 +19,7 @@ from app.analysis.transcription.models import REMOTE_PROMPT_LIMIT, ASRSegmentRes
 from app.analysis.transcription.progress import report_progress
 from app.core.asr_failures import ASRRequestError
 from app.core.config import settings
-from app.core.model_network import model_proxy, model_verify
+from app.core.model_network import ModelProxyError, model_proxy, model_verify
 
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 _MAX_TOTAL_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -245,6 +245,9 @@ class OpenAICompatibleBackend:
                         languages.add(response.language or None)
                 if checkpoint is not None and any(index > count for index in checkpoint.chunks):
                     raise RemoteTranscriptionError("远程 ASR 断点包含当前音频范围外的块")
+        except ModelProxyError as exc:
+            asr_metrics.record_backend_call("openai_compatible", time.monotonic() - started, success=False)
+            raise RemoteTranscriptionError(str(exc)) from exc
         except (RemoteTranscriptionError, OSError, ValueError, wave.Error):
             asr_metrics.record_backend_call("openai_compatible", time.monotonic() - started, success=False)
             raise
