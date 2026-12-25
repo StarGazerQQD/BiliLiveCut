@@ -90,12 +90,13 @@ def test_native_build_ext_invokes_rust_builder_for_wheel_and_inplace(
     dist = native_dist({})
     assert dist.has_ext_modules() is True
 
-    targets: list[Path] = []
+    targets: list[tuple[Path, bool]] = []
     fake_script = tmp_path / "tools" / "native" / "build_rust.py"
     fake_script.parent.mkdir(parents=True)
     fake_script.write_text(
         "def check_rust():\n    return True\n"
-        "def build(target_dir=None):\n    RECORDER.append(target_dir)\n    return True\n",
+        "def build(target_dir, *, prune_stale: bool) -> bool:\n"
+        "    RECORDER.append((target_dir, prune_stale))\n    return True\n",
         encoding="utf-8",
     )
 
@@ -114,7 +115,7 @@ def test_native_build_ext_invokes_rust_builder_for_wheel_and_inplace(
     cmd_wheel.inplace = False
     cmd_wheel.extensions = []
     cmd_wheel.run()
-    assert targets[-1] == tmp_path / "wheel_lib" / "app" / "accelerators"
+    assert targets[-1] == (tmp_path / "wheel_lib" / "app" / "accelerators", True)
 
     cmd_inplace = native_build(dist)
     cmd_inplace.ensure_finalized()
@@ -122,7 +123,7 @@ def test_native_build_ext_invokes_rust_builder_for_wheel_and_inplace(
     cmd_inplace.inplace = True
     cmd_inplace.extensions = []
     cmd_inplace.run()
-    assert targets[-1] == ROOT / "app" / "accelerators"
+    assert targets[-1] == (ROOT / "app" / "accelerators", False)
 
     cmd_editable = native_build(dist)
     cmd_editable.ensure_finalized()
@@ -132,4 +133,4 @@ def test_native_build_ext_invokes_rust_builder_for_wheel_and_inplace(
     cmd_editable.extensions = []
     cmd_editable.run()
     assert len(targets) == 3
-    assert targets[-1] == ROOT / "app" / "accelerators"
+    assert targets[-1] == (ROOT / "app" / "accelerators", False)
