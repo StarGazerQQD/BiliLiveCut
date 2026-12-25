@@ -75,6 +75,8 @@ if _db_url.get_backend_name() == "sqlite":
         cursor.execute("PRAGMA busy_timeout=30000")
         cursor.execute("PRAGMA synchronous=NORMAL")
         cursor.execute("PRAGMA foreign_keys=ON")
+        # REPLACE 删除旧行时也需触发全文索引清理。
+        cursor.execute("PRAGMA recursive_triggers=ON")
         cursor.close()
 
     @event.listens_for(engine, "savepoint")

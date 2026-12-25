@@ -196,50 +196,58 @@ def _snapshot_database(conn: Connection, path: Path, destination: Path) -> None:
     logger.info("数据库升级前已生成并校验快照: {}", destination)
 
 
-def _upgrade_legacy_indexes() -> None:
-    """在同一写事务内升级旧 v7 的网感和全文索引。"""
-    revisions = {
-        "danmaku": (("trg_fts_danmaku_ai", "trg_fts_danmaku_au", "trg_fts_danmaku_ad"), _INDEX_DANMAKU),
-        "interaction_event": (
-            ("trg_fts_interaction_events_ai", "trg_fts_interaction_events_au", "trg_fts_interaction_events_ad"),
-            _INDEX_INTERACTIONS,
+_FTS_REVISIONS = {
+    "danmaku": (("trg_fts_danmaku_ai", "trg_fts_danmaku_au", "trg_fts_danmaku_ad"), _INDEX_DANMAKU),
+    "interaction_event": (
+        ("trg_fts_interaction_events_ai", "trg_fts_interaction_events_au", "trg_fts_interaction_events_ad"),
+        _INDEX_INTERACTIONS,
+    ),
+    "knowledge": (
+        ("trg_fts_knowledge_ai", "trg_fts_knowledge_au", "trg_fts_knowledge_ad"),
+        _INDEX_KNOWLEDGE,
+    ),
+    "transcript": (
+        (
+            "trg_fts_transcripts_ai",
+            "trg_fts_transcripts_au",
+            "trg_fts_transcripts_ad",
+            "trg_fts_segments_ai",
+            "trg_fts_segments_au",
+            "trg_fts_segments_ad",
         ),
-        "knowledge": (
-            ("trg_fts_knowledge_ai", "trg_fts_knowledge_au", "trg_fts_knowledge_ad"),
-            _INDEX_KNOWLEDGE,
-        ),
-        "transcript": (
-            (
-                "trg_fts_transcripts_ai",
-                "trg_fts_transcripts_au",
-                "trg_fts_transcripts_ad",
-                "trg_fts_segments_ai",
-                "trg_fts_segments_au",
-                "trg_fts_segments_ad",
-            ),
-            _INDEX_TRANSCRIPTS,
-        ),
+        _INDEX_TRANSCRIPTS,
+    ),
+}
+
+
+def _installed_fts(conn: Connection) -> set[str] | None:
+    if not _has_fts_map(conn):
+        return None
+    # SQLite 写入 sqlite_master 时移除 IF NOT EXISTS，触发器正文与建库语句一致。
+    expected = {
+        sql.replace("CREATE TRIGGER IF NOT EXISTS ", "CREATE TRIGGER ", 1)
+        for sql in _fts_statements()
+        if sql.startswith("CREATE TRIGGER ")
+    }
+    return {
+        name
+        for name, sql in conn.exec_driver_sql("SELECT name, sql FROM sqlite_master WHERE type='trigger'")
+        if sql in expected
     }
 
-    def installed(conn: Connection) -> set[str] | None:
-        if not _has_fts_map(conn):
-            return None
-        return {
-            name
-            for name, sql in conn.exec_driver_sql("SELECT name, sql FROM sqlite_master WHERE type='trigger'")
-            if _FTS_MAP in sql
-            and (name not in {"trg_fts_knowledge_ai", "trg_fts_knowledge_au"} or _INDEX_KNOWLEDGE in sql)
-        }
 
-    def complete(names: set[str] | None) -> bool:
-        return names is not None and all(names.issuperset(required) for required, _ in revisions.values())
+def _complete_fts(names: set[str] | None) -> bool:
+    return names is not None and all(names.issuperset(required) for required, _ in _FTS_REVISIONS.values())
 
+
+def _upgrade_legacy_indexes() -> None:
+    """在同一写事务内升级旧 v7 的网感和全文索引。"""
     with logger.contextualize(_skip_db=True), _schema_connection(None) as conn:
-        names = installed(conn)
-        if complete(names) and ("content_hash",) in _unique_keys(conn, "trend_items"):
+        names = _installed_fts(conn)
+        if _complete_fts(names) and ("content_hash",) in _unique_keys(conn, "trend_items"):
             return
         conn.exec_driver_sql("BEGIN IMMEDIATE")
-        names = installed(conn)
+        names = _installed_fts(conn)
         needs_trend = ("content_hash",) not in _unique_keys(conn, "trend_items")
         if needs_trend and not validate_schema(conn, allow_legacy_trend_index=True):
             raise RuntimeError("等待写锁期间数据库状态已改变，已停止升级")
@@ -254,26 +262,25 @@ def _upgrade_legacy_indexes() -> None:
             conn.exec_driver_sql(f"CREATE TABLE {_MAP_DEFINITION}")
             # 旧库首次升级统一回填，避免逐个分区扫描全库。
             conn.exec_driver_sql(f"DELETE FROM {FTS5_VIRTUAL_TABLE}")
-            for _, insert in revisions.values():
+            for _, insert in _FTS_REVISIONS.values():
                 conn.exec_driver_sql(insert)
             conn.exec_driver_sql(_MAP_ROWS)
-        for kind, (required, insert) in revisions.items():
+        for kind, (required, insert) in _FTS_REVISIONS.items():
             if names is not None and names.issuperset(required):
                 continue
             for trigger in required:
                 conn.exec_driver_sql(f"DROP TRIGGER IF EXISTS {trigger}")
             if names is not None:
                 _rebuild_fts_partition(conn, kind, insert)
-        if not complete(names):
+        if not _complete_fts(names):
             ensure_fts5_schema(conn)
-        if needs_trend and not validate_schema(conn):
-            raise RuntimeError("网感资料库升级后校验失败，已停止升级")
+        if not validate_schema(conn):
+            raise RuntimeError("网感资料库或全文索引升级后校验失败，已停止升级")
         conn.commit()
 
 
-def ensure_fts5_schema(conn: object) -> None:
-    """创建持久化 FTS5 trigram 全文索引与实时同步触发器（覆盖转写、弹幕、互动事件与知识库）。"""
-    statements = (
+def _fts_statements() -> tuple[str, ...]:
+    return (
         f"""CREATE VIRTUAL TABLE IF NOT EXISTS {FTS5_VIRTUAL_TABLE} USING fts5(
                 doc_type UNINDEXED,
                 source_key UNINDEXED,
@@ -372,7 +379,11 @@ def ensure_fts5_schema(conn: object) -> None:
                 {_delete_fts("knowledge", "old.key")}
             END""",
     )
-    for sql in statements:
+
+
+def ensure_fts5_schema(conn: object) -> None:
+    """创建持久化 FTS5 trigram 全文索引与实时同步触发器（覆盖转写、弹幕、互动事件与知识库）。"""
+    for sql in _fts_statements():
         _exec_raw_sql(conn, sql)
 
 
@@ -704,7 +715,7 @@ def validate_schema(connection: Connection | None = None, *, allow_legacy_trend_
 
         # 8. 验证实际数据库与当前模型具有完全一致的表和列
         actual_fp = compute_actual_schema_fingerprint(connection)
-        ok, msg = _verify_actual_structure(connection)
+        ok, msg = _verify_actual_structure(connection, allow_legacy_fts=allow_legacy_trend_index)
         if not ok:
             logger.error("实际数据库结构不匹配: {}", msg)
             return False
@@ -938,7 +949,9 @@ def _has_fts_map(conn: Connection) -> bool:
     return True
 
 
-def _verify_actual_structure(connection: Connection | None = None) -> tuple[bool, str]:
+def _verify_actual_structure(
+    connection: Connection | None = None, *, allow_legacy_fts: bool = False
+) -> tuple[bool, str]:
     """验证实际数据库与当前模型具有完全一致的表和列。
 
     从 SQLModel metadata 获取预期结构, 与 PRAGMA 读取的实际结构比较。
@@ -958,7 +971,9 @@ def _verify_actual_structure(connection: Connection | None = None) -> tuple[bool
             raw_actual_tables = {row[0] for row in tables}
             if FTS5_VIRTUAL_TABLE not in raw_actual_tables:
                 return False, f"缺少全文索引虚拟表: {FTS5_VIRTUAL_TABLE}"
-            _has_fts_map(conn)
+            installed = _installed_fts(conn)
+            if not allow_legacy_fts and not _complete_fts(installed):
+                return False, "全文索引映射表缺失" if installed is None else "全文索引触发器缺失或定义不符"
             actual_tables = raw_actual_tables - _MANAGED_FTS_TABLES
 
         # 检查预期表都存在

@@ -637,7 +637,9 @@ def test_v7_repairs_missing_fts_triggers_and_snapshots_only_before_new_table(tem
         if not has_mapping:
             conn.execute("DROP TABLE fts_doc_rowid")
         conn.execute("UPDATE danmaku SET content='更新弹幕' WHERE id=4")
+    assert not validate_schema()
     init_db()
+    assert validate_schema()
     init_db()
     snapshots = list(path.parent.glob("*_before_fts_map_*.bak"))
     assert len(snapshots) == int(not has_mapping)
@@ -652,6 +654,35 @@ def test_v7_repairs_missing_fts_triggers_and_snapshots_only_before_new_table(tem
         conn.execute("DELETE FROM danmaku")
         assert not conn.execute("SELECT 1 FROM fts_search_index WHERE doc_type='danmaku'").fetchone()
         _assert_fts_mapping(conn)
+
+
+@pytest.mark.parametrize("damage", ["map", "body"])
+def test_strict_fts_check_and_replace_cleanup(temp_db: None, damage: str) -> None:
+    from app.db.session import engine
+
+    with engine.begin() as conn:
+        assert conn.exec_driver_sql("PRAGMA recursive_triggers").scalar_one() == 1
+        if damage == "map":
+            conn.exec_driver_sql("DROP TABLE fts_doc_rowid")
+        else:
+            conn.exec_driver_sql("DROP TRIGGER trg_fts_danmaku_ad")
+            conn.exec_driver_sql(
+                "CREATE TRIGGER trg_fts_danmaku_ad AFTER DELETE ON danmaku BEGIN SELECT 1 FROM fts_doc_rowid; END"
+            )
+    assert not validate_schema()
+    init_db()
+    assert validate_schema()
+    with get_session() as db:
+        db.add(Danmaku(id=7, session_id=1, room_id=1, content="旧内容"))
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT OR REPLACE INTO danmaku (id, session_id, room_id, ts, msg_type, content, value) "
+            "SELECT id, session_id, room_id, ts, msg_type, '新内容', value FROM danmaku WHERE id=7"
+        )
+        assert conn.exec_driver_sql("SELECT body FROM fts_search_index WHERE doc_type='danmaku'").scalars().all() == [
+            "新内容"
+        ]
+        _assert_fts_mapping(conn.connection.driver_connection)
 
 
 def test_failed_mapping_backfill_rolls_back_ddl_and_preserves_snapshot(temp_db: None) -> None:
