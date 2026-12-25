@@ -80,7 +80,7 @@ _REQUIRED_EXPORTS = """
     apply_ordered_aliases unique_keyword_ids normalize_comment_batch archive_receipts
     fast_cosine_similarity fast_meme_count fast_match_keywords danmaku_sentiment_statistics text_similarity_many
     representative_danmaku_statistics representative_danmaku_choices
-    normalize_asr_text normalize_asr_with_indexes interval_conflicts
+    normalize_asr_text normalize_asr_with_indexes interval_conflicts match_intervals
     audio_bucket_indices bucket_audio_features bucket_danmaku_features
     consecutive_repeat_details asr_quality_statistics review_text_statistics pcm16_statistics
     pcm16_float32 pcm16_waveform_peaks PcmStreamAccumulator grayscale_frame_metrics batch_grayscale_frame_metrics
@@ -439,6 +439,15 @@ def normalize_asr_with_indexes(text: str) -> tuple[str, list[int]]:
     if _rust_backend is None:
         return _fallback_round2.normalize_asr_with_indexes(text)
     return _rust_backend.normalize_asr_with_indexes(text)
+
+
+def match_interval_pairs(
+    predictions: list[tuple[float, float]], truth: list[tuple[float, float]], threshold: float
+) -> list[tuple[int, int]] | None:
+    """返回一对一最大匹配。没有原生后端时由调用方保留原来的增广路径算法。"""
+    if _rust_backend is None:
+        return None
+    return _rust_backend.match_intervals(predictions, truth, threshold)
 
 
 def interval_conflicts(
@@ -1088,6 +1097,7 @@ def get_cluster_backend() -> str:
 
 __all__ = [
     "interval_conflicts",
+    "match_interval_pairs",
     "danmaku_sentiment_statistics",
     "representative_danmaku_statistics",
     "representative_danmaku_choices",

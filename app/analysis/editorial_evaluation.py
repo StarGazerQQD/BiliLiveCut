@@ -9,6 +9,7 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app import __version__
+from app.accelerators.dispatcher import match_interval_pairs
 from app.analysis.editorial_contracts import (
     EditorialExecutionV1,
     EditorialReviewInputV1,
@@ -260,6 +261,18 @@ def _iou(a: TimeRange, b: TimeRange) -> float:
 
 def match_intervals(predictions: list[TimeRange], truth: list[TimeRange], threshold: float) -> list[tuple[int, int]]:
     """用增广路径做确定性一对一最大匹配，重复推荐不会重复获得正例。"""
+    if not predictions or not truth:
+        return []
+    if len(predictions) * len(truth) >= 64:
+        pairs = match_interval_pairs(
+            [(p.start_s, p.end_s) for p in predictions], [(t.start_s, t.end_s) for t in truth], threshold
+        )
+        if pairs is not None:
+            return pairs
+    return _reference_matches(predictions, truth, threshold)
+
+
+def _reference_matches(predictions: list[TimeRange], truth: list[TimeRange], threshold: float) -> list[tuple[int, int]]:
     edges = [[j for j, ref in enumerate(truth) if _iou(pred, ref) >= threshold] for pred in predictions]
     matched: dict[int, int] = {}
     for start in range(len(predictions)):

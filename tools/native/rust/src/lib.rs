@@ -28,6 +28,7 @@ mod buckets;
 mod danmaku_ass;
 mod hotspot_soa;
 mod image_metrics;
+mod intervals;
 mod numeric_audio;
 mod profile;
 mod repeat;
@@ -660,6 +661,7 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(repeat::asr_quality_statistics, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::pcm16_statistics, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::interval_conflicts, m)?)?;
+    m.add_function(wrap_pyfunction!(intervals::match_intervals, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::audio_bucket_indices, m)?)?;
     m.add_function(wrap_pyfunction!(buckets::bucket_audio_features, m)?)?;
     m.add_function(wrap_pyfunction!(buckets::bucket_danmaku_features, m)?)?;
