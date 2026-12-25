@@ -134,7 +134,7 @@ def _render_inputs(db: Session, task: SegmentTask, options: ClipOptions) -> dict
     }
     if options.remove_silence:
         # 旧成片只裁音频，不能复用到音画共用时间窗的渲染任务。
-        data["silence_trim_version"] = 2
+        data["silence_trim_version"] = 3
     if options.subtitle and segments:
         data["subtitle_spacing_version"] = 2
         snapshot = approved_sources.for_render(db, event, start, end)

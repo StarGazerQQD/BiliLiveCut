@@ -275,8 +275,22 @@ def _clip_window(
         raise FfmpegRenderError(f"首尾静音探测失败 [{kind.name}]，退出码 {result.returncode}", result.returncode, kind)
     # 音轨提前结束时，末尾没有样本，不能将静音探测的结束标记当作声音起点。
     progress = re.findall(rb"(?m)^out_time_us=(\d+)", result.stdout)
-    if not progress or int(progress[-1]) < round(duration * 1_000_000) - 1000:
+    if not progress:
         return original
+    bounds_s = _silence_bounds(duration, int(progress[-1]), diagnostic)
+    if bounds_s is None:
+        return original
+    left, right = bounds_s
+    actual_start = start + timedelta(seconds=left)
+    actual_end = start + timedelta(seconds=right)
+    return actual_start, actual_end, offset + left, (actual_end - actual_start).total_seconds()
+
+
+def _silence_bounds(duration: float, audio_end_us: int, diagnostic: str) -> tuple[float, float] | None:
+    """容纳常见 AAC 尾帧差值，按实际音轨终点确认末尾静音。"""
+    if audio_end_us < round(duration * 1_000_000) - 25_000:
+        return None
+    audio_end = min(duration, audio_end_us / 1_000_000)
     left, right = 0.0, duration
     quiet_start: float | None = None
     marker = r"(?m)^\[(?:Parsed_)?silencedetect(?:_\d+)? @ [^\]]+\] silence_(start|end): (\S+)"
@@ -287,14 +301,10 @@ def _clip_window(
             quiet_end = float(value)
             if quiet_start <= 0.001:
                 left = max(0.0, quiet_end - 0.2)
-            if quiet_end >= duration - 0.001:
+            if quiet_end >= audio_end - 0.001:
                 right = min(duration, quiet_start + 0.2)
             quiet_start = None
-    if right - left < 2:
-        return original
-    actual_start = start + timedelta(seconds=left)
-    actual_end = start + timedelta(seconds=right)
-    return actual_start, actual_end, offset + left, (actual_end - actual_start).total_seconds()
+    return (left, right) if right - left >= 2 else None
 
 
 def _build_audio_filter(options: ClipOptions) -> str:

@@ -223,6 +223,13 @@ def test_build_video_filter_vertical() -> None:
     assert _build_video_filter(ClipOptions(vertical=False), None) == "setpts=PTS-STARTPTS"
 
 
+def test_silence_detection_accepts_aac_tail_but_preserves_real_final_sound() -> None:
+    diagnostic = "[silencedetect @ 0] silence_start: 3\n[silencedetect @ 0] silence_end: 4.979"
+    assert core._silence_bounds(5, 4_979_000, diagnostic) == (0, 3.2)
+    assert core._silence_bounds(5, 5_000_000, diagnostic) == (0, 5)
+    assert core._silence_bounds(5, 4_950_000, diagnostic) is None
+
+
 def test_group_srt_format() -> None:
     """SRT 生成包含序号与时间轴箭头。"""
     words = [(0.0, 0.5, "你"), (0.5, 1.0, "好"), (1.0, 1.5, "世"), (1.5, 2.0, "界")]
