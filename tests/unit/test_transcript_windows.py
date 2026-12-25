@@ -25,6 +25,15 @@ def test_word_index_distinguishes_touching_and_contained_words() -> None:
         assert index.uncovered(4.0, 5.0, "\udfff") == []
 
 
+def test_surrogates_keep_receipt_identity_and_review_row_order() -> None:
+    from app.accelerators.dispatcher import archive_receipts, review_second_runs
+
+    paid = ("gift", "42", "user", "礼物\ud801", "2026")
+    unknown = ("gift", "", "user", "礼物\ud801", "2026")
+    assert archive_receipts([paid, unknown, paid, unknown]) == [(0, 2), (1, 1), (3, 1)]
+    assert list(review_second_runs(["2026-01-01 00:00:00", "\ud801"])) == [(0, 1), (1, 1)]
+
+
 def test_token_join_and_decoded_validation() -> None:
     for tokens in [["a", "b", "字", "c", "\t", "\r", "\n", "d"], ["\ud802", "词"], ["", "\x1c", "🎶"]]:
         assert join_word_tokens(tokens) == speedups_round2.join_word_tokens(tokens)
