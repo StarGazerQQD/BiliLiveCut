@@ -2,7 +2,8 @@
 
 使用方式和参数以当前指南为准；历史更新描述当时行为，不作为旧配置或数据库可迁移的承诺。
 
-- [v0.2.1-Alpha 当前版本更新](../../CHANGELOG.md#v021-alpha)
+- [v0.2.1.1-Alpha 当前版本更新](../../CHANGELOG.md#v0211-alpha)
+- [v0.2.1-Alpha 更新回顾](../../CHANGELOG.md#v021-alpha)
 - [v0.2.0.4-Alpha 更新回顾](../changelog/CHANGELOG_PRE_0.2.0.md#v0204-alpha)
 - [v0.2.0.3-Alpha 更新回顾](../changelog/CHANGELOG_PRE_0.2.0.md#v0203-alpha)
 - [v0.2.0.2-Alpha 更新及安全修复](../changelog/CHANGELOG_PRE_0.2.0.md#v0202-alpha)

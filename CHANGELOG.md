@@ -2,6 +2,14 @@
 
 历史版本归档见 [docs/changelog/CHANGELOG_INDEX.md](docs/changelog/CHANGELOG_INDEX.md)。
 
+## V0.2.1.1 Alpha
+
+<a id="v0211-alpha"></a>
+
+### 版本与升级
+
+- 源码包、Web 接口和 Windows 便携版使用 `0.2.1.1-alpha`。从源码升级时请同步依赖并重新构建原生扩展。
+
 ## V0.2.1 Alpha
 
 <a id="v021-alpha"></a>

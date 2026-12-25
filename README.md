@@ -5,13 +5,15 @@
 [![License](https://img.shields.io/github/license/StarGazerQQD/BiliLiveCut)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-online-00AEEC?logo=readthedocs&logoColor=white)](https://stargazerqqd.github.io/BiliLiveCut/)
 
-**源码版本 `v0.2.1-Alpha`** · [更新记录](CHANGELOG.md) · [已发布安装包](https://github.com/StarGazerQQD/BiliLiveCut/releases)
+**源码版本 `v0.2.1.1-Alpha`** · [更新记录](CHANGELOG.md) · [已发布安装包](https://github.com/StarGazerQQD/BiliLiveCut/releases)
 
 面向 Bilibili 直播的自动切片工具：**录制 → 转写 → 识别高光 → 人工审核 → 生成切片与文案 → 可选上传**。通过 Web 控制台管理直播间、录制场次、转写、候选和成品。
 
-## v0.2.1-Alpha 更新要点
+## v0.2.1.1-Alpha 更新要点
 
-本分支的包版本为 `0.2.1-alpha`，详见[本版完整更新记录](CHANGELOG.md#v021-alpha)。未打标签的构建显示 `dev` 和提交号。可下载的安装包以 Releases 页面为准。
+本分支的包版本为 `0.2.1.1-alpha`，详见[本版完整更新记录](CHANGELOG.md#v0211-alpha)。未打标签的构建显示 `dev` 和提交号。可下载的安装包以 Releases 页面为准。
+
+### [v0.2.1-Alpha 更新回顾](CHANGELOG.md#v021-alpha)
 
 - **多房间录制**复用各房间的关键词和梗词表。监听开播、下播时先筛选相关消息，互动索引保留跨批次的重复收件次数和内容冲突。
 - **转写与高光分析**按块处理 PCM 和 Silero VAD，复用词级时间索引。热点分桶、主题聚类、弹幕统计和 ASS 字幕增加原生计算路径。
