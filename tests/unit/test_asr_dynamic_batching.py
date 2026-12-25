@@ -383,6 +383,25 @@ def test_qwen_backend_requests_sdpa_and_supports_batched_decode(
     assert result.language == "Chinese"
 
 
+@pytest.mark.parametrize("profile", ["balanced", "turbo", "custom"])
+@pytest.mark.parametrize("timeout", [0, 3600])
+def test_model_pool_respects_non_eco_timeout(
+    temp_db: None, monkeypatch: MonkeyPatch, profile: str, timeout: int
+) -> None:
+    clock = [100.0]
+    monkeypatch.setattr(model_pool_mod, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    monkeypatch.setattr(settings, "asr_primary_keep_loaded", False)
+    monkeypatch.setattr(settings, "asr_model_idle_unload_seconds", timeout)
+    monkeypatch.setattr(settings, "performance_profile", profile)
+    pool = ModelPool()
+    with pool.use("primary", "fixture", object):
+        pass
+    clock[0] += 3599.0
+    assert pool.cleanup_idle() == 0
+    clock[0] += 1.0
+    assert pool.cleanup_idle() == int(timeout > 0)
+
+
 def test_model_pool_eco_mode_proactively_unloads_idle_resident_models(
     temp_db: None,
     monkeypatch: MonkeyPatch,
