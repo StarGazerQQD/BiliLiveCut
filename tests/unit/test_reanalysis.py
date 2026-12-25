@@ -106,6 +106,33 @@ def _seed_session() -> tuple[int, int, int, int]:
         return session.id, segment_ids[0], candidate_ids[0], candidate_ids[1]
 
 
+def test_reset_uses_uncommitted_local_room_in_same_transaction(temp_db: None) -> None:
+    from sqlalchemy import event
+
+    from app.analysis.reanalysis import _reset_task
+
+    session_id, segment_id, _, _ = _seed_session()
+    with get_session() as db:
+        room = db.get(LiveRoom, db.get(RecordingSession, session_id).room_id)
+        room.platform = "local"
+        task = db.exec(select(SegmentTask).where(SegmentTask.segment_id == segment_id)).one()
+        task.context_json = "{}"
+        db.flush()
+        pool = db.get_bind().pool
+        checkouts: list[object] = []
+
+        def record(connection: object, *args: object) -> None:
+            checkouts.append(connection)
+
+        event.listen(pool, "checkout", record)
+        try:
+            _reset_task(db, task, reason="test", rerun_asr=True)
+        finally:
+            event.remove(pool, "checkout", record)
+        assert not checkouts
+        assert event_first_context(task.context_json)["analysis_pass"] == "candidate"
+
+
 def test_reanalysis_retains_auto_identity_and_preserves_human_result(temp_db: None) -> None:
     """排队保留自动候选、事件及任务关联，人工审核记录不改变。"""
     session_id, first_segment_id, auto_candidate_id, human_candidate_id = _seed_session()

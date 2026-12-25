@@ -119,7 +119,7 @@ def queue_session_reanalysis(
                     session_id=session_id,
                     pipeline_key=make_pipeline_key(segment.id),
                 )
-            _reset_task(task, reason=reason, rerun_asr=needs_asr, refinement_only=refinement_only)
+            _reset_task(db, task, reason=reason, rerun_asr=needs_asr, refinement_only=refinement_only)
             if needs_asr:
                 if rerun_asr and transcript is not None:
                     from app.analysis.source_history import withdraw_transcript
@@ -273,7 +273,7 @@ def detach_hotspot_candidate(db: Session, candidate_id: int | None) -> None:
     db.flush()
 
 
-def _reset_task(task: SegmentTask, *, reason: str, rerun_asr: bool, refinement_only: bool = False) -> None:
+def _reset_task(db: Session, task: SegmentTask, *, reason: str, rerun_asr: bool, refinement_only: bool = False) -> None:
     """把非活跃任务重置到转写或分析队列。"""
     target = TaskStatus.QUEUED_FOR_TRANS if rerun_asr or refinement_only else TaskStatus.QUEUED_FOR_ANALYSIS
     task.stage = target
@@ -307,7 +307,7 @@ def _reset_task(task: SegmentTask, *, reason: str, rerun_asr: bool, refinement_o
         ensure_ascii=False,
     )
     # 导入录播及已有事件流水线继续补全热点；历史分段任务保持自己的评分入口。
-    if previous_context or is_local_session(task.session_id):
+    if previous_context or is_local_session(task.session_id, db):
         task.context_json = update_event_first_context(
             task.context_json,
             analysis_pass="candidate",
