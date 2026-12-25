@@ -347,6 +347,7 @@ def recover_pending_clips() -> int:
 def _active_publications(db: Session) -> set[int]:
     """写锁内核对本进程实际在执行的发布，避免心跳迟到时提前释放。"""
     from app.pipeline.lifecycle import _WORKER_ID, execution_active
+    from app.publishing.execution import active_upload_workers
 
     rows = db.exec(
         select(SegmentTask.id, SegmentTask.lease_token, SegmentTask.clip_id).where(
@@ -356,7 +357,11 @@ def _active_publications(db: Session) -> set[int]:
             SegmentTask.lease_token.is_not(None),
         )
     )
-    return {clip for task, token, clip in rows if token and execution_active(task, token)}
+    active = {clip for task, token, clip in rows if token and execution_active(task, token)}
+    workers = active_upload_workers()
+    if workers:
+        active.update(db.exec(select(UploadTask.clip_id).where(UploadTask.claimed_by.in_(workers))))
+    return active
 
 
 def recover_stale_upload_attempts() -> int:

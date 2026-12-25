@@ -503,6 +503,7 @@ def process_upload_task(
         execute_remote_upload,
         prepare_upload_attempt,
     )
+    from app.publishing.execution import active_upload
     from app.publishing.state_machine import (
         begin_publish_write_transaction,
         is_claimable_upload_task,
@@ -569,22 +570,23 @@ def process_upload_task(
             db.add(current)
             return current
     worker_id = f"upload-{uuid4().hex}"
-    for _ in range(settings.upload_max_retries + 1):
-        prepared = prepare_upload_attempt(
-            task_id, worker_id, job_attempt=job_attempt, retry_generation=retry_generation
-        )
-        retry_generation = None
-        if not prepared.get("ready"):
-            break
-        token, generation = prepared["attempt_token"], prepared["publish_generation"]
-        result = (
-            {"outcome": "success", "remote_id": prepared.get("remote_id")}
-            if prepared.get("already_success")
-            else execute_remote_upload(token, job_attempt=job_attempt)
-        )
-        commit_publish_result(token, generation, result)
-        if result.get("outcome") != "failed_retryable" or result.get("request_may_have_been_sent", False):
-            break
+    with active_upload(worker_id):
+        for _ in range(settings.upload_max_retries + 1):
+            prepared = prepare_upload_attempt(
+                task_id, worker_id, job_attempt=job_attempt, retry_generation=retry_generation
+            )
+            retry_generation = None
+            if not prepared.get("ready"):
+                break
+            token, generation = prepared["attempt_token"], prepared["publish_generation"]
+            result = (
+                {"outcome": "success", "remote_id": prepared.get("remote_id")}
+                if prepared.get("already_success")
+                else execute_remote_upload(token, job_attempt=job_attempt)
+            )
+            commit_publish_result(token, generation, result)
+            if result.get("outcome") != "failed_retryable" or result.get("request_may_have_been_sent", False):
+                break
     with get_session() as db:
         task = db.get(UploadTask, task_id)
         if task is None:
