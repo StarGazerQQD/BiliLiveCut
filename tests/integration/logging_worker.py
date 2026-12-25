@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import time
 from pathlib import Path
@@ -27,6 +28,7 @@ def main() -> None:
     args = parser.parse_args()
     setup_logging()
     setup_logging()
+    logging.getLogger("asyncio").warning("root-record:%s token=%s", args.name, "private-rotation-token")
     logger.debug("rotation-start:{} token=private-rotation-token", args.name)
     logger.complete()
     (args.directory / f"{args.name}.ready").write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")

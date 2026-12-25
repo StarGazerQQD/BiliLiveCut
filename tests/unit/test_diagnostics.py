@@ -219,7 +219,7 @@ async def test_uvicorn_protocol_errors_remain_safe_after_logging_reconfiguration
     from app.core import logging as log_module
 
     application_logger = logging.getLogger("app.pipeline.diagnostic_regression")
-    names = set(logging.Logger.manager.loggerDict) | {"app", "uvicorn", "uvicorn.error", "uvicorn.access"}
+    names = set(logging.Logger.manager.loggerDict) | {"", "app", "uvicorn", "uvicorn.error", "uvicorn.access"}
     for name in names:
         standard_logger = logging.getLogger(name)
         monkeypatch.setattr(standard_logger, "handlers", list(standard_logger.handlers))
@@ -228,6 +228,8 @@ async def test_uvicorn_protocol_errors_remain_safe_after_logging_reconfiguration
         monkeypatch.setattr(standard_logger, "propagate", standard_logger.propagate)
     monkeypatch.setattr(log_module, "_CONFIGURED", True)
     monkeypatch.setattr(logger._core, "patcher", _safe_record)
+    host_output = io.StringIO()
+    logging.getLogger().addHandler(logging.StreamHandler(host_output))
     log_module.setup_logging()  # CLI 已经初始化过日志。
     uvicorn.Config("app.web.main:app")  # 默认配置重新装入原始错误 handler。
     log_module.setup_logging()  # 应用 lifespan 必须恢复安全通道。
@@ -265,6 +267,7 @@ async def test_uvicorn_protocol_errors_remain_safe_after_logging_reconfiguration
 
     try:
         application_logger.warning("application logger survived reconfiguration")
+        logging.getLogger("thirdparty.transport").warning("root-sanitized token=%s", "private-root-data")
         await cycle.run_asgi(failing_app)
         logging.getLogger("uvicorn.access").info(
             '%s - "%s %s HTTP/%s" %d',
@@ -281,6 +284,8 @@ async def test_uvicorn_protocol_errors_remain_safe_after_logging_reconfiguration
     assert "h11_impl.py" in text and "model.example" in text
     assert "private-" not in text
     assert "application logger survived reconfiguration" in text
+    assert text.count("root-sanitized") == 1
+    assert "root-sanitized" in host_output.getvalue() and "private-root-data" not in host_output.getvalue()
     assert cycle.response_complete and transport.write.called
 
 
