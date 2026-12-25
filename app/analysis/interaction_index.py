@@ -207,7 +207,7 @@ def _database_events(db: Session, sid: int, origin: str) -> Iterator[Interaction
         clocks = message_clocks(db, [row.id for row in chunk if row.id is not None])
         for row in chunk:
             assert row.id is not None
-            location = media.comment(row, clocks.get(row.id))
+            location = media.comment_metadata(row, clocks.get(row.id))
             yield Interaction(
                 id=stable_id(origin, "database", location.evidence_id),
                 kind=kinds[row.msg_type],

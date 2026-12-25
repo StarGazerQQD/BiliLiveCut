@@ -247,6 +247,15 @@ class SegmentCoverage:
         return result
 
 
+@dataclass(frozen=True, slots=True)
+class CommentMetadata:
+    """无需定位媒体即可得到的证据身份和时钟。"""
+
+    evidence_id: str
+    occurred_at: datetime | None
+    collected_at: datetime | None
+
+
 class SessionMedia(SegmentCoverage):
     """结合场次的来源身份、采集时钟和重连记录定位证据。"""
 
@@ -299,7 +308,7 @@ class SessionMedia(SegmentCoverage):
             )
         return self.locate(key, None, None, time_basis="segment_local")
 
-    def comment(self, row: Danmaku, clock: MessageClock | None) -> SourceLocation:
+    def comment_metadata(self, row: Danmaku, clock: MessageClock | None) -> CommentMetadata:
         """依据实际平台协议保留消息的发生、接收或导入时间。"""
         assert row.id is not None
         key = self.key("danmaku", row.id)
@@ -308,18 +317,35 @@ class SessionMedia(SegmentCoverage):
         if self.platform == "bilibili":
             occurred = clock.occurred_at if clock else None
             collected = row.ts
-            at = occurred or (row.ts - timedelta(seconds=self.lag))
-            basis = "platform_event" if occurred else "estimated_from_receipt"
         elif self.platform == "local":
             occurred = collected = None
-            at, basis = row.ts, "import_media_offset"
         elif self.platform and self.platform != "unknown":
             occurred, collected = row.ts, clock.collected_at if clock else None
+        else:
+            occurred = collected = None
+        return CommentMetadata(key, _utc(occurred), _utc(collected))
+
+    def comment(self, row: Danmaku, clock: MessageClock | None) -> SourceLocation:
+        """只在展示原片位置时计算覆盖范围和分段。"""
+        metadata = self.comment_metadata(row, clock)
+        if self.platform == "bilibili":
+            at = metadata.occurred_at or (row.ts - timedelta(seconds=self.lag))
+            basis = "platform_event" if metadata.occurred_at else "estimated_from_receipt"
+        elif self.platform == "local":
+            at, basis = row.ts, "import_media_offset"
+        elif self.platform and self.platform != "unknown":
             at, basis = row.ts, "platform_event"
         else:
-            occurred = collected = at = None
+            at = None
             basis = "unknown"
-        return self.locate(key, at, at, time_basis=basis, occurred_at=occurred, collected_at=collected)
+        return self.locate(
+            metadata.evidence_id,
+            at,
+            at,
+            time_basis=basis,
+            occurred_at=metadata.occurred_at,
+            collected_at=metadata.collected_at,
+        )
 
 
 def session_maps(db: Session, session_ids: Iterable[int]) -> dict[int, SessionMedia]:
