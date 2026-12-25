@@ -320,13 +320,15 @@ def _reset_task(db: Session, task: SegmentTask, *, reason: str, rerun_asr: bool,
 
 
 def session_pipeline_pending(session_id: int) -> bool:
-    """一次查询本场仍可自动推进的分析和渲染工作，不等待人工操作。"""
+    """一次查询本场仍可自动推进的分析、渲染和投稿，不等待人工操作。"""
     stages = _UNSETTLED_ANALYSIS_STAGES | {
         TaskStatus.CANDIDATE_CREATED,
         TaskStatus.APPROVED,
         TaskStatus.QUEUED_FOR_RENDER,
         TaskStatus.RENDERING,
         TaskStatus.RENDERED,
+        TaskStatus.QUEUED_FOR_PUBLISH,
+        TaskStatus.PUBLISHING,
     }
     request = select(AppSetting.key).where(AppSetting.key == f"{_PENDING_KEY_PREFIX}{session_id}").exists()
     tasks = (

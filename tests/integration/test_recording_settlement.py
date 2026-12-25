@@ -220,12 +220,17 @@ async def test_cli_waits_for_session_work_only_until_review_or_timeout(temp_db: 
         TaskStatus.APPROVED,
         TaskStatus.QUEUED_FOR_RENDER,
         TaskStatus.RENDERING,
+        TaskStatus.QUEUED_FOR_PUBLISH,
+        TaskStatus.PUBLISHING,
     ):
         with get_session() as db:
             db.get_one(SegmentTask, 70).stage = stage
         assert session_pipeline_pending(7)
     with get_session() as db:
         db.get_one(SegmentTask, 70).stage = TaskStatus.AWAITING_REVIEW
+    assert await _drain_pipeline(7, 0)
+    with get_session() as db:
+        db.get_one(SegmentTask, 70).stage = TaskStatus.AWAITING_PUBLISH_CONFIRMATION
     assert await _drain_pipeline(7, 0)
     with get_session() as db:
         db.add(AppSetting(key="session_reanalysis:7", value="{}"))
