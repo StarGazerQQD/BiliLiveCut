@@ -147,6 +147,18 @@ def test_loguru_file_and_database_keep_one_context_and_safe_trace(
         assert "private-" not in text
 
 
+@pytest.mark.parametrize(
+    ("template", "args"),
+    [("%s %s", ("private-value",)), ("%20x %z", (1, 2)), ("%(missing)s", ({"key": "private-value"},))],
+)
+def test_standard_logger_handles_invalid_templates_and_negative_levels(template: str, args: tuple[object, ...]) -> None:
+    record = logging.LogRecord("plugin", -1, __file__, 10, template, args, None)
+    _ApplicationLogHandler().emit(record)
+    assert not record.args
+    assert "格式化失败" in record.getMessage()
+    assert "private" not in logging.Formatter().format(record)
+
+
 def test_standard_logger_sanitizes_plain_message_once_and_rejects_forged_markers() -> None:
     messages: list[str] = []
     handler = logger.add(messages.append, format="{message}", level="WARNING")
