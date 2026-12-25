@@ -683,9 +683,15 @@ def _build_srt(
 
 
 def _write_subtitles(
-    work_dir: Path, segments: list[RawSegment], cut_offset: float, duration: float, snapshot: ApprovedSources | None
+    work_dir: Path,
+    segments: list[RawSegment],
+    cut_offset: float,
+    duration: float,
+    snapshot: ApprovedSources | None,
+    *,
+    vertical: bool,
 ) -> Path | None:
-    name, text = _subtitle_content(segments, cut_offset, duration, snapshot, styled=True)
+    name, text = _subtitle_content(segments, cut_offset, duration, snapshot, styled=True, vertical=vertical)
     if not text:
         return None
     path = work_dir / name
@@ -694,7 +700,13 @@ def _write_subtitles(
 
 
 def _subtitle_content(
-    segments: list[RawSegment], cut_offset: float, duration: float, snapshot: ApprovedSources | None, *, styled: bool
+    segments: list[RawSegment],
+    cut_offset: float,
+    duration: float,
+    snapshot: ApprovedSources | None,
+    *,
+    styled: bool,
+    vertical: bool = False,
 ) -> tuple[str, str]:
     """从转写构造剪辑相对字幕，无词级时间戳时按正文长度与片段时长估时。
 
@@ -775,6 +787,8 @@ def _subtitle_content(
 
     entries.sort(key=lambda entry: entry[0])
     if styled and tmpl is not None:
+        if vertical:
+            tmpl = tmpl.model_copy(update={"play_res_x": _VERT_W, "play_res_y": _VERT_H})
         family, _ = _resolve_font(tmpl.font_name)
         return "sub.ass", styled_subtitles(tmpl, entries, duration, family)
     return "sub.srt", group_srt_blocks(
@@ -872,7 +886,9 @@ def render_clip_to_file(
 
         srt_path: _P | None = None
         if options.subtitle:
-            srt_path = _write_subtitles(work_dir, segments, cut_offset, duration, subtitle_snapshot)
+            srt_path = _write_subtitles(
+                work_dir, segments, cut_offset, duration, subtitle_snapshot, vertical=options.vertical
+            )
 
         danmaku_path = _write_clip_danmaku(segments, resolved_start_ts, duration, options, work_dir)
         cards = _prepare_cards(candidate_id, work_dir)
@@ -1050,7 +1066,9 @@ def _prepare_clip(
 
         srt_path: Path | None = None
         if options.subtitle or render_variants:
-            srt_path = _write_subtitles(work_dir, segments, cut_offset, duration, subtitle_snapshot)
+            srt_path = _write_subtitles(
+                work_dir, segments, cut_offset, duration, subtitle_snapshot, vertical=options.vertical
+            )
 
         danmaku_path = _write_clip_danmaku(segments, resolved_start_ts, duration, options, work_dir)
         cards = _prepare_cards(candidate_id, work_dir)

@@ -156,7 +156,7 @@ def _render_inputs(db: Session, task: SegmentTask, options: ClipOptions) -> dict
             ]
         subtitle_template = default_template(db)
         if subtitle_template is not None:
-            data["subtitle_format"] = "ass-v1"
+            data["subtitle_format"] = "ass-vertical-v2" if options.vertical else "ass-v1"
         data["subtitle_template"] = _snapshot(subtitle_template) if subtitle_template is not None else None
     if options.danmaku and options.danmaku_opacity > 0:
         lag, rows = render_danmaku_rows(
