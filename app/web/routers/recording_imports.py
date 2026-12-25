@@ -18,6 +18,7 @@ from app.db.job_store import get_job
 from app.db.session import get_session
 from app.pipeline.task_context import event_first_context
 from app.recording.import_comments import MAX_COMMENT_BYTES
+from app.recording.import_staging import discard_unpublished
 from app.recording.imports import (
     MAX_VIDEO_BYTES,
     ImportRecord,
@@ -207,6 +208,10 @@ def discard_import(import_id: str, request: Request) -> dict[str, str]:
         job = get_job(record.job_id) if record.job_id else None
         if record.session_id is not None or (job and job["status"] in {"queued", "running", "cancelling"}):
             raise HTTPException(409, "已登记场次或活动作业不能清理")
+        try:
+            discard_unpublished(import_id)
+        except (ValueError, LookupError) as exc:
+            raise HTTPException(409, "暂存弹幕归属无法核实，已保留文件和导入记录") from exc
         directories = {import_directory(import_id, record.locations)}
         if record.comments_name:
             directories.add(import_directory(import_id, record.locations, danmaku=True))

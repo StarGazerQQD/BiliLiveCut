@@ -1,6 +1,7 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import timedelta
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -45,7 +46,7 @@ def _check_unpublished(db: Session, stage: ImportStage) -> None:
         raise ValueError("导入预留编号已有正式记录，已停止处理")
 
 
-def discard_comments(import_id: str, attempt: JobAttempt) -> None:
+def discard_comments(import_id: str, attempt: JobAttempt, *, progress: Callable[[], None] | None = None) -> None:
     """每次仅清理与当前作业和预留编号均匹配的未发布弹幕。"""
     while True:
         with get_session() as db:
@@ -66,6 +67,42 @@ def discard_comments(import_id: str, attempt: JobAttempt) -> None:
             if removed.rowcount == 0:
                 db.delete(marker)
                 return
+        if progress:
+            progress()
+
+
+def discard_unpublished(
+    import_id: str, *, recovering: bool = False, progress: Callable[[], None] | None = None
+) -> None:
+    """在删除清单或独占恢复前核对暂存批次，缺失归属时保留原始文件。"""
+    with get_session() as db:
+        marker = db.get(AppSetting, STAGING_PREFIX + import_id)
+        if marker is None:
+            return
+        stage = ImportStage.model_validate_json(marker.value)
+        record = get_import(import_id, db)
+    job = job_store.get_job(stage.job_id)
+    if (
+        stage.import_id != import_id
+        or record.job_id not in {None, stage.job_id}
+        or not job
+        or job["owner"] != record.owner
+        or job["type"] != "local_import"
+        or job["payload"].get("import_id") != import_id
+        or job["attempt"] < stage.attempt
+        or job["status"] == "succeeded"
+        or (not recovering and job["status"] not in {"failed", "cancelled"})
+    ):
+        raise ValueError("暂存数据与作业不匹配，已保留导入记录")
+    discard_comments(import_id, JobAttempt(job["id"], job["attempt"]), progress=progress)
+
+
+def recover_stages(progress: Callable[[], None] | None = None) -> None:
+    """取得作业执行锁后清理中断批次，包括清理失败后已进入终态的作业。"""
+    with get_session() as db:
+        keys = db.exec(select(AppSetting.key).where(AppSetting.key_prefix(STAGING_PREFIX))).all()
+    for key in keys:
+        discard_unpublished(key.removeprefix(STAGING_PREFIX), recovering=True, progress=progress)
 
 
 def recover_import(attempt: JobAttempt) -> JobData:

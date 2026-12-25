@@ -253,6 +253,49 @@ def test_restart_discards_abandoned_comment_stage_before_job_recovery(temp_db: N
         assert not db.exec(select(RecordingSession)).all()
 
 
+@pytest.mark.parametrize("action", ["startup", "discard", "wrong_owner"])
+def test_failed_job_staging_remains_recoverable(temp_db: None, monkeypatch: MonkeyPatch, action: str) -> None:
+    from app.db import job_store
+    from app.db.import_records import STAGING_PREFIX
+    from app.recording.import_comments import CommentEvent, CommentReport
+    from app.recording.import_staging import recover_stages, stage_comments
+    from app.web.main import app
+    from app.web.services.background_jobs import WebJobManager
+
+    import_id = _ready_import(monkeypatch)
+    context = JobContext(import_id, threading.Event())
+    record = get_import(import_id)
+    stage_comments(context, record, CommentReport([CommentEvent(1, "暂存")] * 1001, 0, 0))
+    job_store.fail(context.token, "清理中断")
+    record.job_id = "different" if action == "wrong_owner" else import_id
+    with get_session() as db:
+        save_import(db, record)
+    if action == "startup":
+        progress: list[int] = []
+
+        async def restart() -> None:
+            manager = WebJobManager()
+            await manager.start(before_recovery=lambda: recover_stages(lambda: progress.append(1)))
+            await manager.stop()
+
+        asyncio.run(restart())
+        assert len(progress) == 2
+        assert job_store.get_job(import_id)["status"] == "failed"
+    else:
+        response = TestClient(app).delete(f"/api/recording-imports/{import_id}")
+        if action == "wrong_owner":
+            assert response.status_code == 409
+            assert upload_path(get_import(import_id), "video").exists()
+            with get_session() as db:
+                assert db.get(AppSetting, STAGING_PREFIX + import_id) is not None
+                assert len(db.exec(select(Danmaku)).all()) == 1001
+            return
+        assert response.status_code == 200
+    with get_session() as db:
+        assert not db.exec(select(Danmaku)).all()
+        assert db.get(AppSetting, STAGING_PREFIX + import_id) is None
+
+
 def test_no_comments_is_unavailable_evidence(temp_db: None, monkeypatch: MonkeyPatch) -> None:
     from app.analysis.hotspot_detector import build_segment_signal_buckets
 

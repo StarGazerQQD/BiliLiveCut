@@ -72,7 +72,7 @@ class JobManager:
         else:
             self._recoveries.pop(job_type, None)
 
-    async def start(self) -> None:
+    async def start(self, *, before_recovery: Callable[[], None] | None = None) -> None:
         """读取持久任务，清算中断状态并调度可恢复操作。"""
         if self._stopping and self._started:
             raise RuntimeError("Web 作业尚未确认关闭，不能重新启动")
@@ -80,11 +80,13 @@ class JobManager:
             return
         async with self._start_lock:
             if not self._started:
-                await self._start()
+                await self._start(before_recovery)
 
-    async def _start(self) -> None:
+    async def _start(self, before_recovery: Callable[[], None] | None) -> None:
         release = job_store.acquire_execution()
         try:
+            if before_recovery is not None:
+                await run_sync(before_recovery)
             jobs = await run_sync(lambda: list(job_store.iter_active_jobs()))
             # 先隔离重复排队项。不可取消的外部操作在中断前可能已经执行。
             reserved = {
