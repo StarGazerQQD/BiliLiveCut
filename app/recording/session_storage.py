@@ -9,11 +9,13 @@ from typing import BinaryIO, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, ValidationError
+from sqlalchemy import text
 from sqlmodel import Session
 
 from app.core.config import settings
 from app.core.recording_storage import RecordingStorage
 from app.db.entities import AppSetting, RecordingSession
+from app.db.import_records import STAGED_SESSIONS
 
 OWNER_PREFIX = "session_storage_owner:v1:"
 CURSOR_PREFIX = "session_danmaku_cursor:v1:"
@@ -126,34 +128,46 @@ def managed_media_root(db: Session, session_id: int) -> Path:
     return allowed
 
 
-def bind_new_storage(db: Session, session: RecordingSession, locations: RecordingStorage | None = None) -> str:
-    """在场次创建事务中独占新目录，并把同一身份写入数据库。"""
-    db.add(session)
-    db.flush()
-    assert session.id is not None
-    candidate = session.id
+def available_storage_id(db: Session, candidate: int, locations: RecordingStorage, *, reserve: bool) -> int:
+    """预选时只检查目录与编号，正式绑定时独占创建目录。"""
     root = Path(settings.storage_root).expanduser().resolve()
-    locations = locations or RecordingStorage.configured()
     bases = list(dict.fromkeys(locations.base(ref, root) for ref in (locations.raw, locations.danmaku)))
     trees = list(dict.fromkeys([*bases, *(root / name for name in SESSION_TREES)]))
     if any(tree.resolve() != tree for tree in trees):
         raise ValueError("场次存储目录不能重定向")
-    for base in bases:
-        base.mkdir(parents=True, exist_ok=True)
+    if reserve:
+        for base in bases:
+            base.mkdir(parents=True, exist_ok=True)
+    pending = set(db.connection().execute(text(STAGED_SESSIONS)).scalars())
     while True:
         name = f"session_{candidate}"
         if (
-            not any(os.path.lexists(tree / name) for tree in trees)
+            candidate not in pending
+            and not any(os.path.lexists(tree / name) for tree in trees)
             and db.get(AppSetting, f"{OWNER_PREFIX}{candidate}") is None
         ):
+            if not reserve:
+                return candidate
             try:
                 for base in bases:
                     (base / name).mkdir()
             except FileExistsError:
                 pass
             else:
-                break
+                return candidate
         candidate += 1
+
+
+def bind_new_storage(db: Session, session: RecordingSession, locations: RecordingStorage | None = None) -> str:
+    """在场次创建事务中独占新目录，并把同一身份写入数据库。"""
+    db.add(session)
+    db.flush()
+    assert session.id is not None
+    locations = locations or RecordingStorage.configured()
+    candidate = available_storage_id(db, session.id, locations, reserve=True)
+    root = Path(settings.storage_root).expanduser().resolve()
+    bases = list(dict.fromkeys(locations.base(ref, root) for ref in (locations.raw, locations.danmaku)))
+    name = f"session_{candidate}"
     # SQLite 分配首个编号时已取得写锁，外部副本中占用的编号只跳过，不重用目录。
     identity = uuid4().hex
     for base in bases:

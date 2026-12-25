@@ -189,6 +189,70 @@ def test_bulk_import_keeps_defaults_and_equal_timestamp_order(temp_db: None, mon
         assert len({row.ts for row in rows}) == 1
 
 
+def test_staged_comments_hidden_between_writes_and_removed_on_cancel(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    from app.analysis.history_search import fts_search_documents
+    from app.db.import_records import STAGING_PREFIX, next_room_id
+    from app.recording.session_storage import bind_new_storage
+    from app.web.services.dashboard import danmaku_overview
+
+    import_id = _ready_import(monkeypatch)
+    path = upload_path(get_import(import_id), "comments")
+    path.write_text("<i>" + "".join(f'<d p="1">隔离验证{i}</d>' for i in range(2001)) + "</i>", encoding="utf-8")
+    cancelled = threading.Event()
+
+    class Interrupted(JobContext):
+        def report(self, progress: int, message: str) -> None:
+            super().report(progress, message)
+            if "1000/2001" not in message:
+                return
+            with get_session() as db:
+                db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+                batch = db.exec(select(Danmaku)).all()
+                assert len(batch) == 1000
+                sid = batch[0].session_id
+                assert db.get(RecordingSession, sid) is None
+                room = LiveRoom(id=next_room_id(db), input_url="external")
+                assert room.id != batch[0].room_id
+                db.add(room)
+                other = RecordingSession(room_id=room.id)
+                bind_new_storage(db, other)
+                assert other.id != sid
+            for scope in (None, sid):
+                page = danmaku_overview(session_id=scope)
+                assert page["total"] == 0 and not page["recent"]
+                with get_session() as db:
+                    for q in ("隔离", "隔离验证"):
+                        assert not fts_search_documents(db, q, session_id=scope)
+            cancelled.set()
+
+    with pytest.raises(JobCancelled):
+        prepare_import(Interrupted(import_id, cancelled), import_id)
+    with get_session() as db:
+        assert not db.exec(select(Danmaku)).all()
+        assert db.get(AppSetting, STAGING_PREFIX + import_id) is None
+        assert not fts_search_documents(db, "隔离验证")
+        assert (
+            db.connection().exec_driver_sql("SELECT count(*) FROM fts_doc_rowid WHERE doc_type='danmaku'").scalar_one()
+            == 0
+        )
+    cancelled.clear()
+    prepare_import(JobContext(import_id, cancelled), import_id)
+    assert danmaku_overview()["total"] == 2001
+
+
+def test_restart_discards_abandoned_comment_stage_before_job_recovery(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    from app.recording.import_comments import CommentEvent, CommentReport
+    from app.recording.import_staging import recover_import, stage_comments
+
+    import_id = _ready_import(monkeypatch)
+    context = JobContext(import_id, threading.Event())
+    stage_comments(context, get_import(import_id), CommentReport([CommentEvent(1, "测试")] * 1001, 0, 0))
+    assert recover_import(context.token)["status"] == "queued"
+    with get_session() as db:
+        assert not db.exec(select(Danmaku)).all()
+        assert not db.exec(select(RecordingSession)).all()
+
+
 def test_no_comments_is_unavailable_evidence(temp_db: None, monkeypatch: MonkeyPatch) -> None:
     from app.analysis.hotspot_detector import build_segment_signal_buckets
 

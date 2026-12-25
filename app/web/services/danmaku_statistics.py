@@ -14,6 +14,7 @@ from app.accelerators import dispatcher
 from app.analysis.source_policy import danmaku_view_from_metadata
 from app.analysis.timeline import datetime_epoch
 from app.db.entities import AppSetting, Danmaku, LiveRoom, RecordingSession
+from app.db.import_records import visible_comments
 
 
 def review_danmaku_counts(
@@ -123,8 +124,8 @@ def danmaku_page(db: Session, *, session_id: int | None, limit: int, offset: int
     if not 1 <= limit <= 200 or offset < 0:
         raise ValueError("弹幕场次分页范围无效")
     recordings = select(RecordingSession.id.label("session_id"))
-    comments = select(Danmaku.session_id)
-    comment_count = select(func.count()).select_from(Danmaku)
+    comments = select(Danmaku.session_id).where(visible_comments())
+    comment_count = select(func.count()).select_from(Danmaku).where(visible_comments())
     if session_id is not None:
         recordings = recordings.where(RecordingSession.id == session_id)
         comments = comments.where(Danmaku.session_id == session_id)

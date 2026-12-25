@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from sqlalchemy import insert
 from sqlmodel import Session, select
 
 from app.core.config import settings
@@ -22,12 +21,13 @@ from app.core.http_limits import MAX_VIDEO_BYTES as MAX_VIDEO_BYTES
 from app.core.paths import to_storage_relative
 from app.core.process_control import run_cancellable
 from app.core.recording_storage import RecordingStorage
-from app.db.entities import AppSetting, Danmaku, LiveRoom, RawSegment, RecordingSession, SegmentTask, SessionStatus
+from app.db.entities import AppSetting, LiveRoom, RawSegment, RecordingSession, SegmentTask, SessionStatus
 from app.db.import_records import IMPORT_PREFIX, ImportRecord, ImportRequest, get_import
 from app.db.session import get_session
 from app.jobs.context import JobContext
 from app.pipeline.stage_result import make_pipeline_key, make_stage_key
 from app.recording.import_comments import COMMENT_SUFFIXES, CommentReport, preprocess_comments
+from app.recording.import_staging import ImportStage, discard_comments, release_stage, stage_comments
 from app.recording.session_storage import bind_new_storage
 
 VIDEO_SUFFIXES = {".mp4", ".mkv", ".flv", ".ts", ".mov", ".webm", ".m4v"}
@@ -221,6 +221,7 @@ def prepare_import(context: JobContext, import_id: str) -> dict[str, object]:
         if not record.sealed or not record.uploads_complete():
             raise ValueError("文件尚未上传完整")
         context.check_cancelled()
+        discard_comments(import_id, context.token)
         context.report(5, "正在检查视频媒体流与时长")
         video = upload_path(record, "video")
         duration = _probe_video(video, context)
@@ -241,13 +242,17 @@ def prepare_import(context: JobContext, import_id: str) -> dict[str, object]:
                 raise ValueError("分段总时长与原视频不一致，可能存在损坏或不连续时间戳")
             context.report(85, "正在登记分析输入与持久任务")
             context.check_cancelled()
+            prepared = [(to_storage_relative(path), start, end, path.stat().st_size) for path, start, end in parts]
+            stage = stage_comments(context, record, report)
             with context.result_transaction() as db:
                 record = get_import(import_id, db)
-                _publish_import(db, record, parts, report, duration, context)
+                release_stage(db, stage)
+                _publish_import(db, record, prepared, report, duration, context, stage)
                 context.complete(db, {"import_id": import_id, "session_id": record.session_id})
             published = True
         finally:
             if not published:
+                discard_comments(import_id, context.token)
                 # 事务回滚不会撤销内存清单上的场次编号，必须按数据库的实际发布状态判断。
                 _remove_unpublished_parts(directory, get_import(import_id))
         video.unlink(missing_ok=True)
@@ -274,13 +279,15 @@ def _remove_unpublished_parts(directory: Path, record: ImportRecord) -> None:
 def _publish_import(
     db: Session,
     record: ImportRecord,
-    parts: list[tuple[Path, float, float]],
+    parts: list[tuple[str, float, float, int]],
     report: CommentReport,
     duration: float,
     context: JobContext,
+    stage: ImportStage,
 ) -> None:
     origin = record.created_at
     room = LiveRoom(
+        id=stage.room_id,
         platform="local",
         input_url=f"import:{record.id}",
         title=record.title,
@@ -293,36 +300,25 @@ def _publish_import(
     db.flush()
     assert room.id is not None
     session = RecordingSession(
-        room_id=room.id, status=SessionStatus.STOPPED, started_at=origin, ended_at=origin + timedelta(seconds=duration)
+        id=stage.session_id,
+        room_id=room.id,
+        status=SessionStatus.STOPPED,
+        started_at=origin,
+        ended_at=origin + timedelta(seconds=duration),
     )
     bind_new_storage(db, session, record.locations.model_copy(update={"import_id": record.id}))
-    assert session.id is not None
-    for first in range(0, len(report.events), 1000):
-        context.check_cancelled()
-        # 与场次和分段共用事务。本地房号取来源主键，按稳定时间序列提交同秒弹幕。
-        db.connection().execute(
-            insert(Danmaku),
-            [
-                {
-                    "session_id": session.id,
-                    "room_id": room.id,
-                    "ts": origin + timedelta(seconds=event.offset_s),
-                    "content": event.text,
-                    "user": event.user,
-                }
-                for event in report.events[first : first + 1000]
-            ],
-        )
-    for seq, (path, start, end) in enumerate(parts):
+    if session.id != stage.session_id:
+        raise ValueError("暂存期间场次目录已被占用，请重新导入")
+    for seq, (path, start, end, size) in enumerate(parts):
         context.check_cancelled()
         segment = RawSegment(
             session_id=session.id,
             seq=seq,
-            file_path=to_storage_relative(path),
+            file_path=path,
             start_ts=origin + timedelta(seconds=start),
             end_ts=origin + timedelta(seconds=end),
             duration_s=end - start,
-            size_bytes=path.stat().st_size,
+            size_bytes=size,
         )
         db.add(segment)
         db.flush()

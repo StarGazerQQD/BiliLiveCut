@@ -18,6 +18,7 @@ from app.db.entities import (
     SegmentStatus,
     SessionStatus,
 )
+from app.db.import_records import visible_comments
 from app.db.session import get_session
 from app.sources.registry import source_registry
 from app.sources.rooms import registered_rooms, room_source_view
@@ -114,7 +115,7 @@ def danmaku_overview(
     :returns: ``{"available", "recent": [...], "sessions": [...]}``。
     """
     with get_session() as db:
-        stmt = select(Danmaku).order_by(Danmaku.ts.desc())  # type: ignore[attr-defined]
+        stmt = select(Danmaku).where(visible_comments()).order_by(Danmaku.ts.desc())
         if session_id is not None:
             stmt = stmt.where(Danmaku.session_id == session_id)
         recent_rows = db.exec(stmt.limit(limit)).all() if limit >= 0 else db.exec(stmt).all()[:limit]
