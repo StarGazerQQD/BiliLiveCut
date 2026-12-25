@@ -57,9 +57,10 @@ class _WordIndex:
         words = tuple(_decode_words(words_json, decoded_words))
         return cls(words, create_word_index(words), "".join("".join(token.split()) for token, _, _ in words))
 
-    def select(self, start: float, end: float) -> list[dict[str, object]]:
+    def select(self, start: float, end: float, *, whole: bool = False) -> list[dict[str, object]]:
         """每次返回独立的词对象。"""
-        return [_word_dict(self.words[i]) for i in self.timeline.overlap(start, end)]
+        indices = self.timeline.whole_words(start, end) if whole else self.timeline.overlap(start, end)
+        return [_word_dict(self.words[i]) for i in indices]
 
     def uncovered(self, start: float, end: float, text: str) -> list[int] | None:
         """句子含有无法编码为 UTF-8 的字符时保留 Python 比对语义。"""
@@ -155,11 +156,15 @@ def extract_transcript_window(
     if word_cache is None and not sentences:
         words = _decode_words(words_json, decoded_words)
         has_words = bool(words)
-        selected = [_word_dict(word) for word in words if _word_overlaps(word, start, end)]
+        selected = [
+            _word_dict(word)
+            for word in words
+            if _word_overlaps(word, start, end) and (not whole_words_only or start <= word[1] and word[2] <= end)
+        ]
     else:
         index = word_cache.get(words_json) if word_cache is not None else _WordIndex.build(words_json, decoded_words)
         has_words = bool(index.words)
-        selected = index.select(start, end)
+        selected = index.select(start, end, whole=whole_words_only)
     # 句内缺少词时间时只引用完整位于窗口内的句子，避免越界引入前后文。
     selected_sentences: list[SentenceSpan] = []
     replaced: set[tuple[object, object, object]] = set()
@@ -173,8 +178,6 @@ def extract_transcript_window(
             replaced.update(index.words[i] for i in covered)
     if replaced:
         selected = [word for word in selected if (word["w"], word["start"], word["end"]) not in replaced]
-    if whole_words_only:
-        selected = [word for word in selected if start <= float(word["start"]) <= float(word["end"]) <= end]
     complete = duration > 0 and start <= 0 and end >= duration
     if semantic_text is not None and complete:
         # 整理正文没有词对齐信息：有词时间戳的局部窗口保留精确原文，

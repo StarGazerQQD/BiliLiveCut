@@ -19,10 +19,30 @@ def test_word_index_distinguishes_touching_and_contained_words() -> None:
         assert index.contained_many([(1.0, 2.0), (2.0, 2.0), (0.0, 1.0)]) == [[0, 2], [0], [3]]
         assert index.overlap(1.0, 2.0) == [1, 2]
         assert index.overlap(1.0, 1.0) == [1]
+        assert index.whole_words(1, 2) == [2]
+        assert index.whole_words(2, 2) == []
+        assert index.whole_words(2, 3) == [0]
+        assert index.whole_words(0, 3) == [0, 1, 2, 3]
         assert index.uncovered(1.0, 2.0, "a\x1c b") is None
         assert index.uncovered(1.0, 2.0, "a") == [1, 2]
         assert index.uncovered(1.0, 2.0, "a\ud800b") == [1, 2]
         assert index.uncovered(4.0, 5.0, "\udfff") == []
+
+
+def test_whole_words_preserve_original_order_and_touching_duplicates() -> None:
+    from app.analysis.transcript_windows import TranscriptWindowCache
+
+    raw = json.dumps(
+        [
+            {"w": str(i), "start": start, "end": end}
+            for i, (start, end) in enumerate([(2, 2), (1, 2), (0, 1.5), (1, 1), (1, 2), (1.7, 3)])
+        ]
+    )
+    for cache in (None, TranscriptWindowCache()):
+        result = extract_transcript_window(
+            "", raw, start_s=1, end_s=2, duration_s=3, whole_words_only=True, word_cache=cache
+        )
+        assert [w["w"] for w in result.words] == ["1", "3", "4"]
 
 
 def test_surrogates_keep_receipt_identity_and_review_row_order() -> None:

@@ -42,6 +42,12 @@ def _peak_rss() -> int:
 
 def _case(name: str, room: int) -> Case:
     rng = random.Random(room)
+    if name == "whole":
+        entries = tuple(("词", i / 10, i / 10 + (i % 7) / 10) for i in range(8192))
+        index = native.create_word_index(entries)
+        return partial(index.whole_words, 20, 320), [
+            i for i, (_, a, b) in enumerate(entries) if 20 <= a < 320 and b <= 320
+        ]
     if name == "comments":
         from app.recording.import_comments import _normalize_batch, _normalize_rows
 
@@ -139,7 +145,7 @@ async def measure(name: str, rooms: int, workers: int, count: int) -> dict[str, 
 def main() -> None:
     """每个进程仅运行一个工况，防止上一轮缓存和历史内存峰值影响本次测量。"""
     parser = argparse.ArgumentParser(description=main.__doc__)
-    parser.add_argument("case", choices=("pcm", "keywords", "intervals", "comments"))
+    parser.add_argument("case", choices=("pcm", "keywords", "intervals", "comments", "whole"))
     parser.add_argument("--rooms", type=int, default=4)
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--count", type=int, default=1000)

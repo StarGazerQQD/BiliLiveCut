@@ -47,6 +47,14 @@ class WordTimelineIndex:
         actual = "".join(self.entries[i][0] for i in indices)
         return None if "".join(actual.split()) == "".join(text.split()) else indices
 
+    def whole_words(self, left: float, right: float) -> list[int]:
+        """仅保留左闭右开窗口内的完整词。"""
+        return sorted(
+            i
+            for i in self.order[bisect_left(self.starts, left) : bisect_left(self.starts, right)]
+            if self.entries[i][2] <= right
+        )
+
     def contained_many(self, ranges: list[tuple[float, float]]) -> list[list[int]]:
         """供应商句时间使用闭区间，允许零时长词位于右端点。"""
         return [

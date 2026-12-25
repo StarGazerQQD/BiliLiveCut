@@ -100,6 +100,8 @@ def _native_incompatibility(module: object) -> str | None:
     for symbol in _REQUIRED_EXPORTS:
         if not callable(getattr(module, symbol, None)):
             return f"缺少可调用接口 {symbol}"
+    if not callable(getattr(module.WordTimelineIndex, "whole_words", None)):
+        return "缺少可调用接口 WordTimelineIndex.whole_words"
     return None
 
 
@@ -400,6 +402,10 @@ class WordTimeline(Protocol):
 
     def uncovered(self, left: float, right: float, text: str) -> list[int] | None:
         """仅返回未完全覆盖句子的相交词序号。"""
+        ...
+
+    def whole_words(self, left: float, right: float) -> list[int]:
+        """选择完整词，右端点零时长词归入下一窗。"""
         ...
 
     def contained_many(self, ranges: list[tuple[float, float]]) -> list[list[int]]:
