@@ -5,7 +5,31 @@ from pathlib import Path
 import pytest
 from pytest import MonkeyPatch
 
-from app.recording.import_comments import preprocess_comments
+from app.recording.import_comments import _normalize_batch, _normalize_rows, preprocess_comments
+
+
+def test_mixed_subtitle_times_preserve_positions_and_first_error() -> None:
+    rows: list[tuple[object, object, object, object]] = [
+        ("00:00:01,250", "00:00:02,000", "甲", " 人 "),
+        ("0:00:01.25", "0:00:01.26", "<b>乙</b>", ""),
+        (" 1.25", None, "&amp;", None),
+        ("0:00:01.250", "0:00:01.250", "丙", None),
+        (3, 4, " ", None),
+        (4.5, 6, "越界", None),
+        ("０:00:02.5", None, "丁", None),
+    ]
+    assert _normalize_batch(rows, 1024, 4, 0.1) == _normalize_rows(rows, 1024, 4, 0.1)
+    rows.extend([("0:00:03", "0:00:02", "", None), ("1:60:42", None, "错", None)])
+    with pytest.raises(ValueError, match="第 1032 条事件无效：结束时间早于开始时间"):
+        _normalize_batch(rows, 1024, 4, 0.1)
+
+
+@pytest.mark.parametrize(
+    "invalid", ["1:00:00.", "1:60:00", "1:00:60", "1:00:0", "1:00:00.0001", "+1:00:00", True, float("inf")]
+)
+def test_unsupported_time_is_still_validated(invalid: object) -> None:
+    with pytest.raises(ValueError, match="第 2 条事件无效"):
+        _normalize_batch([(1, None, "甲", None), (0, invalid, "乙", None)], 0, 10, 0)
 
 
 @pytest.mark.parametrize(

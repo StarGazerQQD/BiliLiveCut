@@ -77,7 +77,7 @@ def _load_abi3_module(binary_path: Path) -> ModuleType:
 
 _REQUIRED_EXPORTS = """
     fast_aho_has_match fast_ahocorasick_build fast_ahocorasick_search fast_char_bigrams
-    apply_ordered_aliases unique_keyword_ids normalize_comment_batch archive_receipts
+    apply_ordered_aliases unique_keyword_ids normalize_comment_batch normalize_comment_rows archive_receipts
     fast_cosine_similarity fast_meme_count fast_match_keywords danmaku_sentiment_statistics text_similarity_many
     representative_danmaku_statistics representative_danmaku_choices
     normalize_asr_text normalize_asr_with_indexes interval_conflicts match_intervals
@@ -995,6 +995,18 @@ def _reference_receipts(rows: list[tuple[str, str, str, str, str]]) -> list[tupl
     return list(counts.items())
 
 
+def normalize_comment_rows(
+    rows: list[tuple[object, object, object, object]], duration: float, offset: float
+) -> tuple[list[tuple[float, str, str | None]], int, int, list[tuple[int, int]]] | None:
+    """返回可直接使用的事件、统计和需由格式校验器处理的行位置。"""
+    if _rust_backend is None:
+        return None
+    try:
+        return _rust_backend.normalize_comment_rows(rows, duration, offset)
+    except (UnicodeEncodeError, OverflowError):
+        return None
+
+
 def normalize_comment_batch(
     rows: list[tuple[object, object, object, object]], duration: float, offset: float
 ) -> tuple[list[tuple[float, str, str | None]], int, int] | None:
@@ -1140,6 +1152,7 @@ __all__ = [
     "rewrite_aliases",
     "distinct_keyword_hits",
     "normalize_comment_batch",
+    "normalize_comment_rows",
     "archive_receipts",
     "fast_meme_count",
     "find_silence_ranges",
