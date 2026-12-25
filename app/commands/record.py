@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import signal
+import threading
 from functools import partial
+from types import FrameType
 
 import click
 from loguru import logger
@@ -19,6 +21,32 @@ from app.db.session import init_db as _init_db
 from app.recording.recorder import Recorder
 
 console = Console()
+
+
+async def _record_until_stopped(recorder: Recorder) -> None:
+    if threading.current_thread() is not threading.main_thread():
+        await recorder.run()
+        return
+    loop = asyncio.get_running_loop()
+    previous = signal.getsignal(signal.SIGINT)
+
+    def request_stop(_signum: int, _frame: FrameType | None) -> None:
+        loop.call_soon_threadsafe(recorder.request_stop)
+
+    try:
+        loop.add_signal_handler(signal.SIGINT, recorder.request_stop)
+    except NotImplementedError:
+        signal.signal(signal.SIGINT, request_stop)
+        registered = False
+    else:
+        registered = True
+    try:
+        await recorder.run()
+    finally:
+        if registered:
+            loop.remove_signal_handler(signal.SIGINT)
+        if previous is not None:
+            signal.signal(signal.SIGINT, previous)
 
 
 def cmd_init() -> None:
@@ -264,13 +292,8 @@ def cmd_record(
                 on_end=_on_end,
                 final_analysis=pipeline_enabled,
             )
-            loop = asyncio.get_running_loop()
-            try:
-                loop.add_signal_handler(signal.SIGINT, recorder.stop)
-            except NotImplementedError:
-                pass  # Windows 下 asyncio.run 的取消进入 Recorder finally 完成收尾。
             console.print(f"开始录制 {identity.platform}:{identity.source_id}（按 Ctrl+C 停止）", markup=False)
-            await recorder.run()
+            await _record_until_stopped(recorder)
 
     try:
         try:

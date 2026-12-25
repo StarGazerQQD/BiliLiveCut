@@ -194,9 +194,13 @@ class Recorder:
         """返回当前录制会话 id;会话尚未创建时为 ``None``。"""
         return self._session_id
 
+    def request_stop(self) -> None:
+        """在录制事件循环中请求正常收尾，不在信号回调内写入数据库。"""
+        self._stop.set()
+
     def stop(self) -> None:
         """请求停止录制(优雅退出当前循环)。"""
-        self._stop.set()
+        self.request_stop()
         self._update_session(status=SessionStatus.STOPPING)
 
     def _remaining_duration(self) -> float:

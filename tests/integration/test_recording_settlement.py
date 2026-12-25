@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import os
+import signal
 import sqlite3
 import sys
 from datetime import UTC, datetime
@@ -471,6 +472,11 @@ def test_cli_only_runs_worker_for_pipeline_and_drains_it_on_exit(
         with get_session() as db:
             return db.exec(select(RawSegment.id)).first() is not None, db.exec(select(SegmentTask.stage)).first()
 
+    previous = signal.getsignal(signal.SIGINT)
+
+    def unsupported_signal_handler(*_args: object) -> None:
+        raise NotImplementedError
+
     async def stop_source_after_progress(process: asyncio.subprocess.Process) -> None:
         try:
             async with asyncio.timeout(15):
@@ -481,9 +487,14 @@ def test_cli_only_runs_worker_for_pipeline_and_drains_it_on_exit(
                         return
                     await asyncio.sleep(0.05)
         finally:
-            assert process.stdin is not None
-            process.stdin.write(b"q\n")
-            await process.stdin.drain()
+            if pipeline:
+                handler = signal.getsignal(signal.SIGINT)
+                assert callable(handler) and handler is not previous
+                handler(signal.SIGINT, None)
+            else:
+                assert process.stdin is not None
+                process.stdin.write(b"q\n")
+                await process.stdin.drain()
 
     async def launch(*args: str, **options: object) -> asyncio.subprocess.Process:
         listing = args[args.index("-segment_list") + 1]
@@ -496,8 +507,16 @@ def test_cli_only_runs_worker_for_pipeline_and_drains_it_on_exit(
         return process
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    if pipeline:
+        monkeypatch.setattr(asyncio.BaseEventLoop, "add_signal_handler", unsupported_signal_handler)
+        if os.name != "nt":
+            monkeypatch.setattr(asyncio.SelectorEventLoop, "add_signal_handler", unsupported_signal_handler)
     result = CliRunner().invoke(cli.app, ["record", str(room.id), "--pipeline" if pipeline else "--no-pipeline"])
     assert result.exit_code == 0, result.output
+    assert signal.getsignal(signal.SIGINT) is previous
+    if pipeline:
+        with get_session() as db:
+            assert db.exec(select(RecordingSession)).one().status == "stopped"
     assert len(monitors) == 1
     monitors[0].result()
     assert observations == [(pipeline, TaskStatus.QUEUED_FOR_ANALYSIS if pipeline else None)]
