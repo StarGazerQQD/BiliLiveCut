@@ -64,10 +64,8 @@ class PluginImports(MetaPathFinder):
         self.check(entry)
         if entry.parent != self.root:
             # 子目录入口保留实际包层级，旧式绝对导入仍以插件根目录为准。
-            root_spec = ModuleSpec(self.name, loader=None, is_package=True)
-            root_spec.submodule_search_locations = [str(self.root)]
             sys.meta_path.insert(0, self)
-            sys.modules[self.name] = importlib.util.module_from_spec(root_spec)
+            self._entries[self.name] = self.root
             package = self.name
             directory = self.root
             for part in entry.parent.relative_to(self.root).parts:
@@ -108,11 +106,11 @@ class PluginImports(MetaPathFinder):
         self, fullname: str, path: Sequence[str] | None = None, target: ModuleType | None = None
     ) -> ModuleSpec | None:
         """只处理本插件包下的模块，逐层验证子包及其入口。"""
-        if not fullname.startswith(self.name + "."):
+        if fullname != self.name and not fullname.startswith(self.name + "."):
             return None
-        if not path:
+        if fullname != self.name and not path:
             raise ImportError("插件缺少子模块搜索目录")
-        for directory in path:
+        for directory in path or ():
             self.check(Path(directory))
         entry = self._entries.get(fullname)
         if entry is not None:
