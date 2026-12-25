@@ -262,6 +262,9 @@ async def refresh_room_metadata(db_id: int, *, check_live: bool = False) -> Live
                 logger.warning(
                     "标题刷新失败 room={} platform={} retry_s={} {}", db_id, room.platform, delay, diagnostic
                 )
+            # 预约需要区分临时与终态错误，附加资料失败时仍保留已确认的开播信号。
+            if check_live and stage in {"room_identity", "source_room_info"} and isinstance(exc, SourceError):
+                raise
             return status
 
         now = datetime.now(UTC)
