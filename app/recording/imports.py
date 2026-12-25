@@ -306,9 +306,7 @@ def _publish_import(
         started_at=origin,
         ended_at=origin + timedelta(seconds=duration),
     )
-    bind_new_storage(db, session, record.locations.model_copy(update={"import_id": record.id}))
-    if session.id != stage.session_id:
-        raise ValueError("暂存期间场次目录已被占用，请重新导入")
+    bind_new_storage(db, session, record.locations.model_copy(update={"import_id": record.id}), exact_id=True)
     for seq, (path, start, end, size) in enumerate(parts):
         context.check_cancelled()
         segment = RawSegment(
