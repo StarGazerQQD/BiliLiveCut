@@ -217,19 +217,22 @@ class Plugin(BasePlugin):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reexport", [False, True])
 @pytest.mark.parametrize("bytecode", [False, True])
 async def test_nested_plugin_imports_preserve_stdlib_and_reject_bytecode(
-    temp_db: None, tmp_path: Path, bytecode: bool
+    temp_db: None, tmp_path: Path, bytecode: bool, reexport: bool
 ) -> None:
     import py_compile
     import sys
 
     root = _write_plugin(tmp_path)
-    src = root / "src"
+    src = root / ("src.v1" if reexport else "src")
     src.mkdir()
+    if reexport:
+        (src / "__init__.py").write_text("from .main import Plugin\n", encoding="utf-8")
     manifest = root / "plugin.json"
     data = json.loads(manifest.read_text(encoding="utf-8"))
-    data["entrypoint"] = "src/main.py:Plugin"
+    data["entrypoint"] = f"{src.name}/main.py:Plugin"
     manifest.write_text(json.dumps(data), encoding="utf-8")
     for name in ("logging", "http"):
         (root / f"{name}.py").write_text("raise AssertionError('shadowed')", encoding="utf-8")
@@ -243,9 +246,13 @@ async def test_nested_plugin_imports_preserve_stdlib_and_reject_bytecode(
         """from app.plugins import BasePlugin
 import logging, http.client
 import helper as absolute
+from pathlib import Path
+Path(__file__).with_name('loaded').touch(exist_ok=False)
 class Plugin(BasePlugin):
     def on_enable(self, context):
         from . import helper
+        from . import main
+        assert main.Plugin is type(self)
         from .. import helper as parent
         assert parent is absolute and parent.VALUE == 'root'
         assert helper.VALUE == 'nested'

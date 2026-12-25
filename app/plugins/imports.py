@@ -43,6 +43,7 @@ class PluginImports(MetaPathFinder):
     def __init__(self, name: str, root: Path) -> None:
         self.name = name
         self.root = root
+        self._entries: dict[str, Path] = {}
 
     def check(self, path: Path) -> None:
         """拒绝任一层重定向，包括指向插件内部的链接。"""
@@ -67,29 +68,29 @@ class PluginImports(MetaPathFinder):
             root_spec.submodule_search_locations = [str(self.root)]
             sys.meta_path.insert(0, self)
             sys.modules[self.name] = importlib.util.module_from_spec(root_spec)
-            parts = entry.parent.relative_to(self.root).parts
-            package = ".".join((self.name, *parts))
-            if any("." in part for part in parts):
-                raise ImportError("插件入口目录名不能包含点号")
-            parent = importlib.import_module(package)
-            if entry.name == "__init__.py":
-                if getattr(parent, "__file__", None) != str(entry):
-                    raise ImportError("插件入口与包来源不一致")
-                return parent
-            name = f"{package}.{entry.stem}"
-            locations = None
-        else:
-            name = self.name
-            locations = [str(self.root)]
+            package = self.name
+            directory = self.root
+            for part in entry.parent.relative_to(self.root).parts:
+                directory /= part
+                package += "." + part.replace("%", "%25").replace(".", "%2E")
+                self._entries[package] = directory
+            name = package
+            if entry.name != "__init__.py":
+                name += "." + entry.stem.replace("%", "%25").replace(".", "%2E")
+                self._entries[name] = entry
+            # 父包可能已重新导出入口，复用导入缓存，避免重复执行初始化。
+            nested = importlib.import_module(name)
+            if getattr(nested, "__file__", None) != str(entry):
+                raise ImportError("插件入口与包来源不一致")
+            return nested
         spec = importlib.util.spec_from_file_location(
-            name, entry, loader=_PluginLoader(name, entry, self), submodule_search_locations=locations
+            self.name, entry, loader=_PluginLoader(self.name, entry, self), submodule_search_locations=[str(self.root)]
         )
         if spec is None or spec.loader is None:
             raise ImportError("无法创建插件模块加载器")
         module = importlib.util.module_from_spec(spec)
-        if name == self.name:
-            sys.meta_path.insert(0, self)
-        sys.modules[name] = module
+        sys.meta_path.insert(0, self)
+        sys.modules[self.name] = module
         spec.loader.exec_module(module)
         return module
 
@@ -113,6 +114,18 @@ class PluginImports(MetaPathFinder):
             raise ImportError("插件缺少子模块搜索目录")
         for directory in path:
             self.check(Path(directory))
+        entry = self._entries.get(fullname)
+        if entry is not None:
+            self.check(entry)
+            if entry.is_dir():
+                init = entry / "__init__.py"
+                if not init.is_file():
+                    namespace = ModuleSpec(fullname, loader=None, is_package=True)
+                    namespace.submodule_search_locations = [str(entry)]
+                    return namespace
+                entry = init
+                self.check(entry)
+            return importlib.util.spec_from_file_location(fullname, entry, loader=_PluginLoader(fullname, entry, self))
         spec = PathFinder.find_spec(fullname, path, target)
         if spec is None:
             raise ModuleNotFoundError(fullname, name=fullname)
