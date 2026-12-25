@@ -49,6 +49,27 @@ async def _record_until_stopped(recorder: Recorder) -> None:
             signal.signal(signal.SIGINT, previous)
 
 
+def _settle_batch(session_id: int) -> bool:
+    from app.recording import intents
+    from app.recording.settlement import settle_exited_recording
+    from app.web.services.rooms import finalize_recording_requests
+
+    with get_session() as db:
+        execution = intents.load_execution(db, session_id)
+    if execution is None or execution.session_id != session_id:
+        raise click.ClickException("录制执行记录缺失或身份不符，无法确认收尾状态")
+    return execution.settled or settle_exited_recording(execution, finalize_recording_requests)
+
+
+async def _settle_session(session_id: int, timeout_s: float) -> None:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_s
+    while not await run_sync(partial(_settle_batch, session_id)):
+        if loop.time() >= deadline:
+            raise click.ClickException(f"场次 {session_id} 收尾超时，尚未完成的记录已保留，将在下次启动时继续")
+        await asyncio.sleep(0.05)
+
+
 def cmd_init() -> None:
     """初始化数据库(创建所有表,幂等)。"""
     _init_db()
@@ -189,8 +210,7 @@ def cmd_record(
     from app.pipeline.lifecycle import shutdown_event
     from app.plugins.live_source import SourceError, SourceRoom, SourceUnavailable
     from app.plugins.runtime import plugin_manager
-    from app.recording import intents
-    from app.recording.settlement import RecordingSettlement, settle_exited_recording
+    from app.recording.settlement import RecordingSettlement
     from app.sources.registry import source_registry
     from app.sources.rooms import room_is_removed, room_source
     from app.web.services.rooms import finalize_recording_requests
@@ -212,7 +232,6 @@ def cmd_record(
             raise click.exceptions.Exit(code=1)
         identity = await run_sync(authorized_source)
         settlement = RecordingSettlement(finalize_recording_requests)
-        recorder: Recorder | None = None
 
         def prepare_room() -> None:
             if not source_registry.available(identity.platform):
@@ -226,21 +245,10 @@ def cmd_record(
                 if room_source(room, db) != identity:
                     raise SourceUnavailable("直播来源已改变，未开始新的录制")
 
-        def settle_session(session_id: int) -> None:
-            with get_session() as db:
-                execution = intents.load_execution(db, session_id)
-            if execution is not None and not execution.settled:
-                settle_exited_recording(execution, finalize_recording_requests)
-
-        async def finish_recording() -> None:
-            await settlement.stop()
-            if recorder is not None and recorder.session_id is not None:
-                await run_sync(partial(settle_session, recorder.session_id))
-
         shutdown_event.clear()
         services = [
             Service("plugins", plugin_manager.start, plugin_manager.stop),
-            Service("recording_settlement", settlement.start, finish_recording, settlement.request_stop),
+            Service("recording_settlement", settlement.start, settlement.stop, settlement.request_stop),
             Service("recording_configuration", partial(run_sync, prepare_room)),
         ]
         if pipeline_enabled:
@@ -286,7 +294,12 @@ def cmd_record(
                 cli_produce=produce if pipeline_enabled else None,
             )
             console.print(f"开始录制 {identity.platform}:{identity.source_id}（按 Ctrl+C 停止）", markup=False)
-            await _record_until_stopped(recorder)
+            try:
+                await _record_until_stopped(recorder)
+            finally:
+                await settlement.stop()
+                if recorder.session_id is not None:
+                    await _settle_session(recorder.session_id, settings.worker_shutdown_timeout_seconds)
 
     try:
         try:

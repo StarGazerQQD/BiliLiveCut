@@ -205,6 +205,35 @@ async def test_final_analysis_waits_for_all_journal_batches_and_preserves_normal
         assert not read_evidence(db, session_id).interrupted
 
 
+async def test_cli_settles_multiple_batches_after_writer_exits(runtime: RuntimeSource) -> None:
+    from click import ClickException
+
+    from app.commands.record import _settle_session
+
+    room_id, sid, _, writer = await seed_execution()
+    try:
+        with pytest.raises(ClickException, match="收尾超时"):
+            await _settle_session(sid, 0)
+        with get_session() as db:
+            assert not intents.load_execution(db, sid).settled
+    finally:
+        writer.close()
+    mark_finalized(sid)
+    now = datetime.now(UTC)
+    journal = DanmakuJournal(sid)
+    journal.append_messages([Danmaku(session_id=sid, room_id=room_id, ts=now, content=str(i)) for i in range(205)])
+    journal.append_observation(
+        DanmakuEvidence(
+            status="available", intervals=[CaptureInterval(start=now, end=now)], confirmed_until=now, ended_at=now
+        )
+    )
+    await _settle_session(sid, 10)
+    await _settle_session(sid, 10)
+    with get_session() as db:
+        assert intents.load_execution(db, sid).settled
+        assert len(db.exec(select(Danmaku)).all()) == 205
+
+
 async def test_periodic_settlement_respects_persisted_no_pipeline_policy(runtime: RuntimeSource) -> None:
     room_id, session_id, _, writer = await seed_execution()
     writer.close()
