@@ -412,6 +412,33 @@ def test_rust_build_streams_cargo_output(monkeypatch: MonkeyPatch, tmp_path: Pat
     assert (target_dir / "unrelated.pyd").exists()
 
 
+@pytest.mark.parametrize("skip", ["BLC_SKIP_RUST_EXTENSION", "BLC_SKIP_C_EXTENSIONS"])
+def test_setup_prunes_stale_native_files_only_in_isolated_output(tmp_path: Path, skip: str) -> None:
+    import shutil
+
+    root = run_ruff.REPO_ROOT
+    for file in ("setup.py", "app/_source_identity.py", "app/_packaging_identity.py", "tools/native/build_rust.py"):
+        target = tmp_path / file
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / file, target)
+    stale = [
+        "_cython_speedups.cp311-win_amd64.pyd",
+        "_repeat_speedups.abi3.so",
+        "_c_speedups.so",
+        "_rust_speedups.old.pyd",
+    ]
+    for output in (tmp_path, tmp_path / "stage"):
+        dest = output / "app" / "accelerators"
+        dest.mkdir(parents=True)
+        for filename in (*stale, "unrelated.pyd", "_c_speedups.py"):
+            (dest / filename).write_bytes(b"fixture")
+    env = {**os.environ, "BLC_SKIP_C_EXTENSIONS": "0", "BLC_SKIP_RUST_EXTENSION": "0", skip: "1"}
+    for args in (["--build-lib", "stage"], ["--inplace"]):
+        subprocess.run([sys.executable, "setup.py", "build_ext", *args], cwd=tmp_path, env=env, check=True, timeout=60)
+    assert {p.name for p in dest.iterdir()} == {"unrelated.pyd", "_c_speedups.py"}
+    assert all((tmp_path / "app" / "accelerators" / filename).read_bytes() == b"fixture" for filename in stale)
+
+
 def test_payload_checksum_gate_requires_exact_files_and_hashes(tmp_path: Path) -> None:
     from scripts.release_gate import _verify_payload_checksums
 
