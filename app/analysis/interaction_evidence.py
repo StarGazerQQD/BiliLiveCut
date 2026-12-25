@@ -204,6 +204,12 @@ def _merge_observations(
     for index, count in positions:
         event = batch[index]
         kind, _, uid, text, occurred = signatures[index]
+        # 复用本次归档读取已有的首条记录，严格比较参与签名的字段（含原时区表示）。
+        if event.upstream and (known := first_by_id.get((event.kind, event.upstream))) is not None:
+            original = result[known]
+            if (original.uid or "", original.text, str(original.occurred or "")) == (uid, text, occurred):
+                original.receipts += count
+                continue
         signature = stable_id(kind, uid, text, occurred)
         if event.upstream:
             key = stable_id(origin, event.kind, event.upstream, signature)

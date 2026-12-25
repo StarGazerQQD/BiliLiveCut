@@ -313,6 +313,25 @@ def test_archive_fixed_queries_scope_withdrawal_and_reopening(temp_db: None, tmp
         assert found["items"][0]["location"]["spans"][0]["source_start_s"] == 1
 
 
+def test_cross_batch_receipts_keep_clock_representation_and_kind() -> None:
+    from datetime import timezone
+
+    from app.analysis.interaction_evidence import Interaction, _merge_observations
+
+    base = Interaction(id="", kind="sc", uid="1", text="甲", upstream="42", occurred=START, record=1)
+    other = base.model_copy(update={"occurred": START.astimezone(timezone(timedelta(hours=8))), "record": 2})
+    gift = base.model_copy(update={"kind": "gift", "record": 3})
+    result = {}
+    first = {}
+    for batch in ([base], [other, gift], [base.model_copy(), base.model_copy()]):
+        _merge_observations(batch, "origin", result, first)
+    assert [(row.record, row.identity, row.receipts) for row in result.values()] == [
+        (1, "conflict", 3),
+        (2, "conflict", 1),
+        (3, "platform", 1),
+    ]
+
+
 def test_archive_coalesces_retries_across_batches_without_losing_conflicts(temp_db: None, tmp_path: Path) -> None:
     from app.analysis.interaction_evidence import archive_events
     from app.analysis.knowledge import stable_id
