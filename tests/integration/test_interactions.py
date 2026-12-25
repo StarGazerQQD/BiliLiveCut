@@ -204,6 +204,27 @@ def test_session_lookup_rechecks_source_before_offering_media(temp_db: None, tmp
             lookup(db, sid, hit.record.event.id)
 
 
+def test_non_ascii_literals_and_confirmed_aliases_match_both_indexes(temp_db: None, tmp_path: Path) -> None:
+    from app.analysis.knowledge import Statement, VocabularyTerm, create_entry, decide, scope_for
+
+    sid = _session(tmp_path, _room(), START, ["ＢＧＭ好听。", "FFⅦ重制版。", "Ω神。", "Straße。"], playable=True)
+    refresh(sid)
+    with get_session() as db:
+        owner = scope_for(db, "session", sid, "编辑")
+        entry = create_entry(
+            db,
+            owner,
+            Statement(topic="词典", body="别称", vocabulary=VocabularyTerm(term="ＢＧＭ", variant="Ω神")),
+            [],
+            actor="编辑",
+        )
+        decide(db, entry.entry, 1, "confirm", "编辑")
+        db.flush()
+        for phrase, expected in (("ＢＧＭ", 2), ("Ω神", 2), ("FFⅦ", 1), ("Straße", 1)):
+            assert list_events(db, sid, phrase, None, 0, 10).total == expected
+            assert search_archive(db, phrase, session_id=sid).total == expected
+
+
 def test_archive_fixed_queries_scope_withdrawal_and_reopening(temp_db: None, tmp_path: Path) -> None:
     from app.analysis.knowledge import Statement, VocabularyTerm, create_entry, decide, scope_for
     from app.analysis.source_history import withdraw_transcript

@@ -135,12 +135,19 @@ def search_terms(db: Session, sid: int | None, query: str) -> tuple[str, ...]:
     vocabulary = Vocabulary(terms=[], aliases={}, sources={})
     _include_knowledge(db, sid, vocabulary)
     literal = query.casefold()
-    canonical = vocabulary.aliases.get(literal, literal).casefold()
-    return tuple(
-        dict.fromkeys(
-            [literal, canonical, *(alias for alias, term in vocabulary.aliases.items() if term.casefold() == canonical)]
-        )
+    raw_canonical = vocabulary.aliases.get(literal, query)
+    canonical = raw_canonical.casefold()
+    # SQLite lower 只处理 ASCII。保留原文，并仅扩展在当前场次仍有效的别名。
+    terms = [query, literal, raw_canonical, canonical]
+    terms.extend(term for term in vocabulary.terms if term.casefold() == canonical)
+    aliases = {alias for alias, term in vocabulary.aliases.items() if term.casefold() == canonical}
+    terms.extend(sorted(aliases))
+    terms.extend(
+        rev.variant
+        for rev in vocabulary.revisions
+        if rev.variant and rev.variant.casefold() in aliases and rev.term.casefold() == canonical
     )
+    return tuple(dict.fromkeys(terms))
 
 
 def _include_knowledge(db: Session, sid: int, vocabulary: Vocabulary) -> None:
