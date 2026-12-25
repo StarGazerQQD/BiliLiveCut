@@ -14,7 +14,7 @@ from app.core.config import settings
 from app.core.media_usage import media_upload_scope
 from app.db.entities import RawSegment, SegmentTask, TaskStatus, Transcript
 from app.db.import_records import IMPORT_PREFIX
-from app.db.job_store import get_job
+from app.db.job_store import get_job, iter_active_jobs_in_session
 from app.db.session import get_session
 from app.pipeline.task_context import event_first_context
 from app.recording.import_comments import MAX_COMMENT_BYTES
@@ -208,6 +208,17 @@ def discard_import(import_id: str, request: Request) -> dict[str, str]:
         job = get_job(record.job_id) if record.job_id else None
         if record.session_id is not None or (job and job["status"] in {"queued", "running", "cancelling"}):
             raise HTTPException(409, "已登记场次或活动作业不能清理")
+        # 旧版可能在作业入队后、清单写回前中断。
+        with get_session() as db:
+            if any(
+                active["type"] == "local_import"
+                and (
+                    active["payload"].get("import_id") == import_id
+                    or active["dedup_key"] == f"local-import:{import_id}"
+                )
+                for active in iter_active_jobs_in_session(db)
+            ):
+                raise HTTPException(409, "已登记场次或活动作业不能清理")
         try:
             discard_unpublished(import_id)
         except (ValueError, LookupError) as exc:
@@ -239,13 +250,6 @@ def _seal(import_id: str) -> ImportRecord:
         record.sealed = True
         save_import(db, record)
     return record
-
-
-def _save_job_id(import_id: str, job_id: str) -> None:
-    with get_session() as db:
-        record = get_import(import_id, db)
-        record.job_id = job_id
-        save_import(db, record)
 
 
 @router.post("/{import_id}/start", status_code=202, response_model=ImportJobAcceptedResponse)
@@ -286,7 +290,6 @@ async def start_import(import_id: str, request: Request) -> dict[str, object]:
             owner=record.owner,
             dedup_key=f"local-import:{import_id}",
         )
-        await asyncio.to_thread(_save_job_id, import_id, str(job["id"]))
         return {"job": job, "session_id": record.session_id}
     finally:
         lock.release()

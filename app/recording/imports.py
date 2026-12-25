@@ -22,7 +22,7 @@ from app.core.paths import to_storage_relative
 from app.core.process_control import run_cancellable
 from app.core.recording_storage import RecordingStorage
 from app.db.entities import AppSetting, LiveRoom, RawSegment, RecordingSession, SegmentTask, SessionStatus
-from app.db.import_records import IMPORT_PREFIX, ImportRecord, ImportRequest, get_import
+from app.db.import_records import IMPORT_PREFIX, ImportRecord, ImportRequest, get_import, save_import
 from app.db.session import get_session
 from app.jobs.context import JobContext
 from app.pipeline.stage_result import make_pipeline_key, make_stage_key
@@ -47,15 +47,6 @@ def import_directory(import_id: str, locations: RecordingStorage | None = None, 
     if len(import_id) != 32 or any(char not in "0123456789abcdef" for char in import_id):
         raise ValueError("导入编号无效")
     return (locations or RecordingStorage()).import_dir(import_id, Path(settings.storage_root), danmaku=danmaku)
-
-
-def save_import(db: Session, record: ImportRecord) -> None:
-    """在调用方事务内保存清单。"""
-    key = IMPORT_PREFIX + record.id
-    row = db.get(AppSetting, key) or AppSetting(key=key)
-    row.value = record.storage_json()
-    row.updated_at = datetime.now(UTC)
-    db.add(row)
 
 
 def list_imports() -> list[ImportRecord]:

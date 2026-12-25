@@ -386,6 +386,30 @@ def _active_match(db: Session, job: JobData) -> JobData | None:
     return None
 
 
+def _bind_import_job(db: Session, job: JobData) -> None:
+    if job["type"] != "local_import":
+        return
+    from app.db.import_records import get_import, save_import
+
+    import_id = job["payload"]["import_id"]
+    if not isinstance(import_id, str):
+        raise JobConflict("导入编号无效")
+    try:
+        record = get_import(import_id, db)
+    except LookupError as exc:
+        raise JobConflict("录播导入已移除") from exc
+    if record.owner != job["owner"]:
+        raise JobConflict("录播导入与作业不匹配")
+    if record.job_id == job["id"] or record.session_id is not None:
+        return
+    if record.job_id and (
+        db.get(WebJobRecord, record.job_id) is not None or db.get(AppSetting, _PREFIX + record.job_id) is not None
+    ):
+        raise JobConflict("录播导入已有其他作业")
+    record.job_id = job["id"]
+    save_import(db, record)
+
+
 @media_reference_scope()
 def register(job: JobData) -> JobData:
     """在同一事务内通过复合去重索引登记并幂等去重。"""
@@ -407,11 +431,13 @@ def register(job: JobData) -> JobData:
                 payload = {**payload, "version": existing["payload"]["version"]}
             if existing["payload"] != payload:
                 raise JobConflict("相同作业去重键对应不同请求，请等待原操作结束")
+            _bind_import_job(db, existing)
             return existing
 
         if db.get(WebJobRecord, job["id"]) is not None or db.get(AppSetting, f"{_PREFIX}{job['id']}") is not None:
             raise ValueError("作业标识已经登记")
         _write(db, job)
+        _bind_import_job(db, job)
     return job
 
 

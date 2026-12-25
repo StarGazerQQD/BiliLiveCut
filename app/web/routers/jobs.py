@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -54,7 +55,19 @@ async def retry_job(job_id: str, request: Request) -> dict[str, Any]:
     actor, role = review_actor(request)
     try:
         await web_job_manager.start()
-        job = await web_job_manager.retry(job_id, actor, is_admin=role == "admin")
+        current = await asyncio.to_thread(get_job, job_id)
+        lock = None
+        if current and current["type"] == "local_import" and (role == "admin" or current["owner"] == actor):
+            from app.recording.imports import import_lock
+
+            lock = import_lock(str(current["payload"]["import_id"]))
+            if not lock.acquire(blocking=False):
+                raise HTTPException(409, "该导入正在处理")
+        try:
+            job = await web_job_manager.retry(job_id, actor, is_admin=role == "admin")
+        finally:
+            if lock is not None:
+                lock.release()
         return job_for_viewer(job, request)
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
