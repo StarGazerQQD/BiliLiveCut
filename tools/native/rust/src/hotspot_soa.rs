@@ -512,7 +512,7 @@ pub fn detect_hotspot_ticks_soa(
             // 3. SenseVoice 模态分
             let mut sv_score: Option<f64> = None;
             for i in index..cur_end {
-                if valid_mask[i] & BIT_SV_INT != 0 {
+                if valid_mask[i] & BIT_SV_INT != 0 && sv_int[i].is_finite() {
                     sv_score = Some(match sv_score {
                         Some(prev) if prev >= sv_int[i] => prev,
                         _ => sv_int[i],
@@ -599,7 +599,7 @@ pub fn detect_hotspot_ticks_soa(
             // 5. Trend 模态分
             let mut tr_score: Option<f64> = None;
             for i in index..cur_end {
-                if valid_mask[i] & BIT_TREND != 0 {
+                if valid_mask[i] & BIT_TREND != 0 && trend[i].is_finite() {
                     tr_score = Some(match tr_score {
                         Some(prev) if prev >= trend[i] => prev,
                         _ => trend[i],

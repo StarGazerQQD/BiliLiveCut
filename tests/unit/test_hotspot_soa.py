@@ -99,6 +99,28 @@ def _oop_reference_detect(detector: HotspotDetector, session_id: int, buckets: l
     return detector._merge_detections(session_id, detections)
 
 
+@pytest.mark.parametrize(("values", "expected"), [((np.nan, 0.9), 0.9), ((0.9, np.nan), 0.9), ((np.inf, np.nan), None)])
+def test_modality_maximum_uses_only_finite_observations(values: tuple[float, float], expected: float | None) -> None:
+    from app.analysis.hotspot_detector import _sensevoice_modality_score, _trend_modality_score
+
+    start = datetime(2026, 9, 1)
+    buckets = [
+        SignalBucket(
+            start_ts=start + timedelta(seconds=10 * i),
+            end_ts=start + timedelta(seconds=10 * (i + 1)),
+            sensevoice_intensity=value,
+            trend_score=value,
+            audio_rms_mean=float(i),
+        )
+        for i, value in enumerate([None, None, None, *values])
+    ]
+    assert _sensevoice_modality_score(buckets) == _trend_modality_score(buckets) == expected
+    args = (*_pack_signal_buckets_soa(buckets), 3, 2, 3, 0.0)
+    for kernel in (dispatcher.detect_hotspot_ticks_soa, reference.detect_hotspot_ticks_soa):
+        (row,) = kernel(*args)
+        assert row[1][2] == row[1][4] == expected
+
+
 def test_float_columns_support_lists_and_strided_big_endian_views() -> None:
     cols = _pack_signal_buckets_soa(_build_mixed_buckets(81))
     assert isinstance(cols[1], array) and cols[1].typecode == "d"
