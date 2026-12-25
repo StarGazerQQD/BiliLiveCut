@@ -85,11 +85,21 @@ def test_host_builds_complete_highlight_request_without_exposing_orm(
         duration_s=30.0,
         silences=[(0.0, 3.0)],
     )
-    request = build_highlight_scoring_request(
-        segment_id,
-        audio_features=audio,
-        rule_score=0.42,
-    )
+    from sqlalchemy import event
+
+    from app.db.session import engine
+
+    checkouts: list[int] = []
+
+    def checked_out(connection: object, _record: object, _proxy: object) -> None:
+        checkouts.append(id(connection))
+
+    event.listen(engine, "checkout", checked_out)
+    try:
+        request = build_highlight_scoring_request(segment_id, audio_features=audio, rule_score=0.42)
+    finally:
+        event.remove(engine, "checkout", checked_out)
+    assert len(checkouts) == 1
 
     assert request.segment_id == segment_id
     assert request.room_mode == "shadow"
