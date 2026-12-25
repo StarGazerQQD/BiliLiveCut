@@ -137,7 +137,9 @@ def test_admin_confirms_missing_submission_before_explicit_action(
         with get_session() as db:
             attempt = db.exec(select(UploadAttempt)).one()
             assert attempt.status == "failed_permanent" and attempt.error_message == original_error
-            assert db.exec(select(SegmentTask)).one().stage == "failed"
+            segment = db.exec(select(SegmentTask)).one()
+            assert segment.stage == "failed"
+            segment_task_id = segment.id
             log = db.exec(select(SystemLog).where(SystemLog.event == "upload_not_received_confirmed")).one()
             assert json.loads(log.context_json) == {
                 "actor": "local-admin",
@@ -145,6 +147,12 @@ def test_admin_confirms_missing_submission_before_explicit_action(
                 "task_id": task_id,
                 "publish_generation": 1,
             }
+        conflict = client.post(f"/api/tasks/{segment_task_id}/retry")
+        assert conflict.status_code == 409 and "重试上传" in conflict.json()["detail"]
+        assert sync_segment_task_from_attempt() == sync_segment_task_from_attempt() == 0
+        with get_session() as db:
+            assert db.get_one(SegmentTask, segment_task_id).stage == "failed"
+            assert db.get_one(UploadTask, task_id).publish_generation == 1
         if next_action == "reject":
             assert client.post(f"/api/clips/{clip_id}/reject").status_code == 200
             assert len(calls) == 1
