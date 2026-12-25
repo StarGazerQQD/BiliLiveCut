@@ -403,9 +403,10 @@ def advance_approved() -> None:
             auto_render = bool(cfg.get("auto_render", False))
 
             if auto_render:
-                error = render_approval_error(db, task)
+                previous_error = task.last_error
+                error = render_approval_error(db, task, requeue_stale=True)
                 if error is not None:
-                    if task.last_error != error:
+                    if previous_error != error:
                         _logger.error(
                             "render_approval_invalid: task=%s event=%s reason=%s", task.id, task.event_id, error
                         )
