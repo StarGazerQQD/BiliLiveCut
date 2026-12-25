@@ -21,6 +21,8 @@ def test_word_index_distinguishes_touching_and_contained_words() -> None:
         assert index.overlap(1.0, 1.0) == [1]
         assert index.uncovered(1.0, 2.0, "a\x1c b") is None
         assert index.uncovered(1.0, 2.0, "a") == [1, 2]
+        assert index.uncovered(1.0, 2.0, "a\ud800b") == [1, 2]
+        assert index.uncovered(4.0, 5.0, "\udfff") == []
 
 
 def test_token_join_and_decoded_validation() -> None:
