@@ -803,38 +803,7 @@ def _group_srt(
     :param line_gap_ms: 行间间隔(毫秒)。
     :returns: SRT 文本。
     """
-    if not words:
-        return ""
-    blocks: list[tuple[float, float, str]] = []
-    cur_text = ""
-    cur_start = words[0][0]
-    cur_end = words[0][1]
-    line_gap_s = line_gap_ms / 1000.0
-    for start, end, text in words:
-        if cur_text and (len(cur_text) + len(text) > max_chars or start - cur_end >= line_gap_s):
-            blocks.append((cur_start, cur_end, cur_text))
-            cur_text, cur_start = "", start
-        cur_text += text
-        cur_end = end
-    if cur_text:
-        blocks.append((cur_start, cur_end, cur_text))
-
-    def fmt(t: float) -> str:
-        h, rem = divmod(t, 3600)
-        m, s = divmod(rem, 60)
-        ms = int((s - int(s)) * 1000)
-        return f"{int(h):02d}:{int(m):02d}:{int(s):02d},{ms:03d}"
-
-    lines = []
-    for i, (start, end, text) in enumerate(blocks, 1):
-        # V0.1.8 P1.3:应用最短/最长显示时长。
-        dur_ms = (end - start) * 1000
-        if dur_ms < min_display_ms:
-            end = start + min_display_ms / 1000
-        elif dur_ms > max_display_ms:
-            end = start + max_display_ms / 1000
-        lines.append(f"{i}\n{fmt(start)} --> {fmt(end)}\n{text}\n")
-    return "\n".join(lines)
+    return group_srt_blocks(words, max_chars, min_display_ms, max_display_ms, line_gap_ms)
 
 
 def render_clip_to_file(

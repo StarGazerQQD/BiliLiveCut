@@ -564,12 +564,22 @@ def group_subtitle_rows(
     for start, end, text in words:
         if not math.isfinite(start) or not math.isfinite(end):
             raise ValueError("字幕时间必须为有限值")
-        if cur_text and (len(cur_text) + len(text) > max_chars or start - cur_end >= line_gap_s):
+        separate = bool(
+            cur_text
+            and text
+            and cur_text[-1].isascii()
+            and cur_text[-1].isalnum()
+            and text[0].isascii()
+            and text[0].isalnum()
+        )
+        if cur_text and (len(cur_text) + len(text) + int(separate) > max_chars or start - cur_end >= line_gap_s):
             bs.append(cur_start)
             be.append(cur_end)
             bt.append(cur_text)
             cur_text = ""
             cur_start = start
+        elif separate:
+            cur_text += " "
         cur_text += text
         cur_end = end
 

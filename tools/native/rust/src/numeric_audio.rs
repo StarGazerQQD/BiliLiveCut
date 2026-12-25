@@ -772,7 +772,17 @@ fn compute_subtitle_rows(words: Vec<SubtitleRow>, options: SubtitleOptions) -> V
     let last_text = words.iter().rposition(|row| !row.2.is_empty());
     for (index, (start, end, text)) in words.into_iter().enumerate() {
         let length = text.chars().count() as isize;
-        if !current.2.is_empty() && (count + length > options.max_chars || start - current.1 >= gap)
+        let separate = current
+            .2
+            .as_bytes()
+            .last()
+            .is_some_and(u8::is_ascii_alphanumeric)
+            && text
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric);
+        if !current.2.is_empty()
+            && (count + length + separate as isize > options.max_chars || start - current.1 >= gap)
         {
             emit(
                 current,
@@ -782,6 +792,10 @@ fn compute_subtitle_rows(words: Vec<SubtitleRow>, options: SubtitleOptions) -> V
             count = length;
         } else {
             current.1 = end;
+            if separate {
+                current.2.push(' ');
+                count += 1;
+            }
             current.2.push_str(&text);
             count += length;
         }
