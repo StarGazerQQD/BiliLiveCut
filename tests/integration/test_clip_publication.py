@@ -98,6 +98,8 @@ def test_candidate_rejection_keeps_pending_remote_result_available_for_confirmat
     with TestClient(app) as client:
         assert client.post("/api/candidates/1/reject").status_code == 200
         assert client.post("/api/clips/8/publish").status_code == 409
-        assert client.post("/api/clips/8/confirm-manual-upload").status_code == 200
+        path = "/api/clips/8/confirm-manual-upload"
+        assert client.post(path).status_code == 409
+        assert client.post(path, params={"submission_id": "BV12345678901"}).status_code == 200
     with get_session() as db:
         assert db.get(FinalClip, 8).status == ClipStatus.PUBLISHED

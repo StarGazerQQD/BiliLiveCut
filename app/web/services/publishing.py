@@ -47,6 +47,44 @@ def _check_pending_publication(db: Session, clip_id: int, task_ids: set[int]) ->
             raise ClipConflict("成片有尚未恢复的成功回执，请先核对")
 
 
+def manual_confirmation_records(
+    db: Session, clip_id: int, submission_id: str | None
+) -> tuple[list[UploadTask], list[UploadAttempt], list[SegmentTask]]:
+    """持有发布写锁时核对上传任务、平台回执与待确认的投稿代次。"""
+    uploads = list(db.exec(select(UploadTask).where(UploadTask.clip_id == clip_id)))
+    targets = {u.id: u for u in uploads if u.id is not None}
+    _check_pending_publication(db, clip_id, set(targets))
+    attempts = list(
+        db.exec(
+            select(UploadAttempt).where(
+                or_(UploadAttempt.clip_id == clip_id, col(UploadAttempt.upload_task_id).in_(targets))
+            )
+        )
+    )
+    tasks = list(db.exec(select(SegmentTask).where(SegmentTask.clip_id == clip_id)))
+    if is_publish_chain_busy(tasks, uploads, attempts):
+        raise ClipConflict("成片正在处理，不能确认手动投稿")
+    for attempt in attempts:
+        owner = targets.get(attempt.upload_task_id)
+        if owner is None or attempt.clip_id != clip_id:
+            raise ClipConflict("投稿尝试与成片不匹配，请核对上传记录")
+        if attempt.status in UNCERTAIN_UPLOAD_STATUSES:
+            if owner.publish_generation != attempt.publish_generation:
+                raise ClipConflict("历史投稿尝试尚未核对")
+            if owner.uploader != "manual" and (
+                not submission_id or (attempt.remote_id and attempt.remote_id != submission_id)
+            ):
+                raise ClipConflict("请填写与平台回执一致的稿件号")
+    for upload in uploads:
+        if upload.uploader == "manual":
+            continue
+        if (upload.status != UploadStatus.SUCCESS or not upload.remote_id) and not submission_id:
+            raise ClipConflict("请填写已核对的远程投稿稿件号")
+        if submission_id and upload.remote_id and submission_id != upload.remote_id:
+            raise ClipConflict("稿件号与已保存的远程回执冲突")
+    return uploads, attempts, tasks
+
+
 @media_reference_scope()
 def confirm_not_received(task_id: int, clip_id: int, generation: int, actor: str) -> None:
     """管理员核实平台未收稿后，原子结算本次尝试，不发起新上传。"""

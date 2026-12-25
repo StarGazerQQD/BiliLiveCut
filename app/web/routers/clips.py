@@ -89,9 +89,7 @@ def confirm_manual_upload(
     from app.db.entities import (
         ClipStatus,
         FinalClip,
-        SegmentTask,
         SystemLog,
-        UploadAttempt,
         UploadStatus,
         UploadTask,
         utcnow,
@@ -101,10 +99,10 @@ def confirm_manual_upload(
     from app.publishing.state_machine import (
         begin_publish_write_transaction,
         can_transition_attempt,
-        is_publish_chain_busy,
         transition_clip_published,
         transition_upload_task,
     )
+    from app.web.services.publishing import manual_confirmation_records
 
     with get_session() as db:
         begin_publish_write_transaction(db)
@@ -113,14 +111,11 @@ def confirm_manual_upload(
             raise HTTPException(status_code=404, detail="切片不存在")
         if clip.status == ClipStatus.REJECTED:
             raise HTTPException(status_code=409, detail="已拒绝的成片不能确认投稿")
-        from sqlmodel import select as _sel
-
-        uploads = db.exec(_sel(UploadTask).where(UploadTask.clip_id == clip_id)).all()
-        attempts = db.exec(_sel(UploadAttempt).where(UploadAttempt.clip_id == clip_id)).all()
-        tasks = db.exec(_sel(SegmentTask).where(SegmentTask.clip_id == clip_id)).all()
-        if is_publish_chain_busy(tasks, uploads, attempts):
-            raise HTTPException(status_code=409, detail="成片正在处理，不能确认手动投稿")
         submission_id = (submission_id or "").strip() or None
+        try:
+            uploads, attempts, tasks = manual_confirmation_records(db, clip_id, submission_id)
+        except clips_service.ClipConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         transition_clip_published(clip)
         db.add(clip)
         if not uploads and submission_id:
