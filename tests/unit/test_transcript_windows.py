@@ -46,6 +46,25 @@ def test_token_join_and_decoded_validation() -> None:
             extract_transcript_window("", None, start_s=0, end_s=3, duration_s=3, decoded_words=bad)
 
 
+def test_partial_window_keeps_crossing_word_when_neighbor_also_contains_it() -> None:
+    result = ASRTranscriptResult(
+        text="甲乙丙",
+        segments=[
+            ASRSegmentResult(
+                i, i + 1, token, words=[Word(token, left, right)], metadata={"timestamp_source": "provider"}
+            )
+            for i, (token, left, right) in enumerate([("甲", 0.3, 1.1), ("乙", 1.2, 1.8), ("丙", 2.1, 2.8)])
+        ],
+    )
+    timing, words = asr_timing(result, "full_segment", 0, 3)
+    spans = stored_sentences(json.dumps({"asr_timing": timing}))
+    window = extract_transcript_window(
+        result.text, json.dumps(words), start_s=0, end_s=2, duration_s=3, sentences=spans, whole_words_only=True
+    )
+    assert window.precise and window.text == "甲乙"
+    assert window.words == words[:2] and not window.sentences
+
+
 def test_window_coordinates_and_provider_only_sentence_evidence() -> None:
     result = ASRTranscriptResult(
         text="第一句。下一句。",

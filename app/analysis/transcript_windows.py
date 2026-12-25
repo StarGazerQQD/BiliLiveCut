@@ -49,12 +49,13 @@ class _WordIndex:
 
     words: tuple[tuple[str, float, float], ...]
     timeline: WordTimeline
+    compact_text: str
 
     @classmethod
     def build(cls, words_json: str | None, decoded_words: object | None = None) -> _WordIndex:
         """校验原始输入一次，构建只读快照。"""
         words = tuple(_decode_words(words_json, decoded_words))
-        return cls(words, create_word_index(words))
+        return cls(words, create_word_index(words), "".join("".join(token.split()) for token, _, _ in words))
 
     def select(self, start: float, end: float) -> list[dict[str, object]]:
         """每次返回独立的词对象。"""
@@ -132,13 +133,7 @@ def extract_transcript_window(
     selected_sentences: list[SentenceSpan] = []
     replaced: set[tuple[object, object, object]] = set()
     # 同一个跨句词会与相邻两句相交。整份词序覆盖正文时无需按句替换。
-    covered_text = bool(
-        sentences
-        and index
-        and index.words
-        and len(selected) == len(index.words)
-        and _same_tokens(_join_word_tokens(selected), text)
-    )
+    covered_text = bool(sentences and index and index.words and index.compact_text == "".join(text.split()))
     for sentence in () if covered_text else sentences:
         if start <= sentence["start"] < sentence["end"] <= end:
             assert index is not None
