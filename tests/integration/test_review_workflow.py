@@ -606,6 +606,22 @@ def test_review_submission_advances_linked_task_state(
         assert task.stage == expected_stage
 
 
+def test_preview_and_waveform_reject_event_from_another_session(review_client: TestClient) -> None:
+    from app.db.entities import HighlightEvent
+    from app.db.session import get_session
+
+    candidate_id = _seed_candidate()
+    with get_session() as db:
+        event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate_id)).one()
+        event.session_id += 1
+        db.add(event)
+    with review_client as client:
+        for endpoint in ("preview", "waveform"):
+            response = client.get(f"/review/api/{candidate_id}/{endpoint}", auth=("alice", "alice-pass"))
+            assert response.status_code == 409
+            assert "同一录制场次" in response.text
+
+
 def test_invalid_review_relationship_returns_conflict_without_partial_audit(review_client: TestClient) -> None:
     from app.db.entities import HighlightCandidate, HighlightEvent, RawSegment, SegmentTask
     from app.db.session import get_session
