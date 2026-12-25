@@ -449,9 +449,10 @@ def test_audio_extraction_has_timeout_and_keeps_root(monkeypatch: pytest.MonkeyP
     assert isinstance(caught.value.__cause__, subprocess.TimeoutExpired)
 
 
+@pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("docker_state", ["disabled", "setup", "ready"])
 def test_doctor_uses_current_settings_and_preserves_existing_files(
-    temp_db: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, docker_state: str
+    temp_db: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, docker_state: str, legacy: bool
 ) -> None:
     import httpx
     from rich.console import Console
@@ -459,7 +460,11 @@ def test_doctor_uses_current_settings_and_preserves_existing_files(
     from app.commands import doctor
     from app.core import asr_detection
     from app.core.config import settings
+    from app.db.session import engine
 
+    if legacy:
+        with engine.begin() as conn:
+            conn.exec_driver_sql("DROP TRIGGER trg_fts_danmaku_ai")
     storage = Path(settings.storage_root)
     storage.mkdir(parents=True, exist_ok=True)
     if docker_state != "disabled":
@@ -488,6 +493,11 @@ def test_doctor_uses_current_settings_and_preserves_existing_files(
     text = output.getvalue()
     assert "尚未创建" not in text and "8.0 GB VRAM" in text and "funasr_nano" in text
     assert "FFmpeg" in text and "数据库完整性" in text
+    assert ("旧索引将在启动时升级" in text) is legacy
+    with engine.connect() as conn:
+        assert (
+            conn.exec_driver_sql("SELECT 1 FROM sqlite_master WHERE name='trg_fts_danmaku_ai'").first() is None
+        ) is legacy
     assert existing.read_text(encoding="utf-8") == "user asset"
     if docker_state != "disabled":
         assert "ADMIN_PASSWORD 为空" not in text
@@ -580,7 +590,10 @@ def test_doctor_summarizes_broken_database(temp_db: None, monkeypatch: pytest.Mo
     Path(settings.storage_root).mkdir(parents=True, exist_ok=True)
     output = io.StringIO()
     monkeypatch.setattr(doctor, "console", Console(file=output, width=240, color_system=None))
-    monkeypatch.setattr(schema, "validate_schema", lambda: False)
+    from app.db.session import engine
+
+    with engine.begin() as conn:
+        conn.exec_driver_sql("DROP TABLE schema_meta")
     monkeypatch.setattr(asr_detection, "detect_resources", lambda: asr_detection.ResourceInfo())
     monkeypatch.setattr(httpx, "get", lambda *args, **kwargs: httpx.Response(200))
 

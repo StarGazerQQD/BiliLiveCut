@@ -153,19 +153,23 @@ def cmd_doctor(
             from app.db.schema import (
                 CURRENT_SCHEMA_VERSION,
                 _can_incrementally_migrate_v6,
+                legacy_indexes_pending,
                 validate_schema,
             )
+            from app.db.session import engine
 
-            ok = validate_schema()
-            if ok:
+            with engine.connect() as conn:
+                ok = validate_schema(conn, allow_legacy_trend_index=True)
+                pending = ok and legacy_indexes_pending(conn)
+            if pending:
+                report("WARN", "数据库 Schema", f"v{CURRENT_SCHEMA_VERSION} 旧索引将在启动时升级")
+            elif ok:
                 report("PASS", "数据库 Schema", f"v{CURRENT_SCHEMA_VERSION}")
             elif _can_incrementally_migrate_v6(db_path):
                 report("WARN", "数据库 Schema", "v6 结构已核对，启动时将先备份再升级")
             else:
                 report("FAIL", "数据库 Schema", "结构不兼容，请保留原库并核查日志")
             # Integrity
-            from app.db.session import engine
-
             with engine.connect() as conn:
                 r = conn.exec_driver_sql("PRAGMA integrity_check").fetchone()
                 if r and r[0] == "ok":

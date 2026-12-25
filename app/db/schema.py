@@ -240,11 +240,15 @@ def _complete_fts(names: set[str] | None) -> bool:
     return names is not None and all(names.issuperset(required) for required, _ in _FTS_REVISIONS.values())
 
 
+def legacy_indexes_pending(conn: Connection) -> bool:
+    """在兼容结构已核验后识别启动时需补齐的旧索引。"""
+    return not _complete_fts(_installed_fts(conn)) or ("content_hash",) not in _unique_keys(conn, "trend_items")
+
+
 def _upgrade_legacy_indexes() -> None:
     """在同一写事务内升级旧 v7 的网感和全文索引。"""
     with logger.contextualize(_skip_db=True), _schema_connection(None) as conn:
-        names = _installed_fts(conn)
-        if _complete_fts(names) and ("content_hash",) in _unique_keys(conn, "trend_items"):
+        if not legacy_indexes_pending(conn):
             return
         conn.exec_driver_sql("BEGIN IMMEDIATE")
         names = _installed_fts(conn)
