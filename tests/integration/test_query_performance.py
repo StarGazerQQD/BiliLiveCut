@@ -274,7 +274,7 @@ def test_danmaku_overview_preserves_order_float_sum_and_missing_sources(
         assert "LIMIT" in ordered[0]
     aggregates = [query for query in queries if "blc_ordered_weight_sum" in query]
     assert len(aggregates) == 1
-    assert "ORDER BY danmaku.id" in aggregates[0]
+    assert "ORDER BY danmaku.session_id, danmaku.id" in aggregates[0]
 
 
 def test_danmaku_page_counts_follow_writes_without_regrouping_floats(temp_db: None) -> None:
@@ -287,6 +287,13 @@ def test_danmaku_page_counts_follow_writes_without_regrouping_floats(temp_db: No
         db.add_all(rows)
         db.flush()
         assert _page_counts(db, (1, 2, 3)) == {1: (4, 0.125), 2: (4, 0.125)}
+        with db.connection().exec_driver_sql(
+            "SELECT blc_ordered_weight_sum(value) FROM danmaku GROUP BY session_id"
+        ) as cursor:
+            assert _page_counts(db, (2, 1)) == {1: (4, 0.125), 2: (4, 0.125)}
+            assert cursor.scalars().all() == [0.125, 0.125]
+        with get_session() as another:
+            assert _page_counts(another, (1, 2)) == {}
         rows[-1].value = 0.1
         db.delete(rows[-2])
         db.flush()

@@ -96,21 +96,25 @@ def _available_in_scope(db: Session, source: Subquery) -> bool:
 def _page_counts(db: Session, session_ids: tuple[int, ...]) -> dict[int, tuple[int, float]]:
     if not session_ids:
         return {}
-    connection = db.connection().connection.dbapi_connection
+    handle = db.connection()
+    connection = handle.connection.dbapi_connection
     if not isinstance(connection, sqlite3.Connection):
         raise RuntimeError("弹幕精确热度聚合要求当前受支持的 SQLite 数据库")
-    aggregate = (
-        dispatcher.require_native_backend().OrderedWeightSum
-        if dispatcher.get_backend() == "Rust"
-        else _OrderedWeightSum
-    )
-    connection.create_aggregate("blc_ordered_weight_sum", 1, aggregate)
+    # info 随底层连接失效而清空，已有游标时避免再次注册同名聚合。
+    if not handle.info.get("blc_ordered_weight_sum"):
+        aggregate = (
+            dispatcher.require_native_backend().OrderedWeightSum
+            if dispatcher.get_backend() == "Rust"
+            else _OrderedWeightSum
+        )
+        connection.create_aggregate("blc_ordered_weight_sum", 1, aggregate)
+        handle.info["blc_ordered_weight_sum"] = True
     # 保留原查询按主键读取时的逐值 float 左折叠，不能改用补偿 SUM 或分批合计。
     # 排序子查询兼容 SQLite 3.44 以前的版本，不使用新聚合 ORDER BY 语法。
     ordered = (
         select(Danmaku.session_id, Danmaku.value)
         .where(Danmaku.session_id.in_(session_ids))
-        .order_by(Danmaku.id)
+        .order_by(Danmaku.session_id, Danmaku.id)
         .subquery()
     )
     statement = select(ordered.c.session_id, func.count(), func.blc_ordered_weight_sum(ordered.c.value)).group_by(
