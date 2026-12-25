@@ -100,8 +100,10 @@ def _native_incompatibility(module: object) -> str | None:
     for symbol in _REQUIRED_EXPORTS:
         if not callable(getattr(module, symbol, None)):
             return f"缺少可调用接口 {symbol}"
-    if not callable(getattr(module.WordTimelineIndex, "whole_words", None)):
+    if not callable(getattr(getattr(module, "WordTimelineIndex", None), "whole_words", None)):
         return "缺少可调用接口 WordTimelineIndex.whole_words"
+    if not getattr(module, "BLC_CHAT_BYTES", False):
+        return "缺少按字节传递弹幕的接口"
     return None
 
 
@@ -593,6 +595,7 @@ def unpack_bilibili_danmaku_frames(
     max_decode_depth: int = 8,
     filter_persistable: bool = False,
     live_events_only: bool = False,
+    chat_bytes: bool = False,
 ) -> list[tuple[int, Any]]:
     """有界拆解复合帧，可预筛持久化或开下播命令。转义内容仍需解析。"""
     if _rust_backend is not None:
@@ -606,6 +609,7 @@ def unpack_bilibili_danmaku_frames(
             max_decode_depth=max_decode_depth,
             filter_persistable=filter_persistable,
             live_events_only=live_events_only,
+            chat_bytes=chat_bytes,
         )
     return _fallback_round2.unpack_bilibili_danmaku_frames(
         data,

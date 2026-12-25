@@ -19,6 +19,23 @@ def _frame(raw: dict) -> bytes:
     return encode_packet(OP_MESSAGE, json.dumps(raw).encode())
 
 
+def test_sampled_chat_frames_preserve_special_values_and_full_archive() -> None:
+    raw = [
+        '{"cmd":"DANMU_MSG","info":[[1700000000.11111],"你好😀",[9007199254740993]]}'.encode(),
+        rb'{"cmd":"DANMU_MSG:4:0","data":{"info":[1e-7,"\ud800"]}}',
+        rb'{"cmd":"DANMU_MSG","data":{"cmd":"SEND_GIFT","count":123456789012345678901}}',
+        rb'{"cmd":"DANMU_MSG","info":',
+        b'{"cmd":"DANMU_MSG","data":"\xff"}',
+        rb'{"cmd":"DANMU_MSG","cmd":"DANMU_MSG:4:0","info":[]}',
+    ]
+    packets = b"".join(encode_packet(OP_MESSAGE, p) for p in raw)
+    archive = _frame({"cmd": "ONLINE_RANK_COUNT"})
+    frame = encode_packet(OP_MESSAGE, zlib.compress(packets + archive), protover=2)
+    assert _decode_frame(frame, filter_persistable=True) == decode(packets)
+    assert decode(frame) == decode(packets) + decode(archive)
+    assert len(decode(packets)) == 4
+
+
 def test_control_filter_keeps_escaped_commands_and_leaves_recording_unfiltered() -> None:
     noise = _frame({"cmd": "ONLINE_RANK_COUNT"})
     live = encode_packet(OP_MESSAGE, rb'{"cmd":"L\u0049VE","live_time":123}')

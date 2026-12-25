@@ -67,6 +67,7 @@ struct DecodeState {
     max_packets: usize,
     filter_persistable: bool,
     live_events_only: bool,
+    chat_bytes: bool,
 }
 
 fn decode_packet_buffer<'py>(
@@ -159,7 +160,16 @@ fn decode_packet_buffer<'py>(
                 {
                     continue;
                 }
-                if let Ok(s) = std::str::from_utf8(body) {
+                if state.chat_bytes
+                    && state.filter_persistable
+                    && !state.live_events_only
+                    && (body.starts_with(b"{\"cmd\":\"DANMU_MSG")
+                        || body.starts_with(b"{\"cmd\": \"DANMU_MSG"))
+                {
+                    if std::str::from_utf8(body).is_ok() {
+                        out.push((op, PyBytes::new(py, body)).into_pyobject(py)?);
+                    }
+                } else if let Ok(s) = std::str::from_utf8(body) {
                     out.push((op, PyString::new(py, s)).into_pyobject(py)?);
                 }
             }
@@ -171,9 +181,9 @@ fn decode_packet_buffer<'py>(
 /// 按 B 站 WebSocket 协议头有界拆解复合帧，返回 `(op, payload)` 列表：
 /// - `op == 3`: `(3, popularity_u32)`
 /// - `op == 8`: `(8, utf8_str | None)`
-/// - `op == 5`: `(5, utf8_json_str)`
+/// - `op == 5`: 默认返回 UTF-8 文本，无归档采样可对弹幕传递已验证的字节。
 #[pyfunction]
-#[pyo3(signature = (data, expand_fn, *, depth=0, max_frame_bytes=8388608, max_decode_bytes=16777216, max_decode_packets=10000, max_decode_depth=8, filter_persistable=false, live_events_only=false))]
+#[pyo3(signature = (data, expand_fn, *, depth=0, max_frame_bytes=8388608, max_decode_bytes=16777216, max_decode_packets=10000, max_decode_depth=8, filter_persistable=false, live_events_only=false, chat_bytes=false))]
 #[allow(clippy::too_many_arguments)]
 pub fn unpack_bilibili_danmaku_frames<'py>(
     py: Python<'py>,
@@ -186,6 +196,7 @@ pub fn unpack_bilibili_danmaku_frames<'py>(
     max_decode_depth: usize,
     filter_persistable: bool,
     live_events_only: bool,
+    chat_bytes: bool,
 ) -> PyResult<Bound<'py, PyList>> {
     if data.len() > max_frame_bytes {
         return Err(PyValueError::new_err("弹幕帧超过大小限制"));
@@ -197,6 +208,7 @@ pub fn unpack_bilibili_danmaku_frames<'py>(
         max_packets: max_decode_packets,
         filter_persistable,
         live_events_only,
+        chat_bytes,
     };
     let mut out: Vec<Bound<'py, PyTuple>> = Vec::new();
     decode_packet_buffer(py, data, depth, &mut state, expand_fn, &mut out)?;

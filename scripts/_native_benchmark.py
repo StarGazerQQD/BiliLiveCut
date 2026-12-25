@@ -42,6 +42,29 @@ def _peak_rss() -> int:
 
 def _case(name: str, room: int) -> Case:
     rng = random.Random(room)
+    if name in ("live", "archive"):
+        import zlib
+
+        from app.sources.bilibili.danmaku import OP_MESSAGE, _decode_frame, encode_packet
+
+        messages = [
+            {
+                "cmd": "DANMU_MSG",
+                "info": [
+                    [0, 1, 2, 16777215, 1700000000000 + i],
+                    f"第{room}号房间测试弹幕 {i}",
+                    [i, "用户", 0, 1],
+                    [],
+                    [],
+                    [1, 0, 1],
+                    {},
+                ],
+            }
+            for i in range(256)
+        ]
+        raw = b"".join(encode_packet(OP_MESSAGE, json.dumps(m, ensure_ascii=False).encode()) for m in messages)
+        frame = encode_packet(OP_MESSAGE, zlib.compress(raw), protover=2)
+        return partial(_decode_frame, frame, filter_persistable=name == "live"), [(OP_MESSAGE, m) for m in messages]
     if name == "nano":
         from app.analysis.transcription.backends import _assign_nano_words
         from app.analysis.transcription.models import ASRSegmentResult, Word
@@ -174,7 +197,8 @@ def main() -> None:
     """每个进程仅运行一个工况，防止上一轮缓存和历史内存峰值影响本次测量。"""
     parser = argparse.ArgumentParser(description=main.__doc__)
     parser.add_argument(
-        "case", choices=("pcm", "keywords", "intervals", "comments", "whole", "midpoints", "speech", "nano")
+        "case",
+        choices=("pcm", "keywords", "intervals", "comments", "whole", "midpoints", "speech", "nano", "live", "archive"),
     )
     parser.add_argument("--rooms", type=int, default=4)
     parser.add_argument("--workers", type=int, default=1)
