@@ -620,6 +620,12 @@ class TestCythonRound2Parity:
             0.15,
         )
 
+        tied = [-0.0, -1.0, 0.0, -1.0, -1.0]
+        assert (
+            native.audio_peak_offsets(times, tied, 1, 0.0, 0.0)
+            == fallback.audio_peak_offsets(times, tied, 1, 0.0, 0.0)
+            == [0.0]
+        )
         times = np.random.default_rng(89).permutation(121).astype(np.float64)
         times[5::12] = np.nan
         rms = np.zeros_like(times)
@@ -651,6 +657,11 @@ class TestCythonRound2Parity:
         from app.accelerators.python_fallback import speedups_round2 as fallback
 
         history = np.asarray([10.0, 11.0, 9.0, 10.5, 10.0], dtype=np.float64)
+        assert (
+            native.robust_relative_uplift(1.79e308, [1.7e308])
+            == fallback.robust_relative_uplift(1.79e308, [1.7e308])
+            == 1.0
+        )
         for extreme in ([-1e308, -1e308], [1e308, 1e308]):
             assert native.robust_relative_uplift(0.0, extreme) == fallback.robust_relative_uplift(0.0, extreme)
         assert native.robust_relative_uplift(30.0, history) == pytest.approx(
