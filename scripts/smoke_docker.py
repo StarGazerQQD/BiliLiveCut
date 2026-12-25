@@ -204,6 +204,13 @@ def main() -> int:
                 ):
                     assert request(url + "/assets/missing-smoke.js") == 404
                     assert docker("exec", name, "id", "-u").stdout.strip() == "101"
+                    docker("exec", name, "nginx", "-t")
+                    if docker("exec", name, "sh", "-c", "test -f /proc/net/if_inet6", check=False).returncode == 0:
+                        sockets = docker("exec", name, "cat", "/proc/net/tcp6").stdout.splitlines()
+                        assert any(
+                            len(parts) > 3 and parts[1] == "0" * 32 + ":1F90" and parts[3] == "0A"
+                            for parts in (line.split() for line in sockets)
+                        ), "前端没有监听 IPv6 8080 端口"
                     for package, minimum in {
                         "brotli-libs": "1.2.1-r0",
                         "musl": "1.2.6-r3",
