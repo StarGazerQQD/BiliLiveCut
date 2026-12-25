@@ -774,6 +774,7 @@ class _StructuredResponseStream(httpx.AsyncByteStream):
 
     def __init__(self, stream: httpx.AsyncByteStream) -> None:
         self._stream = stream
+        self._closed = False
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
         """超过共享上限立即终止读取，并关闭原始响应流。"""
@@ -789,7 +790,9 @@ class _StructuredResponseStream(httpx.AsyncByteStream):
 
     async def aclose(self) -> None:
         """释放当前请求实际持有的连接。"""
-        await self._stream.aclose()
+        if not self._closed:
+            await self._stream.aclose()
+            self._closed = True
 
 
 async def _guard_structured_response(response: httpx.Response, *, received: Callable[[], None] | None = None) -> None:
@@ -1568,7 +1571,7 @@ def _structured_attempt(
         error = exc.code
         diagnostic = exc.diagnostic or _structured_failure_diagnostic(error)
         retry_after_s = 1.0 if error == "timeout" else None
-    except APITimeoutError:
+    except (APITimeoutError, httpx.TimeoutException):
         error = budget.interruption(before_request=False) or "timeout"
         diagnostic = _structured_failure_diagnostic(error)
         retry_after_s = 1.0 if error == "timeout" else None
@@ -1584,7 +1587,7 @@ def _structured_attempt(
             connection_rejected = True
         else:
             error = "rate_limited" if exc.status_code == 429 else "provider_error"
-    except APIConnectionError as exc:
+    except (APIConnectionError, httpx.HTTPError) as exc:
         # 旧 SDK 会包装响应钩子的异常，保留我们确定的失败分类。
         error = exc.__cause__.code if isinstance(exc.__cause__, _StructuredFailure) else "provider_error"
         diagnostic = (

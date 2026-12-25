@@ -849,6 +849,39 @@ def test_invalid_system_proxy_preserves_direct_route_and_skips_accounting(
     assert seen == ["127.0.0.1"] * 2 and budget.request_count == 2
 
 
+@pytest.mark.parametrize(
+    ("failure", "error"), [(httpx.RemoteProtocolError, "provider_error"), (httpx.ReadTimeout, "timeout")]
+)
+def test_interrupted_response_retries_then_uses_backup(
+    temp_db: None, monkeypatch: MonkeyPatch, failure: type[httpx.HTTPError], error: str
+) -> None:
+    save_model_configuration(catalog(routes=2))
+    closed: list[bool] = []
+
+    class PartialBody(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b" " * 16384
+            raise failure("受控断流")
+
+        async def aclose(self) -> None:
+            closed.append(True)
+
+    async def send(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content)["model"] == "model0":
+            return httpx.Response(200, stream=PartialBody(), request=request)
+        return httpx.Response(200, json=response(), request=request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    budget = llm.new_editorial_budget()
+    assert call(budget).value is not None
+    assert closed == [True, True]
+    assert [(a.provider_id, a.error) for a in budget.attempts] == [
+        ("route0", error),
+        ("route0", error),
+        ("route1", None),
+    ]
+
+
 def test_network_error_has_no_hidden_sdk_retry(temp_db: None, monkeypatch: MonkeyPatch) -> None:
     save_model_configuration(catalog(routes=2))
     requests: list[httpx.Request] = []

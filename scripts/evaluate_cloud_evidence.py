@@ -177,6 +177,7 @@ def summary(db: sqlite3.Connection) -> dict[str, object]:
 
 async def compare(db: sqlite3.Connection, route: LLMProvider, limit: int, rates: list[float] | None) -> None:
     """预先登记每次收费请求，只发送合成数据，遇到传输错误立即停止。"""
+    import httpx
     from openai import APIConnectionError, APIStatusError
 
     from app.analysis import llm
@@ -210,7 +211,7 @@ async def compare(db: sqlite3.Connection, route: LLMProvider, limit: int, rates:
                     )
                 except APIStatusError as exc:
                     report["http_status"] = exc.status_code
-                except APIConnectionError:
+                except (APIConnectionError, httpx.HTTPError):
                     report["failure"] = "connection_error"
                 except llm._StructuredFailure as exc:
                     report["failure"] = exc.code
