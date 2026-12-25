@@ -356,7 +356,7 @@ def test_backend_reload_watches_application_sources_independent_of_cwd(
     assert captured["timeout_graceful_shutdown"] == 10
 
 
-def test_record_pipeline_default_persists_scheduler_switches(
+def test_record_pipeline_default_leaves_room_switches_unchanged(
     temp_db: None,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -385,6 +385,7 @@ def test_record_pipeline_default_persists_scheduler_switches(
 
     async def fake_record(self: record_cmd.Recorder) -> None:
         assert self.source_room.platform == "bilibili" and self.source_room.source_id == "1"
+        assert self.cli_produce is True
 
     from app.plugins.manager import PluginManager
     from app.sources.registry import source_registry
@@ -402,8 +403,8 @@ def test_record_pipeline_default_persists_scheduler_switches(
     with get_session() as db:
         updated = db.get(LiveRoom, db_id)
         assert updated is not None
-        assert updated.auto_analyze is True
-        assert updated.auto_render is True
+        assert updated.auto_analyze is False
+        assert updated.auto_render is False
     assert callback_args == {"produce": True, "room_id": db_id}
 
 

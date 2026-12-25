@@ -163,8 +163,11 @@ def request_session_reanalysis(
             return False
         has_tasks = db.exec(select(SegmentTask.id).where(SegmentTask.session_id == session_id).limit(1)).first()
         room = db.get(LiveRoom, recording.room_id)
-        if not explicit and has_tasks is None and (room is None or not room.auto_analyze):
-            return False
+        if not explicit and has_tasks is None:
+            from app.recording.intents import session_automation
+
+            if room is None or not session_automation(db, session_id, room)[0]:
+                return False
 
         existing = db.get(AppSetting, key)
         previous = _decode_pending_payload(existing.value if existing is not None else None)

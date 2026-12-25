@@ -140,6 +140,7 @@ class Recorder:
         metadata_prepared: bool = False,
         intent_generation: str | None = None,
         final_analysis: bool | None = None,
+        cli_produce: bool | None = None,
     ) -> None:
         self.source_room = source_room
         self._source: LiveSource | None = None
@@ -154,6 +155,7 @@ class Recorder:
         self._metadata_prepared = metadata_prepared
         self.intent_generation = intent_generation
         self.final_analysis = on_end is not None if final_analysis is None else final_analysis
+        self.cli_produce = cli_produce
         self.shutdown_requested = False
         self._writer: SessionWriter | None = None
         self._stop = asyncio.Event()
@@ -1434,7 +1436,7 @@ class Recorder:
                     self.db_room_id,
                     self.source_room,
                     pipeline=self.on_segment is not None,
-                    produce=False,
+                    produce=bool(self.cli_produce),
                     origin="manual",
                 )
                 self.intent_generation = intent.generation
@@ -1448,6 +1450,7 @@ class Recorder:
                 self.intent_generation,
                 self._require_writer().identity,
                 final_analysis=self.final_analysis,
+                cli_produce=self.cli_produce,
             )
         logger.info("创建录制会话 session_id={} room={}", sid, self.db_room_id)
         return int(sid)

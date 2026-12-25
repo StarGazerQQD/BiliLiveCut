@@ -97,9 +97,12 @@ def room_cfg_from_task(task: SegmentTask, db: Session | None = None) -> dict[str
     room = db.get(LiveRoom, session.room_id) if session.room_id else None
     if room is None:
         return {"auto_analyze": False, "auto_render": False, "auto_approve": False, "auto_upload": False}
+    from app.recording.intents import session_automation
+
+    analyze, render = session_automation(db, task.session_id, room)
     return {
-        "auto_analyze": bool(room.auto_analyze),
-        "auto_render": bool(room.auto_render),
+        "auto_analyze": analyze,
+        "auto_render": render,
         "auto_approve": bool(room.auto_approve),
         "auto_upload": bool(room.auto_upload),
         "auto_approve_threshold": float(room.auto_approve_threshold),

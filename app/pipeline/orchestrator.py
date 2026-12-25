@@ -51,7 +51,7 @@ def process_segment_sync(
         return None
 
 
-def _read_room_config(room_id: int | None) -> dict:
+def _read_room_config(room_id: int | None, session_id: int) -> dict[str, bool | float]:
     """读取房间级开关配置 (V0.1.11-alpha: 每次阶段转换时重新读取)。"""
     if room_id is None:
         return {
@@ -78,10 +78,13 @@ def _read_room_config(room_id: int | None) -> dict:
                 "auto_approve_threshold": settings.highlight_auto_approve_threshold,
                 "review_threshold": settings.highlight_review_threshold,
             }
+        from app.recording.intents import session_automation
+
+        analyze, render = session_automation(_db, session_id, room)
         return {
             "auto_record": room.auto_record,
-            "auto_analyze": room.auto_analyze,
-            "auto_render": room.auto_render,
+            "auto_analyze": analyze,
+            "auto_render": render,
             "auto_approve": room.auto_approve,
             "auto_upload": room.auto_upload,
             "auto_approve_threshold": room.auto_approve_threshold,
@@ -208,7 +211,7 @@ def make_pipeline_callback(
         if segment.id is None or segment.session_id is None:
             return
         # V0.1.11-alpha: 每次回调都重新读取配置。
-        cfg = _read_room_config(room_id)
+        cfg = await run_sync(partial(_read_room_config, room_id, segment.session_id))
         seg_id = segment.id
         # Phase 3: auto_analyze=false 时只登记片段不创建任务。
         if not cfg["auto_analyze"]:

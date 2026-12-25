@@ -64,6 +64,7 @@ class RecordingExecution(BaseModel):
     finalized: bool = False
     settled: bool = False
     final_analysis: bool = True
+    cli_produce: bool | None = None
     recovery_errors: list[str] = Field(default_factory=list)
     recovery_after: str = ""
 
@@ -94,6 +95,14 @@ def load_execution(db: Session, session_id: int) -> RecordingExecution | None:
     """读取正式 writer 协议，不为旧记录猜测所有权。"""
     row = db.get(AppSetting, f"{SESSION_PREFIX}{session_id}")
     return RecordingExecution.model_validate_json(row.value) if row is not None else None
+
+
+def session_automation(db: Session, session_id: int, room: LiveRoom) -> tuple[bool, bool]:
+    """命令行流水线只增加本场权限，未指定时沿用房间动态设置。"""
+    record = load_execution(db, session_id)
+    if record and record.room_id == room.id and record.session_id == session_id and record.cli_produce is not None:
+        return True, record.cli_produce or room.auto_render
+    return room.auto_analyze, room.auto_render
 
 
 def all_intents(db: Session) -> list[RecordingIntent]:
@@ -161,6 +170,7 @@ def bind_session(
     writer: WriterIdentity,
     *,
     final_analysis: bool = True,
+    cli_produce: bool | None = None,
 ) -> None:
     """创建场次与绑定意图、writer 证明共用同一事务。"""
     if generation is not None:
@@ -177,6 +187,7 @@ def bind_session(
             generation=generation,
             writer=writer,
             final_analysis=final_analysis,
+            cli_produce=cli_produce,
         ),
     )
 

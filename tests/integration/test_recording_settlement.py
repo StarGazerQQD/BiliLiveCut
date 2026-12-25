@@ -511,12 +511,24 @@ def test_cli_only_runs_worker_for_pipeline_and_drains_it_on_exit(
         monkeypatch.setattr(asyncio.BaseEventLoop, "add_signal_handler", unsupported_signal_handler)
         if os.name != "nt":
             monkeypatch.setattr(asyncio.SelectorEventLoop, "add_signal_handler", unsupported_signal_handler)
-    result = CliRunner().invoke(cli.app, ["record", str(room.id), "--pipeline" if pipeline else "--no-pipeline"])
+    options = ["--pipeline", "--produce"] if pipeline else ["--no-pipeline"]
+    result = CliRunner().invoke(cli.app, ["record", str(room.id), *options])
     assert result.exit_code == 0, result.output
     assert signal.getsignal(signal.SIGINT) is previous
     if pipeline:
         with get_session() as db:
+            from app.pipeline.scheduler import room_cfg_from_task
+
             assert db.exec(select(RecordingSession)).one().status == "stopped"
+            saved = db.get_one(LiveRoom, room.id)
+            assert not saved.auto_analyze and not saved.auto_render
+            config = room_cfg_from_task(db.exec(select(SegmentTask)).one(), db)
+            assert config["auto_analyze"] and config["auto_render"]
+            assert config["auto_upload"] == saved.auto_upload and config["auto_approve"] == saved.auto_approve
+            other = RecordingSession(room_id=room.id)
+            db.add(other)
+            db.flush()
+            assert intents.session_automation(db, other.id, saved) == (False, False)
     assert len(monitors) == 1
     monitors[0].result()
     assert observations == [(pipeline, TaskStatus.QUEUED_FOR_ANALYSIS if pipeline else None)]

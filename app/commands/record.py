@@ -225,12 +225,6 @@ def cmd_record(
                     raise SourceUnavailable("直播间授权已撤回，未开始新的录制")
                 if room_source(room, db) != identity:
                     raise SourceUnavailable("直播来源已改变，未开始新的录制")
-                # 只同步流水线读到的自动化配置，保留房间原有开关。
-                if pipeline_enabled:
-                    room.auto_analyze = True
-                    if produce:
-                        room.auto_render = True
-                    db.add(room)
 
         def settle_session(session_id: int) -> None:
             with get_session() as db:
@@ -265,8 +259,6 @@ def cmd_record(
             if pipeline_enabled:
                 from app.pipeline.orchestrator import make_pipeline_callback
 
-                # 传入房间主键，让回调读取刚同步的自动化配置；否则
-                # room_id=None 会按 auto_analyze=False 跳过任务登记。
                 on_segment = make_pipeline_callback(produce=produce, room_id=db_id)
                 extra = " + 自动切片/文案" if produce else ""
                 console.print(f"[cyan]已启用实时分析流水线(转写 + 高光评分{extra})。[/cyan]")
@@ -291,6 +283,7 @@ def cmd_record(
                 on_segment=on_segment,
                 on_end=_on_end,
                 final_analysis=pipeline_enabled,
+                cli_produce=produce if pipeline_enabled else None,
             )
             console.print(f"开始录制 {identity.platform}:{identity.source_id}（按 Ctrl+C 停止）", markup=False)
             await _record_until_stopped(recorder)
