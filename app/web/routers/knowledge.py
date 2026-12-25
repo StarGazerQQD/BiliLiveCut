@@ -20,7 +20,15 @@ from app.analysis.knowledge import (
     set_automatic,
     versions,
 )
-from app.analysis.knowledge_search import SearchPage, VocabularyUse, rebuild_index, related, search, vocabulary_uses
+from app.analysis.knowledge_search import (
+    SearchPage,
+    VocabularyUse,
+    rebuild_index,
+    related,
+    search,
+    validate_query,
+    vocabulary_uses,
+)
 from app.analysis.knowledge_sources import EvidenceView, LocalSource, capture
 from app.db.session import get_session
 from app.plugins.live_source import SourceError
@@ -87,6 +95,7 @@ def find_entries(
     actor = _actor(request)
     with get_session() as db:
         try:
+            validate_query(q)
             selected = scope_for(db, scope, session_id, actor) if scope else None
         except (ValueError, SourceError) as exc:
             raise HTTPException(422, str(exc)) from exc

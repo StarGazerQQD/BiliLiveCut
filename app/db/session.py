@@ -87,6 +87,17 @@ if _db_url.get_backend_name() == "sqlite":
             connection.exec_driver_sql("BEGIN IMMEDIATE")
 
 
+def search_connection(db: Session) -> Connection:
+    """在应用和重建库的查询连接上各注册一次 Unicode 大小写折叠函数。"""
+    conn = db.connection()
+    if not conn.info.get("blc_casefold"):
+        conn.connection.driver_connection.create_function(
+            "blc_casefold", 1, lambda value: value.casefold() if isinstance(value, str) else value, deterministic=True
+        )
+        conn.info["blc_casefold"] = True
+    return conn
+
+
 def init_db() -> None:
     """初始化数据库：创建新数据库或校验当前 Schema。
 

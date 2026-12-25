@@ -220,7 +220,16 @@ def test_non_ascii_literals_and_confirmed_aliases_match_both_indexes(temp_db: No
         )
         decide(db, entry.entry, 1, "confirm", "编辑")
         db.flush()
-        for phrase, expected in (("ＢＧＭ", 2), ("Ω神", 2), ("FFⅦ", 1), ("Straße", 1)):
+        for phrase, expected in (
+            ("ＢＧＭ", 2),
+            ("Ω神", 2),
+            ("FFⅦ", 1),
+            ("Straße", 1),
+            ("ｂｇｍ", 2),
+            ("ω神", 2),
+            ("ffⅶ", 1),
+            ("ｇｍ", 1),
+        ):
             assert list_events(db, sid, phrase, None, 0, 10).total == expected
             assert search_archive(db, phrase, session_id=sid).total == expected
 

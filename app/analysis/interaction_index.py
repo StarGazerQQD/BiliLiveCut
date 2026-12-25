@@ -26,7 +26,7 @@ from app.db.entities import (
     RecordingSession,
     Transcript,
 )
-from app.db.session import get_session
+from app.db.session import get_session, search_connection
 from app.plugins.live_source import SourceError
 from app.recording.source_location import message_clocks, session_maps
 from app.sources.rooms import room_source
@@ -493,8 +493,8 @@ def list_events(db: Session, sid: int, q: str, kind: EventKind | None, offset: i
         + f"""AND (:kind IS NULL OR e.kind = :kind)
         AND (:q = '' OR e.uid = :q OR EXISTS (
              SELECT 1 FROM json_each(:terms) t
-              WHERE (instr(lower(e.body_text), lower(t.value)) > 0
-                 OR instr(lower(e.actor), lower(t.value)) > 0){fts_clause}))"""
+              WHERE (instr(blc_casefold(e.body_text), blc_casefold(t.value)) > 0
+                 OR instr(blc_casefold(e.actor), blc_casefold(t.value)) > 0){fts_clause}))"""
     )
     params = {
         **_scope_params(sid),
@@ -505,7 +505,7 @@ def list_events(db: Session, sid: int, q: str, kind: EventKind | None, offset: i
         "offset": offset,
         "limit": limit,
     }
-    conn = db.connection()
+    conn = search_connection(db)
     total = conn.execute(text("WITH " + CURRENT_AUDIO + " SELECT count(*)" + where), params).scalar_one()
     rows = conn.execute(
         text(
