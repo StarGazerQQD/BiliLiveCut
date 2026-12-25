@@ -125,11 +125,15 @@ def keyword_heat(days: int = 7, top: int = 30) -> list[dict]:
     :param top: 返回前 N 个。
     :returns: ``[{"keyword", "heat", "count"}, ...]``(按热度降序)。
     """
-    items = recent_trends(limit=10_000, days=days)
+    with get_session() as db:
+        stmt = select(TrendItem.keywords_json, TrendItem.heat)
+        if days is not None:
+            stmt = stmt.where(TrendItem.collected_at >= utcnow() - timedelta(days=days))
+        items = db.exec(stmt.order_by(TrendItem.heat.desc()).limit(10_000)).all()
     agg: dict[str, dict[str, float]] = defaultdict(lambda: {"heat": 0.0, "count": 0.0})
-    for it in items:
-        for kw in json.loads(it.keywords_json or "[]"):
-            agg[kw]["heat"] += it.heat
+    for keywords_json, heat in items:
+        for kw in json.loads(keywords_json or "[]"):
+            agg[kw]["heat"] += heat
             agg[kw]["count"] += 1
     ranked = sorted(agg.items(), key=lambda kv: kv[1]["heat"], reverse=True)
     return [{"keyword": k, "heat": round(v["heat"], 1), "count": int(v["count"])} for k, v in ranked[:top]]

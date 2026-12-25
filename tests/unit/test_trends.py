@@ -171,6 +171,28 @@ def test_parallel_and_same_batch_trends_keep_every_observation(temp_db: None) ->
     assert sorted(json.loads(item.tags_json)) == ["0", "1", "2", "3"]
 
 
+def test_heat_keeps_repeated_tags_and_first_seen_ties(temp_db: None) -> None:
+    with get_session() as db:
+        db.add_all(
+            [
+                TrendItem(title="甲", content_hash="a", heat=1.25, keywords_json=json.dumps(["乙", "甲", "乙", "甲"])),
+                TrendItem(
+                    title="乙",
+                    content_hash="b",
+                    heat=99,
+                    keywords_json=json.dumps(["旧"]),
+                    collected_at=utcnow() - timedelta(days=8),
+                ),
+            ]
+        )
+    assert store.keyword_heat() == [{"keyword": k, "heat": 2.5, "count": 2} for k in ("乙", "甲")]
+    assert store.keyword_heat(top=0) == []
+    with get_session() as db:
+        db.add(TrendItem(title="坏", content_hash="c", heat=1, keywords_json="["))
+    with pytest.raises(json.JSONDecodeError):
+        store.keyword_heat()
+
+
 def test_keyword_heat_aggregation(temp_db: None) -> None:
     """热词聚合应按热度汇总并降序返回。
 
