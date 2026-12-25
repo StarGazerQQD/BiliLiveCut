@@ -1420,7 +1420,8 @@ def _clip_input(
             return cmd, media[0][3], "", size
         return cmd, fallback_main_file is None or _media_has_audio_stream(fallback_main_file, cancel_check), "", size
 
-    _, w, h, _ = media[0]
+    assert size is not None
+    w, h = size
     has_audio = True in audio
     chains: list[str] = []
     for i, (path, (seconds, _, _, sound)) in enumerate(zip(segment_paths, media, strict=True)):
