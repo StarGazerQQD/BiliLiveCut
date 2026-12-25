@@ -47,6 +47,14 @@ class WordTimelineIndex:
         actual = "".join(self.entries[i][0] for i in indices)
         return None if "".join(actual.split()) == "".join(text.split()) else indices
 
+    def whole_words(self, left: float, right: float) -> list[int]:
+        """仅保留左闭右开窗口内的完整词。"""
+        return sorted(
+            i
+            for i in self.order[bisect_left(self.starts, left) : bisect_left(self.starts, right)]
+            if self.entries[i][2] <= right
+        )
+
     def contained_many(self, ranges: list[tuple[float, float]]) -> list[list[int]]:
         """供应商句时间使用闭区间，允许零时长词位于右端点。"""
         return [
@@ -1095,6 +1103,25 @@ def detect_hotspot_ticks_soa(
     if n <= min_baseline_buckets:
         return []
 
+    masks = list(valid_mask)
+    for bit, column in (
+        (_SOA_BIT_DM_COUNT, dm_count),
+        (_SOA_BIT_DM_USERS, dm_users),
+        (_SOA_BIT_DM_REP, dm_rep),
+        (_SOA_BIT_DM_INT, dm_int),
+        (_SOA_BIT_DM_EMO, dm_emo),
+        (_SOA_BIT_AUD_MEAN, aud_mean),
+        (_SOA_BIT_AUD_PEAK, aud_peak),
+        (_SOA_BIT_AUD_CHG, aud_chg),
+        (_SOA_BIT_AUD_SIL, aud_sil),
+        (_SOA_BIT_AUD_LOC, aud_loc),
+        (_SOA_BIT_ASR_KW, asr_kw),
+        (_SOA_BIT_ASR_RATE, asr_rate),
+    ):
+        for i, value in enumerate(column):
+            if masks[i] & bit and not math.isfinite(value):
+                masks[i] &= ~bit
+    valid_mask = masks
     bucket_lex: list[set[str]] = []
     bucket_ent: list[set[str]] = []
     asr_nonempty: list[bool] = []
@@ -1234,7 +1261,11 @@ def detect_hotspot_ticks_soa(
         ]
         tr_score: float | None = max(tr_vals) if tr_vals else None
 
-        modalities = (dm_score, audio_score, sv_score, asr_score, tr_score)
+        modalities = tuple(
+            score if score is not None and math.isfinite(score) else None
+            for score in (dm_score, audio_score, sv_score, asr_score, tr_score)
+        )
+        _, _, _, asr_score, tr_score = modalities
         heat_score, evidence_coverage = _soa_dynamic_weighted(modalities, _SOA_HEAT_WEIGHTS)
         clip_score, _ = _soa_dynamic_weighted(modalities, _SOA_CLIP_WEIGHTS)
 
@@ -1280,7 +1311,8 @@ def unpack_bilibili_danmaku_frames(
     max_decode_depth: int = 8,
     filter_persistable: bool = False,
     live_events_only: bool = False,
-) -> list[tuple[int, int | str | None]]:
+    chat_bytes: bool = False,
+) -> list[tuple[int, int | str | bytes | None]]:
     """面向过程拆解 B 站直播弹幕协议复合帧（Python 参考实现，严格保留防炸弹预算）。"""
     import struct
 
@@ -1289,7 +1321,7 @@ def unpack_bilibili_danmaku_frames(
     header_struct = struct.Struct(">IHHII")
     remaining_bytes = max_decode_bytes
     packets = 0
-    out: list[tuple[int, int | str | None]] = []
+    out: list[tuple[int, int | str | bytes | None]] = []
 
     def walk(buf: bytes, cur_depth: int) -> None:
         nonlocal remaining_bytes, packets
@@ -1332,9 +1364,16 @@ def unpack_bilibili_danmaku_frames(
                         if filter_persistable and not any(m in body for m in _BILI_PERSISTABLE_MARKERS):
                             continue
                     try:
-                        out.append((5, body.decode("utf-8", errors="strict")))
+                        text = body.decode("utf-8", errors="strict")
                     except UnicodeDecodeError:
-                        pass
+                        continue
+                    use_bytes = (
+                        chat_bytes
+                        and filter_persistable
+                        and not live_events_only
+                        and body.startswith((b'{"cmd":"DANMU_MSG', b'{"cmd": "DANMU_MSG'))
+                    )
+                    out.append((5, body if use_bytes else text))
 
     walk(data, depth)
     return out

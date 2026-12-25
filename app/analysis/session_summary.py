@@ -41,7 +41,7 @@ from app.db.entities import (
     Transcript,
 )
 from app.db.session import get_session
-from app.recording.intents import terminal_settlement_pending
+from app.recording.intents import pipeline_disabled, terminal_settlement_pending
 
 _RESULT_PREFIX = "session_timeline_summary:"
 ARCHIVED_SUMMARY_PREFIX = "library_rebuild:session_summary:"
@@ -207,6 +207,8 @@ def ensure_session_timeline_summary_requested(session_id: int) -> bool:
             db.connection().exec_driver_sql("BEGIN IMMEDIATE")
         recording = db.get(RecordingSession, session_id)
         if recording is None or recording.ended_at is None or recording.status == "archived":
+            return False
+        if pipeline_disabled(db, session_id):
             return False
         request = db.get(AppSetting, _request_key(session_id))
         request_payload = _decode_request(request.value if request is not None else None)

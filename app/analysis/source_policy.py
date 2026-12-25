@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from bisect import bisect_right
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -84,11 +85,13 @@ def session_has_danmaku(
     session_id: int,
     start: datetime | None = None,
     end: datetime | None = None,
+    *,
+    db: Session | None = None,
 ) -> bool:
     """区分缺失和有效零事件；直播窗口必须有持久化的完整连接覆盖。"""
     from app.recording.danmaku import read_evidence
 
-    with get_session() as db:
+    with get_session() if db is None else nullcontext(db) as db:
         if is_local_session(session_id, db):
             row = db.get(AppSetting, f"local_source:{session_id}")
             return row is not None and json.loads(row.value).get("has_comments") is True

@@ -106,11 +106,45 @@ def test_storage_check_identifies_history_without_modifying_database_or_files(te
     assert (directory / "old.ts").read_bytes() == b"archived media"
 
 
+def test_rollback_releases_only_empty_directories_at_the_right_savepoint(temp_db: None) -> None:
+    root = Path(settings.storage_root)
+    locations = RecordingStorage(danmaku="chat")
+    with get_session() as db:
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        with db.begin_nested():
+            bind_new_storage(db, RecordingSession(room_id=1), locations)
+        assert (root / "chat/session_1" / OWNER_FILE).exists()
+        db.rollback()
+    for folder in ("raw", "chat"):
+        assert not (root / folder / "session_1").exists()
+    with get_session() as db:
+        owner = bind_new_storage(db, RecordingSession(room_id=1), locations)
+        nested = db.begin_nested()
+        bind_new_storage(db, RecordingSession(room_id=1), locations)
+        nested.rollback()
+    with get_session() as db:
+        assert verify_storage(db, 1) == owner
+        for folder in ("raw", "chat"):
+            assert not (root / folder / "session_2").exists()
+
+
+def test_exact_storage_reservation_rejects_conflict_before_creating_another_directory(temp_db: None) -> None:
+    raw = Path(settings.storage_root) / "raw"
+    (raw / "session_1").mkdir(parents=True)
+    with pytest.raises(ValueError, match="目录已被占用"), get_session() as db:
+        bind_new_storage(db, RecordingSession(id=1, room_id=1), exact_id=True)
+    assert (raw / "session_1").is_dir() and not (raw / "session_2").exists()
+
+
 def test_rolled_back_reservation_cannot_be_reused_by_later_session(temp_db: None) -> None:
+    directory = Path(settings.storage_root) / "raw/session_1"
     with pytest.raises(ValueError, match="模拟"):
         with get_session() as db:
-            bind_new_storage(db, RecordingSession(room_id=1))
+            original = bind_new_storage(db, RecordingSession(room_id=1))
+            (directory / "original.ts").write_bytes(b"original")
             raise ValueError("模拟场次事务回滚")
+    assert (directory / "original.ts").read_bytes() == b"original"
+    assert (directory / OWNER_FILE).read_text().strip() == original
     with get_session() as db:
         row = RecordingSession(room_id=1)
         owner = bind_new_storage(db, row)

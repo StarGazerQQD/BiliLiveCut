@@ -219,8 +219,9 @@ class Plugin(BasePlugin):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reexport", [False, True])
 @pytest.mark.parametrize("bytecode", [False, True])
+@pytest.mark.parametrize("root_init", [False, True])
 async def test_nested_plugin_imports_preserve_stdlib_and_reject_bytecode(
-    temp_db: None, tmp_path: Path, bytecode: bool, reexport: bool
+    temp_db: None, tmp_path: Path, bytecode: bool, reexport: bool, root_init: bool
 ) -> None:
     import py_compile
     import sys
@@ -228,6 +229,11 @@ async def test_nested_plugin_imports_preserve_stdlib_and_reject_bytecode(
     root = _write_plugin(tmp_path)
     src = root / ("src.v1" if reexport else "src")
     src.mkdir()
+    if root_init:
+        (root / "__init__.py").write_text(
+            "from pathlib import Path\nPath(__file__).with_name('initialized').touch(exist_ok=False)\n",
+            encoding="utf-8",
+        )
     if reexport:
         (src / "__init__.py").write_text("from .main import Plugin\n", encoding="utf-8")
     manifest = root / "plugin.json"
@@ -266,8 +272,10 @@ class Plugin(BasePlugin):
         if bytecode:
             with pytest.raises(PluginStateError):
                 await manager.set_enabled("demo", True)
+            assert (root / "initialized").exists() is root_init
         else:
             await manager.set_enabled("demo", True)
+            assert (root / "initialized").exists() is root_init
     finally:
         await manager.stop()
     assert sys.meta_path == finders

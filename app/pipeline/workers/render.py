@@ -455,13 +455,18 @@ def commit_render(lease: TaskLease, compute_result: dict[str, Any], ms: int) -> 
     except LeaseLostError:
         _logger.warning("stale_result_discarded: render task=%s", lease.task_id)
     except (OSError, ValueError, _RenderInputChanged) as exc:
-        _logger.exception("渲染提交失败 task=%s", lease.task_id)
+        if isinstance(exc, _RenderInputChanged):
+            _logger.info("渲染输入已变更，等待按新输入重试 task=%s", lease.task_id)
+        else:
+            _logger.exception("渲染提交失败 task=%s", lease.task_id)
         with get_session() as db:
             if db.get_bind().dialect.name == "sqlite":
                 db.connection().exec_driver_sql("BEGIN IMMEDIATE")
             if still_owns_lease(db, lease):
                 task = db.get(SegmentTask, lease.task_id)
                 assert task is not None
+                if isinstance(exc, _RenderInputChanged):
+                    task.attempts = max(0, task.attempts - 1)
                 mark_failed(task, f"渲染提交失败: {safe_exception_summary(exc)}", permanent=isinstance(exc, ValueError))
                 db.add(task)
             variant = db.get(ClipVariant, variant_id) if variant_id is not None else None

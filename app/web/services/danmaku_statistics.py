@@ -96,8 +96,8 @@ def _available_in_scope(db: Session, source: Subquery) -> bool:
 def _page_counts(db: Session, session_ids: tuple[int, ...]) -> dict[int, tuple[int, float]]:
     if not session_ids:
         return {}
-    handle = db.connection()
-    connection = handle.connection.dbapi_connection
+    handle = db.connection().connection
+    connection = handle.dbapi_connection
     if not isinstance(connection, sqlite3.Connection):
         raise RuntimeError("弹幕精确热度聚合要求当前受支持的 SQLite 数据库")
     # info 随底层连接失效而清空，已有游标时避免再次注册同名聚合。

@@ -601,9 +601,11 @@ def test_resume_rejects_changed_media_or_inputs(
         assert len(db.exec(select(FinalClip)).all()) == 2
 
 
-def test_new_boundaries_discard_stale_render_and_allow_retry(temp_db: None, tmp_path: Path) -> None:
+@pytest.mark.parametrize("attempts", [0, 1, 3])
+def test_new_boundaries_discard_stale_render_and_allow_retry(temp_db: None, tmp_path: Path, attempts: int) -> None:
     lease, result = seed_render(tmp_path)
     with get_session() as db:
+        db.get_one(SegmentTask, lease.task_id).attempts = attempts
         event = db.get(HighlightEvent, result["event_id"])
         candidate = db.get(HighlightCandidate, result["candidate_id"])
         event.adjusted_end_ts = candidate.end_ts - timedelta(milliseconds=250)
@@ -612,6 +614,7 @@ def test_new_boundaries_discard_stale_render_and_allow_retry(temp_db: None, tmp_
     with get_session() as db:
         task = db.get(SegmentTask, lease.task_id)
         assert task.stage == TaskStatus.TRANSIENT_FAILED and task.next_retry_at is not None
+        assert task.attempts == max(0, attempts - 1)
         assert not task.error_is_permanent and task.claimed_by is None
         assert not db.exec(select(FinalClip).where(FinalClip.candidate_id == result["candidate_id"])).all()
     assert not Path(result["temp_path"]).exists()

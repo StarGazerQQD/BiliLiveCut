@@ -189,6 +189,37 @@ class TestStaleUploadAttemptRecovery:
             assert attempt.status == UploadStatus.RECONCILIATION_REQUIRED
 
 
+@pytest.mark.parametrize("status", ["prepared", "in_progress"])
+def test_web_upload_survives_delayed_heartbeat_only_while_owner_runs(temp_db: None, status: str) -> None:
+    from app.publishing.execution import active_upload
+
+    with get_session() as db:
+        db.add(_make_final_clip(200))
+        db.flush()
+        db.add(
+            UploadTask(
+                id=300, clip_id=200, uploader="biliup", claimed_by="upload-current", status=UploadStatus.UPLOADING
+            )
+        )
+        db.flush()
+        db.add(
+            UploadAttempt(
+                upload_task_id=300,
+                clip_id=200,
+                attempt_token="original",
+                created_by_worker="upload-current",
+                started_at=datetime.now(UTC) - timedelta(days=1),
+                status=status,
+            )
+        )
+    with active_upload("upload-next"):
+        with active_upload("upload-current"):
+            assert recover_stale_upload_attempts() == sync_segment_task_from_attempt() == 0
+            with get_session() as db:
+                assert db.exec(select(UploadAttempt)).one().status == status
+        assert recover_stale_upload_attempts() == 1
+
+
 @pytest.mark.parametrize("status", ["in_progress", "reconciliation_required", "failed_permanent", "success"])
 def test_active_publisher_survives_stale_heartbeat_and_receipt_sync(temp_db: None, status: str) -> None:
     from app.pipeline.lifecycle import _WORKER_ID, finish_execution, register_execution

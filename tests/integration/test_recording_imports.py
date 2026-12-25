@@ -59,7 +59,7 @@ def _ready_import(monkeypatch: MonkeyPatch, *, comments: bool = True, audio: boo
         "label": "导入测试",
         "owner": "local-admin",
         "payload": {"import_id": record.id},
-        "dedup_key": None,
+        "dedup_key": f"local-import:{record.id}",
         "cancellable_while_running": True,
         "status": "queued",
         "progress": 0,
@@ -378,6 +378,28 @@ def test_invalid_comments_and_audio_publish_no_tasks(temp_db: None, monkeypatch:
         prepare_import(JobContext(silent_id, threading.Event()), silent_id)
 
 
+def test_import_job_registration_and_unlinked_active_job_protection(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    from uuid import uuid4
+
+    from app.db import job_store
+    from app.web.main import app
+
+    import_id = _ready_import(monkeypatch, comments=False)
+    record = get_import(import_id)
+    assert record.job_id == import_id
+    record.job_id = None
+    with get_session() as db:
+        save_import(db, record)
+    assert TestClient(app).delete(f"/api/recording-imports/{import_id}").status_code == 409
+    assert upload_path(get_import(import_id), "video").is_file()
+    duplicate = job_store.get_job(import_id)
+    assert duplicate is not None
+    duplicate.update(id=uuid4().hex, status="queued", started_at=None, progress=0)
+    assert job_store.register(duplicate)["id"] == import_id
+    assert job_store.get_job(duplicate["id"]) is None
+    assert get_import(import_id).job_id == import_id
+
+
 @pytest.mark.parametrize("error", ["分段失败", None])
 async def test_restart_sealed_import_requeues_same_job_once(
     temp_db: None, monkeypatch: MonkeyPatch, error: str | None
@@ -397,12 +419,14 @@ async def test_restart_sealed_import_requeues_same_job_once(
     job_store.fail(JobAttempt(import_id, 1), error)
     manager = WebJobManager()
     monkeypatch.setattr(recording_imports, "web_job_manager", manager)
+    monkeypatch.setattr("app.web.routers.jobs.web_job_manager", manager)
     _rate_buckets.clear()
     endpoint = f"/api/recording-imports/{import_id}/start"
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             with recording_imports.import_lock(import_id):
                 assert (await client.post(endpoint)).status_code == 409
+                assert (await client.post(f"/api/jobs/{import_id}/retry")).status_code == 409
             original = job_store.get_job(import_id)
             assert original and original["attempt"] == 1 and original["status"] == ("failed" if error else "cancelled")
             response = await client.post(endpoint)

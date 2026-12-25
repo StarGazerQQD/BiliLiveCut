@@ -9,6 +9,13 @@ from sqlmodel import Session
 
 from app.analysis.knowledge import REVISION, Category, Decision, Scope, Version, scope_for
 from app.db.schema import rebuild_knowledge_index
+from app.db.session import search_connection
+
+
+def validate_query(query: str) -> None:
+    """在筛选知识库或调用全文索引前拒绝空字符。"""
+    if "\x00" in query:
+        raise ValueError("检索词不能包含空字符")
 
 
 class SearchPage(BaseModel):
@@ -119,6 +126,7 @@ def search(
     offset: int = 0,
 ) -> SearchPage:
     """选择每项的最新修订，再按可见范围、有效时点及原样输入的检索词筛选。"""
+    validate_query(query)
     conditions = [
         "s.key GLOB :prefix",
         """NOT EXISTS (SELECT 1 FROM main.app_settings next
@@ -160,11 +168,11 @@ def search(
         conditions.append("julianday(json_extract(s.value,'$.recorded_at')) <= julianday(:known)")
         args["known"] = known_at.isoformat()
     if mentioned_in is not None:
-        conditions.append("instr(lower(:material), lower(json_extract(s.value,'$.statement.topic'))) > 0")
+        conditions.append("instr(blc_casefold(:material), blc_casefold(json_extract(s.value,'$.statement.topic'))) > 0")
         args["material"] = mentioned_in
     query = query.strip()
     if query:
-        if len(query) >= 3 and "\x00" not in query:
+        if len(query) >= 3:
             conditions.append(
                 "s.key IN (SELECT source_key FROM main.fts_search_index "
                 "WHERE doc_type='knowledge' AND body MATCH :phrase)"
@@ -173,11 +181,11 @@ def search(
         else:
             conditions.append(
                 "s.key IN (SELECT source_key FROM main.fts_search_index "
-                "WHERE doc_type='knowledge' AND instr(lower(body),lower(:q)))"
+                "WHERE doc_type='knowledge' AND instr(blc_casefold(body),blc_casefold(:q)))"
             )
             args["q"] = query
     where = " FROM main.app_settings s WHERE " + " AND ".join(conditions)
-    conn = db.connection()
+    conn = search_connection(db)
     total = conn.execute(text("SELECT count(*)" + where), args).scalar_one()
     rows = conn.execute(
         text(

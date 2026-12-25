@@ -55,6 +55,7 @@ fn compile_libsais_msvc(src: &Path, include_dir: &Path, out_dir: &Path) {
         .join("vswhere.exe");
     let output = Command::new(&vswhere)
         .args([
+            "-utf8",
             "-latest",
             "-products",
             "*",
@@ -85,11 +86,16 @@ fn compile_libsais_msvc(src: &Path, include_dir: &Path, out_dir: &Path) {
         "Visual Studio C++ Build Tools installation not found"
     );
 
-    let vcvars = PathBuf::from(&install_root)
+    let build = PathBuf::from(&install_root)
         .join("VC")
         .join("Auxiliary")
-        .join("Build")
-        .join(vcvars_name);
+        .join("Build");
+    let native_arm = build.join("vcvarsarm64.bat");
+    let vcvars = if cfg!(target_arch = "aarch64") && arch == "arm64" && native_arm.is_file() {
+        native_arm
+    } else {
+        build.join(vcvars_name)
+    };
     assert!(
         vcvars.is_file(),
         "MSVC environment script missing: {}",
@@ -97,20 +103,23 @@ fn compile_libsais_msvc(src: &Path, include_dir: &Path, out_dir: &Path) {
     );
 
     let batch = out_dir.join("compile_libsais.cmd");
-    let script = format!(
-        "@echo off\r\ncall \"{}\" >nul || exit /b 1\r\ncl.exe /nologo /c /O2 /MD /utf-8 /I\"{}\" \"{}\" /Fo\"{}\" || exit /b 1\r\nlib.exe /nologo /Brepro /OUT:\"{}\" \"{}\" || exit /b 1\r\n",
-        vcvars.display(),
-        include_dir.display(),
-        src.display(),
-        obj.display(),
-        lib.display(),
-        obj.display()
+    // 批处理只保留 ASCII，路径通过 Windows 宽字符环境传递，避免活动代码页损坏文件名。
+    let script = concat!(
+        "@echo off\r\nsetlocal DisableDelayedExpansion\r\n",
+        "call \"%BLC_VCVARS%\" >nul || exit /b 1\r\n",
+        "cl.exe /nologo /c /O2 /MD /utf-8 /I\"%BLC_INC%\" \"%BLC_SRC%\" /Fo\"%BLC_OBJ%\" || exit /b 1\r\n",
+        "lib.exe /nologo /Brepro /OUT:\"%BLC_LIB%\" \"%BLC_OBJ%\" || exit /b 1\r\n",
     );
     std::fs::write(&batch, script).expect("failed to write compile_libsais.cmd");
 
     let status = Command::new("cmd.exe")
-        .args(["/d", "/c"])
-        .arg(&batch)
+        .current_dir(out_dir)
+        .env("BLC_VCVARS", vcvars)
+        .env("BLC_INC", include_dir)
+        .env("BLC_SRC", src)
+        .env("BLC_OBJ", obj)
+        .env("BLC_LIB", lib)
+        .args(["/d", "/v:off", "/c", "compile_libsais.cmd"])
         .status()
         .expect("failed to run cmd.exe for MSVC libsais build");
     assert!(status.success(), "MSVC compilation of libsais.c failed");

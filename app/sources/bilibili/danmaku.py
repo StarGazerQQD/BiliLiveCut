@@ -28,10 +28,11 @@ from typing import TYPE_CHECKING, Protocol
 
 import brotli
 from loguru import logger
+from pydantic import ConfigDict, TypeAdapter, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from websockets.exceptions import WebSocketException
 
-from app.accelerators.dispatcher import unpack_bilibili_danmaku_frames
+from app.accelerators.dispatcher import get_backend, unpack_bilibili_danmaku_frames
 from app.core.async_cleanup import complete_cleanup
 from app.core.config import settings
 from app.core.execution import run_sync
@@ -76,6 +77,7 @@ _HEARTBEAT_INTERVAL_S = 30
 _AUTH_TIMEOUT_S = 10
 _ENDPOINT_COOLDOWN_S = 60
 _MAX_DECODE_DEPTH = 8
+_decode_chat_json = TypeAdapter(object, config=ConfigDict(cache_strings="keys")).validator.validate_json
 _MAX_FRAME_BYTES = 8 * 1024 * 1024
 _MAX_DECODE_BYTES = 16 * 1024 * 1024
 _MAX_DECODE_PACKETS = 10_000
@@ -250,6 +252,7 @@ def _decode_frame(
             max_decode_depth=_MAX_DECODE_DEPTH,
             filter_persistable=filter_persistable,
             live_events_only=live_events_only,
+            chat_bytes=filter_persistable and not live_events_only and get_backend() == "Rust",
         )
     except ValueError as exc:
         raise DanmakuProtocolError(str(exc)) from exc
@@ -267,9 +270,16 @@ def _decode_frame(
             except json.JSONDecodeError:
                 auth_reply = None
             results.append((op, auth_reply if isinstance(auth_reply, dict) else None))
-        elif op == OP_MESSAGE and isinstance(payload, str):
+        elif op == OP_MESSAGE and isinstance(payload, (str, bytes)):
             try:
-                parsed = json.loads(payload)
+                if isinstance(payload, bytes):
+                    try:
+                        parsed = _decode_chat_json(payload)
+                    except ValidationError:
+                        # 保留旧解析器对孤立代理码点等特殊输入的处理。
+                        parsed = json.loads(payload.decode("utf-8"))
+                else:
+                    parsed = json.loads(payload)
             except json.JSONDecodeError:
                 continue
             if isinstance(parsed, dict):

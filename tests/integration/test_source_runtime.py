@@ -1832,6 +1832,7 @@ async def test_manual_pause_and_source_disable_preserve_flags_and_finalize_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.analysis.room_config import load_room_config
+    from app.recording import intents
     from app.web.services import rooms
 
     room = await register_room("123", True, "external")
@@ -1865,6 +1866,7 @@ async def test_manual_pause_and_source_disable_preserve_flags_and_finalize_once(
         assert config["recording_paused"] and config["recording_auto_restart_suppressed"]
         assert db.exec(select(RecordingSession)).one().status == "paused"
         assert len(db.exec(select(RawSegment)).all()) == len(endings) == 1
+        assert not intents.load_execution(db, endings[0]).final_analysis
     assert runtime.closed and not manager.is_running(room.id)
 
 

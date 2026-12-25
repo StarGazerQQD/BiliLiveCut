@@ -16,6 +16,7 @@ from app.analysis.knowledge import MissingKnowledgeScope, scope_for
 from app.analysis.source_history import REVISION_PREFIX
 from app.analysis.transcription.vocabulary import search_terms
 from app.db.import_records import STAGED_SESSIONS
+from app.db.session import search_connection
 from app.recording.metadata import SessionMetadata, decode_metadata
 
 ArchiveSource = Literal["archive", "database", "transcript"]
@@ -113,7 +114,7 @@ def fts_search_documents(
     if not cleaned:
         return []
     safe_limit = max(1, min(int(limit), 200))
-    conn = db.connection()
+    conn = search_connection(db)
     if len(cleaned) >= 3:
         escaped = '"' + cleaned.replace('"', '""') + '"'
         sql = f"""
@@ -141,7 +142,7 @@ def fts_search_documents(
              WHERE (:doc_type IS NULL OR doc_type = :doc_type)
                AND (:sid IS NULL OR session_id = :sid)
                AND (doc_type != 'danmaku' OR CAST(session_id AS INTEGER) NOT IN ({STAGED_SESSIONS}))
-               AND (instr(lower(body), lower(:q)) > 0 OR instr(lower(actor), lower(:q)) > 0)
+               AND (instr(blc_casefold(body), blc_casefold(:q)) > 0 OR instr(blc_casefold(actor), blc_casefold(:q)) > 0)
              LIMIT :limit
         """
         rows = conn.execute(
@@ -252,8 +253,8 @@ def search_archive(
                AND (:q = '' OR e.uid = :q OR e.upstream = :q
                     OR EXISTS (SELECT 1 FROM json_each(g.value) w WHERE
                         (length(w.value) < 3 {fulltext.replace("e.id", "e.row_id")}) AND
-                        (instr(lower(e.body_text), lower(w.value)) > 0 OR
-                         instr(lower(e.actor), lower(w.value)) > 0)))
+                        (instr(blc_casefold(e.body_text), blc_casefold(w.value)) > 0 OR
+                         instr(blc_casefold(e.actor), blc_casefold(w.value)) > 0)))
         ), valid AS (
             SELECT * FROM observations o WHERE (:since IS NULL OR julianday(stamp) >= julianday(:since))
                AND (:until IS NULL OR julianday(stamp) < julianday(:until))
@@ -270,7 +271,7 @@ def search_archive(
             SELECT eid, max(julianday(stamp)) latest, min(sid) sid, json_group_array(sid) copies FROM valid GROUP BY eid
         )
     """
-    conn = db.connection()
+    conn = search_connection(db)
     rows = conn.execute(
         text(
             sql

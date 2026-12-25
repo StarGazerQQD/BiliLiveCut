@@ -206,8 +206,8 @@ def assert_event_approved(event_id: int, db: Session | None = None) -> bool:
     return event is not None and event.review_status in ReviewStatus.POSITIVE
 
 
-def render_approval_error(db: Session, task: SegmentTask) -> str | None:
-    """人工批准可进入渲染；机器批准还须保有当前有效的完整证据。"""
+def render_approval_error(db: Session, task: SegmentTask, *, requeue_stale: bool = False) -> str | None:
+    """复验机器批准依据，仅允许调度器在批准阶段同步退回人工复核。"""
     from app.pipeline.lease import approved_task_candidate
 
     try:
@@ -217,7 +217,17 @@ def render_approval_error(db: Session, task: SegmentTask) -> str | None:
     event = db.get(HighlightEvent, task.event_id)
     assert event is not None
     if event.review_by == "auto" and not automatic_review_is_current(db, event, candidate):
-        return "自动批准的编辑判断或来源已失效，需要人工复核"
+        reason = "自动批准的编辑判断或来源已失效，需要人工复核"
+        if requeue_stale and task.stage == TaskStatus.APPROVED:
+            enqueue_next(task, TaskStatus.AWAITING_REVIEW)
+            task.last_error = event.review_reason = reason
+            event.review_status = ReviewStatus.PENDING
+            event.updated_at = datetime.now(UTC)
+            if candidate.status == CandidateStatus.APPROVED:
+                candidate.status = CandidateStatus.PENDING
+                db.add(candidate)
+            db.add_all([event, task])
+        return reason
     return None
 
 

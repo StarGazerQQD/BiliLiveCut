@@ -545,6 +545,7 @@ class RecorderManager:
             db_room_id=db_id,
             on_segment=on_segment,
             on_end=_on_session_end,
+            final_analysis=pipeline_enabled,
             on_state=lambda state, session_id: self._set_state(db_id, state, session_id),
             metadata_prepared=True,
             intent_generation=intent.generation,

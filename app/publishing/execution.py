@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
+from threading import Lock
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
@@ -13,6 +16,27 @@ from app.db import job_store
 from app.db.entities import AppSetting, FinalClip, UploadAttempt, UploadTask
 from app.jobs.contracts import JobAttempt, JobSuperseded
 from app.pipeline.lease import TaskLease
+
+_active_lock = Lock()
+_upload_workers: set[str] = set()
+
+
+@contextmanager
+def active_upload(worker_id: str) -> Iterator[None]:
+    """从领取前到结果提交后保护本进程的上传，每次调用使用唯一的领取者。"""
+    with _active_lock:
+        _upload_workers.add(worker_id)
+    try:
+        yield
+    finally:
+        with _active_lock:
+            _upload_workers.discard(worker_id)
+
+
+def active_upload_workers() -> tuple[str, ...]:
+    """复制活跃领取者，避免在进程锁内操作数据库。"""
+    with _active_lock:
+        return tuple(_upload_workers)
 
 
 def _stamp(path: str) -> tuple[int, int, int, int, int]:

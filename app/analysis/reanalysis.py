@@ -31,7 +31,7 @@ from app.db.entities import (
 from app.db.session import get_session
 from app.pipeline.stage_result import make_pipeline_key, make_stage_key, record_queue_entry
 from app.pipeline.task_context import event_first_context, update_event_first_context
-from app.recording.intents import terminal_settlement_pending
+from app.recording.intents import pipeline_disabled, terminal_settlement_pending
 
 _PENDING_KEY_PREFIX = "session_reanalysis:"
 _REQUEST_VERSION = 1
@@ -147,7 +147,7 @@ def request_session_reanalysis(
     """持久化场次重分析请求，等待当前尾段流水线稳定后执行。
 
     同一场次的重复请求会合并；只要任一请求要求重新转写，最终请求就保留该要求。
-    自动触发仍要求已有任务或已启用自动分析；明确的人工请求可为已有素材建立任务。
+    纯录制场次仅接受明确的人工请求，其他场次可按房间配置或已有任务自动触发。
     """
     from app.db.entities import LiveRoom, RecordingSession
 
@@ -163,6 +163,8 @@ def request_session_reanalysis(
             return False
         has_tasks = db.exec(select(SegmentTask.id).where(SegmentTask.session_id == session_id).limit(1)).first()
         room = db.get(LiveRoom, recording.room_id)
+        if not explicit and has_tasks is not None and pipeline_disabled(db, session_id):
+            return False
         if not explicit and has_tasks is None:
             from app.recording.intents import session_automation
 
@@ -221,7 +223,7 @@ def process_pending_session_reanalyses(*, limit: int = 4) -> list[ReanalysisResu
             _delete_pending_request(key, raw_payload)
             logger.warning("已清理无效的场次重分析请求 key={}", key)
             continue
-        if _session_analysis_unsettled(session_id):
+        if _session_analysis_unsettled(session_id, explicit=bool(payload.get("retry_refinement"))):
             continue
         try:
             result = queue_session_reanalysis(
@@ -318,13 +320,15 @@ def _reset_task(db: Session, task: SegmentTask, *, reason: str, rerun_asr: bool,
 
 
 def session_pipeline_pending(session_id: int) -> bool:
-    """一次查询本场仍可自动推进的分析和渲染工作，不等待人工操作。"""
+    """一次查询本场仍可自动推进的分析、渲染和投稿，不等待人工操作。"""
     stages = _UNSETTLED_ANALYSIS_STAGES | {
         TaskStatus.CANDIDATE_CREATED,
         TaskStatus.APPROVED,
         TaskStatus.QUEUED_FOR_RENDER,
         TaskStatus.RENDERING,
         TaskStatus.RENDERED,
+        TaskStatus.QUEUED_FOR_PUBLISH,
+        TaskStatus.PUBLISHING,
     }
     request = select(AppSetting.key).where(AppSetting.key == f"{_PENDING_KEY_PREFIX}{session_id}").exists()
     tasks = (
@@ -343,15 +347,19 @@ def session_pipeline_pending(session_id: int) -> bool:
         return bool(db.exec(select(request | tasks)).one())
 
 
-def _session_analysis_unsettled(session_id: int) -> bool:
+def _session_analysis_unsettled(session_id: int, *, explicit: bool = False) -> bool:
     """检查场次是否仍有正在提交转写或分析结果的任务。"""
     with get_session() as db:
         if terminal_settlement_pending(db, session_id):
             return True
+        # 人工请求可接管旧版误建且未领取的纯录制登记。
+        allow_recorded = explicit and pipeline_disabled(db, session_id)
         tasks = db.exec(select(SegmentTask).where(SegmentTask.session_id == session_id)).all()
     for task in tasks:
         if task.claimed_by is not None or task.lease_token is not None:
             return True
+        if allow_recorded and task.stage == TaskStatus.RECORDED:
+            continue
         if task.stage in _UNSETTLED_ANALYSIS_STAGES:
             return True
         if task.stage == TaskStatus.TRANSIENT_FAILED and task.failed_stage in _RESULT_WRITING_STAGES:

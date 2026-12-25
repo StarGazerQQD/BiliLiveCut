@@ -664,6 +664,11 @@ def test_windows_native_extension_compiles_utf8_and_deterministic_link() -> None
     assert 'env::var("VSCMD_ARG_TGT_ARCH")' in rust_build_rs
     assert "eq_ignore_ascii_case(arch)" in rust_build_rs
     assert '["cl.exe", "lib.exe"]' in rust_build_rs
+    assert '"-utf8"' in rust_build_rs and '"vcvarsarm64.bat"' in rust_build_rs
+    batch = rust_build_rs.split("let script = concat!(", 1)[1].split(");", 1)[0]
+    assert batch.isascii()
+    for key in ("VCVARS", "INC", "SRC", "OBJ", "LIB"):
+        assert f"%BLC_{key}%" in batch and f'.env("BLC_{key}",' in rust_build_rs
     for target, arch, script in (
         ("x86_64", "x64", "vcvars64"),
         ("x86", "x86", "vcvars32"),

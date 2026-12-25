@@ -4,6 +4,7 @@ import asyncio
 import json
 import sqlite3
 import subprocess
+from collections.abc import AsyncIterator
 from contextlib import closing
 from pathlib import Path
 
@@ -82,6 +83,27 @@ def test_invalid_proxy_stops_evaluation_before_reservation(temp_db: None, monkey
         with pytest.raises(model_network.ModelProxyError, match="代理"):
             asyncio.run(compare(db, route, 8, None))
         assert summary(db)["reserved_requests"] == 0
+
+
+def test_interrupted_benchmark_closes_reservation(temp_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = catalog(base_url="https://api.deepseek.com")
+    config.routes[0].model = "deepseek-pro"
+    save_model_configuration(config)
+
+    class PartialBody(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b"{"
+            raise httpx.ReadError("受控断流")
+
+    async def send(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=PartialBody(), request=request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE requests(label TEXT PRIMARY KEY,digest TEXT,result TEXT)")
+        asyncio.run(compare(db, active_providers("analysis")[0], 8, None))
+        rows = db.execute("SELECT result FROM requests").fetchall()
+        assert len(rows) == 1 and json.loads(rows[0][0])["failure"] == "connection_error"
 
 
 def test_real_sdk_benchmark_records_grounding_and_failed_requests_once(

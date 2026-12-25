@@ -13,6 +13,7 @@ from app.analysis.editorial_evaluation import (
     EvaluationSession,
     EvaluationSnapshot,
     SessionLabels,
+    _reference_matches,
     evaluate,
     label_template,
     match_intervals,
@@ -25,6 +26,21 @@ from tests.unit.test_editorial_contracts import _attempt, _evidence, _execution,
 
 if TYPE_CHECKING:
     from pytest import MonkeyPatch
+
+
+@pytest.mark.parametrize("threshold", [0.0, 0.25, 0.5, 0.75, 1.0])
+def test_interval_matching_preserves_exact_pairs_and_ties(threshold: float) -> None:
+    predictions = [_range(0, 20), _range(0, 10), _range(12.5, 20)] * 9
+    truth = [_range(0, 10), _range(10, 20), _range(12.5, 20), _range(20, 21)] * 5
+    assert match_intervals(predictions, truth, threshold) == _reference_matches(predictions, truth, threshold)
+    assert match_intervals([], truth, threshold) == match_intervals(predictions, [], threshold) == []
+
+
+@pytest.mark.parametrize(("n", "m"), [(7, 9), (8, 8), (80, 80)])
+def test_interval_matching_can_reassign_the_whole_chain(n: int, m: int) -> None:
+    truth = [_range(i, i + 1) for i in range(m)]
+    predictions = [_range(i, i + 2) for i in range(n - 1)] + [_range(0, 1)]
+    assert match_intervals(predictions, truth, 0.5) == [*((i, i + 1) for i in range(n - 1)), (n - 1, 0)]
 
 
 def _range(start: float = 90.0, end: float = 130.0) -> TimeRange:

@@ -274,6 +274,28 @@ pub fn detect_hotspot_ticks_soa(
     }
 
     let triggered = crate::profile::detach(py, move || {
+        // 缺失值必须在计算基线和加权前剔除，保留同一桶中其余可用的观测。
+        let mut valid_mask = valid_mask;
+        for (bit, column) in [
+            (BIT_DM_COUNT, &dm_count),
+            (BIT_DM_USERS, &dm_users),
+            (BIT_DM_REP, &dm_rep),
+            (BIT_DM_INT, &dm_int),
+            (BIT_DM_EMO, &dm_emo),
+            (BIT_AUD_MEAN, &aud_mean),
+            (BIT_AUD_PEAK, &aud_peak),
+            (BIT_AUD_CHG, &aud_chg),
+            (BIT_AUD_SIL, &aud_sil),
+            (BIT_AUD_LOC, &aud_loc),
+            (BIT_ASR_KW, &asr_kw),
+            (BIT_ASR_RATE, &asr_rate),
+        ] {
+            for (mask, value) in valid_mask.iter_mut().zip(column.iter()) {
+                if !value.is_finite() {
+                    *mask &= !bit;
+                }
+            }
+        }
         let asr_nonempty: Vec<_> = inputs.iter().map(NoveltyInput::nonempty).collect();
         // 先在当前批次借用词项切片编号，再释放词表和文本，仅保留滑窗需要的编号。
         let encode = |entities| {
@@ -600,7 +622,9 @@ pub fn detect_hotspot_ticks_soa(
             }
 
             // 6. 动态归一化综合评分与阈值判定
-            let modalities = [dm_score, audio_score, sv_score, asr_score, tr_score];
+            let modalities = [dm_score, audio_score, sv_score, asr_score, tr_score]
+                .map(|score| score.filter(|v| v.is_finite()));
+            let [dm_score, audio_score, sv_score, asr_score, tr_score] = modalities;
             let (heat_score, evidence_coverage) = dynamic_weighted(&modalities, &HEAT_WEIGHTS);
             let (clip_score, _) = dynamic_weighted(&modalities, &CLIP_WEIGHTS);
 

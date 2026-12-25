@@ -28,6 +28,7 @@ mod buckets;
 mod danmaku_ass;
 mod hotspot_soa;
 mod image_metrics;
+mod intervals;
 mod numeric_audio;
 mod profile;
 mod repeat;
@@ -614,6 +615,7 @@ fn group_by_score(
 fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Python ABI 与业务接口独立演进。修改不兼容的参数或返回值时同步递增。
     m.add("BLC_API_VERSION", 3)?;
+    m.add("BLC_CHAT_BYTES", true)?;
     m.add_function(wrap_pyfunction!(profile::_profile_detach, m)?)?;
     m.add_class::<text_match::ACAutomaton>()?;
     m.add_class::<audio_stream::PcmStreamAccumulator>()?;
@@ -621,6 +623,7 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<numeric_audio::OrderedWeightSum>()?;
     m.add_function(wrap_pyfunction!(numeric_audio::review_second_runs, m)?)?;
     m.add_function(wrap_pyfunction!(words::join_word_tokens, m)?)?;
+    m.add_function(wrap_pyfunction!(words::nano_word_ends, m)?)?;
     m.add_function(wrap_pyfunction!(audio_stream::pcm16_waveform_peaks, m)?)?;
     m.add_function(wrap_pyfunction!(audio_stream::pcm16_float32, m)?)?;
     m.add_function(wrap_pyfunction!(audio_stream::silero_block, m)?)?;
@@ -660,6 +663,7 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(repeat::asr_quality_statistics, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::pcm16_statistics, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::interval_conflicts, m)?)?;
+    m.add_function(wrap_pyfunction!(intervals::match_intervals, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_audio::audio_bucket_indices, m)?)?;
     m.add_function(wrap_pyfunction!(buckets::bucket_audio_features, m)?)?;
     m.add_function(wrap_pyfunction!(buckets::bucket_danmaku_features, m)?)?;
@@ -681,6 +685,7 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(text_stats::normalize_asr_with_indexes, m)?)?;
     m.add_function(wrap_pyfunction!(text_stats::novelty_features, m)?)?;
     m.add_function(wrap_pyfunction!(text_stats::normalize_comment_batch, m)?)?;
+    m.add_function(wrap_pyfunction!(text_stats::normalize_comment_rows, m)?)?;
     m.add_function(wrap_pyfunction!(text_stats::archive_receipts, m)?)?;
     m.add_function(wrap_pyfunction!(text_stats::novelty_from_features, m)?)?;
     m.add_function(wrap_pyfunction!(text_stats::text_novelty, m)?)?;

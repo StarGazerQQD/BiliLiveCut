@@ -371,6 +371,7 @@ def test_untrusted_error_identifiers_are_discarded(temp_db: None, monkeypatch: M
     assert diagnostic.provider_code is None and diagnostic.parameter is None and diagnostic.request_id is None
 
 
+@pytest.mark.parametrize("wrapped", [False, True])
 @pytest.mark.parametrize(
     "failure,category",
     [
@@ -382,11 +383,19 @@ def test_untrusted_error_identifiers_are_discarded(temp_db: None, monkeypatch: M
     ],
 )
 def test_network_failure_diagnostic_distinguishes_dns_connection_and_timeout(
-    temp_db: None, monkeypatch: MonkeyPatch, failure: str, category: str
+    temp_db: None, monkeypatch: MonkeyPatch, failure: str, category: str, wrapped: bool
 ) -> None:
+    import httpcore
+
     save_model_configuration(catalog())
 
     async def send(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        if wrapped and failure in {"dns", "tls"}:
+            cause = socket.gaierror(11001, "private-input") if failure == "dns" else ssl.SSLError("private-input")
+            try:
+                raise httpcore.ConnectError(cause) from None
+            except httpcore.ConnectError as exc:
+                raise httpx.ConnectError("private-test-key", request=request) from exc
         if failure == "dns":
             raise httpx.ConnectError("private-test-key", request=request) from socket.gaierror(11001, "private-input")
         if failure == "timeout":
@@ -821,6 +830,31 @@ def test_unsolicited_compression_is_closed_before_body_decode(
     assert closed.is_set() and budget.attempts[0].error == "invalid_output"
 
 
+def test_proxy_preflight_respects_authorization_and_persists_no_body(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    from app.analysis.model_outputs import read_outputs
+    from app.core import model_network
+    from app.db.session import get_session
+    from app.models.configuration import ModelAuthorizationError
+
+    save_model_configuration(catalog(routes=2))
+    monkeypatch.setattr(model_network, "system_proxies", lambda: {"https": "socks4://private-input:8080"})
+    provider = llm.provs.active_providers("analysis")[0]
+
+    def deny() -> None:
+        raise ModelAuthorizationError("受控拒绝")
+
+    provider.authorize = deny
+    with pytest.raises(ModelAuthorizationError, match="受控拒绝"):
+        llm._complete(provider, "预检", 1024)
+    budget = llm.new_editorial_budget()
+    assert call(budget, output_target=(1, "hotspot", 7)).error == "provider_error"
+    assert budget.request_count == 0 and not budget.attempts
+    with get_session() as db:
+        (row,) = read_outputs(db, 1, "hotspot", 7, 0, 20)
+        assert row.status == "no_body" and row.body is None and row.number == 0
+        assert "代理" in row.issues[0].reason and "private-input" not in row.model_dump_json()
+
+
 def test_invalid_system_proxy_preserves_direct_route_and_skips_accounting(
     temp_db: None, monkeypatch: MonkeyPatch
 ) -> None:
@@ -847,6 +881,39 @@ def test_invalid_system_proxy_preserves_direct_route_and_skips_accounting(
     assert call(budget).value is not None
     assert llm.call_text("模型代理测试", budget=budget)
     assert seen == ["127.0.0.1"] * 2 and budget.request_count == 2
+
+
+@pytest.mark.parametrize(
+    ("failure", "error"), [(httpx.RemoteProtocolError, "provider_error"), (httpx.ReadTimeout, "timeout")]
+)
+def test_interrupted_response_retries_then_uses_backup(
+    temp_db: None, monkeypatch: MonkeyPatch, failure: type[httpx.HTTPError], error: str
+) -> None:
+    save_model_configuration(catalog(routes=2))
+    closed: list[bool] = []
+
+    class PartialBody(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b" " * 16384
+            raise failure("受控断流")
+
+        async def aclose(self) -> None:
+            closed.append(True)
+
+    async def send(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content)["model"] == "model0":
+            return httpx.Response(200, stream=PartialBody(), request=request)
+        return httpx.Response(200, json=response(), request=request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    budget = llm.new_editorial_budget()
+    assert call(budget).value is not None
+    assert closed == [True, True]
+    assert [(a.provider_id, a.error) for a in budget.attempts] == [
+        ("route0", error),
+        ("route0", error),
+        ("route1", None),
+    ]
 
 
 def test_network_error_has_no_hidden_sdk_retry(temp_db: None, monkeypatch: MonkeyPatch) -> None:

@@ -459,59 +459,112 @@ pub fn archive_receipts(
     })
 }
 
-/// 批处理解析器已读出的普通秒数行。复杂时间码、标签和异常行留给原解析路径精确诊断。
+type Comment = (f64, String, Option<String>);
+
+// 仅换算格式解析器交付的常规时间值。非 ASCII、超大时数和特殊写法留给原校验器。
+fn comment_seconds(value: &Bound<'_, PyAny>) -> PyResult<Option<f64>> {
+    use pyo3::types::{PyBool, PyFloat, PyInt};
+    if value.is_instance_of::<PyFloat>()
+        || (value.is_instance_of::<PyInt>() && !value.is_instance_of::<PyBool>())
+    {
+        return Ok(Some(value.extract()?));
+    }
+    if !value.is_instance_of::<PyString>() {
+        return Ok(None);
+    }
+    let text = value.extract::<String>()?;
+    Ok(clock_seconds(&text))
+}
+
+fn clock_seconds(text: &str) -> Option<f64> {
+    if !text.contains(':') {
+        return text.parse().ok();
+    }
+    let (hours, rest) = text.split_once(':')?;
+    let (minutes, tail) = rest.split_once(':')?;
+    let (seconds, fraction) = tail.split_once(['.', ',']).unwrap_or((tail, "0"));
+    if hours.len() > 9
+        || minutes.len() != 2
+        || seconds.len() != 2
+        || !(1..=3).contains(&fraction.len())
+        || ![hours, minutes, seconds, fraction]
+            .iter()
+            .all(|s| s.bytes().all(|c| c.is_ascii_digit()))
+    {
+        return None;
+    }
+    let hours = hours.parse::<u64>().ok()?;
+    let minutes = minutes.parse::<u64>().ok()?;
+    let seconds = seconds.parse::<u64>().ok()?;
+    if minutes > 59 || seconds > 59 {
+        return None;
+    }
+    let part = fraction.parse::<u32>().ok()? as f64 / 10u32.pow(fraction.len() as u32) as f64;
+    Some((hours * 3600 + minutes * 60 + seconds) as f64 + part)
+}
+
+/// 兼容只接受整批结果的调用者。
 #[pyfunction]
 pub fn normalize_comment_batch(
     py: Python<'_>,
     rows: &Bound<'_, PyList>,
     duration: f64,
     offset: f64,
-) -> PyResult<Option<(Vec<(f64, String, Option<String>)>, usize, usize)>> {
-    use pyo3::types::{PyBool, PyFloat, PyInt};
+) -> PyResult<Option<(Vec<Comment>, usize, usize)>> {
+    let (events, empty, outside, pending) = normalize_comment_rows(py, rows, duration, offset)?;
+    Ok(pending.is_empty().then_some((events, empty, outside)))
+}
+
+/// 记录待复核行的输入位置和此前已接受条数，确保回填时同秒顺序不变。
+#[pyfunction]
+pub fn normalize_comment_rows(
+    py: Python<'_>,
+    rows: &Bound<'_, PyList>,
+    duration: f64,
+    offset: f64,
+) -> PyResult<(Vec<Comment>, usize, usize, Vec<(usize, usize)>)> {
     let mut inputs = Vec::with_capacity(rows.len());
     for row in rows.iter() {
-        let start = row.get_item(0)?;
-        if !row.get_item(1)?.is_none() {
-            return Ok(None);
-        }
-        let point = if start.is_instance_of::<PyString>() {
-            let s = start.extract::<String>()?;
-            let Ok(value) = s.parse::<f64>() else {
-                return Ok(None);
-            };
-            value
-        } else if start.is_instance_of::<PyFloat>()
-            || (start.is_instance_of::<PyInt>() && !start.is_instance_of::<PyBool>())
-        {
-            start.extract::<f64>()?
-        } else {
-            return Ok(None);
+        let Some(point) = comment_seconds(&row.get_item(0)?)? else {
+            inputs.push(None);
+            continue;
         };
+        let end = row.get_item(1)?;
         let text = row.get_item(2)?;
         let user = row.get_item(3)?;
         if !point.is_finite()
+            || (!end.is_none()
+                && !comment_seconds(&end)?.is_some_and(|v| v.is_finite() && v >= point))
             || !text.is_instance_of::<PyString>()
             || (!user.is_none() && !user.is_instance_of::<PyString>())
         {
-            return Ok(None);
+            inputs.push(None);
+            continue;
         }
-        inputs.push((
+        inputs.push(Some((
             point,
             text.extract::<String>()?,
             user.extract::<Option<String>>()?,
-        ));
+        )));
     }
     Ok(crate::profile::detach(py, move || {
         let mut events = Vec::with_capacity(inputs.len());
         let (mut empty, mut outside) = (0, 0);
-        for (point, raw, user) in inputs {
+        let mut pending = Vec::new();
+        for (index, row) in inputs.into_iter().enumerate() {
+            let Some((point, raw, user)) = row else {
+                pending.push((index, events.len()));
+                continue;
+            };
             if raw.contains(['<', '&']) || user.as_deref().is_some_and(|s| s.chars().count() > 200)
             {
-                return None;
+                pending.push((index, events.len()));
+                continue;
             }
             let text = collapse_python_whitespace(&raw);
             if text.chars().count() > 4000 {
-                return None;
+                pending.push((index, events.len()));
+                continue;
             }
             let point = point + offset;
             if text.is_empty() {
@@ -527,7 +580,7 @@ pub fn normalize_comment_batch(
                 events.push((point, text, user));
             }
         }
-        Some((events, empty, outside))
+        (events, empty, outside, pending)
     }))
 }
 

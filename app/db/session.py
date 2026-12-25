@@ -27,7 +27,7 @@ from sqlalchemy.pool import SingletonThreadPool
 from sqlmodel import Session, create_engine
 
 from app.core.config import settings
-from app.db.sqlite_path import is_file_uri
+from app.db.sqlite_path import is_file_uri, sqlite_file
 from app.db.telemetry import install_database_telemetry, observe_session_telemetry
 
 
@@ -43,17 +43,19 @@ def _prepare_sqlite_directory(url: URL) -> None:
 _db_url = make_url(settings.database_url)
 _prepare_sqlite_directory(_db_url)
 
-# echo=False 避免污染日志;connect_args 仅对 SQLite 生效。
-# timeout:遇到锁时等待秒数,缓解多任务(录制+分析+Web)并发写的 "database is locked"。
-_connect_args = {"check_same_thread": False, "timeout": 30} if _db_url.get_backend_name() == "sqlite" else {}
-engine = create_engine(
-    _db_url,
-    echo=False,
-    connect_args=_connect_args,
-    poolclass=SingletonThreadPool
-    if _db_url.get_backend_name() == "sqlite" and _db_url.query.get("mode") == "memory"
-    else None,
-)
+
+def _create_engine(url: URL) -> Engine:
+    """沿用备份和迁移的内存库识别规则，确保同一线程复用连接。"""
+    sqlite = url.get_backend_name() == "sqlite"
+    return create_engine(
+        url,
+        echo=False,
+        connect_args={"check_same_thread": False, "timeout": 30} if sqlite else {},
+        poolclass=SingletonThreadPool if sqlite and sqlite_file(url) is None else None,
+    )
+
+
+engine = _create_engine(_db_url)
 install_database_telemetry(engine)
 _initialization_lock = RLock()
 _database_log_lock = RLock()
@@ -85,6 +87,17 @@ if _db_url.get_backend_name() == "sqlite":
         # SQLite 旧式事务控制下，查询会开启 SQLAlchemy 事务，但驱动可能尚未发送 BEGIN。
         if not connection.connection.driver_connection.in_transaction:
             connection.exec_driver_sql("BEGIN IMMEDIATE")
+
+
+def search_connection(db: Session) -> Connection:
+    """在应用和重建库的查询连接上各注册一次 Unicode 大小写折叠函数。"""
+    conn = db.connection()
+    if not conn.info.get("blc_casefold"):
+        conn.connection.driver_connection.create_function(
+            "blc_casefold", 1, lambda value: value.casefold() if isinstance(value, str) else value, deterministic=True
+        )
+        conn.info["blc_casefold"] = True
+    return conn
 
 
 def init_db() -> None:

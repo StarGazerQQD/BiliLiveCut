@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -69,6 +69,15 @@ class ImportRecord(ImportRequest):
         return json.dumps(
             {**self.model_dump(mode="json"), "locations": self.locations.model_dump()}, ensure_ascii=False
         )
+
+
+def save_import(db: Session, record: ImportRecord) -> None:
+    """在调用方事务内保存清单。"""
+    key = IMPORT_PREFIX + record.id
+    row = db.get(AppSetting, key) or AppSetting(key=key)
+    row.value = record.storage_json()
+    row.updated_at = datetime.now(UTC)
+    db.add(row)
 
 
 def get_import(import_id: str, db: Session | None = None) -> ImportRecord:

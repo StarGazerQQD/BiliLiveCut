@@ -24,6 +24,7 @@ from app.db.entities import (
     HighlightCandidate,
     HighlightEvent,
     LiveRoom,
+    ReviewStatus,
     SegmentTask,
     TaskStatus,
     Transcript,
@@ -390,9 +391,22 @@ def test_automatic_entries_revalidate_current_evidence_even_after_approval(
             advance_rendered()
     with get_session() as db:
         task = db.get(SegmentTask, task_id)
-        assert task.stage == (TaskStatus.AWAITING_PUBLISH_CONFIRMATION if entry == "publish" else TaskStatus.APPROVED)
+        assert (
+            task.stage
+            == {
+                "approve": TaskStatus.APPROVED,
+                "render": TaskStatus.AWAITING_REVIEW,
+                "publish": TaskStatus.AWAITING_PUBLISH_CONFIRMATION,
+            }[entry]
+        )
         if entry == "render":
-            assert task.last_error
+            from app.analysis.reanalysis import session_pipeline_pending
+
+            event = db.get_one(HighlightEvent, event_id)
+            assert task.last_error and task.last_error == event.review_reason
+            assert event.review_status == ReviewStatus.PENDING
+            assert db.get_one(HighlightCandidate, task.candidate_id).status == CandidateStatus.PENDING
+            assert not session_pipeline_pending(task.session_id)
 
 
 @pytest.mark.parametrize("field", ["candidate_id", "event_id", "session_id", "segment_id"])

@@ -486,7 +486,13 @@ pub fn audio_peak_offsets(
                 }
             }
         }
-        candidates.sort_by(|&a, &b| (-r_vec[a]).total_cmp(&(-r_vec[b])).then_with(|| a.cmp(&b)));
+        // 非有限值已在入口分流，正负零并列时和 Python 一样按原始位置排序。
+        candidates.sort_by(|&a, &b| {
+            r_vec[b]
+                .partial_cmp(&r_vec[a])
+                .unwrap()
+                .then_with(|| a.cmp(&b))
+        });
 
         let minimum_distance = py_max(0.0, min_distance_s);
         let mut selected: Vec<usize> = Vec::with_capacity(lim.min(candidates.len()));
@@ -597,7 +603,11 @@ pub(crate) fn uplift_from_stats(current: f64, baseline: f64, mad: f64) -> PyResu
         return Err(PyZeroDivisionError::new_err("float division by zero"));
     }
     let argument = (current + scale) / denom;
-    if !(argument > 0.0) {
+    if argument.is_nan() {
+        // 极大有限正值使分子分母同时溢出，参考实现的 min(1.0, NaN) 取上限。
+        return Ok(1.0);
+    }
+    if argument <= 0.0 {
         return Err(PyValueError::new_err("math domain error"));
     }
     let ratio_score = argument.log2() / 3.0;

@@ -19,10 +19,42 @@ def test_word_index_distinguishes_touching_and_contained_words() -> None:
         assert index.contained_many([(1.0, 2.0), (2.0, 2.0), (0.0, 1.0)]) == [[0, 2], [0], [3]]
         assert index.overlap(1.0, 2.0) == [1, 2]
         assert index.overlap(1.0, 1.0) == [1]
+        assert index.whole_words(1, 2) == [2]
+        assert index.whole_words(2, 2) == []
+        assert index.whole_words(2, 3) == [0]
+        assert index.whole_words(0, 3) == [0, 1, 2, 3]
         assert index.uncovered(1.0, 2.0, "a\x1c b") is None
         assert index.uncovered(1.0, 2.0, "a") == [1, 2]
         assert index.uncovered(1.0, 2.0, "a\ud800b") == [1, 2]
         assert index.uncovered(4.0, 5.0, "\udfff") == []
+
+
+def test_whole_words_preserve_original_order_and_touching_duplicates() -> None:
+    from app.analysis.transcript_windows import TranscriptWindowCache
+
+    raw = json.dumps(
+        [
+            {"w": str(i), "start": start, "end": end}
+            for i, (start, end) in enumerate([(2, 2), (1, 2), (0, 1.5), (1, 1), (1, 2), (1.7, 3)])
+        ]
+    )
+    for cache in (None, TranscriptWindowCache()):
+        result = extract_transcript_window(
+            "", raw, start_s=1, end_s=2, duration_s=3, whole_words_only=True, word_cache=cache
+        )
+        assert [w["w"] for w in result.words] == ["1", "3", "4"]
+
+
+def test_full_text_precision_shares_the_original_timeline_with_evidence() -> None:
+    from app.analysis.transcript_windows import TranscriptWindowCache, full_text_precision
+
+    raw = json.dumps([{"w": "甲", "start": 0, "end": 1}, {"w": "乙", "start": 1, "end": 3}])
+    cache = TranscriptWindowCache()
+    assert full_text_precision("甲", raw, [], 0, 2, word_cache=cache) == "word"
+    assert cache.get(raw).timeline.overlap(0, 2) == [0, 1]
+    assert cache.get(raw).timeline.whole_words(0, 2) == [0]
+    with pytest.raises(ValueError, match="不能与 JSON"):
+        full_text_precision("甲", None, [], 0, 2, word_cache=cache, decoded_words=[])
 
 
 def test_surrogates_keep_receipt_identity_and_review_row_order() -> None:
@@ -63,6 +95,40 @@ def test_partial_window_keeps_crossing_word_when_neighbor_also_contains_it() -> 
     )
     assert window.precise and window.text == "甲乙"
     assert window.words == words[:2] and not window.sentences
+
+
+@pytest.mark.parametrize("missing_words", [False, True])
+@pytest.mark.parametrize("boundary", [2.0, 2.1])
+def test_corrected_text_keeps_cross_sentence_timing_with_optional_untimed_tail(
+    missing_words: bool, boundary: float
+) -> None:
+    source = {"timestamp_source": "provider"}
+    segments = [
+        ASRSegmentResult(
+            0,
+            2,
+            "主播玩欧神。",
+            words=[Word("主播玩", 0.1, 1), Word("欧神", 1.5, boundary), Word("。", boundary, boundary)],
+            metadata=source,
+        ),
+        ASRSegmentResult(2, 5, "今天开心", words=[Word("今天", 2.2, 2.8), Word("开心", 3.1, 4.5)], metadata=source),
+    ]
+    if missing_words:
+        segments.append(ASRSegmentResult(5, 6, "尾句", metadata=source))
+    result = ASRTranscriptResult(text="".join(segment.text for segment in segments), segments=segments)
+    edited = result.text.replace("欧神", "原神")
+    timing, words = asr_timing(result, "full_segment", 0, 6, text=edited)
+    spans = stored_sentences(json.dumps({"asr_timing": timing}))
+    assert timing["precision"] == "segment"
+    for start, end, expected in [(0, 3, words[:4]), (1.8, 5, words[2:]), (0, 6, words)]:
+        window = extract_transcript_window(
+            edited, json.dumps(words), start_s=start, end_s=end, duration_s=6, sentences=spans, whole_words_only=True
+        )
+        tail = missing_words and end == 6
+        assert window.words == expected
+        assert window.sentences == (spans[-1:] if tail else [])
+        assert window.text == "".join(str(item["w"]) for item in expected) + ("尾句" if tail else "")
+        assert window.precise == (not tail)
 
 
 def test_window_coordinates_and_provider_only_sentence_evidence() -> None:

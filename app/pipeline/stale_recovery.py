@@ -233,6 +233,7 @@ def recover_stale() -> None:
 def recover_orphans() -> None:
     """恢复孤立任务: stale 恢复 + 孤立片段任务创建。"""
     from app.pipeline.stage_result import make_pipeline_key, make_stage_key
+    from app.recording.intents import pipeline_disabled
 
     recover_stale()
     with get_session() as db:
@@ -243,7 +244,11 @@ def recover_orphans() -> None:
                 ~assigned,
             )
         ).all()
+        disabled = {sid for sid in {seg.session_id for seg in orphan_segs} if pipeline_disabled(db, sid)}
+        created = 0
         for seg in orphan_segs:
+            if seg.session_id in disabled:
+                continue
             pipeline_key = make_pipeline_key(seg.id)
             stage_key = make_stage_key(seg.id, "recorded")
             t = SegmentTask(
@@ -254,8 +259,9 @@ def recover_orphans() -> None:
                 stage_key=stage_key,
             )
             db.add(t)
-        if orphan_segs:
-            logger.info("恢复: 为 {} 个孤立片段创建任务。", len(orphan_segs))
+            created += 1
+        if created:
+            logger.info("恢复: 为 {} 个孤立片段创建任务。", created)
 
 
 def release_stopped_computations(worker_id: str) -> int:
@@ -347,6 +353,7 @@ def recover_pending_clips() -> int:
 def _active_publications(db: Session) -> set[int]:
     """写锁内核对本进程实际在执行的发布，避免心跳迟到时提前释放。"""
     from app.pipeline.lifecycle import _WORKER_ID, execution_active
+    from app.publishing.execution import active_upload_workers
 
     rows = db.exec(
         select(SegmentTask.id, SegmentTask.lease_token, SegmentTask.clip_id).where(
@@ -356,7 +363,11 @@ def _active_publications(db: Session) -> set[int]:
             SegmentTask.lease_token.is_not(None),
         )
     )
-    return {clip for task, token, clip in rows if token and execution_active(task, token)}
+    active = {clip for task, token, clip in rows if token and execution_active(task, token)}
+    workers = active_upload_workers()
+    if workers:
+        active.update(db.exec(select(UploadTask.clip_id).where(UploadTask.claimed_by.in_(workers))))
+    return active
 
 
 def recover_stale_upload_attempts() -> int:

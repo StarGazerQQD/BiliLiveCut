@@ -125,6 +125,20 @@ def test_unplaced_segment_can_locate_its_own_transcript_but_not_an_external_even
     assert transcript.spans[0].source_start_s == 0 and transcript.spans[0].source_end_s == 20
 
 
+@pytest.mark.parametrize("platform", ["bilibili", "local", "unknown", "external"])
+def test_comment_metadata_preserves_clocks_and_original_keys(platform: str) -> None:
+    row = Danmaku(id=23, session_id=7, room_id=22, ts=_at(9).replace(tzinfo=None), msg_type="superchat")
+    media = _map([_segment(1, 0, 10)], platform)
+    for clock in (None, MessageClock(occurred_at=_at(3), collected_at=_at(10), archive_record="journal:origin:135")):
+        metadata = media.comment_metadata(row, clock)
+        original = media.comment(row, clock)
+        assert (metadata.evidence_id, metadata.occurred_at, metadata.collected_at) == (
+            original.evidence_id,
+            original.occurred_at,
+            original.collected_at,
+        )
+
+
 def test_sc_preserves_platform_clock_receipt_and_historical_lag_estimate() -> None:
     row = Danmaku(id=23, session_id=7, room_id=22, ts=_at(9).replace(tzinfo=None), msg_type="superchat")
     segments = [_segment(1, 0, 10)]

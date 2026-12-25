@@ -77,10 +77,10 @@ def _load_abi3_module(binary_path: Path) -> ModuleType:
 
 _REQUIRED_EXPORTS = """
     fast_aho_has_match fast_ahocorasick_build fast_ahocorasick_search fast_char_bigrams
-    apply_ordered_aliases unique_keyword_ids normalize_comment_batch archive_receipts
+    apply_ordered_aliases unique_keyword_ids normalize_comment_batch normalize_comment_rows archive_receipts
     fast_cosine_similarity fast_meme_count fast_match_keywords danmaku_sentiment_statistics text_similarity_many
     representative_danmaku_statistics representative_danmaku_choices
-    normalize_asr_text normalize_asr_with_indexes interval_conflicts
+    normalize_asr_text normalize_asr_with_indexes interval_conflicts match_intervals
     audio_bucket_indices bucket_audio_features bucket_danmaku_features
     consecutive_repeat_details asr_quality_statistics review_text_statistics pcm16_statistics
     pcm16_float32 pcm16_waveform_peaks PcmStreamAccumulator grayscale_frame_metrics batch_grayscale_frame_metrics
@@ -88,7 +88,7 @@ _REQUIRED_EXPORTS = """
     unpack_bilibili_danmaku_frames render_danmaku_ass_content audio_peak_offsets find_silence_ranges
     robust_relative_uplift danmaku_text_features danmaku_baseline_rate danmaku_center_weighted_rate
     detect_hotspot_ticks_soa group_srt_blocks cluster_similarity_matrix cluster_candidate_groups
-    group_subtitle_rows render_styled_subtitle_events WordTimelineIndex join_word_tokens
+    group_subtitle_rows render_styled_subtitle_events WordTimelineIndex join_word_tokens nano_word_ends
     render_shotcut_project_assets
     cluster_groups novelty_features novelty_from_features text_novelty set_native_max_threads get_native_max_threads
 """.split()
@@ -100,6 +100,10 @@ def _native_incompatibility(module: object) -> str | None:
     for symbol in _REQUIRED_EXPORTS:
         if not callable(getattr(module, symbol, None)):
             return f"缺少可调用接口 {symbol}"
+    if not callable(getattr(getattr(module, "WordTimelineIndex", None), "whole_words", None)):
+        return "缺少可调用接口 WordTimelineIndex.whole_words"
+    if not getattr(module, "BLC_CHAT_BYTES", False):
+        return "缺少按字节传递弹幕的接口"
     return None
 
 
@@ -402,6 +406,10 @@ class WordTimeline(Protocol):
         """仅返回未完全覆盖句子的相交词序号。"""
         ...
 
+    def whole_words(self, left: float, right: float) -> list[int]:
+        """选择完整词，右端点零时长词归入下一窗。"""
+        ...
+
     def contained_many(self, ranges: list[tuple[float, float]]) -> list[list[int]]:
         """按闭区间批量选择完整词。"""
         ...
@@ -415,6 +423,16 @@ def create_word_index(entries: tuple[tuple[str, float, float], ...]) -> WordTime
         return _rust_backend.WordTimelineIndex(entries)
     except UnicodeEncodeError:
         return _fallback_round2.WordTimelineIndex(entries)
+
+
+def nano_word_ends(phrases: list[str], tokens: list[str]) -> list[int] | None:
+    """词流和句子正文一致时返回独占结束位置，其余情形由调用方按时间分配。"""
+    if _rust_backend is None:
+        return None
+    try:
+        return _rust_backend.nano_word_ends(phrases, tokens)
+    except UnicodeEncodeError:
+        return None
 
 
 def join_word_tokens(tokens: list[str]) -> str:
@@ -439,6 +457,15 @@ def normalize_asr_with_indexes(text: str) -> tuple[str, list[int]]:
     if _rust_backend is None:
         return _fallback_round2.normalize_asr_with_indexes(text)
     return _rust_backend.normalize_asr_with_indexes(text)
+
+
+def match_interval_pairs(
+    predictions: list[tuple[float, float]], truth: list[tuple[float, float]], threshold: float
+) -> list[tuple[int, int]] | None:
+    """返回一对一最大匹配。没有原生后端时由调用方保留原来的增广路径算法。"""
+    if _rust_backend is None:
+        return None
+    return _rust_backend.match_intervals(predictions, truth, threshold)
 
 
 def interval_conflicts(
@@ -568,6 +595,7 @@ def unpack_bilibili_danmaku_frames(
     max_decode_depth: int = 8,
     filter_persistable: bool = False,
     live_events_only: bool = False,
+    chat_bytes: bool = False,
 ) -> list[tuple[int, Any]]:
     """有界拆解复合帧，可预筛持久化或开下播命令。转义内容仍需解析。"""
     if _rust_backend is not None:
@@ -581,6 +609,7 @@ def unpack_bilibili_danmaku_frames(
             max_decode_depth=max_decode_depth,
             filter_persistable=filter_persistable,
             live_events_only=live_events_only,
+            chat_bytes=chat_bytes,
         )
     return _fallback_round2.unpack_bilibili_danmaku_frames(
         data,
@@ -592,6 +621,7 @@ def unpack_bilibili_danmaku_frames(
         max_decode_depth=max_decode_depth,
         filter_persistable=filter_persistable,
         live_events_only=live_events_only,
+        chat_bytes=chat_bytes,
     )
 
 
@@ -986,6 +1016,18 @@ def _reference_receipts(rows: list[tuple[str, str, str, str, str]]) -> list[tupl
     return list(counts.items())
 
 
+def normalize_comment_rows(
+    rows: list[tuple[object, object, object, object]], duration: float, offset: float
+) -> tuple[list[tuple[float, str, str | None]], int, int, list[tuple[int, int]]] | None:
+    """返回可直接使用的事件、统计和需由格式校验器处理的行位置。"""
+    if _rust_backend is None:
+        return None
+    try:
+        return _rust_backend.normalize_comment_rows(rows, duration, offset)
+    except (UnicodeEncodeError, OverflowError):
+        return None
+
+
 def normalize_comment_batch(
     rows: list[tuple[object, object, object, object]], duration: float, offset: float
 ) -> tuple[list[tuple[float, str, str | None]], int, int] | None:
@@ -1088,6 +1130,7 @@ def get_cluster_backend() -> str:
 
 __all__ = [
     "interval_conflicts",
+    "match_interval_pairs",
     "danmaku_sentiment_statistics",
     "representative_danmaku_statistics",
     "representative_danmaku_choices",
@@ -1098,6 +1141,7 @@ __all__ = [
     "create_word_index",
     "WordTimeline",
     "join_word_tokens",
+    "nano_word_ends",
     "bucket_danmaku_features",
     "batch_grayscale_frame_metrics",
     "normalize_asr_text",
@@ -1130,6 +1174,7 @@ __all__ = [
     "rewrite_aliases",
     "distinct_keyword_hits",
     "normalize_comment_batch",
+    "normalize_comment_rows",
     "archive_receipts",
     "fast_meme_count",
     "find_silence_ranges",

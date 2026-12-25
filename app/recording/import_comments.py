@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.accelerators.dispatcher import normalize_comment_batch
+from app.accelerators.dispatcher import normalize_comment_rows
 from app.core.http_limits import MAX_COMMENT_BYTES
 
 MAX_EVENTS = 300_000
@@ -195,20 +195,33 @@ def preprocess_comments(path: Path, duration_s: float, *, offset_s: float = 0.0)
     empty = outside = 0
     for first in range(0, len(rows), 1024):
         batch = rows[first : first + 1024]
-        normalized = normalize_comment_batch(batch, duration_s, offset_s)
-        if normalized is None:
-            result = _normalize_rows(batch, first, duration_s, offset_s)
-            events.extend(result.events)
-            empty += result.empty_count
-            outside += result.outside_count
-        else:
-            accepted, skipped, excluded = normalized
-            events.extend(CommentEvent(*event) for event in accepted)
-            empty += skipped
-            outside += excluded
+        result = _normalize_batch(batch, first, duration_s, offset_s)
+        events.extend(result.events)
+        empty += result.empty_count
+        outside += result.outside_count
     if outside and not events:
         raise ValueError("所有非空事件均在视频时间范围外，请检查时间偏移或所选文件")
     events.sort(key=lambda event: event.offset_s)
+    return CommentReport(events, empty, outside)
+
+
+def _normalize_batch(
+    rows: list[tuple[object, object, object, object]], first: int, duration_s: float, offset_s: float
+) -> CommentReport:
+    normalized = normalize_comment_rows(rows, duration_s, offset_s)
+    if normalized is None:
+        return _normalize_rows(rows, first, duration_s, offset_s)
+    accepted, empty, outside, pending = normalized
+    events: list[CommentEvent] = []
+    previous = 0
+    for index, position in pending:
+        events.extend(CommentEvent(*event) for event in accepted[previous:position])
+        previous = position
+        single = _normalize_rows([rows[index]], first + index, duration_s, offset_s)
+        events.extend(single.events)
+        empty += single.empty_count
+        outside += single.outside_count
+    events.extend(CommentEvent(*event) for event in accepted[previous:])
     return CommentReport(events, empty, outside)
 
 

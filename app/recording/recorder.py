@@ -154,7 +154,9 @@ class Recorder:
         self.on_state = on_state
         self._metadata_prepared = metadata_prepared
         self.intent_generation = intent_generation
-        self.final_analysis = on_end is not None if final_analysis is None else final_analysis
+        self.final_analysis = (
+            (on_end is not None or on_segment is not None) if final_analysis is None else final_analysis
+        )
         self.cli_produce = cli_produce
         self.shutdown_requested = False
         self._writer: SessionWriter | None = None

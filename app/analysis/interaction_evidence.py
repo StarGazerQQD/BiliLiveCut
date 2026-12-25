@@ -12,7 +12,7 @@ from pydantic import AwareDatetime, BaseModel
 from app.accelerators.dispatcher import archive_receipts
 from app.analysis.knowledge import stable_id
 from app.analysis.source_history import SourceRevision
-from app.analysis.transcript_windows import extract_transcript_window, full_text_precision
+from app.analysis.transcript_windows import TranscriptWindowCache, full_text_precision
 from app.analysis.transcription.timing import stored_sentences
 from app.db.entities import RawSegment, Transcript
 from app.plugins.live_source import DanmakuEvent
@@ -204,6 +204,12 @@ def _merge_observations(
     for index, count in positions:
         event = batch[index]
         kind, _, uid, text, occurred = signatures[index]
+        # 复用本次归档读取已有的首条记录，严格比较参与签名的字段（含原时区表示）。
+        if event.upstream and (known := first_by_id.get((event.kind, event.upstream))) is not None:
+            original = result[known]
+            if (original.uid or "", original.text, str(original.occurred or "")) == (uid, text, occurred):
+                original.receipts += count
+                continue
         signature = stable_id(kind, uid, text, occurred)
         if event.upstream:
             key = stable_id(origin, event.kind, event.upstream, signature)
@@ -230,11 +236,13 @@ def speech_events(
     body = revision.text
     sentences = stored_sentences(transcript.auxiliary_json)
     length = segment.duration_s
-    precision = full_text_precision(body, revision.words_json, sentences, 0, length)
+    cache = TranscriptWindowCache()
+    precision = full_text_precision(body, revision.words_json, sentences, 0, length, word_cache=cache)
     tokens: list[tuple[str, float, float]] = []
     if precision == "word" and length:
-        window = extract_transcript_window(body, revision.words_json, start_s=0, end_s=length, duration_s=length)
-        tokens = [(str(w["w"]), float(w["start"]), float(w["end"])) for w in window.words]
+        # 精度只看完整词，定位仍检查所有相交词，越界时保留原有降级规则。
+        index = cache.get(revision.words_json)
+        tokens = [index.words[i] for i in index.timeline.overlap(0, length)]
     elif precision == "sentence":
         tokens = [(s["text"], s["start"], s["end"]) for s in sentences]
     starts: dict[int, float] = {}

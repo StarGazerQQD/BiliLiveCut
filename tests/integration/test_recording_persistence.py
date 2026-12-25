@@ -584,6 +584,49 @@ async def test_schedule_preserved_when_shutdown_or_pause_during_probe(runtime: R
         await manager.stop_all()
 
 
+@pytest.mark.parametrize("failure", ["invalid_input", "authentication", "rate_limited"])
+@pytest.mark.parametrize("recurrence", ["", "daily"])
+async def test_schedule_records_source_failure_without_losing_backoff(
+    runtime: RuntimeSource, failure: str, recurrence: str
+) -> None:
+    from app.db.entities import SystemLog
+    from app.plugins.live_source import SourceAuthenticationError, SourceInvalidInput, SourceRateLimited
+    from app.recording.metadata import RoomMetadata, read_metadata
+    from app.recording.schedule_runner import ScheduleRunner
+
+    room = await register_room("123", True, "external")
+    with get_session() as db:
+        saved = db.get_one(LiveRoom, room.id)
+        saved.schedule_enabled = True
+        db.add(saved)
+        db.add(
+            RecordingSchedule(
+                room_id=room.id, scheduled_at=datetime.now(UTC) - timedelta(seconds=1), recurrent=recurrence
+            )
+        )
+    runtime.failure = {
+        "invalid_input": SourceInvalidInput(),
+        "authentication": SourceAuthenticationError(),
+        "rate_limited": SourceRateLimited(retry_after=120),
+    }[failure]
+    notices: list[str] = []
+    runner = ScheduleRunner(rooms.RecorderManager(), notices.append)
+    calls = runtime.info_calls
+    await runner.run_due()
+    await runner.run_due()
+    assert runtime.info_calls == calls + 1 and not notices
+    with get_session() as db:
+        metadata = read_metadata(db, f"room_metadata:{room.id}", RoomMetadata)
+        assert metadata and metadata.next_retry_at and metadata.failure_kind == f"source_room_info:{failure}"
+        schedules = db.exec(select(RecordingSchedule).order_by(RecordingSchedule.id)).all()
+        terminal = failure != "rate_limited"
+        assert [row.triggered for row in schedules] == ([True, False] if terminal and recurrence else [terminal])
+        assert db.exec(select(SystemLog.level).where(SystemLog.module == "schedule")).all() == (
+            ["ERROR"] if terminal else []
+        )
+        assert not db.exec(select(RecordingSession)).all()
+
+
 async def test_schedule_expiry_and_temporary_source_failure(
     runtime: RuntimeSource, monkeypatch: pytest.MonkeyPatch
 ) -> None:

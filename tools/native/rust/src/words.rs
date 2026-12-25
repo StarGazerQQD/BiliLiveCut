@@ -14,6 +14,20 @@ pub struct WordTimelineIndex {
 }
 
 impl WordTimelineIndex {
+    fn contained(&self, left: f64, right: f64, include_right: bool) -> Vec<usize> {
+        let lo = self.order.partition_point(|&i| self.spans[i].0 < left);
+        let hi = self.order.partition_point(|&i| {
+            self.spans[i].0 < right || (include_right && self.spans[i].0 == right)
+        });
+        let mut found: Vec<_> = self.order[lo.min(hi)..hi]
+            .iter()
+            .copied()
+            .filter(|&i| self.spans[i].1 <= right)
+            .collect();
+        found.sort_unstable();
+        found
+    }
+
     fn overlapping(&self, left: f64, right: f64) -> Vec<usize> {
         let lo = self.ends.partition_point(|&end| end < left);
         let hi = self.order.partition_point(|&i| self.spans[i].0 < right);
@@ -96,24 +110,59 @@ impl WordTimelineIndex {
         }))
     }
 
+    fn whole_words(&self, py: Python<'_>, left: f64, right: f64) -> Vec<usize> {
+        crate::profile::detach(py, || self.contained(left, right, false))
+    }
+
     fn contained_many(&self, py: Python<'_>, ranges: Vec<(f64, f64)>) -> Vec<Vec<usize>> {
         crate::profile::detach(py, move || {
             ranges
                 .into_iter()
-                .map(|(left, right)| {
-                    let lo = self.order.partition_point(|&i| self.spans[i].0 < left);
-                    let hi = self.order.partition_point(|&i| self.spans[i].0 <= right);
-                    let mut found: Vec<_> = self.order[lo.min(hi)..hi]
-                        .iter()
-                        .copied()
-                        .filter(|&i| self.spans[i].1 <= right)
-                        .collect();
-                    found.sort_unstable();
-                    found
-                })
+                .map(|(left, right)| self.contained(left, right, true))
                 .collect()
         })
     }
+}
+
+/// 比较忽略空白后的字符流，仅传回各句末尾的词下标，不重建时间戳对象。
+#[pyfunction]
+pub fn nano_word_ends(
+    py: Python<'_>,
+    phrases: Vec<String>,
+    words: Vec<String>,
+) -> Option<Vec<usize>> {
+    crate::profile::detach(py, move || {
+        if phrases.is_empty() {
+            return None;
+        }
+        let mut text = phrases
+            .iter()
+            .flat_map(|s| s.chars())
+            .filter(|&c| !is_python_whitespace(c));
+        let mut ends = Vec::with_capacity(phrases.len());
+        let mut boundaries = phrases
+            .iter()
+            .map(|s| s.chars().filter(|&c| !is_python_whitespace(c)).count());
+        let mut boundary = boundaries.next()?;
+        let mut offset = 0;
+        for (i, word) in words.iter().enumerate() {
+            while offset >= boundary && ends.len() + 1 < phrases.len() {
+                ends.push(i);
+                boundary += boundaries.next()?;
+            }
+            for c in word.chars().filter(|&c| !is_python_whitespace(c)) {
+                if text.next() != Some(c) {
+                    return None;
+                }
+                offset += 1;
+            }
+        }
+        if text.next().is_some() {
+            return None;
+        }
+        ends.resize(phrases.len(), words.len());
+        Some(ends)
+    })
 }
 
 #[pyfunction]

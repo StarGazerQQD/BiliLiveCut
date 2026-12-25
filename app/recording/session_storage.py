@@ -8,8 +8,10 @@ from pathlib import Path
 from typing import BinaryIO, Literal
 from uuid import uuid4
 
+from loguru import logger
 from pydantic import BaseModel, ConfigDict, ValidationError
-from sqlalchemy import text
+from sqlalchemy import event, text
+from sqlalchemy.orm import SessionTransaction
 from sqlmodel import Session
 
 from app.core.config import settings
@@ -128,7 +130,52 @@ def managed_media_root(db: Session, session_id: int) -> Path:
     return allowed
 
 
-def available_storage_id(db: Session, candidate: int, locations: RecordingStorage, *, reserve: bool) -> int:
+def _release_empty(directory: Path, identity: str | None = None) -> None:
+    try:
+        if directory.resolve() != directory:
+            return
+        if identity is not None:
+            marker = directory / OWNER_FILE
+            if list(directory.iterdir()) != [marker] or session_identity(directory) != identity:
+                return
+            marker.unlink()
+        directory.rmdir()
+    except FileNotFoundError:
+        return
+    except (OSError, StorageIdentityError, RuntimeError) as exc:
+        logger.warning("保留无法安全清理的预留目录 {} ({})", directory.name, type(exc).__name__)
+
+
+def _track_reservations(db: Session) -> list[tuple[Path, str]]:
+    transaction = db.get_nested_transaction() or db.get_transaction()
+    if transaction is None:
+        raise RuntimeError("预留场次目录需要数据库事务")
+    key = "_blc_storage_reservations"
+    pending: dict[SessionTransaction, list[tuple[Path, str]]]
+    if key in db.info:
+        pending = db.info[key]
+        return pending.setdefault(transaction, [])
+    pending = db.info[key] = {}
+
+    def committed(session: Session) -> None:
+        current = session.get_nested_transaction() or session.get_transaction()
+        if current is not None:
+            entries = pending.pop(current, [])
+            if current.nested and current.parent is not None:
+                pending.setdefault(current.parent, []).extend(entries)
+
+    def ended(_session: Session, current: SessionTransaction) -> None:
+        for directory, identity in pending.pop(current, []):
+            _release_empty(directory, identity)
+
+    event.listen(db, "after_commit", committed, insert=True)
+    event.listen(db, "after_transaction_end", ended)
+    return pending.setdefault(transaction, [])
+
+
+def available_storage_id(
+    db: Session, candidate: int, locations: RecordingStorage, *, reserve: bool, exact_id: bool = False
+) -> int:
     """预选时只检查目录与编号，正式绑定时独占创建目录。"""
     root = Path(settings.storage_root).expanduser().resolve()
     bases = list(dict.fromkeys(locations.base(ref, root) for ref in (locations.raw, locations.danmaku)))
@@ -148,31 +195,49 @@ def available_storage_id(db: Session, candidate: int, locations: RecordingStorag
         ):
             if not reserve:
                 return candidate
+            created: list[Path] = []
             try:
                 for base in bases:
                     (base / name).mkdir()
-            except FileExistsError:
-                pass
+                    created.append(base / name)
+            except OSError as exc:
+                for directory in created:
+                    _release_empty(directory)
+                if not isinstance(exc, FileExistsError):
+                    raise
             else:
                 return candidate
+        if exact_id:
+            raise ValueError("暂存期间场次目录已被占用，请重新导入")
         candidate += 1
 
 
-def bind_new_storage(db: Session, session: RecordingSession, locations: RecordingStorage | None = None) -> str:
+def bind_new_storage(
+    db: Session, session: RecordingSession, locations: RecordingStorage | None = None, *, exact_id: bool = False
+) -> str:
     """在场次创建事务中独占新目录，并把同一身份写入数据库。"""
     db.add(session)
     db.flush()
     assert session.id is not None
     locations = locations or RecordingStorage.configured()
-    candidate = available_storage_id(db, session.id, locations, reserve=True)
+    pending = _track_reservations(db)
+    candidate = available_storage_id(db, session.id, locations, reserve=True, exact_id=exact_id)
     root = Path(settings.storage_root).expanduser().resolve()
     bases = list(dict.fromkeys(locations.base(ref, root) for ref in (locations.raw, locations.danmaku)))
     name = f"session_{candidate}"
     # SQLite 分配首个编号时已取得写锁，外部副本中占用的编号只跳过，不重用目录。
     identity = uuid4().hex
-    for base in bases:
-        with (base / name / OWNER_FILE).open("xb") as stream:
-            stream.write((identity + "\n").encode("ascii"))
+    directories = [base / name for base in bases]
+    try:
+        for directory in directories:
+            with (directory / OWNER_FILE).open("xb") as stream:
+                stream.write((identity + "\n").encode("ascii"))
+            pending.append((directory, identity))
+    except OSError:
+        for directory in directories:
+            if not os.path.lexists(directory / OWNER_FILE):
+                _release_empty(directory)
+        raise
     session.id = candidate
     db.add(AppSetting(key=f"{OWNER_PREFIX}{candidate}", value=identity))
     if locations != RecordingStorage():

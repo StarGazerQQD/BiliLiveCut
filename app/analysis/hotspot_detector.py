@@ -17,9 +17,11 @@ from loguru import logger
 from sqlmodel import Session, select
 
 from app.accelerators.dispatcher import (
+    audio_bucket_indices,
     bucket_audio_features,
     bucket_danmaku_features,
     detect_hotspot_ticks_soa,
+    get_backend,
     robust_relative_uplift,
     text_novelty,
 )
@@ -28,7 +30,7 @@ from app.analysis.room_config import apply_aliases, load_room_config
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import _join_word_tokens, extract_transcript_window
 from app.analysis.transcription.quality import assess_transcript_quality
-from app.analysis.transcription.timing import stored_sentences
+from app.analysis.transcription.timing import sentences_from_payload
 from app.core.config import settings
 from app.db.entities import Danmaku, DanmakuType, LiveRoom, RawSegment, RecordingSession, Transcript
 from app.db.session import get_session
@@ -602,8 +604,9 @@ def _segment_signal_buckets(
     builders = [_BucketBuilder() for _ in range(bucket_count)]
     _fill_danmaku(builders, danmaku_rows, start_ts, duration_s, cfg.bucket_s, lag_s=lag_s)
     _fill_audio(builders, audio_features, duration_s, cfg.bucket_s)
-    _fill_transcript(builders, transcript, duration_s, cfg.bucket_s)
-    _fill_sensevoice(builders, transcript, duration_s, cfg.bucket_s)
+    auxiliary = _transcript_auxiliary(transcript)
+    _fill_transcript(builders, transcript, duration_s, cfg.bucket_s, auxiliary)
+    _fill_sensevoice(builders, auxiliary, duration_s, cfg.bucket_s)
     trends = SegmentTrends(settings.trend_match_days) if settings.trend_enabled else None
 
     buckets: list[SignalBucket] = []
@@ -751,10 +754,11 @@ def _fill_transcript(
     transcript: Transcript | None,
     duration_s: float,
     bucket_s: float,
+    auxiliary: dict[str, object],
 ) -> None:
-    if transcript is None or not _transcript_semantic_usable(transcript) or duration_s <= 0:
+    if transcript is None or not _transcript_semantic_usable(transcript, auxiliary) or duration_s <= 0:
         return
-    sentences = stored_sentences(transcript.auxiliary_json)
+    sentences = sentences_from_payload(auxiliary)
     try:
         window = extract_transcript_window(
             transcript.final_text or "",
@@ -772,14 +776,7 @@ def _fill_transcript(
         words = []
     else:
         words, sentences = window.words, window.sentences
-    for word in words:
-        if not str(word["w"]).strip():
-            continue
-        middle = (float(word["start"]) + float(word["end"])) / 2
-        index = _bucket_index(middle, duration_s, bucket_s, len(builders))
-        if index is not None:
-            builders[index].asr_tokens.append(word)
-            builders[index].speech_units += 1
+    _fill_words(builders, words, duration_s, bucket_s)
 
     for sentence in sentences:
         start, end = sentence["start"], sentence["end"]
@@ -797,37 +794,55 @@ def _fill_transcript(
             builders[i].speech_units += units * max(0.0, overlap) / (end - start)
 
 
-def _transcript_semantic_usable(transcript: Transcript) -> bool:
+def _fill_words(
+    builders: Sequence[_BucketBuilder], words: list[dict[str, object]], duration_s: float, bucket_s: float
+) -> None:
+    if len(words) >= max(128, len(builders)) and get_backend() == "Rust":
+        centers = [(float(w["start"]) + float(w["end"])) / 2 if str(w["w"]).strip() else -1.0 for w in words]
+        groups = audio_bucket_indices(centers, duration_s, bucket_s, len(builders))
+        for builder, indices in zip(builders, groups, strict=True):
+            builder.asr_tokens.extend(words[i] for i in indices)
+            builder.speech_units += len(indices)
+        return
+    for word in words:
+        if not str(word["w"]).strip():
+            continue
+        middle = (float(word["start"]) + float(word["end"])) / 2
+        index = _bucket_index(middle, duration_s, bucket_s, len(builders))
+        if index is not None:
+            builders[index].asr_tokens.append(word)
+            builders[index].speech_units += 1
+
+
+def _transcript_auxiliary(transcript: Transcript | None) -> dict[str, object]:
+    if transcript is None or not transcript.auxiliary_json:
+        return {}
+    try:
+        payload = json.loads(transcript.auxiliary_json)
+    except (ValueError, TypeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _transcript_semantic_usable(transcript: Transcript, auxiliary: dict[str, object]) -> bool:
     """只把通过质量分类的正文作为热点语义证据。"""
-    if transcript.auxiliary_json:
-        try:
-            auxiliary = json.loads(transcript.auxiliary_json)
-        except (json.JSONDecodeError, TypeError):
-            auxiliary = None
-        if isinstance(auxiliary, dict):
-            quality = auxiliary.get("asr_quality")
-            if isinstance(quality, dict):
-                state = quality.get("state")
-                if state == "available":
-                    return True
-                if state in {"degraded", "unavailable"}:
-                    return False
+    quality = auxiliary.get("asr_quality")
+    if isinstance(quality, dict):
+        state = quality.get("state")
+        if state == "available":
+            return True
+        if state in ("degraded", "unavailable"):
+            return False
     return assess_transcript_quality(transcript.final_text or "").usable
 
 
 def _fill_sensevoice(
     builders: Sequence[_BucketBuilder],
-    transcript: Transcript | None,
+    payload: dict[str, object],
     duration_s: float,
     bucket_s: float,
 ) -> None:
-    if transcript is None or transcript.auxiliary_json is None:
-        return
-    try:
-        payload = json.loads(transcript.auxiliary_json)
-    except (json.JSONDecodeError, TypeError):
-        return
-    if not isinstance(payload, dict) or not isinstance(payload.get("emotions"), list):
+    if not isinstance(payload.get("emotions"), list):
         return
     if payload.get("sensevoice_status") in ("disabled", "unavailable"):
         return

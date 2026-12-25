@@ -57,9 +57,10 @@ class _WordIndex:
         words = tuple(_decode_words(words_json, decoded_words))
         return cls(words, create_word_index(words), "".join("".join(token.split()) for token, _, _ in words))
 
-    def select(self, start: float, end: float) -> list[dict[str, object]]:
+    def select(self, start: float, end: float, *, whole: bool = False) -> list[dict[str, object]]:
         """每次返回独立的词对象。"""
-        return [_word_dict(self.words[i]) for i in self.timeline.overlap(start, end)]
+        indices = self.timeline.whole_words(start, end) if whole else self.timeline.overlap(start, end)
+        return [_word_dict(self.words[i]) for i in indices]
 
     def uncovered(self, start: float, end: float, text: str) -> list[int] | None:
         """句子含有无法编码为 UTF-8 的字符时保留 Python 比对语义。"""
@@ -83,6 +84,37 @@ class TranscriptWindowCache:
             index = _WordIndex.build(words_json)
             self._indexes[words_json] = index
         return index
+
+
+def _sentences_to_check(
+    index: _WordIndex | None, sentences: Sequence[SentenceSpan], text: str
+) -> Sequence[SentenceSpan]:
+    """按原始词序判断覆盖，避免改字后的正文触发相邻句重复替换。"""
+    if not sentences or not index or not index.words:
+        return sentences
+    if index.compact_text == "".join(text.split()) or index.compact_text == "".join(
+        "".join(sentence["text"].split()) for sentence in sentences
+    ):
+        return ()
+
+    # 部分语音块没有词时间。跨句词和句界零时长标点按整组校验，未覆盖时仍只回退到窗内完整句。
+    remaining: list[SentenceSpan] = []
+    first = 0
+    for last, sentence in enumerate(sentences):
+        boundary = sentence["end"]
+        if last + 1 < len(sentences) and any(
+            index.words[i][1] < boundary or index.words[i][2] == boundary
+            for i in index.timeline.overlap(boundary, math.nextafter(boundary, math.inf))
+        ):
+            continue
+        if first == last:
+            remaining.append(sentence)
+        else:
+            group = sentences[first : last + 1]
+            if index.uncovered(group[0]["start"], boundary, "".join(item["text"] for item in group)) is not None:
+                remaining.extend(group)
+        first = last + 1
+    return remaining
 
 
 def extract_transcript_window(
@@ -124,17 +156,19 @@ def extract_transcript_window(
     if word_cache is None and not sentences:
         words = _decode_words(words_json, decoded_words)
         has_words = bool(words)
-        selected = [_word_dict(word) for word in words if _word_overlaps(word, start, end)]
+        selected = [
+            _word_dict(word)
+            for word in words
+            if _word_overlaps(word, start, end) and (not whole_words_only or start <= word[1] and word[2] <= end)
+        ]
     else:
         index = word_cache.get(words_json) if word_cache is not None else _WordIndex.build(words_json, decoded_words)
         has_words = bool(index.words)
-        selected = index.select(start, end)
+        selected = index.select(start, end, whole=whole_words_only)
     # 句内缺少词时间时只引用完整位于窗口内的句子，避免越界引入前后文。
     selected_sentences: list[SentenceSpan] = []
     replaced: set[tuple[object, object, object]] = set()
-    # 同一个跨句词会与相邻两句相交。整份词序覆盖正文时无需按句替换。
-    covered_text = bool(sentences and index and index.words and index.compact_text == "".join(text.split()))
-    for sentence in () if covered_text else sentences:
+    for sentence in _sentences_to_check(index, sentences, text):
         if start <= sentence["start"] < sentence["end"] <= end:
             assert index is not None
             covered = index.uncovered(sentence["start"], sentence["end"], sentence["text"])
@@ -144,8 +178,6 @@ def extract_transcript_window(
             replaced.update(index.words[i] for i in covered)
     if replaced:
         selected = [word for word in selected if (word["w"], word["start"], word["end"]) not in replaced]
-    if whole_words_only:
-        selected = [word for word in selected if start <= float(word["start"]) <= float(word["end"]) <= end]
     complete = duration > 0 and start <= 0 and end >= duration
     if semantic_text is not None and complete:
         # 整理正文没有词对齐信息：有词时间戳的局部窗口保留精确原文，
@@ -196,6 +228,7 @@ def full_text_precision(
     end: float | None,
     *,
     decoded_words: object | None = None,
+    word_cache: TranscriptWindowCache | None = None,
 ) -> Literal["word", "sentence", "segment", "unknown"]:
     """按完整正文实际覆盖的最低精度分级；局部有词时间不代表整段精确。"""
     if not text.strip():
@@ -207,6 +240,7 @@ def full_text_precision(
         end_s=end if end is not None else float_info.max,
         duration_s=end or 0.0,
         decoded_words=decoded_words,
+        word_cache=word_cache,
         sentences=sentences,
         whole_words_only=True,
     )

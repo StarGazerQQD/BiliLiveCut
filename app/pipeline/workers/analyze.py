@@ -12,13 +12,14 @@ import logging
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from functools import partial
 from typing import Any, Literal
 from uuid import NAMESPACE_URL, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
+from sqlalchemy import and_, or_
 from sqlalchemy.exc import IntegrityError as _IntegrityError
 from sqlmodel import Session, select
 
@@ -1504,31 +1505,49 @@ def _draft_clusters_existing(
     session_id = draft.get("session_id")
     if not all(hasattr(value, "timestamp") for value in (start, end, peak)) or not isinstance(session_id, int):
         return False
-    existing = db.exec(select(HighlightCandidate).where(HighlightCandidate.session_id == session_id)).all()
-    for candidate in existing:
-        if candidate.dedup_hash == dedup_hash:
-            continue
-        if interval_iou(start, end, candidate.start_ts, candidate.end_ts) >= iou_threshold:
+    candidate = HighlightCandidate
+    stmt = select(candidate.start_ts, candidate.end_ts, candidate.peak_ts, candidate.features_json).where(
+        candidate.session_id == session_id, candidate.dedup_hash != dedup_hash
+    )
+    # 数据库时间列为无时区 UTC。粗筛只排除确定无关的行，最终仍按原浮点秒数比较。
+    if iou_threshold > 0:
+        overlaps = and_(candidate.start_ts <= _candidate_utc(end), candidate.end_ts >= _candidate_utc(start))
+        if cooldown_s > 0:
+            at = _candidate_utc(peak)
+            # 极大的冷却窗口覆盖全部记录，无须在数据库中裁剪。
+            if cooldown_s + 1 < min((at - datetime.min).total_seconds(), (datetime.max - at).total_seconds()):
+                margin = timedelta(seconds=cooldown_s + 1)
+                stmt = stmt.where(
+                    or_(overlaps, and_(candidate.peak_ts >= at - margin, candidate.peak_ts <= at + margin))
+                )
+        else:
+            stmt = stmt.where(overlaps)
+    for other_start, other_end, other_peak, features_json in db.exec(stmt):
+        if interval_iou(start, end, other_start, other_end) >= iou_threshold:
             return True
         if (
             cooldown_s > 0
-            and datetime_distance_s(peak, candidate.peak_ts) < cooldown_s
-            and _draft_shares_cooldown_identity(draft, candidate)
+            and datetime_distance_s(peak, other_peak) < cooldown_s
+            and _draft_shares_cooldown_identity(draft, features_json)
         ):
             return True
     return False
 
 
+def _candidate_utc(value: datetime) -> datetime:
+    return value.astimezone(UTC).replace(tzinfo=None) if value.tzinfo is not None else value
+
+
 def _draft_shares_cooldown_identity(
     draft: Mapping[str, Any],
-    candidate: HighlightCandidate,
+    features_json: str | None,
 ) -> bool:
     """旧分段候选保持时间冷却；事件候选仅对同一语义事件应用冷却。"""
     hotspot_event_id = draft.get("hotspot_event_id")
     if not isinstance(hotspot_event_id, int):
         return True
     draft_features = _json_object(draft.get("features_json"))
-    candidate_features = _json_object(candidate.features_json)
+    candidate_features = _json_object(features_json)
     if candidate_features.get("hotspot_event_id") == hotspot_event_id:
         return True
     draft_event = draft_features.get("event")

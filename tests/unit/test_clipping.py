@@ -214,6 +214,37 @@ def test_build_audio_filter() -> None:
     assert _build_audio_filter(ClipOptions(loudnorm=False, remove_silence=False)) == "asetpts=PTS-STARTPTS"
 
 
+@pytest.mark.parametrize(("vertical", "size"), [(True, (1080, 1920)), (False, (320, 180))])
+def test_mixed_clip_normalizes_each_segment_to_final_canvas(
+    tmp_path: Path, vertical: bool, size: tuple[int, int]
+) -> None:
+    paths = [tmp_path / "wide.mp4", tmp_path / "tall.mp4"]
+    for path, dims in zip(paths, ("320x180", "180x320"), strict=True):
+        subprocess.run(
+            [
+                settings.ffmpeg_path,
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"color=red:s={dims}:d=0.2",
+                "-c:v",
+                "mpeg4",
+                str(path),
+            ],
+            check=True,
+        )
+    playlist = tmp_path / "concat.txt"
+    playlist.write_text("".join(f"file '{p.as_posix()}'\n" for p in paths), encoding="utf-8")
+    _, _, filters, canvas = core._clip_input(
+        playlist, ClipOptions(vertical=vertical), None, None, budget=core.current_budget()
+    )
+    assert canvas == size
+    assert filters.count(f"scale={size[0]}:{size[1]}:") == 2
+    assert filters.count(f"pad={size[0]}:{size[1]}:") == 2
+
+
 def test_build_video_filter_vertical() -> None:
     """视频滤镜始终归零首帧，竖屏选项另生成缩放与补边。"""
     vf = _build_video_filter(ClipOptions(vertical=True), None)

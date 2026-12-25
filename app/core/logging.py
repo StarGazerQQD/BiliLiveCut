@@ -113,12 +113,17 @@ class _ApplicationLogHandler(logging.Handler):
         if record.name == "uvicorn.access" and isinstance(record.args, tuple) and len(record.args) == 5:
             client, method, path, protocol, status = record.args
             record.args = (client, method, str(path).split("?", 1)[0], protocol, status)
-        message = sanitize_diagnostic(record.getMessage(), limit=32768)
+        try:
+            rendered = record.getMessage()
+        except (TypeError, ValueError, KeyError, OverflowError):
+            # 无法判断参数中的敏感字段，禁止把原模板和实参转交后续处理器。
+            rendered = "标准日志格式化失败，已省略原始消息及参数"
+        message = sanitize_diagnostic(rendered, limit=32768)
         origin = _StandardOrigin(record.name, record.funcName, record.lineno, message)
         level: str | int = (
             record.levelname
             if record.levelname in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
-            else record.levelno
+            else max(0, record.levelno)
         )
         logger.bind(_stdlib_origin=origin).opt(exception=record.exc_info).log(level, "{}", message)
         if record.exc_info and record.exc_info[1]:

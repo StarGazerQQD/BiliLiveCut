@@ -29,13 +29,14 @@ def test_sqlite_directory_handling_respects_driver_and_uri(tmp_path: Path, monke
 def test_initializing_memory_twice_validates_existing_tables(
     temp_db: None, monkeypatch: pytest.MonkeyPatch, url: str
 ) -> None:
-    from sqlalchemy import create_engine
+    from sqlalchemy.engine import make_url
     from sqlalchemy.pool import SingletonThreadPool
 
     from app.db import schema, session
     from app.db.telemetry import install_database_telemetry
 
-    engine = create_engine(url, poolclass=SingletonThreadPool)
+    engine = session._create_engine(make_url(url))
+    assert isinstance(engine.pool, SingletonThreadPool)
     install_database_telemetry(engine)
     monkeypatch.setattr(session, "engine", engine)
     try:

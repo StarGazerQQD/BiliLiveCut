@@ -130,7 +130,7 @@ def build_highlight_scoring_request(
             session_started_at,
             start_ts - timedelta(seconds=max(0.0, baseline_lookback_s)),
         )
-        lag = timedelta(seconds=session_danmaku_lag_s(segment.session_id))
+        lag = timedelta(seconds=session_danmaku_lag_s(segment.session_id, db))
         rows = db.exec(
             select(Danmaku)
             .where(
@@ -175,7 +175,7 @@ def build_highlight_scoring_request(
             audio=_audio_snapshot(audio_features),
             rule_score=rule_score,
             room_mode=_room_mode(room),
-            danmaku_available=session_has_danmaku(segment.session_id, start_ts + lag, end_ts + lag),
+            danmaku_available=session_has_danmaku(segment.session_id, start_ts + lag, end_ts + lag, db=db),
             source_platform=room.platform if room else None,
         )
 

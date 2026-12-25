@@ -94,6 +94,11 @@ def stored_sentences(auxiliary_json: str | None) -> list[SentenceSpan]:
         payload = json.loads(auxiliary_json)
     except (TypeError, ValueError):
         return []
+    return sentences_from_payload(payload)
+
+
+def sentences_from_payload(payload: object) -> list[SentenceSpan]:
+    """仅接受整段且使用来源秒数坐标的句时间。"""
     timing = payload.get("asr_timing") if isinstance(payload, dict) else None
     if not isinstance(timing, dict) or timing.get("scope") != "full_segment":
         return []

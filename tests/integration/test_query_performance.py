@@ -277,6 +277,29 @@ def test_danmaku_overview_preserves_order_float_sum_and_missing_sources(
     assert "ORDER BY danmaku.session_id, danmaku.id" in aggregates[0]
 
 
+def test_danmaku_aggregate_registration_survives_connection_checkout(temp_db: None) -> None:
+    from sqlalchemy import create_engine
+    from sqlmodel import Session
+
+    from app.db.session import engine
+    from app.web.services.danmaku_statistics import _page_counts
+
+    pool = create_engine(engine.url, pool_size=1, max_overflow=0)
+    try:
+        with Session(pool) as first:
+            assert _page_counts(first, (1,)) == {}
+            original = first.connection().connection.dbapi_connection
+        with Session(pool) as second:
+            handle = second.connection()
+            assert handle.connection.dbapi_connection is original
+            assert handle.info["blc_ordered_weight_sum"] is True
+            with handle.exec_driver_sql("SELECT blc_ordered_weight_sum(1.0) UNION ALL SELECT 2.0") as cursor:
+                assert _page_counts(second, (1,)) == {}
+                assert cursor.scalars().all() == [1.0, 2.0]
+    finally:
+        pool.dispose()
+
+
 def test_danmaku_page_counts_follow_writes_without_regrouping_floats(temp_db: None) -> None:
     from app.web.services.danmaku_statistics import _page_counts
 

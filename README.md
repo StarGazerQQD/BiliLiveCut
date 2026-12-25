@@ -17,6 +17,8 @@
 - **本地与远程模型**可分别使用直连和代理。默认 `auto` 让本机回环地址直连，远程请求优先使用代理环境变量，再读取系统静态代理。局域网主机见[模型网络设置](docs/guide/configuration.md#模型连接与业务路由)。
 - **录制与导入**修正重连尾片时间重叠。命令行停止后会处理尾片及待写弹幕，录播导入分批写入弹幕。
 - **审片与投稿**修复队列未刷新、跨分辨率剪辑和竖屏字幕问题。上传结果不明确时请先[核对平台收稿状态](docs/features/publishing.md)，避免重复投稿。
+- **单场录制**使用 `--no-pipeline` 后，即使服务重启也不会自动补做分析。启用流水线时，命令行会等待本场自动投稿，遇到需要人工确认的步骤即可退出。
+- **原生加速**覆盖弹幕解码、字幕导入、完整词筛选、Nano 分句、语音分桶和离线区间匹配。从源码更新时请重新构建扩展，详见[原生加速与复测](docs/reference/native-acceleration.md)。
 
 ### [v0.2.1-Alpha 更新回顾](CHANGELOG.md#v021-alpha)
 
@@ -173,7 +175,7 @@ blc start
 - GitHub：[GEYUANwuqi](https://github.com/GEYUANwuqi)（[PR #73](https://github.com/StarGazerQQD/BiliLiveCut/pull/73)，贡献 uv 支持、pre-commit 钩子及 [Docker 部署修复](https://github.com/StarGazerQQD/BiliLiveCut/pull/78)）
 - GitHub：[Aethey](https://github.com/Aethey)（[#85](https://github.com/StarGazerQQD/BiliLiveCut/issues/85)，反馈直播线路连接及重连问题）
 
-- GitHub：[2335181](https://github.com/2335181)（[#88](https://github.com/StarGazerQQD/BiliLiveCut/issues/88)，反馈直播间删除入口）
+- GitHub：[qiu9011](https://github.com/qiu9011)（[#88](https://github.com/StarGazerQQD/BiliLiveCut/issues/88)，反馈直播间删除入口）
 
 - Bilibili：[大口径喷子](https://space.bilibili.com/13886027)
 - Bilibili：[口米_K-Mi](https://space.bilibili.com/493488643)

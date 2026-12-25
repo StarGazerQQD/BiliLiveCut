@@ -98,6 +98,19 @@ def test_rebuild_repairs_shared_knowledge_only_and_indexes_vocabulary(temp_db: N
             )
 
 
+def test_knowledge_unicode_queries_and_invalid_nul(temp_db: None) -> None:
+    with get_session() as db:
+        create_entry(db, Scope(kind="global", key="global"), Statement(topic="Ω神", body="Übung"), [], actor="admin")
+        db.flush()
+        assert search(db, "admin", query="üb", mentioned_in="遇到ω神").total == 1
+        with pytest.raises(ValueError, match="空字符"):
+            search(db, "admin", query="abc\x00")
+    api = FastAPI()
+    api.include_router(router, prefix="/api")
+    with TestClient(api) as client:
+        assert client.get("/api/knowledge?q=%00").status_code == 422
+
+
 def test_web_scope_search_conflicts_revision_and_meme_sources(temp_db: None) -> None:
     with get_session() as db:
         a, raw, chat = _media(db, 101, "001")
