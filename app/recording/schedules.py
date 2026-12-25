@@ -111,6 +111,14 @@ def toggle_schedule(schedule_id: int, enabled: bool) -> dict[str, Any]:
         return _schedule_item(sched, db.get(LiveRoom, sched.room_id))
 
 
+def schedule_expired(schedule: RecordingSchedule, now: datetime) -> bool:
+    """一次性预约只等待开播 24 小时，周期预约由后继规则处理。"""
+    planned = schedule.scheduled_at
+    if planned.tzinfo is None:
+        planned = planned.replace(tzinfo=UTC)
+    return not schedule.recurrent and now - planned >= timedelta(hours=24)
+
+
 def get_due_schedules() -> list[dict[str, Any]]:
     """返回到期且尚未触发的预约(供后台定时器调用)。
 
@@ -130,6 +138,32 @@ def get_due_schedules() -> list[dict[str, Any]]:
                 RecordingSchedule.scheduled_at <= now,
             )
         ).all()
+        expired = [r.id for r in rows if schedule_expired(r, now)]
+        if expired:
+            disabled = db.exec(
+                update(RecordingSchedule)
+                .where(
+                    RecordingSchedule.id.in_(expired),
+                    RecordingSchedule.enabled.is_(True),
+                    RecordingSchedule.triggered.is_(False),
+                    RecordingSchedule.recurrent == "",
+                    RecordingSchedule.scheduled_at <= now - timedelta(hours=24),
+                )
+                .values(enabled=False)
+                .returning(RecordingSchedule.id, RecordingSchedule.room_id)
+                .execution_options(synchronize_session=False)
+            ).all()
+            for schedule_id, room_id in disabled:
+                db.add(
+                    SystemLog(
+                        module="schedule",
+                        room_id=room_id,
+                        event=f"schedule:{schedule_id}",
+                        level="INFO",
+                        message="一次性预约已过期，已停止等待开播",
+                    )
+                )
+            rows = [r for r in rows if not schedule_expired(r, now)]
     return [
         {"id": r.id, "room_id": r.room_id, "scheduled_at": r.scheduled_at.isoformat(), "recurrent": r.recurrent}
         for r in rows

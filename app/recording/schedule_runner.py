@@ -15,6 +15,7 @@ from app.core.execution import run_sync
 from app.core.sanitize import safe_exception_summary
 from app.db.entities import LiveRoom
 from app.db.session import get_session
+from app.plugins.live_source import SourceTemporaryError
 from app.recording.schedules import complete_schedule_occurrence, get_due_schedules
 
 
@@ -88,6 +89,9 @@ class ScheduleRunner:
                     )
                     if not started:
                         continue
+            except SourceTemporaryError as exc:
+                logger.warning("直播源暂不可用，保留预约 room={}: {}", item["room_id"], safe_exception_summary(exc))
+                continue
             except (ValueError, RuntimeError) as exc:
                 if shutdown_event.is_set():
                     return
