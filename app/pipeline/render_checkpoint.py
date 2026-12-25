@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session, select
 
 from app.analysis.editorial_review_sources import media_file_identity
+from app.clipping import approved_sources
 from app.clipping.core import probe_media
 from app.clipping.danmaku import render_danmaku_rows
 from app.clipping.drafts import _snapshot
@@ -135,14 +136,23 @@ def _render_inputs(db: Session, task: SegmentTask, options: ClipOptions) -> dict
         # 旧成片只裁音频，不能复用到音画共用时间窗的渲染任务。
         data["silence_trim_version"] = 2
     if options.subtitle and segments:
-        data["transcripts"] = [
-            _snapshot(row)
-            for row in db.exec(
-                select(Transcript)
-                .where(Transcript.segment_id.in_([row.id for row in segments]))
-                .order_by(Transcript.segment_id)
-            ).all()
-        ]
+        snapshot = approved_sources.for_render(db, event, start, end)
+        if snapshot is not None:
+            rows = approved_sources.subtitle_rows(db, list(segments), snapshot)
+            data["approved_revisions"] = snapshot.revisions
+            data["transcripts"] = [
+                (segment_id, row.final_text, row.words_json, row.auxiliary_json)
+                for segment_id, row in sorted(rows.items())
+            ]
+        else:
+            data["transcripts"] = [
+                _snapshot(row)
+                for row in db.exec(
+                    select(Transcript)
+                    .where(Transcript.segment_id.in_([row.id for row in segments]))
+                    .order_by(Transcript.segment_id)
+                ).all()
+            ]
         subtitle_template = default_template(db)
         if subtitle_template is not None:
             data["subtitle_format"] = "ass-v1"

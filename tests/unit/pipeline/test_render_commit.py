@@ -617,6 +617,38 @@ def test_new_boundaries_discard_stale_render_and_allow_retry(temp_db: None, tmp_
     assert not Path(result["temp_path"]).exists()
 
 
+def test_render_fingerprint_follows_approved_subtitle_version(
+    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.analysis.source_history import append_revision
+    from app.clipping import approved_sources
+    from app.core.config import settings
+    from app.db.entities import Transcript
+
+    monkeypatch.setattr(settings, "clip_subtitle", True)
+    lease, result = seed_render(tmp_path)
+    with get_session() as db:
+        task = db.get(SegmentTask, lease.task_id)
+        event = db.get(HighlightEvent, result["event_id"])
+        candidate = db.get(HighlightCandidate, result["candidate_id"])
+        transcript = Transcript(segment_id=task.segment_id, final_text="第一版")
+        db.add(transcript)
+        db.flush()
+        approved_sources.freeze(db, candidate, event)
+        db.flush()
+        before = render_input_fingerprint(db, task)
+        transcript.final_text = "修订版"
+        append_revision(db, transcript, "manual", actor="editor")
+        db.flush()
+        assert render_input_fingerprint(db, task) == before
+        approved_sources.freeze(db, candidate, event)
+        db.flush()
+        assert render_input_fingerprint(db, task) != before
+        approved_sources.restore_version(db, candidate, 0)
+        db.flush()
+        assert render_input_fingerprint(db, task) == before
+
+
 def test_invalid_video_cannot_be_committed(temp_db: None, tmp_path: Path) -> None:
     lease, result = seed_render(tmp_path)
     Path(result["temp_path"]).write_bytes(b"not video" * 300)
