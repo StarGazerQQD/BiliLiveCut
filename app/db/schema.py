@@ -14,10 +14,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
-from collections.abc import Callable
-from contextlib import AbstractContextManager, ExitStack, closing, nullcontext
+import time
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, closing, contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -28,6 +31,38 @@ from sqlalchemy import DateTime, inspect
 from sqlalchemy.engine import URL, Connection, make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Field, Session, SQLModel, create_engine
+
+from config.service_restart import STARTUP_PROGRESS_ENV, mark_startup_progress
+
+_startup_marker: ContextVar[Path | None] = ContextVar("schema_startup", default=None)
+
+
+@contextmanager
+def _sqlite_progress(raw: sqlite3.Connection, stage: str) -> Iterator[Callable[[], int]]:
+    """仅凭实际执行的 SQLite 指令或备份页通知监管者，不用定时器掩盖停滞。"""
+    path = _startup_marker.get()
+    started = time.monotonic()
+    next_update = started
+    next_log = started + 10
+
+    def pulse() -> int:
+        nonlocal next_update, next_log
+        now = time.monotonic()
+        if path and now >= next_update:
+            mark_startup_progress(path)
+            next_update = now + 5
+            if now >= next_log:
+                logger.bind(_skip_db=True).info("数据库{}仍在进行，已用 {:.0f} 秒", stage, now - started)
+                next_log = now + 10
+        return 0
+
+    if path:
+        raw.set_progress_handler(pulse, 100_000)
+    try:
+        yield pulse
+    finally:
+        if path:
+            raw.set_progress_handler(None, 0)
 
 
 def _get_engine():
@@ -137,10 +172,21 @@ def _snapshot_database(conn: Connection, path: Path, destination: Path) -> None:
             candidate.touch(mode=0o600, exist_ok=False)
             uri = path.resolve().as_uri() + "?mode=ro"
             with closing(sqlite3.connect(uri, uri=True)) as source, closing(sqlite3.connect(candidate)) as backup:
-                source.backup(backup)
-                backup.execute("PRAGMA journal_mode=DELETE")
-                if backup.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                    raise RuntimeError("数据库备份完整性校验失败，已停止升级")
+                with _sqlite_progress(backup, "备份及校验") as pulse:
+                    fewest_remaining: int | None = None
+
+                    def copied(status: int, remaining: int, total: int) -> None:
+                        nonlocal fewest_remaining
+                        if status in (sqlite3.SQLITE_OK, sqlite3.SQLITE_DONE) and (
+                            fewest_remaining is None or remaining < fewest_remaining
+                        ):
+                            fewest_remaining = remaining
+                            pulse()
+
+                    source.backup(backup, pages=1024, progress=copied)
+                    backup.execute("PRAGMA journal_mode=DELETE")
+                    if backup.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                        raise RuntimeError("数据库备份完整性校验失败，已停止升级")
             if destination.exists() or destination.is_symlink():
                 raise FileExistsError(destination)
             candidate.rename(destination)
@@ -187,7 +233,7 @@ def _upgrade_legacy_indexes() -> None:
     def complete(names: set[str] | None) -> bool:
         return names is not None and all(names.issuperset(required) for required, _ in revisions.values())
 
-    with logger.contextualize(_skip_db=True), _get_engine().connect() as conn:
+    with logger.contextualize(_skip_db=True), _schema_connection(None) as conn:
         names = installed(conn)
         if complete(names) and ("content_hash",) in _unique_keys(conn, "trend_items"):
             return
@@ -415,9 +461,15 @@ def _compute_model_schema_fingerprint() -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _schema_connection(connection: Connection | None) -> AbstractContextManager[Connection]:
+@contextmanager
+def _schema_connection(connection: Connection | None) -> Iterator[Connection]:
     """迁移校验复用未提交的连接，普通诊断自行管理连接。"""
-    return nullcontext(connection) if connection is not None else _get_engine().connect()
+    if connection is not None:
+        yield connection
+        return
+    with _get_engine().connect() as conn:
+        with _sqlite_progress(conn.connection.driver_connection, "结构校验或迁移"):
+            yield conn
 
 
 def compute_actual_schema_fingerprint(connection: Connection | None = None) -> str:
@@ -692,6 +744,15 @@ def assure_schema() -> None:
 
     :raises RuntimeError: Schema 不兼容时。
     """
+    marker = os.environ.pop(STARTUP_PROGRESS_ENV, None)
+    token = _startup_marker.set(Path(marker) if marker else None)
+    try:
+        _assure_schema()
+    finally:
+        _startup_marker.reset(token)
+
+
+def _assure_schema() -> None:
     db_path = _db_path()
     db_exists = db_path.exists()
 
@@ -1269,7 +1330,7 @@ def migrate_schema_incremental(
         f"{target_path.stem}_migrate_v6_to_v{CURRENT_SCHEMA_VERSION}_{uuid4().hex[:8]}.bak"
     )
     # 迁移及校验的诊断照常发往文件和控制台，避免异步写回尚未通过校验的库。
-    with logger.contextualize(_skip_db=True), _get_engine().connect() as conn:
+    with logger.contextualize(_skip_db=True), _schema_connection(None) as conn:
         # 在第一条 DDL 前显式开启写事务，读者仍可使用原库，无需替换打开的文件。
         conn.exec_driver_sql("BEGIN IMMEDIATE")
         if not _can_incrementally_migrate_v6(target_path, conn):

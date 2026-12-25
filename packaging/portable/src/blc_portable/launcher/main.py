@@ -1328,14 +1328,14 @@ def _relay_console(output: BinaryIO, stop: ServiceStop) -> None:
 
 
 def _run_service(command: list[str], *, env: dict[str, str], cwd: str) -> int:
-    with service_signals() as stop:
-        return _supervise_service(command, env=env, cwd=cwd, stop=stop)
+    from config.service_restart import STARTUP_PROGRESS_ENV, startup_marker
+
+    with service_signals() as stop, startup_marker() as progress:
+        return _supervise_service(command, env={**env, STARTUP_PROGRESS_ENV: str(progress)}, cwd=cwd, stop=stop)
 
 
 def _supervise_service(command: list[str], *, env: dict[str, str], cwd: str, stop: ServiceStop) -> int:
     """Portable 独占有限恢复预算；人工退出不重启，上一代清理失败不启动下一代。"""
-    import time
-
     import psutil
 
     from app.core.process_spawn import spawn_owned
@@ -1346,6 +1346,7 @@ def _supervise_service(command: list[str], *, env: dict[str, str], cwd: str, sto
         OUTER_SHUTDOWN_LIMIT_S,
         RESTART_OWNER_ENV,
         SERVICE_BIND_FAILED_EXIT,
+        STARTUP_PROGRESS_ENV,
         UNRESPONSIVE_SHUTDOWN_LIMIT_S,
         RestartBudget,
         ServiceReadiness,
@@ -1363,6 +1364,8 @@ def _supervise_service(command: list[str], *, env: dict[str, str], cwd: str, sto
     while True:
         if stop.requested:
             return 130
+        progress_path = env.get(STARTUP_PROGRESS_ENV)
+        readiness = ServiceReadiness(time.monotonic(), progress=Path(progress_path) if progress_path else None)
         process, tree = spawn_owned(
             command,
             env={**env, "_BLC_PARENT_STDIN": "1", RESTART_OWNER_ENV: "launcher"},
@@ -1380,7 +1383,6 @@ def _supervise_service(command: list[str], *, env: dict[str, str], cwd: str, sto
                 relay = threading.Thread(target=_relay_console, args=(process.stdout, stop), daemon=True)
                 relay.start()
             next_probe = 0.0
-            readiness = ServiceReadiness(time.monotonic())
             try:
                 while process.poll() is None:
                     if stop.requested:

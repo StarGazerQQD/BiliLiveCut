@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -182,6 +183,7 @@ def test_v6_invalid_reference_preserves_original_records(temp_db: None, damage: 
 
 def test_incremental_migration_v6_to_v7_migrates_blobs_backfills_fts_and_preserves_settings(
     temp_db: None,
+    monkeypatch: MonkeyPatch,
 ) -> None:
     now_dt = datetime(2026, 10, 1, 12, 0, 0, tzinfo=UTC)
     with get_session() as db:
@@ -266,7 +268,13 @@ def test_incremental_migration_v6_to_v7_migrates_blobs_backfills_fts_and_preserv
             conn.execute("INSERT INTO app_settings(key, value, updated_at) VALUES(?, ?, CURRENT_TIMESTAMP)", (k, v))
 
     # 执行启动自动增量升级 v6 -> v7
-    init_db()
+    from config.service_restart import STARTUP_PROGRESS_ENV, startup_marker
+
+    with startup_marker() as marker:
+        monkeypatch.setenv(STARTUP_PROGRESS_ENV, str(marker))
+        os.utime(marker, (1, 1))
+        init_db()
+        assert marker.stat().st_mtime > 1
     assert validate_schema() is True
     backups = list(db_path.parent.glob("*_migrate_v6_to_v7_*.bak"))
     assert len(backups) == 1

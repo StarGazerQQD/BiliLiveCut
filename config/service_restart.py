@@ -1,7 +1,12 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
-from dataclasses import dataclass
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 RESTART_OWNER_ENV = "_BLC_RESTART_OWNER"
 CLEANUP_UNCONFIRMED_EXIT = 75
@@ -11,8 +16,29 @@ MANUAL_STOP_FAILED_EXIT = 79
 # 后端允许的关闭配置上限为 3600 秒，外层额外保留所属树退出时间。
 OUTER_SHUTDOWN_LIMIT_S = 3620.0
 STARTUP_READY_LIMIT_S = 60.0
+STARTUP_TOTAL_LIMIT_S = 6 * 3600.0
+STARTUP_PROGRESS_ENV = "_BLC_STARTUP_PROGRESS"
 HTTP_UNAVAILABLE_LIMIT_S = 60.0
 UNRESPONSIVE_SHUTDOWN_LIMIT_S = 30.0
+
+
+@contextmanager
+def startup_marker(inherited: str | None = None) -> Iterator[Path]:
+    """两层监管共享一个私有进度文件，只有创建者负责清理。"""
+    if inherited:
+        yield Path(inherited)
+        return
+    with TemporaryDirectory(prefix="blc-startup-") as directory:
+        marker = Path(directory) / "progress"
+        marker.touch(mode=0o600, exist_ok=False)
+        yield marker
+
+
+def mark_startup_progress(path: Path) -> None:
+    """仅通知既有启动监管者，禁止按外部路径新建文件。"""
+    if path.name != "progress" or not path.parent.name.startswith("blc-startup-") or path.is_symlink():
+        raise ValueError("启动进度文件路径无效")
+    os.utime(path)
 
 
 @dataclass
@@ -22,6 +48,15 @@ class ServiceReadiness:
     started_at: float
     ready_once: bool = False
     unavailable_since: float | None = None
+    progress: Path | None = None
+    _stamp: int | None = field(init=False, default=None)
+    _last_activity: float = field(init=False)
+
+    def __post_init__(self) -> None:
+        """记录本代次的初始时间戳，旧进展不能延长新进程的启动期限。"""
+        self._last_activity = self.started_at
+        if self.progress is not None:
+            self._stamp = self.progress.stat().st_mtime_ns
 
     def observe(self, *, ready: bool, now: float) -> str | None:
         """成功响应结束当前失联窗口，到达期限时返回明确故障原因。"""
@@ -30,7 +65,14 @@ class ServiceReadiness:
             self.unavailable_since = None
             return None
         if not self.ready_once:
-            return "服务首次 HTTP 就绪检查超时" if now - self.started_at >= STARTUP_READY_LIMIT_S else None
+            if now - self.started_at >= STARTUP_TOTAL_LIMIT_S:
+                return "服务首次 HTTP 就绪超过启动总期限"
+            if self.progress is not None:
+                stamp = self.progress.stat().st_mtime_ns
+                if stamp != self._stamp:
+                    self._stamp = stamp
+                    self._last_activity = now
+            return "服务首次 HTTP 就绪检查超时" if now - self._last_activity >= STARTUP_READY_LIMIT_S else None
         if self.unavailable_since is None:
             self.unavailable_since = now
         if now - self.unavailable_since >= HTTP_UNAVAILABLE_LIMIT_S:

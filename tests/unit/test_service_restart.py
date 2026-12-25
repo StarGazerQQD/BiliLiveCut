@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from config.service_restart import RestartBudget, ServiceReadiness
+import os
+
+from config.service_restart import STARTUP_TOTAL_LIMIT_S, RestartBudget, ServiceReadiness, startup_marker
 
 
 def test_restart_budget_bounds_repeated_startup_and_short_lived_failures() -> None:
@@ -42,6 +44,26 @@ def test_startup_deadline_does_not_restart_after_each_failed_probe() -> None:
     assert readiness.observe(ready=False, now=100) is None
     assert readiness.observe(ready=False, now=159.9) is None
     assert readiness.observe(ready=False, now=160) == "服务首次 HTTP 就绪检查超时"
+
+
+def test_two_supervisors_follow_only_new_progress_until_first_ready() -> None:
+    with startup_marker() as path, startup_marker(str(path)) as inherited:
+        outer = ServiceReadiness(0, progress=path)
+        inner = ServiceReadiness(1, progress=inherited)
+        for now in (50, 100, 150):
+            os.utime(path, (now, now))
+            for supervisor in (outer, inner):
+                assert supervisor.observe(ready=False, now=now) is None
+        assert inner.observe(ready=False, now=210) == "服务首次 HTTP 就绪检查超时"
+        assert outer.observe(ready=True, now=151) is None
+        assert outer.observe(ready=False, now=152) is None
+        os.utime(path, (200, 200))
+        assert outer.observe(ready=False, now=212) == "服务持续失去 HTTP 响应"
+        replacement = ServiceReadiness(220, progress=path)
+        assert replacement.observe(ready=False, now=280) == "服务首次 HTTP 就绪检查超时"
+        os.utime(path, (300, 300))
+        assert replacement.observe(ready=False, now=220 + STARTUP_TOTAL_LIMIT_S) == "服务首次 HTTP 就绪超过启动总期限"
+    assert not path.exists()
 
 
 def test_runtime_http_failure_has_its_own_continuous_deadline() -> None:
