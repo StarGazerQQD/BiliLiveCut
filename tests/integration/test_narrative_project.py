@@ -86,6 +86,15 @@ def test_shotcut_marker_batches_preserve_xml_and_raw_tracks(tmp_path: Path) -> N
         assert archive.read("subtitles.srt").decode() == _subtitles(cues, view.frames, interaction=False)
         assert archive.read("danmaku.srt").decode() == _subtitles(cues, view.frames, interaction=True)
         assert json.loads(archive.read("timeline.json")) == view.model_dump(mode="json")
+    from app.clipping.narrative_project import _assets
+
+    future = TimelineCue.model_construct(kind="chapter", start=0, end=1, text="章节")
+    assert _assets(view.model_copy(update={"cues": [future]}))[2] == [("章节", "00:00:00.000", False)]
+    view.cues = [TimelineCue.model_construct(kind="subtitle", start=0, end=1, text="甲\ud800乙")]
+    with ZipFile(io.BytesIO(export_project(view, {1: tmp_path / "source.mp4"}))) as archive:
+        ET.fromstring(archive.read("timeline.mlt"))
+        assert "甲�乙" in archive.read("subtitles.srt").decode()
+        assert json.loads(archive.read("timeline.json"))["cues"][0]["text"] == "甲\ud800乙"
 
 
 def test_streaming_markers_reserve_zip64_only_for_large_members(monkeypatch: MonkeyPatch) -> None:
