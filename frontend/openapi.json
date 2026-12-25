@@ -1756,6 +1756,20 @@
           "saved": {
             "$ref": "#/components/schemas/JsonValue"
           },
+          "schema": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema"
+          },
           "scope": {
             "default": "global",
             "title": "Scope",
@@ -7763,6 +7777,57 @@
             "title": "Candidate",
             "type": "object"
           },
+          "danmaku_buckets": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              "type": "object"
+            },
+            "title": "Danmaku Buckets",
+            "type": "array"
+          },
+          "danmaku_explain": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Danmaku Explain",
+            "type": "object"
+          },
+          "danmaku_window": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Danmaku Window",
+            "type": "object"
+          },
+          "editorial": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EditorialPresentation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "existing_clips": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              "type": "object"
+            },
+            "title": "Existing Clips",
+            "type": "array"
+          },
+          "features": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Features",
+            "type": "object"
+          },
           "media_url": {
             "anyOf": [
               {
@@ -7774,6 +7839,26 @@
             ],
             "title": "Media Url"
           },
+          "next_candidates": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              "type": "object"
+            },
+            "title": "Next Candidates",
+            "type": "array"
+          },
+          "prev_candidates": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              "type": "object"
+            },
+            "title": "Prev Candidates",
+            "type": "array"
+          },
           "preview_url": {
             "anyOf": [
               {
@@ -7784,6 +7869,43 @@
               }
             ],
             "title": "Preview Url"
+          },
+          "score_breakdown": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              "type": "object"
+            },
+            "title": "Score Breakdown",
+            "type": "array"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SessionSource"
+          },
+          "source_location": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "transcript": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transcript"
           },
           "viewer": {
             "additionalProperties": true,
@@ -7797,6 +7919,18 @@
           }
         },
         "required": [
+          "source",
+          "source_location",
+          "editorial",
+          "transcript",
+          "danmaku_buckets",
+          "danmaku_window",
+          "features",
+          "score_breakdown",
+          "danmaku_explain",
+          "prev_candidates",
+          "next_candidates",
+          "existing_clips",
           "candidate",
           "viewer",
           "workflow"
@@ -7852,6 +7986,36 @@
         "additionalProperties": true,
         "description": "审片动作（领取、释放、草稿、边界调整、撤销、提交、重渲染）响应。",
         "properties": {
+          "adjusted_end_ts": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adjusted End Ts"
+          },
+          "adjusted_start_ts": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adjusted Start Ts"
+          },
           "boundary": {
             "anyOf": [
               {
@@ -7899,6 +8063,43 @@
             ],
             "title": "Draft"
           },
+          "duration_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration S"
+          },
+          "end_ts": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Ts"
+          },
+          "event_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event Id"
+          },
           "job": {
             "anyOf": [
               {
@@ -7908,6 +8109,17 @@
                 "type": "null"
               }
             ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           },
           "released": {
             "anyOf": [
@@ -7920,6 +8132,32 @@
             ],
             "title": "Released"
           },
+          "review_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Status"
+          },
+          "start_ts": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Ts"
+          },
           "status": {
             "anyOf": [
               {
@@ -7930,6 +8168,28 @@
               }
             ],
             "title": "Status"
+          },
+          "undone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Undone"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
           }
         },
         "title": "ReviewMutationResponse",
@@ -7939,6 +8199,14 @@
         "additionalProperties": true,
         "description": "人工审片队列分页响应。",
         "properties": {
+          "actor": {
+            "title": "Actor",
+            "type": "string"
+          },
+          "blind_mode": {
+            "title": "Blind Mode",
+            "type": "boolean"
+          },
           "counts": {
             "additionalProperties": {
               "type": "integer"
@@ -7959,12 +8227,29 @@
             "title": "Items",
             "type": "array"
           },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
           "total": {
             "title": "Total",
             "type": "integer"
           }
         },
         "required": [
+          "actor",
+          "role",
+          "blind_mode",
+          "offset",
+          "limit",
           "items",
           "total"
         ],

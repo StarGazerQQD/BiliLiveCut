@@ -3848,6 +3848,10 @@ export interface components {
                 [key: string]: number;
             };
             saved?: components["schemas"]["JsonValue"];
+            /** Schema */
+            schema?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
             /**
              * Scope
              * @default global
@@ -6311,10 +6315,49 @@ export interface components {
             candidate: {
                 [key: string]: unknown;
             };
+            /** Danmaku Buckets */
+            danmaku_buckets: {
+                [key: string]: components["schemas"]["JsonValue"];
+            }[];
+            /** Danmaku Explain */
+            danmaku_explain: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            /** Danmaku Window */
+            danmaku_window: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            editorial: components["schemas"]["EditorialPresentation"] | null;
+            /** Existing Clips */
+            existing_clips: {
+                [key: string]: components["schemas"]["JsonValue"];
+            }[];
+            /** Features */
+            features: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
             /** Media Url */
             media_url?: string | null;
+            /** Next Candidates */
+            next_candidates: {
+                [key: string]: components["schemas"]["JsonValue"];
+            }[];
+            /** Prev Candidates */
+            prev_candidates: {
+                [key: string]: components["schemas"]["JsonValue"];
+            }[];
             /** Preview Url */
             preview_url?: string | null;
+            /** Score Breakdown */
+            score_breakdown: {
+                [key: string]: components["schemas"]["JsonValue"];
+            }[];
+            source: components["schemas"]["SessionSource"];
+            source_location: components["schemas"]["SourceLocation"] | null;
+            /** Transcript */
+            transcript: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
             /** Viewer */
             viewer: {
                 [key: string]: unknown;
@@ -6343,6 +6386,10 @@ export interface components {
          * @description 审片动作（领取、释放、草稿、边界调整、撤销、提交、重渲染）响应。
          */
         ReviewMutationResponse: {
+            /** Adjusted End Ts */
+            adjusted_end_ts?: string | null;
+            /** Adjusted Start Ts */
+            adjusted_start_ts?: string | null;
             /** Boundary */
             boundary?: {
                 [key: string]: unknown;
@@ -6357,11 +6404,27 @@ export interface components {
             draft?: {
                 [key: string]: unknown;
             } | null;
+            /** Duration S */
+            duration_s?: number | null;
+            /** End Ts */
+            end_ts?: string | null;
+            /** Event Id */
+            event_id?: number | null;
             job?: components["schemas"]["WebJobItem"] | null;
+            /** Reason */
+            reason?: string | null;
             /** Released */
             released?: boolean | null;
+            /** Review Status */
+            review_status?: string | null;
+            /** Start Ts */
+            start_ts?: string | null;
             /** Status */
             status?: string | null;
+            /** Undone */
+            undone?: string | null;
+            /** Version */
+            version?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -6370,6 +6433,10 @@ export interface components {
          * @description 人工审片队列分页响应。
          */
         ReviewQueueResponse: {
+            /** Actor */
+            actor: string;
+            /** Blind Mode */
+            blind_mode: boolean;
             /** Counts */
             counts?: {
                 [key: string]: number;
@@ -6383,6 +6450,12 @@ export interface components {
             items: {
                 [key: string]: unknown;
             }[];
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            /** Role */
+            role: string;
             /** Total */
             total: number;
         } & {

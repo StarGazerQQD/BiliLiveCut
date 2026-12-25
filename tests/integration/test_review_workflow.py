@@ -87,6 +87,32 @@ def test_queue_filters_before_pagination_and_counts_all_history(review_client: T
         assert mine["total"] == 1 and mine["items"][0]["id"] == ids[-1]
 
 
+def test_review_and_configuration_schema_match_public_fields(review_client: TestClient) -> None:
+    from app.web.main import app
+
+    candidate_id = _seed_candidate()
+    fields = app.openapi()["components"]["schemas"]
+    assert "schema" in fields["ConfigurationFieldView"]["properties"]
+    assert "schema_" not in fields["ConfigurationFieldView"]["properties"]
+    with review_client as client:
+        for endpoint, name in (("queue", "ReviewQueueResponse"), (str(candidate_id), "ReviewDetailResponse")):
+            response = client.get(f"/review/api/{endpoint}", auth=("alice", "alice-pass"))
+            assert response.status_code == 200
+            assert set(response.json()) == set(fields[name]["properties"])
+    assert {
+        "undone",
+        "review_status",
+        "adjusted_start_ts",
+        "adjusted_end_ts",
+        "event_id",
+        "duration_s",
+        "reason",
+        "version",
+        "start_ts",
+        "end_ts",
+    } <= set(fields["ReviewMutationResponse"]["properties"])
+
+
 def test_queue_excludes_broken_events_before_pagination_but_detail_rejects_them(review_client: TestClient) -> None:
     from app.db.entities import HighlightCandidate, HighlightEvent
     from app.db.session import get_session

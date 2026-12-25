@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from app.jobs.contracts import JobStatus
 from app.recording.source_location import SourceLocation
+from app.web.editorial_contracts import EditorialPresentation
 
 TimestampValue = str | datetime | None
 
@@ -199,6 +200,7 @@ class ConfigurationFieldView(ApiContractModel):
 
     key: str
     env: str | None = None
+    schema_: dict[str, JsonValue] | None = Field(default=None, alias="schema")
     label: str = ""
     description: str = ""
     group: str = ""
@@ -700,6 +702,11 @@ class DiskMaintenanceResponse(ApiContractModel):
 class ReviewQueueResponse(ApiContractModel):
     """人工审片队列分页响应。"""
 
+    actor: str
+    role: str
+    blind_mode: bool
+    offset: int
+    limit: int
     items: list[dict[str, Any]]
     total: int
     has_more: bool = False
@@ -715,6 +722,18 @@ class ReviewAuditResponse(ApiContractModel):
 class ReviewDetailResponse(ApiContractModel):
     """单条候选审片工作台完整上下文响应。"""
 
+    source: SessionSource
+    source_location: SourceLocation | None
+    editorial: EditorialPresentation | None
+    transcript: dict[str, JsonValue] | None
+    danmaku_buckets: list[dict[str, JsonValue]]
+    danmaku_window: dict[str, JsonValue]
+    features: dict[str, JsonValue]
+    score_breakdown: list[dict[str, JsonValue]]
+    danmaku_explain: dict[str, JsonValue]
+    prev_candidates: list[dict[str, JsonValue]]
+    next_candidates: list[dict[str, JsonValue]]
+    existing_clips: list[dict[str, JsonValue]]
     candidate: dict[str, Any]
     viewer: dict[str, Any]
     workflow: dict[str, Any]
@@ -726,6 +745,16 @@ class ReviewDetailResponse(ApiContractModel):
 class ReviewMutationResponse(ApiContractModel):
     """审片动作（领取、释放、草稿、边界调整、撤销、提交、重渲染）响应。"""
 
+    undone: str | None = None
+    review_status: str | None = None
+    adjusted_start_ts: TimestampValue = None
+    adjusted_end_ts: TimestampValue = None
+    event_id: int | None = None
+    duration_s: float | None = None
+    reason: str | None = None
+    version: str | None = None
+    start_ts: TimestampValue = None
+    end_ts: TimestampValue = None
     status: str | None = None
     candidate_id: int | None = None
     released: bool | None = None
