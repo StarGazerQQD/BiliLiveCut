@@ -168,6 +168,10 @@ def render_compute(lease: TaskLease) -> dict[str, Any]:
     }
 
 
+class _RenderInputChanged(RuntimeError):
+    """租约仍有效，但本次计算依据已被用户更新。"""
+
+
 def _render_context(db: Session, lease: TaskLease, result: dict[str, Any]) -> tuple[SegmentTask, HighlightCandidate]:
     """在当前写事务重新验证租约及计算结果的来源。"""
     if not still_owns_lease(db, lease):
@@ -181,7 +185,7 @@ def _render_context(db: Session, lease: TaskLease, result: dict[str, Any]) -> tu
     if result.get("candidate_id") != candidate.id or result.get("event_id") != task.event_id:
         raise ValueError("渲染结果与任务来源不一致")
     if result.get("render_config_hash") != render_input_fingerprint(db, task):
-        raise ValueError("渲染输入或选项已改变，拒绝提交旧计算结果")
+        raise _RenderInputChanged("渲染输入或选项已改变，拒绝提交旧计算结果")
     return task, candidate
 
 
@@ -300,7 +304,10 @@ def resume_render(lease: TaskLease) -> bool:
     reusable = _find_reusable(lease, fingerprint)
     if reusable is None:
         return False
-    _commit_reuse(lease, reusable, 0)
+    try:
+        _commit_reuse(lease, reusable, 0)
+    except _RenderInputChanged:
+        return False
     return True
 
 
@@ -447,7 +454,7 @@ def commit_render(lease: TaskLease, compute_result: dict[str, Any], ms: int) -> 
         output_cover = ""
     except LeaseLostError:
         _logger.warning("stale_result_discarded: render task=%s", lease.task_id)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, _RenderInputChanged) as exc:
         _logger.exception("渲染提交失败 task=%s", lease.task_id)
         with get_session() as db:
             if db.get_bind().dialect.name == "sqlite":
