@@ -32,6 +32,7 @@ from sqlalchemy.engine import URL, Connection, make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Field, Session, SQLModel, create_engine
 
+from app.db.sqlite_path import sqlite_file
 from config.service_restart import STARTUP_PROGRESS_ENV, mark_startup_progress
 
 _startup_marker: ContextVar[Path | None] = ContextVar("schema_startup", default=None)
@@ -753,11 +754,19 @@ def assure_schema() -> None:
 
 
 def _assure_schema() -> None:
-    db_path = _db_path()
-    db_exists = db_path.exists()
+    db_path = sqlite_file(_get_engine().url)
+    if db_path is None:
+        with _schema_connection(None) as conn:
+            db_exists = (
+                conn.exec_driver_sql("SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 1").first()
+                is not None
+            )
+    else:
+        db_exists = db_path.exists()
+    label = db_path or ":memory:"
 
     if not db_exists:
-        logger.info("数据库不存在, 创建新 Schema: {}", db_path)
+        logger.info("数据库不存在, 创建新 Schema: {}", label)
         with Session(_get_engine()) as db:
             try:
                 create_schema(db)
@@ -768,14 +777,14 @@ def _assure_schema() -> None:
         # 创建后立即校验
         if not validate_schema():
             raise RuntimeError(
-                f"新创建的数据库 Schema 校验失败。请停止服务并保留数据库和日志以供排查。\n数据库路径: {db_path}"
+                f"新创建的数据库 Schema 校验失败。请停止服务并保留数据库和日志以供排查。\n数据库路径: {label}"
             )
-        logger.info("数据库创建并校验成功: {}", db_path)
+        logger.info("数据库创建并校验成功: {}", label)
         return
 
     from app.db.library_identity import media_library_id
 
-    if _stored_version() == 6 and _can_incrementally_migrate_v6(db_path):
+    if db_path is not None and _stored_version() == 6 and _can_incrementally_migrate_v6(db_path):
         try:
             migrate_schema_incremental(db_path)
         except _MigrationSourceChanged:
@@ -792,7 +801,7 @@ def _assure_schema() -> None:
             "\n\n不兼容的数据库格式不会自动迁移、删除或覆盖。"
             "\n请停止服务并备份数据库及关联媒体，在副本上核查受支持的转换方案；"
             "也可显式配置独立的新数据库路径。不要改写版本或指纹绕过校验。"
-            f"\n\n数据库路径:\n{db_path}\n"
+            f"\n\n数据库路径:\n{label}\n"
         )
     with Session(_get_engine()) as db:
         media_library_id(db, create=True)
@@ -804,10 +813,10 @@ def _assure_schema() -> None:
 
 def _db_path() -> Path:
     """获取数据库文件路径。"""
-    url = make_url(_get_settings().database_url)
-    if url.get_backend_name() == "sqlite" and url.database:
-        return Path(url.database)
-    return Path("storage/blc.db")
+    path = sqlite_file(_get_engine().url)
+    if path is None:
+        raise RuntimeError("内存数据库没有可用于备份或迁移的文件")
+    return path
 
 
 def _app_version_str() -> str:
@@ -1135,10 +1144,8 @@ def _v6_structure_error(conn: Connection) -> str | None:
 
 def _can_incrementally_migrate_v6(db_path: Path, connection: Connection | None = None) -> bool:
     """检查本地文件身份、v6 元数据、迁移目标表和 SQLite 完整性。"""
-    url = _get_engine().url
-    if url.get_backend_name() != "sqlite" or not url.database or url.database == ":memory:":
-        return False
-    if not db_path.is_file() or db_path.is_symlink() or not db_path.samefile(url.database):
+    path = sqlite_file(_get_engine().url)
+    if path is None or not db_path.is_file() or db_path.is_symlink() or not db_path.samefile(path):
         return False
     try:
         with _schema_connection(connection) as conn:

@@ -112,6 +112,7 @@ def cmd_doctor(
     from sqlalchemy.engine import make_url
 
     from app.core.config import settings as _cfg
+    from app.db.sqlite_path import sqlite_file
 
     results: list[dict] = []
 
@@ -146,8 +147,7 @@ def cmd_doctor(
     from app.core.config import get_settings
 
     asr_configuration = None
-    database = make_url(_cfg.database_url).database
-    db_path = _Path(database) if database and database != ":memory:" else None
+    db_path = sqlite_file(make_url(_cfg.database_url))
     if db_path is not None and db_path.exists():
         try:
             from app.db.schema import (
@@ -186,7 +186,7 @@ def cmd_doctor(
         except Exception as exc:
             report("FAIL", "数据库检查", safe_exception_summary(exc, limit=300))
     else:
-        report("WARN", "数据库", "尚未创建 (首次启动时自动创建)")
+        report("WARN", "数据库", "内存数据库无持久文件" if db_path is None else "尚未创建 (首次启动时自动创建)")
         asr_configuration = get_settings()
         report("PASS", "ASR 配置来源", "当前环境配置")
 

@@ -545,7 +545,8 @@ def test_cli_failure_is_safe_and_nonzero() -> None:
     assert "private-" not in result.output
 
 
-def test_doctor_summarizes_broken_database(temp_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("use_uri", [False, True])
+def test_doctor_summarizes_broken_database(temp_db: None, monkeypatch: pytest.MonkeyPatch, use_uri: bool) -> None:
     import click
     import httpx
     from rich.console import Console
@@ -555,6 +556,10 @@ def test_doctor_summarizes_broken_database(temp_db: None, monkeypatch: pytest.Mo
     from app.core.config import settings
     from app.db import schema
 
+    if use_uri:
+        from app.core.config import get_settings
+
+        monkeypatch.setattr(get_settings(), "database_url", f"sqlite:///{schema._db_path().as_uri()}?uri=true")
     Path(settings.storage_root).mkdir(parents=True, exist_ok=True)
     output = io.StringIO()
     monkeypatch.setattr(doctor, "console", Console(file=output, width=240, color_system=None))
@@ -570,6 +575,7 @@ def test_doctor_summarizes_broken_database(temp_db: None, monkeypatch: pytest.Mo
         doctor.cmd_doctor(yes=True)
     assert caught.value.exit_code == 1
     assert "no such table" in output.getvalue() and "存在关键问题需修复" in output.getvalue()
+    assert "数据库 Schema" in output.getvalue() and "尚未创建" not in output.getvalue()
     assert "ASR 设备 primary" not in output.getvalue()
 
 
