@@ -449,7 +449,8 @@ pub fn audio_peak_offsets(
     if size == 0 || limit <= 0 {
         return Ok(Vec::new());
     }
-    if r_vec[..size].iter().any(|v| !v.is_finite()) {
+    // NaN 时间不满足排序比较器的传递性，在释放 GIL 前交给参考实现。
+    if r_vec[..size].iter().any(|v| !v.is_finite()) || t_vec[..size].iter().any(|v| v.is_nan()) {
         let fb = py.import("app.accelerators.python_fallback.speedups_round2")?;
         return fb
             .call_method1(
