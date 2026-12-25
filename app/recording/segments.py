@@ -47,8 +47,12 @@ class SegmentTimeline:
         origin = self._origins.get(self._attempt(path))
         if origin is not None:
             return origin + end
+        return self.orphan_end_time((end - start).total_seconds(), written_at)
+
+    def orphan_end_time(self, duration: float, written_at: datetime) -> datetime:
+        """没有可靠清单原点时，保留真实间隙并避免覆盖已登记分段。"""
         if self._latest is not None:
-            return max(written_at, self._latest + (end - start))
+            return max(written_at, self._latest + timedelta(seconds=duration))
         return written_at
 
 

@@ -149,6 +149,8 @@ def recover_owned_recording(
             if offsets is not None:
                 duration = (offsets[1] - offsets[0]).total_seconds()
                 ended_at = timeline.end_time(path, offsets, ended_at)
+            else:
+                ended_at = timeline.orphan_end_time(duration, ended_at)
             with get_session() as db:
                 if db.get_bind().dialect.name == "sqlite":
                     db.connection().exec_driver_sql("BEGIN IMMEDIATE")

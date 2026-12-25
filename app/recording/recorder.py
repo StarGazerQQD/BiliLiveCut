@@ -1266,7 +1266,11 @@ class Recorder:
             self._timeline.observe(file_path, self._paths[str(file_path)], clock_offsets)
             return
         stat = file_path.stat()
-        now = end_ts or self._timeline.end_time(file_path, offsets, datetime.fromtimestamp(stat.st_mtime, UTC))
+        now = (
+            self._timeline.orphan_end_time(duration, end_ts)
+            if end_ts is not None
+            else self._timeline.end_time(file_path, offsets, datetime.fromtimestamp(stat.st_mtime, UTC))
+        )
         size = stat.st_size
 
         with get_session() as db:
