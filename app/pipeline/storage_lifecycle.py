@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import math
 import shutil
+import stat
 import time
 from collections import Counter
 from dataclasses import dataclass
@@ -98,7 +99,15 @@ def get_directory_size(path: str | Path) -> float:
     p = Path(path)
     if not p.exists():
         return 0.0
-    total = sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+    total = 0
+    for entry in p.rglob("*"):
+        try:
+            info = entry.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            # 遍历后可能遇到刚被发布或清除的暂存文件。
+            continue
+        if stat.S_ISREG(info.st_mode):
+            total += info.st_size
     return round(total / (1024**3), 2)
 
 

@@ -26,6 +26,29 @@ def _expire(path: Path) -> None:
     os.utime(path, (old, old))
 
 
+def test_directory_size_ignores_disappeared_files_only(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    from app.pipeline.storage_lifecycle import get_directory_size
+
+    item = tmp_path / "remaining"
+    with item.open("wb") as stream:
+        stream.truncate(12 * 1024**2)
+    original = Path.rglob
+
+    def entries(root: Path, pattern: str) -> list[Path]:
+        return [root / "removed.part", *original(root, pattern)]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rglob", entries)
+        assert get_directory_size(tmp_path) == 0.01
+
+    def denied(_entry: Path) -> os.stat_result:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(Path, "lstat", denied)
+    with pytest.raises(PermissionError):
+        get_directory_size(tmp_path)
+
+
 def test_maintenance_reclaims_only_expired_unused_preview_cache(temp_db: None) -> None:
     start = datetime(2026, 11, 1, tzinfo=UTC)
     end = start + timedelta(minutes=1)
