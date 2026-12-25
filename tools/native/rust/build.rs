@@ -6,14 +6,25 @@ fn compile_libsais_msvc(src: &Path, include_dir: &Path, out_dir: &Path) {
     let obj = out_dir.join("libsais.obj");
     let lib = out_dir.join("blc_libsais.lib");
 
-    // 若当前环境已在开发者命令提示符中（cl.exe 与 lib.exe 可直接调用），直接执行。
-    let has_direct_cl = Command::new("cl.exe")
-        .arg("/?")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-
-    if has_direct_cl {
+    println!("cargo:rerun-if-env-changed=VSCMD_ARG_TGT_ARCH");
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").expect("CARGO_CFG_TARGET_ARCH");
+    let (arch, vcvars_name) = match target_arch.as_str() {
+        "x86_64" => ("x64", "vcvars64.bat"),
+        "aarch64" => ("arm64", "vcvarsamd64_arm64.bat"),
+        "x86" => ("x86", "vcvars32.bat"),
+        other => panic!("unsupported MSVC target: {other}"),
+    };
+    // 仅在开发者环境与 Cargo 目标一致且两种工具均可用时直接编译。
+    let matches_target =
+        env::var("VSCMD_ARG_TGT_ARCH").is_ok_and(|value| value.eq_ignore_ascii_case(arch));
+    if matches_target
+        && ["cl.exe", "lib.exe"].iter().all(|exe| {
+            Command::new(exe)
+                .arg("/?")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        })
+    {
         let status = Command::new("cl.exe")
             .args(["/nologo", "/c", "/O2", "/MD", "/utf-8"])
             .arg(format!("/I{}", include_dir.display()))
@@ -48,7 +59,11 @@ fn compile_libsais_msvc(src: &Path, include_dir: &Path, out_dir: &Path) {
             "-products",
             "*",
             "-requires",
-            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+            if arch == "arm64" {
+                "Microsoft.VisualStudio.Component.VC.Tools.ARM64"
+            } else {
+                "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
+            },
             "-property",
             "installationPath",
         ])
@@ -70,12 +85,6 @@ fn compile_libsais_msvc(src: &Path, include_dir: &Path, out_dir: &Path) {
         "Visual Studio C++ Build Tools installation not found"
     );
 
-    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_else(|_| "x86_64".to_owned());
-    let vcvars_name = if target_arch == "aarch64" {
-        "vcvarsamd64_arm64.bat"
-    } else {
-        "vcvars64.bat"
-    };
     let vcvars = PathBuf::from(&install_root)
         .join("VC")
         .join("Auxiliary")

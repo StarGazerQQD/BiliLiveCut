@@ -660,6 +660,16 @@ def test_windows_native_extension_compiles_utf8_and_deterministic_link() -> None
     build_rust_py = (run_ruff.REPO_ROOT / "tools" / "native" / "build_rust.py").read_text(encoding="utf-8")
     assert '"/utf-8"' in rust_build_rs
     assert "cargo:rustc-cdylib-link-arg=/Brepro" in rust_build_rs
+    assert rust_build_rs.index("CARGO_CFG_TARGET_ARCH") < rust_build_rs.index('Command::new("cl.exe")')
+    assert 'env::var("VSCMD_ARG_TGT_ARCH")' in rust_build_rs
+    assert "eq_ignore_ascii_case(arch)" in rust_build_rs
+    assert '["cl.exe", "lib.exe"]' in rust_build_rs
+    for target, arch, script in (
+        ("x86_64", "x64", "vcvars64"),
+        ("x86", "x86", "vcvars32"),
+        ("aarch64", "arm64", "vcvarsamd64_arm64"),
+    ):
+        assert f'"{target}" => ("{arch}", "{script}.bat")' in rust_build_rs
     assert "--remap-path-prefix=" in build_rust_py
 
 
