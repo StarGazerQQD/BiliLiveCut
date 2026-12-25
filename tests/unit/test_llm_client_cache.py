@@ -117,7 +117,7 @@ def test_failed_replacement_keeps_existing_connection(clients: list[FakeClient],
 
 
 def test_rotation_waits_for_last_active_request_even_when_it_fails(
-    clients: list[FakeClient], monkeypatch: MonkeyPatch
+    clients: list[FakeClient], monkeypatch: MonkeyPatch, temp_db: None
 ) -> None:
     provider = LLMProvider("active", "test", "https://example.invalid", "samehead-old", "test")
     entered = {name: Event() for name in ("success", "failure")}
