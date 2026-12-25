@@ -261,7 +261,16 @@ async def test_cli_settles_multiple_batches_after_writer_exits(runtime: RuntimeS
         assert len(db.exec(select(Danmaku)).all()) == 205
 
 
-async def test_periodic_settlement_respects_persisted_no_pipeline_policy(runtime: RuntimeSource) -> None:
+@pytest.mark.parametrize("legacy_task", [False, True])
+async def test_periodic_settlement_respects_persisted_no_pipeline_policy(
+    runtime: RuntimeSource, legacy_task: bool
+) -> None:
+    from app.analysis.reanalysis import request_session_reanalysis
+    from app.analysis.session_summary import compensate_session_summaries
+    from app.db.entities import SegmentTask, TaskStatus
+    from app.pipeline.scheduler import advance_recorded
+    from app.pipeline.stale_recovery import recover_orphans
+
     room_id, session_id, _, writer = await seed_execution()
     writer.close()
     mark_finalized(session_id)
@@ -274,10 +283,24 @@ async def test_periodic_settlement_respects_persisted_no_pipeline_policy(runtime
         intents.save(db, record)
         db.add(RawSegment(session_id=session_id, seq=0, file_path="isolated.ts", duration_s=10))
     assert RecordingSettlement(rooms.finalize_recording_requests).scan() == [session_id]
+    if legacy_task:
+        with get_session() as db:
+            segment = db.exec(select(RawSegment)).one()
+            db.add(SegmentTask(segment_id=segment.id, session_id=session_id, stage=TaskStatus.RECORDED))
+    recover_orphans()
+    advance_recorded()
+    assert compensate_session_summaries() == (0, 0)
+    assert not request_session_reanalysis(session_id, reason="automatic")
     with get_session() as db:
         assert intents.load_execution(db, session_id).settled
         assert db.get(AppSetting, f"session_reanalysis:{session_id}") is None
         assert db.get(AppSetting, f"session_timeline_summary_request:{session_id}") is None
+        assert db.exec(select(SegmentTask.stage)).all() == ([TaskStatus.RECORDED] if legacy_task else [])
+    assert request_session_reanalysis(session_id, reason="manual", explicit=True)
+    assert process_pending_session_reanalyses()[0].queued == 1
+    with get_session() as db:
+        assert db.exec(select(SegmentTask.stage)).one() == TaskStatus.QUEUED_FOR_TRANS
+        assert db.get(AppSetting, f"session_timeline_summary_request:{session_id}") is not None
 
 
 async def test_danmaku_journal_failure_does_not_block_video_finalization(

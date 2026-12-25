@@ -100,11 +100,20 @@ def load_execution(db: Session, session_id: int) -> RecordingExecution | None:
     return RecordingExecution.model_validate_json(row.value) if row is not None else None
 
 
-def session_automation(db: Session, session_id: int, room: LiveRoom) -> tuple[bool, bool]:
-    """命令行流水线只增加本场权限，未指定时沿用房间动态设置。"""
+def pipeline_disabled(db: Session, session_id: int) -> bool:
+    """保留场次的纯录制意图，旧场次沿用原规则。"""
     record = load_execution(db, session_id)
-    if record and record.room_id == room.id and record.session_id == session_id and record.cli_produce is not None:
-        return True, record.cli_produce or room.auto_render
+    return record is not None and record.session_id == session_id and not record.final_analysis
+
+
+def session_automation(db: Session, session_id: int, room: LiveRoom) -> tuple[bool, bool]:
+    """本场纯录制优先，其余按命令行和房间的动态设置决定。"""
+    record = load_execution(db, session_id)
+    if record and record.room_id == room.id and record.session_id == session_id:
+        if not record.final_analysis:
+            return False, False
+        if record.cli_produce is not None:
+            return True, record.cli_produce or room.auto_render
     return room.auto_analyze, room.auto_render
 
 
