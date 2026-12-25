@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+import ssl
 import time
 from collections.abc import AsyncIterator, Callable
 from functools import partialmethod
@@ -370,7 +371,16 @@ def test_untrusted_error_identifiers_are_discarded(temp_db: None, monkeypatch: M
     assert diagnostic.provider_code is None and diagnostic.parameter is None and diagnostic.request_id is None
 
 
-@pytest.mark.parametrize("failure,category", [("dns", "dns"), ("connection", "connection"), ("timeout", "timeout")])
+@pytest.mark.parametrize(
+    "failure,category",
+    [
+        ("dns", "dns"),
+        ("connection", "connection"),
+        ("timeout", "timeout"),
+        ("tls", "connection"),
+        ("proxy", "connection"),
+    ],
+)
 def test_network_failure_diagnostic_distinguishes_dns_connection_and_timeout(
     temp_db: None, monkeypatch: MonkeyPatch, failure: str, category: str
 ) -> None:
@@ -381,6 +391,10 @@ def test_network_failure_diagnostic_distinguishes_dns_connection_and_timeout(
             raise httpx.ConnectError("private-test-key", request=request) from socket.gaierror(11001, "private-input")
         if failure == "timeout":
             raise httpx.ReadTimeout("private-test-key", request=request)
+        if failure == "tls":
+            raise httpx.ConnectError("private-test-key", request=request) from ssl.SSLError("private-input")
+        if failure == "proxy":
+            raise httpx.ProxyError("private-test-key", request=request)
         raise httpx.ConnectError("private-test-key", request=request)
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
@@ -388,6 +402,8 @@ def test_network_failure_diagnostic_distinguishes_dns_connection_and_timeout(
     assert call(budget).error == ("timeout" if failure == "timeout" else "provider_error")
     assert len(budget.attempts) == 2
     assert all(attempt.diagnostic.category == category for attempt in budget.attempts)
+    expected = {"dns": "DNS", "connection": "TCP", "timeout": "时间预算", "tls": "TLS", "proxy": "代理"}
+    assert all(expected[failure] in attempt.diagnostic.summary for attempt in budget.attempts)
     assert "private-test-key" not in budget.attempts[0].model_dump_json()
     assert "private-input" not in budget.attempts[0].model_dump_json()
 

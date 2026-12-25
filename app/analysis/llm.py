@@ -24,6 +24,7 @@ import math
 import os
 import re
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -71,7 +72,7 @@ from app.core.http_transport import (
 )
 from app.core.model_network import model_proxy, model_verify
 from app.core.paths import storage_root
-from app.core.sanitize import safe_exception_summary, sanitize_diagnostic
+from app.core.sanitize import sanitize_diagnostic
 from app.models.capacity import (
     DEFAULT_OUTPUT_TOKENS,
     ModelCapacityError,
@@ -1095,18 +1096,40 @@ def _http_failure_diagnostic(
     )
 
 
-def _connection_failure_diagnostic(error: BaseException) -> ModelFailureDiagnostic:
-    """依据异常类型和系统错误码识别 DNS，不保存异常中可能夹带的请求内容。"""
+def _connection_problem(error: BaseException) -> str | None:
+    """只用异常类型判断建连失败，优先保留底层错误。"""
     current: BaseException | None = error
     seen: set[int] = set()
+    problem = None
     while current is not None and id(current) not in seen and len(seen) < 8:
         seen.add(id(current))
         if isinstance(current, socket.gaierror) or (
             isinstance(current, OSError) and current.errno in {11001, 11002, socket.EAI_AGAIN, socket.EAI_NONAME}
         ):
-            return ModelFailureDiagnostic(category="dns", summary="模型服务域名解析失败，请检查 DNS 与网络连接。")
+            return "dns"
+        if isinstance(current, ssl.SSLError):
+            return "tls"
+        if isinstance(current, httpx.ProxyError):
+            problem = "proxy"
+        elif isinstance(current, (httpx.ConnectError, ConnectionRefusedError)) and problem is None:
+            problem = "connect"
         current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
-    return ModelFailureDiagnostic(category="connection", summary="无法建立或维持模型服务连接。")
+    return problem
+
+
+def _connection_failure_diagnostic(error: BaseException) -> ModelFailureDiagnostic:
+    """仅输出本地诊断，不记录代理地址、凭据或原始异常文本。"""
+    problem = _connection_problem(error)
+    if problem == "dns":
+        return ModelFailureDiagnostic(category="dns", summary="模型服务或代理域名解析失败，请检查 DNS 与网络连接。")
+    summaries = {
+        "tls": "模型请求 TLS 握手失败，请检查服务证书和受信任的证书链。",
+        "proxy": "模型请求的代理连接失败，请检查代理服务和认证设置。",
+        "connect": "模型请求未能建立连接，请检查 TCP 端口及模型代理设置。",
+    }
+    return ModelFailureDiagnostic(
+        category="connection", summary=summaries.get(problem or "", "模型服务连接中断或不可用。")
+    )
 
 
 def _structured_failure_diagnostic(error: FailureCode) -> ModelFailureDiagnostic | None:
@@ -2004,12 +2027,12 @@ def _call_text_routes(
                     call_budget.note_failure(call_budget.attempts[-1].error or "provider_error")
                 else:
                     call_budget.note_failure("provider_error")
-                logger.opt(exception=exc).warning(
-                    "模型调用失败 operation={} provider={} model={}，尝试下一已配置路由: {}",
+                logger.warning(
+                    "模型调用失败 operation={} provider={} model={} error_type={}",
                     call_budget.operation_id,
                     provider.id,
                     provider.model,
-                    safe_exception_summary(exc),
+                    type(exc).__name__,
                 )
             if deepseek_search:
                 return None
