@@ -406,6 +406,9 @@ def test_request_response_later_performance_and_shared_thanks_survive_rebuild(te
         later = f"/sessions/{other}/interactions"
         assert client.post(base + "/refresh").status_code == 200
         assert client.post(later + "/refresh").json()["archive"] == "missing"
+        rejected = client.get(base, params={"q": "ab\x00cd"})
+        assert rejected.status_code == 422 and "空字符" in rejected.json()["detail"]
+        assert client.get(later + "?q=%00").status_code == 422
         payments = EventPage.model_validate(client.get(base, params={"kind": "sc"}).json()).items
         nodes = {p.record.event.upstream: p.record.event.id for p in payments}
         a, b = nodes["101"], nodes["102"]
