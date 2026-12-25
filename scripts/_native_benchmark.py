@@ -42,6 +42,18 @@ def _peak_rss() -> int:
 
 def _case(name: str, room: int) -> Case:
     rng = random.Random(room)
+    if name == "nano":
+        from app.analysis.transcription.backends import _assign_nano_words
+        from app.analysis.transcription.models import ASRSegmentResult, Word
+
+        words_nano = [Word("字", i / 10, (i + 1) / 10) for i in range(1024)]
+
+        def distribute() -> list[list[Word]]:
+            parts = [ASRSegmentResult(i / 10, (i + 32) / 10, "字" * 32) for i in range(0, 1024, 32)]
+            _assign_nano_words(parts, words_nano)
+            return [p.words for p in parts]
+
+        return distribute, [words_nano[i : i + 32] for i in range(0, 1024, 32)]
     if name == "speech":
         from app.analysis.hotspot_detector import _BucketBuilder, _fill_words
 
@@ -161,7 +173,9 @@ async def measure(name: str, rooms: int, workers: int, count: int) -> dict[str, 
 def main() -> None:
     """每个进程仅运行一个工况，防止上一轮缓存和历史内存峰值影响本次测量。"""
     parser = argparse.ArgumentParser(description=main.__doc__)
-    parser.add_argument("case", choices=("pcm", "keywords", "intervals", "comments", "whole", "midpoints", "speech"))
+    parser.add_argument(
+        "case", choices=("pcm", "keywords", "intervals", "comments", "whole", "midpoints", "speech", "nano")
+    )
     parser.add_argument("--rooms", type=int, default=4)
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--count", type=int, default=1000)

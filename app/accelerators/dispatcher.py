@@ -88,7 +88,7 @@ _REQUIRED_EXPORTS = """
     unpack_bilibili_danmaku_frames render_danmaku_ass_content audio_peak_offsets find_silence_ranges
     robust_relative_uplift danmaku_text_features danmaku_baseline_rate danmaku_center_weighted_rate
     detect_hotspot_ticks_soa group_srt_blocks cluster_similarity_matrix cluster_candidate_groups
-    group_subtitle_rows render_styled_subtitle_events WordTimelineIndex join_word_tokens
+    group_subtitle_rows render_styled_subtitle_events WordTimelineIndex join_word_tokens nano_word_ends
     render_shotcut_project_assets
     cluster_groups novelty_features novelty_from_features text_novelty set_native_max_threads get_native_max_threads
 """.split()
@@ -421,6 +421,16 @@ def create_word_index(entries: tuple[tuple[str, float, float], ...]) -> WordTime
         return _rust_backend.WordTimelineIndex(entries)
     except UnicodeEncodeError:
         return _fallback_round2.WordTimelineIndex(entries)
+
+
+def nano_word_ends(phrases: list[str], tokens: list[str]) -> list[int] | None:
+    """词流和句子正文一致时返回独占结束位置，其余情形由调用方按时间分配。"""
+    if _rust_backend is None:
+        return None
+    try:
+        return _rust_backend.nano_word_ends(phrases, tokens)
+    except UnicodeEncodeError:
+        return None
 
 
 def join_word_tokens(tokens: list[str]) -> str:
@@ -1126,6 +1136,7 @@ __all__ = [
     "create_word_index",
     "WordTimeline",
     "join_word_tokens",
+    "nano_word_ends",
     "bucket_danmaku_features",
     "batch_grayscale_frame_metrics",
     "normalize_asr_text",

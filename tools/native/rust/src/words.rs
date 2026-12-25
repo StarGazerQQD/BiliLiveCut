@@ -124,6 +124,47 @@ impl WordTimelineIndex {
     }
 }
 
+/// 比较忽略空白后的字符流，仅传回各句末尾的词下标，不重建时间戳对象。
+#[pyfunction]
+pub fn nano_word_ends(
+    py: Python<'_>,
+    phrases: Vec<String>,
+    words: Vec<String>,
+) -> Option<Vec<usize>> {
+    crate::profile::detach(py, move || {
+        if phrases.is_empty() {
+            return None;
+        }
+        let mut text = phrases
+            .iter()
+            .flat_map(|s| s.chars())
+            .filter(|&c| !is_python_whitespace(c));
+        let mut ends = Vec::with_capacity(phrases.len());
+        let mut boundaries = phrases
+            .iter()
+            .map(|s| s.chars().filter(|&c| !is_python_whitespace(c)).count());
+        let mut boundary = boundaries.next()?;
+        let mut offset = 0;
+        for (i, word) in words.iter().enumerate() {
+            while offset >= boundary && ends.len() + 1 < phrases.len() {
+                ends.push(i);
+                boundary += boundaries.next()?;
+            }
+            for c in word.chars().filter(|&c| !is_python_whitespace(c)) {
+                if text.next() != Some(c) {
+                    return None;
+                }
+                offset += 1;
+            }
+        }
+        if text.next().is_some() {
+            return None;
+        }
+        ends.resize(phrases.len(), words.len());
+        Some(ends)
+    })
+}
+
 #[pyfunction]
 pub fn join_word_tokens(py: Python<'_>, tokens: Vec<String>) -> String {
     crate::profile::detach(py, move || {

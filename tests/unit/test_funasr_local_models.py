@@ -11,6 +11,7 @@ import pytest
 
 from app.analysis.model_pool import model_pool
 from app.analysis.transcription.backends import FunASRBackend
+from app.analysis.transcription.models import ASRSegmentResult, Word
 from app.analysis.transcription.pipeline import ASRPipeline
 from app.core.config import settings
 
@@ -112,6 +113,21 @@ def test_nano_generate_receives_room_hotwords(monkeypatch: MonkeyPatch, pcm_wav:
     backend.transcribe_funasr(str(pcm_wav), "查理斯, 亚运冠军")
 
     assert captured["hotwords"] == ["查理斯", "亚运冠军"]
+
+
+@pytest.mark.parametrize("exact", [True, False])
+def test_large_nano_block_preserves_word_identity_at_boundaries(exact: bool) -> None:
+    from app.analysis.transcription.backends import _assign_nano_words
+
+    words = [Word("甲　𐐀", i, i + 1) for i in range(160)]
+    segments = [
+        ASRSegmentResult(0, 50, "甲" if exact else "另"),
+        ASRSegmentResult(50, 60, " "),
+        ASRSegmentResult(60, 160, "𐐀" + "甲𐐀" * 159),
+    ]
+    _assign_nano_words(segments, words)
+    assert [len(s.words) for s in segments] == ([1, 0, 159] if exact else [50, 10, 100])
+    assert all(a is b for a, b in zip(words, [w for s in segments for w in s.words], strict=True))
 
 
 @pytest.mark.parametrize("left,right", [("你好。", "世界"), ("你好", "。世界"), ("你好", "世界")])

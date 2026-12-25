@@ -622,6 +622,7 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<numeric_audio::OrderedWeightSum>()?;
     m.add_function(wrap_pyfunction!(numeric_audio::review_second_runs, m)?)?;
     m.add_function(wrap_pyfunction!(words::join_word_tokens, m)?)?;
+    m.add_function(wrap_pyfunction!(words::nano_word_ends, m)?)?;
     m.add_function(wrap_pyfunction!(audio_stream::pcm16_waveform_peaks, m)?)?;
     m.add_function(wrap_pyfunction!(audio_stream::pcm16_float32, m)?)?;
     m.add_function(wrap_pyfunction!(audio_stream::silero_block, m)?)?;

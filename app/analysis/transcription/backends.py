@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from app.accelerators.dispatcher import levenshtein_distance, review_text_statistics
+from app.accelerators.dispatcher import get_backend, levenshtein_distance, nano_word_ends, review_text_statistics
 from app.analysis.asr_metrics import measure_time
 from app.analysis.model_pool import model_pool
 from app.analysis.transcription.models import (  # single source of truth — no duplicates
@@ -68,6 +68,14 @@ def _nano_words(timestamps: object, text: str, start: float, end: float) -> list
 
 def _assign_nano_words(segments: list[ASRSegmentResult], words: list[Word]) -> None:
     """按原始词序分配一次，跨句词保留完整的模型时间。"""
+    if len(words) >= 128 and get_backend() == "Rust":
+        ends = nano_word_ends([s.text for s in segments], [w.word for w in words])
+        if ends is not None:
+            first = 0
+            for segment, end in zip(segments, ends, strict=True):
+                segment.words.extend(words[first:end])
+                first = end
+            return
     phrases = ["".join(segment.text.split()) for segment in segments]
     tokens = ["".join(word.word.split()) for word in words]
     exact = "".join(phrases) == "".join(tokens)
