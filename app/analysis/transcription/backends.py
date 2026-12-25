@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from app.accelerators.dispatcher import create_word_index, levenshtein_distance, review_text_statistics
+from app.accelerators.dispatcher import levenshtein_distance, review_text_statistics
 from app.analysis.asr_metrics import measure_time
 from app.analysis.model_pool import model_pool
 from app.analysis.transcription.models import (  # single source of truth — no duplicates
@@ -64,6 +64,26 @@ def _nano_words(timestamps: object, text: str, start: float, end: float) -> list
         words.append(Word(token, start + left, start + right))
     aligned = "".join(word.word for word in words)
     return words if "".join(aligned.split()) == "".join(text.split()) else []
+
+
+def _assign_nano_words(segments: list[ASRSegmentResult], words: list[Word]) -> None:
+    """按原始词序分配一次，跨句词保留完整的模型时间。"""
+    phrases = ["".join(segment.text.split()) for segment in segments]
+    tokens = ["".join(word.word.split()) for word in words]
+    exact = "".join(phrases) == "".join(tokens)
+    index = offset = 0
+    boundary = len(phrases[0])
+    for word, token in zip(words, tokens, strict=True):
+        while index + 1 < len(segments):
+            if exact:
+                if offset < boundary:
+                    break
+            elif word.start < segments[index + 1].start:
+                break
+            index += 1
+            boundary += len(phrases[index])
+        segments[index].words.append(word)
+        offset += len(token)
 
 
 def _reported_confidence(value: object) -> float | None:
@@ -322,10 +342,7 @@ class FunASRBackend:
             raise ValueError("Nano 返回了无效的转写文本")
         words = _nano_words(res.get("timestamps"), text, start, end)
         if segments and words:
-            timeline = create_word_index(tuple(("", word.start, word.end) for word in words))
-            groups = timeline.contained_many([(s.start, s.end) for s in segments])
-            for segment, indices in zip(segments, groups, strict=True):
-                segment.words = [words[i] for i in indices]
+            _assign_nano_words(segments, words)
         if text and not segments:
             segments.append(
                 ASRSegmentResult(

@@ -114,6 +114,32 @@ def test_nano_generate_receives_room_hotwords(monkeypatch: MonkeyPatch, pcm_wav:
     assert captured["hotwords"] == ["查理斯", "亚运冠军"]
 
 
+@pytest.mark.parametrize("left,right", [("你好。", "世界"), ("你好", "。世界"), ("你好", "世界")])
+def test_nano_assigns_each_boundary_word_once(left: str, right: str) -> None:
+    from app.analysis.transcription.timing import asr_timing
+
+    result = FunASRBackend(sensevoice=False)._parse_nano_output(
+        {
+            "text": "你好。世界",
+            "sentence_info": [{"start": 0, "end": 1000, "text": left}, {"start": 1000, "end": 2000, "text": right}],
+            "timestamps": [
+                {"token": "你好", "start_time": 0.3, "end_time": 1.1},
+                {"token": "。", "start_time": 1, "end_time": 1},
+                {"token": "世界", "start_time": 1.1, "end_time": 1.9},
+            ],
+        },
+        start=0,
+        end=2,
+        measured_duration=2,
+        elapsed=0.1,
+    )
+    assert [word.word for word in result.segments[0].words] == (["你好", "。"] if left.endswith("。") else ["你好"])
+    timing, words = asr_timing(result, "hotspot_window", 20, 22)
+    assert [word["w"] for word in words] == ["你好", "。", "世界"]
+    assert words[0]["end"] == 21.1 and words[1]["start"] == words[1]["end"] == 21
+    assert timing["precision"] == "word"
+
+
 @pytest.mark.parametrize("last_token", ["。", "別"])
 def test_nano_word_times_follow_final_text_and_source_offset(monkeypatch: MonkeyPatch, last_token: str) -> None:
     class FakeModel:
