@@ -621,6 +621,7 @@ def unpack_bilibili_danmaku_frames(
         max_decode_depth=max_decode_depth,
         filter_persistable=filter_persistable,
         live_events_only=live_events_only,
+        chat_bytes=chat_bytes,
     )
 
 

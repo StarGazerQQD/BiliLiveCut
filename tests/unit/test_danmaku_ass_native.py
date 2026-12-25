@@ -190,6 +190,21 @@ def test_unpack_bilibili_danmaku_frames_parity_and_persistable_filter() -> None:
             assert len(rust_out) == 10
 
 
+def test_raw_chat_bytes_are_opt_in_and_identical_in_both_decoders() -> None:
+    chat = b'{"cmd":"DANMU_MSG","info":[]}'
+    gift = b'{"cmd":"SEND_GIFT","data":"DANMU_MSG"}'
+    combined = b"".join(danmaku.encode_packet(danmaku.OP_MESSAGE, b) for b in [chat, gift, chat + b"\xff"])
+    for unpack in (dispatcher.unpack_bilibili_danmaku_frames, reference.unpack_bilibili_danmaku_frames):
+        assert unpack(combined, danmaku._safe_expand_packet, filter_persistable=True, chat_bytes=True) == [
+            (5, chat),
+            (5, gift.decode()),
+        ]
+        assert unpack(combined, danmaku._safe_expand_packet, chat_bytes=True) == [
+            (5, chat.decode()),
+            (5, gift.decode()),
+        ]
+
+
 def test_render_danmaku_ass_returns_none_when_all_events_empty_or_invisible() -> None:
     assert (
         dispatcher.render_danmaku_ass_content(

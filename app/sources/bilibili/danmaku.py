@@ -32,7 +32,7 @@ from pydantic import ConfigDict, TypeAdapter, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from websockets.exceptions import WebSocketException
 
-from app.accelerators.dispatcher import unpack_bilibili_danmaku_frames
+from app.accelerators.dispatcher import get_backend, unpack_bilibili_danmaku_frames
 from app.core.async_cleanup import complete_cleanup
 from app.core.config import settings
 from app.core.execution import run_sync
@@ -252,7 +252,7 @@ def _decode_frame(
             max_decode_depth=_MAX_DECODE_DEPTH,
             filter_persistable=filter_persistable,
             live_events_only=live_events_only,
-            chat_bytes=filter_persistable and not live_events_only,
+            chat_bytes=filter_persistable and not live_events_only and get_backend() == "Rust",
         )
     except ValueError as exc:
         raise DanmakuProtocolError(str(exc)) from exc
