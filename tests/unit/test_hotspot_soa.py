@@ -145,6 +145,32 @@ def test_negative_baseline_uses_reference_domain_checks(
                 kernel(*args)
 
 
+@pytest.mark.parametrize(
+    ("column", "bit"),
+    [(1, 0), (2, 1), (3, 2), (4, 3), (5, 4), (8, 5), (9, 6), (10, 7), (11, 8), (12, 9), (15, 12), (16, 13)],
+)
+def test_nonfinite_subfeatures_are_missing_not_zero(column: int, bit: int) -> None:
+    cols = _pack_signal_buckets_soa(_build_mixed_buckets(20))
+    for i, value in ((1, np.inf), (3, np.nan), (4, -np.inf)):
+        cols[0][i] |= 1 << bit
+        cols[column][i] = value
+    masks = list(cols[0])
+    expected_masks = masks.copy()
+    for i in (1, 3, 4):
+        expected_masks[i] &= ~(1 << bit)
+    expected = reference.detect_hotspot_ticks_soa(expected_masks, *cols[1:], 9, 2, 3, 0.0)
+    assert expected
+    for kernel in (dispatcher.detect_hotspot_ticks_soa, reference.detect_hotspot_ticks_soa):
+        actual = kernel(*cols, 9, 2, 3, 0.0)
+        assert list(cols[0]) == masks
+        assert len(actual) == len(expected)
+        for row, target in zip(actual, expected, strict=True):
+            assert row[0] == target[0]
+            for values, wanted in zip(row[1:], target[1:], strict=True):
+                assert all(v is None or np.isfinite(v) for v in values)
+                assert values == pytest.approx(wanted)
+
+
 def test_float_columns_support_lists_and_strided_big_endian_views() -> None:
     cols = _pack_signal_buckets_soa(_build_mixed_buckets(81))
     assert isinstance(cols[1], array) and cols[1].typecode == "d"

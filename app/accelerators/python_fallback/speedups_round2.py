@@ -1095,6 +1095,25 @@ def detect_hotspot_ticks_soa(
     if n <= min_baseline_buckets:
         return []
 
+    masks = list(valid_mask)
+    for bit, column in (
+        (_SOA_BIT_DM_COUNT, dm_count),
+        (_SOA_BIT_DM_USERS, dm_users),
+        (_SOA_BIT_DM_REP, dm_rep),
+        (_SOA_BIT_DM_INT, dm_int),
+        (_SOA_BIT_DM_EMO, dm_emo),
+        (_SOA_BIT_AUD_MEAN, aud_mean),
+        (_SOA_BIT_AUD_PEAK, aud_peak),
+        (_SOA_BIT_AUD_CHG, aud_chg),
+        (_SOA_BIT_AUD_SIL, aud_sil),
+        (_SOA_BIT_AUD_LOC, aud_loc),
+        (_SOA_BIT_ASR_KW, asr_kw),
+        (_SOA_BIT_ASR_RATE, asr_rate),
+    ):
+        for i, value in enumerate(column):
+            if masks[i] & bit and not math.isfinite(value):
+                masks[i] &= ~bit
+    valid_mask = masks
     bucket_lex: list[set[str]] = []
     bucket_ent: list[set[str]] = []
     asr_nonempty: list[bool] = []
@@ -1234,7 +1253,11 @@ def detect_hotspot_ticks_soa(
         ]
         tr_score: float | None = max(tr_vals) if tr_vals else None
 
-        modalities = (dm_score, audio_score, sv_score, asr_score, tr_score)
+        modalities = tuple(
+            score if score is not None and math.isfinite(score) else None
+            for score in (dm_score, audio_score, sv_score, asr_score, tr_score)
+        )
+        _, _, _, asr_score, tr_score = modalities
         heat_score, evidence_coverage = _soa_dynamic_weighted(modalities, _SOA_HEAT_WEIGHTS)
         clip_score, _ = _soa_dynamic_weighted(modalities, _SOA_CLIP_WEIGHTS)
 
