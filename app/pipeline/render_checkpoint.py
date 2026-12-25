@@ -19,6 +19,7 @@ from app.clipping.models import ClipOptions
 from app.clipping.subtitles import default_template
 from app.clipping.title_cards import title_card_inputs
 from app.core.paths import resolve_storage_path
+from app.db.cleanup_index import enqueue_cleanup
 from app.db.entities import (
     AppSetting,
     ClipVariant,
@@ -261,4 +262,5 @@ def save_checkpoint(
         cover=cover.facts if cover else None,
     )
     db.add(AppSetting(key=record.key, value=record.model_dump_json(), updated_at=datetime.now(UTC)))
+    enqueue_cleanup(db, record.key)
     return record

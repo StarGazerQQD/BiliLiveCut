@@ -22,6 +22,7 @@ from app.core.cancellation import cancellation_requested
 from app.core.config import settings
 from app.core.media_usage import media_cleanup_scope, media_in_use
 from app.core.paths import clips_dir, storage_path_aliases, storage_root
+from app.db.cleanup_index import cleanup_batch, finish_cleanup
 from app.db.entities import (
     AppSetting,
     ClipVariant,
@@ -197,6 +198,16 @@ def _old_generations(rows: list[AppSetting]) -> list[tuple[int, RenderCheckpoint
     return old
 
 
+def _confirmed_absent(path: Path) -> bool:
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    except OSError as exc:
+        logger.debug("暂缓确认清理结果 name={} error={}", path.name, type(exc).__name__)
+    return False
+
+
 def cleanup_generations(maintenance: JobContext | None) -> int:
     """只回收被新代替代且仍与原断点一致的无引用视频或封面。"""
     from app.clipping.paths import build_final_clip_path, build_generation_clip_path
@@ -205,11 +216,14 @@ def cleanup_generations(maintenance: JobContext | None) -> int:
         if not acquired or media_in_use():
             return 0
         cutoff = time.time() - settings.raw_retention_days * 86400
-        removed = 0
-        for rows in _old_settings("render_checkpoint:v1:", cutoff):
+        if cancellation_requested():
+            return 0
+        rows, tokens = cleanup_batch("render_checkpoint:v1:", cutoff)
+        if rows:
             if maintenance is not None:
                 maintenance.check_cancelled()
             proofs: dict[Path, MediaFacts] = {}
+            tracked: dict[str, tuple[Path, ...]] = {}
             for session_id, record in _old_generations(rows):
                 root = clips_dir().resolve() / f"session_{session_id}"
                 if not root.is_dir() or root.resolve() != root:
@@ -219,18 +233,21 @@ def cleanup_generations(maintenance: JobContext | None) -> int:
                 )
                 path = Path(build_generation_clip_path(base, record.variant_id, record.generation, record.lease_token))
                 cover = path.with_suffix(".jpg")
-                if path.resolve() == path and record.file_path in storage_path_aliases(path):
+                valid_video = path.resolve() == path and record.file_path in storage_path_aliases(path)
+                if valid_video:
                     proofs[path] = record.media
                 if record.cover and cover.resolve() == cover and record.cover_path in storage_path_aliases(cover):
                     proofs[cover] = record.cover
-            removed += _remove_expired(proofs, cutoff, maintenance, proofs=proofs, limit=100 - removed)
-            if removed >= 100:
-                break
-        return removed
+                if valid_video and (not record.cover or cover in proofs):
+                    tracked[record.key] = (path, cover) if record.cover else (path,)
+            removed = _remove_expired(proofs, cutoff, maintenance, proofs=proofs)
+            finish_cleanup({key: tokens[key] for key, paths in tracked.items() if all(map(_confirmed_absent, paths))})
+            return removed
+        return 0
 
 
-def _settled_writers(rows: list[AppSetting]) -> list[WriterIdentity]:
-    writers: list[WriterIdentity] = []
+def _settled_writers(rows: list[AppSetting]) -> list[tuple[str, WriterIdentity]]:
+    writers: list[tuple[str, WriterIdentity]] = []
     terminal = {SessionStatus.STOPPED, SessionStatus.INTERRUPTED, SessionStatus.PAUSED, SessionStatus.ERROR}
     with get_session(operation="writer_cleanup_snapshot") as db:
         for row in rows:
@@ -250,7 +267,7 @@ def _settled_writers(rows: list[AppSetting]) -> list[WriterIdentity]:
                 and session.status in terminal
                 and get_locations(db, sid).source_session_id is None
             ):
-                writers.append(execution.writer)
+                writers.append((row.key, execution.writer))
     return writers
 
 
@@ -288,13 +305,19 @@ def cleanup_writer_locks(maintenance: JobContext | None) -> int:
             return 0
         cutoff = time.time() - settings.raw_retention_days * 86400
         removed = 0
-        for rows in _old_settings(intents.SESSION_PREFIX, cutoff):
-            if maintenance is not None:
-                maintenance.check_cancelled()
-            for writer in _settled_writers(rows):
-                if removed >= 100 or cancellation_requested():
-                    return removed
-                removed += int(_remove_writer(root, writer, cutoff))
+        if maintenance is not None:
+            maintenance.check_cancelled()
+        if cancellation_requested():
+            return 0
+        rows, tokens = cleanup_batch(intents.SESSION_PREFIX, cutoff)
+        completed: dict[str, str] = {}
+        for key, writer in _settled_writers(rows):
+            if removed >= 100 or cancellation_requested():
+                break
+            removed += int(_remove_writer(root, writer, cutoff))
+            if _confirmed_absent(root / Path(writer.path).name):
+                completed[key] = tokens[key]
+        finish_cleanup(completed)
         return removed
 
 

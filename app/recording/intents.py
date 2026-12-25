@@ -12,6 +12,7 @@ from sqlmodel import Session, select
 
 from app.analysis.room_config import merge_room_config
 from app.core.paths import to_storage_relative
+from app.db.cleanup_index import enqueue_cleanup
 from app.db.entities import AppSetting, LiveRoom
 from app.plugins.live_source import SourceRoom
 from app.recording.writer_ownership import WriterIdentity
@@ -83,6 +84,8 @@ def save(db: Session, value: RecordingIntent | RecordingExecution) -> None:
         row.value = value.model_dump_json()
         row.updated_at = datetime.now(UTC)
     db.add(row)
+    if isinstance(value, RecordingExecution) and value.settled and value.finalized:
+        enqueue_cleanup(db, key)
 
 
 def load_intent(db: Session, room_id: int) -> RecordingIntent | None:
