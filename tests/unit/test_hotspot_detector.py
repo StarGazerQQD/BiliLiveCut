@@ -222,6 +222,19 @@ def test_single_strong_audio_modality_survives_available_quiet_danmaku() -> None
     assert drafts[0].evidence_coverage == pytest.approx(0.70)
 
 
+@pytest.mark.parametrize("repeat", [1, 80])
+def test_word_midpoints_exclude_empty_tokens_and_right_edge(repeat: int) -> None:
+    from app.analysis.hotspot_detector import _BucketBuilder, _fill_words
+
+    builders = [_BucketBuilder() for _ in range(10)]
+    words = [
+        {"w": text, "start": at, "end": at} for text, at in [("甲", 0.3), (" ", 0.4), ("乙", 0.25), ("丙", 1.0)]
+    ] * repeat
+    _fill_words(builders, words, 1.0, 0.1)
+    assert [w["w"] for w in builders[2].asr_tokens] == ["甲", "乙"] * repeat
+    assert sum(b.speech_units for b in builders) == 2 * repeat
+
+
 def test_sensevoice_event_is_optional_but_can_trigger_without_asr() -> None:
     buckets = []
     for index in range(10):

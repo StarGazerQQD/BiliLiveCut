@@ -42,6 +42,22 @@ def _peak_rss() -> int:
 
 def _case(name: str, room: int) -> Case:
     rng = random.Random(room)
+    if name == "speech":
+        from app.analysis.hotspot_detector import _BucketBuilder, _fill_words
+
+        words = [{"w": "词", "start": i / 16, "end": (i + 1) / 16} for i in range(8192)]
+
+        def assign() -> list[list[dict[str, object]]]:
+            builders = [_BucketBuilder() for _ in range(256)]
+            _fill_words(builders, words, 512, 2)
+            return [b.asr_tokens for b in builders]
+
+        return assign, [words[i : i + 32] for i in range(0, len(words), 32)]
+    if name == "midpoints":
+        offsets = [rng.random() * 600 for _ in range(8192)]
+        return partial(native.audio_bucket_indices, offsets, 600, 2, 300), speedups_round2.audio_bucket_indices(
+            offsets, 600, 2, 300
+        )
     if name == "whole":
         entries = tuple(("词", i / 10, i / 10 + (i % 7) / 10) for i in range(8192))
         index = native.create_word_index(entries)
@@ -145,7 +161,7 @@ async def measure(name: str, rooms: int, workers: int, count: int) -> dict[str, 
 def main() -> None:
     """每个进程仅运行一个工况，防止上一轮缓存和历史内存峰值影响本次测量。"""
     parser = argparse.ArgumentParser(description=main.__doc__)
-    parser.add_argument("case", choices=("pcm", "keywords", "intervals", "comments", "whole"))
+    parser.add_argument("case", choices=("pcm", "keywords", "intervals", "comments", "whole", "midpoints", "speech"))
     parser.add_argument("--rooms", type=int, default=4)
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--count", type=int, default=1000)
