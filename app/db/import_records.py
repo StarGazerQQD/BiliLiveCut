@@ -12,7 +12,6 @@ from sqlmodel import Session, select
 
 from app.core.recording_storage import RecordingStorage
 from app.db.entities import AppSetting, Danmaku, LiveRoom
-from app.db.session import get_session
 
 IMPORT_PREFIX = "recording_import:"
 STAGING_PREFIX = "import_staging:v1:"
@@ -77,6 +76,9 @@ def get_import(import_id: str, db: Session | None = None) -> ImportRecord:
     if len(import_id) != 32 or any(char not in "0123456789abcdef" for char in import_id):
         raise ValueError("导入编号无效")
     if db is None:
+        # 离线检索和评测只引用可见性条件，不应初始化应用引擎及目录。
+        from app.db.session import get_session
+
         with get_session() as connection:
             return get_import(import_id, connection)
     row = db.get(AppSetting, IMPORT_PREFIX + import_id)
