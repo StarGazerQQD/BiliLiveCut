@@ -1440,7 +1440,8 @@ def _supervise_service(command: list[str], *, env: dict[str, str], cwd: str, sto
                 if relay.is_alive():
                     raise RuntimeError("服务输出转发线程未退出")
         code = process.returncode
-        if code == MANUAL_STOP_FAILED_EXIT:
+        # 外层健康检查超时也会关闭 stdin，仍应由本层按故障预算恢复。
+        if code == MANUAL_STOP_FAILED_EXIT and not health_failed:
             print("[ERROR] 人工关闭期间后台收尾失败，已停止自动恢复，请检查服务日志。")
             return 1
         if manual_stop or stop.requested:

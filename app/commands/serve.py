@@ -438,14 +438,12 @@ def _console_generation(
     previous_signals = {number: signal.getsignal(number) for number in shutdown_signals}
     closing = False
     force_exit = False
-    stop_signal_received = False
     health_failed = False
     frontend_bind_failed = False
     process_options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
 
     def terminate(_number: int, _frame: FrameType | None) -> None:
-        nonlocal force_exit, stop_signal_received
-        stop_signal_received = True
+        nonlocal force_exit
         parent_stopped.set()
         if closing:
             force_exit = True
@@ -595,7 +593,11 @@ def _console_generation(
                     code = backend_code if not backend_forced and backend_code is not None and backend_code > 0 else 1
                     if frontend_bind_failed:
                         code = SERVICE_BIND_FAILED_EXIT
-                    if stop_signal_received and os.environ.get(RESTART_OWNER_ENV) == "launcher":
+                    elif (
+                        parent_stopped.is_set()
+                        and not health_failed
+                        and os.environ.get(RESTART_OWNER_ENV) == "launcher"
+                    ):
                         code = MANUAL_STOP_FAILED_EXIT
                     raise click.exceptions.Exit(code)
         finally:
