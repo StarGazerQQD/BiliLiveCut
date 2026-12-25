@@ -228,6 +228,7 @@ def full_text_precision(
     end: float | None,
     *,
     decoded_words: object | None = None,
+    word_cache: TranscriptWindowCache | None = None,
 ) -> Literal["word", "sentence", "segment", "unknown"]:
     """按完整正文实际覆盖的最低精度分级；局部有词时间不代表整段精确。"""
     if not text.strip():
@@ -239,6 +240,7 @@ def full_text_precision(
         end_s=end if end is not None else float_info.max,
         duration_s=end or 0.0,
         decoded_words=decoded_words,
+        word_cache=word_cache,
         sentences=sentences,
         whole_words_only=True,
     )

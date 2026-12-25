@@ -45,6 +45,18 @@ def test_whole_words_preserve_original_order_and_touching_duplicates() -> None:
         assert [w["w"] for w in result.words] == ["1", "3", "4"]
 
 
+def test_full_text_precision_shares_the_original_timeline_with_evidence() -> None:
+    from app.analysis.transcript_windows import TranscriptWindowCache, full_text_precision
+
+    raw = json.dumps([{"w": "甲", "start": 0, "end": 1}, {"w": "乙", "start": 1, "end": 3}])
+    cache = TranscriptWindowCache()
+    assert full_text_precision("甲", raw, [], 0, 2, word_cache=cache) == "word"
+    assert cache.get(raw).timeline.overlap(0, 2) == [0, 1]
+    assert cache.get(raw).timeline.whole_words(0, 2) == [0]
+    with pytest.raises(ValueError, match="不能与 JSON"):
+        full_text_precision("甲", None, [], 0, 2, word_cache=cache, decoded_words=[])
+
+
 def test_surrogates_keep_receipt_identity_and_review_row_order() -> None:
     from app.accelerators.dispatcher import archive_receipts, review_second_runs
 
