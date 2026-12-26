@@ -1597,12 +1597,12 @@ def _json_object(raw: object) -> dict[str, Any]:
 
 
 def _get_or_create_candidate(
-    db,
+    db: Session,
     dedup_hash: str,
     session_id: int,
-    peak_ts,
-    start_ts,
-    end_ts,
+    peak_ts: datetime,
+    start_ts: datetime,
+    end_ts: datetime,
     rule_score: float,
     llm_score: float,
     highlight_score: float,
@@ -1634,9 +1634,9 @@ def _get_or_create_candidate(
     # 2) 不存在 → 尝试插入 (在 savepoint 中)
     candidate = HighlightCandidate(
         session_id=session_id,
-        peak_ts=peak_ts,
-        start_ts=start_ts,
-        end_ts=end_ts,
+        peak_ts=_candidate_utc(peak_ts),
+        start_ts=_candidate_utc(start_ts),
+        end_ts=_candidate_utc(end_ts),
         rule_score=rule_score,
         llm_score=llm_score,
         highlight_score=highlight_score,
@@ -1662,24 +1662,22 @@ def _get_or_create_candidate(
         )
         return candidate
     except _IntegrityError:
-        # 并发冲突 — 回滚 savepoint, 查询对方创建的记录
+        existing = db.exec(select(HighlightCandidate).where(HighlightCandidate.dedup_hash == dedup_hash)).first()
+        if existing is None:
+            raise
         _logger.info(
             "candidate_conflict_resolved: dedup_hash=%s (并发创建, 复用已有)",
             dedup_hash[:16],
         )
-        existing = db.exec(select(HighlightCandidate).where(HighlightCandidate.dedup_hash == dedup_hash)).first()
-        if existing is not None:
-            return existing
-        # 极端情况: 冲突后仍查不到 (不可能, 但做防御)
-        raise AssertionError(f"IntegrityError on dedup_hash={dedup_hash[:16]} but existing record not found") from None
+        return existing
 
 
 def _get_or_create_event(
-    db,
+    db: Session,
     candidate_id: int,
     session_id: int,
-    raw_start_ts,
-    raw_end_ts,
+    raw_start_ts: datetime | None,
+    raw_end_ts: datetime | None,
     rule_score: float,
     llm_score: float,
     highlight_score: float,
@@ -1717,8 +1715,8 @@ def _get_or_create_event(
         candidate_id=candidate_id,
         session_id=session_id,
         segment_id=segment_id,
-        raw_start_ts=raw_start_ts,
-        raw_end_ts=raw_end_ts,
+        raw_start_ts=_candidate_utc(raw_start_ts) if raw_start_ts is not None else None,
+        raw_end_ts=_candidate_utc(raw_end_ts) if raw_end_ts is not None else None,
         rule_score=rule_score,
         llm_score=llm_score,
         highlight_score=highlight_score,

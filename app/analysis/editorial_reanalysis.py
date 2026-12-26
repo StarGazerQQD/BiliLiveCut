@@ -176,7 +176,12 @@ def _merge_machine_features(previous: str | None, current: str) -> str:
 
 def _persist_candidate(db: Session, target: ReanalysisTarget, payload: dict[str, Any]) -> HighlightCandidate | None:
     from app.analysis.scoring_config import get_scoring_config
-    from app.pipeline.workers.analyze import _draft_clusters_existing, _get_or_create_candidate, _get_or_create_event
+    from app.pipeline.workers.analyze import (
+        _candidate_utc,
+        _draft_clusters_existing,
+        _get_or_create_candidate,
+        _get_or_create_event,
+    )
 
     candidate = db.get(HighlightCandidate, target.candidate_id) if target.candidate_id is not None else None
     if target.candidate_id is not None and candidate is None:
@@ -195,12 +200,12 @@ def _persist_candidate(db: Session, target: ReanalysisTarget, payload: dict[str,
     ):
         # 计算期间产生的同业务键记录不属于本次快照，不能借幂等插入覆盖它。
         return None
-    if isinstance(payload["start_ts"], str):
-        payload = dict(payload)
-        for key in ("start_ts", "end_ts", "peak_ts"):
-            payload[key] = datetime.fromisoformat(payload[key])
+    payload = dict(payload)
+    for key in ("start_ts", "end_ts", "peak_ts"):
+        value = payload[key]
+        payload[key] = _candidate_utc(datetime.fromisoformat(value) if isinstance(value, str) else value)
     if candidate is not None:
-        payload = dict(payload, dedup_hash=candidate.dedup_hash)
+        payload["dedup_hash"] = candidate.dedup_hash
     cfg = get_scoring_config()
     if selected and _draft_clusters_existing(
         db, payload, dedup_hash=payload["dedup_hash"], cooldown_s=cfg.cooldown_s, iou_threshold=cfg.iou_threshold
