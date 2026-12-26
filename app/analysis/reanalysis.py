@@ -70,6 +70,7 @@ def queue_session_reanalysis(
     reason: str,
     retranscribe: bool = False,
     retry_refinement: bool = False,
+    explicit: bool = False,
 ) -> ReanalysisResult:
     """重新排队一场直播的安全分段，同时保留所有人工成果。
 
@@ -119,7 +120,9 @@ def queue_session_reanalysis(
                     session_id=session_id,
                     pipeline_key=make_pipeline_key(segment.id),
                 )
-            _reset_task(db, task, reason=reason, rerun_asr=needs_asr, refinement_only=refinement_only)
+            _reset_task(
+                db, task, reason=reason, rerun_asr=needs_asr, refinement_only=refinement_only, explicit=explicit
+            )
             if needs_asr:
                 if rerun_asr and transcript is not None:
                     from app.analysis.source_history import withdraw_transcript
@@ -223,14 +226,17 @@ def process_pending_session_reanalyses(*, limit: int = 4) -> list[ReanalysisResu
             _delete_pending_request(key, raw_payload)
             logger.warning("已清理无效的场次重分析请求 key={}", key)
             continue
-        if _session_analysis_unsettled(session_id, explicit=bool(payload.get("retry_refinement"))):
+        # 现有请求只有显式操作会授予整理补做权限，合并请求时也保留该授权。
+        explicit = payload.get("retry_refinement") is True
+        if _session_analysis_unsettled(session_id, explicit=explicit):
             continue
         try:
             result = queue_session_reanalysis(
                 session_id,
                 reason=str(payload.get("reason") or "session_finalized"),
                 retranscribe=bool(payload.get("retranscribe", False)),
-                retry_refinement=bool(payload.get("retry_refinement", False)),
+                retry_refinement=explicit,
+                explicit=explicit,
             )
         except ValueError as exc:
             _delete_pending_request(key, raw_payload)
@@ -275,7 +281,15 @@ def detach_hotspot_candidate(db: Session, candidate_id: int | None) -> None:
     db.flush()
 
 
-def _reset_task(db: Session, task: SegmentTask, *, reason: str, rerun_asr: bool, refinement_only: bool = False) -> None:
+def _reset_task(
+    db: Session,
+    task: SegmentTask,
+    *,
+    reason: str,
+    rerun_asr: bool,
+    refinement_only: bool = False,
+    explicit: bool = False,
+) -> None:
     """把非活跃任务重置到转写或分析队列。"""
     target = TaskStatus.QUEUED_FOR_TRANS if rerun_asr or refinement_only else TaskStatus.QUEUED_FOR_ANALYSIS
     task.stage = target
@@ -300,6 +314,7 @@ def _reset_task(db: Session, task: SegmentTask, *, reason: str, rerun_asr: bool,
             "reanalysis": {
                 "reason": reason[:200],
                 "analysis_version": TIMELINE_ANALYSIS_VERSION,
+                "explicit": explicit,
                 "retranscribe": rerun_asr,
                 "refinement_only": refinement_only,
                 "preserve_identity": True,
@@ -352,13 +367,22 @@ def _session_analysis_unsettled(session_id: int, *, explicit: bool = False) -> b
     with get_session() as db:
         if terminal_settlement_pending(db, session_id):
             return True
-        # 人工请求可接管旧版误建且未领取的纯录制登记。
-        allow_recorded = explicit and pipeline_disabled(db, session_id)
+        # 自动分析关闭时，未被领取的登记和已提交的转写无法自行推进，允许明确的新请求接管。
+        take_over = False
+        if explicit:
+            from app.db.entities import LiveRoom, RecordingSession
+            from app.recording.intents import session_automation
+
+            recording = db.get(RecordingSession, session_id)
+            room = db.get(LiveRoom, recording.room_id) if recording and recording.room_id else None
+            take_over = pipeline_disabled(db, session_id) or (
+                room is not None and not session_automation(db, session_id, room)[0]
+            )
         tasks = db.exec(select(SegmentTask).where(SegmentTask.session_id == session_id)).all()
     for task in tasks:
         if task.claimed_by is not None or task.lease_token is not None:
             return True
-        if allow_recorded and task.stage == TaskStatus.RECORDED:
+        if take_over and task.stage in {TaskStatus.RECORDED, TaskStatus.TRANSCRIBED}:
             continue
         if task.stage in _UNSETTLED_ANALYSIS_STAGES:
             return True

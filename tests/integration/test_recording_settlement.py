@@ -273,8 +273,11 @@ async def test_periodic_settlement_respects_persisted_no_pipeline_policy(
     from app.analysis.reanalysis import request_session_reanalysis
     from app.analysis.session_summary import compensate_session_summaries
     from app.db.entities import SegmentTask, TaskStatus
-    from app.pipeline.scheduler import advance_recorded
+    from app.pipeline.claiming import pop_and_claim
+    from app.pipeline.lease import TaskLease
+    from app.pipeline.scheduler import advance_recorded, advance_transcribed
     from app.pipeline.stale_recovery import recover_orphans
+    from app.pipeline.workers.transcribe import commit_transcript
 
     room_id, session_id, _, writer = await seed_execution()
     writer.close()
@@ -306,6 +309,15 @@ async def test_periodic_settlement_respects_persisted_no_pipeline_policy(
     with get_session() as db:
         assert db.exec(select(SegmentTask.stage)).one() == TaskStatus.QUEUED_FOR_TRANS
         assert db.get(AppSetting, f"session_timeline_summary_request:{session_id}") is not None
+    claim = pop_and_claim(TaskStatus.QUEUED_FOR_TRANS)
+    assert claim is not None
+    lease = TaskLease(claim.id, claim.claimed_by, claim.lease_token, TaskStatus.TRANSCRIBING)
+    commit_transcript(lease, {"segment_id": claim.segment_id, "final_text": "本次手动分析"}, 1)
+    advance_transcribed()
+    with get_session() as db:
+        assert db.get(SegmentTask, claim.id).stage == TaskStatus.QUEUED_FOR_ANALYSIS
+        assert intents.pipeline_disabled(db, session_id)
+    assert not request_session_reanalysis(session_id, reason="session_finalized")
 
 
 async def test_danmaku_journal_failure_does_not_block_video_finalization(

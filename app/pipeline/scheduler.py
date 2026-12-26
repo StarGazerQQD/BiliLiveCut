@@ -47,7 +47,7 @@ from app.pipeline.stage_result import (
     requeue_interrupted,
 )
 from app.pipeline.stale_recovery import resume_stage
-from app.pipeline.task_context import update_event_first_context
+from app.pipeline.task_context import load_task_context, update_event_first_context
 from app.pipeline.workers import (
     run_analyze,
     run_publish,
@@ -158,8 +158,10 @@ def advance_transcribed() -> None:
         for task in tasks:
             cfg = room_cfg_from_task(task, db)
             if not cfg.get("auto_analyze", False):
-                waiting["auto_analyze=off"] += 1
-                continue
+                reanalysis = load_task_context(task.context_json).get("reanalysis")
+                if not isinstance(reanalysis, dict) or reanalysis.get("explicit") is not True:
+                    waiting["auto_analyze=off"] += 1
+                    continue
             if not _analysis_lookahead_ready(db, task):
                 waiting["lookahead"] += 1
                 continue
