@@ -38,6 +38,18 @@ export function ReviewPage() {
   return <ReviewEditor key={params.id} />;
 }
 
+function presetReasons(decision: unknown) {
+  if (["not_exciting", "rejected"].includes(String(decision)))
+    return ["纯读答谢", "挂机背景音乐", "片段过碎，缺少上下文"];
+  if (
+    ["approved_solo", "approved_collection", "in_collection"].includes(
+      String(decision),
+    )
+  )
+    return ["铺垫和结尾完整", "互动清晰", "讲解完整"];
+  return [];
+}
+
 function ReviewEditor() {
   const { id = "" } = useParams();
   const path = `/review/api/${id}`;
@@ -489,7 +501,19 @@ function ReviewEditor() {
                   value={draft.value.decision}
                   disabled={disabled}
                   onChange={(next) =>
-                    draft.update({ ...draft.value, decision: next })
+                    draft.update({
+                      ...draft.value,
+                      decision: next,
+                      reason:
+                        presetReasons(draft.value.decision).includes(
+                          String(draft.value.reason),
+                        ) &&
+                        !presetReasons(next).includes(
+                          String(draft.value.reason),
+                        )
+                          ? ""
+                          : draft.value.reason,
+                    })
                   }
                 />
                 <FormField
@@ -503,12 +527,31 @@ function ReviewEditor() {
                     draft.update({ ...draft.value, goal: next })
                   }
                 />
+                <div className="flex flex-wrap gap-1">
+                  {presetReasons(draft.value.decision).map((value) => (
+                    <Button
+                      type="button"
+                      key={value}
+                      size="sm"
+                      variant={
+                        draft.value.reason === value ? "default" : "outline"
+                      }
+                      disabled={disabled}
+                      onClick={() =>
+                        draft.update({ ...draft.value, reason: value })
+                      }
+                    >
+                      {value}
+                    </Button>
+                  ))}
+                </div>
                 <FormField
                   field={{
                     name: "reason",
                     label: "审核备注",
                     type: "textarea",
-                    description: "可先保存草稿，领取到期后需重新领取。",
+                    description:
+                      "可先保存草稿。开启本地审片反馈后，提交固定原因或调整边界会生成待确认的房间反馈。",
                   }}
                   value={draft.value.reason}
                   disabled={disabled}

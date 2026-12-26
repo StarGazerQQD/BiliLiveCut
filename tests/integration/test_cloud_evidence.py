@@ -61,6 +61,73 @@ def _candidate(root: Path, uid: str, public: int) -> CloudCandidate:
         return CloudCandidate(session.id, origin.timestamp(), 1, 2, 1.256, segment.id, None, "聊到星杯")
 
 
+def test_room_feedback_requires_permission_and_stops_after_withdrawal(
+    temp_db: None, tmp_path: Path, transport: Transport
+) -> None:
+    from app.models.configuration import save_model_configuration
+    from app.publishing.copywriter import _llm_copy
+
+    item = replace(_candidate(tmp_path, "123", 1001), allow_feedback=True)
+    with get_session() as db:
+        scope = scope_for(db, "room", item.session, "")
+        entry = create_entry(
+            db, scope, Statement(topic="文案风格", category="feedback", body="保留问答铺垫"), [], actor="人工审核员"
+        )
+        decide(db, entry.entry, 1, "confirm", "人工审核员")
+        create_entry(
+            db, scope, Statement(topic="审片反例", category="feedback", body="尚未确认的反馈"), [], actor="用户"
+        )
+    config = catalog(routes=2)
+    config.routes[1].capability = "copywriting"
+    save_model_configuration(config)
+    save_configuration(ConfigurationChange(values={"editorial_cloud_knowledge_enabled": True}))
+    requests = transport([(200, response()) for _ in range(5)])
+    call(llm.new_editorial_budget(), cloud_candidate=item)
+    save_configuration(ConfigurationChange(values={"editorial_room_feedback_enabled": True}))
+    call(llm.new_editorial_budget(), cloud_candidate=item)
+    call(llm.new_editorial_budget(), cloud_candidate=replace(item, allow_knowledge=False))
+    _llm_copy("问答", "片段", feedback_session=item.session)
+    with get_session() as db:
+        decide(db, entry.entry, 2, "withdraw", "管理员")
+    _llm_copy("问答", "片段", feedback_session=item.session)
+    wires = [json.dumps(json.loads(request.content)["messages"], ensure_ascii=False) for request in requests]
+    assert ["保留问答铺垫" in wire for wire in wires] == [False, True, False, True, False]
+    assert all("尚未确认的反馈" not in wire and "人工审核员" not in wire for wire in wires)
+
+
+def test_empty_text_retry_reloads_room_feedback(temp_db: None, tmp_path: Path, transport: Transport) -> None:
+    from app.analysis._review_preferences import copy_examples
+    from app.models.configuration import save_model_configuration
+
+    item = _candidate(tmp_path, "001", 301)
+    with get_session() as db:
+        entry = create_entry(
+            db,
+            scope_for(db, "room", item.session, ""),
+            Statement(topic="风格", body="少用网络梗", category="feedback"),
+            [],
+            actor="admin",
+        )
+        decide(db, entry.entry, 1, "confirm", "admin")
+    config = catalog()
+    config.routes[0].capability = "copywriting"
+    save_model_configuration(config)
+    save_configuration(ConfigurationChange(values={"editorial_room_feedback_enabled": True}))
+    requests = transport([(200, response("")), (200, response("已生成"))])
+
+    def context() -> str:
+        if requests:
+            with get_session() as db:
+                decide(db, entry.entry, 2, "withdraw", "admin")
+        return copy_examples(item.session)
+
+    assert llm.call_text("成片文案", capability="copywriting", private_context=context) == "已生成"
+    assert ["少用网络梗" in json.dumps(json.loads(request.content), ensure_ascii=False) for request in requests] == [
+        True,
+        False,
+    ]
+
+
 def test_real_frame_timing_and_opt_in_scoped_knowledge_in_wire_request(
     temp_db: None, tmp_path: Path, transport: Transport
 ) -> None:

@@ -16,6 +16,7 @@ from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import select as _sql_select
 
+from app.analysis._review_preferences import remember, undo_feedback
 from app.analysis.editorial_samples import SampleSplit, split_for
 from app.analysis.model_outputs import ModelOutput, read_outputs
 from app.analysis.timeline import datetime_epoch
@@ -33,6 +34,7 @@ from app.web.contracts import (
     WaveformResponse,
 )
 from app.web.media_response import MediaFileResponse
+from app.web.services._review_triage import queue_rows, signals, suggestions, triage_revision
 
 if TYPE_CHECKING:
     from sqlmodel import Session
@@ -104,11 +106,13 @@ def _review_hotspot(db: Session, candidate: HighlightCandidate) -> HotspotEvent 
     from app.db.entities import HotspotEvent, HotspotStatus
 
     return db.exec(
-        _sql_select(HotspotEvent).where(
+        _sql_select(HotspotEvent)
+        .where(
             HotspotEvent.session_id == candidate.session_id,
             HotspotEvent.candidate_id == candidate.id,
             HotspotEvent.status.in_([HotspotStatus.PROVISIONAL, HotspotStatus.ENRICHING, HotspotStatus.CONFIRMED]),
         )
+        .order_by(HotspotEvent.id)
     ).first()
 
 
@@ -295,6 +299,7 @@ def get_review_queue(
     mine: bool = False,
     limit: int = 100,
     offset: int = 0,
+    triage: Literal["none", "advice", "topic", "confidence", "low"] = "none",
 ) -> dict:
     """返回可领取、审核中或已完成的候选队列。"""
     from datetime import UTC, datetime
@@ -324,7 +329,9 @@ def get_review_queue(
             .order_by(HighlightCandidate.created_at.asc(), HighlightCandidate.id.asc())
             .execution_options(yield_per=500)
         )
-        for candidate, event in rows:
+        splits: dict[int, SampleSplit | None] = {}
+        grouped = triage != "none"
+        for candidate, event, hotspot, topic in queue_rows(db, rows, grouped=grouped):
             claim = claim_state(event, now=now)
             reviewed = event.review_status != ReviewStatus.PENDING
             category = "reviewed" if reviewed else ("claimed" if claim["active"] else "pending")
@@ -333,13 +340,32 @@ def get_review_queue(
                 continue
             if mine and claim["claimed_by"] != actor:
                 continue
-            total += 1
-            if total <= safe_offset or len(items) >= safe_limit:
+            if not grouped:
+                total += 1
+            if not grouped and (total <= safe_offset or len(items) >= safe_limit):
                 continue
-            split = split_for(db, candidate.session_id)
+            if candidate.session_id not in splits:
+                splits[candidate.session_id] = split_for(db, candidate.session_id)
+            split = splits[candidate.session_id]
             blinded = _model_is_blinded(role, split, event)
+            indicators = {}
+            if grouped and not blinded:
+                indicators = signals(candidate, event, hotspot)
+                if topic:
+                    indicators.update(topic_id=topic[0], topic_title=topic[1])
+                if split == "holdout" or role != "admin":
+                    indicators["eligible"] = False
+                if triage == "low" and indicators["eligible"]:
+                    revision = triage_revision(db, candidate, event, hotspot)
+                    indicators["eligible"] = revision is not None
+                    indicators["triage_revision"] = revision
+            if triage == "low" and not indicators.get("eligible"):
+                continue
             items.append(
                 {
+                    **indicators,
+                    "preview_start": (event.adjusted_start_ts or candidate.start_ts).isoformat(),
+                    "preview_end": (event.adjusted_end_ts or candidate.end_ts).isoformat(),
                     "id": candidate.id,
                     "session_id": candidate.session_id,
                     "start_ts": candidate.start_ts.isoformat(),
@@ -353,9 +379,21 @@ def get_review_queue(
                     "sample_split": split,
                 }
             )
+        if grouped:
+            total = len(items)
+            key = {"advice": "advice", "topic": "topic_id", "confidence": "bucket", "low": "bucket"}[triage]
+            items.sort(
+                key=lambda row: (row.get(key) is None, row.get(key), row["session_id"], row["preview_start"], row["id"])
+            )
+            items = items[safe_offset : safe_offset + safe_limit]
         sources = source_identities_for_sessions(db, (item["session_id"] for item in items))
+        room_notes: dict[int, list[str]] = {}
         for item in items:
             item.update(sources.get(item["session_id"], unknown_source_identity()))
+            room = item.get("room_db_id")
+            if grouped and role == "admin" and room is not None and room not in room_notes:
+                room_notes[room] = suggestions(db, room)
+                item["suggestions"] = room_notes[room]
     return {
         "items": items,
         "counts": counts,
@@ -762,6 +800,8 @@ def undo_review_action(candidate_id: int, request: Request) -> dict:
         event = _require_event(db, candidate)
         require_edit_claim(event, actor, role)
         snapshot = pop_history(db, event)
+        if "feedback_entry" in snapshot:
+            undo_feedback(db, snapshot["feedback_entry"], actor, snapshot["actor"])
         event.adjusted_start_ts = _parse_saved_datetime(snapshot["adjusted_start_ts"])
         event.adjusted_end_ts = _parse_saved_datetime(snapshot["adjusted_end_ts"])
         event.review_status = str(snapshot["review_status"])
@@ -867,7 +907,14 @@ def adjust_boundary(
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        push_history(db, event, c, action="adjust_boundary", actor=actor)
+        push_history(
+            db,
+            event,
+            c,
+            action="adjust_boundary",
+            actor=actor,
+            feedback_entry=remember(db, c, event, actor, adjust=(payload.side, payload.adjust_s)),
+        )
         event.adjusted_start_ts = proposed_start
         event.adjusted_end_ts = proposed_end
         from app.db.entities import ReviewStatus
@@ -940,7 +987,7 @@ async def submit_review(
 
 @media_reference_scope()
 def _submit_review_sync(
-    candidate_id: int, request: Request, payload: ReviewSubmitRequest
+    candidate_id: int, request: Request, payload: ReviewSubmitRequest, *, expected_triage: str | None = None
 ) -> tuple[str, str | None, str | None, str]:
     """提交审核决断(细粒度), V0.1.12.8: 消除双写, 统一走 approve_event_and_task。
 
@@ -1002,12 +1049,23 @@ def _submit_review_sync(
         event = _require_event(db, c)
         require_edit_claim(event, actor, role)
         task = _latest_task(db, candidate_id)
+        if expected_triage is not None:
+            if role != "admin" or decision != ReviewStatus.REJECTED:
+                raise HTTPException(403, "仅管理员可以批量驳回低置信候选")
+            hotspot = _review_hotspot(db, c)
+            if (
+                split_for(db, c.session_id) == "holdout"
+                or not signals(c, event, hotspot)["eligible"]
+                or expected_triage != triage_revision(db, c, event, hotspot)
+            ):
+                raise HTTPException(409, "候选状态或模型证据已变化，请刷新分流列表")
         push_history(
             db,
             event,
             c,
             action="submit_review",
             actor=actor,
+            feedback_entry=remember(db, c, event, actor, decision=decision, reason=reason),
         )
 
         if is_positive:
@@ -1200,7 +1258,7 @@ def _prepare_rerender(candidate_id: int, request: Request) -> tuple[int, datetim
 
 
 @review_router.get("/api/{candidate_id}/preview")
-def get_review_preview(candidate_id: int) -> MediaFileResponse:
+def get_review_preview(candidate_id: int, peak: bool = False) -> MediaFileResponse:
     """返回候选的按需渲染预览，不要求候选已批准或已出片。"""
     from app.db.entities import HighlightCandidate
     from app.db.session import get_session
@@ -1212,6 +1270,13 @@ def get_review_preview(candidate_id: int) -> MediaFileResponse:
         event = _require_event(db, candidate)
         start_ts = event.adjusted_start_ts or candidate.start_ts
         end_ts = event.adjusted_end_ts or candidate.end_ts
+        if peak:
+            from datetime import timedelta
+
+            start_ts = max(start_ts, candidate.peak_ts - timedelta(seconds=8))
+            end_ts = min(end_ts, candidate.peak_ts + timedelta(seconds=8))
+            if (end_ts - start_ts).total_seconds() < 2:
+                raise HTTPException(422, "峰值窗口与当前片段的交集不足 2 秒")
 
     from loguru import logger
 

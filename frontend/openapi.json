@@ -673,6 +673,7 @@
             "enum": [
               "approve",
               "reject",
+              "reject_low",
               "publish",
               "delete"
             ],
@@ -709,6 +710,14 @@
               }
             ],
             "title": "Reason"
+          },
+          "triage_revisions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "maxProperties": 200,
+            "title": "Triage Revisions",
+            "type": "object"
           }
         },
         "required": [
@@ -9035,6 +9044,11 @@
             ],
             "title": "Action",
             "type": "string"
+          },
+          "adjacent_only": {
+            "default": false,
+            "title": "Adjacent Only",
+            "type": "boolean"
           },
           "cut_s": {
             "anyOf": [
@@ -20947,6 +20961,23 @@
               "title": "Offset",
               "type": "integer"
             }
+          },
+          {
+            "in": "query",
+            "name": "triage",
+            "required": false,
+            "schema": {
+              "default": "none",
+              "enum": [
+                "none",
+                "advice",
+                "topic",
+                "confidence",
+                "low"
+              ],
+              "title": "Triage",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -21261,6 +21292,16 @@
             "schema": {
               "title": "Candidate Id",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "peak",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Peak",
+              "type": "boolean"
             }
           }
         ],

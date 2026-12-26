@@ -216,6 +216,7 @@ def push_history(
     *,
     action: str,
     actor: str,
+    feedback_entry: str | None = None,
 ) -> None:
     """在修改前保存可撤销快照。
 
@@ -247,6 +248,8 @@ def push_history(
         "task_states": [_task_state(task) for task in tasks],
         "clip_statuses": [{"id": clip.id, "status": clip.status} for clip in clips if clip.id is not None],
     }
+    if feedback_entry is not None:
+        snapshot["feedback_entry"] = feedback_entry
     _validate_history_snapshot(snapshot)
     history.append(snapshot)
     data["history"] = history[-MAX_HISTORY:]
@@ -408,8 +411,12 @@ def _validate_workflow(value: object) -> None:
 
 def _validate_history_snapshot(snapshot: object) -> None:
     """校验当前审核撤销快照的完整字段与类型。"""
-    if not isinstance(snapshot, dict) or set(snapshot) - {"subtitle_version"} != _HISTORY_FIELDS:
+    if not isinstance(snapshot, dict) or set(snapshot) - {"subtitle_version", "feedback_entry"} != _HISTORY_FIELDS:
         raise ValueError("审核历史快照字段不符合当前格式")
+    if "feedback_entry" in snapshot:
+        entry = snapshot["feedback_entry"]
+        if not isinstance(entry, str) or len(entry) != 32 or any(c not in "0123456789abcdef" for c in entry):
+            raise ValueError("审核反馈编号无效")
     version = snapshot.get("subtitle_version")
     if version is not None and (isinstance(version, bool) or not isinstance(version, int) or version < 0):
         raise ValueError("审批字幕版本必须是非负整数或 null")

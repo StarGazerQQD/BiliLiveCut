@@ -294,7 +294,7 @@ def explain(
         on_final_output=receipts.append,
         max_tokens=max_tokens,
         repair_scope=canonical_hash([EXPLANATION_POLICY_VERSION, "explanation", references.payload(), schema]),
-        cloud_candidate=CloudCandidate.from_source(source),
+        cloud_candidate=CloudCandidate.from_source(source, feedback=False),
         search_query=" ".join(text for item in wire_source.evidence for text in item.excerpts),
     )
     if generated.value is None:

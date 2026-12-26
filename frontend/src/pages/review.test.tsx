@@ -4,9 +4,95 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { refreshAuth } from "@/api/auth";
-import { ReviewPage } from "./review";
+import { ReviewPage, ReviewQueuePage } from "./review";
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("分流试听跳过输入框，列表更新关闭旧确认框，快速驳回携带本次证据版本", async () => {
+  let revision = "a";
+  const fetcher = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === "/auth/status")
+      return Response.json({
+        enabled: true,
+        authenticated: true,
+        username: "admin",
+        role: "admin",
+      });
+    if (init?.method === "POST")
+      return Response.json({ success: [], failed: [] });
+    return Response.json({
+      items: [1, 2].map((id) => ({
+        id,
+        session_id: 1,
+        eligible: true,
+        advice: "needs_review",
+        bucket: "low",
+        confidence: 0.2,
+        triage_revision: revision + id,
+      })),
+      total: 2,
+    });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  await refreshAuth();
+  const cache = new QueryClient();
+  const pause = vi
+    .spyOn(HTMLMediaElement.prototype, "pause")
+    .mockImplementation(() => {});
+  const load = vi
+    .spyOn(HTMLMediaElement.prototype, "load")
+    .mockImplementation(() => {});
+  const view = render(
+    <QueryClientProvider client={cache}>
+      <MemoryRouter initialEntries={["/review?triage=low"]}>
+        <ReviewQueuePage />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  try {
+    const start = await screen.findByText("驳回本页低置信候选");
+    await userEvent.keyboard("j");
+    expect(screen.getByLabelText("峰值试听").getAttribute("src")).toContain(
+      "/1/preview?peak=true",
+    );
+    await userEvent.keyboard("j");
+    expect(pause).toHaveBeenCalled();
+    expect(screen.getByLabelText("峰值试听").getAttribute("src")).toContain(
+      "/2/preview?",
+    );
+    await userEvent.click(screen.getByLabelText("选择候选 1"));
+    await userEvent.type(screen.getByLabelText("编辑目标"), "k");
+    expect(screen.getByLabelText("峰值试听").getAttribute("src")).toContain(
+      "/2/preview?",
+    );
+    await userEvent.click(start);
+    expect(await screen.findByText("确认操作")).toBeInTheDocument();
+    revision = "b";
+    await cache.invalidateQueries();
+    await waitFor(() => expect(screen.queryByText("确认操作")).toBeNull());
+    await userEvent.click(screen.getByText("驳回本页低置信候选"));
+    await userEvent.click(await screen.findByText("确认操作"));
+    await waitFor(() =>
+      expect(
+        fetcher.mock.calls.find(([path]) => path === "/api/candidates/batch"),
+      ).toBeTruthy(),
+    );
+    const sent = fetcher.mock.calls.find(
+      ([path]) => path === "/api/candidates/batch",
+    );
+    expect(JSON.parse(String(sent?.[1]?.body))).toEqual({
+      action: "reject_low",
+      candidate_ids: [1, 2],
+      triage_revisions: { 1: "b1", 2: "b2" },
+      goal: "k",
+    });
+  } finally {
+    view.unmount();
+    cache.clear();
+    pause.mockRestore();
+    load.mockRestore();
+  }
+});
 
 async function editor() {
   const start = "2026-01-01T00:00:10+00:00";

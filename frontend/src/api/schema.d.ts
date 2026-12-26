@@ -3472,13 +3472,17 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "approve" | "reject" | "publish" | "delete";
+            action: "approve" | "reject" | "reject_low" | "publish" | "delete";
             /** Candidate Ids */
             candidate_ids: number[];
             /** Goal */
             goal?: string | null;
             /** Reason */
             reason?: string | null;
+            /** Triage Revisions */
+            triage_revisions?: {
+                [key: string]: string;
+            };
         };
         /** Body_import_ass_file_api_templates_import_ass_post */
         Body_import_ass_file_api_templates_import_ass_post: {
@@ -6776,6 +6780,11 @@ export interface components {
              * @enum {string}
              */
             action: "add" | "split" | "merge";
+            /**
+             * Adjacent Only
+             * @default false
+             */
+            adjacent_only: boolean;
             /** Cut S */
             cut_s?: number | null;
             /** End S */
@@ -13136,6 +13145,7 @@ export interface operations {
                 mine?: boolean;
                 limit?: number;
                 offset?: number;
+                triage?: "none" | "advice" | "topic" | "confidence" | "low";
             };
             header?: never;
             path?: never;
@@ -13335,7 +13345,9 @@ export interface operations {
     };
     get_review_preview_review_api__candidate_id__preview_get: {
         parameters: {
-            query?: never;
+            query?: {
+                peak?: boolean;
+            };
             header?: never;
             path: {
                 candidate_id: number;

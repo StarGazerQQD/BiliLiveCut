@@ -88,6 +88,8 @@ LABELS: dict[str, str] = {
     "editorial_goal": "推荐时的编辑目标（综合、讲解、故事、互动）",
     "editorial_cloud_frames_enabled": "允许向支持视觉的分析路由发送候选原片画面",
     "editorial_cloud_knowledge_enabled": "允许向分析路由发送本主播已确认的相关知识",
+    "review_feedback_enabled": "将人工审片固定原因和边界调整保存为本地待确认反馈",
+    "editorial_room_feedback_enabled": "允许向编辑判断和单片文案路由发送本房间已确认的编辑反馈",
     "summary_model_max_attempts": "整场总结总请求次数上限",
     "editorial_model_deadline_s": "编辑分析总时间预算（秒）",
     "transcript_llm_refine_enabled": "LLM 整理转写与摘要",

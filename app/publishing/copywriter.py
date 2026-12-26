@@ -12,12 +12,14 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING
 
 from loguru import logger
 from sqlmodel import select
 
 from app.analysis import llm as llm_mod
+from app.analysis._review_preferences import copy_examples
 from app.analysis.keywords import match_keywords
 from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.content import refined_transcript_text
@@ -153,7 +155,7 @@ def gather_clip_text(candidate_id: int) -> tuple[str, str]:
     return "\n".join(texts).strip(), reason
 
 
-def _llm_copy(text: str, reason: str) -> Copy | None:
+def _llm_copy(text: str, reason: str, *, feedback_session: int | None = None) -> Copy | None:
     """调用 LLM 生成文案;不可用或解析失败返回 ``None``。
 
     :param text: 切片转写文本。
@@ -169,6 +171,7 @@ def _llm_copy(text: str, reason: str) -> Copy | None:
             desc_limit=settings.desc_max_len,
         ),
         capability="copywriting",
+        **({"private_context": partial(copy_examples, feedback_session)} if feedback_session is not None else {}),
     )
     if raw is None:
         return None
@@ -248,7 +251,8 @@ def prepare_copy(clip: FinalClip) -> FinalClip:
         score = cand.highlight_score if cand else 0.0
 
     text, reason = gather_clip_text(candidate_id)
-    copy = _llm_copy(text, reason) or _fallback_copy(text, reason)
+    options = {"feedback_session": cand.session_id} if cand and settings.editorial_room_feedback_enabled else {}
+    copy = _llm_copy(text, reason, **options) or _fallback_copy(text, reason)
 
     clip.title = copy.title
     clip.description = copy.description
