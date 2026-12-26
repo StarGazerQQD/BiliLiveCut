@@ -567,6 +567,12 @@ class TaskWorker:
 
         await _thread_io(recover_publish_state)
 
+    async def _subtask_flash_notices(self) -> None:
+        from app.notify._flash import recover_pending
+
+        if settings.notify_enabled and settings.notify_flash_enabled:
+            await _thread_io(recover_pending)
+
     async def _subtask_session_reanalyses(self) -> None:
         from app.analysis.reanalysis import process_pending_session_reanalyses
 
@@ -611,6 +617,7 @@ class TaskWorker:
                 next_run_at=self._next_maintenance,
             ),
             PeriodicSubtask("publish_recovery", self._subtask_publish_recovery),
+            PeriodicSubtask("flash_notices", self._subtask_flash_notices, base_interval_s=10.0),
             PeriodicSubtask(
                 "session_reanalyses",
                 self._subtask_session_reanalyses,

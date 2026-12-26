@@ -27,6 +27,7 @@ from app.db.entities import FinalClip, HighlightCandidate, RawSegment
 
 if TYPE_CHECKING:
     from app.jobs.context import JobContext
+    from app.jobs.contracts import JobAttempt
     from app.pipeline.lease import TaskLease
 
 
@@ -106,6 +107,7 @@ def produce_clip(
     task_lease: TaskLease | None = None,
     job_context: JobContext | None = None,
     result_metadata: dict[str, JsonValue] | None = None,
+    flash_attempt: JobAttempt | None = None,
 ) -> FinalClip | None:
     """把一个高光候选生成成品切片并配上文案。
 
@@ -128,8 +130,16 @@ def produce_clip(
     from app.pipeline.stage_result import enqueue_next, mark_completed
     from app.publishing.copywriter import export_manifest, prepare_copy
 
+    options = None
+    if flash_attempt is not None:
+        from dataclasses import replace
+
+        from app.clipping.models import ClipOptions
+
+        options = replace(ClipOptions.from_settings(), remove_silence=False)
     draft = prepare_clip(
         candidate_id,
+        options=options,
         start_ts=start_ts,
         end_ts=end_ts,
         output_suffix=output_suffix,
@@ -137,11 +147,18 @@ def produce_clip(
         cancel_check=cancel_check,
         render_variants=render_variants,
         task_lease=task_lease,
+        copy_for_title=prepare_copy,
     )
     with publication(draft.artifacts):
-        if progress_callback is not None:
-            progress_callback(92, "正在生成文案")
-        prepare_copy(draft.clip)
+        if not draft.copy_prepared:
+            if progress_callback is not None:
+                progress_callback(92, "正在生成文案")
+            prepare_copy(draft.clip)
+        proof = None
+        if flash_attempt is not None:
+            from app.publishing.execution import UploadFile
+
+            proof = UploadFile.inspect(draft.clip.file_path)
         transaction = job_context.result_transaction() if job_context is not None else get_session()
         with transaction as db:
             if job_context is None:
@@ -153,11 +170,26 @@ def produce_clip(
             if shutdown_event.is_set():
                 raise OperationShutdownError("服务关闭，停止发布本次出片结果")
             clip = publish_draft(db, draft)
+            if flash_attempt is not None:
+                from app.db import job_store
+                from app.db.entities import AppSetting
+
+                job = job_store.require_running(db, flash_attempt)
+                if job["type"] != "flash_publish" or job["payload"]["candidate_id"] != candidate_id or proof is None:
+                    raise ValueError("闪切作业来源已变更")
+                db.add(
+                    AppSetting(
+                        key=f"flash:confirmed:v1:{flash_attempt.job_id}:{flash_attempt.number}",
+                        value=f"{clip.id}:{draft.published_fingerprint}:{proof.fingerprint(clip)}",
+                    )
+                )
             if task_lease is not None:
                 task = db.get(SegmentTask, task_lease.task_id)
                 assert task is not None
                 mark_completed(task)
                 enqueue_next(task, TaskStatus.RENDERED, clip_id=clip.id)
+                if flash_attempt is not None:
+                    enqueue_next(task, TaskStatus.AWAITING_PUBLISH_CONFIRMATION)
                 db.add(task)
             if job_context is not None:
                 job_context.complete(

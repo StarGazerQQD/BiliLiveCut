@@ -1881,6 +1881,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/narrative/render": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Render Narrative
+         * @description 仅为已保存且仍可定位的剪辑序列提交后台渲染。
+         */
+        post: operations["render_narrative_api_sessions__session_id__narrative_render_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/open-storage-directory": {
         parameters: {
             query?: never;
@@ -1953,6 +1973,50 @@ export interface paths {
          * @description 按场次和分段定位已登记的原片，用于受鉴权的可跳转播放。
          */
         get: operations["get_segment_source_api_sessions__session_id__segments__segment_id__source_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/singing-stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Singing Result
+         * @description 读取本场最近一次成功导出的歌单。
+         */
+        get: operations["singing_result_api_sessions__session_id__singing_stream_get"];
+        put?: never;
+        /**
+         * Export Songs
+         * @description 按完整场次生成单曲、歌回总集和歌单。
+         */
+        post: operations["export_songs_api_sessions__session_id__singing_stream_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/singing-stream/{export_id}/{index}/{kind}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Song
+         * @description 按已完成的作业清单下载文件。
+         */
+        get: operations["download_song_api_sessions__session_id__singing_stream__export_id___index___kind__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3017,6 +3081,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/review/api/{candidate_id}/flash": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Flash
+         * @description 只接受管理员的显式提交，打开通知链接不触发写操作。
+         */
+        post: operations["confirm_flash_review_api__candidate_id__flash_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/review/api/{candidate_id}/model-outputs": {
         parameters: {
             query?: never;
@@ -3472,13 +3556,17 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "approve" | "reject" | "publish" | "delete";
+            action: "approve" | "reject" | "reject_low" | "publish" | "delete";
             /** Candidate Ids */
             candidate_ids: number[];
             /** Goal */
             goal?: string | null;
             /** Reason */
             reason?: string | null;
+            /** Triage Revisions */
+            triage_revisions?: {
+                [key: string]: string;
+            };
         };
         /** Body_import_ass_file_api_templates_import_ass_post */
         Body_import_ass_file_api_templates_import_ass_post: {
@@ -4915,6 +5003,14 @@ export interface components {
              * @enum {string}
              */
             state: "located" | "missing" | "ambiguous" | "revision_missing";
+        };
+        /**
+         * FlashRequest
+         * @description 管理员确认已预览的单个峰值版本。
+         */
+        FlashRequest: {
+            /** Revision */
+            revision: string;
         };
         /**
          * FrozenSummary
@@ -6776,6 +6872,11 @@ export interface components {
              * @enum {string}
              */
             action: "add" | "split" | "merge";
+            /**
+             * Adjacent Only
+             * @default false
+             */
+            adjacent_only: boolean;
             /** Cut S */
             cut_s?: number | null;
             /** End S */
@@ -7101,6 +7202,40 @@ export interface components {
             web_port: number;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * SongExport
+         * @description 持久化结果仅保存曲目与受控导出标识。
+         */
+        SongExport: {
+            /** Export Id */
+            export_id: string;
+            /** Missing Transcripts */
+            missing_transcripts: number;
+            /** Playlist */
+            playlist: string;
+            /** Session Id */
+            session_id: number;
+            /** Tracks */
+            tracks: components["schemas"]["SongTrack"][];
+        };
+        /**
+         * SongTrack
+         * @description 曲目时间分别以原场次和导出总集为起点。
+         */
+        SongTrack: {
+            /** Collection S */
+            collection_s: number;
+            /** End S */
+            end_s: number;
+            /** Evidence */
+            evidence: string;
+            /** Source */
+            source: string;
+            /** Start S */
+            start_s: number;
+            /** Title */
+            title: string;
         };
         /**
          * SourceAddress
@@ -11394,6 +11529,7 @@ export interface operations {
             query: {
                 revision: number;
                 candidate?: number | null;
+                editors?: boolean;
             };
             header?: never;
             path: {
@@ -11409,6 +11545,40 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    render_narrative_api_sessions__session_id__narrative_render_post: {
+        parameters: {
+            query: {
+                revision: number;
+                candidate?: number | null;
+            };
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAcceptedResponse"];
+                };
             };
             /** @description Validation Error */
             422: {
@@ -11531,6 +11701,102 @@ export interface operations {
             path: {
                 session_id: number;
                 segment_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    singing_result_api_sessions__session_id__singing_stream_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SongExport"] | null;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_songs_api_sessions__session_id__singing_stream_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAcceptedResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_song_api_sessions__session_id__singing_stream__export_id___index___kind__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: number;
+                export_id: string;
+                index: number;
+                kind: "flac" | "mp4" | "playlist";
             };
             cookie?: never;
         };
@@ -13136,6 +13402,7 @@ export interface operations {
                 mine?: boolean;
                 limit?: number;
                 offset?: number;
+                triage?: "none" | "advice" | "topic" | "confidence" | "low";
             };
             header?: never;
             path?: never;
@@ -13299,6 +13566,41 @@ export interface operations {
             };
         };
     };
+    confirm_flash_review_api__candidate_id__flash_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                candidate_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FlashRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewMutationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     review_model_outputs_review_api__candidate_id__model_outputs_get: {
         parameters: {
             query?: {
@@ -13335,7 +13637,9 @@ export interface operations {
     };
     get_review_preview_review_api__candidate_id__preview_get: {
         parameters: {
-            query?: never;
+            query?: {
+                peak?: boolean;
+            };
             header?: never;
             path: {
                 candidate_id: number;

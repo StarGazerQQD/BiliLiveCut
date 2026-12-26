@@ -484,6 +484,7 @@ def _complete(
     *,
     budget: ModelCallBudget | None = None,
     purpose: ModelPurpose = "text",
+    private_context: Callable[[], str] | None = None,
 ) -> str:
     """用单个 provider 完成一次对话补全(失败会抛异常)。
 
@@ -502,7 +503,9 @@ def _complete(
     try:
         call_budget = budget or new_editorial_budget()
         with call_budget.operation() if budget is None else nullcontext():
-            return _complete_using_client(client, provider, prompt, max_tokens, extra_body, call_budget, purpose)
+            return _complete_using_client(
+                client, provider, prompt, max_tokens, extra_body, call_budget, purpose, private_context
+            )
     finally:
         retired = None
         with _client_cache_lock:
@@ -669,12 +672,15 @@ def _text_response(
     extra_body: dict[str, object] | None,
     budget: ModelCallBudget,
     purpose: ModelPurpose,
+    private_context: Callable[[], str] | None = None,
 ) -> object:
     from openai import APIConnectionError, APIStatusError
 
     while True:
         try:
-            return _text_attempt(client, provider, prompt, max_tokens, extra_body, budget, purpose)
+            message = prompt + private_context() if private_context else prompt
+            limit = output_budget(provider, max_tokens, [{"role": "user", "content": message}])
+            return _text_attempt(client, provider, message, limit, extra_body, budget, purpose)
         except APIStatusError as exc:
             if not _wait_transport_retry(provider, budget, _transport_retry_delay(exc)):
                 raise
@@ -694,10 +700,10 @@ def _complete_using_client(
     extra_body: dict[str, object] | None,
     budget: ModelCallBudget,
     purpose: ModelPurpose,
+    private_context: Callable[[], str] | None = None,
 ) -> str:
     """在客户端租用期间完成正文提取和空正文重试。"""
-    max_tokens = output_budget(provider, max_tokens, [{"role": "user", "content": prompt}])
-    resp = _text_response(client, provider, prompt, max_tokens, extra_body, budget, purpose)
+    resp = _text_response(client, provider, prompt, max_tokens, extra_body, budget, purpose, private_context)
     text = _extract_text(resp)
     if text:
         return text
@@ -731,7 +737,9 @@ def _complete_using_client(
         retry_mode,
     )
 
-    retry_resp = _text_response(client, provider, prompt, max_tokens, retry_extra or None, budget, purpose)
+    retry_resp = _text_response(
+        client, provider, prompt, max_tokens, retry_extra or None, budget, purpose, private_context
+    )
     retry_text = _extract_text(retry_resp)
     if retry_text:
         return retry_text
@@ -1747,6 +1755,7 @@ def call_structured(
             return StructuredCallResult(value=None, error="disabled")
         last: StructuredCallResult[_Result] = StructuredCallResult(value=None, error="provider_error")
         rejected: set[str] = set()
+        preflight_failure: _StructuredAttemptResult[_Result] | None = None
         for provider in providers:
             connection = provider.connection_id or provider.id
             if connection in rejected:
@@ -1877,8 +1886,7 @@ def call_structured(
                 elif budget.request_count > previous_count:
                     outputs.append((budget.request_count, attempt))
                 elif attempt.issues and not outputs:
-                    # 所有路由都在发送前失败时保留原因，不把未发出的请求计入预算或覆盖已有草稿。
-                    outputs.append((previous_count, attempt))
+                    preflight_failure = attempt
                 if last.error is None or last.error in {"unauthorized", "cancelled", "deadline", "evidence_changed"}:
                     return last
                 if _wait_transport_retry(provider, budget, last.retry_after_s):
@@ -1913,7 +1921,10 @@ def call_structured(
                     continue
                 break
             if allow_search and provider.deepseek_search_enabled:
-                return last
+                break
+        if not outputs and preflight_failure is not None:
+            # 实际请求从 1 编号。预检失败只在所有路由均未发送时单独记录。
+            outputs.append((0, preflight_failure))
         return last
 
 
@@ -1924,6 +1935,7 @@ def call_text(
     capability: TextCapability = "analysis",
     budget: ModelCallBudget | None = None,
     search_query: str | None = None,
+    private_context: Callable[[], str] | None = None,
 ) -> str | None:
     """按优先级遍历多个大模型完成文本生成,失败自动降级到下一个。
 
@@ -1935,7 +1947,13 @@ def call_text(
     :returns: 模型输出文本;不可用或全部失败时返回 ``None``。
     """
     return _call_text_routes(
-        prompt, max_tokens, capability=capability, budget=budget, search=False, search_query=search_query
+        prompt,
+        max_tokens,
+        capability=capability,
+        budget=budget,
+        search=False,
+        search_query=search_query,
+        private_context=private_context,
     )
 
 
@@ -1993,6 +2011,7 @@ def _call_text_routes(
     budget: ModelCallBudget | None,
     search: bool,
     search_query: str | None,
+    private_context: Callable[[], str] | None = None,
 ) -> str | None:
     from openai import APIStatusError, OpenAIError
 
@@ -2023,7 +2042,14 @@ def _call_text_routes(
                     continue
                 context = search_context(provider, search_query or prompt, call_budget) if deepseek_search else ""
                 try:
-                    return _complete(provider, prompt + context, max_tokens, extra or None, budget=call_budget)
+                    return _complete(
+                        provider,
+                        prompt + context,
+                        max_tokens,
+                        extra or None,
+                        budget=call_budget,
+                        **({"private_context": private_context} if private_context else {}),
+                    )
                 except APIStatusError as exc:
                     if not search_param or not _unsupported_search(exc, search_param):
                         raise

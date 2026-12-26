@@ -673,6 +673,7 @@
             "enum": [
               "approve",
               "reject",
+              "reject_low",
               "publish",
               "delete"
             ],
@@ -709,6 +710,14 @@
               }
             ],
             "title": "Reason"
+          },
+          "triage_revisions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "maxProperties": 200,
+            "title": "Triage Revisions",
+            "type": "object"
           }
         },
         "required": [
@@ -4535,6 +4544,22 @@
           "evidence"
         ],
         "title": "EvidenceView",
+        "type": "object"
+      },
+      "FlashRequest": {
+        "additionalProperties": false,
+        "description": "管理员确认已预览的单个峰值版本。",
+        "properties": {
+          "revision": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision"
+        ],
+        "title": "FlashRequest",
         "type": "object"
       },
       "FrozenSummary": {
@@ -9036,6 +9061,11 @@
             "title": "Action",
             "type": "string"
           },
+          "adjacent_only": {
+            "default": false,
+            "title": "Adjacent Only",
+            "type": "boolean"
+          },
           "cut_s": {
             "anyOf": [
               {
@@ -10065,6 +10095,82 @@
           "ready_dir"
         ],
         "title": "SettingsOverviewResponse",
+        "type": "object"
+      },
+      "SongExport": {
+        "description": "持久化结果仅保存曲目与受控导出标识。",
+        "properties": {
+          "export_id": {
+            "title": "Export Id",
+            "type": "string"
+          },
+          "missing_transcripts": {
+            "title": "Missing Transcripts",
+            "type": "integer"
+          },
+          "playlist": {
+            "title": "Playlist",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "integer"
+          },
+          "tracks": {
+            "items": {
+              "$ref": "#/components/schemas/SongTrack"
+            },
+            "title": "Tracks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "session_id",
+          "export_id",
+          "tracks",
+          "playlist",
+          "missing_transcripts"
+        ],
+        "title": "SongExport",
+        "type": "object"
+      },
+      "SongTrack": {
+        "description": "曲目时间分别以原场次和导出总集为起点。",
+        "properties": {
+          "collection_s": {
+            "title": "Collection S",
+            "type": "number"
+          },
+          "end_s": {
+            "title": "End S",
+            "type": "number"
+          },
+          "evidence": {
+            "title": "Evidence",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "start_s": {
+            "title": "Start S",
+            "type": "number"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "source",
+          "evidence",
+          "start_s",
+          "end_s",
+          "collection_s"
+        ],
+        "title": "SongTrack",
         "type": "object"
       },
       "SourceAddress": {
@@ -18363,6 +18469,16 @@
               ],
               "title": "Candidate"
             }
+          },
+          {
+            "in": "query",
+            "name": "editors",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Editors",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -18381,6 +18497,73 @@
           }
         },
         "summary": "Download Project"
+      }
+    },
+    "/api/sessions/{session_id}/narrative/render": {
+      "post": {
+        "description": "仅为已保存且仍可定位的剪辑序列提交后台渲染。",
+        "operationId": "render_narrative_api_sessions__session_id__narrative_render_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "title": "Revision",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "candidate",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Candidate"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAcceptedResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Render Narrative"
       }
     },
     "/api/sessions/{session_id}/open-storage-directory": {
@@ -18620,6 +18803,162 @@
           }
         },
         "summary": "Get Segment Source"
+      }
+    },
+    "/api/sessions/{session_id}/singing-stream": {
+      "get": {
+        "description": "读取本场最近一次成功导出的歌单。",
+        "operationId": "singing_result_api_sessions__session_id__singing_stream_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SongExport"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Singing Result Api Sessions  Session Id  Singing Stream Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Singing Result"
+      },
+      "post": {
+        "description": "按完整场次生成单曲、歌回总集和歌单。",
+        "operationId": "export_songs_api_sessions__session_id__singing_stream_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAcceptedResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Export Songs"
+      }
+    },
+    "/api/sessions/{session_id}/singing-stream/{export_id}/{index}/{kind}": {
+      "get": {
+        "description": "按已完成的作业清单下载文件。",
+        "operationId": "download_song_api_sessions__session_id__singing_stream__export_id___index___kind__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "export_id",
+            "required": true,
+            "schema": {
+              "title": "Export Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "index",
+            "required": true,
+            "schema": {
+              "title": "Index",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "flac",
+                "mp4",
+                "playlist"
+              ],
+              "title": "Kind",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download Song"
       }
     },
     "/api/sessions/{session_id}/timeline": {
@@ -20947,6 +21286,23 @@
               "title": "Offset",
               "type": "integer"
             }
+          },
+          {
+            "in": "query",
+            "name": "triage",
+            "required": false,
+            "schema": {
+              "default": "none",
+              "enum": [
+                "none",
+                "advice",
+                "topic",
+                "confidence",
+                "low"
+              ],
+              "title": "Triage",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -21179,6 +21535,59 @@
         ]
       }
     },
+    "/review/api/{candidate_id}/flash": {
+      "post": {
+        "description": "只接受管理员的显式提交，打开通知链接不触发写操作。",
+        "operationId": "confirm_flash_review_api__candidate_id__flash_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "candidate_id",
+            "required": true,
+            "schema": {
+              "title": "Candidate Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FlashRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewMutationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm Flash",
+        "tags": [
+          "review"
+        ]
+      }
+    },
     "/review/api/{candidate_id}/model-outputs": {
       "get": {
         "description": "读取候选对应的模型正文，审核员仅可查看非盲审候选明确关联的热点。",
@@ -21261,6 +21670,16 @@
             "schema": {
               "title": "Candidate Id",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "peak",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Peak",
+              "type": "boolean"
             }
           }
         ],

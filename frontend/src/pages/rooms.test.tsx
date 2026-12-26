@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
@@ -6,6 +6,111 @@ import { afterEach, expect, it, vi } from "vitest";
 import { RoomCard } from "./rooms";
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("converts reverse pointer drags to relative regions and releases the local video", async () => {
+  const release = vi.fn();
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  class LocalURL extends URL {
+    static override createObjectURL = () => "blob:preview";
+    static override revokeObjectURL = release;
+  }
+  vi.stubGlobal("URL", LocalURL);
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <RoomCard room={{ id: 39, running: false }} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "竖屏制作" }));
+  const select = screen.getByRole("combobox", { name: "画面布局" });
+  await userEvent.selectOptions(select, "split");
+  await userEvent.upload(
+    screen.getByLabelText(/选择本地视频预览/),
+    new File(["video"], "video.mp4", { type: "video/mp4" }),
+  );
+  const field = screen.getByTestId("portrait-frame");
+  field.setPointerCapture = vi.fn();
+  vi.spyOn(field, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(10, 10, 400, 200),
+  );
+  fireEvent.pointerDown(field, {
+    button: 0,
+    pointerId: 7,
+    clientX: 310,
+    clientY: 110,
+  });
+  fireEvent.pointerUp(field, { pointerId: 7, clientX: 110, clientY: 0 });
+  expect(screen.getByRole("spinbutton", { name: "左（%）" })).toHaveValue(25);
+  expect(screen.getByRole("spinbutton", { name: "宽（%）" })).toHaveValue(50);
+  expect(screen.getByRole("spinbutton", { name: "高（%）" })).toHaveValue(50);
+  await userEvent.selectOptions(select, "blur");
+  expect(release).toHaveBeenCalledWith("blob:preview");
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it("saves a separate portrait layout with two bounded regions and keeps a failed edit", async () => {
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({ detail: "暂时无法写入" }, { status: 400 }),
+    )
+    .mockResolvedValueOnce(Response.json({ ok: true }));
+  vi.stubGlobal("fetch", fetcher);
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <RoomCard
+          room={{
+            id: 25,
+            platform: "local",
+            running: false,
+            room_config: { hotwords: ["保留"] },
+          }}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "竖屏制作" }));
+  await userEvent.selectOptions(
+    screen.getByRole("combobox", { name: "画面布局" }),
+    "split",
+  );
+  const save = screen.getByRole("button", { name: "保存竖屏设置" });
+  expect(save).toBeDisabled();
+  const fill = (name: string, value: number) =>
+    fireEvent.change(screen.getByRole("spinbutton", { name }), {
+      target: { value: String(value) },
+    });
+  fill("宽（%）", 50);
+  await userEvent.click(screen.getByRole("button", { name: /主画面 · 下方/ }));
+  fill("左（%）", 50);
+  expect(save).toBeDisabled();
+  fill("宽（%）", 50);
+  await userEvent.click(screen.getByLabelText("字幕版逐词高亮"));
+  await userEvent.click(save);
+  expect(await screen.findByRole("alert")).toBeVisible();
+  expect(screen.getByRole("spinbutton", { name: "左（%）" })).toHaveValue(50);
+  await userEvent.click(save);
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+  );
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(fetcher.mock.calls[1][0]).toBe("/api/rooms/25");
+  expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({
+    room_config: {
+      portrait: {
+        mode: "split",
+        upper: { x: 0, y: 0, w: 5000, h: 10000 },
+        lower: { x: 5000, y: 0, w: 5000, h: 10000 },
+        karaoke: true,
+        hook: false,
+        cover: false,
+      },
+    },
+  });
+});
 
 it("resumes recording with an explicit start request", async () => {
   const fetcher = vi.fn(async (_path: string, _init?: RequestInit) =>

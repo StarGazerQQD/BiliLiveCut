@@ -465,21 +465,27 @@ def _console_generation(
             )
         )
         processes.append(owned[-1][0])
-        from urllib.error import URLError
+        from http.client import HTTPException
         from urllib.request import ProxyHandler, build_opener
 
         opener = build_opener(ProxyHandler({}))
+
+        def http_ready(address: str) -> bool:
+            try:
+                with opener.open(f"http://{address}/auth/status", timeout=1) as response:
+                    return response.status == 200
+            except (OSError, HTTPException) as exc:
+                # 协议错误可能携带原始响应行，只记录错误类型，由就绪期限决定是否回收。
+                logger.debug("控制台就绪探测失败 error={}", type(exc).__name__)
+                return False
+
         while True:
             if parent_stopped.is_set():
                 raise KeyboardInterrupt
             if processes[0].poll() is not None:
                 raise RuntimeError("API 启动失败，请检查上方后端日志。")
-            try:
-                with opener.open(f"http://127.0.0.1:{api_port}/auth/status", timeout=1) as response:
-                    if response.status == 200:
-                        break
-            except (OSError, URLError):
-                pass
+            if http_ready(f"127.0.0.1:{api_port}"):
+                break
             if failure := api_readiness.observe(ready=False, now=time.monotonic()):
                 health_failed = True
                 raise RuntimeError(f"等待 API 启动超时，{failure}，请检查数据库与后端配置。")
@@ -513,12 +519,7 @@ def _console_generation(
         probe_host = f"[{probe_host}]" if ":" in probe_host else probe_host
         while not parent_stopped.is_set() and all(process.poll() is None for process in processes):
             if time.monotonic() >= next_probe:
-                ready = False
-                try:
-                    with opener.open(f"http://{probe_host}:{actual_port}/auth/status", timeout=1) as response:
-                        ready = response.status == 200
-                except (OSError, URLError):
-                    pass
+                ready = http_ready(f"{probe_host}:{actual_port}")
                 observed_at = time.monotonic()
                 budget.observe(ready=ready, now=observed_at)
                 if ready and not readiness.ready_once:

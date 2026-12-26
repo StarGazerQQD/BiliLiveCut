@@ -776,7 +776,7 @@ def _fill_transcript(
         words = []
     else:
         words, sentences = window.words, window.sentences
-    _fill_words(builders, words, duration_s, bucket_s)
+    _fill_words(builders, words, duration_s, bucket_s, include_terminal=True)
 
     for sentence in sentences:
         start, end = sentence["start"], sentence["end"]
@@ -795,10 +795,22 @@ def _fill_transcript(
 
 
 def _fill_words(
-    builders: Sequence[_BucketBuilder], words: list[dict[str, object]], duration_s: float, bucket_s: float
+    builders: Sequence[_BucketBuilder],
+    words: list[dict[str, object]],
+    duration_s: float,
+    bucket_s: float,
+    *,
+    include_terminal: bool = False,
 ) -> None:
+    def center(word: dict[str, object]) -> float:
+        start, end = float(word["start"]), float(word["end"])
+        if include_terminal and start == end == duration_s:
+            # 仅调整分桶坐标，证据中的原始词时间不变。
+            return math.nextafter(duration_s, 0.0)
+        return (start + end) / 2
+
     if len(words) >= max(128, len(builders)) and get_backend() == "Rust":
-        centers = [(float(w["start"]) + float(w["end"])) / 2 if str(w["w"]).strip() else -1.0 for w in words]
+        centers = [center(w) if str(w["w"]).strip() else -1.0 for w in words]
         groups = audio_bucket_indices(centers, duration_s, bucket_s, len(builders))
         for builder, indices in zip(builders, groups, strict=True):
             builder.asr_tokens.extend(words[i] for i in indices)
@@ -807,7 +819,7 @@ def _fill_words(
     for word in words:
         if not str(word["w"]).strip():
             continue
-        middle = (float(word["start"]) + float(word["end"])) / 2
+        middle = center(word)
         index = _bucket_index(middle, duration_s, bucket_s, len(builders))
         if index is not None:
             builders[index].asr_tokens.append(word)

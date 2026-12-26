@@ -55,7 +55,7 @@ from app.db.schema import (
     migrate_schema_incremental,
     validate_schema,
 )
-from app.db.session import engine, get_session, init_db
+from app.db.session import get_session, init_db
 from app.jobs.contracts import JobData
 from app.trends.collector import TrendRecord
 from app.trends.store import _hash, save_trends
@@ -91,6 +91,8 @@ def _sample_job(job_id: str) -> JobData:
 
 def _downgrade_current_db_to_v6_fixture(db_path: Path) -> None:
     """将新建库退化为模拟真实用户的 Schema v6 历史库（含 app_settings 大 JSON 状态）。"""
+    from app.db.session import engine
+
     engine.dispose()
     with closing(sqlite3.connect(db_path)) as conn, conn:
         for trig in (
@@ -512,6 +514,21 @@ def test_bad_trend_terms_roll_back_all_groups(temp_db: None, version: int, field
     for source in (path, snapshot):
         with closing(sqlite3.connect(source)) as conn:
             assert tuple(conn.iterdump()) == original
+
+
+def test_in_place_migration_preserves_ownership_of_borrowed_connection(temp_db: None) -> None:
+    from app.db.session import engine
+
+    path = _duplicate_trends(6)
+    with engine.connect() as reader:
+        raw = reader.connection.driver_connection
+        assert reader.exec_driver_sql("SELECT schema_version FROM schema_meta").scalar_one() == 6
+        migrate_schema_incremental(path)
+        assert reader.exec_driver_sql("SELECT schema_version FROM schema_meta").scalar_one() == CURRENT_SCHEMA_VERSION
+    # 归还的连接应仍由当前池管理，关闭池后不应再能访问数据库。
+    engine.dispose()
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        raw.execute("SELECT 1")
 
 
 @pytest.mark.parametrize("version", [6, 7])

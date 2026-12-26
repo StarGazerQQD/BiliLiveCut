@@ -219,6 +219,8 @@ def render_approval_error(db: Session, task: SegmentTask, *, requeue_stale: bool
     if event.review_by == "auto" and not automatic_review_is_current(db, event, candidate):
         reason = "自动批准的编辑判断或来源已失效，需要人工复核"
         if requeue_stale and task.stage == TaskStatus.APPROVED:
+            from app.analysis.reanalysis_policy import release_stale_approval
+
             enqueue_next(task, TaskStatus.AWAITING_REVIEW)
             task.last_error = event.review_reason = reason
             event.review_status = ReviewStatus.PENDING
@@ -227,6 +229,7 @@ def render_approval_error(db: Session, task: SegmentTask, *, requeue_stale: bool
                 candidate.status = CandidateStatus.PENDING
                 db.add(candidate)
             db.add_all([event, task])
+            release_stale_approval(db, event)
         return reason
     return None
 
@@ -235,7 +238,13 @@ def automatic_publish_error(db: Session, task: SegmentTask) -> str | None:
     """自动发布在当前事务复验全局及房间授权、阈值和编辑来源。"""
     from app.core.settings_store import current_bool
     from app.pipeline.lease import approved_task_candidate
+    from app.pipeline.task_context import load_task_context
 
+    if (
+        load_task_context(task.context_json).get("flash_manual_candidate") == task.candidate_id
+        and task.candidate_id is not None
+    ):
+        return "闪切候选只接受管理员本次确认，禁止自动投稿"
     try:
         candidate = approved_task_candidate(db, task)
     except ValueError as exc:

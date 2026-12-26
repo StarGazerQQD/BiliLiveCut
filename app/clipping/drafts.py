@@ -16,6 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.sql.selectable import Exists
 from sqlmodel import Session, SQLModel, select
 
+from app.clipping._portrait import portrait_policy
 from app.core.cancellation import OperationCancelledError
 from app.core.paths import storage_path_aliases
 from app.core.process_control import ProcessCancelledError
@@ -40,6 +41,7 @@ class ClipDraft:
     input_fingerprint: str
     artifacts: tuple[Path, ...] = ()
     published_fingerprint: str | None = None
+    copy_prepared: bool = False
 
 
 @contextmanager
@@ -99,6 +101,9 @@ def input_fingerprint(db: Session, candidate_id: int, *, after_publication: bool
         "candidate": values,
         "event": _snapshot(event) if event is not None else None,
     }
+    policy = portrait_policy(db, candidate)
+    if policy.mode != "inherit":
+        data["portrait"] = policy.model_dump()
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 

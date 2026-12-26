@@ -80,6 +80,12 @@ class ClipOptions:
     danmaku_opacity: float = 0.85
     danmaku_duration_s: float = 6.0
     danmaku_max_lines: int = 8
+    portrait_mode: Literal["inherit", "blur", "split"] = "inherit"
+    portrait_regions: tuple[tuple[int, int, int, int], ...] = ()
+    karaoke: bool = False
+    hook: bool = False
+    peak_cover: bool = False
+    portrait_title: str = ""
 
     def video_encoding_args(self) -> list[str]:
         """生成后端专用编码参数；显式选择硬件时不偷偷回退到 CPU。"""

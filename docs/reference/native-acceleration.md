@@ -75,6 +75,8 @@ Shotcut 导出只读取当前互动快照中的非语音标记。Rust 单次生�
 
 ## 构建与诊断
 
+Windows 上通过 Visual Studio 环境脚本编译 `libsais` 时，构建器按绝对路径运行批处理。即使 `cmd.exe` 无法保留 UNC 工作目录，也能定位脚本。构建账户仍需能够读取源码并写入 Cargo 输出目录。
+
 ```powershell
 python setup.py build_ext --inplace --force
 python tools/native/build_rust.py

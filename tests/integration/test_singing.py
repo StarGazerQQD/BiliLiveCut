@@ -1,0 +1,217 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import threading
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlmodel import select
+
+from app.analysis._singing import SingingEvidence
+from app.analysis.audio import analyze_audio
+from app.core.config import settings
+from app.core.paths import raw_dir, session_clips_dir
+from app.db.entities import Danmaku, LiveRoom, RawSegment, RecordingSession, SessionStatus, Transcript
+from app.db.session import get_session
+from app.jobs.context import JobContext
+from app.jobs.contracts import JobCancelled, validate_payload
+from app.pipeline._singing import _comments, _Inputs, _song_inputs, _sources, _text_identity, run_singing_export
+from app.recording.source_location import SourceSection
+
+
+def _fixture_video(path: Path, seconds: int, dim: str, sound: bool = True) -> None:
+    audio = "sine=frequency=440:sample_rate=48000" if sound else "anullsrc=r=48000:cl=stereo"
+    subprocess.run(
+        [
+            settings.ffmpeg_path,
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=s={dim}:r=10",
+            "-f",
+            "lavfi",
+            "-i",
+            audio,
+            "-t",
+            str(seconds),
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            str(path),
+        ],
+        check=True,
+        timeout=30,
+    )
+
+
+def _setup() -> int:
+    t = datetime(2026, 1, 1, tzinfo=UTC)
+    with get_session() as db:
+        room = LiveRoom(room_id=12345, input_url="12345", authorized=True)
+        db.add(room)
+        db.flush()
+        session = RecordingSession(
+            room_id=room.id, status=SessionStatus.STOPPED, started_at=t, ended_at=t + timedelta(seconds=95)
+        )
+        db.add(session)
+        db.flush()
+        sid = session.id
+        assert sid is not None
+        db.add(Danmaku(session_id=sid, room_id=12345, ts=t + timedelta(seconds=70), content="《海边》"))
+    for index, (offset, seconds, dim) in enumerate([(0, 25, "128x72"), (25, 70, "96x72")]):
+        path = raw_dir() / f"song-{index}.mp4"
+        _fixture_video(path, seconds, dim)
+        with get_session() as db:
+            seg = RawSegment(
+                session_id=sid,
+                seq=index,
+                file_path=str(path),
+                duration_s=seconds,
+                start_ts=t + timedelta(seconds=offset),
+                end_ts=t + timedelta(seconds=offset + seconds),
+            )
+            db.add(seg)
+            db.flush()
+            events = (
+                [{"type": "music", "start": 5, "end": 25}]
+                if not index
+                else [
+                    {"type": "music", "start": 0, "end": 15},
+                    {"type": "applause", "start": 15, "end": 18},
+                    {"type": "singing", "start": 30, "end": 65},
+                ]
+            )
+            text = "下一首唱《月光》" if not index else ""
+            db.add(
+                Transcript(
+                    segment_id=seg.id,
+                    final_text=text,
+                    words_json=json.dumps([{"w": text, "start": 1, "end": 4}] if text else []),
+                    auxiliary_json=json.dumps({"emotions": events, "sensevoice_status": "available"}),
+                )
+            )
+    return sid
+
+
+def _run(client: TestClient, url: str) -> dict[str, object]:
+    response = client.post(url)
+    assert response.status_code == 200, response.text
+    job = response.json()["job"]
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        state = client.get("/api/jobs/" + job["id"]).json()
+        if state["status"] in {"succeeded", "failed", "cancelled"}:
+            return state
+        time.sleep(0.15)
+    raise AssertionError("歌回作业未按时结束")
+
+
+def test_singing_job_exports_contiguous_sources_and_keeps_last_success(temp_db: None) -> None:
+    from app.web.main import app
+
+    sid = _setup()
+    url = f"/api/sessions/{sid}/singing-stream"
+    with TestClient(app) as client:
+        assert client.get(url).json() is None
+        job = _run(client, url)
+        assert job["status"] == "succeeded", job.get("error")
+        result = client.get(url).json()
+        first, second = result["tracks"]
+        assert (first["title"], first["source"], first["evidence"]) == ("月光", "报幕", "音乐候选")
+        assert (first["start_s"], first["end_s"]) == (4, 43)
+        assert second["collection_s"] == pytest.approx(39, abs=0.1)
+        assert (second["title"], second["source"], second["evidence"]) == ("海边", "弹幕", "歌声标签")
+        assert result["playlist"] == "00:00 《月光》\n00:39 《海边》"
+        suffix = "/" + result["export_id"]
+        assert client.get(url + suffix + "/0/playlist").content.decode().strip() == result["playlist"]
+        audio = client.get(url + suffix + "/1/flac", headers={"Range": "bytes=0-3"})
+        assert audio.status_code == 206 and audio.content == b"fLaC"
+        for idx in (0, 1, 2):
+            assert client.get(url + suffix + f"/{idx}/mp4", headers={"Range": "bytes=4-7"}).content == b"ftyp"
+        for bad in ("/3/mp4", "/0/flac", "/1/playlist"):
+            assert client.get(url + suffix + bad).status_code == 404
+        assert client.get(f"/api/sessions/{sid + 1}/singing-stream" + suffix + "/1/mp4").status_code == 404
+        with get_session() as db:
+            session = db.get(RecordingSession, sid)
+            assert session
+            session.status = SessionStatus.RECORDING
+        assert _run(client, url)["status"] == "failed"
+        assert client.get(url).json() == result
+        assert len(list(session_clips_dir(sid).glob("singing-*"))) == 1
+
+
+def test_singing_ignores_silent_media_without_energy_and_invalid_job(temp_db: None) -> None:
+    path = raw_dir() / "silence.mp4"
+    _fixture_video(path, 35, "128x72", False)
+    audio = analyze_audio(str(path))
+    evidence = SingingEvidence(0, 35)
+    evidence.add(
+        Transcript(
+            segment_id=1,
+            final_text="",
+            auxiliary_json=json.dumps({"emotions": [{"type": "singing", "start": 0, "end": 35}]}),
+        ),
+        0,
+        35,
+        audio,
+    )
+    assert not evidence.detect([])
+    with pytest.raises(ValueError, match="场次编号"):
+        validate_payload("singing_stream", {"session_id": True})
+
+
+def test_singing_cancel_before_media_and_reject_active_export(temp_db: None) -> None:
+    sid = _setup()
+    stopped = threading.Event()
+    stopped.set()
+    with pytest.raises(JobCancelled):
+        run_singing_export(JobContext("a" * 32, stopped), {"session_id": sid})
+    assert not list(session_clips_dir(sid).iterdir())
+
+
+def test_singing_splits_at_announcement_and_never_promotes_tied_titles() -> None:
+    evidence = SingingEvidence(
+        0, 126, music=[(0, 60, False), (60, 120, True)], announcements=[(59, "新曲")], applause=[(120, 140)]
+    )
+    first, last = evidence.detect([(1, "甲"), (3, "乙")])
+    assert first.title == "未识别" and first.end == 60
+    assert (last.title, last.start, last.end) == ("新曲", 60, 126)
+    assert not SingingEvidence(0, 50, music=[(0, 50, False)]).detect([])
+
+
+def test_singing_uses_announcement_word_time_within_continuous_music() -> None:
+    evidence = SingingEvidence(0, 120, music=[(0, 120, True)])
+    words = [{"w": "下一首唱《星空》", "start": 73, "end": 75}, {"w": "啦", "start": 75, "end": 100}]
+    evidence.add(Transcript(segment_id=1, final_text="下一首唱《星空》啦", words_json=json.dumps(words)), 0, 120, None)
+    first, last = evidence.detect([])
+    assert first.end == last.start == 75 and last.title == "星空"
+    assert SingingEvidence(80, 115, music=[(80, 115, True)]).detect([(79, "上首歌")])[0].title == "未识别"
+
+
+def test_singing_rejects_mid_export_text_change_and_short_audio(temp_db: None) -> None:
+    sid = _setup()
+    with get_session() as db:
+        media = _sources(db, sid)
+        inputs = _Inputs()
+        row = db.exec(select(Transcript).order_by(Transcript.id)).first()
+        assert row
+        inputs.texts[row.segment_id] = _text_identity(row)
+        comments = _comments(db, media)
+        inputs.verify(db, media, comments)
+        row.final_text = "改名"
+        db.flush()
+        with pytest.raises(ValueError, match="转写已变化"):
+            inputs.verify(db, media, comments)
+        segment = media.by_id[row.segment_id]
+        inputs.paths[row.segment_id] = Path(segment.file_path)
+        inputs.durations[row.segment_id] = 12
+        with pytest.raises(ValueError, match="音轨或时长不完整"):
+            _song_inputs([SourceSection(segment, 0, 25)], inputs, threading.Event().is_set)

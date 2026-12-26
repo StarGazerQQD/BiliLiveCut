@@ -376,6 +376,7 @@ class SummaryVerifier:
                     draft.revisions.append(revision_identity)
                     self.save(draft)
                     self.guard()
+                    previous_count = self.budget.request_count
                     raw = llm.call_text(
                         self.revision_prompt(
                             {
@@ -400,6 +401,7 @@ class SummaryVerifier:
                             replacement if issue is None else raw or None,
                             [issue] if issue is not None else [],
                             validated=issue is None,
+                            number=0 if self.budget.request_count == previous_count else None,
                         )
                     if isinstance(replacement, str) and replacement.strip() and replacement != draft.summary[start:end]:
                         original = draft.summary[start:end]

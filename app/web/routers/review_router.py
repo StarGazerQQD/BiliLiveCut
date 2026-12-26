@@ -2,25 +2,26 @@
 
 from __future__ import annotations
 
-import hashlib
-import threading
 from datetime import UTC, datetime
 from functools import partial
-from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
 from uuid import uuid4
-from weakref import WeakValueDictionary
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import select as _sql_select
 
+from app.analysis._review_preferences import remember, undo_feedback
 from app.analysis.editorial_samples import SampleSplit, split_for
 from app.analysis.model_outputs import ModelOutput, read_outputs
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.timing import stored_sentences
+from app.clipping._preview import ensure_preview as _ensure_review_preview
+from app.clipping._preview import peak_window
+from app.clipping._preview import preview_lock as _preview_lock
+from app.clipping._preview import preview_path as _review_preview_path  # noqa: F401
 from app.clipping.drafts import is_collection_clip
 from app.core.execution import run_sync
 from app.core.media_usage import media_reference_scope
@@ -33,6 +34,7 @@ from app.web.contracts import (
     WaveformResponse,
 )
 from app.web.media_response import MediaFileResponse
+from app.web.services._review_triage import queue_rows, signals, suggestions, triage_revision
 
 if TYPE_CHECKING:
     from sqlmodel import Session
@@ -42,9 +44,6 @@ if TYPE_CHECKING:
     from app.recording.source_location import SourceSection
 
 review_router = APIRouter(prefix="/review", tags=["review"])
-
-_PREVIEW_LOCKS: WeakValueDictionary[int, threading.RLock] = WeakValueDictionary()
-_PREVIEW_LOCKS_GUARD = threading.Lock()
 
 
 class BoundaryAdjustRequest(BaseModel):
@@ -76,6 +75,13 @@ class ClaimRequest(BaseModel):
     force: bool = False
 
 
+class FlashRequest(BaseModel):
+    """管理员确认已预览的单个峰值版本。"""
+
+    model_config = ConfigDict(extra="forbid")
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class ReviewDraftRequest(BaseModel):
     """审核草稿请求。"""
 
@@ -104,11 +110,13 @@ def _review_hotspot(db: Session, candidate: HighlightCandidate) -> HotspotEvent 
     from app.db.entities import HotspotEvent, HotspotStatus
 
     return db.exec(
-        _sql_select(HotspotEvent).where(
+        _sql_select(HotspotEvent)
+        .where(
             HotspotEvent.session_id == candidate.session_id,
             HotspotEvent.candidate_id == candidate.id,
             HotspotEvent.status.in_([HotspotStatus.PROVISIONAL, HotspotStatus.ENRICHING, HotspotStatus.CONFIRMED]),
         )
+        .order_by(HotspotEvent.id)
     ).first()
 
 
@@ -210,84 +218,6 @@ def _candidate_transcript(
     }
 
 
-def _preview_lock(candidate_id: int) -> threading.RLock:
-    """返回候选级预览渲染锁，防止播放器和波形请求重复渲染。"""
-    with _PREVIEW_LOCKS_GUARD:
-        return _PREVIEW_LOCKS.setdefault(candidate_id, threading.RLock())
-
-
-def _review_preview_root() -> Path:
-    """返回受控的审片预览缓存根目录。"""
-    from app.core.paths import clips_dir
-
-    root = Path(clips_dir()).resolve() / "review_previews"
-    if root.resolve() != root:
-        raise RuntimeError("审片预览缓存目录不能重定向")
-    return root
-
-
-def _review_preview_key(candidate_id: int, start_ts: datetime, end_ts: datetime) -> tuple[str, str]:
-    """把候选标识和边界编码为仅含十六进制字符的不可逆缓存键。"""
-    if candidate_id <= 0:
-        raise ValueError("candidate_id 必须是正整数")
-    candidate_key = hashlib.sha256(f"candidate:{candidate_id}".encode()).hexdigest()[:16]
-    boundary_key = hashlib.sha256(f"{candidate_key}:{start_ts.isoformat()}:{end_ts.isoformat()}".encode()).hexdigest()[
-        :16
-    ]
-    return candidate_key, boundary_key
-
-
-def _review_preview_path(candidate_id: int, start_ts: datetime, end_ts: datetime) -> Path:
-    """返回受控目录内、仅由十六进制缓存键组成的预览路径。"""
-    candidate_key, boundary_key = _review_preview_key(candidate_id, start_ts, end_ts)
-    preview_root = _review_preview_root()
-    output_path = preview_root / f"{candidate_key}_{boundary_key}.mp4"
-    if output_path.resolve() != output_path:
-        raise RuntimeError("审片预览缓存路径越界")
-    return output_path
-
-
-@media_reference_scope()
-def _ensure_review_preview(candidate_id: int, start_ts: datetime, end_ts: datetime) -> Path:
-    """按需渲染候选预览，并以原子替换方式写入专用缓存目录。"""
-    import os
-
-    from app.clipping.core import render_clip_to_file
-    from app.clipping.models import ClipOptions
-    from app.core.config import settings
-
-    preview_root = _review_preview_root()
-    preview_root.mkdir(parents=True, exist_ok=True)
-    output_path = _review_preview_path(candidate_id, start_ts, end_ts)
-    with _preview_lock(candidate_id):
-        if output_path.is_file() and output_path.stat().st_size > 0:
-            os.utime(output_path, None)
-            return output_path
-        temp_path = preview_root / f"{uuid4().hex}.partial.mp4"
-        try:
-            render_clip_to_file(
-                candidate_id,
-                temp_path,
-                ClipOptions(
-                    loudnorm=False,
-                    remove_silence=False,
-                    vertical=False,
-                    subtitle=False,
-                    max_duration_s=settings.clip_max_duration_s,
-                    crf=23,
-                    preset="veryfast",
-                ),
-                start_ts=start_ts,
-                end_ts=end_ts,
-            )
-            temp_path.replace(output_path)
-        finally:
-            temp_path.unlink(missing_ok=True)
-            temp_path.with_suffix(".jpg").unlink(missing_ok=True)
-
-        return output_path
-
-
 @review_router.get("/api/queue", response_model=ReviewQueueResponse)
 def get_review_queue(
     request: Request,
@@ -295,6 +225,7 @@ def get_review_queue(
     mine: bool = False,
     limit: int = 100,
     offset: int = 0,
+    triage: Literal["none", "advice", "topic", "confidence", "low"] = "none",
 ) -> dict:
     """返回可领取、审核中或已完成的候选队列。"""
     from datetime import UTC, datetime
@@ -324,7 +255,9 @@ def get_review_queue(
             .order_by(HighlightCandidate.created_at.asc(), HighlightCandidate.id.asc())
             .execution_options(yield_per=500)
         )
-        for candidate, event in rows:
+        splits: dict[int, SampleSplit | None] = {}
+        grouped = triage != "none"
+        for candidate, event, hotspot, topic in queue_rows(db, rows, grouped=grouped):
             claim = claim_state(event, now=now)
             reviewed = event.review_status != ReviewStatus.PENDING
             category = "reviewed" if reviewed else ("claimed" if claim["active"] else "pending")
@@ -333,13 +266,32 @@ def get_review_queue(
                 continue
             if mine and claim["claimed_by"] != actor:
                 continue
-            total += 1
-            if total <= safe_offset or len(items) >= safe_limit:
+            if not grouped:
+                total += 1
+            if not grouped and (total <= safe_offset or len(items) >= safe_limit):
                 continue
-            split = split_for(db, candidate.session_id)
+            if candidate.session_id not in splits:
+                splits[candidate.session_id] = split_for(db, candidate.session_id)
+            split = splits[candidate.session_id]
             blinded = _model_is_blinded(role, split, event)
+            indicators = {}
+            if grouped and not blinded:
+                indicators = signals(candidate, event, hotspot)
+                if topic:
+                    indicators.update(topic_id=topic[0], topic_title=topic[1])
+                if split == "holdout" or role != "admin":
+                    indicators["eligible"] = False
+                if triage == "low" and indicators["eligible"]:
+                    revision = triage_revision(db, candidate, event, hotspot)
+                    indicators["eligible"] = revision is not None
+                    indicators["triage_revision"] = revision
+            if triage == "low" and not indicators.get("eligible"):
+                continue
             items.append(
                 {
+                    **indicators,
+                    "preview_start": (event.adjusted_start_ts or candidate.start_ts).isoformat(),
+                    "preview_end": (event.adjusted_end_ts or candidate.end_ts).isoformat(),
                     "id": candidate.id,
                     "session_id": candidate.session_id,
                     "start_ts": candidate.start_ts.isoformat(),
@@ -353,9 +305,21 @@ def get_review_queue(
                     "sample_split": split,
                 }
             )
+        if grouped:
+            total = len(items)
+            key = {"advice": "advice", "topic": "topic_id", "confidence": "bucket", "low": "bucket"}[triage]
+            items.sort(
+                key=lambda row: (row.get(key) is None, row.get(key), row["session_id"], row["preview_start"], row["id"])
+            )
+            items = items[safe_offset : safe_offset + safe_limit]
         sources = source_identities_for_sessions(db, (item["session_id"] for item in items))
+        room_notes: dict[int, list[str]] = {}
         for item in items:
             item.update(sources.get(item["session_id"], unknown_source_identity()))
+            room = item.get("room_db_id")
+            if grouped and role == "admin" and room is not None and room not in room_notes:
+                room_notes[room] = suggestions(db, room)
+                item["suggestions"] = room_notes[room]
     return {
         "items": items,
         "counts": counts,
@@ -531,6 +495,9 @@ def get_review_data(request: Request, candidate_id: int) -> dict:
             )
             .order_by(FinalClip.created_at.desc())
         ).all()
+        from app.web.services._flash import offer
+
+        flash_revision = offer(db, c, event) if role == "admin" and not clips else None
         existing_clips = [
             {
                 "id": cl.id,
@@ -594,6 +561,7 @@ def get_review_data(request: Request, candidate_id: int) -> dict:
             "highlight_score": None if blinded else c.highlight_score,
             "reason": None if blinded else c.reason,
             "status": c.status,
+            **({"flash_revision": flash_revision} if flash_revision else {}),
             **source,
         },
         "source": source,
@@ -762,6 +730,8 @@ def undo_review_action(candidate_id: int, request: Request) -> dict:
         event = _require_event(db, candidate)
         require_edit_claim(event, actor, role)
         snapshot = pop_history(db, event)
+        if "feedback_entry" in snapshot:
+            undo_feedback(db, snapshot["feedback_entry"], actor, snapshot["actor"])
         event.adjusted_start_ts = _parse_saved_datetime(snapshot["adjusted_start_ts"])
         event.adjusted_end_ts = _parse_saved_datetime(snapshot["adjusted_end_ts"])
         event.review_status = str(snapshot["review_status"])
@@ -867,7 +837,14 @@ def adjust_boundary(
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        push_history(db, event, c, action="adjust_boundary", actor=actor)
+        push_history(
+            db,
+            event,
+            c,
+            action="adjust_boundary",
+            actor=actor,
+            feedback_entry=remember(db, c, event, actor, adjust=(payload.side, payload.adjust_s)),
+        )
         event.adjusted_start_ts = proposed_start
         event.adjusted_end_ts = proposed_end
         from app.db.entities import ReviewStatus
@@ -899,6 +876,30 @@ def adjust_boundary(
             "adjusted_end_ts": event.adjusted_end_ts.isoformat() if event.adjusted_end_ts else None,
             "duration_s": (event.adjusted_end_ts - event.adjusted_start_ts).total_seconds(),
         }
+
+
+@review_router.post(
+    "/api/{candidate_id}/flash", response_model=ReviewMutationResponse, response_model_exclude_unset=True
+)
+async def confirm_flash(candidate_id: int, request: Request, payload: FlashRequest) -> dict:
+    """只接受管理员的显式提交，打开通知链接不触发写操作。"""
+    from app.web.services._flash import check_request
+    from app.web.services.background_jobs import web_job_manager
+    from app.web.services.review_workflow import review_actor
+
+    actor, role = review_actor(request)
+    if role != "admin":
+        raise HTTPException(403, "仅管理员可以确认闪切投稿")
+    identity = await run_sync(partial(check_request, candidate_id, payload.revision, actor))
+    job = await web_job_manager.enqueue(
+        "flash_publish",
+        {"candidate_id": candidate_id, "candidate_identity": identity, "revision": payload.revision},
+        label=f"候选 #{candidate_id} 闪切投稿",
+        owner=actor,
+        dedup_key=f"flash:{identity}",
+        cancellable_while_running=False,
+    )
+    return {"status": "accepted", "job": job}
 
 
 @review_router.post(
@@ -940,7 +941,7 @@ async def submit_review(
 
 @media_reference_scope()
 def _submit_review_sync(
-    candidate_id: int, request: Request, payload: ReviewSubmitRequest
+    candidate_id: int, request: Request, payload: ReviewSubmitRequest, *, expected_triage: str | None = None
 ) -> tuple[str, str | None, str | None, str]:
     """提交审核决断(细粒度), V0.1.12.8: 消除双写, 统一走 approve_event_and_task。
 
@@ -1002,12 +1003,23 @@ def _submit_review_sync(
         event = _require_event(db, c)
         require_edit_claim(event, actor, role)
         task = _latest_task(db, candidate_id)
+        if expected_triage is not None:
+            if role != "admin" or decision != ReviewStatus.REJECTED:
+                raise HTTPException(403, "仅管理员可以批量驳回低置信候选")
+            hotspot = _review_hotspot(db, c)
+            if (
+                split_for(db, c.session_id) == "holdout"
+                or not signals(c, event, hotspot)["eligible"]
+                or expected_triage != triage_revision(db, c, event, hotspot)
+            ):
+                raise HTTPException(409, "候选状态或模型证据已变化，请刷新分流列表")
         push_history(
             db,
             event,
             c,
             action="submit_review",
             actor=actor,
+            feedback_entry=remember(db, c, event, actor, decision=decision, reason=reason),
         )
 
         if is_positive:
@@ -1200,7 +1212,7 @@ def _prepare_rerender(candidate_id: int, request: Request) -> tuple[int, datetim
 
 
 @review_router.get("/api/{candidate_id}/preview")
-def get_review_preview(candidate_id: int) -> MediaFileResponse:
+def get_review_preview(candidate_id: int, peak: bool = False) -> MediaFileResponse:
     """返回候选的按需渲染预览，不要求候选已批准或已出片。"""
     from app.db.entities import HighlightCandidate
     from app.db.session import get_session
@@ -1212,6 +1224,11 @@ def get_review_preview(candidate_id: int) -> MediaFileResponse:
         event = _require_event(db, candidate)
         start_ts = event.adjusted_start_ts or candidate.start_ts
         end_ts = event.adjusted_end_ts or candidate.end_ts
+        if peak:
+            try:
+                start_ts, end_ts = peak_window(candidate, event)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
 
     from loguru import logger
 

@@ -426,13 +426,15 @@ def test_record_rejects_produce_without_pipeline(
 
 @pytest.mark.parametrize("backend_exit", [None, 0, 1])
 @pytest.mark.parametrize("clock_step", [0.0, 0.125])
+@pytest.mark.parametrize("bad_probe", [None, "startup", "runtime"])
 def test_console_isolates_terminal_signals_and_waits_for_backend_cleanup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend_exit: int | None, clock_step: float
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend_exit: int | None, clock_step: float, bad_probe: str | None
 ) -> None:
     import signal
     import time
     import urllib.request
     from contextlib import nullcontext
+    from http.client import BadStatusLine
     from types import SimpleNamespace
 
     from app.analysis.transcription import process_tree
@@ -502,8 +504,22 @@ def test_console_isolates_terminal_signals_and_waits_for_backend_cleanup(
         options.append(kwargs)
         return process
 
-    def sleep(seconds):
+    probes = {"startup": 0, "runtime": 0}
+
+    def probe(url: str, timeout: int) -> nullcontext[SimpleNamespace]:
+        assert url.endswith("/auth/status") and timeout == 1
+        stage = "startup" if len(processes) == 1 else "runtime"
+        probes[stage] += 1
+        if bad_probe == stage and probes[stage] == 1:
+            raise BadStatusLine("GET /auth/status HTTP/1.1")
+        return nullcontext(SimpleNamespace(status=200))
+
+    def sleep(seconds: float) -> None:
+        nonlocal clock_value
         if seconds == 0.25:
+            if bad_probe == "runtime" and probes["runtime"] == 1:
+                clock_value += 1
+                return
             raise KeyboardInterrupt
 
     class SystemOwnership:
@@ -537,7 +553,7 @@ def test_console_isolates_terminal_signals_and_waits_for_backend_cleanup(
     monkeypatch.setattr(
         urllib.request,
         "build_opener",
-        lambda *args: SimpleNamespace(open=lambda *args, **kwargs: nullcontext(SimpleNamespace(status=200))),
+        lambda *args: SimpleNamespace(open=probe),
     )
     if binding_failure:
         with pytest.raises(click.ClickException, match="前端监听绑定失败") as caught:
@@ -545,6 +561,8 @@ def test_console_isolates_terminal_signals_and_waits_for_backend_cleanup(
         assert caught.value.exit_code == 1
     else:
         cmd_console(frontend_dir=str(tmp_path), port=8080)
+    assert probes["startup"] == (2 if bad_probe == "startup" else 1)
+    assert probes["runtime"] == (0 if binding_failure else 2 if bad_probe == "runtime" else 1)
     assert len(processes) == 2
     assert ownership == (
         ["attach", "resume", "attach", "resume", "terminate", "terminate", "terminate"]

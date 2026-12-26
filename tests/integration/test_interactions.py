@@ -714,6 +714,21 @@ def test_sentence_boundaries_namespaces_and_unanswered_chat(temp_db: None, tmp_p
     assert all(e.relation != "fulfillment" for e in edges)
 
 
+def test_terminal_punctuation_keeps_word_precision_in_speech_archive(temp_db: None, tmp_path: Path) -> None:
+    sid = _session(tmp_path, _room(), START, [])
+    with get_session() as db:
+        transcript = db.exec(select(Transcript)).one()
+        transcript.final_text = "谢谢。"
+        transcript.words_json = json.dumps(
+            [{"w": "谢谢", "start": 115, "end": 119}, {"w": "。", "start": 120, "end": 120}]
+        )
+        db.add(transcript)
+    refresh(sid)
+    with get_session() as db:
+        event = list_events(db, sid, "谢谢", "speech", 0, 10).items[0].record.event
+        assert (event.precision, event.start, event.end) == ("word", 115, 120)
+
+
 def test_same_numeric_creator_and_room_are_separate_and_words_locate_late_thanks(temp_db: None, tmp_path: Path) -> None:
     room = _room()
     first = _session(tmp_path, room, START, [])

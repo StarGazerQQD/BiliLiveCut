@@ -61,9 +61,12 @@ class CloudCandidate:
     event: int | None
     transcript_and_chat: str = field(repr=False)
     allow_knowledge: bool = True
+    allow_feedback: bool = False
 
     @classmethod
-    def from_source(cls, source: EditorialReviewInputV1, *, fixed: bool = False) -> CloudCandidate | None:
+    def from_source(
+        cls, source: EditorialReviewInputV1, *, fixed: bool = False, feedback: bool = True
+    ) -> CloudCandidate | None:
         """把判断范围与当前证据窗口相交，优先选取其中的峰值。"""
         if source.time_origin_epoch_s is None:
             return None
@@ -85,6 +88,7 @@ class CloudCandidate:
             source.target.target_id if source.target.kind == "hotspot" else None,
             text,
             not fixed,
+            feedback and not fixed,
         )
 
 
@@ -104,10 +108,17 @@ def _media_identity(path: Path) -> tuple[Path, int, int, int, int]:
 
 
 def _knowledge(db: Session, item: CloudCandidate, at: datetime) -> list[dict[str, object]]:
+    from app.analysis._review_preferences import examples
+
+    # 解释和判断使用同一组来源版本。解释排除编辑偏好后不额外补入未绑定的知识。
+    preferences = examples(db, item.session, at)
+    max_knowledge = 4 - len(preferences)
+    if not item.allow_feedback:
+        preferences = []
     try:
         scope = scope_for(db, "creator", item.session, "")
     except ValueError:
-        return []
+        return preferences
     matches = search(
         db,
         "",
@@ -117,9 +128,9 @@ def _knowledge(db: Session, item: CloudCandidate, at: datetime) -> list[dict[str
         effective_at=at,
         known_at=at,
         mentioned_in=item.transcript_and_chat,
-        limit=4,
+        limit=max_knowledge,
     )
-    return [
+    return preferences + [
         {"entry": row.entry, "sequence": row.sequence, "topic": row.statement.topic, "background": row.statement.body}
         for row in matches.items
     ]

@@ -36,12 +36,13 @@ from app.accelerators.dispatcher import group_srt_blocks
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.timing import stored_sentences
+from app.clipping._portrait import portrait_filter, portrait_options, short_title
 from app.clipping.approved_sources import ApprovedSources, for_render, subtitle_rows
 from app.clipping.cover import export_clip_cover
 from app.clipping.danmaku import write_danmaku_ass
 from app.clipping.drafts import ClipDraft, input_fingerprint, publication, publish_draft, version_fingerprint
 from app.clipping.models import ClipOptions, validate_card_color
-from app.clipping.subtitles import break_settings, default_template, styled_subtitles
+from app.clipping.subtitles import break_settings, default_template, karaoke_subtitles, styled_subtitles
 from app.clipping.title_cards import title_card_inputs
 from app.core.cancellation import cancellation_requested
 from app.core.config import settings
@@ -58,7 +59,6 @@ from app.core.resource_governor import (
 )
 from app.core.runtime_settings import configured_task
 from app.db.entities import (
-    ClipStatus,
     ClipVariant,
     ClipVariantType,
     FinalClip,
@@ -333,10 +333,17 @@ def _escape_filter_value(value: str) -> str:
     return value
 
 
-def _build_video_filter(options: ClipOptions, srt_path: Path | None, danmaku_path: Path | None = None) -> str:
+def _build_video_filter(
+    options: ClipOptions,
+    srt_path: Path | None,
+    danmaku_path: Path | None = None,
+    *,
+    normalized: bool = False,
+    hook_filter: str = "",
+) -> str:
     """构造视频滤镜链。
 
-    * 竖屏重构:等比缩放到不超过 1080x1920,再用黑边居中填充(避免裁切丢内容)。
+    * 竖屏重构使用房间选定的模板，混合画幅在拼接前逐段完成布局。
     * 字幕:用 ``subtitles`` 滤镜烧录，分别处理选项值与滤镜图两层转义。
     * ``setpts``:让首个真实视频帧从 MP4 的 0 秒开始，消除 TS 转码首帧空窗。
 
@@ -348,15 +355,13 @@ def _build_video_filter(options: ClipOptions, srt_path: Path | None, danmaku_pat
     # 先归零再做画面处理，尤其确保以切片本地时间生成的 SRT 在归零后的时间轴
     # 上烧录，不能让字幕滤镜先看到 TS 的原始非零 PTS。
     filters: list[str] = ["setpts=PTS-STARTPTS"]
-    if options.vertical:
-        # decrease 保证不超出目标框;pad 居中补黑边到精确分辨率。
-        filters.append(
-            f"scale={_VERT_W}:{_VERT_H}:force_original_aspect_ratio=decrease,"
-            f"pad={_VERT_W}:{_VERT_H}:(ow-iw)/2:(oh-ih)/2:black"
-        )
+    if options.vertical and not normalized:
+        filters.append(portrait_filter(options))
     if options.danmaku and danmaku_path is not None:
         escaped = _escape_filter_value(danmaku_path.resolve().as_posix())
         filters.append(f"ass=filename={escaped}")
+    if hook_filter:
+        filters.append(hook_filter)
     if options.subtitle and srt_path is not None:
         escaped = _escape_filter_value(srt_path.resolve().as_posix())
         filters.append(f"subtitles=filename={escaped}:charenc=UTF-8")
@@ -364,12 +369,21 @@ def _build_video_filter(options: ClipOptions, srt_path: Path | None, danmaku_pat
 
 
 def _clip_filters(
-    options: ClipOptions, srt_path: Path | None, cut_offset: float, duration: float, danmaku_path: Path | None = None
+    options: ClipOptions,
+    srt_path: Path | None,
+    cut_offset: float,
+    duration: float,
+    danmaku_path: Path | None = None,
+    *,
+    normalized: bool = False,
+    hook_filter: str = "",
 ) -> tuple[str, str]:
     """先在拼接流内精剪，再归零并烧录剪辑相对字幕，不依赖 concat 随机寻址。"""
     bounds = f"start={cut_offset:.6f}:duration={duration:.6f}"
     audio = f"asetpts=PTS-STARTPTS,atrim={bounds}," + _build_audio_filter(options)
-    video = f"setpts=PTS-STARTPTS,trim={bounds}," + _build_video_filter(options, srt_path, danmaku_path)
+    video = f"setpts=PTS-STARTPTS,trim={bounds}," + _build_video_filter(
+        options, srt_path, danmaku_path, normalized=normalized, hook_filter=hook_filter
+    )
     return audio, video + ",pad=ceil(iw/2)*2:ceil(ih/2)*2"
 
 
@@ -585,13 +599,34 @@ def _resolve_font(font_name: str) -> tuple[str, Path | None]:
     return family, font_file
 
 
-def _card_filter(title: Path, font_name: str, font_size: int, font_color: str, bg_color: str) -> str:
+def _font_option(font_name: str) -> str:
     family, font_file = _resolve_font(font_name)
-    font_option = (
+    return (
         f"fontfile={_escape_filter_value(font_file.as_posix())}"
         if font_file is not None
         else f"font={_escape_filter_value(family)}"
     )
+
+
+def _portrait_text(options: ClipOptions, directory: Path, *, cover: bool = False) -> str:
+    if not options.portrait_title or not (options.peak_cover if cover else options.hook):
+        return ""
+    # 文案只经临时文本文件传递，关闭展开以保留百分号等特殊字符。
+    title = directory / ("cover-title.txt" if cover else "hook-title.txt")
+    text = short_title(options.portrait_title)
+    title.write_text("\n".join(text[i : i + 12] for i in range(0, len(text), 12)), encoding="utf-8")
+    font = _font_option("Noto Sans SC")
+    common = f"drawtext=expansion=none:textfile={_escape_filter_value(title.resolve().as_posix())}:{font}:"
+    if cover:
+        return common + "fontcolor=0xFFE45C:fontsize=78:bordercolor=black:borderw=7:x=(w-text_w)/2:y=(h-text_h)*0.65"
+    return (
+        common + "fontcolor=white:fontsize=66:bordercolor=black:borderw=3:x=(w-text_w)/2:y=100:"
+        "box=1:boxcolor=black@0.62:boxborderw=22:enable='lt(t,3)'"
+    )
+
+
+def _card_filter(title: Path, font_name: str, font_size: int, font_color: str, bg_color: str) -> str:
+    font_option = _font_option(font_name)
     # 色度降采样前逐像素混色，避免共享色度样本被重复叠加。
     return (
         f"format=yuv444p,drawbox=color={validate_card_color(bg_color)}:t=fill,"
@@ -700,8 +735,11 @@ def _write_subtitles(
     snapshot: ApprovedSources | None,
     *,
     vertical: bool,
+    karaoke: bool = False,
 ) -> Path | None:
-    name, text = _subtitle_content(segments, cut_offset, duration, snapshot, styled=True, vertical=vertical)
+    name, text = _subtitle_content(
+        segments, cut_offset, duration, snapshot, styled=True, vertical=vertical, karaoke=karaoke
+    )
     if not text:
         return None
     path = work_dir / name
@@ -717,6 +755,7 @@ def _subtitle_content(
     *,
     styled: bool,
     vertical: bool = False,
+    karaoke: bool = False,
 ) -> tuple[str, str]:
     """从转写构造剪辑相对字幕，无词级时间戳时按正文长度与片段时长估时。
 
@@ -740,6 +779,7 @@ def _subtitle_content(
     max_chars, min_ms, max_ms, line_gap = break_settings(tmpl)
 
     entries: list[tuple[float, float, str]] = []
+    timed: set[tuple[float, float, str]] = set()
     cumulative = 0.0
     estimated = False
     for seg in segments:
@@ -766,6 +806,12 @@ def _subtitle_content(
                     end = cumulative + float(word["end"]) - cut_offset
                     if end > start and str(word["w"]).strip():
                         entries.append((max(0.0, start), min(duration, end), str(word["w"]).strip()))
+                        if karaoke:
+                            timed.add(entries[-1])
+                    elif karaoke and end == start and entries and entries[-1] in timed and str(word["w"]).strip():
+                        previous = entries[-1]
+                        entries[-1] = (previous[0], previous[1], previous[2] + str(word["w"]).strip())
+                        timed.add(entries[-1])
                 for sentence in window.sentences:
                     entries.append(
                         (
@@ -796,6 +842,9 @@ def _subtitle_content(
         logger.info("字幕使用正文估时：部分转写无词级时间戳，字幕时间近似定位")
 
     entries.sort(key=lambda entry: entry[0])
+    if styled and karaoke and timed:
+        family, _ = _resolve_font(tmpl.font_name if tmpl else "Noto Sans SC")
+        return "sub.ass", karaoke_subtitles(tmpl, entries, timed, duration, family)
     if styled and tmpl is not None:
         if vertical:
             tmpl = tmpl.model_copy(update={"play_res_x": _VERT_W, "play_res_y": _VERT_H})
@@ -863,6 +912,7 @@ def render_clip_to_file(
         cand = db.get(HighlightCandidate, candidate_id)
         if cand is None:
             raise ValueError(f"候选不存在: id={candidate_id}")
+        options = portrait_options(db, cand, options)
         session_id = cand.session_id
         if (start_ts is None) != (end_ts is None):
             raise ValueError("显式剪辑起点和终点必须同时提供。")
@@ -897,7 +947,13 @@ def render_clip_to_file(
         srt_path: _P | None = None
         if options.subtitle:
             srt_path = _write_subtitles(
-                work_dir, segments, cut_offset, duration, subtitle_snapshot, vertical=options.vertical
+                work_dir,
+                segments,
+                cut_offset,
+                duration,
+                subtitle_snapshot,
+                vertical=options.vertical,
+                karaoke=options.karaoke,
             )
 
         danmaku_path = _write_clip_danmaku(segments, resolved_start_ts, duration, options, work_dir)
@@ -920,7 +976,18 @@ def render_clip_to_file(
 
     # 封面 (best-effort)
     cover_path = output_path.parent / f"{output_path.stem}.jpg"
-    cover_ready = _grab_cover(output_path, cover_path, peak_rel, real_duration, width, height, cancellation_requested)
+    cover_ready = _grab_cover(
+        output_path,
+        cover_path,
+        peak_rel,
+        real_duration,
+        width,
+        height,
+        cancellation_requested,
+        options=options,
+        body_duration=duration,
+        intro=cards.intro_s if cards else 0,
+    )
 
     content_hash = _file_sha1(output_path)
     size_bytes = output_path.stat().st_size
@@ -953,6 +1020,7 @@ def prepare_clip(
     cancel_check: Callable[[], bool] | None = None,
     render_variants: bool = True,
     task_lease: TaskLease | None = None,
+    copy_for_title: Callable[[FinalClip], FinalClip] | None = None,
 ) -> ClipDraft:
     """计算独占文件草稿；失败只清理本次预先声明的输出文件。"""
     suffix = output_suffix or (f"lease_{task_lease.lease_token}" if task_lease is not None else uuid4().hex)
@@ -988,6 +1056,7 @@ def prepare_clip(
             progress_callback=progress_callback,
             cancel_check=cancel_check,
             render_variants=render_variants,
+            copy_for_title=copy_for_title,
         )
         record_render_time((time.monotonic() - started) * 1000)
         draft.artifacts = paths
@@ -1010,6 +1079,7 @@ def _prepare_clip(
     progress_callback: Callable[[int, str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
     render_variants: bool = True,
+    copy_for_title: Callable[[FinalClip], FinalClip] | None = None,
 ) -> ClipDraft:
     """计算主片与派生版本，仅返回未发布草稿。
 
@@ -1033,6 +1103,7 @@ def _prepare_clip(
         cand = db.get(HighlightCandidate, candidate_id)
         if cand is None:
             raise ValueError(f"候选不存在: id={candidate_id}")
+        options = portrait_options(db, cand, options)
         source_fingerprint = input_fingerprint(db, candidate_id)
         published_fingerprint = input_fingerprint(db, candidate_id, after_publication=True)
         session_id = cand.session_id
@@ -1066,6 +1137,8 @@ def _prepare_clip(
     if out_path.exists() or cover_path.exists():
         raise FileExistsError("当前执行的成片或封面路径已存在，拒绝覆盖")
 
+    clip = FinalClip(candidate_id=candidate_id, file_path=to_storage_relative(out_path))
+    copy_prepared = False
     with tempfile.TemporaryDirectory(prefix="blc_clip_") as tmp:
         work_dir = Path(tmp)
         concat_list = _write_concat_list(segments, work_dir, cancel_check)
@@ -1074,10 +1147,23 @@ def _prepare_clip(
         )
         peak_rel = min(duration, max(0.0, (peak_ts - resolved_start_ts).total_seconds()))
 
+        if copy_for_title and (options.hook or options.peak_cover):
+            _report_progress(progress_callback, 20, "正在生成竖屏文案")
+            _raise_if_cancelled(cancel_check)
+            clip = copy_for_title(clip)
+            copy_prepared = True
+            options = replace(options, portrait_title=short_title(clip.title or "") or options.portrait_title)
+            _raise_if_cancelled(cancel_check)
         srt_path: Path | None = None
         if options.subtitle or render_variants:
             srt_path = _write_subtitles(
-                work_dir, segments, cut_offset, duration, subtitle_snapshot, vertical=options.vertical
+                work_dir,
+                segments,
+                cut_offset,
+                duration,
+                subtitle_snapshot,
+                vertical=options.vertical,
+                karaoke=options.karaoke,
             )
 
         danmaku_path = _write_clip_danmaku(segments, resolved_start_ts, duration, options, work_dir)
@@ -1109,22 +1195,28 @@ def _prepare_clip(
             raise
         real_duration, width, height = _checked_render(out_path, cards.total(duration) if cards else duration)
         try:
-            cover_ready = _grab_cover(out_path, cover_path, peak_rel, real_duration, width, height, cancel_check)
+            cover_ready = _grab_cover(
+                out_path,
+                cover_path,
+                peak_rel,
+                real_duration,
+                width,
+                height,
+                cancel_check,
+                options=options,
+                body_duration=duration,
+                intro=cards.intro_s if cards else 0,
+            )
         except ProcessCancelledError:
             out_path.unlink(missing_ok=True)
             raise
         content_hash = _file_sha1(out_path)
 
-        clip = FinalClip(
-            candidate_id=candidate_id,
-            file_path=to_storage_relative(out_path),
-            cover_path=to_storage_relative(cover_path) if cover_ready else None,
-            duration_s=real_duration,
-            width=width or (_VERT_W if options.vertical else None),
-            height=height or (_VERT_H if options.vertical else None),
-            content_hash=content_hash,
-            status=ClipStatus.GENERATED,
-        )
+        clip.cover_path = to_storage_relative(cover_path) if cover_ready else None
+        clip.duration_s = real_duration
+        clip.width = width or (_VERT_W if options.vertical else None)
+        clip.height = height or (_VERT_H if options.vertical else None)
+        clip.content_hash = content_hash
         _report_progress(progress_callback, 65, "主视频草稿已生成")
         variants: list[ClipVariant] = []
         if render_variants or event is not None:
@@ -1161,7 +1253,11 @@ def _prepare_clip(
             variant, {"source": source_fingerprint, "options": asdict(options), "content": content_hash}
         )
     return ClipDraft(
-        clip=clip, variants=variants, input_fingerprint=source_fingerprint, published_fingerprint=published_fingerprint
+        clip=clip,
+        variants=variants,
+        input_fingerprint=source_fingerprint,
+        published_fingerprint=published_fingerprint,
+        copy_prepared=copy_prepared,
     )
 
 
@@ -1350,9 +1446,28 @@ def _grab_cover(
     width: int,
     height: int,
     cancel_check: Callable[[], bool] | None,
+    *,
+    options: ClipOptions | None = None,
+    body_duration: float | None = None,
+    intro: float = 0,
 ) -> bool:
     """封面生成失败时保留成片，取消仍由调用方处理。"""
     try:
+        if options and options.peak_cover:
+            with tempfile.TemporaryDirectory(prefix="blc_peak_") as folder:
+                return export_clip_cover(
+                    video_path,
+                    cover_path,
+                    at_s,
+                    duration,
+                    width,
+                    height,
+                    cancel_check,
+                    peak_first=True,
+                    body_start=intro,
+                    body_duration=body_duration,
+                    title_filter=_portrait_text(options, Path(folder), cover=True),
+                )
         return export_clip_cover(video_path, cover_path, at_s, duration, width, height, cancel_check)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         logger.warning("封面抽帧异常(不影响切片): {}", exc)
@@ -1431,10 +1546,12 @@ def _clip_input(
             "-i",
             str(path),
         ]
-        chains.append(
-            f"[{i}:v:0]scale={w}:{h}:force_original_aspect_ratio=decrease,"
-            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS[segv{i}]"
+        layout = (
+            portrait_filter(options, f"seg{i}p")
+            if options.vertical
+            else (f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2")
         )
+        chains.append(f"[{i}:v:0]{layout},setsar=1,setpts=PTS-STARTPTS[segv{i}]")
         if not has_audio:
             continue
         source = (
@@ -1469,7 +1586,15 @@ def _single_clip_input(
     budget: ResourceBudget,
 ) -> tuple[list[str], bool]:
     cmd, sound, graph, size = _clip_input(concat_list, options, None, cancel_check, budget=budget)
-    af, vf = _clip_filters(options, srt_path, cut_offset, duration, danmaku_path)
+    af, vf = _clip_filters(
+        options,
+        srt_path,
+        cut_offset,
+        duration,
+        danmaku_path,
+        normalized=bool(graph),
+        hook_filter=_portrait_text(options, concat_list.parent),
+    )
     if cards:
         video, audio = ("[jv]", "[ja]") if graph else ("[0:v:0]", "[0:a:0]")
         body = [graph] if graph else []
@@ -1512,6 +1637,7 @@ def _build_single_pass_variants_filtergraph(
     *,
     has_audio: bool,
     input_graph: str = "",
+    hook_filter: str = "",
 ) -> str:
     """构建单遍解码、单遍响度标准化与前处理的多变体 `split`/`asplit` 滤镜图。"""
     n = len(specs)
@@ -1528,14 +1654,13 @@ def _build_single_pass_variants_filtergraph(
         chains.append(audio_chain)
 
     v_common: list[str] = [f"{video}setpts=PTS-STARTPTS,trim={bounds},setpts=PTS-STARTPTS"]
-    if options.vertical:
-        v_common.append(
-            f"scale={_VERT_W}:{_VERT_H}:force_original_aspect_ratio=decrease,"
-            f"pad={_VERT_W}:{_VERT_H}:(ow-iw)/2:(oh-ih)/2:black"
-        )
+    if options.vertical and not input_graph:
+        v_common.append(portrait_filter(options))
     if options.danmaku and danmaku_path is not None:
         escaped_ass = _escape_filter_value(danmaku_path.resolve().as_posix())
         v_common.append(f"ass=filename={escaped_ass}")
+    if hook_filter:
+        v_common.append(hook_filter)
 
     with_sub = [i for i, spec in enumerate(specs) if spec.subtitle and spec.srt_path is not None]
     without_sub = [i for i, spec in enumerate(specs) if not (spec.subtitle and spec.srt_path is not None)]
@@ -1618,6 +1743,7 @@ def _render_variants_single_pass(
         danmaku_path,
         has_audio=has_audio,
         input_graph=graph,
+        hook_filter=_portrait_text(options, concat_list.parent),
     )
     if cards:
         filtergraph = cards.wrap(filtergraph, size, has_audio, duration, len(specs))

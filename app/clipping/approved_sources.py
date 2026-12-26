@@ -30,6 +30,7 @@ class ApprovedSources(BaseModel):
     end: float
     revisions: list[str]
     legacy_timing: dict[str, dict[str, object]] = Field(default_factory=dict)
+    expired_automatic: bool = False
 
 
 class ApprovalHistory(BaseModel):
@@ -58,6 +59,17 @@ def _history(db: Session, candidate: HighlightCandidate) -> tuple[AppSetting, Ap
 def active_version(db: Session, candidate: HighlightCandidate) -> int | None:
     """取得人工操作之前的字幕版本，用于撤销同一范围内的多次修订。"""
     return _history(db, candidate)[1].current
+
+
+def expire_automatic_version(db: Session, candidate: HighlightCandidate) -> None:
+    """仅解除本次失效的自动审批，保留历史版本下标及字幕来源。"""
+    saved, history = _history(db, candidate)
+    if history.current is None:
+        return
+    history.snapshots[history.current].expired_automatic = True
+    history.current = None
+    saved.value = history.model_dump_json()
+    db.add(saved)
 
 
 def restore_version(db: Session, candidate: HighlightCandidate, version: int | None) -> None:

@@ -395,6 +395,14 @@ def test_timed_asr_sentence_maps_once_and_distributes_rate_by_overlap(temp_db: N
     assert all(b.asr_speech_rate is None and b.asr_keyword_score is None for b in buckets[2:])
 
 
+@pytest.mark.parametrize("count", [1, 130])
+def test_hotspot_keeps_terminal_point_in_last_bucket_only(temp_db: None, count: int) -> None:
+    words = [{"w": "甲", "start": 110 + i / 20, "end": 110 + (i + 1) / 20} for i in range(count)]
+    words.append({"w": "。", "start": 120, "end": 120})
+    buckets = _timed_buckets(json.dumps(words), [])
+    assert [bucket.asr_text for bucket in buckets if bucket.asr_text] == ["甲" * count + "。"]
+
+
 def test_timed_asr_mixed_sentences_and_words_retain_spaces_without_duplicate_text(temp_db: None) -> None:
     words = json.dumps(
         [
