@@ -58,6 +58,18 @@ def _report_asr(core: Settings, report: Callable[[str, str, str], None]) -> None
             report("FAIL" if device.startswith("cuda") else "WARN", f"ASR 设备 {role}", safe_exception_summary(exc))
 
     # ── 模型目录
+    if core.asr_forced_alignment:
+        from app.models.optional_assets import CTC_DEPS, ctc_directory, verify_ctc
+
+        missing = [package for package in CTC_DEPS if find_spec(package) is None]
+        if missing:
+            report("WARN", "中文 CTC 依赖", "缺少 " + ", ".join(missing))
+        try:
+            verify_ctc(ctc_directory())
+        except (ValueError, OSError) as exc:
+            report("WARN", "中文 CTC 权重", safe_exception_summary(exc))
+        else:
+            report("PASS", "中文 CTC 权重", "模型与分词表校验通过")
     configured_models = os.environ.get("BLC_MODELS_DIR", "")
     model_dir = Path(configured_models) if configured_models else None
     if asr_backend == "openai_compatible":

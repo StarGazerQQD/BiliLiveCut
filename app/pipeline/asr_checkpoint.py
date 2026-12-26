@@ -120,12 +120,19 @@ class ASRCheckpoint:
             json.dumps(identity, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()
         ).hexdigest()
         self.prefix = f"asr_checkpoint:v1:{lease.task_id}:{digest}:"
+        self.raw_prefix = self.prefix
+        if settings_payload.get("asr_forced_alignment"):
+            from app.models.optional_assets import alignment_identity
+
+            # 本地对齐变化只影响最终结果，不让已计费的远程语音分块失效。
+            aligned = hashlib.sha256(json.dumps((digest, alignment_identity())).encode()).hexdigest()
+            self.raw_prefix = f"asr_checkpoint:v1:{lease.task_id}:{aligned}:"
 
     def raw(self) -> ASRTranscriptResult | None:
         """读取当前输入和配置对应的完整原始结果，再走现有终态校验。"""
         with get_session() as db:
             require_current_lease(db, self.lease)
-            row = db.get(AppSetting, self.prefix + "raw")
+            row = db.get(AppSetting, self.raw_prefix + "raw")
             payload = CheckpointValue.model_validate_json(row.value).payload if row is not None else None
         return require_final_result(transcript_from_payload(payload)) if payload is not None else None
 
@@ -152,7 +159,7 @@ class ASRCheckpoint:
         encoded = CheckpointValue(payload=payload).model_dump_json()
         with get_session() as db:
             require_current_lease(db, self.lease)
-            key = self.prefix + suffix
+            key = (self.raw_prefix if suffix == "raw" else self.prefix) + suffix
             row = db.get(AppSetting, key)
             if row is None:
                 row = AppSetting(key=key)

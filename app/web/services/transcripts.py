@@ -18,8 +18,10 @@ from sqlmodel import Session, select
 
 from app.analysis.transcript_windows import full_text_precision
 from app.analysis.transcription.content import auxiliary_fields, refined_transcript_text, transcript_text
+from app.analysis.transcription.forced_alignment import Alignment, align_text, alignment_label
 from app.analysis.transcription.timing import stored_sentences
 from app.analysis.transcription.vocabulary import search_terms
+from app.core.config import settings
 from app.core.media_usage import media_reference_scope
 from app.core.runtime_settings import configured_task
 from app.core.sanitize import safe_exception_summary, sanitize_diagnostic
@@ -41,8 +43,9 @@ from app.db.entities import (
     Transcript,
 )
 from app.db.session import get_session
+from app.models.optional_assets import Stamp, stamp
 from app.pipeline.stage_result import make_pipeline_key, make_stage_key, record_queue_entry
-from app.recording.registered_media import TranscriptMediaError
+from app.recording.registered_media import TranscriptMediaError, transcription_media
 from app.recording.registered_media import TranscriptMediaIdentityError as TranscriptMediaIdentityError
 from app.recording.registered_media import registered_media as _registered_media
 
@@ -67,6 +70,15 @@ def _correction_target(db: Session, transcript_id: int, expected_revision: str |
     if expected_revision is not None and expected_revision != _editing_revision(transcript):
         raise TranscriptRetranscribeConflict("转写已更新，请核对最新原文后再提交；校正草稿仍保留")
     return transcript
+
+
+def _alignment_source(db: Session, segment: RawSegment) -> tuple[Path, Stamp] | None:
+    try:
+        path = transcription_media(db, segment)
+        return path, stamp(path)
+    except (OSError, ValueError, TranscriptMediaError):
+        # 原片已清理或归属不明时仍允许保存人工正文，不推断新的词时间。
+        return None
 
 
 def correct_transcript(
@@ -94,14 +106,26 @@ def correct_transcript(
         raise ValueError("请先读取当前转写版本后再提交校正")
     source: tuple[int, str] | None = None
     learned: dict[str, str] = {}
-    if scope in {"session", "creator"} or (scope is None and learn_dictionary):
+    learn = scope in {"session", "creator"} or (scope is None and learn_dictionary)
+    align = settings.asr_forced_alignment
+    media = None
+    alignment = None
+    if learn or align:
         # 比较长文本前释放读连接。写入时重新读取，防止覆盖计算期间的并发校正。
         with get_session() as reader:
             snapshot = _correction_target(reader, transcript_id, expected_revision)
             source = snapshot.segment_id, snapshot.final_text
             if expected_revision is None:
                 expected_revision = _editing_revision(snapshot)
-        learned = {**derive_aliases_from_correction(source[1], corrected), **(aliases or {})}
+            if align:
+                current = reader.get(RawSegment, snapshot.segment_id)
+                if current is not None:
+                    media = _alignment_source(reader, current)
+        if learn:
+            learned = {**derive_aliases_from_correction(source[1], corrected), **(aliases or {})}
+        if align:
+            with media_reference_scope():
+                alignment = align_text(corrected, media[0]) if media else Alignment("unavailable")
 
     with get_session() as db:
         if db.get_bind().dialect.name == "sqlite":
@@ -112,6 +136,8 @@ def correct_transcript(
         segment = db.get(RawSegment, transcript.segment_id)
         if segment is None:
             raise TranscriptNotFoundError("转写对应的原始片段不存在")
+        if alignment and alignment.words and _alignment_source(db, segment) != media:
+            raise TranscriptRetranscribeConflict("对齐期间原片已更换，请核对后再提交；校正草稿仍保留")
         from app.db.entities import LiveRoom, RecordingSession
 
         session = db.get(RecordingSession, segment.session_id)
@@ -151,6 +177,8 @@ def correct_transcript(
             correction["refinement"] = auxiliary.pop("transcript_refinement")
         if "asr_timing" in auxiliary:
             correction["previous_timing"] = auxiliary.pop("asr_timing")
+        if "forced_alignment" in auxiliary:
+            correction["previous_alignment"] = auxiliary.pop("forced_alignment")
         if transcript.words_json:
             correction["previous_words_json"] = transcript.words_json
         history.append(correction)
@@ -160,6 +188,18 @@ def correct_transcript(
         transcript.final_text = corrected
         transcript.final_text_source = "manual"
         transcript.words_json = None
+        if alignment is not None:
+            auxiliary["forced_alignment"] = alignment.evidence()
+            if alignment.words:
+                transcript.words_json = json.dumps(alignment.rows(), ensure_ascii=False)
+                auxiliary["asr_timing"] = {
+                    "scope": "full_segment",
+                    "coordinate": "source_segment_seconds",
+                    "precision": "word",
+                    "start": 0.0,
+                    "end": alignment.duration,
+                    "sentences": [],
+                }
         transcript.auxiliary_json = json.dumps(auxiliary, ensure_ascii=False)
         db.add(transcript)
         revision = append_revision(db, transcript, "manual", actor=actor)
@@ -691,6 +731,7 @@ def list_transcripts(
                 "scope": "full_segment",
                 "evidence_id": location.evidence_id if location else None,
                 "timing_precision": precision,
+                "alignment_label": alignment_label(auxiliary.get("forced_alignment")),
                 "source_start_s": 0.0 if has_media_time else None,
                 "source_end_s": duration if has_media_time else None,
                 "summary": summary_views.get(transcript.id, {}).get("context_summary")

@@ -19,6 +19,7 @@ from app.clipping.drafts import _snapshot
 from app.clipping.models import ClipOptions
 from app.clipping.subtitles import default_template
 from app.clipping.title_cards import title_card_inputs
+from app.core.config import settings
 from app.core.paths import resolve_storage_path
 from app.db.cleanup_index import enqueue_cleanup
 from app.db.entities import (
@@ -140,6 +141,10 @@ def _render_inputs(db: Session, task: SegmentTask, options: ClipOptions) -> dict
         data["silence_trim_version"] = 3
     if options.subtitle and segments:
         data["subtitle_spacing_version"] = 2
+        if settings.asr_forced_alignment:
+            from app.models.optional_assets import alignment_identity
+
+            data["ctc"] = alignment_identity()
         snapshot = approved_sources.for_render(db, event, start, end)
         if snapshot is not None:
             rows = approved_sources.subtitle_rows(db, list(segments), snapshot)

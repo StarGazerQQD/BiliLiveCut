@@ -792,9 +792,17 @@ def _subtitle_content(
         start_s = max(0.0, cut_offset - cumulative)
         end_s = min(segment_duration, cut_offset + duration - cumulative)
         if transcript and end_s > start_s:
+            aligned_rows = None
+            if settings.asr_forced_alignment and transcript.words_json in (None, "", "[]"):
+                from app.analysis.transcription.forced_alignment import align_text
+
+                aligned = align_text(transcript.final_text, resolve_storage_path(seg.file_path))
+                if aligned.words and aligned.words[-1].end <= segment_duration:
+                    aligned_rows = aligned.rows()
             window = extract_transcript_window(
                 transcript.final_text,
-                transcript.words_json,
+                transcript.words_json if aligned_rows is None else None,
+                decoded_words=aligned_rows,
                 start_s=start_s,
                 end_s=end_s,
                 duration_s=segment_duration,

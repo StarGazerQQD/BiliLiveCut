@@ -12342,6 +12342,17 @@
         "additionalProperties": true,
         "description": "分段语音转写条目。",
         "properties": {
+          "alignment_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alignment Label"
+          },
           "audio_evidence": {
             "$ref": "#/components/schemas/JsonValue"
           },

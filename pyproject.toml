@@ -32,6 +32,7 @@ dependencies = [
 docker-media = ["av==18.1.1"] # 容器用 PyAV 核验实际加载的 FFmpeg 共享库
 asr-vad = ["silero-vad[onnx-cpu]==6.3", "torch>=2.11"]
 asr-qwen = ["bili-live-cut[asr-vad]", "transformers>=5.13,<6", "huggingface-hub==2.5.0"]
+asr-ctc = ["bili-live-cut[asr-vad]", "torchaudio>=2.11.0,<2.12", "sentencepiece==0.2.3", "huggingface-hub==2.5.0"]
 # Nano 和选装 SenseVoice 共用 FunASR。Nano 的词级时间戳需要 torchaudio。
 asr-funasr = [
     "bili-live-cut[asr-vad]",
@@ -42,7 +43,7 @@ asr-funasr = [
     "msgpack>=1.2.4", # 修复解码内存安全问题并限制容器预分配
 ]
 asr-all = [
-    "bili-live-cut[asr-funasr,asr-qwen]",
+    "bili-live-cut[asr-funasr,asr-qwen,asr-ctc]",
 ]
 # 阶段3+:文案与高光 LLM 复核(OpenAI 兼容协议,境内对接 DeepSeek/通义/Kimi/GLM)。
 llm = [

@@ -58,6 +58,7 @@ LABELS: dict[str, str] = {
     "asr_remote_timeout_s": "远程转写请求超时（秒）",
     "asr_remote_chunk_s": "远程转写分块时长（秒）",
     "asr_sensevoice": "加载 SenseVoice 辅助模型",
+    "asr_forced_alignment": "使用选装的中文 CTC 模型补齐字时间",
     "asr_sensevoice_enabled": "使用 SenseVoice 辅助特征",
     "asr_vad_enabled": "使用 Silero 检测人声",
     "asr_vad_max_segment_s": "语音活动切句上限",

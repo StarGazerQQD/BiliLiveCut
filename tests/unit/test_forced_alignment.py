@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+import json
+from dataclasses import asdict
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import numpy as np
+import pytest
+
+from app.analysis.transcription.forced_alignment import _bbpe, align_scores, supply_words
+from app.analysis.transcription.models import ASRSegmentResult, ASRTranscriptResult, Word, transcript_from_payload
+from app.analysis.transcription.timing import asr_timing
+from app.commands.doctor import _report_asr
+from app.core.config import Settings, settings
+from app.core.resource_budget import background_task_cost
+from app.db.entities import LiveRoom, RawSegment, RecordingSession, Transcript
+from app.db.session import get_session
+from app.models.optional_assets import alignment_identity, verify_ctc
+from app.web.services.transcripts import correct_transcript, list_transcripts
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
+    from pytest import MonkeyPatch
+
+
+def _scores(*columns: int) -> NDArray[np.float32]:
+    values = np.full((len(columns), 7), -18, dtype=np.float32)
+    values[np.arange(len(columns)), columns] = 0
+    return values
+
+
+def test_alignment_repeated_characters_subwords_and_punctuation() -> None:
+    assert "".join(_bbpe(b) for b in "的".encode()) == "ƎĽĥ"
+    values = _scores(0, 3, 3, 0, 3, 4, 5, 0)
+    aligned = align_scores("「的的，呀！」", values, 0.32, lambda x: [3] if x == "ƎĽĥ" else [4, 5])
+    assert aligned.rows() == [
+        {"w": "「的", "start": 0.04, "end": 0.12},
+        {"w": "的，", "start": 0.16, "end": 0.2},
+        {"w": "呀！」", "start": 0.2, "end": 0.28},
+    ]
+
+
+def test_alignment_refuses_repeats_without_blank_silence_unsupported_and_low_scores() -> None:
+    assert align_scores("的的", _scores(3, 3), 0.08, lambda _: [3]).status == "unmatched"
+    assert align_scores("的", _scores(0, 0, 0), 0.12, lambda _: [3]).status == "unmatched"
+    assert align_scores("的", _scores(4, 4), 0.08, lambda _: [3]).words == ()
+    assert align_scores("的", np.full((2, 7), -3.0, dtype=np.float32), 0.08, lambda _: [3]).words == ()
+    for text in ("？", "あ", "你好🛸"):
+        assert align_scores(text, _scores(3, 4), 0.08, lambda _: [3]).status == "unsupported"
+    with pytest.raises(ValueError, match="发射矩阵"):
+        align_scores("你", np.full((1, 7), np.nan, dtype=np.float32), 0.04, lambda _: [3])
+
+
+def test_hotspot_and_ipc_only_apply_to_the_aligned_text() -> None:
+    current = ASRTranscriptResult(text="甲乙", aligned_words=[Word("甲", 0, 0.04), Word("乙", 0.08, 0.12)])
+    result = transcript_from_payload(asdict(current))
+    timing, words = asr_timing(result, "hotspot_window", 8.0, 8.2)
+    assert timing["precision"] == "word" and len(words) == 2
+    assert words[1]["start"] == pytest.approx(8.08)
+    changed, words = asr_timing(result, "full_segment", 0, 1, text="甲丙")
+    assert not words and changed["precision"] != "word"
+    assert result.metadata["forced_alignment"]["status"] == "changed"
+
+
+def test_existing_words_and_no_speech_bypass_model_lookup(tmp_path: Path) -> None:
+    result = ASRTranscriptResult(text="甲", segments=[ASRSegmentResult(0, 1, "甲", words=[Word("甲", 0, 1)])])
+    for item in (result, ASRTranscriptResult(text="", result_type="no_speech")):
+        original = asdict(item)
+        supply_words(item, tmp_path / "missing.ts", None)
+        assert asdict(item) == original
+
+
+def test_optional_assets_and_budget_are_independent_of_remote_route(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("BLC_MODELS_DIR", str(tmp_path))
+    before = alignment_identity()
+    root = tmp_path / "ctc_zh"
+    root.mkdir()
+    for name in ("model.int8.onnx", "bbpe.model"):
+        (root / name).write_bytes(b"truncated")
+    assert before != alignment_identity()
+    with pytest.raises(ValueError, match="大小"):
+        verify_ctc(root)
+    reports = []
+    config = Settings(asr_primary="openai_compatible", asr_forced_alignment=True, asr_remote_route_id="ctc-fixture")
+    _report_asr(config, lambda status, label, detail: reports.append((status, label)))
+    assert ("WARN", "中文 CTC 权重") in reports
+    before_cost = background_task_cost("asr", config.model_copy(update={"asr_forced_alignment": False}))
+    assert background_task_cost("asr", config)["memory_mb"] == before_cost["memory_mb"] + 1024
+    assert before_cost["gpu"] == 0
+
+
+def test_correction_after_media_loss_archives_prior_times_and_explains_unavailability(
+    temp_db: None, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "asr_forced_alignment", True)
+    with get_session() as db:
+        room = LiveRoom(input_url="2", room_id=2)
+        db.add(room)
+        db.flush()
+        session = RecordingSession(room_id=room.id, status="stopped", started_at=datetime.now(UTC))
+        db.add(session)
+        db.flush()
+        segment = RawSegment(session_id=session.id, seq=0, file_path="gone.wav", duration_s=5, status="transcribed")
+        db.add(segment)
+        db.flush()
+        previous = json.dumps([{"w": "甲", "start": 1, "end": 2}])
+        transcript = Transcript(
+            segment_id=segment.id,
+            final_text="甲",
+            words_json=previous,
+            auxiliary_json=json.dumps({"forced_alignment": {"status": "aligned"}}),
+        )
+        db.add(transcript)
+        db.flush()
+        tid = transcript.id
+    correct_transcript(tid, "乙", learn_dictionary=False)
+    with get_session() as db:
+        record = db.get(Transcript, tid)
+        assert record and record.final_text == "乙" and record.words_json is None
+        history = json.loads(record.auxiliary_json)["corrections"][-1]
+        assert history["previous_words_json"] == previous and history["previous_alignment"]["status"] == "aligned"
+    assert list_transcripts()[0]["alignment_label"] == "音频或模型不可用"

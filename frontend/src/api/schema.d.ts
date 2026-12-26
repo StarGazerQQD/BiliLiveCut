@@ -7996,6 +7996,8 @@ export interface components {
          * @description 分段语音转写条目。
          */
         TranscriptItem: {
+            /** Alignment Label */
+            alignment_label?: string | null;
             audio_evidence: components["schemas"]["JsonValue"];
             /** Backend */
             backend?: string | null;

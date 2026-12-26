@@ -103,6 +103,11 @@ export function TranscriptsPage() {
                               precisionLabels.unknown}
                           </Badge>
                         )}
+                        {entry.alignment_label ? (
+                          <Badge variant="outline">
+                            音字对齐 · {text(entry.alignment_label)}
+                          </Badge>
+                        ) : null}
                         <span className="ml-auto">
                           {time(entry.created_at)}
                         </span>

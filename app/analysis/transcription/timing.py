@@ -68,8 +68,17 @@ def asr_timing(
             and (duration is None or segment.end <= duration)
         ):
             sentences.append({"text": segment.text.strip(), "start": start + segment.start, "end": start + segment.end})
+    current_text = text if text is not None else result.final_text or result.text
+    if result.aligned_words and not words:
+        if "".join(w.word for w in result.aligned_words) == current_text and all(
+            0 <= w.start < w.end and math.isfinite(w.end) and (duration is None or w.end <= duration + 1e-6)
+            for w in result.aligned_words
+        ):
+            words = [{"w": w.word, "start": start + w.start, "end": start + w.end} for w in result.aligned_words]
+        else:
+            result.metadata["forced_alignment"] = {"status": "changed"}
     precision = full_text_precision(
-        text if text is not None else result.final_text or result.text,
+        current_text,
         None,
         sentences,
         start,

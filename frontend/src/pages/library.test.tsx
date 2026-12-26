@@ -210,6 +210,7 @@ it("shows the searched manual text, its timing precision and earlier text versio
           session_id: 7,
           scope: "full_segment",
           timing_precision: "segment",
+          alignment_label: "声音与文字无法可靠匹配",
           text: manual,
           manual_text: manual,
           refined_text: "旧整理结果",
@@ -236,6 +237,7 @@ it("shows the searched manual text, its timing precision and earlier text versio
     </QueryClientProvider>,
   );
   expect(await screen.findByText("完整分段转写 · 段级定位")).toBeVisible();
+  expect(screen.getByText("音字对齐 · 声音与文字无法可靠匹配")).toBeVisible();
   expect(screen.getByText(manual, { selector: "p" })).toBeVisible();
   await userEvent.click(screen.getByText("转写来源与校正记录"));
   expect(screen.getByText("旧整理结果")).toBeVisible();

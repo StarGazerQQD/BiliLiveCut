@@ -176,10 +176,14 @@ def test_real_child_restart_only_requests_unconfirmed_chunks(
             assert len(rows) == 1 and rows[0].key.endswith(":chunk:1")
             assert "never-persist-this-fixture-key" not in rows[0].value
         next_lease = expire(lease)
+        # 复用已经确认的远程块，同时启用本地对齐并记录缺少辅助包。
+        monkeypatch.setattr(settings, "asr_forced_alignment", True)
+        monkeypatch.setenv("BLC_MODELS_DIR", str(pcm_wav.parent / "missing-ctc"))
         pools.append(ASRProcessPool())
         pipeline = IsolatedPipeline(lease=next_lease, pool=pools[-1])
         result = pipeline.transcribe(str(pcm_wav))
         assert len(calls) == 4
+        assert result.metadata["forced_alignment"]["status"] == "missing"
         assert [part.start for part in result.segments] == [0, 4, 8]
         assert "第1个请求" in result.text and "第2个请求" not in result.text
         assert [part.raw_confidence for part in result.segments] == [None] * 3

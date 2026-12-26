@@ -420,6 +420,7 @@ class TranscriptItem(SessionSource):
     scope: Literal["full_segment"]
     evidence_id: str | None
     timing_precision: Literal["word", "sentence", "segment", "unknown"]
+    alignment_label: str | None = None
     source_start_s: float | None
     source_end_s: float | None
     summary: str | None

@@ -6,6 +6,7 @@ import json
 import os
 import threading
 from functools import lru_cache
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -132,6 +133,10 @@ class ASRPipeline:
                 quality = assess_transcript_quality(result.final_text or result.text)
             if not quality.usable:
                 raise ASRRequestError(f"ASRQualityError: {name} 输出不可用：{quality.reason}")
+            if settings.asr_forced_alignment:
+                from app.analysis.transcription.forced_alignment import supply_words
+
+                supply_words(result, Path(audio_path), memory_audio)
         return result
 
 
