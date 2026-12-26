@@ -71,10 +71,22 @@ def asr_timing(
     current_text = text if text is not None else result.final_text or result.text
     if result.aligned_words and not words:
         if "".join(w.word for w in result.aligned_words) == current_text and all(
-            0 <= w.start < w.end and math.isfinite(w.end) and (duration is None or w.end <= duration + 1e-6)
+            0 <= w.start < w.end
+            and math.isfinite(w.end)
+            and start + w.start < start + w.end
+            and (duration is None or w.end <= duration + 1e-6)
+            and (end is None or start + w.start < end)
             for w in result.aligned_words
         ):
-            words = [{"w": w.word, "start": start + w.start, "end": start + w.end} for w in result.aligned_words]
+            # 容差仅用于判断。浮点相加可能略超窗口右端，后续按整词裁剪时不能丢掉末字。
+            words = [
+                {
+                    "w": w.word,
+                    "start": start + w.start,
+                    "end": min(end, start + w.end) if end is not None else start + w.end,
+                }
+                for w in result.aligned_words
+            ]
         else:
             result.metadata["forced_alignment"] = {"status": "changed"}
     precision = full_text_precision(

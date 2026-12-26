@@ -4,19 +4,32 @@ from __future__ import annotations
 import hashlib
 import os
 from functools import lru_cache
+from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import NamedTuple
 
 from filelock import FileLock
 
 CTC_REPO = "csukuangfj/sherpa-onnx-streaming-zipformer-small-ctc-zh-int8-2025-04-01"
 CTC_REVISION = "763e4e5169ede1a08c65ee03b20ee6adb797ad0a"
 CTC_DEPS = ("torch", "torchaudio", "sentencepiece", "onnxruntime")
+CTC_ALGORITHM = 2
 CTC_FILES = {
     "model.int8.onnx": (26342340, "68c9c943840f7d9cf3e8a4970ba50f404feb5277f611fa82b7e72267786fa84a"),
     "bbpe.model": (255180, "503204e0690eff065e30d0e01898c9ab06d0e6dc376a741eb6846198f95b2f82"),
 }
 Stamp = tuple[int, int, int, int, int]
+
+
+class AlignmentIdentity(NamedTuple):
+    """转写和渲染共用的本地辅助包身份。"""
+
+    revision: str
+    directory: str
+    stamps: tuple[Stamp, ...]
+    algorithm: int
+    missing: tuple[str, ...]
 
 
 def ctc_directory() -> Path:
@@ -30,14 +43,15 @@ def stamp(path: Path) -> Stamp:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def alignment_identity() -> tuple[str, str, tuple[Stamp, ...]]:
-    """断点同时区分模型缺失、替换及版本升级。"""
+def alignment_identity() -> AlignmentIdentity:
+    """本地断点区分权重、算法和可用依赖，补装后不复用缺少依赖时的结果。"""
     root = ctc_directory()
     try:
         stamps = tuple(stamp(root / name) for name in CTC_FILES)
     except OSError:
         stamps = ()
-    return CTC_REVISION, str(root), stamps
+    missing = tuple(name for name in CTC_DEPS if find_spec(name) is None)
+    return AlignmentIdentity(CTC_REVISION, str(root), stamps, CTC_ALGORITHM, missing)
 
 
 @lru_cache(maxsize=4)

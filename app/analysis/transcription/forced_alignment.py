@@ -7,20 +7,21 @@ import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
-from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 from loguru import logger
 
+from app.accelerators import dispatcher
 from app.analysis.transcription.audio_normalization import decode_asr_audio_in_memory
 from app.analysis.transcription.models import ASRTranscriptResult, Word
 from app.analysis.transcription.onnx_runtime import create_governed_onnx_session, governed_onnx_threads
 from app.core.cancellation import OperationCancelledError, check_cancellation
 from app.models.optional_assets import (
-    CTC_DEPS,
+    CTC_ALGORITHM,
     CTC_REVISION,
+    AlignmentIdentity,
     Stamp,
     alignment_identity,
     ctc_directory,
@@ -38,7 +39,8 @@ if TYPE_CHECKING:
     from app.analysis.transcription.audio_normalization import NormalizedAudioBuffer
 
 _LOCK = threading.Lock()
-_STRIDE = 0.04
+_FRAME_RATE = 25
+_STRIDE = 1 / _FRAME_RATE
 _MAX_FRAMES = 45_000
 
 
@@ -61,16 +63,23 @@ class Alignment:
     """仅完整路径包含词时间。失败状态保留明确原因，原文不变。"""
 
     status: str
-    words: tuple[Word, ...] = ()
     duration: float | None = None
+    parts: tuple[str, ...] = ()
+    starts: tuple[float, ...] = ()
+    ends: tuple[float, ...] = ()
+
+    @property
+    def words(self) -> tuple[Word, ...]:
+        """仅转写接口需要创建 Word，人工改字和渲染直接读取时间列。"""
+        return tuple(Word(w, s, e) for w, s, e in zip(self.parts, self.starts, self.ends, strict=True))
 
     def evidence(self) -> dict[str, str | int]:
         """供断点、转写历史和界面使用，不写入声学特征。"""
-        return {"status": self.status, "revision": CTC_REVISION, "frame_ms": 40}
+        return {"status": self.status, "revision": CTC_REVISION, "algorithm": CTC_ALGORITHM, "frame_ms": 40}
 
     def rows(self) -> list[dict[str, str | float]]:
         """返回存储与字幕提取共用的源片段相对秒数。"""
-        return [{"w": w.word, "start": w.start, "end": w.end} for w in self.words]
+        return [{"w": w, "start": s, "end": e} for w, s, e in zip(self.parts, self.starts, self.ends, strict=True)]
 
 
 def alignment_label(value: object) -> str | None:
@@ -98,27 +107,36 @@ def _bbpe(byte: int) -> str:
     )
 
 
-def _labels(text: str, encode: Callable[[str], list[int]]) -> tuple[list[int], list[tuple[str, int, int]]]:
+def _labels(text: str, encode: Callable[[str], list[int]]) -> tuple[list[int], list[str], list[int]]:
+    """分列记录词与标签右边界，避免为每个字分配临时容器。"""
     tokens: list[int] = []
-    groups: list[tuple[str, int, int]] = []
-    prefix = ""
-    for char in text:
+    parts: list[str] = []
+    ends: list[int] = []
+    cached: dict[str, list[int]] = {}
+    group_start = 0
+    previous_ascii = False
+    for index, char in enumerate(text):
         if char.isspace() or unicodedata.category(char).startswith("P"):
-            if groups:
-                value, start, end = groups[-1]
-                groups[-1] = (value + char, start, end)
-            else:
-                prefix += char
+            previous_ascii = False
             continue
         if not ("\u3400" <= char <= "\u9fff" or char.isascii() and char.isalnum()):
-            return [], []
-        ids = encode("".join(_bbpe(b) for b in char.upper().encode()))
+            return [], [], []
+        if char not in cached:
+            cached[char] = encode("".join(_bbpe(b) for b in char.upper().encode()))
+        ids = cached[char]
         if not ids or min(ids) <= 2:
-            return [], []
-        groups.append((prefix + char, len(tokens), len(tokens) + len(ids) - 1))
+            return [], [], []
+        # 相邻拉丁字母与数字保留为一个词，避免字幕层在每个字符之间补空格。
+        if tokens and not (previous_ascii and char.isascii()):
+            parts.append(text[group_start:index])
+            ends.append(len(tokens))
+            group_start = index
         tokens.extend(ids)
-        prefix = ""
-    return tokens, groups
+        previous_ascii = char.isascii()
+    if tokens:
+        parts.append(text[group_start:])
+        ends.append(len(tokens))
+    return tokens, parts, ends
 
 
 def _ctc_path(scores: NDArray[np.float32], tokens: list[int]) -> list[tuple[int, int]]:
@@ -167,7 +185,7 @@ def _ctc_path(scores: NDArray[np.float32], tokens: list[int]) -> list[tuple[int,
             span[0], span[1] = t, max(t + 1, span[1])
         state -= int(move[state - start])
     confidence = [float(scores[s:e, label].max()) for (s, e), label in zip(spans, tokens, strict=True)]
-    if min(confidence) < math.log(0.001) or sum(confidence) / count < math.log(0.15):
+    if min(confidence) < math.log(0.01) or sum(confidence) / count < math.log(0.15):
         return []
     return [(s, e) for s, e in spans]
 
@@ -176,32 +194,51 @@ def align_scores(
     text: str, scores: NDArray[np.float32], duration: float, encode: Callable[[str], list[int]]
 ) -> Alignment:
     """根据实际发射帧合并同一字的子词，保留原文标点和空白。"""
+    if scores.ndim != 2 or not 4 <= scores.shape[1] <= 4096:
+        raise ValueError("CTC 发射矩阵无效")
     if not 0 < duration <= _MAX_FRAMES * _STRIDE or len(scores) > _MAX_FRAMES or len(text) > _MAX_FRAMES * 2:
         return Alignment("limit")
-    tokens, groups = _labels(text, encode)
+    tokens, parts, ends = _labels(text, encode)
     if not tokens:
         return Alignment("unsupported")
-    if scores.ndim != 2 or max(tokens) >= scores.shape[1] or not np.isfinite(scores).all():
+    if not np.isfinite(scores).all():
         raise ValueError("CTC 发射矩阵无效")
-    spans = _ctc_path(scores, tokens)
+    return _align_tokens(tokens, parts, ends, scores, duration)
+
+
+def _align_tokens(
+    tokens: list[int], parts: list[str], ends: list[int], scores: NDArray[np.float32], duration: float
+) -> Alignment:
+    if max(tokens) >= scores.shape[1]:
+        raise ValueError("CTC 标签超出词表范围")
+    if dispatcher.get_backend() == "Rust":
+        # 推理缓存独占不可变的连续字节块，跨语言调用无需再次复制整段特征。
+        raw = scores.base
+        if (
+            not isinstance(raw, bytes)
+            or len(raw) != scores.nbytes
+            or not scores.flags.c_contiguous
+            or scores.dtype != np.float32
+        ):
+            raw = np.ascontiguousarray(scores, dtype=np.float32).tobytes()
+        spans = dispatcher.require_native_backend().ctc_path(raw, scores.shape[1], tokens)
+    else:
+        spans = [frame for pair in _ctc_path(scores, tokens) for frame in pair]
     if not spans:
         return Alignment("unmatched")
-    words = tuple(
-        Word(char, round(spans[i][0] * _STRIDE, 3), min(duration, round(spans[j][1] * _STRIDE, 3)))
-        for char, i, j in groups
-    )
-    if any(w.start >= w.end for w in words):
+    # 每帧 40 毫秒。直接除以整数帧率，避免长片逐字舍入带来的开销。
+    starts = tuple(spans[2 * i] / _FRAME_RATE for i in [0, *ends[:-1]])
+    stops = tuple(min(duration, spans[2 * j - 1] / _FRAME_RATE) for j in ends)
+    if any(s >= e for s, e in zip(starts, stops, strict=True)):
         return Alignment("unmatched")
-    return Alignment("aligned", words, duration)
+    return Alignment("aligned", duration, tuple(parts), starts, stops)
 
 
 @lru_cache(maxsize=1)
-def _engine(
-    identity: tuple[str, str, tuple[Stamp, ...]], threads: int
-) -> tuple[ort.InferenceSession, SentencePieceProcessor]:
+def _engine(identity: AlignmentIdentity, threads: int) -> tuple[ort.InferenceSession, SentencePieceProcessor]:
     from sentencepiece import SentencePieceProcessor
 
-    root = Path(identity[1])
+    root = Path(identity.directory)
     verify_ctc(root)
     model, _ = create_governed_onnx_session(root / "model.int8.onnx", preferred_device="cpu", explicit_threads=threads)
     tokenizer = SentencePieceProcessor(model_proto=(root / "bbpe.model").read_bytes())
@@ -246,8 +283,10 @@ def _emissions(model: ort.InferenceSession, audio: NormalizedAudioBuffer) -> NDA
             start = (offset - base) * 4
             batch = features[None, start : start + 77]
             logits, *states = model.run(None, dict(zip(names, [batch, *states], strict=True)))
+            if not np.isfinite(logits).all():
+                raise ValueError("CTC 发射矩阵无效")
             scores[offset : offset + 16] = logits[0, : min(16, length - offset)]
-    return scores
+    return np.ndarray(scores.shape, dtype=np.float32, buffer=scores.tobytes())
 
 
 @lru_cache(maxsize=1)
@@ -270,14 +309,22 @@ def align_text(text: str, path: Path, audio: NormalizedAudioBuffer | None = None
     """仅使用本地核验模型；缺少可选资源或无法匹配时保留正文和原有精度。"""
     if not ctc_directory().is_dir():
         return Alignment("missing")
-    if not all(find_spec(name) for name in CTC_DEPS):
+    identity = alignment_identity()
+    if identity.missing:
         return Alignment("dependencies")
     from onnxruntime.capi.onnxruntime_pybind11_state import Fail, InvalidArgument, RuntimeException
 
     try:
         with _exclusive():
             check_cancellation()
+            if len(text) > _MAX_FRAMES * 2:
+                return Alignment("limit")
             model, tokenizer = _engine(alignment_identity(), governed_onnx_threads(max_threads=2))
+            tokens, parts, ends = _labels(text, tokenizer.encode)
+            if not tokens:
+                return Alignment("unsupported")
+            if len(tokens) > _MAX_FRAMES:
+                return Alignment("limit")
             if audio is None:
                 scores, duration = _file_scores(path, stamp(path), model)
             else:
@@ -285,7 +332,7 @@ def align_text(text: str, path: Path, audio: NormalizedAudioBuffer | None = None
                 if not 0 < duration <= _MAX_FRAMES * _STRIDE:
                     return Alignment("limit")
                 scores = _emissions(model, audio)
-            aligned = align_scores(text, scores, duration, tokenizer.encode)
+            aligned = _align_tokens(tokens, parts, ends, scores, duration)
             check_cancellation()
             return aligned
     except OperationCancelledError:
@@ -304,5 +351,5 @@ def supply_words(result: ASRTranscriptResult, path: Path, audio: NormalizedAudio
     text = result.final_text or result.text
     aligned = align_text(text, path, audio)
     result.metadata["forced_alignment"] = aligned.evidence()
-    if aligned.words and aligned.duration:
+    if aligned.parts and aligned.duration:
         result.aligned_words = list(aligned.words)

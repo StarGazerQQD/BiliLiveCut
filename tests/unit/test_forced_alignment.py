@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -9,7 +10,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 
-from app.analysis.transcription.forced_alignment import _bbpe, align_scores, supply_words
+from app.accelerators import dispatcher
+from app.analysis.transcription.forced_alignment import _bbpe, _ctc_path, align_scores, supply_words
 from app.analysis.transcription.models import ASRSegmentResult, ASRTranscriptResult, Word, transcript_from_payload
 from app.analysis.transcription.timing import asr_timing
 from app.commands.doctor import _report_asr
@@ -17,6 +19,7 @@ from app.core.config import Settings, settings
 from app.core.resource_budget import background_task_cost
 from app.db.entities import LiveRoom, RawSegment, RecordingSession, Transcript
 from app.db.session import get_session
+from app.models import optional_assets
 from app.models.optional_assets import alignment_identity, verify_ctc
 from app.web.services.transcripts import correct_transcript, list_transcripts
 
@@ -42,6 +45,47 @@ def test_alignment_repeated_characters_subwords_and_punctuation() -> None:
     ]
 
 
+def test_mixed_words_keep_numbers_and_acronyms_together() -> None:
+    values = _scores(3, 4, 5, 6, 5, 6, 3, 4)
+    ids = {"B": 3, "2": 5, "0": 6, "6": 6, "A": 3, "I": 4}
+    result = align_scores("B站2026 AI", values, 0.32, lambda x: [ids.get(x, 4)])
+    assert [word.word for word in result.words] == ["B", "站", "2026 ", "AI"]
+    assert result.words[2].start == 0.08 and result.words[2].end == 0.24
+
+
+def test_uncertain_token_cannot_borrow_confidence_from_its_neighbors() -> None:
+    values = _scores(3, 4, 5, 6)
+    values[2, 5] = np.log(0.002)
+    values[2, 0] = np.log(0.998)
+    assert align_scores("A B C D", values, 0.16, lambda x: [ord(x) - 62]).status == "unmatched"
+
+
+def test_native_ctc_agrees_with_python_with_repetitions_blanks_and_ties() -> None:
+    if dispatcher.get_backend() != "Rust":
+        return
+    native = dispatcher.require_native_backend()
+    rng = np.random.default_rng(721)
+    for n in (1, 2, 8, 70, 768):
+        labels = rng.integers(3, 7, n).tolist()
+        matrix = _scores(*(k for t in labels for k in (0, t, t)))
+        for scores in (
+            matrix,
+            np.zeros_like(matrix),
+            matrix[::-1].copy(),
+            rng.uniform(-10, 0, matrix.shape).astype("f"),
+        ):
+            actual = native.ctc_path(scores.tobytes(), 7, labels)
+            assert list(zip(actual[::2], actual[1::2], strict=True)) == _ctc_path(scores, labels)
+    for raw, dim, tokens in [
+        (b"", 0, [3]),
+        (b"x", 7, [4]),
+        (_scores(3).tobytes(), 7, [7]),
+        (_scores(3).tobytes(), 7, [0]),
+    ]:
+        with pytest.raises(ValueError):
+            native.ctc_path(raw, dim, tokens)
+
+
 def test_alignment_refuses_repeats_without_blank_silence_unsupported_and_low_scores() -> None:
     assert align_scores("的的", _scores(3, 3), 0.08, lambda _: [3]).status == "unmatched"
     assert align_scores("的", _scores(0, 0, 0), 0.12, lambda _: [3]).status == "unmatched"
@@ -62,6 +106,27 @@ def test_hotspot_and_ipc_only_apply_to_the_aligned_text() -> None:
     changed, words = asr_timing(result, "full_segment", 0, 1, text="甲丙")
     assert not words and changed["precision"] != "word"
     assert result.metadata["forced_alignment"]["status"] == "changed"
+
+
+def test_hotspot_end_rounding_retains_the_last_word_without_exceeding_the_window() -> None:
+    result = ASRTranscriptResult(text="甲乙", aligned_words=[Word("甲", 0, 1), Word("乙", 1, 2.2)])
+    timing, words = asr_timing(result, "hotspot_window", 1.1, 3.3)
+    assert words[-1]["end"] == 3.3 and timing["precision"] == "word"
+    result.aligned_words = [Word("甲", 0, 2.2), Word("乙", 2.2, 2.2000001)]
+    timing, words = asr_timing(result, "hotspot_window", 1.1, 3.3)
+    assert not words and timing["precision"] != "word"
+
+
+def test_alignment_checkpoint_tracks_available_optional_packages(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(optional_assets, "CTC_DEPS", ("wave",))
+    before = alignment_identity()
+    monkeypatch.setitem(sys.modules, "wave", None)
+    assert alignment_identity() != before
+
+
+def test_alignment_refuses_an_oversized_vocabulary_before_dispatch() -> None:
+    with pytest.raises(ValueError, match="发射矩阵"):
+        align_scores("甲", np.zeros((1, 4097), dtype=np.float32), 0.04, lambda _: [3])
 
 
 def test_existing_words_and_no_speech_bypass_model_lookup(tmp_path: Path) -> None:

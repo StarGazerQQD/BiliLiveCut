@@ -797,7 +797,7 @@ def _subtitle_content(
                 from app.analysis.transcription.forced_alignment import align_text
 
                 aligned = align_text(transcript.final_text, resolve_storage_path(seg.file_path))
-                if aligned.words and aligned.words[-1].end <= segment_duration:
+                if aligned.ends and aligned.ends[-1] <= segment_duration:
                     aligned_rows = aligned.rows()
             window = extract_transcript_window(
                 transcript.final_text,

@@ -110,6 +110,7 @@ def correct_transcript(
     align = settings.asr_forced_alignment
     media = None
     alignment = None
+    aligned_json = None
     if learn or align:
         # 比较长文本前释放读连接。写入时重新读取，防止覆盖计算期间的并发校正。
         with get_session() as reader:
@@ -126,6 +127,8 @@ def correct_transcript(
         if align:
             with media_reference_scope():
                 alignment = align_text(corrected, media[0]) if media else Alignment("unavailable")
+                if alignment.parts:
+                    aligned_json = json.dumps(alignment.rows(), ensure_ascii=False)
 
     with get_session() as db:
         if db.get_bind().dialect.name == "sqlite":
@@ -136,7 +139,7 @@ def correct_transcript(
         segment = db.get(RawSegment, transcript.segment_id)
         if segment is None:
             raise TranscriptNotFoundError("转写对应的原始片段不存在")
-        if alignment and alignment.words and _alignment_source(db, segment) != media:
+        if aligned_json is not None and _alignment_source(db, segment) != media:
             raise TranscriptRetranscribeConflict("对齐期间原片已更换，请核对后再提交；校正草稿仍保留")
         from app.db.entities import LiveRoom, RecordingSession
 
@@ -190,8 +193,8 @@ def correct_transcript(
         transcript.words_json = None
         if alignment is not None:
             auxiliary["forced_alignment"] = alignment.evidence()
-            if alignment.words:
-                transcript.words_json = json.dumps(alignment.rows(), ensure_ascii=False)
+            if aligned_json is not None:
+                transcript.words_json = aligned_json
                 auxiliary["asr_timing"] = {
                     "scope": "full_segment",
                     "coordinate": "source_segment_seconds",
