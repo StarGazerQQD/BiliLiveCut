@@ -238,7 +238,13 @@ def automatic_publish_error(db: Session, task: SegmentTask) -> str | None:
     """自动发布在当前事务复验全局及房间授权、阈值和编辑来源。"""
     from app.core.settings_store import current_bool
     from app.pipeline.lease import approved_task_candidate
+    from app.pipeline.task_context import load_task_context
 
+    if (
+        load_task_context(task.context_json).get("flash_manual_candidate") == task.candidate_id
+        and task.candidate_id is not None
+    ):
+        return "闪切候选只接受管理员本次确认，禁止自动投稿"
     try:
         candidate = approved_task_candidate(db, task)
     except ValueError as exc:

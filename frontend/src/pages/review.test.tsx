@@ -94,7 +94,7 @@ it("分流试听跳过输入框，列表更新关闭旧确认框，快速驳回�
   }
 });
 
-async function editor() {
+async function editor(flash = false, role = "reviewer") {
   const start = "2026-01-01T00:00:10+00:00";
   const end = "2026-01-01T00:00:30+00:00";
   let adjusted = start;
@@ -104,7 +104,7 @@ async function editor() {
         enabled: true,
         authenticated: true,
         username: "alice",
-        role: "reviewer",
+        role,
       });
     if (path.endsWith("/adjust")) {
       const delta = JSON.parse(String(init?.body)).adjust_s;
@@ -114,8 +114,14 @@ async function editor() {
     if (path.includes("/waveform"))
       return Response.json({ peaks: [0.1], duration_s: 20 });
     return Response.json({
-      candidate: { id: 22, start_ts: start, end_ts: end, session_id: 7 },
-      viewer: { actor: "alice", blinded: true },
+      candidate: {
+        id: 22,
+        start_ts: start,
+        end_ts: end,
+        session_id: 7,
+        flash_revision: "a".repeat(64),
+      },
+      viewer: { actor: "alice", blinded: true, role },
       workflow: {
         claim: { active: true, claimed_by: "alice" },
         can_undo: true,
@@ -130,7 +136,9 @@ async function editor() {
   const client = new QueryClient();
   const view = render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={["/review/22"]}>
+      <MemoryRouter
+        initialEntries={[flash ? "/review/22?flash=1" : "/review/22"]}
+      >
         <Routes>
           <Route path="/review/:id" element={<ReviewPage />} />
         </Routes>
@@ -148,6 +156,37 @@ async function editor() {
     },
   };
 }
+
+it.each(["admin", "reviewer"])(
+  "打开快报只预览，管理员确认后才投稿 %s",
+  async (role) => {
+    const { fetcher, close } = await editor(true, role);
+    try {
+      expect(screen.getByLabelText("峰值预览").getAttribute("src")).toContain(
+        "/22/preview?peak=true",
+      );
+      const submissions = () =>
+        fetcher.mock.calls.filter(([path]) => path.endsWith("/flash"));
+      expect(submissions()).toHaveLength(0);
+      if (role === "reviewer") {
+        expect(screen.queryByRole("button", { name: "闪切投稿" })).toBeNull();
+        return;
+      }
+      await userEvent.click(screen.getByRole("button", { name: "闪切投稿" }));
+      expect(submissions()).toHaveLength(0);
+      await userEvent.click(
+        await screen.findByRole("button", { name: "确认闪切投稿" }),
+      );
+      await screen.findByText(/闪切投稿已受理/);
+      expect(submissions()).toHaveLength(1);
+      expect(JSON.parse(String(submissions()[0][1]?.body))).toEqual({
+        revision: "a".repeat(64),
+      });
+    } finally {
+      close();
+    }
+  },
+);
 
 it("keeps a signed offset draft and only submits a valid numeric offset", async () => {
   const { fetcher, close } = await editor();

@@ -4546,6 +4546,22 @@
         "title": "EvidenceView",
         "type": "object"
       },
+      "FlashRequest": {
+        "additionalProperties": false,
+        "description": "管理员确认已预览的单个峰值版本。",
+        "properties": {
+          "revision": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision"
+        ],
+        "title": "FlashRequest",
+        "type": "object"
+      },
       "FrozenSummary": {
         "description": "不可变的模型输入依据与成功产出，不保存运行租约。",
         "properties": {
@@ -21514,6 +21530,59 @@
           }
         },
         "summary": "Update Review Draft",
+        "tags": [
+          "review"
+        ]
+      }
+    },
+    "/review/api/{candidate_id}/flash": {
+      "post": {
+        "description": "只接受管理员的显式提交，打开通知链接不触发写操作。",
+        "operationId": "confirm_flash_review_api__candidate_id__flash_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "candidate_id",
+            "required": true,
+            "schema": {
+              "title": "Candidate Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FlashRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewMutationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm Flash",
         "tags": [
           "review"
         ]

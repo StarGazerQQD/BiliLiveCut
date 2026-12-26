@@ -407,7 +407,9 @@ def execute_remote_upload(
             elif file_proof is None or file_proof.fingerprint(clip) != attempt.request_fingerprint:
                 error = "上传内容或文案与准备时的请求指纹不一致"
             else:
-                error = error or binding.source_error(db, task_lease=task_lease, job_attempt=job_attempt)
+                error = error or binding.source_error(
+                    db, task_lease=task_lease, job_attempt=job_attempt, request_fingerprint=attempt.request_fingerprint
+                )
         except (OSError, ValueError) as exc:
             from app.core.sanitize import safe_exception_summary
 

@@ -419,6 +419,32 @@ class Settings(BaseSettings):
 
     # ---------- 通知/Webhook (V0.1.8 P2) ----------
     notify_enabled: bool = False  # 是否启用通知
+    notify_flash_enabled: bool = False
+    notify_flash_origin: str = Field(default="", max_length=260)
+    notify_flash_qq_port: int = Field(default=3000, ge=1, le=65535)
+    notify_flash_qq_group: str = Field(default="", pattern=r"^(?:[1-9][0-9]{0,14})?$")
+    notify_flash_qq_token: str = Field(default="", repr=False, pattern=r"^[!-~]{0,512}$")
+    notify_flash_telegram_chat: str = Field(default="", pattern=r"^(?:-?[1-9][0-9]{0,18}|@[a-zA-Z0-9_]{5,32})?$")
+    notify_flash_telegram_token: str = Field(default="", repr=False, pattern=r"^(?:[0-9]{1,20}:[a-zA-Z0-9_-]{1,256})?$")
+    notify_flash_discord_secret: str = Field(
+        default="", repr=False, pattern=r"^(?:https://discord\.com/api/webhooks/[0-9]{1,20}/[a-zA-Z0-9_-]{1,256})?$"
+    )
+    notify_flash_bark_token: str = Field(default="", repr=False, pattern=r"^[a-zA-Z0-9_-]{0,256}$")
+
+    @field_validator("notify_flash_origin")
+    @classmethod
+    def validate_flash_origin(cls, value: str) -> str:
+        """通知只包含公开站点根地址，禁止携带路径、账号或查询参数。"""
+        import re
+
+        if not value:
+            return value
+        if not re.fullmatch(r"https?://(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::[0-9]{1,5})?/?", value):
+            raise ValueError("请填写审片站点根地址，不含路径或凭据")
+        origin = urlsplit(value)
+        if origin.port == 0 or (origin.scheme == "http" and origin.hostname not in {"localhost", "127.0.0.1", "::1"}):
+            raise ValueError("远程审片必须使用 HTTPS 和有效端口")
+        return value.rstrip("/")
 
     # 钉钉机器人 Webhook。
     dingtalk_webhook: str = ""  # 钉钉机器人 Webhook 地址

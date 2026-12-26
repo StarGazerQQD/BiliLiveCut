@@ -12,12 +12,13 @@ JobStatus = Literal["queued", "running", "cancelling", "succeeded", "failed", "c
 ACTIVE = frozenset({"queued", "running", "cancelling"})
 TERMINAL = frozenset({"succeeded", "failed", "cancelled"})
 FORMAT_VERSION = 1
-CANDIDATE_JOBS = frozenset({"candidate_render", "review_rerender"})
+CANDIDATE_JOBS = frozenset({"candidate_render", "review_rerender", "flash_publish"})
 BUILTIN_PAYLOAD_FIELDS = {
     "editorial_reanalysis": {"session_id", "targets"},
     "local_import": {"import_id"},
     "storage_rebuild": {"sources"},
     "candidate_render": {"candidate_id", "reviewed_by"},
+    "flash_publish": {"candidate_id", "revision"},
     "review_rerender": {"candidate_id", "start_ts", "end_ts", "version"},
     "collection_render": {"topic_id", "event_ids", "chapter_titles", "include_chapter_cards"},
     "singing_stream": {"session_id"},
@@ -88,6 +89,17 @@ def validate_payload(job_type: str, payload: dict[str, JsonValue]) -> None:
                 fields = fields | {name}
     if fields is not None and set(payload) != fields:
         raise ValueError(f"Web 作业 {job_type} payload 字段不符合当前格式")
+    if job_type == "flash_publish":
+        cid = payload["candidate_id"]
+        revision = payload["revision"]
+        if (
+            type(cid) is not int
+            or cid <= 0
+            or not isinstance(revision, str)
+            or len(revision) != 64
+            or any(c not in "0123456789abcdef" for c in revision)
+        ):
+            raise ValueError("闪切候选编号或审核版本无效")
     if job_type == "singing_stream":
         sid = payload["session_id"]
         if type(sid) is not int or sid <= 0:

@@ -3081,6 +3081,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/review/api/{candidate_id}/flash": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Flash
+         * @description 只接受管理员的显式提交，打开通知链接不触发写操作。
+         */
+        post: operations["confirm_flash_review_api__candidate_id__flash_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/review/api/{candidate_id}/model-outputs": {
         parameters: {
             query?: never;
@@ -4983,6 +5003,14 @@ export interface components {
              * @enum {string}
              */
             state: "located" | "missing" | "ambiguous" | "revision_missing";
+        };
+        /**
+         * FlashRequest
+         * @description 管理员确认已预览的单个峰值版本。
+         */
+        FlashRequest: {
+            /** Revision */
+            revision: string;
         };
         /**
          * FrozenSummary
@@ -13515,6 +13543,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ReviewDraftRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewMutationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_flash_review_api__candidate_id__flash_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                candidate_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FlashRequest"];
             };
         };
         responses: {

@@ -17,8 +17,10 @@ def register_job_handlers(manager: JobManager) -> None:
     """向作业管理器注册全部内置处理器。"""
     from app.publishing.job_recovery import recover_upload_job
     from app.recording.import_staging import recover_import
+    from app.web.services._flash import publish_flash
 
     manager.register("candidate_render", _render_candidate)
+    manager.register("flash_publish", publish_flash, recover=recover_upload_job)
     manager.register("review_rerender", _rerender_review)
     manager.register("collection_render", _render_collection)
     manager.register("singing_stream", _singing_stream)

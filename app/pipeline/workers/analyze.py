@@ -642,6 +642,7 @@ def _commit_highlight(lease: TaskLease, compute_result: dict[str, Any], ms: int)
                     draft.get("features_json", "{}"),
                     draft.get("reason", ""),
                     draft.get("initial_status", CandidateStatus.PENDING),
+                    live_task=task,
                 )
                 cid = candidate.id
                 if cid is None:
@@ -1174,6 +1175,7 @@ def _commit_event_clip_results(
                     clip_draft.features_json,
                     clip_draft.reason,
                     clip_draft.initial_status,
+                    live_task=task,
                 )
                 if candidate.id is None:
                     raise RuntimeError("事件级候选创建后缺少主键")
@@ -1609,6 +1611,8 @@ def _get_or_create_candidate(
     features_json: str,
     reason: str,
     initial_status: str,
+    *,
+    live_task: SegmentTask | None = None,
 ) -> HighlightCandidate:
     """并发幂等获取或创建 HighlightCandidate。
 
@@ -1650,6 +1654,16 @@ def _get_or_create_candidate(
             db.add(candidate)
             db.flush()
         db.refresh(candidate)
+        if (
+            live_task is not None
+            and live_task.id is not None
+            and live_task.session_id == session_id
+            and highlight_score >= 0.90
+            and "reanalysis" not in _json_object(live_task.context_json)
+        ):
+            from app.notify._flash import stage_notice
+
+            stage_notice(db, candidate)
         log_after_commit(
             db,
             partial(

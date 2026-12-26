@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-import hashlib
-import threading
 from datetime import UTC, datetime
 from functools import partial
-from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
 from uuid import uuid4
-from weakref import WeakValueDictionary
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from loguru import logger
@@ -22,6 +18,10 @@ from app.analysis.model_outputs import ModelOutput, read_outputs
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.timing import stored_sentences
+from app.clipping._preview import ensure_preview as _ensure_review_preview
+from app.clipping._preview import peak_window
+from app.clipping._preview import preview_lock as _preview_lock
+from app.clipping._preview import preview_path as _review_preview_path  # noqa: F401
 from app.clipping.drafts import is_collection_clip
 from app.core.execution import run_sync
 from app.core.media_usage import media_reference_scope
@@ -44,9 +44,6 @@ if TYPE_CHECKING:
     from app.recording.source_location import SourceSection
 
 review_router = APIRouter(prefix="/review", tags=["review"])
-
-_PREVIEW_LOCKS: WeakValueDictionary[int, threading.RLock] = WeakValueDictionary()
-_PREVIEW_LOCKS_GUARD = threading.Lock()
 
 
 class BoundaryAdjustRequest(BaseModel):
@@ -76,6 +73,13 @@ class ClaimRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     force: bool = False
+
+
+class FlashRequest(BaseModel):
+    """管理员确认已预览的单个峰值版本。"""
+
+    model_config = ConfigDict(extra="forbid")
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class ReviewDraftRequest(BaseModel):
@@ -212,84 +216,6 @@ def _candidate_transcript(
         "language": language,
         "segment_ids": used_segment_ids,
     }
-
-
-def _preview_lock(candidate_id: int) -> threading.RLock:
-    """返回候选级预览渲染锁，防止播放器和波形请求重复渲染。"""
-    with _PREVIEW_LOCKS_GUARD:
-        return _PREVIEW_LOCKS.setdefault(candidate_id, threading.RLock())
-
-
-def _review_preview_root() -> Path:
-    """返回受控的审片预览缓存根目录。"""
-    from app.core.paths import clips_dir
-
-    root = Path(clips_dir()).resolve() / "review_previews"
-    if root.resolve() != root:
-        raise RuntimeError("审片预览缓存目录不能重定向")
-    return root
-
-
-def _review_preview_key(candidate_id: int, start_ts: datetime, end_ts: datetime) -> tuple[str, str]:
-    """把候选标识和边界编码为仅含十六进制字符的不可逆缓存键。"""
-    if candidate_id <= 0:
-        raise ValueError("candidate_id 必须是正整数")
-    candidate_key = hashlib.sha256(f"candidate:{candidate_id}".encode()).hexdigest()[:16]
-    boundary_key = hashlib.sha256(f"{candidate_key}:{start_ts.isoformat()}:{end_ts.isoformat()}".encode()).hexdigest()[
-        :16
-    ]
-    return candidate_key, boundary_key
-
-
-def _review_preview_path(candidate_id: int, start_ts: datetime, end_ts: datetime) -> Path:
-    """返回受控目录内、仅由十六进制缓存键组成的预览路径。"""
-    candidate_key, boundary_key = _review_preview_key(candidate_id, start_ts, end_ts)
-    preview_root = _review_preview_root()
-    output_path = preview_root / f"{candidate_key}_{boundary_key}.mp4"
-    if output_path.resolve() != output_path:
-        raise RuntimeError("审片预览缓存路径越界")
-    return output_path
-
-
-@media_reference_scope()
-def _ensure_review_preview(candidate_id: int, start_ts: datetime, end_ts: datetime) -> Path:
-    """按需渲染候选预览，并以原子替换方式写入专用缓存目录。"""
-    import os
-
-    from app.clipping.core import render_clip_to_file
-    from app.clipping.models import ClipOptions
-    from app.core.config import settings
-
-    preview_root = _review_preview_root()
-    preview_root.mkdir(parents=True, exist_ok=True)
-    output_path = _review_preview_path(candidate_id, start_ts, end_ts)
-    with _preview_lock(candidate_id):
-        if output_path.is_file() and output_path.stat().st_size > 0:
-            os.utime(output_path, None)
-            return output_path
-        temp_path = preview_root / f"{uuid4().hex}.partial.mp4"
-        try:
-            render_clip_to_file(
-                candidate_id,
-                temp_path,
-                ClipOptions(
-                    loudnorm=False,
-                    remove_silence=False,
-                    vertical=False,
-                    subtitle=False,
-                    max_duration_s=settings.clip_max_duration_s,
-                    crf=23,
-                    preset="veryfast",
-                ),
-                start_ts=start_ts,
-                end_ts=end_ts,
-            )
-            temp_path.replace(output_path)
-        finally:
-            temp_path.unlink(missing_ok=True)
-            temp_path.with_suffix(".jpg").unlink(missing_ok=True)
-
-        return output_path
 
 
 @review_router.get("/api/queue", response_model=ReviewQueueResponse)
@@ -569,6 +495,9 @@ def get_review_data(request: Request, candidate_id: int) -> dict:
             )
             .order_by(FinalClip.created_at.desc())
         ).all()
+        from app.web.services._flash import offer
+
+        flash_revision = offer(db, c, event) if role == "admin" and not clips else None
         existing_clips = [
             {
                 "id": cl.id,
@@ -632,6 +561,7 @@ def get_review_data(request: Request, candidate_id: int) -> dict:
             "highlight_score": None if blinded else c.highlight_score,
             "reason": None if blinded else c.reason,
             "status": c.status,
+            **({"flash_revision": flash_revision} if flash_revision else {}),
             **source,
         },
         "source": source,
@@ -946,6 +876,30 @@ def adjust_boundary(
             "adjusted_end_ts": event.adjusted_end_ts.isoformat() if event.adjusted_end_ts else None,
             "duration_s": (event.adjusted_end_ts - event.adjusted_start_ts).total_seconds(),
         }
+
+
+@review_router.post(
+    "/api/{candidate_id}/flash", response_model=ReviewMutationResponse, response_model_exclude_unset=True
+)
+async def confirm_flash(candidate_id: int, request: Request, payload: FlashRequest) -> dict:
+    """只接受管理员的显式提交，打开通知链接不触发写操作。"""
+    from app.web.services._flash import check_request
+    from app.web.services.background_jobs import web_job_manager
+    from app.web.services.review_workflow import review_actor
+
+    actor, role = review_actor(request)
+    if role != "admin":
+        raise HTTPException(403, "仅管理员可以确认闪切投稿")
+    identity = await run_sync(partial(check_request, candidate_id, payload.revision, actor))
+    job = await web_job_manager.enqueue(
+        "flash_publish",
+        {"candidate_id": candidate_id, "candidate_identity": identity, "revision": payload.revision},
+        label=f"候选 #{candidate_id} 闪切投稿",
+        owner=actor,
+        dedup_key=f"flash:{identity}",
+        cancellable_while_running=False,
+    )
+    return {"status": "accepted", "job": job}
 
 
 @review_router.post(
@@ -1271,12 +1225,10 @@ def get_review_preview(candidate_id: int, peak: bool = False) -> MediaFileRespon
         start_ts = event.adjusted_start_ts or candidate.start_ts
         end_ts = event.adjusted_end_ts or candidate.end_ts
         if peak:
-            from datetime import timedelta
-
-            start_ts = max(start_ts, candidate.peak_ts - timedelta(seconds=8))
-            end_ts = min(end_ts, candidate.peak_ts + timedelta(seconds=8))
-            if (end_ts - start_ts).total_seconds() < 2:
-                raise HTTPException(422, "峰值窗口与当前片段的交集不足 2 秒")
+            try:
+                start_ts, end_ts = peak_window(candidate, event)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
 
     from loguru import logger
 
