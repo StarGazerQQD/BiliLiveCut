@@ -667,6 +667,13 @@ def test_windows_native_extension_compiles_utf8_and_deterministic_link() -> None
     assert '"-utf8"' in rust_build_rs and '"vcvarsarm64.bat"' in rust_build_rs
     batch = rust_build_rs.split("let script = concat!(", 1)[1].split(");", 1)[0]
     assert batch.isascii()
+    assert ".current_dir(out_dir)" not in rust_build_rs
+    assert ".current_dir(&build)" in rust_build_rs
+    assert r'OsString::from("\"")' in rust_build_rs
+    assert "batch_command.push(std::path::absolute(&batch)" in rust_build_rs
+    assert r'batch_command.push("\"")' in rust_build_rs
+    assert 'env("BLC_BATCH", batch_command)' in rust_build_rs
+    assert '"/v:off", "/c", "%BLC_BATCH%"' in rust_build_rs
     for key in ("VCVARS", "INC", "SRC", "OBJ", "LIB"):
         assert f"%BLC_{key}%" in batch and f'.env("BLC_{key}",' in rust_build_rs
     for target, arch, script in (
