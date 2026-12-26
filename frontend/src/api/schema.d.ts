@@ -5005,6 +5005,28 @@ export interface components {
             state: "located" | "missing" | "ambiguous" | "revision_missing";
         };
         /**
+         * FileReceipt
+         * @description 只记录已刷盘、可以恢复的字节数与分片摘要。
+         */
+        FileReceipt: {
+            /**
+             * Chain
+             * @default
+             */
+            chain: string;
+            /**
+             * Link Stamp
+             * @default
+             */
+            link_stamp: string;
+            /** Modified */
+            modified?: number | null;
+            /** Received */
+            received: number;
+            /** Total */
+            total: number;
+        };
+        /**
          * FlashRequest
          * @description 管理员确认已预览的单个峰值版本。
          */
@@ -5063,6 +5085,16 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * ImportPart
+         * @description 同一场次内的单个视频和配套弹幕，仅接受文件名。
+         */
+        ImportPart: {
+            /** Comments Name */
+            comments_name?: string | null;
+            /** Video Name */
+            video_name: string;
+        };
+        /**
          * ImportRecord
          * @description 版本化导入清单，session_id 与全部分析输入在同一事务中公开。
          */
@@ -5083,6 +5115,13 @@ export interface components {
             created_at: string;
             /** Duration S */
             duration_s?: number | null;
+            /** Extra Parts */
+            extra_parts?: components["schemas"]["ImportPart"][];
+            /**
+             * Hardlink
+             * @default false
+             */
+            hardlink: boolean;
             /** Id */
             id: string;
             /** Job Id */
@@ -5094,6 +5133,10 @@ export interface components {
             offset_s: number;
             /** Owner */
             owner: string;
+            /** Receipts */
+            receipts?: {
+                [key: string]: components["schemas"]["FileReceipt"];
+            };
             /** Request Id */
             request_id?: string | null;
             /**
@@ -5125,11 +5168,18 @@ export interface components {
         };
         /**
          * ImportRequest
-         * @description 创建导入时的文件声明；服务端从不接受客户端本地路径。
+         * @description 首个视频沿用原字段，后续视频严格按声明顺序拼接。
          */
         ImportRequest: {
             /** Comments Name */
             comments_name?: string | null;
+            /** Extra Parts */
+            extra_parts?: components["schemas"]["ImportPart"][];
+            /**
+             * Hardlink
+             * @default false
+             */
+            hardlink: boolean;
             /**
              * Offset S
              * @default 0
@@ -6350,6 +6400,11 @@ export interface components {
             imports?: {
                 [key: string]: unknown;
             }[];
+            /**
+             * Local Links
+             * @default false
+             */
+            local_links: boolean;
             /**
              * Max Comment Bytes
              * @default 0
@@ -10405,7 +10460,12 @@ export interface operations {
     };
     put_file_api_recording_imports__import_id__files__kind__put: {
         parameters: {
-            query?: never;
+            query?: {
+                index?: number;
+                offset?: number | null;
+                total?: number | null;
+                modified?: number | null;
+            };
             header?: never;
             path: {
                 import_id: string;

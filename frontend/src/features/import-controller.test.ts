@@ -10,6 +10,87 @@ beforeEach(() => {
   client.api.mockReset();
   client.upload.mockReset();
 });
+
+it("checks the acknowledged prefix and resumes only the remaining bytes of a later part", async () => {
+  const { sha256 } = await import("@noble/hashes/sha2.js");
+  const { bytesToHex } = await import("@noble/hashes/utils.js");
+  const bytes = new Uint8Array(8 * 1024 ** 2);
+  const first = { received: 2, total: 2 };
+  const next = {
+    received: bytes.length,
+    total: bytes.length + 1,
+    modified: 50,
+    chain: bytesToHex(sha256(bytes)),
+  };
+  const record = {
+    id: "record",
+    video_name: "1.mp4",
+    extra_parts: [{ video_name: "2.mp4" }],
+    receipts: { video: first, video_1: next },
+  };
+  client.api.mockResolvedValue({ imports: [record] });
+  const file = () => new File([bytes, "x"], "2.mp4", { lastModified: 50 });
+  const correct = file();
+  bytes[10] = 1;
+  const uploadItem = { declaration: {}, record, videos: [file()] };
+  await expect(runImportBatch([uploadItem], vi.fn())).rejects.toThrow(
+    "内容不同",
+  );
+  expect(client.upload).not.toHaveBeenCalled();
+  client.upload.mockResolvedValue({
+    ...record,
+    video_uploaded: true,
+    receipts: { video: first, video_1: { ...next, received: next.total } },
+  });
+  await runImportBatch([{ ...uploadItem, videos: [correct] }], vi.fn());
+  expect(client.upload).toHaveBeenCalledTimes(1);
+  const [path, blob] = client.upload.mock.calls[0];
+  expect(path).toContain("index=1");
+  expect(path).toContain("offset=8388608");
+  expect(blob.size).toBe(1);
+  expect(client.api.mock.calls.at(-1)?.[0]).toBe(
+    "/api/recording-imports/record/start",
+  );
+});
+
+it("never submits a merged session on incomplete acknowledgements", async () => {
+  const record = {
+    id: "a",
+    video_name: "a.mp4",
+    extra_parts: [{ video_name: "b.mp4" }],
+  };
+  client.api.mockResolvedValueOnce(record);
+  client.upload.mockResolvedValueOnce({ ...record, receipts: {} });
+  await expect(
+    runImportBatch(
+      [{ declaration: {}, videos: [new File(["a"], "a.mp4")] }],
+      vi.fn(),
+    ),
+  ).rejects.toThrow("未确认");
+  expect(client.api).toHaveBeenCalledTimes(1);
+});
+
+it("links local videos using metadata without sending media bytes", async () => {
+  const record = { id: "a", video_name: "a.mp4", hardlink: true };
+  client.api.mockResolvedValueOnce(record);
+  client.upload.mockResolvedValueOnce({
+    ...record,
+    receipts: { video: { total: 3, received: 3 } },
+    video_uploaded: true,
+  });
+  await runImportBatch(
+    [
+      {
+        declaration: {},
+        video: new File(["abc"], "a.mp4", { lastModified: 17 }),
+      },
+    ],
+    vi.fn(),
+  );
+  const [path, blob] = client.upload.mock.calls[0];
+  expect(path).toContain("total=3&modified=17");
+  expect(blob.size).toBe(0);
+});
 it("does not re-upload acknowledged files when resuming a record", async () => {
   const record = {
     id: "abc",

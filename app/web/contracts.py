@@ -854,6 +854,7 @@ class RecordingImportsListResponse(ApiContractModel):
     max_video_bytes: int = 0
     max_comment_bytes: int = 0
     engine: str = ""
+    local_links: bool = False
 
 
 class ImportJobAcceptedResponse(ApiContractModel):

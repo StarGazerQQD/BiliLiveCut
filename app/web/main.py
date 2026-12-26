@@ -27,6 +27,7 @@ from loguru import logger
 
 from app import __version__
 from app.core.execution import run_sync
+from app.core.http_limits import MAX_COMMENT_BYTES, MAX_VIDEO_BYTES, request_body_limit
 from app.core.logging import setup_logging
 from app.core.supervisor import Service, Supervisor
 from app.db.service_ownership import ServiceOwnership
@@ -670,13 +671,18 @@ class _RateLimitMiddleware(_BaseMiddleware):
         # 代理头由 Uvicorn 按可信 peer 处理，限流不再次信任原始头。
         client_ip = request.client.host if request.client else "unknown"
 
+        # 文件数据单独限流，避免局域网连续传输分片耗尽控制接口额度。
+        limit = _RATE_LIMIT
+        if request_body_limit(request.url.path, request.method) in {MAX_VIDEO_BYTES, MAX_COMMENT_BYTES}:
+            client_ip = "upload:" + client_ip
+            limit = 2048
         now = _time.time()
         entry = _rate_buckets.get(client_ip)
         if entry is None or now - entry[0] > _RATE_WINDOW:
             _rate_buckets[client_ip] = (now, 1)
         else:
             count = entry[1] + 1
-            if count > _RATE_LIMIT:
+            if count > limit:
                 return _JSONResponse(
                     {"detail": "请求过于频繁,请稍后重试。"},
                     status_code=429,

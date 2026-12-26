@@ -201,7 +201,12 @@ def _database_events(db: Session, sid: int, origin: str) -> Iterator[Interaction
     media = session_maps(db, [sid]).get(sid)
     if media is None:
         return
-    kinds: dict[str, EventKind] = {DanmakuType.DANMAKU: "chat", DanmakuType.GIFT: "gift", DanmakuType.SUPERCHAT: "sc"}
+    kinds: dict[str, EventKind] = {
+        DanmakuType.DANMAKU: "chat",
+        DanmakuType.GIFT: "gift",
+        DanmakuType.SUPERCHAT: "sc",
+        DanmakuType.GUARD: "guard",
+    }
     rows = db.exec(select(Danmaku).where(Danmaku.session_id == sid, Danmaku.msg_type.in_(kinds)).order_by(Danmaku.id))
     for chunk in rows.partitions(256):
         clocks = message_clocks(db, [row.id for row in chunk if row.id is not None])

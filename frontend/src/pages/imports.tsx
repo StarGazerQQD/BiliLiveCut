@@ -32,6 +32,7 @@ import { requestId } from "@/lib/request-id";
 import { duration, number, obj, rows, text, time } from "@/lib/data";
 import {
   cancelImportUpload,
+  pendingFiles,
   runImportBatch,
   useImportProgress,
   type ImportItem,
@@ -53,14 +54,20 @@ export default function ImportsPage() {
   const record =
     pending?.record ?? pending?.declaration ?? obj(draft.value.record);
   const declared = !!record.id || !!batch;
-  const videos = pending?.video
-    ? [pending.video]
-    : ((draft.value.videos || []) as File[]);
-  const comments = pending?.comments
-    ? [pending.comments]
-    : ((draft.value.comments || []) as File[]);
+  const videos =
+    pending?.videos ??
+    (pending?.video ? [pending.video] : ((draft.value.videos || []) as File[]));
+  const comments =
+    pending?.tracks ??
+    (pending?.comments
+      ? [pending.comments]
+      : ((draft.value.comments || []) as File[]));
+  const merged = declared
+    ? rows(record.extra_parts).length > 0
+    : !!draft.value.merge;
+  const requiredComments = pendingFiles(record, "comments");
   const commentsLocked =
-    !!record.comments_uploaded || (declared && !record.comments_name);
+    !!record.comments_uploaded || (declared && !requiredComments.length);
   const videoLimit = number(data.max_video_bytes) || 50 * 1024 ** 3;
   const commentLimit = number(data.max_comment_bytes) || 32 * 1024 ** 2;
   let plan: ImportPair[] = [];
@@ -87,17 +94,22 @@ export default function ImportsPage() {
       (kind === "videos" ? record.video_uploaded : commentsLocked)
     )
       return;
-    if (declared && files.length !== 1) {
+    if (declared && !merged && files.length !== 1) {
       toast.error("继续已有记录时请选择一份同名文件");
       return;
     }
     if (declared) {
-      const expected =
-        record[kind === "videos" ? "video_name" : "comments_name"];
-      if (!expected || files[0].name !== expected) {
+      const expected = pendingFiles(
+        record,
+        kind === "videos" ? "video" : "comments",
+      ).map((f) => f.name);
+      if (
+        files.some((file) => !expected.includes(file.name)) ||
+        new Set(files.map((file) => file.name)).size !== files.length
+      ) {
         toast.error(
-          expected
-            ? `请重新选择 ${expected}`
+          expected.length
+            ? `请重新选择 ${expected.join("、")}`
             : "本条记录未声明弹幕，请新建导入",
         );
         return;
@@ -107,7 +119,7 @@ export default function ImportsPage() {
     const allowed =
       kind === "videos"
         ? /\.(mp4|mkv|flv|ts|mov|webm|m4v)$/i
-        : /\.(xml|json|srt|ass)$/i;
+        : /\.(xml|json|jsonl|srt|ass)$/i;
     if (
       files.some(
         (file) =>
@@ -119,7 +131,25 @@ export default function ImportsPage() {
       );
       return;
     }
-    if (batch && pending) {
+    if (declared && merged) {
+      const selected = Array.from(
+        new Map(
+          [...(kind === "videos" ? videos : comments), ...files].map((file) => [
+            file.name,
+            file,
+          ]),
+        ).values(),
+      );
+      if (batch && pending)
+        update({
+          batch: batch.map((item) =>
+            item === pending
+              ? { ...item, [kind === "videos" ? "videos" : "tracks"]: selected }
+              : item,
+          ),
+        });
+      else update({ [kind]: selected });
+    } else if (batch && pending) {
       const field = kind === "videos" ? "video" : "comments";
       update({
         batch: batch.map((item) =>
@@ -136,11 +166,13 @@ export default function ImportsPage() {
     }
     if (
       !batch &&
-      record.comments_name &&
+      requiredComments.length &&
       !record.comments_uploaded &&
       !comments.length
     ) {
-      toast.error(`请重新选择 ${record.comments_name}`);
+      toast.error(
+        `请重新选择 ${requiredComments.map((f) => f.name).join("、")}`,
+      );
       return;
     }
     const offset = Number(draft.value.offset_s || 0);
@@ -153,26 +185,45 @@ export default function ImportsPage() {
       if (batch) queue = [...batch];
       else if (record.id)
         queue = [
-          { declaration: {}, record, video: videos[0], comments: comments[0] },
+          {
+            declaration: {},
+            record,
+            ...(merged
+              ? { videos, tracks: comments }
+              : { video: videos[0], comments: comments[0] }),
+          },
         ];
       else {
         const pairs = planImports(videos, comments, videoLimit, commentLimit);
         const title = String(draft.value.title || "").trim();
-        queue = pairs.map((pair): ImportItem => {
+        if (merged && pairs.length > 100)
+          throw new Error("一个场次最多合并 100 个视频");
+        queue = (merged ? pairs.slice(0, 1) : pairs).map((pair): ImportItem => {
           const stem = fileStem(pair.video.name);
           const declaration: Schemas["ImportRequest"] = {
             title: (title
-              ? pairs.length > 1
+              ? !merged && pairs.length > 1
                 ? `${title} · ${stem}`
                 : title
               : stem
             ).slice(0, 200),
             video_name: pair.video.name,
             comments_name: pair.comments?.name || null,
+            hardlink: !!draft.value.hardlink,
+            extra_parts: merged
+              ? pairs
+                  .slice(1)
+                  .map((p) => ({
+                    video_name: p.video.name,
+                    comments_name: p.comments?.name ?? null,
+                  }))
+              : [],
             offset_s: offset,
             request_id: requestId(),
           };
-          return { ...pair, declaration };
+          return merged && pairs.length > 1
+            ? { ...pair, declaration, videos, tracks: comments }
+            : { ...pair, declaration };
         });
       }
       draft.update({ batch: queue });
@@ -274,6 +325,38 @@ export default function ImportsPage() {
               </div>
             </div>
             <fieldset disabled={progress.busy} className="space-y-5">
+              {!declared && (
+                <div className="space-y-2 text-sm">
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={merged}
+                      onChange={(e) => update({ merge: e.target.checked })}
+                    />
+                    按文件名自然排序，合并为同一场直播
+                  </label>
+                  {!!data.local_links && (
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={!!draft.value.hardlink}
+                        onChange={(e) => update({ hardlink: e.target.checked })}
+                      />
+                      本机硬链接，仅读取同盘 storage/import-inbox
+                      中所选的同名视频，请勿编辑原件
+                    </label>
+                  )}
+                </div>
+              )}
+              {declared && (
+                <p className="break-all text-xs text-muted-foreground">
+                  {record.hardlink ? "本机硬链接 · " : ""}待选择或上传{" "}
+                  {pendingFiles(record, "video")
+                    .concat(requiredComments)
+                    .map((f) => f.name)
+                    .join("、") || "无"}
+                </p>
+              )}
               <div className="space-y-2">
                 <Label htmlFor="import-title">录播标题</Label>
                 <Input
@@ -325,7 +408,7 @@ export default function ImportsPage() {
                   ref={videoRef}
                   hidden
                   type="file"
-                  multiple={!declared}
+                  multiple={!declared || merged}
                   disabled={!!record.video_uploaded}
                   accept=".mp4,.mkv,.flv,.ts,.mov,.webm,.m4v"
                   aria-label="选择录播视频"
@@ -353,16 +436,16 @@ export default function ImportsPage() {
                   {comments.map((file) => file.name).join("、") ||
                     text(
                       record.comments_name,
-                      "XML、JSON、SRT、ASS；支持后续继续上传",
+                      "XML、JSON、JSONL、SRT、ASS，支持续传视频",
                     )}
                 </p>
                 <input
                   ref={commentsRef}
                   hidden
                   type="file"
-                  multiple={!declared}
+                  multiple={!declared || merged}
                   disabled={commentsLocked}
-                  accept=".xml,.json,.srt,.ass"
+                  accept=".xml,.json,.jsonl,.srt,.ass"
                   aria-label="选择弹幕文件"
                   onChange={(event) => choose(event.currentTarget, "comments")}
                 />
@@ -395,24 +478,41 @@ export default function ImportsPage() {
                 className="mt-4 space-y-2 text-sm"
                 aria-label="文件配对与上传队列"
               >
-                <p>
-                  共 {batch?.length || plan.length} 段 · 已提交{" "}
-                  {batch?.filter((item) => item.submitted).length || 0} 段
-                </p>
+                {merged ? (
+                  <p>
+                    共{" "}
+                    {batch ? rows(record.extra_parts).length + 1 : plan.length}{" "}
+                    段 · 合为 1 场
+                  </p>
+                ) : (
+                  <p>
+                    共 {batch?.length || plan.length} 段 · 已提交{" "}
+                    {batch?.filter((item) => item.submitted).length || 0} 段
+                  </p>
+                )}
                 <ol>
-                  {(batch || plan).map((item, index) => (
-                    <li key={index}>
-                      {item.video?.name ||
-                        text((item as ImportItem).record?.video_name)}{" "}
-                      →{" "}
-                      {item.comments?.name ||
-                        text(
-                          (item as ImportItem).record?.comments_name,
-                          "无弹幕",
-                        )}
-                      {batch?.[index].submitted ? " · 已提交" : " · 待完成"}
-                    </li>
-                  ))}
+                  {merged && batch
+                    ? [record, ...rows(record.extra_parts)].map(
+                        (entry, index) => (
+                          <li key={index}>
+                            {text(entry.video_name)} →{" "}
+                            {text(entry.comments_name, "无弹幕")}
+                          </li>
+                        ),
+                      )
+                    : (batch || plan).map((item, index) => (
+                        <li key={index}>
+                          {item.video?.name ||
+                            text((item as ImportItem).record?.video_name)}{" "}
+                          →{" "}
+                          {item.comments?.name ||
+                            text(
+                              (item as ImportItem).record?.comments_name,
+                              "无弹幕",
+                            )}
+                          {batch?.[index].submitted ? " · 已提交" : " · 待完成"}
+                        </li>
+                      ))}
                 </ol>
               </div>
             )}
@@ -439,7 +539,8 @@ export default function ImportsPage() {
               )}
             <div className="mt-6 flex items-center justify-between gap-3 border-t pt-5">
               <p className="text-xs text-muted-foreground">
-                文件直接上传至你的服务，不提供本地路径给后端。
+                大视频按 8 MiB
+                分片，重新选择原文件可校验后继续。硬链接模式仅上传弹幕。
               </p>
               {progress.busy ? (
                 <Button
@@ -531,7 +632,19 @@ export default function ImportsPage() {
                         <p className="mt-2 text-xs text-muted-foreground">
                           {time(item.created_at)} · {duration(item.duration_s)}{" "}
                           · 视频{item.video_uploaded ? "已上传" : "待上传"}
-                          {item.comments_name
+                          {rows(item.extra_parts).length > 0
+                            ? ` · 合场 ${rows(item.extra_parts).length + 1} P`
+                            : ""}
+                          {Object.values(obj(item.receipts))
+                            .map(obj)
+                            .filter((r) => number(r.received) < number(r.total))
+                            .map(
+                              (r) =>
+                                ` · 可续传 ${Math.floor((number(r.received) * 100) / number(r.total))}%`,
+                            )
+                            .join("")}
+                          {item.comments_name ||
+                          rows(item.extra_parts).some((p) => p.comments_name)
                             ? ` · 弹幕${item.comments_uploaded ? "已上传" : "待上传"}`
                             : ""}
                         </p>

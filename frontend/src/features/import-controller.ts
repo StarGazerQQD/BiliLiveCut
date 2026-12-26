@@ -1,12 +1,14 @@
 import { useSyncExternalStore } from "react";
 import { api, upload, type Row } from "@/api/client";
-import { obj, rows } from "@/lib/data";
+import { obj, rows, number } from "@/lib/data";
 
 export interface ImportItem {
   declaration: Row;
   record?: Row;
   video?: File;
   comments?: File;
+  videos?: File[];
+  tracks?: File[];
   submitted?: boolean;
 }
 
@@ -87,6 +89,48 @@ export async function runImportBatch(
   }
 }
 
+const chunkSize = 8 * 1024 ** 2;
+
+export function pendingFiles(record: Row, kind: "video" | "comments") {
+  if (record[`${kind}_uploaded`]) return [];
+  return [record, ...rows(record.extra_parts)].flatMap((part, index) => {
+    const key = index ? `${kind}_${index}` : kind;
+    const name = part[`${kind}_name`];
+    const receipt = obj(obj(record.receipts)[key]);
+    if (!name || (receipt.total && receipt.received === receipt.total))
+      return [];
+    return [{ index, name: String(name), key, receipt }];
+  });
+}
+
+async function checkPrefix(file: File, receipt: Row, signal: AbortSignal) {
+  const received = number(receipt.received);
+  if (!received) return;
+  if (
+    receipt.total !== file.size ||
+    receipt.modified !== file.lastModified ||
+    received >= file.size ||
+    received % chunkSize
+  )
+    throw new Error("文件已变化，请选择原文件");
+  const { sha256 } = await import("@noble/hashes/sha2.js");
+  const { bytesToHex } = await import("@noble/hashes/utils.js");
+  let digest: Uint8Array = new Uint8Array();
+  for (let pos = 0; pos < received; pos += chunkSize) {
+    signal.throwIfAborted();
+    update({
+      step: "正在核对已上传内容",
+      percent: Math.round((pos * 100) / received),
+    });
+    const bytes = new Uint8Array(
+      await file.slice(pos, pos + chunkSize).arrayBuffer(),
+    );
+    digest = sha256.create().update(digest).update(bytes).digest();
+  }
+  if (bytesToHex(digest) !== receipt.chain)
+    throw new Error("已上传部分与所选文件内容不同，请选择原文件");
+}
+
 async function submitImport(
   item: ImportItem,
   signal: AbortSignal,
@@ -109,33 +153,64 @@ async function submitImport(
     );
   update({ recordId: String(current.id) });
   onItem({ ...item, record: current });
-  for (const [kind, file] of [
-    ["video", video],
-    ["comments", comments],
+  for (const [kind, files] of [
+    ["video", item.videos ?? [video]],
+    ["comments", item.tracks ?? [comments]],
   ] as const) {
-    if (signal.aborted) throw new DOMException("上传已停止", "AbortError");
-    if (
-      current[`${kind}_uploaded`] ||
-      (kind === "comments" && !current.comments_name)
-    )
-      continue;
-    if (!file) throw new Error(`请重新选择 ${current[`${kind}_name`]}`);
-    if (file.name !== current[`${kind}_name`])
-      throw new Error(`文件名不匹配，请选择 ${current[`${kind}_name`]}`);
-    update({
-      step: kind === "video" ? "正在上传视频" : "正在上传弹幕",
-      percent: 0,
-    });
-    const result = obj(
-      await upload(
-        `/api/recording-imports/${encodeURIComponent(String(current.id))}/files/${kind}`,
-        file,
-        (percent) => update({ percent }),
-        signal,
-      ),
-    );
-    current = { ...current, ...result, [`${kind}_uploaded`]: true };
-    onItem({ ...item, record: current });
+    for (const { index, name, key, receipt } of pendingFiles(current, kind)) {
+      if (signal.aborted) throw new DOMException("上传已停止", "AbortError");
+      const file = files.find((f) => f?.name === name);
+      if (!file) throw new Error(`请重新选择 ${name}`);
+      const path = `/api/recording-imports/${encodeURIComponent(String(current.id))}/files/${kind}`;
+      const params = new URLSearchParams();
+      if (index) params.set("index", String(index));
+      const link = kind === "video" && !!current.hardlink;
+      const chunked = kind === "video" && !link && file.size > chunkSize;
+      if (link || chunked) {
+        params.set("total", String(file.size));
+        params.set("modified", String(file.lastModified));
+      }
+      await checkPrefix(file, receipt, signal);
+      let pos = number(receipt.received);
+      while (pos < file.size) {
+        signal.throwIfAborted();
+        const end = chunked ? Math.min(pos + chunkSize, file.size) : file.size;
+        if (chunked) params.set("offset", String(pos));
+        const data = link ? new Blob() : chunked ? file.slice(pos, end) : file;
+        update({
+          step:
+            (link
+              ? "正在关联 "
+              : kind === "video"
+                ? "正在上传视频 "
+                : "正在上传弹幕 ") + name,
+          percent: Math.floor((pos * 100) / file.size),
+        });
+        const query = params.toString();
+        const response: Row = obj(
+          await upload(
+            path + (query ? "?" + query : ""),
+            data,
+            (percent) =>
+              update({
+                percent: Math.round(
+                  (pos * 100 + (end - pos) * percent) / file.size,
+                ),
+              }),
+            signal,
+          ),
+        );
+        const ack = obj(obj(response.receipts)[key]);
+        if (
+          (chunked || link || index || rows(current.extra_parts).length) &&
+          (ack.received !== end || ack.total !== file.size)
+        )
+          throw new Error("服务端未确认文件进度，请继续上传");
+        current = { ...current, ...response };
+        onItem({ ...item, record: current });
+        pos = end;
+      }
+    }
   }
   if (signal.aborted) throw new DOMException("上传已停止", "AbortError");
   update({ step: "正在提交预处理", percent: 100 });

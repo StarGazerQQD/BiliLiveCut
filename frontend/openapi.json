@@ -4546,6 +4546,48 @@
         "title": "EvidenceView",
         "type": "object"
       },
+      "FileReceipt": {
+        "description": "只记录已刷盘、可以恢复的字节数与分片摘要。",
+        "properties": {
+          "chain": {
+            "default": "",
+            "title": "Chain",
+            "type": "string"
+          },
+          "link_stamp": {
+            "default": "",
+            "title": "Link Stamp",
+            "type": "string"
+          },
+          "modified": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modified"
+          },
+          "received": {
+            "exclusiveMinimum": 0.0,
+            "title": "Received",
+            "type": "integer"
+          },
+          "total": {
+            "exclusiveMinimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "received",
+          "total"
+        ],
+        "title": "FileReceipt",
+        "type": "object"
+      },
       "FlashRequest": {
         "additionalProperties": false,
         "description": "管理员确认已预览的单个峰值版本。",
@@ -4688,6 +4730,36 @@
         "title": "ImportJobAcceptedResponse",
         "type": "object"
       },
+      "ImportPart": {
+        "additionalProperties": false,
+        "description": "同一场次内的单个视频和配套弹幕，仅接受文件名。",
+        "properties": {
+          "comments_name": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comments Name"
+          },
+          "video_name": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Video Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "video_name"
+        ],
+        "title": "ImportPart",
+        "type": "object"
+      },
       "ImportRecord": {
         "additionalProperties": false,
         "description": "版本化导入清单，session_id 与全部分析输入在同一事务中公开。",
@@ -4737,6 +4809,19 @@
             ],
             "title": "Duration S"
           },
+          "extra_parts": {
+            "items": {
+              "$ref": "#/components/schemas/ImportPart"
+            },
+            "maxItems": 99,
+            "title": "Extra Parts",
+            "type": "array"
+          },
+          "hardlink": {
+            "default": false,
+            "title": "Hardlink",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -4762,6 +4847,13 @@
           "owner": {
             "title": "Owner",
             "type": "string"
+          },
+          "receipts": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FileReceipt"
+            },
+            "title": "Receipts",
+            "type": "object"
           },
           "request_id": {
             "anyOf": [
@@ -4834,8 +4926,8 @@
           }
         },
         "required": [
-          "title",
           "video_name",
+          "title",
           "id",
           "owner",
           "created_at"
@@ -4845,7 +4937,7 @@
       },
       "ImportRequest": {
         "additionalProperties": false,
-        "description": "创建导入时的文件声明；服务端从不接受客户端本地路径。",
+        "description": "首个视频沿用原字段，后续视频严格按声明顺序拼接。",
         "properties": {
           "comments_name": {
             "anyOf": [
@@ -4859,6 +4951,19 @@
               }
             ],
             "title": "Comments Name"
+          },
+          "extra_parts": {
+            "items": {
+              "$ref": "#/components/schemas/ImportPart"
+            },
+            "maxItems": 99,
+            "title": "Extra Parts",
+            "type": "array"
+          },
+          "hardlink": {
+            "default": false,
+            "title": "Hardlink",
+            "type": "boolean"
           },
           "offset_s": {
             "default": 0,
@@ -4893,8 +4998,8 @@
           }
         },
         "required": [
-          "title",
-          "video_name"
+          "video_name",
+          "title"
         ],
         "title": "ImportRequest",
         "type": "object"
@@ -7604,6 +7709,11 @@
             },
             "title": "Imports",
             "type": "array"
+          },
+          "local_links": {
+            "default": false,
+            "title": "Local Links",
+            "type": "boolean"
           },
           "max_comment_bytes": {
             "default": 0,
@@ -16675,6 +16785,64 @@
               ],
               "title": "Kind",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "index",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "title": "Index",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Offset"
+            }
+          },
+          {
+            "in": "query",
+            "name": "total",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Total"
+            }
+          },
+          {
+            "in": "query",
+            "name": "modified",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Modified"
             }
           }
         ],

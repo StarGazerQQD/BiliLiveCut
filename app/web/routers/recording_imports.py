@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+from functools import partial as bind
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -11,14 +12,16 @@ from sqlalchemy import func
 from sqlmodel import select
 
 from app.core.config import settings
+from app.core.execution import run_sync
 from app.core.media_usage import media_upload_scope
 from app.db.entities import RawSegment, SegmentTask, TaskStatus, Transcript
-from app.db.import_records import IMPORT_PREFIX
+from app.db.import_records import IMPORT_PREFIX, FileReceipt
 from app.db.job_store import get_job, iter_active_jobs_in_session
 from app.db.session import get_session
 from app.pipeline.task_context import event_first_context
 from app.recording.import_comments import MAX_COMMENT_BYTES
 from app.recording.import_staging import discard_unpublished
+from app.recording.import_uploads import CHUNK_BYTES, acknowledge, append_chunk, link_video
 from app.recording.imports import (
     MAX_VIDEO_BYTES,
     ImportRecord,
@@ -113,52 +116,101 @@ def get_imports(request: Request) -> dict[str, object]:
         "max_video_bytes": MAX_VIDEO_BYTES,
         "max_comment_bytes": MAX_COMMENT_BYTES,
         "engine": settings.asr_primary,
+        "local_links": role == "admin" and getattr(request.state, "allow_desktop", False),
     }
 
 
 @router.post("", status_code=201)
 def post_import(body: ImportRequest, request: Request) -> ImportRecord:
     """创建声明，随后分别上传视频及可选弹幕。"""
-    actor, _ = review_actor(request)
+    actor, role = review_actor(request)
+    if body.hardlink and (role != "admin" or not getattr(request.state, "allow_desktop", False)):
+        raise HTTPException(403, "仅本机管理员可以关联本地录播")
     try:
         return create_import(body, actor)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
 
-def _mark_uploaded(import_id: str, kind: Literal["video", "comments"]) -> ImportRecord:
-    with get_session() as db:
-        record = get_import(import_id, db)
-        if kind == "video":
-            record.video_uploaded = True
-        else:
-            record.comments_uploaded = True
-        save_import(db, record)
-    return record
-
-
 @router.put("/{import_id}/files/{kind}")
-async def put_file(import_id: str, kind: Literal["video", "comments"], request: Request) -> ImportRecord:
+async def put_file(
+    import_id: str,
+    kind: Literal["video", "comments"],
+    request: Request,
+    index: int = 0,
+    offset: int | None = None,
+    total: int | None = None,
+    modified: int | None = None,
+) -> ImportRecord:
     """限制真实读取字节数，流式落盘并在完整上传后原子替换。"""
     await asyncio.to_thread(_owned, import_id, request)
     async with media_upload_scope():
-        return await _receive_file(import_id, kind, request)
+        return await _receive_file(import_id, kind, request, index, offset, total, modified)
 
 
-async def _receive_file(import_id: str, kind: Literal["video", "comments"], request: Request) -> ImportRecord:
+async def _receive_file(
+    import_id: str,
+    kind: Literal["video", "comments"],
+    request: Request,
+    index: int,
+    offset: int | None,
+    total: int | None,
+    modified: int | None,
+) -> ImportRecord:
     lock = import_lock(import_id)
     if not lock.acquire(blocking=False):
         raise HTTPException(409, "该导入正在处理，请稍后重试")
     try:
         record = await asyncio.to_thread(_owned, import_id, request)
-        if record.sealed or (record.video_uploaded if kind == "video" else record.comments_uploaded):
+        key = f"{kind}_{index}" if index else kind
+        if record.sealed or record.uploaded(key):
             raise HTTPException(409, "文件已上传或导入已开始")
         try:
-            destination = upload_path(record, kind)
+            destination = upload_path(record, kind, index)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         limit = MAX_VIDEO_BYTES if kind == "video" else MAX_COMMENT_BYTES
         declared = request.headers.get("content-length")
+        if record.hardlink and kind == "video":
+            if review_actor(request)[1] != "admin" or not getattr(request.state, "allow_desktop", False):
+                raise HTTPException(403, "仅本机管理员可以关联本地录播")
+            if (
+                offset is not None
+                or total is None
+                or modified is None
+                or declared not in (None, "0")
+                or "transfer-encoding" in request.headers
+            ):
+                raise HTTPException(400, "本机关联需要大小和修改时间且不接受上传内容")
+            try:
+                return await run_sync(bind(link_video, record, key, destination, total, modified))
+            except (ValueError, OSError) as exc:
+                raise HTTPException(409, "请从同盘 storage/import-inbox 选择未更改的普通视频并确认支持硬链接") from exc
+        if offset is not None or total is not None or modified is not None:
+            if (
+                kind != "video"
+                or offset is None
+                or total is None
+                or modified is None
+                or not 0 <= offset < total <= limit
+            ):
+                raise HTTPException(400, "视频分片声明无效或超过大小限制")
+            expected = min(CHUNK_BYTES, total - offset)
+            if declared is not None and declared != str(expected):
+                raise HTTPException(400, "视频分片长度无效")
+            data = bytearray()
+            async for piece in request.stream():
+                if len(data) + len(piece) > expected:
+                    raise HTTPException(413, "分片超过大小限制")
+                data.extend(piece)
+            try:
+                return await run_sync(bind(append_chunk, record, key, destination, offset, total, modified, data))
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            except OSError as exc:
+                raise HTTPException(507, "分片写入失败，请检查磁盘空间和权限") from exc
+        if key in record.receipts:
+            raise HTTPException(409, "该文件已有分片进度，请继续分片上传")
         if declared is not None:
             try:
                 length = int(declared)
@@ -168,8 +220,9 @@ async def _receive_file(import_id: str, kind: Literal["video", "comments"], requ
                 raise HTTPException(413, "文件为空或超过大小限制")
         partial = destination.with_suffix(destination.suffix + ".part")
         received = 0
-        # 互斥期间覆盖的仅为本导入上次断电留下的暂存文件。
-        stream = await asyncio.to_thread(partial.open, "wb")
+        # 移除旧目录项再独占创建，避免截断旧链接指向的原件。
+        await run_sync(bind(partial.unlink, missing_ok=True))
+        stream = await run_sync(bind(partial.open, "xb"), cancel_result=lambda output: output.close())
         try:
             async for chunk in request.stream():
                 if received + len(chunk) > limit:
@@ -187,7 +240,7 @@ async def _receive_file(import_id: str, kind: Literal["video", "comments"], requ
         finally:
             await asyncio.to_thread(stream.close)
         await asyncio.to_thread(partial.replace, destination)
-        return await asyncio.to_thread(_mark_uploaded, import_id, kind)
+        return await run_sync(bind(acknowledge, import_id, key, FileReceipt(received=received, total=received)))
     finally:
         try:
             if "partial" in locals():
@@ -224,7 +277,7 @@ def discard_import(import_id: str, request: Request) -> dict[str, str]:
         except (ValueError, LookupError) as exc:
             raise HTTPException(409, "暂存弹幕归属无法核实，已保留文件和导入记录") from exc
         directories = {import_directory(import_id, record.locations)}
-        if record.comments_name:
+        if record.has_comments():
             directories.add(import_directory(import_id, record.locations, danmaku=True))
         for directory in directories:
             if directory.exists():

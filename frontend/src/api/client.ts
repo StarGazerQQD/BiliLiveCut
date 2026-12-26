@@ -282,7 +282,7 @@ export function useAction() {
 
 export function upload(
   path: string,
-  file: File,
+  file: Blob,
   progress: (value: number) => void,
   signal: AbortSignal,
 ): Promise<unknown> {

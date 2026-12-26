@@ -178,6 +178,7 @@ class DanmakuType:
 
     DANMAKU = "danmaku"  # 普通弹幕
     GIFT = "gift"  # 礼物
+    GUARD = "guard"  # 录播导入的大航海购买
     SUPERCHAT = "superchat"  # 醒目留言(SC)
     INTERACT = "interact"  # 进场/关注等互动
     OTHER = "other"
