@@ -219,6 +219,8 @@ def render_approval_error(db: Session, task: SegmentTask, *, requeue_stale: bool
     if event.review_by == "auto" and not automatic_review_is_current(db, event, candidate):
         reason = "自动批准的编辑判断或来源已失效，需要人工复核"
         if requeue_stale and task.stage == TaskStatus.APPROVED:
+            from app.analysis.reanalysis_policy import release_stale_approval
+
             enqueue_next(task, TaskStatus.AWAITING_REVIEW)
             task.last_error = event.review_reason = reason
             event.review_status = ReviewStatus.PENDING
@@ -227,6 +229,7 @@ def render_approval_error(db: Session, task: SegmentTask, *, requeue_stale: bool
                 candidate.status = CandidateStatus.PENDING
                 db.add(candidate)
             db.add_all([event, task])
+            release_stale_approval(db, event)
         return reason
     return None
 

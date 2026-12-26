@@ -409,6 +409,51 @@ def test_automatic_entries_revalidate_current_evidence_even_after_approval(
             assert not session_pipeline_pending(task.session_id)
 
 
+@pytest.mark.parametrize("auto_render", [True, False])
+@pytest.mark.parametrize("manual_history", [True, False])
+def test_expired_automatic_approval_releases_only_its_own_snapshot(
+    temp_db: None, pcm_wav: Path, monkeypatch: pytest.MonkeyPatch, auto_render: bool, manual_history: bool
+) -> None:
+    from app.analysis.reanalysis_policy import event_protection_reason, segment_protection_reason
+    from app.clipping.approved_sources import ApprovalHistory, approval_key
+    from app.web.services.review_workflow import push_history
+
+    task_id = seed_automatic_task(pcm_wav, monkeypatch, stage=TaskStatus.APPROVED)
+    with get_session() as db:
+        room = db.exec(select(LiveRoom)).one()
+        room.auto_render = auto_render
+        db.add(room)
+        task = db.get_one(SegmentTask, task_id)
+        event = db.get_one(HighlightEvent, task.event_id)
+        candidate = db.get_one(HighlightCandidate, task.candidate_id)
+        key = approval_key(event.candidate_id, candidate.dedup_hash)
+        original = ApprovalHistory.model_validate_json(db.get_one(AppSetting, key).value)
+        assert original.current == 0
+        if manual_history:
+            push_history(db, event, candidate, action="adjust_boundary", actor="人工审核")
+            db.add(event)
+        transcript = db.exec(select(Transcript)).one()
+        transcript.final_text = "来源已变更"
+        transcript.words_json = "[]"
+        db.add(transcript)
+    advance_approved()
+    advance_approved()
+    with get_session() as db:
+        task = db.get_one(SegmentTask, task_id)
+        event = db.get_one(HighlightEvent, task.event_id)
+        assert (task.stage, event.review_status) == (TaskStatus.AWAITING_REVIEW, ReviewStatus.PENDING)
+        assert db.get_one(HighlightCandidate, task.candidate_id).status == CandidateStatus.PENDING
+        saved = ApprovalHistory.model_validate_json(db.get_one(AppSetting, key).value)
+        assert saved.snapshots[0].revisions == original.snapshots[0].revisions
+        if manual_history:
+            assert saved == original
+            assert event_protection_reason(db, event) == "human_workflow"
+        else:
+            assert saved.current is None
+            assert event_protection_reason(db, event) is None
+            assert segment_protection_reason(db, task.segment_id) is None
+
+
 @pytest.mark.parametrize("field", ["candidate_id", "event_id", "session_id", "segment_id"])
 def test_approval_rejects_mismatched_task_without_partial_updates(
     temp_db: None, pcm_wav: Path, monkeypatch: pytest.MonkeyPatch, field: str

@@ -404,7 +404,8 @@ def advance_approved() -> None:
             cfg = room_cfg_from_task(task, db)
             auto_render = bool(cfg.get("auto_render", False))
 
-            if auto_render:
+            # 无事件的旧任务只能停在等待手动渲染，已有审批依据的两条路径均先复核。
+            if auto_render or task.event_id is not None:
                 previous_error = task.last_error
                 error = render_approval_error(db, task, requeue_stale=True)
                 if error is not None:
@@ -415,6 +416,7 @@ def advance_approved() -> None:
                     task.last_error = error
                     db.add(task)
                     continue
+            if auto_render:
                 enqueue_next(task, TaskStatus.QUEUED_FOR_RENDER)
                 log_after_commit(
                     db,
