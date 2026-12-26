@@ -1881,6 +1881,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/narrative/render": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Render Narrative
+         * @description 仅为已保存且仍可定位的剪辑序列提交后台渲染。
+         */
+        post: operations["render_narrative_api_sessions__session_id__narrative_render_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/open-storage-directory": {
         parameters: {
             query?: never;
@@ -11481,6 +11501,7 @@ export interface operations {
             query: {
                 revision: number;
                 candidate?: number | null;
+                editors?: boolean;
             };
             header?: never;
             path: {
@@ -11496,6 +11517,40 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    render_narrative_api_sessions__session_id__narrative_render_post: {
+        parameters: {
+            query: {
+                revision: number;
+                candidate?: number | null;
+            };
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAcceptedResponse"];
+                };
             };
             /** @description Validation Error */
             422: {

@@ -18453,6 +18453,16 @@
               ],
               "title": "Candidate"
             }
+          },
+          {
+            "in": "query",
+            "name": "editors",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Editors",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -18471,6 +18481,73 @@
           }
         },
         "summary": "Download Project"
+      }
+    },
+    "/api/sessions/{session_id}/narrative/render": {
+      "post": {
+        "description": "仅为已保存且仍可定位的剪辑序列提交后台渲染。",
+        "operationId": "render_narrative_api_sessions__session_id__narrative_render_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "title": "Revision",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "candidate",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Candidate"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAcceptedResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Render Narrative"
       }
     },
     "/api/sessions/{session_id}/open-storage-directory": {

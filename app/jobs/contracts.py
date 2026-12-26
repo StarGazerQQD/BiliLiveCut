@@ -21,6 +21,7 @@ BUILTIN_PAYLOAD_FIELDS = {
     "review_rerender": {"candidate_id", "start_ts", "end_ts", "version"},
     "collection_render": {"topic_id", "event_ids", "chapter_titles", "include_chapter_cards"},
     "singing_stream": {"session_id"},
+    "chronicle_render": {"session_id", "candidate", "revision", "identity"},
     "clip_upload": {"clip_id"},
     "upload_retry": {"upload_task_id"},
 }
@@ -91,6 +92,16 @@ def validate_payload(job_type: str, payload: dict[str, JsonValue]) -> None:
         sid = payload["session_id"]
         if type(sid) is not int or sid <= 0:
             raise ValueError("歌回场次编号无效")
+    if job_type == "chronicle_render":
+        for name in ("session_id", "revision", "candidate"):
+            value = payload[name]
+            if name == "candidate" and value is None:
+                continue
+            if type(value) is not int or value <= 0:
+                raise ValueError("编年史作业编号或修订无效")
+        key = payload["identity"]
+        if not isinstance(key, str) or len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
+            raise ValueError("编年史草稿指纹无效")
     json.dumps(payload, allow_nan=False)
 
 
