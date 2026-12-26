@@ -20,6 +20,7 @@ BUILTIN_PAYLOAD_FIELDS = {
     "candidate_render": {"candidate_id", "reviewed_by"},
     "review_rerender": {"candidate_id", "start_ts", "end_ts", "version"},
     "collection_render": {"topic_id", "event_ids", "chapter_titles", "include_chapter_cards"},
+    "singing_stream": {"session_id"},
     "clip_upload": {"clip_id"},
     "upload_retry": {"upload_task_id"},
 }
@@ -86,6 +87,10 @@ def validate_payload(job_type: str, payload: dict[str, JsonValue]) -> None:
                 fields = fields | {name}
     if fields is not None and set(payload) != fields:
         raise ValueError(f"Web 作业 {job_type} payload 字段不符合当前格式")
+    if job_type == "singing_stream":
+        sid = payload["session_id"]
+        if type(sid) is not int or sid <= 0:
+            raise ValueError("歌回场次编号无效")
     json.dumps(payload, allow_nan=False)
 
 

@@ -1961,6 +1961,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/singing-stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Singing Result
+         * @description 读取本场最近一次成功导出的歌单。
+         */
+        get: operations["singing_result_api_sessions__session_id__singing_stream_get"];
+        put?: never;
+        /**
+         * Export Songs
+         * @description 按完整场次生成单曲、歌回总集和歌单。
+         */
+        post: operations["export_songs_api_sessions__session_id__singing_stream_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/singing-stream/{export_id}/{index}/{kind}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Song
+         * @description 按已完成的作业清单下载文件。
+         */
+        get: operations["download_song_api_sessions__session_id__singing_stream__export_id___index___kind__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/timeline": {
         parameters: {
             query?: never;
@@ -7112,6 +7156,40 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * SongExport
+         * @description 持久化结果仅保存曲目与受控导出标识。
+         */
+        SongExport: {
+            /** Export Id */
+            export_id: string;
+            /** Missing Transcripts */
+            missing_transcripts: number;
+            /** Playlist */
+            playlist: string;
+            /** Session Id */
+            session_id: number;
+            /** Tracks */
+            tracks: components["schemas"]["SongTrack"][];
+        };
+        /**
+         * SongTrack
+         * @description 曲目时间分别以原场次和导出总集为起点。
+         */
+        SongTrack: {
+            /** Collection S */
+            collection_s: number;
+            /** End S */
+            end_s: number;
+            /** Evidence */
+            evidence: string;
+            /** Source */
+            source: string;
+            /** Start S */
+            start_s: number;
+            /** Title */
+            title: string;
+        };
+        /**
          * SourceAddress
          * @description 原始库与媒体编号在重建后仍保留，播放时另行解析当前库的位置。
          */
@@ -11540,6 +11618,102 @@ export interface operations {
             path: {
                 session_id: number;
                 segment_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    singing_result_api_sessions__session_id__singing_stream_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SongExport"] | null;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_songs_api_sessions__session_id__singing_stream_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAcceptedResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_song_api_sessions__session_id__singing_stream__export_id___index___kind__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: number;
+                export_id: string;
+                index: number;
+                kind: "flac" | "mp4" | "playlist";
             };
             cookie?: never;
         };

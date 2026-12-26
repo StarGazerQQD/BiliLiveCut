@@ -21,6 +21,7 @@ def register_job_handlers(manager: JobManager) -> None:
     manager.register("candidate_render", _render_candidate)
     manager.register("review_rerender", _rerender_review)
     manager.register("collection_render", _render_collection)
+    manager.register("singing_stream", _singing_stream)
     manager.register("clip_upload", _upload_clip, recover=recover_upload_job)
     manager.register("upload_retry", _retry_upload, recover=recover_upload_job)
     manager.register("local_import", _import_recording, recover=recover_import)
@@ -101,6 +102,12 @@ def _rerender_review(context: JobContext, payload: dict[str, Any]) -> dict[str, 
         "file_path": clip.file_path,
         "version": payload["version"],
     }
+
+
+def _singing_stream(context: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+    from app.pipeline._singing import run_singing_export
+
+    return run_singing_export(context, payload)
 
 
 def _render_collection(context: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
