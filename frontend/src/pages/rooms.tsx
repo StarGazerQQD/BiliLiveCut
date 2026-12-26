@@ -37,6 +37,7 @@ import {
 } from "@/components/workbench";
 import { number, obj, rows, text, title } from "@/lib/data";
 import { RoomDanmakuSettings } from "@/components/room-danmaku-settings";
+import { RoomPortrait } from "@/components/room-portrait";
 
 export function AddRoom() {
   const query = useQueryClient();
@@ -359,6 +360,7 @@ export function RoomCard({
           )}
           {!compact && (
             <>
+              <RoomPortrait room={room} />
               {(room.platform || "bilibili") === "bilibili" && (
                 <RoomDanmakuSettings room={room} />
               )}

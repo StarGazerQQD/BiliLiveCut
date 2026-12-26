@@ -24,14 +24,14 @@ _MAX_EVENTS = 20000
 _MAX_TEXT = 120
 
 
-def _plain_text(value: str | None) -> str:
+def _plain_text(value: str | None, *, truncate: bool = True) -> str:
     if not value:
         return ""
     value = " ".join(value.split())
     value = "".join(char for char in value if not unicodedata.category(char).startswith("C"))
     # ASS 的反斜杠、花括号全部作为普通可见字符显示，禁止覆盖样式、绘图和换行注入。
     value = value.translate(str.maketrans({"\\": "＼", "{": "｛", "}": "｝"}))
-    return value if len(value) <= _MAX_TEXT else value[: _MAX_TEXT - 1] + "…"
+    return value if not truncate or len(value) <= _MAX_TEXT else value[: _MAX_TEXT - 1] + "…"
 
 
 def _timestamp(seconds: float) -> str:

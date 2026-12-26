@@ -12,6 +12,7 @@ from sqlmodel import Session, select
 
 from app.analysis.editorial_review_sources import media_file_identity
 from app.clipping import approved_sources
+from app.clipping._portrait import portrait_options
 from app.clipping.core import probe_media
 from app.clipping.danmaku import render_danmaku_rows
 from app.clipping.drafts import _snapshot
@@ -100,6 +101,7 @@ def render_input_fingerprint(db: Session, task: SegmentTask, options: ClipOption
 
 def _render_inputs(db: Session, task: SegmentTask, options: ClipOptions) -> dict[str, object]:
     candidate = approved_task_candidate(db, task)
+    options = portrait_options(db, candidate, options)
     candidate_values = _snapshot(candidate)
     candidate_values.pop("status")
     event = db.get(HighlightEvent, task.event_id)

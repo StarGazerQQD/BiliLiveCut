@@ -137,11 +137,13 @@ def produce_clip(
         cancel_check=cancel_check,
         render_variants=render_variants,
         task_lease=task_lease,
+        copy_for_title=prepare_copy,
     )
     with publication(draft.artifacts):
-        if progress_callback is not None:
-            progress_callback(92, "正在生成文案")
-        prepare_copy(draft.clip)
+        if not draft.copy_prepared:
+            if progress_callback is not None:
+                progress_callback(92, "正在生成文案")
+            prepare_copy(draft.clip)
         transaction = job_context.result_transaction() if job_context is not None else get_session()
         with transaction as db:
             if job_context is None:

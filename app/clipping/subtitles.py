@@ -6,6 +6,7 @@ import re
 from sqlmodel import Session, select
 
 from app.accelerators.dispatcher import render_styled_subtitle_events
+from app.clipping.danmaku import _plain_text, _timestamp
 from app.db.entities import SubtitleTemplate
 
 
@@ -78,4 +79,83 @@ def styled_subtitles(
         ass_header(style)
         + "\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
         + events
+    )
+
+
+def karaoke_subtitles(
+    template: SubtitleTemplate | None,
+    entries: list[tuple[float, float, str]],
+    timed: set[tuple[float, float, str]],
+    duration: float,
+    family: str,
+) -> str:
+    """逐词上色仅使用真实词起点，句级及估时条目单独按普通字幕显示。"""
+    style = template or SubtitleTemplate(name="Default", font_size=62, margin_v=240, outline=4, bold=-1)
+    style = style.model_copy(
+        update={
+            "name": "Default",
+            "font_name": family,
+            "play_res_x": 1080,
+            "play_res_y": 1920,
+            "primary_color": "&H005CE4FF",
+            "secondary_color": "&H00FFFFFF",
+        }
+    )
+    limit, min_ms, max_ms, gap = break_settings(style)
+    rows: list[list[tuple[float, float, str]]] = []
+    length = 0
+    for entry in entries:
+        start, end, text = entry
+        if (
+            not rows
+            or entry not in timed
+            or rows[-1][-1] not in timed
+            or length + len(text) + 1 > limit
+            or (start - rows[-1][-1][1]) * 1000 >= gap
+            or (end - rows[-1][0][0]) * 1000 > max_ms
+        ):
+            rows.append([])
+            length = 0
+        rows[-1].append(entry)
+        length += len(text)
+    events = []
+    for i, row in enumerate(rows):
+        start = round(row[0][0] * 100)
+        next_start = rows[i + 1][0][0] if i + 1 < len(rows) else duration
+        end = min(
+            round(duration * 100), round(next_start * 100), max(round(row[-1][1] * 100), start + round(min_ms / 10))
+        )
+        if end <= start:
+            continue
+        parts = []
+        previous = ""
+        for j, word in enumerate(row):
+            text = _plain_text(word[2], truncate=False)
+            if (
+                previous
+                and text
+                and previous[-1].isascii()
+                and previous[-1].isalnum()
+                and text[0].isascii()
+                and text[0].isalnum()
+            ):
+                parts.append(" ")
+            if word in timed:
+                # 绝对时间先量化后相减，避免逐词舍入引起整行漂移。
+                onset = round(word[0] * 100)
+                stop = round(row[j + 1][0] * 100) if j + 1 < len(row) else round(word[1] * 100)
+                ticks = max(0, min(end, stop) - onset)
+                t = max(0, onset - start) * 10
+                parts.append(rf"{{\k{ticks}\t({t},{t + 60},\fscx112\fscy112)\t({t + 60},{t + 150},\fscx100\fscy100)}}")
+            parts.append(text)
+            previous = text
+        events.append(
+            f"Dialogue: 0,{_timestamp(start / 100)},{_timestamp(end / 100)},Default,,0,0,0,,{''.join(parts)}\n"
+        )
+    if not events:
+        return ""
+    return (
+        ass_header(style)
+        + "\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        + "".join(events)
     )
