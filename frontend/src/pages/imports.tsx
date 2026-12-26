@@ -211,12 +211,10 @@ export default function ImportsPage() {
             comments_name: pair.comments?.name || null,
             hardlink: !!draft.value.hardlink,
             extra_parts: merged
-              ? pairs
-                  .slice(1)
-                  .map((p) => ({
-                    video_name: p.video.name,
-                    comments_name: p.comments?.name ?? null,
-                  }))
+              ? pairs.slice(1).map((p) => ({
+                  video_name: p.video.name,
+                  comments_name: p.comments?.name ?? null,
+                }))
               : [],
             offset_s: offset,
             request_id: requestId(),
