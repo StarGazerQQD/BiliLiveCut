@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 from functools import partial as bind
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from sqlalchemy import func
@@ -41,6 +41,9 @@ from app.web.contracts import (
 )
 from app.web.services.background_jobs import web_job_manager
 from app.web.services.review_workflow import review_actor
+
+if TYPE_CHECKING:
+    from app.jobs.contracts import JobData
 
 router = APIRouter(prefix="/recording-imports")
 
@@ -305,24 +308,46 @@ def _seal(import_id: str) -> ImportRecord:
     return record
 
 
+def _existing_job(record: ImportRecord) -> JobData | None:
+    job = get_job(record.job_id) if record.job_id else None
+    if job is not None and (
+        job["id"] != record.job_id
+        or job["type"] != "local_import"
+        or job["payload"].get("import_id") != record.id
+        or job["owner"] != record.owner
+    ):
+        raise HTTPException(409, "录播导入与作业不匹配")
+    return job
+
+
+def _published_import(import_id: str, request: Request) -> dict[str, object]:
+    # 成功事务提交后清理上传副本仍需持锁，重复启动仅回读已经发布的同一场次。
+    record = _owned(import_id, request)
+    if record.sealed and record.session_id is not None:
+        job = _existing_job(record)
+        if (
+            job is not None
+            and job["status"] == "succeeded"
+            and job["result"] is not None
+            and job["result"].get("import_id") == import_id
+            and job["result"].get("session_id") == record.session_id
+        ):
+            return {"job": job, "session_id": record.session_id}
+    raise HTTPException(409, "该导入正在处理")
+
+
 @router.post("/{import_id}/start", status_code=202, response_model=ImportJobAcceptedResponse)
 async def start_import(import_id: str, request: Request) -> dict[str, object]:
     """启动预处理；重复请求复用现有作业或已登记的场次。"""
     await asyncio.to_thread(_owned, import_id, request)
     lock = import_lock(import_id)
     if not lock.acquire(blocking=False):
-        raise HTTPException(409, "该导入正在处理")
+        return await asyncio.to_thread(_published_import, import_id, request)
     try:
         record = await asyncio.to_thread(_owned, import_id, request)
         if record.job_id:
-            existing = await asyncio.to_thread(get_job, record.job_id)
+            existing = await asyncio.to_thread(_existing_job, record)
             if existing is not None:
-                if (
-                    existing["type"] != "local_import"
-                    or existing["payload"].get("import_id") != import_id
-                    or existing["owner"] != record.owner
-                ):
-                    raise HTTPException(409, "录播导入与作业不匹配")
                 if existing["status"] in {"failed", "cancelled"}:
                     try:
                         if not record.sealed and record.session_id is None:
