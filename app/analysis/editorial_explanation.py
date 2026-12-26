@@ -300,7 +300,9 @@ def explain(
     if generated.value is None:
         if receipts:
             receipt = receipts[-1]
-            budget.save_output(target, "explanation", receipt.body, receipt.issues, validated=False)
+            budget.save_output(
+                target, "explanation", receipt.body, receipt.issues, validated=False, number=receipt.number
+            )
         return ExplanationResult(None, generated.error, None)
     output = generated.value
     generation = receipts[-1] if receipts else None

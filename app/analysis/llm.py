@@ -1747,6 +1747,7 @@ def call_structured(
             return StructuredCallResult(value=None, error="disabled")
         last: StructuredCallResult[_Result] = StructuredCallResult(value=None, error="provider_error")
         rejected: set[str] = set()
+        preflight_failure: _StructuredAttemptResult[_Result] | None = None
         for provider in providers:
             connection = provider.connection_id or provider.id
             if connection in rejected:
@@ -1877,8 +1878,7 @@ def call_structured(
                 elif budget.request_count > previous_count:
                     outputs.append((budget.request_count, attempt))
                 elif attempt.issues and not outputs:
-                    # 所有路由都在发送前失败时保留原因，不把未发出的请求计入预算或覆盖已有草稿。
-                    outputs.append((previous_count, attempt))
+                    preflight_failure = attempt
                 if last.error is None or last.error in {"unauthorized", "cancelled", "deadline", "evidence_changed"}:
                     return last
                 if _wait_transport_retry(provider, budget, last.retry_after_s):
@@ -1913,7 +1913,10 @@ def call_structured(
                     continue
                 break
             if allow_search and provider.deepseek_search_enabled:
-                return last
+                break
+        if not outputs and preflight_failure is not None:
+            # 实际请求从 1 编号。预检失败只在所有路由均未发送时单独记录。
+            outputs.append((0, preflight_failure))
         return last
 
 

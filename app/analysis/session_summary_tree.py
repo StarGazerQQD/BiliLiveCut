@@ -267,6 +267,7 @@ class SessionSummaryTree:
         if self.budget.remaining_requests < 2:
             raise SummaryBudgetExhausted("新总结节点至少需要生成与核验各一次请求；剩余预算不足，未发送请求。")
         evidence = list(material)
+        previous_count = self.budget.request_count
         raw = llm.call_text(
             prompt,
             max_tokens=settings.highlight_llm_max_tokens,
@@ -286,7 +287,14 @@ class SessionSummaryTree:
             if self.publish_invalid is not None:
                 self.publish_invalid(body, self.generation_issues)
             if self.output_target is not None:
-                self.budget.save_output(self.output_target, output_stage, body, self.generation_issues, validated=False)
+                self.budget.save_output(
+                    self.output_target,
+                    output_stage,
+                    body,
+                    self.generation_issues,
+                    validated=False,
+                    number=0 if self.budget.request_count == previous_count else None,
+                )
             if failure in {"attempt_budget", "deadline", "daily_budget"}:
                 raise SummaryBudgetExhausted(f"整场总结授权预算已耗尽（{failure}）；请调整配置后人工重新生成。")
             raise RuntimeError("整场 ASR 分析未返回有效 summary；已完成节点保留，未提交部分总结。")
