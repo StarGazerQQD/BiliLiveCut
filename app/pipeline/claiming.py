@@ -5,14 +5,17 @@ from __future__ import annotations
 import uuid
 
 from loguru import logger
-from sqlalchemy import DateTime, bindparam, case
+from sqlalchemy import DateTime, bindparam, case, func
 from sqlalchemy import text as sa_text
 from sqlmodel import Session, select
 
-from app.db.entities import SegmentTask
+from app.analysis.llm_providers import active_providers
+from app.db.entities import SegmentTask, TaskStatus
 from app.db.session import get_session
+from app.models import balance_pause
 from app.pipeline.lifecycle import _WORKER_ID, now_utc
 from app.pipeline.stage_result import active_stage, make_stage_key, queue_wait_seconds
+from app.pipeline.task_context import EVENT_FIRST_CONTEXT_KEY
 
 
 def begin_task_write(db: Session) -> None:
@@ -53,6 +56,7 @@ def pop_and_claim(
     """
     act_stage = active_stage(queued_stage)
     lease_token = uuid.uuid4().hex
+    providers = active_providers("analysis") if queued_stage == TaskStatus.QUEUED_FOR_ANALYSIS else []
     with get_session(operation="pop_and_claim") as db:
         begin_task_write(db)
         now = now_utc()
@@ -60,6 +64,10 @@ def pop_and_claim(
             SegmentTask.stage == queued_stage,
             (SegmentTask.next_retry_at.is_(None)) | (SegmentTask.next_retry_at <= now),
         )
+        if balance_pause.blocked(db, providers):
+            # 信号检测只读取本地媒体，允许它继续为后续 ASR 准备任务。
+            context = case((func.json_valid(SegmentTask.context_json), SegmentTask.context_json), else_="{}")
+            query = query.where(func.json_extract(context, f"$.{EVENT_FIRST_CONTEXT_KEY}.analysis_pass") == "detect")
         if recording_only:
             query = query.where(SegmentTask.session_id.in_(recording_sessions))
         elif recording_sessions:

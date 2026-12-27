@@ -22,6 +22,7 @@ from app.core.config import settings
 from app.core.runtime_settings import configured_entry
 from app.db.entities import AppSetting, RawSegment, SegmentTask, TaskStatus, Transcript
 from app.db.session import get_session
+from app.models import balance_pause
 from app.models.capacity import ModelCapacityError, output_budget
 
 _QUEUE = "segment_summary_queue:v1:"
@@ -338,13 +339,18 @@ def _candidate(db: Session, queue: SummaryQueue, policy: str, now: datetime) -> 
 
 def claim_pending_segment_summary() -> SegmentSummaryClaim | None:
     """短事务原子领取每场最早待处理段，未完成前段不被越过。"""
-    if not settings_store.transcript_llm_refine_enabled() or not llm_providers.active_providers("transcript"):
+    if not settings_store.transcript_llm_refine_enabled():
+        return None
+    providers = llm_providers.active_providers("transcript")
+    if not providers:
         return None
     policy = summary_policy()
     now = datetime.now(UTC)
     with get_session() as db:
         if db.get_bind().dialect.name == "sqlite":
             db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        if balance_pause.blocked(db, providers):
+            return None
         rows = db.exec(select(AppSetting).where(AppSetting.key_prefix(_QUEUE)).order_by(AppSetting.updated_at)).all()
         for row in rows:
             queue = SummaryQueue.model_validate_json(row.value)
@@ -566,6 +572,9 @@ def execute_segment_summary_claim(claim: SegmentSummaryClaim) -> bool:
             if isinstance(result.value, SegmentSummaryOutput):
                 value = result.value
         check_cancellation()
+        if error == "insufficient_balance":
+            release_segment_summary(claim)
+            return False
         retry_delay = max(_MIN_RETRY_DELAY_S, retry_after_s) if retry_after_s is not None else None
         with get_session() as db:
             if db.get_bind().dialect.name == "sqlite":

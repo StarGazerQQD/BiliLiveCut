@@ -105,7 +105,7 @@ def test_deepseek_search_and_generation_share_requests_and_persist_sources(
         assert records[0].output_tokens_limit is None
 
 
-@pytest.mark.parametrize("status", [302, 401, 429, 500])
+@pytest.mark.parametrize("status", [302, 401, 402, 429, 500])
 def test_deepseek_search_failure_does_not_redirect_or_generate_without_sources(
     temp_db: None, monkeypatch: pytest.MonkeyPatch, status: int
 ) -> None:
@@ -122,6 +122,11 @@ def test_deepseek_search_failure_does_not_redirect_or_generate_without_sources(
     assert calls == ["https://api.deepseek.com/v1/tools/search"]
     assert budget.request_count == 1
     assert budget.attempts[0].status == "failed"
+    if status == 402:
+        retry = _budget()
+        assert llm.call_text("原文", capability="transcript", budget=retry) is None
+        assert retry.last_failure == "insufficient_balance" and retry.request_count == 0
+        assert len(calls) == 1
 
 
 def test_deepseek_search_consumes_last_request_and_prevents_generation(

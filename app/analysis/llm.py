@@ -73,6 +73,7 @@ from app.core.http_transport import (
 from app.core.model_network import ModelProxyError, model_proxy, model_verify
 from app.core.paths import storage_root
 from app.core.sanitize import sanitize_diagnostic
+from app.models import balance_pause
 from app.models.capacity import (
     DEFAULT_OUTPUT_TOKENS,
     ModelCapacityError,
@@ -538,6 +539,8 @@ def _text_attempt(
     if provider.authorize is not None:
         provider.authorize()
     _check_text_budget(budget, before_request=True, force_identity=True)
+    if purpose != "probe" and balance_pause.paused(provider):
+        raise _StructuredFailure("insufficient_balance")
     budget.start_request(
         provider_id=provider.id,
         connection_id=provider.connection_id or provider.id,
@@ -612,12 +615,16 @@ def _text_attempt(
         raise
     except APIStatusError as exc:
         error = (
-            "unauthorized"
+            "insufficient_balance"
+            if exc.status_code == 402
+            else "unauthorized"
             if exc.status_code in {401, 403}
             else "rate_limited"
             if exc.status_code == 429
             else "provider_error"
         )
+        if error == "insufficient_balance" and purpose != "probe":
+            balance_pause.pause(provider)
         diagnostic = _http_failure_diagnostic(exc, provider, unsupported=False)
         request_id = diagnostic.request_id
         raise
@@ -1099,6 +1106,8 @@ def _http_failure_diagnostic(
         summary = "服务明确不支持所请求的响应格式。"
     elif status in {401, 403}:
         summary = "服务拒绝模型授权，请检查连接凭据及权限。"
+    elif status == 402:
+        summary = "模型连接余额不足或需要付费。"
     elif status == 429:
         summary = "服务限制请求频率或账户额度。"
     elif isinstance(status, int) and status >= 500:
@@ -1592,7 +1601,12 @@ def _structured_attempt(
         diagnostic = _http_failure_diagnostic(exc, provider, unsupported=unsupported)
         request_id = diagnostic.request_id
         retry_after_s = _transport_retry_delay(exc)
-        if unsupported:
+        if exc.status_code == 402:
+            error = "insufficient_balance"
+            connection_rejected = True
+            if purpose != "probe":
+                balance_pause.pause(provider)
+        elif unsupported:
             error = "unsupported_format"
         elif exc.status_code in {401, 403}:
             error = "unauthorized"
@@ -1792,6 +1806,8 @@ def call_structured(
                 try:
                     context = search_context(provider, search_query or encoded, budget)
                 except SearchFailure as exc:
+                    if exc.code == "insufficient_balance":
+                        balance_pause.defer_analysis(capability)
                     return StructuredCallResult(value=None, error=exc.code)
                 except OperationCancelledError:
                     return StructuredCallResult(value=None, error="cancelled")
@@ -1799,6 +1815,10 @@ def call_structured(
                     outputs.clear()
                     return StructuredCallResult(value=None, error="unauthorized")
             while True:
+                if purpose != "probe" and balance_pause.paused(provider):
+                    if not outputs:
+                        last = StructuredCallResult(value=None, error="insufficient_balance")
+                    break
                 interruption = budget.interruption()
                 if interruption is not None:
                     return StructuredCallResult(value=None, error=interruption)
@@ -1941,6 +1961,8 @@ def call_structured(
         if not outputs and preflight_failure is not None:
             # 实际请求从 1 编号。预检失败只在所有路由均未发送时单独记录。
             outputs.append((0, preflight_failure))
+        if last.error == "insufficient_balance":
+            balance_pause.defer_analysis(capability)
         return last
 
 
@@ -2038,9 +2060,15 @@ def _call_text_routes(
     with call_budget.operation():
         call_budget.note_failure(None)
         for provider in provs.active_providers(capability):
+            deepseek_search = provider.deepseek_search_enabled and (capability != "trends" or search)
+            if balance_pause.paused(provider):
+                if call_budget.last_failure is None:
+                    call_budget.note_failure("insufficient_balance")
+                if deepseek_search:
+                    break
+                continue
             call_budget.note_failure(None)
             before_route = call_budget.request_count
-            deepseek_search = provider.deepseek_search_enabled and (capability != "trends" or search)
             search_param = provider.web_search_param.strip() if search and not deepseek_search else ""
             extra = _low_reasoning_options(provider)
             if search_param:
@@ -2088,6 +2116,8 @@ def _call_text_routes(
                 return None
             except SearchFailure as exc:
                 call_budget.note_failure(exc.code)
+                if exc.code == "insufficient_balance":
+                    balance_pause.defer_analysis(capability)
                 logger.warning(
                     "真实搜索未完成 operation={} provider={} error={}", call_budget.operation_id, provider.id, exc.code
                 )
@@ -2119,10 +2149,12 @@ def _call_text_routes(
                     type(exc).__name__,
                 )
             if deepseek_search:
-                return None
+                break
             check_cancellation()
             if call_budget.interruption() == "cancelled":
                 raise OperationCancelledError("模型请求所属执行已取消")
+    if call_budget.last_failure == "insufficient_balance":
+        balance_pause.defer_analysis(capability)
     logger.error("所有已配置大模型均未产生有效正文。")
     return None
 

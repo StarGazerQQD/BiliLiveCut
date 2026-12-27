@@ -3384,6 +3384,7 @@
                   "deadline",
                   "timeout",
                   "rate_limited",
+                  "insufficient_balance",
                   "unauthorized",
                   "provider_error",
                   "unsupported_format",
@@ -3620,6 +3621,7 @@
                   "deadline",
                   "timeout",
                   "rate_limited",
+                  "insufficient_balance",
                   "unauthorized",
                   "provider_error",
                   "unsupported_format",
@@ -6432,6 +6434,7 @@
                   "deadline",
                   "timeout",
                   "rate_limited",
+                  "insufficient_balance",
                   "unauthorized",
                   "provider_error",
                   "unsupported_format",
@@ -6707,6 +6710,13 @@
           "asr_selection": {
             "title": "Asr Selection",
             "type": "string"
+          },
+          "balance_pauses": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Balance Pauses",
+            "type": "object"
           },
           "connections": {
             "items": {
@@ -8661,6 +8671,26 @@
           "side"
         ],
         "title": "RestoreEdition",
+        "type": "object"
+      },
+      "ResumeModelConnection": {
+        "additionalProperties": false,
+        "description": "通过暂停编号防止旧页面误恢复新的欠费任务。",
+        "properties": {
+          "connection_id": {
+            "title": "Connection Id",
+            "type": "string"
+          },
+          "pause_id": {
+            "title": "Pause Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "connection_id",
+          "pause_id"
+        ],
+        "title": "ResumeModelConnection",
         "type": "object"
       },
       "RetranscribeResponse": {
@@ -16870,6 +16900,45 @@
           }
         },
         "summary": "Put Model Configuration"
+      }
+    },
+    "/api/model-configuration/resume": {
+      "post": {
+        "description": "恢复当前连接的等待任务，不重新提交终态任务。",
+        "operationId": "resume_model_connection_api_model_configuration_resume_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResumeModelConnection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelConfigurationView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Resume Model Connection"
       }
     },
     "/api/model-configuration/test": {

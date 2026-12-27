@@ -292,6 +292,26 @@ export function LlmPage({
     ...entry,
   }));
   const routes = rows(view.routes);
+  const pauses = obj(obj(query.data).balance_pauses);
+  const paused = rows(obj(query.data).connections).filter(
+    (item) => typeof pauses[String(item.id)] === "string",
+  );
+  async function resume(connection: Row) {
+    setBusy(true);
+    setError("");
+    try {
+      await send<Row>("/api/model-configuration/resume", "POST", {
+        connection_id: connection.id,
+        pause_id: pauses[String(connection.id)],
+      });
+      toast.success("已恢复连接，等待中的任务将继续执行");
+    } catch (reason) {
+      setError((reason as Error).message);
+    } finally {
+      await query.refetch();
+      setBusy(false);
+    }
+  }
   const updateView = (changes: Row) => {
     draft.update({ ...view, ...changes });
     setResults([]);
@@ -420,6 +440,22 @@ export function LlmPage({
               </p>
             </CardContent>
           </Card>
+          {paused.map((connection) => (
+            <Card key={String(pauses[String(connection.id)])}>
+              <CardContent
+                className="flex flex-wrap items-center justify-between gap-3"
+                role="status"
+              >
+                <p>
+                  {text(connection.name)}{" "}
+                  因余额不足或需要付费已暂停。充值后恢复会继续执行等待中的任务并可能产生费用。
+                </p>
+                <Button disabled={busy} onClick={() => void resume(connection)}>
+                  恢复任务
+                </Button>
+              </CardContent>
+            </Card>
+          ))}
           {providers.map((provider, index) => (
             <Card key={String(provider.id)}>
               <CardContent>

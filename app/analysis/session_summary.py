@@ -43,6 +43,7 @@ from app.db.entities import (
     Transcript,
 )
 from app.db.session import get_session
+from app.models import balance_pause
 from app.recording.intents import pipeline_disabled, terminal_settlement_pending
 
 _RESULT_PREFIX = "session_timeline_summary:"
@@ -283,7 +284,7 @@ def recover_running_session_summary_requests() -> int:
 def claim_pending_session_summary() -> SessionSummaryClaim | None:
     """原子领取一个已经结束且分析稳定的整场总结请求。"""
     now = datetime.now(UTC)
-    configured = bool(active_providers("summary"))
+    providers = active_providers("summary")
     with _SUMMARY_LOCK, get_session() as db:
         if db.get_bind().dialect.name == "sqlite":
             db.connection().exec_driver_sql("BEGIN IMMEDIATE")
@@ -308,7 +309,7 @@ def claim_pending_session_summary() -> SessionSummaryClaim | None:
                 continue
             if not _session_ready(db, session_id):
                 continue
-            if not configured and _session_transcript_blocks(db, session_id):
+            if (not providers or balance_pause.blocked(db, providers)) and _session_transcript_blocks(db, session_id):
                 continue
             payload.update(
                 {
@@ -341,6 +342,9 @@ def execute_session_summary_claim(claim: SessionSummaryClaim) -> bool:
         return False
     except SessionSummaryUnconfigured:
         _return_claim_to_queue(claim, error=_UNCONFIGURED_MESSAGE, count_attempt=False)
+        return False
+    except balance_pause.BalancePaused:
+        _return_claim_to_queue(claim, error=balance_pause.MESSAGE, count_attempt=False, wait_for_balance=True)
         return False
     except SummaryProgressPending:
         _return_claim_to_queue(claim, error="本轮成功节点已保存，等待继续生成", count_attempt=False)
@@ -662,8 +666,13 @@ def session_timeline_summary_view(
         elif request_status == "pending":
             base["verification"] = {**base["verification"], "status": "pending"}
     if request_status in {"pending", "running"}:
-        if request_status == "pending" and blocks and not active_providers("summary"):
-            return {**base, "status": "unconfigured", "message": _UNCONFIGURED_MESSAGE}
+        if request_status == "pending" and blocks:
+            providers = active_providers("summary")
+            if not providers:
+                return {**base, "status": "unconfigured", "message": _UNCONFIGURED_MESSAGE}
+            with get_session() as db:
+                if balance_pause.blocked(db, providers):
+                    return {**base, "status": "pending", "message": balance_pause.MESSAGE}
         return {
             **base,
             "status": "generating" if request_status == "running" else "pending",
@@ -823,6 +832,7 @@ def _return_claim_to_queue(
     error: str,
     count_attempt: bool,
     terminal: bool = False,
+    wait_for_balance: bool = False,
 ) -> None:
     with _SUMMARY_LOCK, get_session() as db:
         if db.get_bind().dialect.name == "sqlite":
@@ -840,7 +850,9 @@ def _return_claim_to_queue(
                 "request_id": uuid4().hex,
                 "attempts": attempts,
                 "started_at": None,
-                "next_retry_at": None if failed else (datetime.now(UTC) + timedelta(seconds=delay_s)).isoformat(),
+                "next_retry_at": None
+                if failed or wait_for_balance
+                else (datetime.now(UTC) + timedelta(seconds=delay_s)).isoformat(),
                 "last_error": sanitize_diagnostic(error, limit=2000),
             }
         )

@@ -16,6 +16,7 @@ from app.core.settings_store import get_setting
 from app.db.entities import AppSetting
 from app.db.session import get_session
 from app.models.authorization_revision import update_authorization_revisions
+from app.models.balance_pause import current_pauses
 from app.models.capacity import MODEL_CAPACITIES
 from app.models.contracts import (
     TEXT_CAPABILITIES,
@@ -213,6 +214,7 @@ def _active_asr_route(core: Settings) -> str:
 
 
 def _view(
+    db: Session,
     config: ModelConfiguration,
     core: Settings,
     revision: int,
@@ -221,12 +223,14 @@ def _view(
     diagnostics: list[ModelProbeDiagnostic] | None = None,
 ) -> ModelConfigurationView:
     enabled = {item.id for item in config.connections if item.enabled}
+    pauses = current_pauses(db)
     return ModelConfigurationView(
         revision=revision,
         source="legacy" if legacy else "routes",
         asr_selection=_active_asr_route(core),
         model_capacities=list(MODEL_CAPACITIES),
         probe_diagnostics=diagnostics or [],
+        balance_pauses={item.id: pauses[item.id] for item in config.connections if item.id in pauses},
         connections=[
             ConnectionView(
                 id=item.id,
@@ -256,7 +260,7 @@ def model_configuration_view() -> ModelConfigurationView:
         config = _read(db, core)
         legacy = not bool(_stored(db, MODEL_CONFIGURATION_KEY))
         return _view(
-            config, core, revision, legacy=legacy, diagnostics=[] if legacy else _probe_diagnostics(db, config)
+            db, config, core, revision, legacy=legacy, diagnostics=[] if legacy else _probe_diagnostics(db, config)
         )
 
 
@@ -388,7 +392,7 @@ def save_model_configuration(change: ModelConfigurationChange) -> ModelConfigura
         if old is not None:
             db.delete(old)
         db.flush()
-        response = _view(merged, core, revision, legacy=False, diagnostics=_probe_diagnostics(db, merged))
+        response = _view(db, merged, core, revision, legacy=False, diagnostics=_probe_diagnostics(db, merged))
     return response
 
 

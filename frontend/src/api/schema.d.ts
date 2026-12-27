@@ -969,6 +969,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/model-configuration/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume Model Connection
+         * @description 恢复当前连接的等待任务，不重新提交终态任务。
+         */
+        post: operations["resume_model_connection_api_model_configuration_resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/model-configuration/test": {
         parameters: {
             query?: never;
@@ -4746,7 +4766,7 @@ export interface components {
             /** Elapsed S */
             elapsed_s: number;
             /** Error */
-            error: ("disabled" | "daily_budget" | "attempt_budget" | "deadline" | "timeout" | "rate_limited" | "unauthorized" | "provider_error" | "unsupported_format" | "empty_response" | "invalid_output" | "context_unavailable" | "cancelled" | "evidence_changed") | null;
+            error: ("disabled" | "daily_budget" | "attempt_budget" | "deadline" | "timeout" | "rate_limited" | "insufficient_balance" | "unauthorized" | "provider_error" | "unsupported_format" | "empty_response" | "invalid_output" | "context_unavailable" | "cancelled" | "evidence_changed") | null;
             /** Input Fingerprint */
             input_fingerprint: string;
             /** Policy Version */
@@ -4816,7 +4836,7 @@ export interface components {
             /** Expanded Context */
             expanded_context?: ("before" | "after" | "both") | null;
             /** Explanation Error */
-            explanation_error?: ("disabled" | "daily_budget" | "attempt_budget" | "deadline" | "timeout" | "rate_limited" | "unauthorized" | "provider_error" | "unsupported_format" | "empty_response" | "invalid_output" | "context_unavailable" | "cancelled" | "evidence_changed") | null;
+            explanation_error?: ("disabled" | "daily_budget" | "attempt_budget" | "deadline" | "timeout" | "rate_limited" | "insufficient_balance" | "unauthorized" | "provider_error" | "unsupported_format" | "empty_response" | "invalid_output" | "context_unavailable" | "cancelled" | "evidence_changed") | null;
             /** Explanation Operation Id */
             explanation_operation_id?: string | null;
             /**
@@ -5935,7 +5955,7 @@ export interface components {
             /** Elapsed S */
             elapsed_s: number;
             /** Error */
-            error: ("disabled" | "daily_budget" | "attempt_budget" | "deadline" | "timeout" | "rate_limited" | "unauthorized" | "provider_error" | "unsupported_format" | "empty_response" | "invalid_output" | "context_unavailable" | "cancelled" | "evidence_changed") | null;
+            error: ("disabled" | "daily_budget" | "attempt_budget" | "deadline" | "timeout" | "rate_limited" | "insufficient_balance" | "unauthorized" | "provider_error" | "unsupported_format" | "empty_response" | "invalid_output" | "context_unavailable" | "cancelled" | "evidence_changed") | null;
             /** Model */
             model: string;
             /** Number */
@@ -6029,6 +6049,10 @@ export interface components {
             };
             /** Asr Selection */
             asr_selection: string;
+            /** Balance Pauses */
+            balance_pauses?: {
+                [key: string]: string;
+            };
             /** Connections */
             connections: components["schemas"]["ConnectionView"][];
             /** Model Capacities */
@@ -6856,6 +6880,16 @@ export interface components {
              * @enum {string}
              */
             side: "before" | "after";
+        };
+        /**
+         * ResumeModelConnection
+         * @description 通过暂停编号防止旧页面误恢复新的欠费任务。
+         */
+        ResumeModelConnection: {
+            /** Connection Id */
+            connection_id: string;
+            /** Pause Id */
+            pause_id: string;
         };
         /**
          * RetranscribeResponse
@@ -10361,6 +10395,39 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ModelConfigurationChange"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelConfigurationView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resume_model_connection_api_model_configuration_resume_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResumeModelConnection"];
             };
         };
         responses: {

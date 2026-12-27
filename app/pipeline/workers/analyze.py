@@ -66,9 +66,10 @@ from app.db.entities import (
 )
 from app.db.notifications import log_after_commit
 from app.db.session import get_session
+from app.models import balance_pause
 from app.pipeline.highlight_plugins import build_highlight_scoring_request
 from app.pipeline.lease import LeaseLostError, TaskLease, still_owns_lease
-from app.pipeline.stage_result import enqueue_next, mark_completed, mark_failed
+from app.pipeline.stage_result import enqueue_next, mark_completed, mark_failed, requeue_interrupted
 from app.pipeline.task_context import event_first_context, update_event_first_context
 from app.plugins.highlight import HighlightDispatch
 from app.plugins.manager import plugin_manager
@@ -1780,9 +1781,22 @@ def run_analyze(lease: TaskLease) -> None:
     :param lease: 任务租约。
     """
     t0 = time.monotonic()
-    compute_result = analyze_compute(lease.task_id, lease=lease)
-    ms_val = int((time.monotonic() - t0) * 1000)
-    commit_highlight(lease, compute_result, ms_val)
+    try:
+        with balance_pause.queued_analysis():
+            compute_result = analyze_compute(lease.task_id, lease=lease)
+            ms_val = int((time.monotonic() - t0) * 1000)
+            commit_highlight(lease, compute_result, ms_val)
+    except balance_pause.BalancePaused:
+        with get_session() as db:
+            if db.get_bind().dialect.name == "sqlite":
+                db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            if not still_owns_lease(db, lease):
+                raise LeaseLostError() from None
+            task = db.get(SegmentTask, lease.task_id)
+            if task is None:
+                raise LeaseLostError() from None
+            requeue_interrupted(task, TaskStatus.QUEUED_FOR_ANALYSIS)
+            db.add(task)
 
 
 # ══════════════════════════════════════════

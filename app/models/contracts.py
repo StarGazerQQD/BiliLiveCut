@@ -169,6 +169,7 @@ class ModelConfigurationView(BaseModel):
     asr_selection: str
     model_capacities: list[ModelCapacity] = Field(default_factory=list)
     probe_diagnostics: list[ModelProbeDiagnostic] = Field(default_factory=list)
+    balance_pauses: dict[str, str] = Field(default_factory=dict)
 
 
 class ModelCapacity(BaseModel):

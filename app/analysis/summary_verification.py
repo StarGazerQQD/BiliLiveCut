@@ -354,6 +354,7 @@ class SummaryVerifier:
                 if checked.error in {
                     "cancelled",
                     "unauthorized",
+                    "insufficient_balance",
                     "evidence_changed",
                     "attempt_budget",
                     "deadline",
@@ -394,6 +395,10 @@ class SummaryVerifier:
                     )
                     replacement, issue = parse_summary_output(raw)
                     self.guard()
+                    if raw is None and self.budget.last_failure == "insufficient_balance":
+                        draft.revisions.remove(revision_identity)
+                        self.save(draft)
+                        raise SummaryCheckFailure("余额不足，等待恢复局部修订", "insufficient_balance")
                     if self.output_target is not None:
                         self.budget.save_output(
                             self.output_target,

@@ -33,6 +33,7 @@ from app.analysis.summary_verification import (
 from app.core.cancellation import check_cancellation
 from app.core.config import settings
 from app.db.entities import AppSetting
+from app.models import balance_pause
 from app.models.capacity import ModelCapacityError, model_capacity, output_budget
 from app.models.configuration import MODEL_CONFIGURATION_KEY
 from app.models.contracts import ModelConfiguration
@@ -285,6 +286,8 @@ class SessionSummaryTree:
         value, issue = parse_summary_output(raw)
         if issue is not None:
             failure = self.budget.interruption() or self.budget.last_failure
+            if self.budget.last_failure == "insufficient_balance":
+                failure = "insufficient_balance"
             body = raw if raw and raw.strip() else None
             if body is None and failure:
                 issue = OutputIssue(reason=f"本次未生成正文（{failure}）")
@@ -305,6 +308,8 @@ class SessionSummaryTree:
                     validated=False,
                     number=0 if self.budget.request_count == previous_count else None,
                 )
+            if failure == "insufficient_balance":
+                raise balance_pause.BalancePaused(balance_pause.MESSAGE)
             if failure in {"attempt_budget", "deadline", "daily_budget"}:
                 raise SummaryBudgetExhausted(f"整场总结授权预算已耗尽（{failure}）；请调整配置后人工重新生成。")
             raise RuntimeError("整场 ASR 分析未返回有效 summary；已完成节点保留，未提交部分总结。")
@@ -389,6 +394,8 @@ class SessionSummaryTree:
             except SummaryRevisionPending as exc:
                 raise SummaryProgressPending("本轮成功节点已保存，等待继续生成") from exc
             except SummaryCheckFailure as exc:
+                if exc.error == "insufficient_balance":
+                    raise balance_pause.BalancePaused(balance_pause.MESSAGE) from exc
                 if exc.error in {"attempt_budget", "deadline", "daily_budget"}:
                     raise SummaryBudgetExhausted(f"整场总结授权预算已耗尽（{exc.error}）；完整草稿已保留。") from exc
                 raise

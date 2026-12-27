@@ -33,6 +33,7 @@ FailureCode = Literal[
     "deadline",
     "timeout",
     "rate_limited",
+    "insufficient_balance",
     "unauthorized",
     "provider_error",
     "unsupported_format",

@@ -46,6 +46,7 @@ export const editorialLabels: Record<string, string> = {
   context_unavailable: "上下文不可用",
   daily_budget: "每日预算耗尽",
   rate_limited: "服务请求限流",
+  insufficient_balance: "余额不足或需要付费，等待恢复",
   evidence_changed: "证据已变化",
   provider_error: "服务返回错误",
   unsupported_format: "服务不支持请求格式",
