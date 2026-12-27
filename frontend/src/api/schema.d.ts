@@ -4986,6 +4986,8 @@ export interface components {
             role?: string | null;
             /** Segment Id */
             segment_id?: number | null;
+            /** Speaker Turns */
+            speaker_turns?: components["schemas"]["SpeakerTurn"][];
         };
         /**
          * EvidenceView
@@ -7448,6 +7450,18 @@ export interface components {
              * @enum {string}
              */
             status: "located" | "gap" | "ambiguous" | "unknown";
+        };
+        /**
+         * SpeakerTurn
+         * @description 来源片内的说话人提示。
+         */
+        SpeakerTurn: {
+            /** End S */
+            end_s: number;
+            /** Speaker */
+            speaker: string;
+            /** Start S */
+            start_s: number;
         };
         /**
          * SplitTopicRequest

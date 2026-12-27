@@ -4486,6 +4486,14 @@
               }
             ],
             "title": "Segment Id"
+          },
+          "speaker_turns": {
+            "items": {
+              "$ref": "#/components/schemas/SpeakerTurn"
+            },
+            "maxItems": 64,
+            "title": "Speaker Turns",
+            "type": "array"
           }
         },
         "title": "EvidenceDetail",
@@ -10872,6 +10880,34 @@
           "status"
         ],
         "title": "SourceSpan",
+        "type": "object"
+      },
+      "SpeakerTurn": {
+        "additionalProperties": false,
+        "description": "来源片内的说话人提示。",
+        "properties": {
+          "end_s": {
+            "minimum": 0.0,
+            "title": "End S",
+            "type": "number"
+          },
+          "speaker": {
+            "pattern": "^(host|game_audio|guest_[1-8])$",
+            "title": "Speaker",
+            "type": "string"
+          },
+          "start_s": {
+            "minimum": 0.0,
+            "title": "Start S",
+            "type": "number"
+          }
+        },
+        "required": [
+          "start_s",
+          "end_s",
+          "speaker"
+        ],
+        "title": "SpeakerTurn",
         "type": "object"
       },
       "SplitTopicRequest": {
