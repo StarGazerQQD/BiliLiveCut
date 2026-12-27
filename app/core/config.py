@@ -249,6 +249,8 @@ class Settings(BaseSettings):
 
     # ---------- 网感资料库(联网采集热门内容,供评分/文案参考) ----------
     trend_enabled: bool = False  # 是否启用网感资料库(默认关闭,按需开启)
+    trend_source: Literal["model", "popular", "ranking", "rss"] = "model"
+    trend_region_id: int = Field(default=0, ge=0, le=999999)
     # 未保存独立业务路由时兼容原热点专用配置，留空按旧通用列表回退。
     trend_api_key: str = Field(
         default="", repr=False, description="原热点专用密钥；保存独立业务路由后使用热点路由连接。"

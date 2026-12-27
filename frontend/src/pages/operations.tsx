@@ -467,6 +467,15 @@ export function TrendsPage() {
   const query = useApi(`/api/trends?limit=100&days=${days}`, 30000);
   const collect = useBackgroundJob("/api/trends/collect", "资料采集");
   const data = obj(query.data);
+  const region = data.region_id ? "分区 " + String(data.region_id) : "全站";
+  const source =
+    data.source === "popular"
+      ? "B 站热门"
+      : data.source === "ranking"
+        ? "B 站排行榜 · " + region
+        : data.source === "rss"
+          ? "RSSHub 公开榜 · " + region
+          : "";
   return (
     <Page
       eyebrow="ANALYZE / CULTURE"
@@ -478,7 +487,11 @@ export function TrendsPage() {
           <FormDialog
             id="trend-collect"
             title="立即采集资料"
-            description="将联网采集并写入资料库，需要已启用相关配置。"
+            description={
+              source
+                ? source + "。只在本地筛选标题和标签，不调用模型。"
+                : "将联网采集并写入资料库，需要已启用相关配置。"
+            }
             trigger={
               <Button disabled={collect.busy || data.enabled !== true}>
                 {data.enabled === false ? "采集未启用" : "立即采集"}
@@ -493,6 +506,7 @@ export function TrendsPage() {
     >
       <div className="flex gap-3">
         <Status value={data.enabled ? "enabled" : "disabled"} />
+        <span>{source ? source + " · 不调用模型" : "模型采集"}</span>
         <select
           className="native-select ml-auto w-36"
           aria-label="资料时间范围"

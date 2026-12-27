@@ -1,7 +1,6 @@
 """网感资料库采集器。
 
-调用具备联网搜索能力的模型,采集近期全网(B 站/抖音/微博热搜等)高热度的
-短视频/直播相关话题,产出结构化记录(标题、摘要、标签、热度、题材、链接)。
+按配置使用模型或公开榜单采集短视频与直播相关话题，产出结构化记录。
 
 模型未返回有效结果时报告采集失败，合法空数组表示本次没有条目。
 合规说明:仅采集公开的热门榜单/话题文字信息用于选题与文案参考,不抓取受保护内容。
@@ -116,6 +115,11 @@ def collect_trends(topic: str = "", *, budget: ModelCallBudget | None = None) ->
     if not settings.trend_enabled:
         logger.info("网感资料库未启用(TREND_ENABLED=false),跳过采集。")
         return []
+
+    if settings.trend_source != "model":
+        from app.trends.public import public_trends
+
+        return public_trends(settings.trend_source, settings.trend_region_id, settings.trend_max_items, topic)
 
     request_limit = min(settings.trend_max_items, 12)
     prompt = _COLLECT_PROMPT.format(

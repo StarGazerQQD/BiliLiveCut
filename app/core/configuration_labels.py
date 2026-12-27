@@ -101,6 +101,8 @@ LABELS: dict[str, str] = {
     "highlight_llm_max_tokens": "高光复核输出 Token 上限",
     "hotspot_enrichment_llm_max_tokens": "热点解释输出 Token 上限",
     "trend_enabled": "启用网感资料库",
+    "trend_source": "采集来源（模型、B 站热门、排行榜、RSSHub 分区榜）",
+    "trend_region_id": "排行榜或 RSS 分区编号（0 为全站）",
     "trend_api_key": "网感专用 API 密钥",
     "trend_base_url": "网感专用服务地址",
     "trend_model": "网感专用模型",

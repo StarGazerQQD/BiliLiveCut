@@ -33,7 +33,9 @@ def trends_overview(limit: int = 30, days: int = 7) -> dict[str, Any]:
     keywords = trend_store.keyword_heat(days=days, top=24)
     return {
         "enabled": settings.trend_enabled,
-        "web_search": settings.trend_web_search,
+        "web_search": settings.trend_source == "model" and settings.trend_web_search,
+        "source": settings.trend_source,
+        "region_id": settings.trend_region_id,
         "days": days,
         "scheduler": trend_scheduler.status(),
         "items": [
