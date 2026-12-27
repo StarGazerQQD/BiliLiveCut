@@ -34,17 +34,24 @@ class ModelOperationState(BaseModel):
     version: Literal[1] = 1
     operation_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     target: str = Field(min_length=1, max_length=256)
-    max_attempts: int = Field(ge=1, le=32)
+    max_attempts: int = Field(ge=1, le=64)
     started_at: datetime
     deadline: datetime
-    request_count: int = Field(default=0, ge=0, le=32)
+    request_count: int = Field(default=0, ge=0, le=64)
     repair_used: bool = False
-    repair_scopes: list[str] = Field(default_factory=list, max_length=32)
+    repair_scopes: list[str] = Field(default_factory=list, max_length=64)
     context_used: bool = False
     empty_used: bool = False
     protocols: list[tuple[str, str, ModelProtocol]] = Field(default_factory=list)
     transport_retries: list[tuple[str, str, str]] = Field(default_factory=list)
-    unreachable: list[tuple[str, str, str]] = Field(default_factory=list, max_length=32)
+    unreachable: list[tuple[str, str, str]] = Field(default_factory=list, max_length=64)
+
+    @model_validator(mode="after")
+    def check_scope(self) -> ModelOperationState:
+        """额外额度只属于整场总结请求。"""
+        if self.max_attempts > 32 and not self.target.startswith("session-summary:"):
+            raise ValueError("仅整场总结允许扩展请求额度")
+        return self
 
 
 class ModelRequestRecord(BaseModel):
@@ -53,7 +60,7 @@ class ModelRequestRecord(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
     version: Literal[1] = 1
     operation_id: str = Field(pattern=r"^[0-9a-f]{32}$")
-    number: int = Field(ge=1, le=32)
+    number: int = Field(ge=1, le=64)
     local_request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     target: str | None = Field(default=None, max_length=256)
     provider_id: str = Field(min_length=1, max_length=256)
@@ -76,6 +83,8 @@ class ModelRequestRecord(BaseModel):
     @model_validator(mode="after")
     def validate_output_limit(self) -> ModelRequestRecord:
         """搜索无 token 输出；生成请求继续要求明确正数上限。"""
+        if self.number > 32 and not (self.target or "").startswith("session-summary:"):
+            raise ValueError("扩展请求序号必须属于整场总结")
         if self.protocol == "search":
             if self.purpose != "search" or self.output_tokens_limit is not None:
                 raise ValueError("搜索请求不得声明 token 输出额度")

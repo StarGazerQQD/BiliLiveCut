@@ -11,6 +11,7 @@ from typing import Any
 from uuid import uuid4
 
 from loguru import logger
+from pydantic import TypeAdapter, ValidationError
 from sqlmodel import Session, select
 
 from app.analysis.llm_providers import active_providers
@@ -26,6 +27,7 @@ from app.analysis.session_summary_tree import (
     summary_hash,
     summary_policy,
 )
+from app.analysis.summary_chapters import ChapterSummary, timeline
 from app.analysis.summary_verification import SummaryDraftNode
 from app.core.cancellation import OperationCancelledError, OperationShutdownError, check_cancellation, check_shutdown
 from app.core.config import settings
@@ -48,6 +50,7 @@ ARCHIVED_SUMMARY_PREFIX = "library_rebuild:session_summary:"
 _REQUEST_PREFIX = "session_timeline_summary_request:"
 _REANALYSIS_PREFIX = "session_reanalysis:"
 _SUMMARY_VERSION = 3
+_CHAPTERS = TypeAdapter(list[ChapterSummary])
 _REQUEST_VERSION = 4
 _REQUEST_FIELDS = {
     "version",
@@ -388,6 +391,7 @@ def build_session_timeline_summary(session_id: int, *, claim: SessionSummaryClai
             and (previous["coverage"]["mode"] == "degraded" or previous.get("summary_mode") == "recovered")
         )
 
+    chapters: list[ChapterSummary] = []
     if not blocks:
         generated = "本场没有可供分析的最终 ASR 文本。"
         source = "empty"
@@ -474,6 +478,7 @@ def build_session_timeline_summary(session_id: int, *, claim: SessionSummaryClai
                         "operation_id": operation_id,
                         "generation": generation,
                         "draft_summary": body,
+                        "draft_chapter": tree.current_chapter,
                         "draft_generated_at": generated_at,
                         "parsed": parsed,
                         "verification": {
@@ -527,7 +532,7 @@ def build_session_timeline_summary(session_id: int, *, claim: SessionSummaryClai
             )
 
         budget = ModelCallBudget(
-            max_attempts=settings.summary_model_max_attempts,
+            max_attempts=min(settings.summary_model_max_attempts, 64 if settings.summary_chapters_enabled else 32),
             max_elapsed_s=settings.editorial_model_deadline_s,
             cancelled=cancelled,
             journal=ModelRequestJournal(target=f"session-summary:{session_id}", guard=validate),
@@ -557,6 +562,7 @@ def build_session_timeline_summary(session_id: int, *, claim: SessionSummaryClai
             generation=generation,
         )
         source = "llm"
+        chapters = tree.chapters
 
     return {
         "version": _SUMMARY_VERSION,
@@ -570,6 +576,7 @@ def build_session_timeline_summary(session_id: int, *, claim: SessionSummaryClai
         "generated_at": _now_iso(),
         "coverage": coverage,
         "summary_mode": "recovered" if recovered else coverage["mode"],
+        **({"chapters": _CHAPTERS.dump_python(chapters, mode="json")} if chapters else {}),
     }
 
 
@@ -630,6 +637,7 @@ def session_timeline_summary_view(
     ):
         base.update(
             draft_summary=progress["draft_summary"],
+            draft_chapter=progress.get("draft_chapter"),
             draft_parsed=progress.get("parsed", True),
             draft_generated_at=_gmt8_iso(progress.get("draft_generated_at")),
             verification=progress["verification"],
@@ -637,6 +645,8 @@ def session_timeline_summary_view(
     if result and result["transcript_signature"] == signature and result["coverage"] == coverage:
         base.update(
             summary=result["summary"],
+            chapters=result.get("chapters", []),
+            chapter_timeline=timeline(_CHAPTERS.validate_python(result.get("chapters", []))),
             source=result["source"],
             generated_at=_gmt8_iso(result["generated_at"]),
         )
@@ -684,6 +694,7 @@ def session_timeline_summary_view(
             "source": result["source"],
             "generated_at": _gmt8_iso(result["generated_at"]),
             "draft_summary": None,
+            "draft_chapter": None,
             "verification": {**base["verification"], "status": "verified", "error": None},
         }
     # GET 仅报告缺失或过期状态；实际请求由生命周期或用户显式操作登记。
@@ -966,8 +977,13 @@ def _decode_request(raw: str | None) -> dict[str, Any]:
 def _decode_result(raw: str | None) -> dict[str, Any]:
     """解析当前且唯一的整场分析结果格式。"""
     value = _decode_object(raw)
-    if set(value) != _RESULT_FIELDS or value.get("version") != _SUMMARY_VERSION:
+    if set(value) - {"chapters"} != _RESULT_FIELDS or value.get("version") != _SUMMARY_VERSION:
         return {}
+    if "chapters" in value:
+        try:
+            _CHAPTERS.validate_python(value["chapters"])
+        except ValidationError:
+            return {}
     if not isinstance(value["session_id"], int) or isinstance(value["session_id"], bool):
         return {}
     if value["analysis_basis"] != "full_session_asr":

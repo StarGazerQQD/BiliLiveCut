@@ -3,6 +3,31 @@ import { expect, it } from "vitest";
 import { SessionSummary } from "./session-summary";
 import { OutputBody } from "./model-outputs";
 
+it("exports the verified chapter timeline separately from drafts", () => {
+  render(
+    <SessionSummary
+      value={{
+        status: "ready",
+        summary: "全场",
+        verification: { status: "verified" },
+        chapter_timeline: "00:00:00 首章",
+        chapters: [{ title: "首章", summary: "核验后的章节正文" }],
+      }}
+    />,
+  );
+  const disclosure = screen.getByText(/当前采用的小时章节/);
+  expect(disclosure.closest("details")).not.toHaveAttribute("open");
+  disclosure.click();
+  expect(screen.getByText("核验后的章节正文")).toBeInTheDocument();
+  expect(
+    decodeURIComponent(
+      screen
+        .getByRole("link", { name: "导出章节时间轴" })
+        .getAttribute("href") || "",
+    ),
+  ).toContain("00:00:00 首章");
+});
+
 it("keeps a failed verification draft readable without presenting it as verified", () => {
   render(
     <SessionSummary

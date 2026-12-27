@@ -64,8 +64,9 @@ class ModelCallBudget:
         journal: ModelRequestJournal | None = None,
         operation_id: str | None = None,
     ) -> None:
-        if type(max_attempts) is not int or not 1 <= max_attempts <= 32:
-            raise ValueError("模型总请求次数必须在 1~32 之间")
+        ceiling = 64 if journal and (journal.target or "").startswith("session-summary:") else 32
+        if type(max_attempts) is not int or not 1 <= max_attempts <= ceiling:
+            raise ValueError(f"模型总请求次数必须在 1~{ceiling} 之间")
         if isinstance(max_elapsed_s, bool) or not math.isfinite(max_elapsed_s) or max_elapsed_s <= 0:
             raise ValueError("模型总时间预算必须为有限正数")
         self._max_attempts = max_attempts

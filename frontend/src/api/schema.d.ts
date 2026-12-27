@@ -3708,6 +3708,20 @@ export interface components {
             revision: number;
         };
         /**
+         * ChapterSummary
+         * @description 仅由已通过原文核验的章节生成，不覆盖人工编辑的章节。
+         */
+        ChapterSummary: {
+            /** End At */
+            end_at: string | null;
+            /** Start At */
+            start_at: string | null;
+            /** Summary */
+            summary: string;
+            /** Title */
+            title: string;
+        };
+        /**
          * ChapterView
          * @description 当前章节及其实际可播放区间。
          */
@@ -7109,6 +7123,10 @@ export interface components {
              * @constant
              */
             analysis_basis: "full_session_asr";
+            /** Chapter Timeline */
+            chapter_timeline?: string | null;
+            /** Chapters */
+            chapters?: components["schemas"]["ChapterSummary"][];
             /**
              * Character Count
              * @default 0
@@ -7118,6 +7136,8 @@ export interface components {
             coverage?: {
                 [key: string]: components["schemas"]["JsonValue"];
             };
+            /** Draft Chapter */
+            draft_chapter?: number | null;
             /** Draft Generated At */
             draft_generated_at?: string | null;
             /**

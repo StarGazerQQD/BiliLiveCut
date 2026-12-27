@@ -1132,6 +1132,55 @@
         "title": "ChapterEdition",
         "type": "object"
       },
+      "ChapterSummary": {
+        "additionalProperties": false,
+        "description": "仅由已通过原文核验的章节生成，不覆盖人工编辑的章节。",
+        "properties": {
+          "end_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End At"
+          },
+          "start_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start At"
+          },
+          "summary": {
+            "minLength": 1,
+            "title": "Summary",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "start_at",
+          "end_at",
+          "summary"
+        ],
+        "title": "ChapterSummary",
+        "type": "object"
+      },
       "ChapterView": {
         "description": "当前章节及其实际可播放区间。",
         "properties": {
@@ -6096,7 +6145,7 @@
             "type": "string"
           },
           "number": {
-            "maximum": 32.0,
+            "maximum": 64.0,
             "minimum": 1.0,
             "title": "Number",
             "type": "integer"
@@ -9757,6 +9806,24 @@
             "title": "Analysis Basis",
             "type": "string"
           },
+          "chapter_timeline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Timeline"
+          },
+          "chapters": {
+            "items": {
+              "$ref": "#/components/schemas/ChapterSummary"
+            },
+            "title": "Chapters",
+            "type": "array"
+          },
           "character_count": {
             "default": 0,
             "minimum": 0.0,
@@ -9769,6 +9836,17 @@
             },
             "title": "Coverage",
             "type": "object"
+          },
+          "draft_chapter": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draft Chapter"
           },
           "draft_generated_at": {
             "anyOf": [

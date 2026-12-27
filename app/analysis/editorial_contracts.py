@@ -331,7 +331,7 @@ class CloudEvidenceReceipt(_StrictContract):
 class ModelAttempt(_StrictContract):
     """单次实际请求的诊断，不保存地址、凭据、原始正文或异常。"""
 
-    number: int = Field(ge=1, le=32)
+    number: int = Field(ge=1, le=64)
     purpose: ModelPurpose
     provider_id: Identity
     model: str = Field(min_length=1, max_length=256)

@@ -236,7 +236,8 @@ class Settings(BaseSettings):
     editorial_cloud_knowledge_enabled: bool = False
     review_feedback_enabled: bool = False
     editorial_room_feedback_enabled: bool = False
-    summary_model_max_attempts: int = Field(default=32, ge=1, le=32)
+    summary_chapters_enabled: bool = False
+    summary_model_max_attempts: int = Field(default=32, ge=1, le=64)
     editorial_model_deadline_s: float = Field(default=1800.0, ge=1.0, le=14400.0)
     # 每个录制切片完成 ASR 后，是否调用 LLM 整理正文并生成摘要。
     transcript_llm_refine_enabled: bool = True

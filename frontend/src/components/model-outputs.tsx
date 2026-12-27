@@ -20,6 +20,8 @@ const stages: Record<string, string> = {
   summary_verification: "总结事实核验",
   summary_revision: "总结修订",
   summary_generation: "总结生成",
+  chapter_generation: "章节生成",
+  chapter_summary: "章节总结",
   segment_summary: "分段总结",
   session_summary: "整场总结",
 };
@@ -288,6 +290,7 @@ export function ModelOutputs({
                 {item.status === "validated" &&
                 [
                   "summary_generation",
+                  "chapter_generation",
                   "summary_revision",
                   "explanation_generation",
                 ].includes(item.stage)
@@ -326,7 +329,9 @@ export function ModelOutputs({
               <OutputBody
                 body={item.body}
                 issues={item.issues}
-                summary={item.stage === "session_summary"}
+                summary={["session_summary", "chapter_summary"].includes(
+                  item.stage,
+                )}
               />
             </article>
           ))}
