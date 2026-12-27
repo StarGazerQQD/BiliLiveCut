@@ -66,17 +66,32 @@ function RegionEditor({
   change: (part: Part, region: Region | null) => void;
 }) {
   const [part, setPart] = useState<Part>("upper");
-  const [url, setUrl] = useState("");
+  const [file, setFile] = useState<File | null>(null);
   const player = useRef<HTMLVideoElement>(null);
   const [duration, setDuration] = useState(0);
   const [previewError, setPreviewError] = useState(false);
   const drag = useRef<{ id: number; x: number; y: number } | null>(null);
-  useEffect(
-    () => () => {
-      if (url) URL.revokeObjectURL(url);
-    },
-    [url],
-  );
+  useEffect(() => {
+    const video = player.current;
+    if (!file || !video) return;
+    // 只接受当前页面为所选视频创建的本地对象地址，不使用文件名或输入框文本。
+    const source = URL.createObjectURL(file);
+    const prefix = `blob:${window.location.origin}/`;
+    if (
+      !source.startsWith(prefix) ||
+      !/^[a-zA-Z0-9-]+$/.test(source.slice(prefix.length))
+    ) {
+      URL.revokeObjectURL(source);
+      setFile(null);
+      setPreviewError(true);
+      return;
+    }
+    video.src = source;
+    return () => {
+      video.removeAttribute("src");
+      URL.revokeObjectURL(source);
+    };
+  }, [file]);
   const current = value[part];
   function move(event: PointerEvent<HTMLDivElement>) {
     const start = drag.current;
@@ -101,10 +116,15 @@ function RegionEditor({
           type="file"
           accept="video/*"
           onChange={(event) => {
-            const file = event.target.files?.[0];
+            const selected = event.currentTarget.files?.[0] ?? null;
+            event.currentTarget.value = "";
+            drag.current = null;
             setDuration(0);
-            setPreviewError(false);
-            setUrl(file ? URL.createObjectURL(file) : "");
+            const invalid = Boolean(
+              selected?.type && !selected.type.startsWith("video/"),
+            );
+            setPreviewError(invalid);
+            setFile(invalid ? null : selected);
           }}
         />
       </label>
@@ -126,19 +146,21 @@ function RegionEditor({
       <p className="text-xs text-muted-foreground">
         分别拖动框选两个区域，或填写占原图的百分比。画面会等比放大并居中裁满各区。
       </p>
-      {url && !previewError ? (
+      {file && !previewError ? (
         <div className="relative mx-auto w-fit max-w-full">
           <video
             ref={player}
             className="block max-h-[35vh] max-w-full"
             muted
             playsInline
-            src={url}
             onLoadedMetadata={(e) => {
               const seconds = e.currentTarget.duration;
               if (Number.isFinite(seconds)) setDuration(seconds);
             }}
-            onError={() => setPreviewError(true)}
+            onError={() => {
+              setFile(null);
+              setPreviewError(true);
+            }}
           />
           <div
             data-testid="portrait-frame"
@@ -186,11 +208,10 @@ function RegionEditor({
       ) : previewError ? (
         <p role="alert">浏览器无法播放该视频，请更换预览文件或直接填写选区。</p>
       ) : null}
-      {url && !previewError && duration > 0 && (
+      {file && !previewError && duration > 0 && (
         <label className="flex items-center gap-2 text-xs">
           预览位置
           <input
-            key={url}
             type="range"
             min="0"
             max={duration}

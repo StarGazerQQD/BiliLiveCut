@@ -11,8 +11,9 @@ it("converts reverse pointer drags to relative regions and releases the local vi
   const release = vi.fn();
   const fetcher = vi.fn();
   vi.stubGlobal("fetch", fetcher);
+  const preview = `blob:${location.origin}/b8183e11-74f5-4f93-9495-0188342e36fd`;
   class LocalURL extends URL {
-    static override createObjectURL = () => "blob:preview";
+    static override createObjectURL = () => preview;
     static override revokeObjectURL = release;
   }
   vi.stubGlobal("URL", LocalURL);
@@ -46,7 +47,77 @@ it("converts reverse pointer drags to relative regions and releases the local vi
   expect(screen.getByRole("spinbutton", { name: "宽（%）" })).toHaveValue(50);
   expect(screen.getByRole("spinbutton", { name: "高（%）" })).toHaveValue(50);
   await userEvent.selectOptions(select, "blur");
-  expect(release).toHaveBeenCalledWith("blob:preview");
+  expect(release).toHaveBeenCalledWith(preview);
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it("only attaches local video object URLs and releases each selection on replacement, failure and close", async () => {
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  const release = vi.fn();
+  const first = `blob:${location.origin}/f5e99900-0031-408a-87f5-b53bef41ba96`;
+  const second = `blob:${location.origin}/39e9ca3a-39cb-494d-9cb4-a0fb893ef4b8`;
+  const third = `blob:${location.origin}/abbf1c9e-bdcc-416f-ad1c-29d5d3ba3191`;
+  const create = vi
+    .fn()
+    .mockReturnValueOnce("https://other.invalid/video.mp4")
+    .mockReturnValueOnce("blob:https://other.invalid/video")
+    .mockReturnValueOnce(first)
+    .mockReturnValueOnce(second)
+    .mockReturnValueOnce(third);
+  class LocalURL extends URL {
+    static override createObjectURL = create;
+    static override revokeObjectURL = release;
+  }
+  vi.stubGlobal("URL", LocalURL);
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <RoomCard room={{ id: 39, running: false }} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "竖屏制作" }));
+  await userEvent.selectOptions(
+    screen.getByRole("combobox", { name: "画面布局" }),
+    "split",
+  );
+  const input = screen.getByLabelText(/选择本地视频预览/);
+  const user = userEvent.setup({ applyAccept: false });
+  const selectVideo = () =>
+    user.upload(input, new File(["video"], "local.mp4", { type: "video/mp4" }));
+  await user.upload(
+    input,
+    new File(["text"], "file.txt", { type: "text/plain" }),
+  );
+  expect(create).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert")).toBeVisible();
+  for (const invalid of [
+    "https://other.invalid/video.mp4",
+    "blob:https://other.invalid/video",
+  ]) {
+    await selectVideo();
+    expect(screen.getByRole("alert")).toBeVisible();
+    expect(document.querySelector("video")).toBeNull();
+    expect(release).toHaveBeenCalledWith(invalid);
+  }
+  await selectVideo();
+  expect(document.querySelector("video")).toHaveAttribute("src", first);
+  await selectVideo();
+  expect(release).toHaveBeenCalledWith(first);
+  const player = document.querySelector("video")!;
+  expect(player).toHaveAttribute("src", second);
+  fireEvent.error(player);
+  expect(screen.getByRole("alert")).toBeVisible();
+  expect(release).toHaveBeenCalledWith(second);
+  await selectVideo();
+  expect(document.querySelector("video")).toHaveAttribute("src", third);
+  view.unmount();
+  expect(release.mock.calls.map(([url]) => url).slice(-3)).toEqual([
+    first,
+    second,
+    third,
+  ]);
   expect(fetcher).not.toHaveBeenCalled();
 });
 
