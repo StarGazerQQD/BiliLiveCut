@@ -232,6 +232,7 @@ class Settings(BaseSettings):
     editorial_model_max_attempts: int = Field(default=8, ge=1, le=32)
     editorial_goal: Literal["general", "explanation", "story", "interaction"] = "general"
     editorial_cloud_frames_enabled: bool = False
+    editorial_cloud_storyboard: bool = False
     editorial_cloud_knowledge_enabled: bool = False
     review_feedback_enabled: bool = False
     editorial_room_feedback_enabled: bool = False
@@ -279,6 +280,7 @@ class Settings(BaseSettings):
     danmaku_event_lag_s: float = Field(default=7.5, ge=0.0, le=60.0)
     # Event-first 热点检测器的统一时间参数；三者必须按 bucket 整数对齐。
     hotspot_bucket_s: float = Field(default=10.0, ge=5.0, le=10.0)
+    hotspot_visual_enabled: bool = False
     hotspot_baseline_window_s: float = Field(default=90.0, ge=60.0, le=120.0)
     hotspot_detector_tick_s: float = Field(default=20.0, ge=15.0, le=30.0)
     hotspot_min_baseline_buckets: int = Field(default=3, ge=2, le=12)

@@ -190,6 +190,41 @@ def test_real_frame_timing_and_opt_in_scoped_knowledge_in_wire_request(
     assert cloud_evidence.prepare(first, active_providers()[0]).receipt.frame_status == "missing"
 
 
+def test_storyboard_four_sources_one_image_and_revocation(temp_db: None, tmp_path: Path, transport: Transport) -> None:
+    from app.analysis.llm_providers import active_providers
+    from app.models.configuration import save_model_configuration
+
+    candidate = replace(_candidate(tmp_path, "123", 1001), start=0, end=4, point=2)
+    route = catalog(base_url="https://api.deepseek.com")
+    route.routes[0].model = "deepseek-flash"
+    save_model_configuration(route)
+    requests = transport([(200, response())])
+    save_configuration(ConfigurationChange(values={"editorial_cloud_storyboard": True}))
+    provider = active_providers()[0]
+    assert cloud_evidence.prepare(candidate, provider) is None
+    save_configuration(ConfigurationChange(values={"editorial_cloud_frames_enabled": True}))
+    budget = llm.new_editorial_budget()
+    assert call(budget, cloud_candidate=candidate).value == Answer(answer="有效正文")
+    receipt = budget.attempts[0].cloud_evidence
+    assert receipt and receipt.frame
+    frames = receipt.frame.storyboard
+    assert [f.session_seconds for f in frames] == [0, 1, 2, 3.5]
+    assert all(f.segment_id == candidate.segment for f in frames)
+    image_parts = [
+        part for part in json.loads(requests[0].content)["messages"][-1]["content"] if part["type"] == "image_url"
+    ]
+    assert len(image_parts) == 1
+    image = base64.b64decode(image_parts[0]["image_url"]["url"].split(",")[1], validate=True)
+    assert hashlib.sha256(image).hexdigest() == receipt.frame.sha256
+    assert receipt.frame.sha256 not in {f.sha256 for f in frames}
+    attachment = cloud_evidence.prepare(candidate, provider)
+    assert attachment and cloud_evidence.permitted(attachment, candidate)
+    assert not cloud_evidence.permitted(attachment, replace(candidate, start=0.5))
+    assert cloud_evidence.prepare(replace(candidate, start=1.8, end=2.1), provider).image is None
+    save_configuration(ConfigurationChange(values={"editorial_cloud_storyboard": False}))
+    assert not cloud_evidence.permitted(attachment, candidate)
+
+
 def test_prepared_frame_is_invalidated_when_segment_start_changes(temp_db: None, tmp_path: Path) -> None:
     from app.analysis.llm_providers import active_providers
     from app.models.configuration import save_model_configuration

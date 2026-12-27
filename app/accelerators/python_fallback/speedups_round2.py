@@ -1044,6 +1044,32 @@ def _soa_weighted_dm_avg(
     return weighted / total if total > 0.0 else 0.0
 
 
+def visual_deltas(raw: bytes) -> list[tuple[float, float, float]]:
+    """每个 160×90 RGB 帧与前一帧比较，首帧只用于初始化。"""
+    import numpy as np
+
+    size = 160 * 90
+    if len(raw) % (3 * size):
+        raise ValueError("RGB 帧流不完整")
+    previous = None
+    output = []
+    for image in np.frombuffer(raw, dtype=np.uint8).reshape(-1, size, 3):
+        r, g, b = image.T
+        bins = np.bincount((r >> 6) * 16 + (g >> 6) * 4 + (b >> 6), minlength=64)
+        light = int(np.count_nonzero((r >= 215) & (g >= 155) & ((b <= 105) | ((b >= 210) & (g >= 210)))))
+        if previous is not None:
+            last, histogram, bright = previous
+            output.append(
+                (
+                    float(np.abs(bins - histogram).sum()) / (2 * size),
+                    float(np.abs(image.astype(np.int16) - last).sum()) / (3 * 255 * size),
+                    abs(light - bright) / size,
+                )
+            )
+        previous = (image, bins, light)
+    return output
+
+
 def detect_hotspot_ticks_soa(
     valid_mask: Sequence[int],
     dm_count: Sequence[float],
@@ -1067,6 +1093,7 @@ def detect_hotspot_ticks_soa(
     tick_count: int,
     min_baseline_buckets: int,
     detection_threshold: float,
+    visual: Sequence[float | None] | None = None,
 ) -> list[
     tuple[
         tuple[int, int],
@@ -1078,6 +1105,8 @@ def detect_hotspot_ticks_soa(
     """面向过程 SoA 列式热点扫描参考实现（与 Rust `hotspot_soa.rs` 严格同语义）。"""
     _ = msg_vocab_size
     n = len(valid_mask)
+    if visual is not None and (len(visual) != n or any(s is not None and not 0 <= s <= 1 for s in visual)):
+        raise ValueError("视觉分数列长度或值无效")
     if tick_count <= 0:
         raise ValueError("tick_count 必须大于 0")
     columns = (
@@ -1266,8 +1295,14 @@ def detect_hotspot_ticks_soa(
             for score in (dm_score, audio_score, sv_score, asr_score, tr_score)
         )
         _, _, _, asr_score, tr_score = modalities
-        heat_score, evidence_coverage = _soa_dynamic_weighted(modalities, _SOA_HEAT_WEIGHTS)
-        clip_score, _ = _soa_dynamic_weighted(modalities, _SOA_CLIP_WEIGHTS)
+        vision = max((v for v in visual[index:cur_end] if v is not None), default=None) if visual is not None else None
+        scores = modalities if vision is None else (*modalities, vision)
+        heat_score, evidence_coverage = _soa_dynamic_weighted(
+            scores, _SOA_HEAT_WEIGHTS if vision is None else (*_SOA_HEAT_WEIGHTS, 0.30)
+        )
+        clip_score, _ = _soa_dynamic_weighted(
+            scores, _SOA_CLIP_WEIGHTS if vision is None else (*_SOA_CLIP_WEIGHTS, 0.20)
+        )
 
         dm_sem_score: float | None = None
         if observed_cur:
@@ -1278,7 +1313,7 @@ def detect_hotspot_ticks_soa(
                 dm_sem_score = _clamp01(uniq_ratio * 0.40 + inten * 0.60)
 
         semantic_confidence, _ = _soa_dynamic_weighted((asr_score, tr_score, dm_sem_score), _SOA_SEM_WEIGHTS)
-        strongest = max((s for s in modalities if s is not None), default=0.0)
+        strongest = max((s for s in scores if s is not None), default=0.0)
         trigger_score = max(heat_score, clip_score, strongest * 0.70)
         if trigger_score >= detection_threshold:
             out.append(

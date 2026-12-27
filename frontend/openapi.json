@@ -1557,7 +1557,7 @@
       },
       "CloudFrame": {
         "additionalProperties": false,
-        "description": "实际送给模型的画面身份和原片时刻，不包含文件路径或图片正文。",
+        "description": "单张图片的摘要和主帧。拼图另记按行排列的四个实际来源。",
         "properties": {
           "file_seconds": {
             "minimum": 0.0,
@@ -1583,6 +1583,14 @@
             "pattern": "^[0-9a-f]{64}$",
             "title": "Sha256",
             "type": "string"
+          },
+          "storyboard": {
+            "items": {
+              "$ref": "#/components/schemas/FrameSource"
+            },
+            "maxItems": 4,
+            "title": "Storyboard",
+            "type": "array"
           }
         },
         "required": [
@@ -4610,6 +4618,46 @@
           "revision"
         ],
         "title": "FlashRequest",
+        "type": "object"
+      },
+      "FrameSource": {
+        "additionalProperties": false,
+        "description": "实际送给模型的画面身份和原片时刻，不包含文件路径或图片正文。",
+        "properties": {
+          "file_seconds": {
+            "minimum": 0.0,
+            "title": "File Seconds",
+            "type": "number"
+          },
+          "segment_id": {
+            "minimum": 1.0,
+            "title": "Segment Id",
+            "type": "integer"
+          },
+          "session_id": {
+            "minimum": 1.0,
+            "title": "Session Id",
+            "type": "integer"
+          },
+          "session_seconds": {
+            "minimum": 0.0,
+            "title": "Session Seconds",
+            "type": "number"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "segment_id",
+          "session_id",
+          "file_seconds",
+          "session_seconds",
+          "sha256"
+        ],
+        "title": "FrameSource",
         "type": "object"
       },
       "FrozenSummary": {

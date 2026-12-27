@@ -2,7 +2,7 @@
 //!
 //! - `detect_hotspot_ticks_soa`：将长直播数千个 `SignalBucket` 表示为连续 `f64` 列与 `u16` 有效位掩码，
 //!   ASR 词项与实体映射为紧凑整数 `u32` Token ID 并通过 O(1) 时间戳计数表（Stamp Table）完成滑窗去重与交集，
-//!   在一次 GIL 释放内完成整场全部 tick 的五模态滚动基线、动态权重重归一化与阈值筛选，仅向 Python 返回触发 tick。
+//!   在一次 GIL 释放内完成多模态滚动基线、动态权重重归一化与阈值筛选，仅向 Python 返回触发 tick。
 //! - `danmaku_center_weighted_rate`：零拷贝计算高光候选窗口中心分段线性加权弹幕速率。
 
 use crate::numeric_audio::{extract_f64_vec, finite_median_in_place, uplift_from_stats};
@@ -187,6 +187,7 @@ pub type TriggeredTickRow = (
 
 /// 面向过程 SoA 列式热点 tick 扫描内核。
 #[pyfunction]
+#[pyo3(signature=(valid_mask,dm_count,dm_users,dm_rep,dm_int,dm_emo,rep_msg_ids,msg_vocab_size,aud_mean,aud_peak,aud_chg,aud_sil,aud_loc,sv_int,asr_texts,asr_kw,asr_rate,trend,baseline_count,tick_count,min_baseline_buckets,detection_threshold,visual=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn detect_hotspot_ticks_soa(
     py: Python<'_>,
@@ -212,6 +213,7 @@ pub fn detect_hotspot_ticks_soa(
     tick_count: usize,
     min_baseline_buckets: usize,
     detection_threshold: f64,
+    visual: Option<Vec<Option<f64>>>,
 ) -> PyResult<Vec<TriggeredTickRow>> {
     use crate::numeric_audio::extract_f64_vec;
     let dm_count = extract_f64_vec(py, dm_count)?;
@@ -229,6 +231,12 @@ pub fn detect_hotspot_ticks_soa(
     let asr_rate = extract_f64_vec(py, asr_rate)?;
     let trend = extract_f64_vec(py, trend)?;
     let n = valid_mask.len();
+    if visual
+        .as_ref()
+        .is_some_and(|v| v.len() != n || v.iter().flatten().any(|s| !(0.0..=1.0).contains(s)))
+    {
+        return Err(PyValueError::new_err("视觉分数列长度或值无效"));
+    }
     if tick_count == 0 {
         return Err(PyValueError::new_err("tick_count 必须大于 0"));
     }
@@ -625,8 +633,21 @@ pub fn detect_hotspot_ticks_soa(
             let modalities = [dm_score, audio_score, sv_score, asr_score, tr_score]
                 .map(|score| score.filter(|v| v.is_finite()));
             let [dm_score, audio_score, sv_score, asr_score, tr_score] = modalities;
-            let (heat_score, evidence_coverage) = dynamic_weighted(&modalities, &HEAT_WEIGHTS);
-            let (clip_score, _) = dynamic_weighted(&modalities, &CLIP_WEIGHTS);
+            let vision = visual
+                .as_ref()
+                .and_then(|v| v[index..cur_end].iter().flatten().copied().reduce(f64::max));
+            let weighted = |weights: &[f64; 5], extra: f64| {
+                if vision.is_none() {
+                    return dynamic_weighted(&modalities, weights);
+                }
+                let [a, b, c, d, e] = *weights;
+                dynamic_weighted(
+                    &[dm_score, audio_score, sv_score, asr_score, tr_score, vision],
+                    &[a, b, c, d, e, extra],
+                )
+            };
+            let (heat_score, evidence_coverage) = weighted(&HEAT_WEIGHTS, 0.30);
+            let (clip_score, _) = weighted(&CLIP_WEIGHTS, 0.20);
 
             let dm_sem_score = if observed_cur.is_empty() {
                 None
@@ -659,7 +680,9 @@ pub fn detect_hotspot_ticks_soa(
                     .iter()
                     .filter_map(|&s| s)
                     .fold(0.0_f64, |a, b| if b > a { b } else { a });
-            let trigger_score = heat_score.max(clip_score).max(strongest * 0.70);
+            let trigger_score = heat_score
+                .max(clip_score)
+                .max(strongest.max(vision.unwrap_or(0.0)) * 0.70);
 
             if trigger_score >= detection_threshold {
                 out.push((

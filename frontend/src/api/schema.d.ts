@@ -3853,7 +3853,7 @@ export interface components {
         };
         /**
          * CloudFrame
-         * @description 实际送给模型的画面身份和原片时刻，不包含文件路径或图片正文。
+         * @description 单张图片的摘要和主帧。拼图另记按行排列的四个实际来源。
          */
         CloudFrame: {
             /** File Seconds */
@@ -3866,6 +3866,8 @@ export interface components {
             session_seconds: number;
             /** Sha256 */
             sha256: string;
+            /** Storyboard */
+            storyboard?: components["schemas"]["FrameSource"][];
         };
         /**
          * CloudKnowledgeVersion
@@ -5035,6 +5037,22 @@ export interface components {
         FlashRequest: {
             /** Revision */
             revision: string;
+        };
+        /**
+         * FrameSource
+         * @description 实际送给模型的画面身份和原片时刻，不包含文件路径或图片正文。
+         */
+        FrameSource: {
+            /** File Seconds */
+            file_seconds: number;
+            /** Segment Id */
+            segment_id: number;
+            /** Session Id */
+            session_id: number;
+            /** Session Seconds */
+            session_seconds: number;
+            /** Sha256 */
+            sha256: string;
         };
         /**
          * FrozenSummary

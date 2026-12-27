@@ -323,6 +323,15 @@ export function EditorialResult({
                   {attempt.cloud_evidence.frame.session_seconds} 秒
                 </p>
               )}
+              {!!attempt.cloud_evidence?.frame?.storyboard?.length && (
+                <p>
+                  四帧拼图 · 按行排列 · 场次第{" "}
+                  {attempt.cloud_evidence.frame.storyboard
+                    .map((source) => source.session_seconds)
+                    .join("、")}{" "}
+                  秒
+                </p>
+              )}
               {attempt.cloud_evidence &&
                 !attempt.cloud_evidence.frame &&
                 attempt.cloud_evidence.frame_status !== "disabled" && (

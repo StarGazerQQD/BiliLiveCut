@@ -92,6 +92,11 @@ def review_policy_identity(*, providers: list[llm_providers.LLMProvider] | None 
         "max_tokens": settings.hotspot_enrichment_llm_max_tokens,
         "clip_max_duration_s": float(settings.clip_max_duration_s),
         **({"cloud_frames": True} if settings.editorial_cloud_frames_enabled else {}),
+        **(
+            {"storyboard": True}
+            if settings.editorial_cloud_frames_enabled and settings.editorial_cloud_storyboard
+            else {}
+        ),
         **({"cloud_knowledge": True} if settings.editorial_cloud_knowledge_enabled else {}),
         **(
             {"room_feedback": True}
@@ -337,7 +342,10 @@ def _clip_owns_cloud_evidence(execution: EditorialExecutionV1, bounds: TimeRange
             continue
         if evidence.knowledge:
             return False
-        if evidence.frame and not bounds.start_s <= evidence.frame.session_seconds < bounds.end_s:
+        if evidence.frame and any(
+            not bounds.start_s <= f.session_seconds < bounds.end_s
+            for f in (evidence.frame.storyboard or [evidence.frame])
+        ):
             return False
     return True
 

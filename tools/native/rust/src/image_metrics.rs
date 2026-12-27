@@ -111,6 +111,50 @@ pub(crate) fn compute_grayscale_metrics(pixels: &[u8], width: usize, height: usi
     (brightness, variance)
 }
 
+/// 按帧计算颜色直方图距离、像素运动能量和白光或金色像素占比的突变。
+#[pyfunction]
+pub fn visual_deltas(py: Python<'_>, raw: &[u8]) -> PyResult<Vec<(f64, f64, f64)>> {
+    const N: usize = 160 * 90;
+    if raw.len() % (3 * N) != 0 {
+        return Err(PyValueError::new_err("RGB 帧流不完整"));
+    }
+    Ok(crate::profile::detach(py, || {
+        let mut previous: Option<&[u8]> = None;
+        let mut histogram = [0i32; 64];
+        let mut bright = 0i32;
+        let mut rows = Vec::new();
+        for frame in raw.chunks_exact(3 * N) {
+            let mut bins = [0i32; 64];
+            let mut light = 0i32;
+            let mut movement = 0u64;
+            for (i, px) in frame.chunks_exact(3).enumerate() {
+                let (r, g, b) = (px[0], px[1], px[2]);
+                bins[((r >> 6) * 16 + (g >> 6) * 4 + (b >> 6)) as usize] += 1;
+                if r >= 215 && g >= 155 && (b <= 105 || (b >= 210 && g >= 210)) {
+                    light += 1;
+                }
+                if let Some(last) = previous {
+                    for c in 0..3 {
+                        movement += px[c].abs_diff(last[3 * i + c]) as u64;
+                    }
+                }
+            }
+            if previous.is_some() {
+                let distance: u32 = bins.iter().zip(histogram).map(|(x, y)| x.abs_diff(y)).sum();
+                rows.push((
+                    distance as f64 / (2 * N) as f64,
+                    movement as f64 / (3 * 255 * N) as f64,
+                    light.abs_diff(bright) as f64 / N as f64,
+                ));
+            }
+            previous = Some(frame);
+            histogram = bins;
+            bright = light;
+        }
+        rows
+    }))
+}
+
 /// 单帧 8-bit 灰度裸图评分：返回 `(mean_brightness, laplacian_variance)`。
 #[pyfunction]
 pub fn grayscale_frame_metrics(

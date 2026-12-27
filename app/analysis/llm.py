@@ -1824,6 +1824,7 @@ def call_structured(
                             attachment.receipt.model_copy(update={"knowledge": [], "knowledge_token_upper_bound": 0}),
                             image=attachment.image,
                             media_identity=attachment.media_identity,
+                            sources=attachment.sources,
                         )
                 messages = structured_messages(
                     provider,
@@ -1841,7 +1842,12 @@ def call_structured(
                             "content": [
                                 {
                                     "type": "text",
-                                    "text": "本次候选的直接画面证据：" + attachment.receipt.frame.model_dump_json(),
+                                    "text": (
+                                        "候选四帧按左上、右上、左下、右下排列，时间见 storyboard。仅以可见画面为依据。"
+                                        if attachment.receipt.frame.storyboard
+                                        else "本次候选的直接画面证据："
+                                    )
+                                    + attachment.receipt.frame.model_dump_json(),
                                 },
                                 {"type": "image_url", "image_url": {"url": attachment.image}},
                             ],

@@ -631,6 +631,7 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(audio_stream::silero_spans, m)?)?;
     m.add_function(wrap_pyfunction!(ctc::ctc_path, m)?)?;
     m.add_function(wrap_pyfunction!(image_metrics::grayscale_frame_metrics, m)?)?;
+    m.add_function(wrap_pyfunction!(image_metrics::visual_deltas, m)?)?;
     m.add_function(wrap_pyfunction!(
         image_metrics::batch_grayscale_frame_metrics,
         m

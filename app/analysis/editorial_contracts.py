@@ -275,7 +275,7 @@ class ModelFailureDiagnostic(_StrictContract):
     request_id: str | None = Field(default=None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
 
 
-class CloudFrame(_StrictContract):
+class FrameSource(_StrictContract):
     """实际送给模型的画面身份和原片时刻，不包含文件路径或图片正文。"""
 
     segment_id: int = Field(ge=1)
@@ -283,6 +283,32 @@ class CloudFrame(_StrictContract):
     file_seconds: Seconds
     session_seconds: Seconds
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class CloudFrame(FrameSource):
+    """单张图片的摘要和主帧。拼图另记按行排列的四个实际来源。"""
+
+    storyboard: list[FrameSource] = Field(default_factory=list, max_length=4, exclude_if=lambda v: not v)
+
+    @model_validator(mode="after")
+    def check_storyboard(self) -> Self:
+        """四格属于同场次、按实际播放时刻排序且包含主帧。"""
+        if self.storyboard and (
+            len(self.storyboard) != 4
+            or any(s.session_id != self.session_id for s in self.storyboard)
+            or any(
+                a.session_seconds >= b.session_seconds
+                for a, b in zip(self.storyboard, self.storyboard[1:], strict=False)
+            )
+            or not any(
+                s.segment_id == self.segment_id
+                and s.session_seconds == self.session_seconds
+                and s.file_seconds == self.file_seconds
+                for s in self.storyboard
+            )
+        ):
+            raise ValueError("拼图来源与主帧不一致")
+        return self
 
 
 class CloudKnowledgeVersion(_StrictContract):

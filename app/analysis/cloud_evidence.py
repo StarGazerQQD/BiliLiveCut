@@ -7,6 +7,7 @@ import json
 import math
 import re
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,6 +20,7 @@ from app.analysis.editorial_contracts import (
     CloudFrame,
     CloudKnowledgeVersion,
     EditorialReviewInputV1,
+    FrameSource,
 )
 from app.analysis.knowledge import scope_for
 from app.analysis.knowledge_search import search
@@ -100,6 +102,7 @@ class AttachedEvidence:
     knowledge: list[dict[str, object]] = field(default_factory=list, repr=False)
     image: str | None = field(default=None, repr=False)
     media_identity: tuple[Path, int, int, int, int] | None = field(default=None, repr=False)
+    sources: tuple[tuple[Path, int, int, int, int], ...] = field(default=(), repr=False)
 
 
 def _media_identity(path: Path) -> tuple[Path, int, int, int, int]:
@@ -166,6 +169,17 @@ def _locate(db: Session, item: CloudCandidate, at: datetime) -> tuple[int, Path,
     return span.segment_id, registered_media(db, segment), span.source_start_s, datetime_epoch(segment.start_ts)
 
 
+def _points(candidate: CloudCandidate) -> list[float]:
+    # 尽量保留峰值前后画面。靠近端点时用另一侧的中间点补足。
+    start, end, peak = candidate.start, candidate.end, candidate.point
+    last = end - min(0.5, (end - start) / 8)
+    if peak >= last:
+        return [start, start + (peak - start) / 3, start + (peak - start) * 2 / 3, peak]
+    if peak - start < (end - start) / 5:
+        return [peak, peak + (last - peak) / 3, peak + (last - peak) * 2 / 3, last]
+    return [start, (start + peak) / 2, peak, last]
+
+
 def source_identity(db: Session, candidate: CloudCandidate | None) -> str | None:
     """按当前候选绑定知识修订和登记媒体身份，复核过程不解码画面。"""
     if candidate is None or not (settings.editorial_cloud_frames_enabled or settings.editorial_cloud_knowledge_enabled):
@@ -177,16 +191,17 @@ def source_identity(db: Session, candidate: CloudCandidate | None) -> str | None
     if settings.editorial_cloud_frames_enabled:
         from app.analysis.editorial_review_sources import media_file_identity
 
-        try:
-            located = _locate(db, candidate, at)
-        except (OSError, TranscriptMediaError):
-            located = None
-        identity["media"] = None
-        if located is not None:
+        def locate_time(point: float) -> list[object] | None:
+            try:
+                located = _locate(db, candidate, datetime.fromtimestamp(candidate.origin + point, UTC))
+            except (OSError, TranscriptMediaError):
+                return None
+            if located is None:
+                return None
             identifier, _, offset, origin = located
             row = db.get(RawSegment, identifier)
             if row is not None:
-                identity["media"] = [
+                return [
                     identifier,
                     row.file_path,
                     offset,
@@ -194,6 +209,11 @@ def source_identity(db: Session, candidate: CloudCandidate | None) -> str | None
                     str(recorded_segment_end(row)),
                     media_file_identity(row),
                 ]
+            return None
+
+        identity["media"] = locate_time(candidate.point)
+        if settings.editorial_cloud_storyboard:
+            identity["storyboard"] = [locate_time(t) for t in _points(candidate)]
     return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -271,6 +291,50 @@ def sample_frame(path: Path, offset: float) -> tuple[bytes, float] | None:
     return (jpeg, timestamp) if math.isfinite(timestamp) and timestamp >= 0 else None
 
 
+def _tile(images: list[bytes]) -> bytes | None:
+    # 仅使用经过时间和登记校验的四张 JPEG，拼图进程不再访问原片。
+    with tempfile.TemporaryFile() as stream:
+        stream.writelines(images)
+        stream.seek(0)
+        result = run_cancellable(
+            [
+                settings.ffmpeg_path,
+                "-nostdin",
+                "-v",
+                "error",
+                "-threads",
+                "1",
+                "-protocol_whitelist",
+                "pipe",
+                "-f",
+                "mjpeg",
+                "-i",
+                "pipe:0",
+                "-vf",
+                "scale=320:180:force_original_aspect_ratio=decrease,pad=320:180:(ow-iw)/2:(oh-ih)/2,setsar=1,tile=2x2",
+                "-frames:v",
+                "1",
+                "-c:v",
+                "mjpeg",
+                "-q:v",
+                "5",
+                "-threads",
+                "1",
+                "-f",
+                "image2pipe",
+                "pipe:1",
+            ],
+            stdin=stream,
+            capture_output=True,
+            timeout=10,
+            cancel_check=cancellation_requested,
+        )
+    jpeg = result.stdout
+    if result.returncode or not jpeg.startswith(b"\xff\xd8") or not jpeg.endswith(b"\xff\xd9") or len(jpeg) > 262144:
+        return None
+    return jpeg
+
+
 def prepare(candidate: CloudCandidate | None, provider: LLMProvider) -> AttachedEvidence | None:
     """每个实际路由独立选材，纯文本或关闭时不会抽帧。"""
     if candidate is None or not (settings.editorial_cloud_frames_enabled or settings.editorial_cloud_knowledge_enabled):
@@ -298,21 +362,44 @@ def prepare(candidate: CloudCandidate | None, provider: LLMProvider) -> Attached
         return AttachedEvidence(receipt, knowledge)
     if not can_receive_frames(provider):
         return AttachedEvidence(receipt.model_copy(update={"frame_status": "unsupported"}), knowledge)
+    board = settings.editorial_cloud_storyboard and current.editorial_cloud_storyboard
+    points = _points(candidate) if board else [candidate.point]
+    sources = []
+    frames = []
+    images = []
     with media_reference_scope():
         try:
-            with get_session() as db:
-                location = _locate(db, candidate, at)
-            if location is None:
-                return AttachedEvidence(receipt.model_copy(update={"frame_status": "missing"}), knowledge)
-            segment, path, offset, segment_origin = location
-            identity = _media_identity(path)
-            frame = sample_frame(path, offset)
-            if frame is not None:
+            for point in points:
+                with get_session() as db:
+                    location = _locate(db, candidate, datetime.fromtimestamp(candidate.origin + point, UTC))
+                if location is None:
+                    return AttachedEvidence(receipt.model_copy(update={"frame_status": "missing"}), knowledge)
+                segment, path, offset, segment_origin = location
+                sources.append(_media_identity(path))
+                frame = sample_frame(path, offset)
+                if frame is None:
+                    return AttachedEvidence(receipt.model_copy(update={"frame_status": "decode_failed"}), knowledge)
                 actual = datetime.fromtimestamp(segment_origin + frame[1], UTC)
                 with get_session() as db:
                     verified = _locate(db, candidate, actual)
                 if verified is None or verified[:2] != (segment, path) or verified[3] != segment_origin:
                     return AttachedEvidence(receipt.model_copy(update={"frame_status": "out_of_range"}), knowledge)
+                session_time = segment_origin - candidate.origin + frame[1]
+                if not candidate.start <= session_time < candidate.end or (
+                    frames and session_time <= frames[-1].session_seconds
+                ):
+                    return AttachedEvidence(receipt.model_copy(update={"frame_status": "out_of_range"}), knowledge)
+                frames.append(
+                    FrameSource(
+                        session_id=candidate.session,
+                        segment_id=segment,
+                        file_seconds=frame[1],
+                        session_seconds=session_time,
+                        sha256=hashlib.sha256(frame[0]).hexdigest(),
+                    )
+                )
+                images.append(frame[0])
+            jpeg = _tile(images) if board else images[0]
         except ProcessShutdownError as exc:
             raise OperationShutdownError("服务关闭，中止候选画面定位") from exc
         except ProcessCancelledError as exc:
@@ -323,24 +410,24 @@ def prepare(candidate: CloudCandidate | None, provider: LLMProvider) -> Attached
             return AttachedEvidence(receipt.model_copy(update={"frame_status": "missing"}), knowledge)
         except OSError:
             return AttachedEvidence(receipt.model_copy(update={"frame_status": "decode_failed"}), knowledge)
-    if frame is None:
+    if jpeg is None:
         return AttachedEvidence(receipt.model_copy(update={"frame_status": "decode_failed"}), knowledge)
-    jpeg, file_time = frame
-    session_time = segment_origin - candidate.origin + file_time
-    if not candidate.start <= session_time < candidate.end:
-        return AttachedEvidence(receipt.model_copy(update={"frame_status": "out_of_range"}), knowledge)
+    primary = points.index(candidate.point)
+    peak = frames[primary]
     metadata = CloudFrame(
         session_id=candidate.session,
-        segment_id=segment,
-        file_seconds=file_time,
-        session_seconds=session_time,
+        segment_id=peak.segment_id,
+        file_seconds=peak.file_seconds,
+        session_seconds=peak.session_seconds,
+        **({"storyboard": frames} if board else {}),
         sha256=hashlib.sha256(jpeg).hexdigest(),
     )
     return AttachedEvidence(
         receipt.model_copy(update={"frame_status": "attached", "frame": metadata}),
         knowledge,
         "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii"),
-        identity,
+        sources[primary],
+        tuple(sources) if board else (),
     )
 
 
@@ -351,19 +438,31 @@ def permitted(attachment: AttachedEvidence, candidate: CloudCandidate) -> bool:
         frame = attachment.receipt.frame
         if not current.editorial_cloud_frames_enabled or frame is None:
             return False
+        if frame.storyboard and not current.editorial_cloud_storyboard:
+            return False
+        frames = frame.storyboard or [frame]
+        identities = attachment.sources or (attachment.media_identity,)
+        if len(frames) != len(identities):
+            return False
         try:
-            at = datetime.fromtimestamp(candidate.origin + frame.session_seconds, UTC)
             with get_session() as db:
-                verified = _locate(db, candidate, at)
-            if verified is None:
-                return False
-            segment, path, _, segment_origin = verified
-            if (
-                segment != frame.segment_id
-                or segment_origin - candidate.origin + frame.file_seconds != frame.session_seconds
-                or _media_identity(path) != attachment.media_identity
-            ):
-                return False
+                for source, identity in zip(frames, identities, strict=True):
+                    if (
+                        source.session_id != candidate.session
+                        or not candidate.start <= source.session_seconds < candidate.end
+                    ):
+                        return False
+                    at = datetime.fromtimestamp(candidate.origin + source.session_seconds, UTC)
+                    verified = _locate(db, candidate, at)
+                    if verified is None:
+                        return False
+                    segment, path, _, segment_origin = verified
+                    if (
+                        segment != source.segment_id
+                        or segment_origin - candidate.origin + source.file_seconds != source.session_seconds
+                        or _media_identity(path) != identity
+                    ):
+                        return False
         except (OSError, TranscriptMediaError):
             return False
     if not attachment.knowledge:
