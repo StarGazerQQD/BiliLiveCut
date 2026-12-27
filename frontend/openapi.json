@@ -7865,6 +7865,54 @@
         "title": "PluginToggleBody",
         "type": "object"
       },
+      "PublishPlan": {
+        "additionalProperties": false,
+        "description": "每条成片对应一个含时区的时刻，多个平台共用同一时刻。",
+        "properties": {
+          "clips": {
+            "items": {
+              "exclusiveMinimum": 0.0,
+              "type": "integer"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Clips",
+            "type": "array"
+          },
+          "confirm": {
+            "const": true,
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "targets": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Targets",
+            "type": "array"
+          },
+          "times": {
+            "items": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Times",
+            "type": "array"
+          }
+        },
+        "required": [
+          "clips",
+          "targets",
+          "times",
+          "confirm"
+        ],
+        "title": "PublishPlan",
+        "type": "object"
+      },
       "QrCodeLoginResponse": {
         "additionalProperties": true,
         "description": "网页二维码登录状态响应。",
@@ -13780,6 +13828,21 @@
               }
             ],
             "title": "Remote Id"
+          },
+          "scheduled_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scheduled At"
           },
           "status": {
             "title": "Status",
@@ -21873,6 +21936,114 @@
           }
         },
         "summary": "Get Uploads"
+      }
+    },
+    "/api/uploads/schedule": {
+      "get": {
+        "description": "只列出当前可以预约的上传器。",
+        "operationId": "schedule_targets_api_uploads_schedule_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "Response Schedule Targets Api Uploads Schedule Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Schedule Targets"
+      },
+      "post": {
+        "description": "逐片确认投稿时间和目标平台。",
+        "operationId": "schedule_uploads_api_uploads_schedule_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishPlan"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "title": "Response Schedule Uploads Api Uploads Schedule Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Schedule Uploads"
+      }
+    },
+    "/api/uploads/schedule/{task_id}/cancel": {
+      "post": {
+        "description": "仅取消尚未领取的预约。",
+        "operationId": "cancel_scheduled_upload_api_uploads_schedule__task_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Cancel Scheduled Upload Api Uploads Schedule  Task Id  Cancel Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Scheduled Upload"
       }
     },
     "/api/uploads/{task_id}/confirm-not-received": {

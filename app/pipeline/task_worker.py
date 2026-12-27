@@ -573,6 +573,17 @@ class TaskWorker:
         if settings.notify_enabled and settings.notify_flash_enabled:
             await _thread_io(recover_pending)
 
+    async def _subtask_scheduled_upload(self) -> None:
+        from app.publishing.scheduler import dispatch_due, next_due
+
+        if self._publishing:
+            return
+        task_id = await _thread_io(next_due)
+        if task_id is not None and self._running and not shutdown_event.is_set():
+            future = asyncio.create_task(_thread_io(partial(dispatch_due, task_id)), name=f"scheduled-upload:{task_id}")
+            future.add_done_callback(_observe_execution)
+            self._publishing.add(future)
+
     async def _subtask_session_reanalyses(self) -> None:
         from app.analysis.reanalysis import process_pending_session_reanalyses
 
@@ -617,6 +628,7 @@ class TaskWorker:
                 next_run_at=self._next_maintenance,
             ),
             PeriodicSubtask("publish_recovery", self._subtask_publish_recovery),
+            PeriodicSubtask("scheduled_upload", self._subtask_scheduled_upload, base_interval_s=15.0),
             PeriodicSubtask("flash_notices", self._subtask_flash_notices, base_interval_s=10.0),
             PeriodicSubtask(
                 "session_reanalyses",

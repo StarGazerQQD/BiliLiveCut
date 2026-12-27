@@ -2901,6 +2901,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/uploads/schedule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Schedule Targets
+         * @description 只列出当前可以预约的上传器。
+         */
+        get: operations["schedule_targets_api_uploads_schedule_get"];
+        put?: never;
+        /**
+         * Schedule Uploads
+         * @description 逐片确认投稿时间和目标平台。
+         */
+        post: operations["schedule_uploads_api_uploads_schedule_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/uploads/schedule/{task_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Scheduled Upload
+         * @description 仅取消尚未领取的预约。
+         */
+        post: operations["cancel_scheduled_upload_api_uploads_schedule__task_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/uploads/{task_id}/confirm-not-received": {
         parameters: {
             query?: never;
@@ -6505,6 +6549,23 @@ export interface components {
             enabled: boolean;
         };
         /**
+         * PublishPlan
+         * @description 每条成片对应一个含时区的时刻，多个平台共用同一时刻。
+         */
+        PublishPlan: {
+            /** Clips */
+            clips: number[];
+            /**
+             * Confirm
+             * @constant
+             */
+            confirm: true;
+            /** Targets */
+            targets: string[];
+            /** Times */
+            times: string[];
+        };
+        /**
          * QrCodeLoginResponse
          * @description 网页二维码登录状态响应。
          */
@@ -8522,6 +8583,8 @@ export interface components {
             publish_generation: number;
             /** Remote Id */
             remote_id?: string | null;
+            /** Scheduled At */
+            scheduled_at?: string | null;
             /** Status */
             status: string;
             /** Updated At */
@@ -13656,6 +13719,92 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UploadTaskItem"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    schedule_targets_api_uploads_schedule_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": string[];
+                };
+            };
+        };
+    };
+    schedule_uploads_api_uploads_schedule_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublishPlan"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": number[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_scheduled_upload_api_uploads_schedule__task_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string;
+                    };
                 };
             };
             /** @description Validation Error */

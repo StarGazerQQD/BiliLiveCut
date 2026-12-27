@@ -113,7 +113,7 @@ def confirm_manual_upload(
             raise HTTPException(status_code=409, detail="已拒绝的成片不能确认投稿")
         submission_id = (submission_id or "").strip() or None
         try:
-            uploads, attempts, tasks = manual_confirmation_records(db, clip_id, submission_id)
+            uploads, attempts, tasks = manual_confirmation_records(db, clip_id, submission_id, platform)
         except clips_service.ClipConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         transition_clip_published(clip)

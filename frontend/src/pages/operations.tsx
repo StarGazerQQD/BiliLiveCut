@@ -32,6 +32,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
+import { PublishSchedule } from "@/components/publish-schedule";
 
 export function TasksPage() {
   const [params, setParams] = useSearchParams();
@@ -217,6 +218,9 @@ export function UploadsPage() {
       description="核对每一次投稿结果。手动模式导出清单后，还需要在成品库确认平台投稿。"
       actions={<Refresh refresh={query.refetch} />}
     >
+      {auth.role === "admin" && (
+        <PublishSchedule refresh={() => void query.refetch()} />
+      )}
       <QueryState query={query}>
         {rows(query.data).length ? (
           <div className="space-y-4">
@@ -227,6 +231,12 @@ export function UploadsPage() {
                     <Upload className="size-5 text-primary" />
                     <h2 className="flex-1 text-sm font-semibold">
                       {text(item.title, `投稿任务 #${item.id}`)}
+                      {item.scheduled_at
+                        ? " · 成片 #" +
+                          item.clip_id +
+                          " · " +
+                          time(item.scheduled_at)
+                        : null}
                     </h2>
                     <Status value={item.status || item.stage} />
                   </div>
@@ -263,6 +273,22 @@ export function UploadsPage() {
                         查看平台稿件
                       </ExternalLink>
                     ) : null}
+                    {auth.role === "admin" && item.status === "scheduled" && (
+                      <ConfirmButton
+                        title="取消这次预约？"
+                        description={
+                          "只取消 " + item.uploader + " 的未领取投稿。"
+                        }
+                        onConfirm={() =>
+                          action.mutateAsync({
+                            path:
+                              "/api/uploads/schedule/" + item.id + "/cancel",
+                          })
+                        }
+                      >
+                        取消预约
+                      </ConfirmButton>
+                    )}
                     {auth.role === "admin" &&
                       item.uploader !== "manual" &&
                       [
@@ -288,23 +314,24 @@ export function UploadsPage() {
                           确认平台未收稿
                         </ConfirmButton>
                       )}
-                    {[
-                      "failed",
-                      "failed_retryable",
-                      "failed_permanent",
-                    ].includes(text(item.status || item.stage)) && (
-                      <ConfirmButton
-                        title="重试上传？"
-                        description="如果平台结果不明确，请先核对稿件，避免重复投稿。"
-                        onConfirm={() =>
-                          action.mutateAsync({
-                            path: `/api/uploads/${item.task_id || item.id}/retry`,
-                          })
-                        }
-                      >
-                        重试上传
-                      </ConfirmButton>
-                    )}
+                    {!item.scheduled_at &&
+                      [
+                        "failed",
+                        "failed_retryable",
+                        "failed_permanent",
+                      ].includes(text(item.status || item.stage)) && (
+                        <ConfirmButton
+                          title="重试上传？"
+                          description="如果平台结果不明确，请先核对稿件，避免重复投稿。"
+                          onConfirm={() =>
+                            action.mutateAsync({
+                              path: `/api/uploads/${item.task_id || item.id}/retry`,
+                            })
+                          }
+                        >
+                          重试上传
+                        </ConfirmButton>
+                      )}
                     <Button variant="ghost" size="sm" asChild>
                       <Link to="/clips">查看成品库</Link>
                     </Button>

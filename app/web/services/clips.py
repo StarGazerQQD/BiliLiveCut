@@ -141,6 +141,8 @@ def _check_upload_task(task_id: int) -> None:
         upload = db.get(UploadTask, task_id)
         if upload is None:
             raise ValueError(f"上传任务不存在: id={task_id}")
+        if upload.scheduled_at is not None:
+            raise ClipConflict("预约任务请在排班中取消或重新安排")
         if upload.status in UNCERTAIN_UPLOAD_STATUSES:
             raise ClipConflict("请先核对平台是否收到稿件")
 

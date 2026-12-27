@@ -283,6 +283,7 @@ class UploadTaskItem(ApiContractModel):
     status: str
     publish_generation: int = 0
     attempts: int = 0
+    scheduled_at: TimestampValue = None
     remote_id: str | None = None
     last_error: str | None = None
     created_at: TimestampValue = None

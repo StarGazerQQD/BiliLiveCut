@@ -1,5 +1,17 @@
 # 上传与发布
 
+## 错峰投稿
+
+管理员在「上传与发布」展开「错峰投稿」，依次选成片、勾选已启用的平台，确认逐片时刻。默认从明天起每天按本地时间 12:00、18:00、21:00 排班，允许调整。浏览器将时间转换为 UTC。全局自动上传和来源房间的授权、自动上传均须开启。只接受已有审核决定、剪辑已结束的独立成片。快报闪切仍需原流程单独确认。
+
+未领取的预约可取消。后台按到期顺序领取，发送前复核文件、文案、审核、房间和平台，错过 15 分钟窗口请重新排班。各平台单独保存稿件号，结果未知先核对。确认收稿时填写对应平台标识和稿件号，确认未收稿后可重新预约该平台，其他平台成功记录保留。
+
+## 投稿插件
+
+仅安装可信插件。在插件清单的 `capabilities` 声明 `"uploader"`，入口类同时继承 `app.plugins.BasePlugin` 和 `app.publishing.uploader.Uploader`。将 `name` 设为插件 ID，例如 `douyin` 或 `youtube_shorts`。启用后才能选择，变更版本需要重新预约。凭据使用插件密码设置，禁止写入日志和错误消息。
+
+同步 `upload(clip)` 接收 `id`、`file_path`、`title`、`description`。平台适配器须设置有限网络超时。确认成功时返回 `UploadResult(True, "success", remote_id=稿件号)`。明确未发出可用 `failed_retryable`，明确拒收用 `failed_permanent`，连接中断或结果无法确认返回 `UploadResult(False, "remote_result_unknown", request_may_have_been_sent=True)`。宿主等待在途上传结束后才停用插件。抖音与 YouTube 的账号授权、接口接入由相应插件提供。
+
 - 默认 `ManualUploader`：不调用任何平台接口，只导出待上传清单。
 - `BiliupUploader`：默认关闭，需手动在 Web 后台开启并配置 `BILIUP_UPLOAD_CMD`。⚠ 走你自己的登录态，风险自负。
 
