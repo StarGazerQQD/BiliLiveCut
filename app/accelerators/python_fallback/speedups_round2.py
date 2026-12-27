@@ -1044,6 +1044,21 @@ def _soa_weighted_dm_avg(
     return weighted / total if total > 0.0 else 0.0
 
 
+def embedding_topk(query: bytes, data: bytes, limit: int) -> list[tuple[int, float]]:
+    """按与原生后端一致的顺序累加 512 维单位向量。"""
+    import numpy as np
+
+    if len(query) != 2048 or len(data) % 2048 or limit < 0:
+        raise ValueError("向量长度或结果上限无效")
+    rows = np.frombuffer(data, dtype="<f4").reshape(-1, 512)
+    values = (rows * np.frombuffer(query, dtype="<f4")).reshape(len(rows), 64, 8).sum(axis=1)
+    scores = np.add.accumulate(values, axis=1)[:, -1]
+    if not np.isfinite(scores).all():
+        raise ValueError("向量包含非有限值")
+    scores = np.clip(scores, -1, 1)
+    return [(int(i), float(scores[i])) for i in np.argsort(-scores, kind="stable")[:limit]]
+
+
 def visual_deltas(raw: bytes) -> list[tuple[float, float, float]]:
     """每个 160×90 RGB 帧与前一帧比较，首帧只用于初始化。"""
     import numpy as np

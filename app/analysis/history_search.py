@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlmodel import Session
 
+from app.analysis.hybrid import rank
 from app.analysis.interaction_evidence import EventKind
 from app.analysis.interaction_graph import Relation
 from app.analysis.interaction_index import CURRENT_AUDIO, EventHit, EventRecord
@@ -176,6 +177,7 @@ def search_archive(
     kind: EventKind | None = None,
     source: ArchiveSource | None = None,
     relation: Relation | None = None,
+    hybrid: bool = False,
     since: datetime | None = None,
     until: datetime | None = None,
     offset: int = 0,
@@ -245,7 +247,7 @@ def search_archive(
                AND (e.kind != 'speech' OR EXISTS (
                    SELECT 1 FROM current_audio a WHERE a.sid = m.session_id AND a.rev = e.revision))
         ), observations AS (
-            SELECT e.sid, e.eid, e.record_json record, e.stamp
+            SELECT e.sid, e.eid, e.record_json record, e.stamp, e.row_id, e.body_text, e.actor
               FROM current_events e
               JOIN json_each(:scope) g ON e.sid = CAST(g.key AS INTEGER)
              WHERE (:kind IS NULL OR e.kind = :kind)
@@ -272,6 +274,43 @@ def search_archive(
         )
     """
     conn = search_connection(db)
+    if hybrid and q:
+        # 字面检索沿用原作用域及别名校验；向量检索只放宽词面，不放宽其他条件。
+        order = (
+            """LEFT JOIN (
+                   SELECT source_key, rank FROM fts_search_index(:match)
+                    WHERE doc_type='interaction_event' LIMIT -1
+               ) f ON f.source_key=CAST(v.row_id AS TEXT) ORDER BY f.rank IS NULL, f.rank,"""
+            if words
+            else "ORDER BY "
+        )
+        lexical = [
+            r[0]
+            for r in conn.execute(
+                text(sql + "SELECT v.eid FROM valid v " + order + " julianday(v.stamp) DESC,v.eid"), params
+            )
+        ]
+        params["q"] = ""
+        documents = conn.execute(text(sql + "SELECT eid,body_text,actor FROM valid ORDER BY eid,sid"), params)
+        keys = rank(q, ((eid, (actor or "") + " " + (body or "")) for eid, body, actor in documents), lexical)
+        page.total = len(keys)
+        params["hits"] = json.dumps(keys[offset : offset + limit])
+        for sid, copies, record in conn.execute(
+            text(
+                sql
+                + """
+            SELECT g.sid,g.copies,v.record FROM json_each(:hits) h JOIN grouped g ON g.eid=h.value
+            JOIN valid v ON v.eid=g.eid AND v.sid=g.sid ORDER BY h.key"""
+            ),
+            params,
+        ):
+            page.items.append(
+                ArchiveHit(
+                    hit=EventHit(session_id=sid, record=EventRecord.model_validate_json(record)),
+                    sessions=sorted(json.loads(copies)),
+                )
+            )
+        return page
     rows = conn.execute(
         text(
             sql

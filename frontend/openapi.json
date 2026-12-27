@@ -14639,6 +14639,16 @@
           },
           {
             "in": "query",
+            "name": "hybrid",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Hybrid",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
             "name": "session_id",
             "required": false,
             "schema": {
@@ -15321,6 +15331,16 @@
               "maxLength": 200,
               "title": "Q",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "hybrid",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Hybrid",
+              "type": "boolean"
             }
           },
           {

@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, HTTPException, Path, Query, Request
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from app.analysis.hybrid import SearchUnavailable
 from app.analysis.knowledge import (
     Category,
     Decision,
@@ -82,6 +83,7 @@ def _actor(request: Request) -> str:
 def find_entries(
     request: Request,
     q: str = Query(default="", max_length=200),
+    hybrid: bool = False,
     scope: ScopeKind | None = None,
     session_id: int | None = Query(default=None, gt=0),
     category: Category | None = None,
@@ -99,18 +101,22 @@ def find_entries(
             selected = scope_for(db, scope, session_id, actor) if scope else None
         except (ValueError, SourceError) as exc:
             raise HTTPException(422, str(exc)) from exc
-        return search(
-            db,
-            actor,
-            query=q,
-            scope=selected,
-            category=category,
-            decision=decision,
-            current_only=current_only,
-            effective_at=effective_at,
-            limit=limit,
-            offset=offset,
-        )
+        try:
+            return search(
+                db,
+                actor,
+                query=q,
+                hybrid=hybrid,
+                scope=selected,
+                category=category,
+                decision=decision,
+                current_only=current_only,
+                effective_at=effective_at,
+                limit=limit,
+                offset=offset,
+            )
+        except SearchUnavailable as exc:
+            raise HTTPException(503, str(exc)) from exc
 
 
 @router.post("", status_code=201)

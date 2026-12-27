@@ -26,6 +26,12 @@ SPEAKER_DEPS = ("torch", "torchaudio", "onnxruntime", "silero_vad")
 SPEAKER_FILES = {
     "campplus_zh.onnx": (28281138, "f682b514c05d947ee3fa91cd6ec6c5c7543479a128373fa29b1faedccd21fd11"),
 }
+BGE_REPO = "Xenova/bge-small-zh-v1.5"
+BGE_REVISION = "75c43b069aac4d136ba6bc1122f995fedcfd2781"
+BGE_FILES = {
+    "tokenizer.json": (439125, "48cea5d44424912a6fd1ea647bf4fe50b55ab8b1e5879c3275f80e339e8fae26"),
+    "model_quantized.onnx": (24010842, "15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc"),
+}
 Stamp = tuple[int, int, int, int, int]
 
 
@@ -96,6 +102,16 @@ def _verify_package(root: Path, files: dict[str, tuple[int, str]]) -> None:
         _verify(path, stamp(path), length, digest)
 
 
+def bge_directory() -> Path:
+    """可选的本地中文向量模型。"""
+    return ctc_directory().parent / "bge_zh"
+
+
+def verify_bge(root: Path) -> None:
+    """分词器与权重必须来自同一版本。"""
+    _verify_package(root, BGE_FILES)
+
+
 def install_ctc() -> None:
     """仅通过显式命令下载，校验后发布独立目录，保留已有文件。"""
     _install(ctc_directory(), CTC_REPO, CTC_REVISION, CTC_FILES)
@@ -114,7 +130,8 @@ def _install(target: Path, repo: str, revision: str, files: dict[str, tuple[int,
             package = root / target.name
             package.mkdir()
             for name in files:
-                source = hf_hub_download(repo, prefix + name, revision=revision, local_dir=root)
+                remote = prefix + name if name.endswith(".onnx") else name
+                source = hf_hub_download(repo, remote, revision=revision, local_dir=root)
                 Path(source).rename(package / name)
             _verify_package(package, files)
             package.rename(target)
@@ -123,8 +140,14 @@ def _install(target: Path, repo: str, revision: str, files: dict[str, tuple[int,
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--speakers", action="store_true", help="安装本地说话人区分模型")
-    if parser.parse_args().speakers:
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--speakers", action="store_true", help="安装本地说话人区分模型")
+    group.add_argument("--search", action="store_true", help="安装中文混合检索模型")
+    args = parser.parse_args()
+    if args.search:
+        _install(bge_directory(), BGE_REPO, BGE_REVISION, BGE_FILES, "onnx/")
+        print("中文检索模型校验通过", BGE_REVISION)
+    elif args.speakers:
         _install(speaker_directory(), SPEAKER_REPO, SPEAKER_REVISION, SPEAKER_FILES, "assets/")
         print("CAM++ 权重校验通过", SPEAKER_REVISION)
     else:

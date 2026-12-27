@@ -22,6 +22,7 @@ function readFilters(params: URLSearchParams) {
   const applied = new URLSearchParams();
   const q = params.get("q")?.trim();
   if (q) applied.set("q", q.slice(0, 200));
+  if (params.get("hybrid") === "true") applied.set("hybrid", "true");
   for (const [key, values] of [
     ["category", categories],
     ["decision", decisions],
@@ -131,6 +132,7 @@ export default function KnowledgePage() {
     const params = new URLSearchParams();
     for (const key of [
       "q",
+      "hybrid",
       "category",
       "decision",
       "scope",
@@ -200,6 +202,15 @@ export default function KnowledgePage() {
         </label>
         <div className="flex flex-wrap items-end gap-3">
           <ScopeFields applied={applied} />
+          <label>
+            <input
+              type="checkbox"
+              name="hybrid"
+              value="true"
+              defaultChecked={applied.get("hybrid") === "true"}
+            />{" "}
+            本地语义混合检索
+          </label>
           <label>
             筛选类型{" "}
             <select

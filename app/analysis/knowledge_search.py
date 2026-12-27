@@ -1,12 +1,14 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
+import json
 from datetime import datetime
 
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlmodel import Session
 
+from app.analysis.hybrid import rank
 from app.analysis.knowledge import REVISION, Category, Decision, Scope, Version, scope_for
 from app.db.schema import rebuild_knowledge_index
 from app.db.session import search_connection
@@ -122,6 +124,7 @@ def search(
     known_at: datetime | None = None,
     mentioned_in: str | None = None,
     vocabulary_only: bool = False,
+    hybrid: bool = False,
     limit: int = 50,
     offset: int = 0,
 ) -> SearchPage:
@@ -171,6 +174,43 @@ def search(
         conditions.append("instr(blc_casefold(:material), blc_casefold(json_extract(s.value,'$.statement.topic'))) > 0")
         args["material"] = mentioned_in
     query = query.strip()
+    if hybrid and query and decision != "withdrawn":
+        conditions.append("json_extract(s.value,'$.decision') != 'withdrawn'")
+        filters = " WHERE " + " AND ".join(conditions)
+        visible = " FROM main.app_settings s" + filters
+        conn = search_connection(db)
+        lexical_sql = (
+            """SELECT s.key FROM main.fts_search_index f
+                         JOIN main.app_settings s ON s.key=f.source_key"""
+            + filters
+        )
+        if len(query) >= 3:
+            args["phrase"] = '"' + query.replace('"', '""') + '"'
+            lexical_sql += " AND f.doc_type='knowledge' AND f.body MATCH :phrase ORDER BY f.rank,s.key"
+        else:
+            args["q"] = query
+            lexical_sql += """ AND f.doc_type='knowledge'
+                               AND instr(blc_casefold(f.body), blc_casefold(:q)) ORDER BY s.key"""
+        literal = list(conn.execute(text(lexical_sql), args).scalars())
+        documents = conn.execute(
+            text(
+                "SELECT s.key,json_extract(s.value,'$.statement.topic'),json_extract(s.value,'$.statement.body')"
+                + visible
+                + " ORDER BY s.key"
+            ),
+            args,
+        )
+        keys = rank(query, ((key, topic + " " + body) for key, topic, body in documents), literal)
+        args["hits"] = json.dumps(keys[offset : offset + limit])
+        rows = conn.execute(
+            text(
+                "SELECT s.value FROM json_each(:hits) h JOIN main.app_settings s ON s.key=h.value"
+                + filters
+                + " ORDER BY h.key"
+            ),
+            args,
+        )
+        return SearchPage(items=[Version.model_validate_json(r[0]) for r in rows], total=len(keys))
     if query:
         if len(query) >= 3:
             conditions.append(

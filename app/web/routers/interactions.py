@@ -14,6 +14,7 @@ from app.analysis.history_search import (
     catalog,
     search_archive,
 )
+from app.analysis.hybrid import SearchUnavailable
 from app.analysis.interaction_evidence import EventKind
 from app.analysis.interaction_graph import Edge, Relation, history, link, review, suggest
 from app.analysis.interaction_index import EventPage, IndexState, InvalidEventQuery, list_events, lookup, refresh
@@ -84,6 +85,7 @@ class LocatedArchivePage(BaseModel):
 @router.get("/history/search")
 def find_history(
     q: str = Query("", max_length=200),
+    hybrid: bool = False,
     session_id: int | None = Query(None, gt=0),
     platform: str | None = Query(None, max_length=100),
     creator: str | None = Query(None, max_length=200),
@@ -102,6 +104,7 @@ def find_history(
             page = search_archive(
                 db,
                 q,
+                hybrid=hybrid,
                 session_id=session_id,
                 platform=platform,
                 creator=creator,
@@ -132,6 +135,8 @@ def find_history(
             )
         except InvalidArchiveQuery as exc:
             raise HTTPException(422, str(exc)) from exc
+        except SearchUnavailable as exc:
+            raise HTTPException(503, str(exc)) from exc
 
 
 @router.post("/sessions/{sid}/interactions/refresh")

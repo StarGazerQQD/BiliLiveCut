@@ -9021,6 +9021,7 @@ export interface operations {
         parameters: {
             query?: {
                 q?: string;
+                hybrid?: boolean;
                 session_id?: number | null;
                 platform?: string | null;
                 creator?: string | null;
@@ -9410,6 +9411,7 @@ export interface operations {
         parameters: {
             query?: {
                 q?: string;
+                hybrid?: boolean;
                 scope?: ("global" | "creator" | "room" | "session" | "user") | null;
                 session_id?: number | null;
                 category?: ("evidence" | "relation" | "knowledge" | "feedback") | null;
