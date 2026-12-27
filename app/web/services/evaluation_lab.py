@@ -1,0 +1,396 @@
+# ruff: noqa: D100
+from __future__ import annotations
+
+import json
+import math
+from typing import Annotated, Literal, Self
+
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlmodel import Session, select
+
+from app.analysis import llm, llm_providers
+from app.analysis.editorial_contracts import TimeRange
+from app.analysis.editorial_evaluation import match_intervals
+from app.analysis.editorial_evaluation_io import datetime_epoch, session_records
+from app.analysis.editorial_provenance import canonical_hash
+from app.analysis.editorial_review import judge_editorial, review_policy_identity
+from app.analysis.editorial_samples import split_for
+from app.analysis.highlight import weighted_rule_score
+from app.analysis.knowledge import MissingKnowledgeScope, scope_for
+from app.analysis.scoring_config import ScoringOptions, get_scoring_config
+from app.db.entities import (
+    AppSetting,
+    HighlightCandidate,
+    HighlightEvent,
+    HotspotEvent,
+    RawSegment,
+    RecordingSession,
+    ReviewStatus,
+)
+from app.db.session import get_session
+
+Digest = Annotated[str, Field(pattern="^[a-f0-9]{64}$")]
+
+
+class Sample(BaseModel):
+    """带人工标签的候选区间。"""
+
+    key: str
+    positive: bool
+    truth: TimeRange
+    bounds: TimeRange
+    features: dict[str, float]
+    evidence: str | None
+
+
+class Benchmark(BaseModel):
+    """冻结的场次样本和排除计数。"""
+
+    samples: list[Sample]
+    excluded: int
+
+
+class BenchmarkInfo(BaseModel):
+    """只向浏览器提供样本覆盖范围。"""
+
+    id: Digest
+    positive: int
+    negative: int
+    excluded: int
+    replayable: int
+
+
+class LabRoute(BaseModel):
+    """由服务端核验的模型策略身份。"""
+
+    id: Digest
+    name: str
+
+
+class LabState(BaseModel):
+    """场次可用的评测基准与选项。"""
+
+    versions: list[BenchmarkInfo]
+    weights: dict[str, float]
+    routes: list[LabRoute]
+
+
+class LabStep(BaseModel):
+    """已明确授权发送证据的一次请求。"""
+
+    version: Digest
+    route: Digest
+    confirm: Literal[True]
+
+
+class StepResult(BaseModel):
+    """本次评测的进度和失败原因。"""
+
+    remaining: int
+    error: str | None = None
+
+
+class LabArm(BaseModel):
+    """单组规则或模型配置。"""
+
+    model_config = ConfigDict(extra="forbid")
+    rules: ScoringOptions | None = None
+    threshold: float = Field(default=0.5, ge=0, le=1)
+    route: Digest | None = None
+
+    @model_validator(mode="after")
+    def exclusive(self) -> Self:
+        """避免把规则分和模型推荐混为一种预测。"""
+        if (self.rules is None) == (self.route is None):
+            raise ValueError("请选择一条模型路由或一组规则权重")
+        return self
+
+
+class LabComparison(BaseModel):
+    """固定基准下两组可比较的决策。"""
+
+    version: Digest
+    left: LabArm
+    right: LabArm
+    iou: float = Field(default=0.5, gt=0, le=1)
+
+
+class CostPoint(BaseModel):
+    """已报告的用量和估算费用，缺失时保持未知。"""
+
+    tokens: int | None
+    usd: float | None
+
+
+class Prediction(CostPoint):
+    """不含原文的独立判断。"""
+
+    selected: bool | None
+    bounds: TimeRange | None = None
+    error: str | None = None
+
+
+class LabMetrics(BaseModel):
+    """单组指标与累计用量。"""
+
+    recall: float | None
+    false_positive_rate: float | None
+    matches: int
+    false_positives: int
+    missing: int
+    errors: dict[str, str]
+    curve: list[CostPoint]
+
+
+class LabReport(BaseModel):
+    """共用正负样本分母的双组报告。"""
+
+    common: int
+    positives: int
+    negatives: int
+    left: LabMetrics
+    right: LabMetrics
+
+
+def _prefix(db: Session, sid: int, *, create: bool = False) -> str:
+    if not db.get(RecordingSession, sid):
+        raise HTTPException(404, "场次不存在")
+    if split_for(db, sid) == "holdout":
+        raise HTTPException(409, "留出场次不参与调参和模型选择")
+    try:
+        identity = scope_for(db, "session", sid, "", initialize=create).key
+    except MissingKnowledgeScope:
+        if create:
+            raise
+        identity = "unregistered"
+    return "editorial_lab:v1:" + identity + ":"
+
+
+def _benchmark(db: Session, sid: int) -> Benchmark:
+    session, records = session_records(db, sid)
+    recording = db.get(RecordingSession, sid)
+    if recording is None:
+        raise HTTPException(404, "场次不存在")
+    starts = db.exec(select(RawSegment.start_ts).where(RawSegment.session_id == sid)).all()
+    origin = min([datetime_epoch(recording.started_at)] + [datetime_epoch(t) for t in starts if t])
+    candidates = {c.id: c for c in db.exec(select(HighlightCandidate).where(HighlightCandidate.session_id == sid))}
+    hotspots = {
+        f"hotspot:{h.id}": h.candidate_id for h in db.exec(select(HotspotEvent).where(HotspotEvent.session_id == sid))
+    }
+    events = {e.candidate_id: e for e in db.exec(select(HighlightEvent).where(HighlightEvent.session_id == sid))}
+    samples: list[Sample] = []
+    dimensions = ScoringOptions().weights
+    seen: set[int] = set()
+    for row in records:
+        cid = int(row.key.split(":")[1]) if row.key.startswith("candidate:") else hotspots.get(row.key)
+        if cid is None or cid in seen or cid not in events or cid not in candidates:
+            continue
+        event = events[cid]
+        positive = event.review_status in ReviewStatus.POSITIVE
+        if (
+            not event.review_by.strip()
+            or event.review_by.strip().lower() == "auto"
+            or (not positive and event.review_status not in {ReviewStatus.REJECTED, ReviewStatus.NOT_EXCITING})
+        ):
+            continue
+        start = event.adjusted_start_ts or event.raw_start_ts
+        end = event.adjusted_end_ts or event.raw_end_ts
+        a = datetime_epoch(start) - origin if start else row.bounds.start_s
+        b = datetime_epoch(end) - origin if end else row.bounds.end_s
+        if not any(r.start_s <= a < b <= r.end_s for r in session.recording_ranges):
+            continue
+        values = json.loads(candidates[cid].features_json or "{}").get("features")
+        features = (
+            {k: v for k, v in values.items() if k in dimensions and type(v) in (int, float) and 0 <= v <= 1}
+            if isinstance(values, dict)
+            else {}
+        )
+        samples.append(
+            Sample(
+                key=row.key,
+                positive=positive,
+                truth=TimeRange(start_s=a, end_s=b),
+                bounds=row.bounds,
+                features=features,
+                evidence=canonical_hash(row.input.model_dump(mode="json")) if row.input else None,
+            )
+        )
+        seen.add(cid)
+    if not samples:
+        raise HTTPException(409, "本场没有可用的人工审核标签和连续录制区间")
+    return Benchmark(
+        samples=sorted(samples, key=lambda s: (s.bounds.start_s, s.key)), excluded=len(events) - len(samples)
+    )
+
+
+def _routes() -> dict[str, llm_providers.LLMProvider]:
+    return {
+        canonical_hash(review_policy_identity(providers=[p])): p for p in llm_providers.active_providers("analysis")
+    }
+
+
+def lab_state(sid: int, *, freeze: bool = False) -> LabState:
+    """只保存审核标签、区间、维度和输入摘要。素材与正文不复制到样本库。"""
+    with get_session() as db:
+        if freeze:
+            db.connection().exec_driver_sql("BEGIN")
+            data = _benchmark(db, sid)
+    versions: list[BenchmarkInfo] = []
+    with get_session() as db:
+        if freeze:
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        prefix = _prefix(db, sid, create=freeze) + "set:"
+        if freeze:
+            key = prefix + canonical_hash(data.model_dump(mode="json"))
+            if not db.get(AppSetting, key):
+                db.add(AppSetting(key=key, value=data.model_dump_json()))
+                db.flush()
+        for entry in db.exec(
+            select(AppSetting)
+            .where(AppSetting.key.between(prefix, prefix + "~"))
+            .order_by(AppSetting.updated_at.desc(), AppSetting.key)
+        ):
+            bench = Benchmark.model_validate_json(entry.value)
+            positive = sum(s.positive for s in bench.samples)
+            versions.append(
+                BenchmarkInfo(
+                    id=entry.key.removeprefix(prefix),
+                    positive=positive,
+                    negative=len(bench.samples) - positive,
+                    excluded=bench.excluded,
+                    replayable=sum(s.evidence is not None for s in bench.samples),
+                )
+            )
+    return LabState(
+        versions=versions,
+        weights=get_scoring_config().weights,
+        routes=[LabRoute(id=k, name=f"{p.name} · {p.model}") for k, p in _routes().items()],
+    )
+
+
+def _load(db: Session, sid: int, version: str) -> tuple[str, list[Sample]]:
+    prefix = _prefix(db, sid)
+    entry = db.get(AppSetting, prefix + "set:" + version)
+    if not entry:
+        raise HTTPException(404, "未找到本场基准集")
+    bench = Benchmark.model_validate_json(entry.value)
+    if canonical_hash(bench.model_dump(mode="json")) != version:
+        raise HTTPException(409, "基准集校验失败")
+    return prefix + "trial:" + version + ":", bench.samples
+
+
+def _results(db: Session, prefix: str) -> dict[str, Prediction]:
+    return {
+        r.key.removeprefix(prefix): Prediction.model_validate_json(r.value)
+        for r in db.exec(select(AppSetting).where(AppSetting.key.between(prefix, prefix + "~")))
+    }
+
+
+def run_step(sid: int, step: LabStep) -> StepResult:
+    """每次最多评测一个新样本。先持久化占位，避免双击或断线引发重复计费。"""
+    provider = _routes().get(step.route)
+    if provider is None:
+        raise HTTPException(409, "模型路由或策略已变更，请刷新")
+    with get_session() as db:
+        base, samples = _load(db, sid, step.version)
+        prefix = base + step.route + ":"
+        done = _results(db, prefix)
+        pending = [s for s in samples if s.evidence and s.key not in done]
+        if not pending:
+            return StepResult(remaining=0)
+        item = pending[0]
+        _, records = session_records(db, sid)
+        source = next((r.input for r in records if r.key == item.key), None)
+        if source is None or canonical_hash(source.model_dump(mode="json")) != item.evidence:
+            raise HTTPException(409, "本场证据已变更，无法重放旧输入，请重新冻结")
+    key = prefix + item.key
+    with get_session() as db:
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        if db.get(AppSetting, key):
+            raise HTTPException(409, "样本已领取，请刷新评测结果")
+        db.add(
+            AppSetting(
+                key=key,
+                value=Prediction(tokens=None, usd=None, selected=None, error="请求中或结果未确认").model_dump_json(),
+            )
+        )
+    execution = judge_editorial(
+        lambda direction: source if direction is None else None,
+        revision=step.version,
+        budget=llm.new_editorial_budget(target="evaluation:" + canonical_hash(key)),
+        experiment=provider,
+    ).execution
+    usage = [a.usage for a in execution.attempts]
+    result = execution.result
+    bounds = result.suggested_bounds if result else None
+    tokens = [
+        u.input_tokens + u.output_tokens for u in usage if u.input_tokens is not None and u.output_tokens is not None
+    ]
+    costs = [u.estimated_cost_usd for u in usage if u.estimated_cost_usd is not None]
+    prediction = Prediction(
+        tokens=sum(tokens) if usage and len(tokens) == len(usage) else None,
+        usd=math.fsum(costs) if usage and len(costs) == len(usage) else None,
+        selected=result.verdict == "recommend" if result else None,
+        error=execution.error,
+        bounds=TimeRange(start_s=bounds.start_s, end_s=bounds.end_s) if bounds else item.bounds,
+    )
+    with get_session() as db:
+        row = db.get(AppSetting, key)
+        if row is None:
+            raise HTTPException(409, "样本记录已变化")
+        row.value = prediction.model_dump_json()
+    return StepResult(remaining=len(pending) - 1, error=prediction.error)
+
+
+def _predict(db: Session, prefix: str, samples: list[Sample], arm: LabArm) -> dict[str, Prediction]:
+    if arm.route:
+        return _results(db, prefix + arm.route + ":")
+    if arm.rules is None:
+        raise ValueError("缺少评分权重")
+    weights = arm.rules.weights
+    return {
+        s.key: Prediction(selected=weighted_rule_score(s.features, weights) >= arm.threshold, tokens=0, usd=0)
+        for s in samples
+        if any(weights[k] > 0 for k in s.features)
+    }
+
+
+def compare(sid: int, request: LabComparison) -> LabReport:
+    """在相同可判定样本上匹配，费用曲线计入本组失败调用。"""
+    with get_session() as db:
+        prefix, samples = _load(db, sid, request.version)
+        left, right = (_predict(db, prefix, samples, arm) for arm in (request.left, request.right))
+    common = [s for s in samples if all(s.key in arm and arm[s.key].selected is not None for arm in (left, right))]
+    truth = [s.truth for s in common if s.positive]
+    negatives = len(common) - len(truth)
+
+    def metrics(arm: dict[str, Prediction]) -> LabMetrics:
+        selected = [s for s in common if arm[s.key].selected]
+        matches = len(
+            match_intervals([arm[s.key].bounds or s.bounds for s in selected if s.positive], truth, request.iou)
+        )
+        false = sum(not s.positive for s in selected)
+        curve: list[CostPoint] = []
+        tokens: int | None = 0
+        usd: float | None = 0
+        for s in samples:
+            value = arm.get(s.key)
+            if value is None:
+                continue
+            tokens = tokens + value.tokens if tokens is not None and value.tokens is not None else None
+            usd = usd + value.usd if usd is not None and value.usd is not None else None
+            curve.append(CostPoint(tokens=tokens, usd=usd))
+        return LabMetrics(
+            matches=matches,
+            recall=matches / len(truth) if truth else None,
+            false_positives=false,
+            false_positive_rate=false / negatives if negatives else None,
+            missing=len(samples) - sum(v.selected is not None for v in arm.values()),
+            errors={k: v.error for k, v in arm.items() if v.error},
+            curve=curve,
+        )
+
+    return LabReport(
+        common=len(common), positives=len(truth), negatives=negatives, left=metrics(left), right=metrics(right)
+    )

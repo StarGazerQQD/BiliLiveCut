@@ -130,7 +130,8 @@ def _record(
     )
 
 
-def _session_records(db: Session, session_id: int) -> tuple[EvaluationSession, list[EvaluationRecord]]:
+def session_records(db: Session, session_id: int) -> tuple[EvaluationSession, list[EvaluationRecord]]:
+    """按同一时间原点读取可核验的场次记录，供导出与控制台评测共用。"""
     recording = db.get(RecordingSession, session_id)
     segments = list(
         db.exec(select(RawSegment).where(RawSegment.session_id == session_id).order_by(RawSegment.id)).all()
@@ -264,7 +265,7 @@ def export_snapshot(database: Path, *, dataset_id: str, session_ids: list[int]) 
             sessions: list[EvaluationSession] = []
             records: list[EvaluationRecord] = []
             for session_id in sorted(session_ids):
-                session, rows = _session_records(db, session_id)
+                session, rows = session_records(db, session_id)
                 sessions.append(session)
                 records.extend(rows)
             return EvaluationSnapshot(

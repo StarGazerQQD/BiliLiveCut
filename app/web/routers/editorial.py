@@ -16,6 +16,16 @@ from app.db.session import get_session
 from app.web.editorial_contracts import EditorialJobAccepted, EditorialPreview, EditorialSubmission
 from app.web.services.background_jobs import web_job_manager
 from app.web.services.editorial_reanalysis import enqueue_editorial_reanalysis
+from app.web.services.evaluation_lab import (
+    LabComparison,
+    LabReport,
+    LabState,
+    LabStep,
+    StepResult,
+    compare,
+    lab_state,
+    run_step,
+)
 from app.web.services.review_workflow import review_actor
 from app.web.services.session_chapters import ChapterEdit, ChapterView, read_chapters, save_chapters
 
@@ -49,6 +59,40 @@ def _admin(request: Request) -> str:
 def _session_selection(session_id: int, selection: ReanalysisSelection) -> None:
     if session_id != selection.session_id:
         raise HTTPException(status_code=422, detail="选择的场次与请求路径不一致")
+
+
+@router.get("/sessions/{session_id}/evaluation-lab")
+def evaluation_overview(session_id: int, request: Request) -> LabState:
+    """列出本场冻结样本和已启用的分析路由。"""
+    _admin(request)
+    return lab_state(session_id)
+
+
+@router.post("/sessions/{session_id}/evaluation-lab")
+def freeze_evaluation(session_id: int, request: Request) -> LabState:
+    """按审核事实冻结独立的调参基准集。"""
+    _admin(request)
+    try:
+        return lab_state(session_id, freeze=True)
+    except ValueError as exc:
+        raise HTTPException(409, "录制区间、审核数据或历史判断无法核验") from exc
+
+
+@router.post("/sessions/{session_id}/evaluation-lab/step")
+def evaluate_sample(session_id: int, payload: LabStep, request: Request) -> StepResult:
+    """按管理员确认的路由评测下一个样本。"""
+    _admin(request)
+    try:
+        return run_step(session_id, payload)
+    except ValueError as exc:
+        raise HTTPException(409, "模型输入或历史判断无法核验") from exc
+
+
+@router.post("/sessions/{session_id}/evaluation-lab/compare")
+def compare_evaluations(session_id: int, payload: LabComparison, request: Request) -> LabReport:
+    """在相同样本上比较两组决策，无外部调用。"""
+    _admin(request)
+    return compare(session_id, payload)
 
 
 class RestoreEdition(BaseModel):

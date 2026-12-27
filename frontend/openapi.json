@@ -727,6 +727,41 @@
         "title": "BatchRequest",
         "type": "object"
       },
+      "BenchmarkInfo": {
+        "description": "只向浏览器提供样本覆盖范围。",
+        "properties": {
+          "excluded": {
+            "title": "Excluded",
+            "type": "integer"
+          },
+          "id": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "negative": {
+            "title": "Negative",
+            "type": "integer"
+          },
+          "positive": {
+            "title": "Positive",
+            "type": "integer"
+          },
+          "replayable": {
+            "title": "Replayable",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "positive",
+          "negative",
+          "excluded",
+          "replayable"
+        ],
+        "title": "BenchmarkInfo",
+        "type": "object"
+      },
       "Body_import_ass_file_api_templates_import_ass_post": {
         "properties": {
           "file": {
@@ -2561,6 +2596,39 @@
           "expected"
         ],
         "title": "CorrectionRequest",
+        "type": "object"
+      },
+      "CostPoint": {
+        "description": "已报告的用量和估算费用，缺失时保持未知。",
+        "properties": {
+          "tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens"
+          },
+          "usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd"
+          }
+        },
+        "required": [
+          "tokens",
+          "usd"
+        ],
+        "title": "CostPoint",
         "type": "object"
       },
       "CutRange": {
@@ -5602,6 +5670,249 @@
           "providers"
         ],
         "title": "LLMProvidersRequest",
+        "type": "object"
+      },
+      "LabArm": {
+        "additionalProperties": false,
+        "description": "单组规则或模型配置。",
+        "properties": {
+          "route": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Route"
+          },
+          "rules": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScoringOptions"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "threshold": {
+            "default": 0.5,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Threshold",
+            "type": "number"
+          }
+        },
+        "title": "LabArm",
+        "type": "object"
+      },
+      "LabComparison": {
+        "description": "固定基准下两组可比较的决策。",
+        "properties": {
+          "iou": {
+            "default": 0.5,
+            "exclusiveMinimum": 0.0,
+            "maximum": 1.0,
+            "title": "Iou",
+            "type": "number"
+          },
+          "left": {
+            "$ref": "#/components/schemas/LabArm"
+          },
+          "right": {
+            "$ref": "#/components/schemas/LabArm"
+          },
+          "version": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "left",
+          "right"
+        ],
+        "title": "LabComparison",
+        "type": "object"
+      },
+      "LabMetrics": {
+        "description": "单组指标与累计用量。",
+        "properties": {
+          "curve": {
+            "items": {
+              "$ref": "#/components/schemas/CostPoint"
+            },
+            "title": "Curve",
+            "type": "array"
+          },
+          "errors": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Errors",
+            "type": "object"
+          },
+          "false_positive_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "False Positive Rate"
+          },
+          "false_positives": {
+            "title": "False Positives",
+            "type": "integer"
+          },
+          "matches": {
+            "title": "Matches",
+            "type": "integer"
+          },
+          "missing": {
+            "title": "Missing",
+            "type": "integer"
+          },
+          "recall": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recall"
+          }
+        },
+        "required": [
+          "recall",
+          "false_positive_rate",
+          "matches",
+          "false_positives",
+          "missing",
+          "errors",
+          "curve"
+        ],
+        "title": "LabMetrics",
+        "type": "object"
+      },
+      "LabReport": {
+        "description": "共用正负样本分母的双组报告。",
+        "properties": {
+          "common": {
+            "title": "Common",
+            "type": "integer"
+          },
+          "left": {
+            "$ref": "#/components/schemas/LabMetrics"
+          },
+          "negatives": {
+            "title": "Negatives",
+            "type": "integer"
+          },
+          "positives": {
+            "title": "Positives",
+            "type": "integer"
+          },
+          "right": {
+            "$ref": "#/components/schemas/LabMetrics"
+          }
+        },
+        "required": [
+          "common",
+          "positives",
+          "negatives",
+          "left",
+          "right"
+        ],
+        "title": "LabReport",
+        "type": "object"
+      },
+      "LabRoute": {
+        "description": "由服务端核验的模型策略身份。",
+        "properties": {
+          "id": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "LabRoute",
+        "type": "object"
+      },
+      "LabState": {
+        "description": "场次可用的评测基准与选项。",
+        "properties": {
+          "routes": {
+            "items": {
+              "$ref": "#/components/schemas/LabRoute"
+            },
+            "title": "Routes",
+            "type": "array"
+          },
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/BenchmarkInfo"
+            },
+            "title": "Versions",
+            "type": "array"
+          },
+          "weights": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Weights",
+            "type": "object"
+          }
+        },
+        "required": [
+          "versions",
+          "weights",
+          "routes"
+        ],
+        "title": "LabState",
+        "type": "object"
+      },
+      "LabStep": {
+        "description": "已明确授权发送证据的一次请求。",
+        "properties": {
+          "confirm": {
+            "const": true,
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "route": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Route",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "route",
+          "confirm"
+        ],
+        "title": "LabStep",
         "type": "object"
       },
       "LarkTestResponse": {
@@ -9241,6 +9552,113 @@
         "title": "Scope",
         "type": "object"
       },
+      "ScoringOptions": {
+        "additionalProperties": false,
+        "description": "完整评分参数；拒绝未知维度、非有限数和无效权重。",
+        "properties": {
+          "alpha": {
+            "default": 0.5,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Alpha",
+            "type": "number"
+          },
+          "beta": {
+            "default": 0.5,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Beta",
+            "type": "number"
+          },
+          "cooldown_s": {
+            "default": 60,
+            "maximum": 3600.0,
+            "minimum": 0.0,
+            "title": "Cooldown S",
+            "type": "number"
+          },
+          "iou_threshold": {
+            "default": 0.5,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Iou Threshold",
+            "type": "number"
+          },
+          "post_roll_s": {
+            "default": 30,
+            "maximum": 600.0,
+            "minimum": 0.0,
+            "title": "Post Roll S",
+            "type": "number"
+          },
+          "pre_roll_s": {
+            "default": 60,
+            "maximum": 600.0,
+            "minimum": 0.0,
+            "title": "Pre Roll S",
+            "type": "number"
+          },
+          "weights": {
+            "additionalProperties": false,
+            "properties": {
+              "audio_events": {
+                "default": 0.1,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "danmaku": {
+                "default": 0.3,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "danmaku_sentiment": {
+                "default": 0.15,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "keywords": {
+                "default": 0.2,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "laughter": {
+                "default": 0.1,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "speech_rate": {
+                "default": 0.15,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "trend": {
+                "default": 0.15,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "volume": {
+                "default": 0.25,
+                "minimum": 0.0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "volume",
+              "danmaku",
+              "keywords",
+              "speech_rate",
+              "laughter",
+              "trend",
+              "danmaku_sentiment",
+              "audio_events"
+            ],
+            "title": "评分权重",
+            "type": "object"
+          }
+        },
+        "title": "ScoringOptions",
+        "type": "object"
+      },
       "SearchPage": {
         "description": "返回匹配总数，分页不会改变筛选和排序。",
         "properties": {
@@ -11171,6 +11589,31 @@
           "status"
         ],
         "title": "StatusResponse",
+        "type": "object"
+      },
+      "StepResult": {
+        "description": "本次评测的进度和失败原因。",
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "remaining": {
+            "title": "Remaining",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "remaining"
+        ],
+        "title": "StepResult",
         "type": "object"
       },
       "StopRequest": {
@@ -18493,6 +18936,184 @@
           }
         },
         "summary": "Edit Session Selection"
+      }
+    },
+    "/api/sessions/{session_id}/evaluation-lab": {
+      "get": {
+        "description": "列出本场冻结样本和已启用的分析路由。",
+        "operationId": "evaluation_overview_api_sessions__session_id__evaluation_lab_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Evaluation Overview"
+      },
+      "post": {
+        "description": "按审核事实冻结独立的调参基准集。",
+        "operationId": "freeze_evaluation_api_sessions__session_id__evaluation_lab_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Freeze Evaluation"
+      }
+    },
+    "/api/sessions/{session_id}/evaluation-lab/compare": {
+      "post": {
+        "description": "在相同样本上比较两组决策，无外部调用。",
+        "operationId": "compare_evaluations_api_sessions__session_id__evaluation_lab_compare_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LabComparison"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Compare Evaluations"
+      }
+    },
+    "/api/sessions/{session_id}/evaluation-lab/step": {
+      "post": {
+        "description": "按管理员确认的路由评测下一个样本。",
+        "operationId": "evaluate_sample_api_sessions__session_id__evaluation_lab_step_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LabStep"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Evaluate Sample"
       }
     },
     "/api/sessions/{session_id}/model-outputs": {

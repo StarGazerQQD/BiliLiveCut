@@ -229,12 +229,13 @@ def judge_editorial(
     *,
     revision: str,
     budget: ModelCallBudget,
+    experiment: llm_providers.LLMProvider | None = None,
 ) -> EditorialReviewDraft:
     """实际判断并按明确方向最多扩展一次，所有请求沿用调用方预算。"""
     started = time.monotonic()
     offset = len(budget.attempts)
     initial = source = load_source(None)
-    policy = review_policy_identity()
+    policy = review_policy_identity(providers=[experiment]) if experiment else review_policy_identity()
     provenance = capture_provenance(
         policy,
         initial,
@@ -259,7 +260,10 @@ def judge_editorial(
                 validate=partial(_validate_references, references=references),
                 budget=budget,
                 purpose="review" if index == 0 else "context",
-                output_target=(source.target.session_id, source.target.kind, source.target.target_id),
+                selected_route=experiment,
+                output_target=None
+                if experiment
+                else (source.target.session_id, source.target.kind, source.target.target_id),
                 output_stage="review" if index == 0 else "context_review",
                 max_tokens=settings.hotspot_enrichment_llm_max_tokens,
                 repair_scope=canonical_hash([REVIEW_POLICY_VERSION, REVIEW_PROMPT, payload]),

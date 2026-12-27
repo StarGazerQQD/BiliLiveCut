@@ -1797,6 +1797,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/evaluation-lab": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Evaluation Overview
+         * @description 列出本场冻结样本和已启用的分析路由。
+         */
+        get: operations["evaluation_overview_api_sessions__session_id__evaluation_lab_get"];
+        put?: never;
+        /**
+         * Freeze Evaluation
+         * @description 按审核事实冻结独立的调参基准集。
+         */
+        post: operations["freeze_evaluation_api_sessions__session_id__evaluation_lab_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/evaluation-lab/compare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Compare Evaluations
+         * @description 在相同样本上比较两组决策，无外部调用。
+         */
+        post: operations["compare_evaluations_api_sessions__session_id__evaluation_lab_compare_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/evaluation-lab/step": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Evaluate Sample
+         * @description 按管理员确认的路由评测下一个样本。
+         */
+        post: operations["evaluate_sample_api_sessions__session_id__evaluation_lab_step_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/model-outputs": {
         parameters: {
             query?: never;
@@ -3568,6 +3632,22 @@ export interface components {
                 [key: string]: string;
             };
         };
+        /**
+         * BenchmarkInfo
+         * @description 只向浏览器提供样本覆盖范围。
+         */
+        BenchmarkInfo: {
+            /** Excluded */
+            excluded: number;
+            /** Id */
+            id: string;
+            /** Negative */
+            negative: number;
+            /** Positive */
+            positive: number;
+            /** Replayable */
+            replayable: number;
+        };
         /** Body_import_ass_file_api_templates_import_ass_post */
         Body_import_ass_file_api_templates_import_ass_post: {
             /**
@@ -4262,6 +4342,16 @@ export interface components {
             target: string;
             /** Target Session */
             target_session: number;
+        };
+        /**
+         * CostPoint
+         * @description 已报告的用量和估算费用，缺失时保持未知。
+         */
+        CostPoint: {
+            /** Tokens */
+            tokens: number | null;
+            /** Usd */
+            usd: number | null;
         };
         /**
          * CutRange
@@ -5464,6 +5554,110 @@ export interface components {
         LLMProvidersRequest: {
             /** Providers */
             providers: components["schemas"]["LLMProviderIn"][];
+        };
+        /**
+         * LabArm
+         * @description 单组规则或模型配置。
+         */
+        LabArm: {
+            /** Route */
+            route?: string | null;
+            rules?: components["schemas"]["ScoringOptions"] | null;
+            /**
+             * Threshold
+             * @default 0.5
+             */
+            threshold: number;
+        };
+        /**
+         * LabComparison
+         * @description 固定基准下两组可比较的决策。
+         */
+        LabComparison: {
+            /**
+             * Iou
+             * @default 0.5
+             */
+            iou: number;
+            left: components["schemas"]["LabArm"];
+            right: components["schemas"]["LabArm"];
+            /** Version */
+            version: string;
+        };
+        /**
+         * LabMetrics
+         * @description 单组指标与累计用量。
+         */
+        LabMetrics: {
+            /** Curve */
+            curve: components["schemas"]["CostPoint"][];
+            /** Errors */
+            errors: {
+                [key: string]: string;
+            };
+            /** False Positive Rate */
+            false_positive_rate: number | null;
+            /** False Positives */
+            false_positives: number;
+            /** Matches */
+            matches: number;
+            /** Missing */
+            missing: number;
+            /** Recall */
+            recall: number | null;
+        };
+        /**
+         * LabReport
+         * @description 共用正负样本分母的双组报告。
+         */
+        LabReport: {
+            /** Common */
+            common: number;
+            left: components["schemas"]["LabMetrics"];
+            /** Negatives */
+            negatives: number;
+            /** Positives */
+            positives: number;
+            right: components["schemas"]["LabMetrics"];
+        };
+        /**
+         * LabRoute
+         * @description 由服务端核验的模型策略身份。
+         */
+        LabRoute: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+        };
+        /**
+         * LabState
+         * @description 场次可用的评测基准与选项。
+         */
+        LabState: {
+            /** Routes */
+            routes: components["schemas"]["LabRoute"][];
+            /** Versions */
+            versions: components["schemas"]["BenchmarkInfo"][];
+            /** Weights */
+            weights: {
+                [key: string]: number;
+            };
+        };
+        /**
+         * LabStep
+         * @description 已明确授权发送证据的一次请求。
+         */
+        LabStep: {
+            /**
+             * Confirm
+             * @constant
+             */
+            confirm: true;
+            /** Route */
+            route: string;
+            /** Version */
+            version: string;
         };
         /**
          * LarkTestResponse
@@ -6942,6 +7136,61 @@ export interface components {
             label?: string | null;
         };
         /**
+         * ScoringOptions
+         * @description 完整评分参数；拒绝未知维度、非有限数和无效权重。
+         */
+        ScoringOptions: {
+            /**
+             * Alpha
+             * @default 0.5
+             */
+            alpha: number;
+            /**
+             * Beta
+             * @default 0.5
+             */
+            beta: number;
+            /**
+             * Cooldown S
+             * @default 60
+             */
+            cooldown_s: number;
+            /**
+             * Iou Threshold
+             * @default 0.5
+             */
+            iou_threshold: number;
+            /**
+             * Post Roll S
+             * @default 30
+             */
+            post_roll_s: number;
+            /**
+             * Pre Roll S
+             * @default 60
+             */
+            pre_roll_s: number;
+            /** 评分权重 */
+            weights?: {
+                /** @default 0.1 */
+                audio_events: number;
+                /** @default 0.3 */
+                danmaku: number;
+                /** @default 0.15 */
+                danmaku_sentiment: number;
+                /** @default 0.2 */
+                keywords: number;
+                /** @default 0.1 */
+                laughter: number;
+                /** @default 0.15 */
+                speech_rate: number;
+                /** @default 0.15 */
+                trend: number;
+                /** @default 0.25 */
+                volume: number;
+            };
+        };
+        /**
          * SearchPage
          * @description 返回匹配总数，分页不会改变筛选和排序。
          */
@@ -7558,6 +7807,16 @@ export interface components {
             status: string;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * StepResult
+         * @description 本次评测的进度和失败原因。
+         */
+        StepResult: {
+            /** Error */
+            error?: string | null;
+            /** Remaining */
+            remaining: number;
         };
         /**
          * StopRequest
@@ -11484,6 +11743,138 @@ export interface operations {
                 };
                 content: {
                     "application/json": number[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    evaluation_overview_api_sessions__session_id__evaluation_lab_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LabState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    freeze_evaluation_api_sessions__session_id__evaluation_lab_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LabState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    compare_evaluations_api_sessions__session_id__evaluation_lab_compare_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LabComparison"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LabReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    evaluate_sample_api_sessions__session_id__evaluation_lab_step_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LabStep"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepResult"];
                 };
             };
             /** @description Validation Error */

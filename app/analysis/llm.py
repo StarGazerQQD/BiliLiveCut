@@ -1729,6 +1729,7 @@ def call_structured(
     output_target: OutputTarget | None = None,
     output_stage: str | None = None,
     on_final_output: Callable[[ModelOutput], None] | None = None,
+    selected_route: provs.LLMProvider | None = None,
 ) -> StructuredCallResult[_Result]:
     """严格结构化调用，格式协商、一次修复与路由切换全部消耗共享预算。"""
     encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
@@ -1744,6 +1745,15 @@ def call_structured(
     if purpose not in {"explanation", "review", "grounding", "context"}:
         raise ValueError("结构化请求用途无效")
     providers = provs.active_providers(capability)
+    if selected_route is not None:
+        providers = [
+            route
+            for route in providers
+            if (route.id, route.connection_id, route.model, route.base_url)
+            == (selected_route.id, selected_route.connection_id, selected_route.model, selected_route.base_url)
+        ]
+        if len(providers) != 1:
+            providers = []
     with (
         budget.operation(),
         _output_history(budget, output_target, output_stage or purpose, on_final_output) as outputs,

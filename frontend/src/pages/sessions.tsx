@@ -7,6 +7,7 @@ import { useBackgroundJob } from "@/components/background-job";
 import { EditorialResult } from "@/components/editorial-result";
 import { EditorialSelection } from "@/components/editorial-selection";
 import { EditorialReanalysis } from "@/components/editorial-reanalysis";
+import { EvaluationLab } from "@/components/evaluation-lab";
 import { SingingStream } from "@/components/singing-stream";
 import { SessionSummary } from "@/components/session-summary";
 import { ModelOutputs } from "@/components/model-outputs";
@@ -336,6 +337,7 @@ export function SessionsPage() {
               </CardContent>
             </Card>
             <EditorialReanalysis key={session} sessionId={Number(session)} />
+            <EvaluationLab key={"lab:" + session} sid={Number(session)} />
             <SingingStream key={"singing:" + session} sid={Number(session)} />
             <ModelOutputs
               key={"outputs:" + session}
