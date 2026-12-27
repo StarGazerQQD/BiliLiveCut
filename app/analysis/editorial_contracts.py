@@ -91,6 +91,12 @@ class EditorialTarget(_StrictContract):
         return self
 
 
+class SpeakerTurn(TimeRange):
+    """来源片内的说话人提示。"""
+
+    speaker: str = Field(pattern=r"^(host|game_audio|guest_[1-8])$")
+
+
 class EvidenceDetail(_StrictContract):
     """允许进入模型输入的有限诊断字段，不接收路径、凭据或任意元数据。"""
 
@@ -100,6 +106,7 @@ class EvidenceDetail(_StrictContract):
     quality: ShortText | None = None
     count: int | None = Field(default=None, ge=0)
     role: str | None = Field(default=None, max_length=64)
+    speaker_turns: list[SpeakerTurn] = Field(default_factory=list, max_length=64, exclude_if=lambda v: not v)
     metrics: dict[Annotated[str, Field(min_length=1, max_length=64)], float] = Field(
         default_factory=dict,
         max_length=24,
@@ -131,6 +138,18 @@ class EditorialEvidence(_StrictContract):
             raise ValueError("已知时间证据需要有效的起止时间")
         if self.state not in {"available", "degraded"} and self.excerpts:
             raise ValueError("不可用证据不能携带可引用正文")
+        previous = self.start_s
+        for turn in self.detail.speaker_turns:
+            if (
+                self.type not in {"asr", "context_asr"}
+                or not self.excerpts
+                or previous is None
+                or self.end_s is None
+                or turn.start_s < previous
+                or turn.end_s > self.end_s
+            ):
+                raise ValueError("说话人区间超出转写证据或重叠")
+            previous = turn.end_s
         if self.state in {"available", "degraded"} and not self.excerpts and not self.detail.metrics:
             raise ValueError("可用证据必须包含实际正文或测量指标")
         return self

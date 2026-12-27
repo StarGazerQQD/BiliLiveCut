@@ -5,6 +5,24 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { refreshAuth } from "@/api/auth";
 import { ReviewPage, ReviewQueuePage } from "./review";
+import { Evidence } from "./review/shared";
+
+it("审片转写只在存在声纹区间时显示匿名分段标记", () => {
+  const { rerender } = render(
+    <Evidence
+      value={{
+        text: "片内台词",
+        speaker_turns: [
+          { speaker: "host", label: "主播", segment_id: 2, start: 1, end: 2.5 },
+        ],
+      }}
+    />,
+  );
+  expect(screen.getByText("分段 2 · 主播 1.0–2.5 秒")).toBeTruthy();
+  rerender(<Evidence value={{ text: "历史文字" }} />);
+  expect(screen.queryByLabelText("说话人时间轴")).toBeNull();
+  expect(screen.getByText("历史文字")).toBeTruthy();
+});
 
 afterEach(() => vi.unstubAllGlobals());
 

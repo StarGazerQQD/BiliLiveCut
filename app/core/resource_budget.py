@@ -102,6 +102,8 @@ def background_task_cost(stage: str, config: Settings) -> dict[str, int | float]
         cost = get_task_cost(stage, "gpu" if stage == "render" and config.clip_video_encoder != "cpu" else "cpu")
     if stage in {"asr", "render"} and config.asr_forced_alignment:
         cost["memory_mb"] += 1024
+    if stage == "asr" and config.asr_speaker_labels:
+        cost["memory_mb"] += 512
     return cost
 
 

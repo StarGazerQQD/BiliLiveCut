@@ -145,6 +145,7 @@ def recognition_evidence(result: ASRTranscriptResult) -> dict[str, object]:
         "sensevoice_error_type",
         "repetition_repair",
         "forced_alignment",
+        "speaker_status",
     )
     evidence = {key: result.metadata[key] for key in keys if key in result.metadata}
     evidence.update(

@@ -6,6 +6,7 @@ import re
 from sqlmodel import Session, select
 
 from app.accelerators.dispatcher import render_styled_subtitle_events
+from app.analysis.speaker_turns import LABELS
 from app.clipping.danmaku import _plain_text, _timestamp
 from app.db.entities import SubtitleTemplate
 
@@ -88,17 +89,24 @@ def karaoke_subtitles(
     timed: set[tuple[float, float, str]],
     duration: float,
     family: str,
+    *,
+    speakers: dict[tuple[float, float, str], str] | None = None,
+    vertical: bool = True,
+    highlight: bool = True,
 ) -> str:
     """逐词上色仅使用真实词起点，句级及估时条目单独按普通字幕显示。"""
-    style = template or SubtitleTemplate(name="Default", font_size=62, margin_v=240, outline=4, bold=-1)
+    speakers = speakers or {}
+    style = template or (
+        SubtitleTemplate(name="Default", font_size=62, margin_v=240, outline=4, bold=-1)
+        if vertical
+        else SubtitleTemplate(name="Default")
+    )
     style = style.model_copy(
         update={
             "name": "Default",
             "font_name": family,
-            "play_res_x": 1080,
-            "play_res_y": 1920,
-            "primary_color": "&H005CE4FF",
-            "secondary_color": "&H00FFFFFF",
+            **({"play_res_x": 1080, "play_res_y": 1920} if vertical else {}),
+            **({"primary_color": "&H005CE4FF", "secondary_color": "&H00FFFFFF"} if highlight else {}),
         }
     )
     limit, min_ms, max_ms, gap = break_settings(style)
@@ -110,6 +118,7 @@ def karaoke_subtitles(
             not rows
             or entry not in timed
             or rows[-1][-1] not in timed
+            or speakers.get(entry) != speakers.get(rows[-1][-1])
             or length + len(text) + 1 > limit
             or (start - rows[-1][-1][1]) * 1000 >= gap
             or (end - rows[-1][0][0]) * 1000 > max_ms
@@ -128,6 +137,22 @@ def karaoke_subtitles(
         if end <= start:
             continue
         parts = []
+        role = speakers.get(row[0])
+        if role in LABELS:
+            palette = (
+                "53E7FF",
+                "C6C6C6",
+                "FFE68D",
+                "FCACFF",
+                "BDFFB3",
+                "A4BFFF",
+                "FFD8B5",
+                "94FFF8",
+                "A6D1FB",
+                "F8CACF",
+            )
+            color = palette[list(LABELS).index(role)]
+            parts.append(rf"{{\1c&H{color}&}}【{LABELS[role]}】")
         previous = ""
         for j, word in enumerate(row):
             text = _plain_text(word[2], truncate=False)
@@ -140,7 +165,7 @@ def karaoke_subtitles(
                 and text[0].isalnum()
             ):
                 parts.append(" ")
-            if word in timed:
+            if highlight and word in timed:
                 # 绝对时间先量化后相减，避免逐词舍入引起整行漂移。
                 onset = round(word[0] * 100)
                 stop = round(row[j + 1][0] * 100) if j + 1 < len(row) else round(word[1] * 100)

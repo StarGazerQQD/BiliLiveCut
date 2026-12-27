@@ -6,6 +6,7 @@ import math
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal, TypedDict
 
+from app.analysis.speaker_turns import clip_turns
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import full_text_precision
 
@@ -97,7 +98,9 @@ def asr_timing(
         end,
         decoded_words=words,
     )
+    turns = clip_turns(result.metadata.get("speakers"), start, end if end is not None else math.inf, start)
     return {
+        **({"speakers": turns} if turns else {}),
         "scope": scope,
         "coordinate": "source_segment_seconds",
         "start": start,

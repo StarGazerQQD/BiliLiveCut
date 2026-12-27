@@ -184,6 +184,7 @@ class Settings(BaseSettings):
     # 辅助特征提取: SenseVoice-Small (情感/笑声/音乐/事件)
     asr_sensevoice: bool = False
     asr_forced_alignment: bool = False
+    asr_speaker_labels: bool = False
     # 读取历史复核和回退设置，当前主引擎显式选择。
     asr_funasr_review: bool = True
     asr_fallback_whisper: bool = True

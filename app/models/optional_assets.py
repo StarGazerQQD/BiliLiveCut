@@ -1,6 +1,7 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
+import argparse
 import hashlib
 import os
 from functools import lru_cache
@@ -18,6 +19,12 @@ CTC_ALGORITHM = 2
 CTC_FILES = {
     "model.int8.onnx": (26342340, "68c9c943840f7d9cf3e8a4970ba50f404feb5277f611fa82b7e72267786fa84a"),
     "bbpe.model": (255180, "503204e0690eff065e30d0e01898c9ab06d0e6dc376a741eb6846198f95b2f82"),
+}
+SPEAKER_REPO = "openEuler/campplus-speaker"
+SPEAKER_REVISION = "5a0af9e6c20161bd84a95d827cfd5030dd621f82"
+SPEAKER_DEPS = ("torch", "torchaudio", "onnxruntime", "silero_vad")
+SPEAKER_FILES = {
+    "campplus_zh.onnx": (28281138, "f682b514c05d947ee3fa91cd6ec6c5c7543479a128373fa29b1faedccd21fd11"),
 }
 Stamp = tuple[int, int, int, int, int]
 
@@ -66,9 +73,23 @@ def _verify(path: Path, identity: Stamp, length: int, digest: str) -> None:
 
 def verify_ctc(root: Path) -> None:
     """在推理前核对锁定的权重和分词表，拒绝目录外引用。"""
+    _verify_package(root, CTC_FILES)
+
+
+def speaker_directory() -> Path:
+    """返回与主引擎独立的本地声纹权重目录。"""
+    return ctc_directory().parent / "campplus"
+
+
+def verify_speakers(root: Path) -> None:
+    """验证选装的 CAM++ 权重。"""
+    _verify_package(root, SPEAKER_FILES)
+
+
+def _verify_package(root: Path, files: dict[str, tuple[int, str]]) -> None:
     if root.resolve() != root:
         raise ValueError("辅助模型目录不能是链接")
-    for name, (length, digest) in CTC_FILES.items():
+    for name, (length, digest) in files.items():
         path = root / name
         if path.resolve() != path or not path.is_file():
             raise FileNotFoundError(name)
@@ -77,26 +98,35 @@ def verify_ctc(root: Path) -> None:
 
 def install_ctc() -> None:
     """仅通过显式命令下载，校验后发布独立目录，保留已有文件。"""
+    _install(ctc_directory(), CTC_REPO, CTC_REVISION, CTC_FILES)
+
+
+def _install(target: Path, repo: str, revision: str, files: dict[str, tuple[int, str]], prefix: str = "") -> None:
     from huggingface_hub import hf_hub_download
 
-    target = ctc_directory()
     target.parent.mkdir(parents=True, exist_ok=True)
     with FileLock(str(target) + ".lock", timeout=60):
         if target.exists():
-            verify_ctc(target)
+            _verify_package(target, files)
             return
         with TemporaryDirectory(dir=target.parent) as temp:
             root = Path(temp)
-            package = root / "ctc_zh"
+            package = root / target.name
             package.mkdir()
-            for name in CTC_FILES:
-                source = hf_hub_download(CTC_REPO, name, revision=CTC_REVISION, local_dir=root)
+            for name in files:
+                source = hf_hub_download(repo, prefix + name, revision=revision, local_dir=root)
                 Path(source).rename(package / name)
-            verify_ctc(package)
+            _verify_package(package, files)
             package.rename(target)
-            verify_ctc(target)
+            _verify_package(target, files)
 
 
 if __name__ == "__main__":
-    install_ctc()
-    print("中文 CTC 辅助包校验通过", CTC_REVISION)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--speakers", action="store_true", help="安装本地说话人区分模型")
+    if parser.parse_args().speakers:
+        _install(speaker_directory(), SPEAKER_REPO, SPEAKER_REVISION, SPEAKER_FILES, "assets/")
+        print("CAM++ 权重校验通过", SPEAKER_REVISION)
+    else:
+        install_ctc()
+        print("中文 CTC 辅助包校验通过", CTC_REVISION)

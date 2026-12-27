@@ -33,6 +33,7 @@ from loguru import logger
 from sqlmodel import select
 
 from app.accelerators.dispatcher import group_srt_blocks
+from app.analysis.speaker_turns import speaker_at, stored_turns
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.timing import stored_sentences
@@ -780,6 +781,7 @@ def _subtitle_content(
 
     entries: list[tuple[float, float, str]] = []
     timed: set[tuple[float, float, str]] = set()
+    speakers: dict[tuple[float, float, str], str] = {}
     cumulative = 0.0
     estimated = False
     for seg in segments:
@@ -809,14 +811,22 @@ def _subtitle_content(
                 sentences=stored_sentences(transcript.auxiliary_json),
             )
             if window.words or window.sentences:
+                turns = stored_turns(transcript.auxiliary_json) if styled else []
+                first_index = len(entries)
                 for word in window.words:
                     start = cumulative + float(word["start"]) - cut_offset
                     end = cumulative + float(word["end"]) - cut_offset
                     if end > start and str(word["w"]).strip():
                         entries.append((max(0.0, start), min(duration, end), str(word["w"]).strip()))
-                        if karaoke:
+                        if karaoke or turns:
                             timed.add(entries[-1])
-                    elif karaoke and end == start and entries and entries[-1] in timed and str(word["w"]).strip():
+                    elif (
+                        (karaoke or turns)
+                        and end == start
+                        and len(entries) > first_index
+                        and entries[-1] in timed
+                        and str(word["w"]).strip()
+                    ):
                         previous = entries[-1]
                         entries[-1] = (previous[0], previous[1], previous[2] + str(word["w"]).strip())
                         timed.add(entries[-1])
@@ -828,6 +838,12 @@ def _subtitle_content(
                             sentence["text"],
                         )
                     )
+                if turns:
+                    for entry in entries[first_index:]:
+                        if role := speaker_at(
+                            turns, entry[0] + cut_offset - cumulative, entry[1] + cut_offset - cumulative
+                        ):
+                            speakers[entry] = role
             elif window.text:
                 estimated = True
                 start = cumulative + start_s - cut_offset
@@ -850,9 +866,11 @@ def _subtitle_content(
         logger.info("字幕使用正文估时：部分转写无词级时间戳，字幕时间近似定位")
 
     entries.sort(key=lambda entry: entry[0])
-    if styled and karaoke and timed:
+    if styled and (speakers or (karaoke and timed)):
         family, _ = _resolve_font(tmpl.font_name if tmpl else "Noto Sans SC")
-        return "sub.ass", karaoke_subtitles(tmpl, entries, timed, duration, family)
+        return "sub.ass", karaoke_subtitles(
+            tmpl, entries, timed, duration, family, speakers=speakers, vertical=vertical, highlight=karaoke
+        )
     if styled and tmpl is not None:
         if vertical:
             tmpl = tmpl.model_copy(update={"play_res_x": _VERT_W, "play_res_y": _VERT_H})

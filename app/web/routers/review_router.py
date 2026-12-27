@@ -15,6 +15,7 @@ from sqlmodel import select as _sql_select
 from app.analysis._review_preferences import remember, undo_feedback
 from app.analysis.editorial_samples import SampleSplit, split_for
 from app.analysis.model_outputs import ModelOutput, read_outputs
+from app.analysis.speaker_turns import LABELS, clip_turns, stored_turns
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.timing import stored_sentences
@@ -172,6 +173,7 @@ def _candidate_transcript(
     words: list[dict] = []
     language: str | None = None
     used_segment_ids: list[int] = []
+    speaker_turns = []
 
     for section in sections:
         segment = section.segment
@@ -195,6 +197,9 @@ def _candidate_transcript(
         )
         if window.text:
             texts.append(window.text)
+        turns = clip_turns(stored_turns(transcript.auxiliary_json), section.start_s, section.end_s)
+        for turn in clip_turns(turns, 0, candidate_duration, offset):
+            speaker_turns.append({**turn, "segment_id": segment.id, "label": LABELS[turn["speaker"]]})
         for raw_word in window.words:
             try:
                 word_start = float(raw_word.get("start", 0.0)) + offset
@@ -215,6 +220,7 @@ def _candidate_transcript(
         "words": words,
         "language": language,
         "segment_ids": used_segment_ids,
+        **({"speaker_turns": speaker_turns} if speaker_turns else {}),
     }
 
 

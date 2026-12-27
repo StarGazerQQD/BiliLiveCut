@@ -195,6 +195,11 @@ def _validate_references(payload: dict[str, object], references: EvidenceReferen
 
 def _review_payload(references: EvidenceReferences, *, fixed: bool = False) -> dict[str, object]:
     payload = references.payload()
+    if any(item.detail.speaker_turns for item in references.source.evidence):
+        payload["speaker_policy"] = (
+            "speaker_turns 为本地声纹估计，使用场次秒。host 和 game_audio 匹配房间参考，"
+            "guest 编号只在本条证据内有效。多人、重叠或归属不明时不要推断具体身份或将话语归给主播。"
+        )
     goals = {
         "explanation": "优先选择讲清一个问题、方法或观点的片段。",
         "story": "优先选择具备起因、经过与结局的故事。",

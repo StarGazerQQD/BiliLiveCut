@@ -65,6 +65,7 @@ class ASRCheckpoint:
         check_cancelled: Callable[[], None],
         *,
         vocabulary: str | None = None,
+        speaker_room: int | None = None,
         pcm: bytes | None = None,
     ) -> None:
         self.lease = lease
@@ -127,6 +128,11 @@ class ASRCheckpoint:
             # 本地对齐变化只影响最终结果，不让已计费的远程语音分块失效。
             aligned = hashlib.sha256(json.dumps((digest, alignment_identity())).encode()).hexdigest()
             self.raw_prefix = f"asr_checkpoint:v1:{lease.task_id}:{aligned}:"
+        if settings_payload.get("asr_speaker_labels"):
+            from app.analysis.transcription.speakers import speaker_identity
+
+            features = json.dumps((self.raw_prefix, speaker_identity(speaker_room))).encode()
+            self.raw_prefix = f"asr_checkpoint:v1:{lease.task_id}:{hashlib.sha256(features).hexdigest()}:"
 
     def raw(self) -> ASRTranscriptResult | None:
         """读取当前输入和配置对应的完整原始结果，再走现有终态校验。"""

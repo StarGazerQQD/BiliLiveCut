@@ -25,8 +25,10 @@ from app.analysis.editorial_contracts import (
     EvidenceDetail,
     EvidenceState,
     EvidenceType,
+    SpeakerTurn,
     TimeRange,
 )
+from app.analysis.speaker_turns import clip_turns, stored_turns
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import TranscriptWindowCache, extract_transcript_window
 from app.analysis.transcription.content import refined_transcript_text
@@ -119,9 +121,16 @@ def _timing(raw: Mapping[str, object], origin: float, window: TimeRange, bounds:
     return dict(start_s=lower, end_s=upper, timing_precision="event", context_role=_role(lower, upper, bounds))
 
 
+def _speaker_turns(raw: object, lower: float, upper: float, zero: float) -> list[SpeakerTurn]:
+    return [
+        SpeakerTurn(speaker=t["speaker"], start_s=t["start"], end_s=t["end"])
+        for t in clip_turns(raw, lower, upper, zero)[:64]
+    ]
+
+
 def _window_words(
     raw: dict[str, object], origin: float, window: TimeRange, bounds: TimeRange
-) -> tuple[str, dict[str, object]] | None:
+) -> tuple[str, dict[str, object], list[SpeakerTurn]] | None:
     """将局部识别的实际词时间转换为场次秒，只引用完整位于输入范围内的词。"""
     detail = raw.get("detail")
     if raw.get("type") != "asr" or not isinstance(detail, dict):
@@ -155,8 +164,10 @@ def _window_words(
         return None
     lower = zero + min(float(word["start"]) for word in selected.words)
     upper = zero + max(float(word["end"]) for word in selected.words)
-    return selected.text, dict(
-        start_s=lower, end_s=upper, timing_precision="word", context_role=_role(lower, upper, bounds)
+    return (
+        selected.text,
+        dict(start_s=lower, end_s=upper, timing_precision="word", context_role=_role(lower, upper, bounds)),
+        _speaker_turns(timing.get("speakers"), lower, upper, zero),
     )
 
 
@@ -290,6 +301,19 @@ def _context_window(
             )
         elif problem is None:
             problem = "缺少词级时间，无法定位局部窗口文本"
+        speakers = []
+        if (
+            text
+            and len(text) <= limit
+            and isinstance(timing["start_s"], (int, float))
+            and isinstance(timing["end_s"], (int, float))
+        ):
+            speakers = _speaker_turns(
+                stored_turns(transcript.auxiliary_json),
+                timing["start_s"],
+                timing["end_s"],
+                datetime_epoch(segment.start_ts) - origin,
+            )
         truncated = truncated or len(text) > limit
         text = _text(text, limit)
         quality = assess_transcript_quality(text) if text else None
@@ -301,6 +325,7 @@ def _context_window(
                 excerpts=[text] if text else [],
                 detail=EvidenceDetail(
                     segment_id=segment.id,
+                    speaker_turns=speakers if text else [],
                     quality=problem or ("可用转写" if quality and quality.usable else "转写质量较低"),
                 ),
                 **timing,
@@ -445,6 +470,8 @@ def build_event_input(
             else []
         )
         texts = [item for item in texts if item][:8] if state in {"available", "degraded"} else []
+        if aligned and texts and len(aligned[0]) <= min(max_excerpt_chars, EXCERPT_MAX_CHARS):
+            detail = detail.model_copy(update={"speaker_turns": aligned[2]})
         if not texts and not detail.metrics and state in {"available", "degraded"}:
             state = "missing"
         evidence.append(

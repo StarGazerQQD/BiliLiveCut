@@ -88,6 +88,7 @@ class ASRPipeline:
         initial_prompt: str | None = None,
         *,
         checkpoint: RemoteCheckpoint | None = None,
+        speaker_room: int | None = None,
         memory_audio: NormalizedAudioBuffer | None = None,
     ) -> ASRTranscriptResult:
         """识别失败时保留当前引擎的异常，明确区分设备与内容问题。"""
@@ -137,6 +138,10 @@ class ASRPipeline:
                 from app.analysis.transcription.forced_alignment import supply_words
 
                 supply_words(result, Path(audio_path), memory_audio)
+            if settings.asr_speaker_labels:
+                from app.analysis.transcription.speakers import supply_speakers
+
+                supply_speakers(result, audio_path, memory_audio, speaker_room)
         return result
 
 
@@ -213,6 +218,7 @@ def transcribe_segment(
         from app.analysis.transcription.isolated import IsolatedPipeline
 
         pipeline = IsolatedPipeline(context={"segment_id": segment_id, "entry": "transcribe_segment"})
+        pipeline.speaker_room = vocabulary.speaker_room
         result = pipeline.transcribe(file_path, initial_prompt=initial_prompt)
     from app.analysis.transcription.speech_evidence import require_final_result
 
