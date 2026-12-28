@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from app.accelerators.dispatcher import embedding_topk
 from app.analysis import hybrid
+from app.analysis.search_pages import Window, identity, pages
 from app.analysis.vector_store import directory, opened, ready
 from app.core.cancellation import check_cancellation
 from app.core.config import settings
@@ -20,7 +21,7 @@ if TYPE_CHECKING:
 
     from sqlmodel import Session
 
-    from app.analysis.vector_store import Reader
+    from app.analysis.vector_store import Manifest, Reader
 
 
 @contextmanager
@@ -46,7 +47,7 @@ def snapshot(db: Session) -> Epoch | None:
         return None
     if not hybrid.installed():
         raise hybrid.SearchUnavailable("请先安装本地中文检索模型和依赖，或取消混合检索")
-    with hybrid.search_guard():
+    with hybrid.search_guard(exclusive=False):
         verify_bge(bge_directory())
         token = epoch(db)
         ready(token)
@@ -73,13 +74,50 @@ def _selected(reader: Reader, allowed: Iterable[str], history: bool) -> Iterator
 
 
 def indexed(
-    token: Epoch, query: str, allowed: Iterable[str], lexical: list[str], *, history: bool = False
+    token: Epoch,
+    query: str,
+    allowed: Callable[[], Iterable[str]],
+    lexical: Callable[[], list[str]],
+    *,
+    filters: str,
+    lexical_version: str | None,
+    args: dict[str, object],
+    offset: int,
+    limit: int,
+    history: bool = False,
+) -> Window:
+    """在有效修订中复用完整排名，只有首次请求需要展开全部来源。"""
+    with hybrid.search_guard(exclusive=False):
+        item = ready(token)
+        scope = ("history:" if history else "knowledge:") + filters
+        semantic_key = identity(token, item.generation, item.format_id, query, scope, args)
+        key_hash = identity(
+            token, item.generation, item.format_id, query, scope, args | {"fts_revision": lexical_version}
+        )
+        hit = pages.get(key_hash, offset, limit)
+        if hit is not None:
+            return hit
+        reusable = pages.get(semantic_key, 0, 100)
+    with hybrid.search_guard():
+        if reusable is None:
+            semantic = _semantic(token, item, query, allowed, history)
+        else:
+            semantic = reusable.hits
+        keys = hybrid.fuse(lexical(), semantic)
+    verify(token)
+    if reusable is None:
+        pages.remember(semantic_key, semantic)
+    pages.remember(key_hash, keys)
+    return Window(keys[offset : offset + limit], len(keys))
+
+
+def _semantic(
+    token: Epoch, item: Manifest, query: str, allowed: Callable[[], Iterable[str]], history: bool
 ) -> list[str]:
-    """仅计算主库已授权的行，每个来源取所有片段中的最高分。"""
-    with hybrid.search_guard(), opened(directory(token.library), ready(token)) as reader:
+    with opened(directory(token.library), item) as reader:
         vector = hybrid.query_vector(query)
         top: dict[str, float] = {}
-        rows = _selected(reader, allowed, history)
+        rows = _selected(reader, allowed(), history)
         while batch := list(islice(rows, 2048)):
             check_cancellation()
             flat = b"".join(reader.row(slot) for _, slot in batch)
@@ -89,4 +127,4 @@ def indexed(
                 key = batch[idx][0]
                 top[key] = max(score, top.get(key, 0.0))
             top = dict(sorted(top.items(), key=lambda pair: (-pair[1], pair[0]))[:100])
-        return hybrid.fuse(lexical, list(top))
+        return list(top)

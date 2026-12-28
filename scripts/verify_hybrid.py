@@ -7,6 +7,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.analysis.history_search import search_archive
 from app.analysis.hybrid import SearchUnavailable, rank
 from app.analysis.interaction_index import refresh
 from app.analysis.knowledge import Scope, Statement, create_entry, decide, scope_for
@@ -56,6 +57,33 @@ def test_real_hybrid_endpoints(temp_db: None, tmp_path: Path) -> None:
     with cancellation_scope(lambda: True), pytest.raises(OperationCancelledError):
         rank("星河大赛", [], [])
     assert rank("星河大赛", [], []) == []
+
+
+def test_real_paging_isolated_per_actor_and_archive(temp_db: None, tmp_path: Path) -> None:
+    """实测不同用户、筛选及历史搜索的分页与一次性结果一致。"""
+    sid = _session(tmp_path, _room(), START, ["星河大赛开幕。", "星河大赛直播。", "星河大赛颁奖。"])
+    refresh(sid)
+    with get_session() as db:
+        for n in range(7):
+            scope = (
+                scope_for(db, "user", None, "other", initialize=True) if n == 6 else Scope(kind="global", key="global")
+            )
+            create_entry(db, scope, Statement(topic="星河大赛", body=f"第{n}届比赛。"), [], actor="other")
+    build_index()
+    with get_session() as db:
+        args = dict(query="星河大赛", hybrid=True)
+        first = search(db, "local-admin", limit=2, **args)
+        rest = search(db, "local-admin", limit=5, offset=2, **args)
+        assert first.total == rest.total == 6
+        assert len({r.entry for r in first.items + rest.items}) == 6
+        assert first.items + rest.items == search(db, "local-admin", **args).items
+        assert search(db, "other", **args).total == 7
+        assert search(db, "other", decision="confirmed", **args).total == 0
+        left = search_archive(db, session_id=sid, limit=1, **args)
+        right = search_archive(db, session_id=sid, limit=2, offset=1, **args)
+        assert left.total == right.total == 3
+        assert left.items + right.items == search_archive(db, session_id=sid, **args).items
+        assert search_archive(db, session_id=sid + 1, **args).total == 0
 
 
 def test_real_index_refresh_corruption_and_interrupted_publish(temp_db: None) -> None:

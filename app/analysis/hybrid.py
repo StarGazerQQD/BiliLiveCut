@@ -175,13 +175,13 @@ def installed() -> bool:
 
 
 @contextmanager
-def search_guard() -> Iterator[None]:
+def search_guard(*, exclusive: bool = True) -> Iterator[None]:
     """检索忙或模型损坏时保留显式错误，不跨模式降级。"""
     if not installed():
         raise SearchUnavailable("请先安装本地中文检索模型和依赖，或取消混合检索")
     from onnxruntime.capi.onnxruntime_pybind11_state import Fail, InvalidArgument, RuntimeException
 
-    if not _LOCK.acquire(blocking=False):
+    if exclusive and not _LOCK.acquire(blocking=False):
         raise SearchUnavailable("本地检索正在计算，请稍后重试")
     try:
         check_cancellation()
@@ -192,7 +192,8 @@ def search_guard() -> Iterator[None]:
     except (OSError, sqlite3.Error, ValueError, RuntimeError, Fail, InvalidArgument, RuntimeException) as exc:
         raise SearchUnavailable("本地混合检索失败，请检查模型和检索缓存") from exc
     finally:
-        _LOCK.release()
+        if exclusive:
+            _LOCK.release()
 
 
 def rank(query: str, documents: Iterable[tuple[str, str]], lexical: list[str]) -> list[str]:

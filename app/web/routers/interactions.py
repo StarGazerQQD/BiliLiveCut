@@ -85,6 +85,7 @@ class LocatedArchivePage(BaseModel):
 
 @router.get("/history/search")
 def find_history(
+    request: Request,
     q: str = Query("", max_length=200),
     hybrid: bool = False,
     session_id: int | None = Query(None, gt=0),
@@ -106,6 +107,7 @@ def find_history(
             page = search_archive(
                 db,
                 q,
+                actor=str(getattr(request.state, "auth_user", "local-admin")),
                 hybrid=hybrid,
                 session_id=session_id,
                 platform=platform,

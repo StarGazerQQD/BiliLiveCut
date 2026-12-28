@@ -41,6 +41,19 @@ def test_committed_revision_changes_epoch_rollback_does_not(temp_db: None) -> No
         verify(changed)
 
 
+def test_unrelated_comment_only_invalidates_shared_fts_rank(temp_db: None) -> None:
+    from app.db.entities import Danmaku
+    from app.db.search_epochs import lexical_revision
+
+    token = ensure_epoch()
+    with get_session() as db:
+        before = lexical_revision(db)
+        db.add(Danmaku(session_id=1, room_id=1, content="共享排名统计"))
+    with get_session() as db:
+        assert lexical_revision(db) != before
+        assert epoch(db) == token
+
+
 def test_trigger_loss_requires_fresh_epoch(temp_db: None) -> None:
     initial = ensure_epoch()
     with get_session() as db:

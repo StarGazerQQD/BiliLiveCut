@@ -9,9 +9,10 @@ from sqlalchemy import text
 from sqlmodel import Session
 
 from app.analysis import vector_search
-from app.analysis.hybrid import rank
+from app.analysis.hybrid import SearchUnavailable, rank
 from app.analysis.knowledge import REVISION, Category, Decision, Scope, Version, scope_for
 from app.db.schema import rebuild_knowledge_index
+from app.db.search_epochs import lexical_revision
 from app.db.session import search_connection
 
 
@@ -193,10 +194,23 @@ def search(
             args["q"] = query
             lexical_sql += """ AND f.doc_type='knowledge'
                                AND instr(blc_casefold(f.body), blc_casefold(:q)) ORDER BY s.key"""
-        literal = list(conn.execute(text(lexical_sql), args).scalars())
+
+        def literal() -> list[str]:
+            return list(conn.execute(text(lexical_sql), args).scalars())
+
         if token is not None:
-            allowed = conn.execute(text("SELECT s.key" + visible + " ORDER BY s.key"), args).scalars()
-            keys = vector_search.indexed(token, query, allowed, literal)
+            window = vector_search.indexed(
+                token,
+                query,
+                lambda: conn.execute(text("SELECT s.key" + visible + " ORDER BY s.key"), args).scalars(),
+                literal,
+                filters=lexical_sql,
+                lexical_version=lexical_revision(db) if len(query) >= 3 else None,
+                args=args,
+                offset=offset,
+                limit=limit,
+            )
+            hits, total = window
         else:
             documents = conn.execute(
                 text(
@@ -206,18 +220,21 @@ def search(
                 ),
                 args,
             )
-            keys = rank(query, ((key, topic + " " + body) for key, topic, body in documents), literal)
-        args["hits"] = json.dumps(keys[offset : offset + limit])
+            keys = rank(query, ((key, topic + " " + body) for key, topic, body in documents), literal())
+            hits, total = keys[offset : offset + limit], len(keys)
+        args["hits"] = json.dumps(hits)
         rows = conn.execute(
             text(
-                "SELECT s.value FROM json_each(:hits) h JOIN main.app_settings s ON s.key=h.value"
+                "SELECT s.value FROM json_each(:hits) h CROSS JOIN main.app_settings s ON s.key=h.value"
                 + filters
                 + " ORDER BY h.key"
             ),
             args,
         )
-        page = SearchPage(items=[Version.model_validate_json(r[0]) for r in rows], total=len(keys))
+        page = SearchPage(items=[Version.model_validate_json(r[0]) for r in rows], total=total)
         vector_search.verify(token)
+        if len(page.items) != len(hits):
+            raise SearchUnavailable("知识来源发生变化，请重新检索")
         return page
     if query:
         if len(query) >= 3:

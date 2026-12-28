@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from sqlmodel import Session
 
 _WATERMARK = "hybrid:source-epoch:v1"
+_LEXICAL = "hybrid:lexical-epoch:v1"
 _TABLES = (
     "app_settings",
     "interaction_events",
@@ -75,10 +76,31 @@ def _triggers() -> dict[str, str]:
                     f"UPDATE app_settings SET value=lower(hex(randomblob(16))), updated_at=CURRENT_TIMESTAMP "
                     f"WHERE key='{_WATERMARK}'; END"
                 )
+    # 共享 FTS5 的其他文档也会改变 BM25 统计，但无须重新生成知识和互动向量。
+    for table, fields in (
+        ("danmaku", "id,session_id,content,user"),
+        ("transcripts", "id,segment_id,final_text"),
+        ("raw_segments", "session_id,id"),
+    ):
+        for op in ("INSERT", "UPDATE", "DELETE"):
+            name = f"blc_search_v1_lexical_{table}_{op.lower()}"
+            command = f"UPDATE OF {fields}" if op == "UPDATE" else op
+            statements[name] = (
+                f"CREATE TRIGGER {name} AFTER {command} ON {table} BEGIN "
+                f"UPDATE app_settings SET value=lower(hex(randomblob(16))),updated_at=CURRENT_TIMESTAMP "
+                f"WHERE key='{_LEXICAL}'; END"
+            )
     return statements
 
 
 _EXPECTED = _triggers()
+
+
+def lexical_revision(db: Session) -> str | None:
+    """读取同一事务中影响词面排名的其他文档版本。"""
+    return (
+        db.connection().exec_driver_sql("SELECT value FROM app_settings WHERE key=?", (_LEXICAL,)).scalar_one_or_none()
+    )
 
 
 def _installed(db: Session) -> dict[str, str]:
@@ -98,7 +120,7 @@ def epoch(db: Session) -> Epoch | None:
         .exec_driver_sql("SELECT key,value FROM app_settings WHERE key IN (?,?)", (LIBRARY_ID_KEY, _WATERMARK))
         .all()
     )
-    if len(rows) != 2:
+    if len(rows) != 2 or not lexical_revision(db):
         return None
     try:
         revision = UUID(rows[_WATERMARK]).hex
@@ -129,7 +151,7 @@ def ensure_epoch() -> Epoch:
         conn.exec_driver_sql(
             "INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
-            (_WATERMARK, uuid4().hex),
+            [(_WATERMARK, uuid4().hex), (_LEXICAL, uuid4().hex)],
         )
         current = epoch(db)
         if not current:
