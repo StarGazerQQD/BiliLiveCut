@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from itertools import islice
 from typing import TYPE_CHECKING
 
@@ -12,13 +13,31 @@ from app.core.cancellation import check_cancellation
 from app.core.config import settings
 from app.db.search_epochs import Epoch, epoch
 from app.db.session import get_session
+from app.models.optional_assets import bge_directory, verify_bge
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
 
     from sqlmodel import Session
 
     from app.analysis.vector_store import Reader
+
+
+@contextmanager
+def watch_scan(active: bool) -> Iterator[Callable[[], None]]:
+    """未安装触发器的逐次扫描需在同一独立连接比较两次提交版本。"""
+    if not active or settings.hybrid_index_enabled:
+        yield check_cancellation
+        return
+    with get_session() as observer:
+        conn = observer.connection()
+        initial = conn.exec_driver_sql("PRAGMA data_version").scalar_one()
+
+        def verify_scan() -> None:
+            if conn.exec_driver_sql("PRAGMA data_version").scalar_one() != initial:
+                raise hybrid.SearchUnavailable("扫描期间媒体库已更新，请重新查询")
+
+        yield verify_scan
 
 
 def snapshot(db: Session) -> Epoch | None:
@@ -28,6 +47,7 @@ def snapshot(db: Session) -> Epoch | None:
     if not hybrid.installed():
         raise hybrid.SearchUnavailable("请先安装本地中文检索模型和依赖，或取消混合检索")
     with hybrid.search_guard():
+        verify_bge(bge_directory())
         token = epoch(db)
         ready(token)
     return token

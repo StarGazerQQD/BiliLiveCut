@@ -31,6 +31,7 @@ from app.analysis.knowledge_search import (
     vocabulary_uses,
 )
 from app.analysis.knowledge_sources import EvidenceView, LocalSource, capture
+from app.analysis.vector_search import watch_scan
 from app.db.session import get_session
 from app.plugins.live_source import SourceError
 from app.web.services.knowledge import resolve
@@ -95,14 +96,17 @@ def find_entries(
 ) -> SearchPage:
     """按证据类型、确认状态、有效时点及用户可见的范围查找。"""
     actor = _actor(request)
-    with get_session() as db:
+    active = hybrid and bool(q.strip()) and decision != "withdrawn"
+    with watch_scan(active) as check_scan, get_session() as db:
+        if active:
+            db.connection().exec_driver_sql("BEGIN")
         try:
             validate_query(q)
             selected = scope_for(db, scope, session_id, actor) if scope else None
         except (ValueError, SourceError) as exc:
             raise HTTPException(422, str(exc)) from exc
         try:
-            return search(
+            result = search(
                 db,
                 actor,
                 query=q,
@@ -115,6 +119,9 @@ def find_entries(
                 limit=limit,
                 offset=offset,
             )
+            if active:
+                check_scan()
+            return result
         except SearchUnavailable as exc:
             raise HTTPException(503, str(exc)) from exc
 

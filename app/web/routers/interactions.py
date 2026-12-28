@@ -19,6 +19,7 @@ from app.analysis.interaction_evidence import EventKind
 from app.analysis.interaction_graph import Edge, Relation, history, link, review, suggest
 from app.analysis.interaction_index import EventPage, IndexState, InvalidEventQuery, list_events, lookup, refresh
 from app.analysis.knowledge import KnowledgeConflict
+from app.analysis.vector_search import watch_scan
 from app.db.session import get_session
 from app.recording.source_location import SourceLocation
 from app.web.services.interactions import EventDetails, detail, endpoint
@@ -98,7 +99,8 @@ def find_history(
     limit: int = Query(30, ge=1, le=100),
 ) -> LocatedArchivePage:
     """按时间、主播、来源和已确认的互动关系检索原片。"""
-    with get_session() as db:
+    active = hybrid and bool(q.strip())
+    with watch_scan(active) as check_scan, get_session() as db:
         db.connection().exec_driver_sql("BEGIN")
         try:
             page = search_archive(
@@ -128,6 +130,8 @@ def find_history(
                             best = other
                 items.append(LocatedArchiveHit(hit=best.hit, sessions=item.sessions, location=best.location))
             page.verify_current()
+            if active:
+                check_scan()
             return LocatedArchivePage(
                 items=items,
                 total=page.total,

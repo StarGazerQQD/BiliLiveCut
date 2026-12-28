@@ -67,6 +67,14 @@ def _triggers() -> dict[str, str]:
                 f"UPDATE app_settings SET value=lower(hex(randomblob(16))), updated_at=CURRENT_TIMESTAMP "
                 f"WHERE key='{_WATERMARK}'; END"
             )
+            if table == "app_settings":
+                room_name = f"blc_search_v1_source_room_{operation.lower()}"
+                changes = " OR ".join(f"{ref}.key GLOB 'source_room:*'" for ref in refs)
+                statements[room_name] = (
+                    f"CREATE TRIGGER {room_name} AFTER {operation} ON app_settings WHEN {changes} BEGIN "
+                    f"UPDATE app_settings SET value=lower(hex(randomblob(16))), updated_at=CURRENT_TIMESTAMP "
+                    f"WHERE key='{_WATERMARK}'; END"
+                )
     return statements
 
 
@@ -92,7 +100,11 @@ def epoch(db: Session) -> Epoch | None:
     )
     if len(rows) != 2:
         return None
-    return Epoch(UUID(rows[LIBRARY_ID_KEY]).hex, UUID(rows[_WATERMARK]).hex)
+    try:
+        revision = UUID(rows[_WATERMARK]).hex
+    except ValueError:
+        return None
+    return Epoch(UUID(rows[LIBRARY_ID_KEY]).hex, revision)
 
 
 def ensure_epoch() -> Epoch:

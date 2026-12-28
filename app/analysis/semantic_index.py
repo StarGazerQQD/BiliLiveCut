@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 import sqlite3
-from contextlib import ExitStack, closing
+from contextlib import closing, nullcontext
 from functools import partial
 from itertools import islice
 from typing import TYPE_CHECKING, NamedTuple
@@ -13,10 +13,11 @@ from filelock import FileLock
 from sqlalchemy import text
 
 from app.analysis import hybrid
+from app.analysis.index_maintenance import collect, mark, reusable
 from app.analysis.interaction_index import CURRENT_AUDIO
 from app.analysis.knowledge import REVISION
 from app.analysis.source_history import REVISION_PREFIX
-from app.analysis.vector_store import Manifest, Writer, checked, current, directory, opened
+from app.analysis.vector_store import Manifest, Writer, checked, directory, opened
 from app.core.cancellation import check_cancellation
 from app.db.search_epochs import ensure_epoch, epoch
 from app.db.session import get_session
@@ -36,34 +37,53 @@ class Part(NamedTuple):
 
 
 def _parts() -> Generator[Part, None, None]:
-    with get_session() as db:
-        conn = db.connection()
-        rows = conn.execute(
-            text("""
+    # 取完一页即释放主库读事务，避免长时间推理阻碍 WAL 检查点。
+    after = ""
+    while True:
+        with get_session() as db:
+            rows = (
+                db.connection()
+                .execute(
+                    text("""
             SELECT s.key, json_array(json_extract(value,'$.scope.kind'),json_extract(value,'$.scope.key'),
                 json_extract(value,'$.statement.effective_from'),json_extract(value,'$.statement.effective_until')),
                 json_extract(value,'$.statement.topic') || ' ' || json_extract(value,'$.statement.body')
             FROM app_settings s WHERE s.key GLOB :prefix
             AND NOT EXISTS (SELECT 1 FROM app_settings n
                     WHERE n.key>s.key AND n.key<substr(s.key,1,length(s.key)-16)||'~')
-            AND json_extract(value,'$.decision')!='withdrawn' ORDER BY s.key"""),
-            {"prefix": REVISION + "*"},
-        )
+            AND s.key>:after AND json_extract(value,'$.decision')!='withdrawn' ORDER BY s.key LIMIT 2048"""),
+                    {"prefix": REVISION + "*", "after": after},
+                )
+                .all()
+            )
+        if not rows:
+            break
+        after = rows[-1][0]
         for key, scope, body in rows:
             for i, (_, chunk) in enumerate(hybrid._chunks([(key, body)])):
                 yield Part(key, scope, i, chunk)
-        events = conn.execute(
-            text(f"""
+    position = 0
+    while True:
+        with get_session() as db:
+            events = (
+                db.connection()
+                .execute(
+                    text(f"""
             WITH {CURRENT_AUDIO}
-            SELECT e.event_id,e.session_id,e.digest,e.actor,e.body_text
-              FROM interaction_members m JOIN interaction_events e
+            SELECT e.event_id,e.session_id,e.digest,e.actor,e.body_text,e.id
+              FROM interaction_events e CROSS JOIN interaction_members m
                 ON e.session_id=m.session_id AND e.event_id=m.event_id AND m.digest=e.digest
-             WHERE m.active=1 AND (e.kind!='speech' OR EXISTS (
+             WHERE e.id>:after AND m.active=1 AND (e.kind!='speech' OR EXISTS (
                 SELECT 1 FROM current_audio a WHERE a.sid=e.session_id AND a.rev=e.revision))
-             ORDER BY e.event_id,e.session_id"""),
-            {"revision_glob": REVISION_PREFIX + "*", "revisions": REVISION_PREFIX},
-        )
-        for eid, sid, digest, actor, body in events:
+             ORDER BY e.id LIMIT 2048"""),
+                    {"revision_glob": REVISION_PREFIX + "*", "revisions": REVISION_PREFIX, "after": position},
+                )
+                .all()
+            )
+        if not events:
+            break
+        position = events[-1][-1]
+        for eid, sid, digest, actor, body, _ in events:
             key = f"{eid}:{sid}:{digest}"
             for i, (_, chunk) in enumerate(hybrid._chunks([(key, (actor or "") + " " + (body or ""))])):
                 yield Part(key, str(sid), i, chunk)
@@ -132,22 +152,32 @@ def build_index() -> Manifest:
     token = ensure_epoch()
     root = directory(token.library)
     root.mkdir(exist_ok=True, parents=True)
-    with FileLock(str(checked(root, "writer.lock")), timeout=0), ExitStack() as stack:
-        last = current(root, token.library)
+    with FileLock(str(checked(root, "writer.lock")), timeout=0):
+        last = reusable(root, token.library)
+        pending_path = checked(root, "pending.json")
         if last and last.revision == token.revision:
+            pending_path.unlink(missing_ok=True)
+            collect(root, token.library, {last.generation})
             return last
-        old = stack.enter_context(opened(root, last)) if last else None
-        writer = Writer(root, token, old)
-        published = False
+        prior = reusable(root, token.library, pending=True) or last
+        keep = {item.generation for item in (last, prior) if item}
+        collect(root, token.library, keep)
         try:
-            _write(writer)
+            with opened(root, prior) if prior else nullcontext(None) as old:
+                writer = Writer(root, token, old)
+                mark(root, writer.generation, token.library)
+                _write(writer)
+            check_cancellation()
             with get_session() as db:
-                if epoch(db) != token:
-                    raise hybrid.SearchUnavailable("构建期间来源发生变化，等待重新索引")
-            result = writer.publish()
-            published = True
+                changed = epoch(db) != token
+            # 变更期间生成的分块只能按内容复用，绝不作为查询入口。
+            result = writer.publish(pending=changed)
+            keep = {result.generation}
+            if changed:
+                if last:
+                    keep.add(last.generation)
+                raise hybrid.SearchUnavailable("构建期间来源发生变化，等待重新索引")
+            pending_path.unlink(missing_ok=True)
             return result
         finally:
-            if not published:
-                for suffix in (".db", ".f32", ".tmp"):
-                    checked(root, writer.generation + suffix).unlink(missing_ok=True)
+            collect(root, token.library, keep)

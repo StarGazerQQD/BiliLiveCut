@@ -7,10 +7,12 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.analysis.hybrid import rank
+from app.analysis.hybrid import SearchUnavailable, rank
 from app.analysis.interaction_index import refresh
 from app.analysis.knowledge import Scope, Statement, create_entry, decide, scope_for
+from app.analysis.knowledge_search import search
 from app.analysis.semantic_index import build_index
+from app.analysis.vector_store import directory
 from app.core.cancellation import OperationCancelledError, cancellation_scope
 from app.db.session import get_session
 from app.web.routers.interactions import router as history
@@ -54,3 +56,41 @@ def test_real_hybrid_endpoints(temp_db: None, tmp_path: Path) -> None:
     with cancellation_scope(lambda: True), pytest.raises(OperationCancelledError):
         rank("星河大赛", [], [])
     assert rank("星河大赛", [], []) == []
+
+
+def test_real_index_refresh_corruption_and_interrupted_publish(temp_db: None) -> None:
+    """用事务在构建中变更来源，再查新旧权限及分块复用。"""
+    scope = Scope(kind="global", key="global")
+    with get_session() as db:
+        item = create_entry(db, scope, Statement(topic="甲", body="潮汐观测报告"), [], actor="local-admin")
+    first = build_index()
+    root = directory(first.library)
+    with get_session() as db:
+        decide(db, item.entry, 1, "correct", "local-admin", Statement(topic="甲", body="潮汐预测结果"))
+    changed = False
+
+    def change_during_build() -> bool:
+        nonlocal changed
+        if not changed and len(list(root.glob("*.f32"))) > 1:
+            changed = True
+            with get_session() as db:
+                create_entry(db, scope, Statement(topic="乙", body="风向研究结果"), [], actor="local-admin")
+        return False
+
+    with cancellation_scope(change_during_build), pytest.raises(SearchUnavailable, match="构建期间"):
+        build_index()
+    assert changed and (root / "pending.json").exists()
+    with get_session() as db, pytest.raises(SearchUnavailable):
+        search(db, "local-admin", query="结果", hybrid=True)
+    final = build_index()
+    assert final.count == 2 and final.encoded == 1
+    assert not (root / "pending.json").exists() and len(list(root.glob("*.f32"))) == 1
+    for suffix in (".f32", ".db"):
+        (root / (final.generation + suffix)).unlink()
+        with get_session() as db, pytest.raises(SearchUnavailable):
+            search(db, "local-admin", query="结果", hybrid=True)
+        final = build_index()
+        assert final.encoded == 2
+    with get_session() as db:
+        page = search(db, "local-admin", query="结果", hybrid=True)
+        assert page.total == 2 and {i.statement.body for i in page.items} == {"潮汐预测结果", "风向研究结果"}
