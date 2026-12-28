@@ -13,6 +13,7 @@ UNKNOWN_OUTPUT_TOKENS = 4_096
 DEFAULT_OUTPUT_TOKENS = 1_048_576
 _FRAME_PREFIX = "data:image/jpeg;base64,"
 _FRAME_INPUT_TOKENS = 1_536
+_OPENAI_ENDPOINT = "https://api.openai.com/v1"
 MODEL_CAPACITIES = (
     ModelCapacity(
         id="deepseek",
@@ -38,8 +39,9 @@ MODEL_CAPACITIES = (
     ),
     ModelCapacity(
         id="openai-gpt-4o",
-        base_urls=("https://api.openai.com/v1",),
+        base_urls=(_OPENAI_ENDPOINT,),
         models=("gpt-4o",),
+        output_parameter="max_completion_tokens",
         context_window_tokens=128_000,
         max_output_tokens=16_384,
         sources=("https://developers.openai.com/api/docs/models/gpt-4o",),
@@ -192,14 +194,26 @@ class ModelCapacityError(ValueError):
     """完整请求按保守估算已超出所选模型或管理员容量限制。"""
 
 
-def model_capacity(base_url: str, model: str) -> ModelCapacity | None:
-    """仅匹配原厂 HTTPS 端点与精确型号，不向代理或近似域名继承能力。"""
+def _official_endpoint(base_url: str) -> str | None:
     parts = urlsplit(base_url)
-    if parts.scheme != "https" or parts.username or parts.password or parts.query or parts.fragment:
+    if (
+        parts.scheme != "https"
+        or parts.username is not None
+        or parts.password is not None
+        or parts.query
+        or parts.fragment
+    ):
         return None
     if parts.port not in {None, 443}:
         return None
-    endpoint = f"https://{parts.hostname}{parts.path.rstrip('/')}"
+    return f"https://{parts.hostname}{parts.path.rstrip('/')}"
+
+
+def model_capacity(base_url: str, model: str) -> ModelCapacity | None:
+    """仅匹配原厂 HTTPS 端点与精确型号，不向代理或近似域名继承能力。"""
+    endpoint = _official_endpoint(base_url)
+    if endpoint is None:
+        return None
     return next((item for item in MODEL_CAPACITIES if endpoint in item.base_urls and model in item.models), None)
 
 
@@ -277,5 +291,7 @@ def output_budget(
 
 def output_arguments(route: CapacityRoute, tokens: int) -> dict[str, int]:
     """只发送所选型号正式支持的一个输出额度参数。"""
+    if _official_endpoint(route.base_url) == _OPENAI_ENDPOINT:
+        return {"max_completion_tokens": tokens}
     profile = model_capacity(route.base_url, route.model)
     return {profile.output_parameter if profile else "max_tokens": tokens}

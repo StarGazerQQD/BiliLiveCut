@@ -1275,7 +1275,9 @@ def test_truncated_output_repair_asks_for_concise_complete_json(temp_db: None, t
     [
         ("https://api.deepseek.com", "deepseek-flash", "max_tokens", 393216),
         ("https://api.deepseek.com/v1", "deepseek-v4-pro", "max_tokens", 393216),
-        ("https://api.openai.com/v1", "gpt-4o", "max_tokens", 16384),
+        ("https://api.openai.com/v1", "gpt-4o", "max_completion_tokens", 16384),
+        ("https://api.openai.com/v1", "gpt-6.2-sol", "max_completion_tokens", 4096),
+        ("https://gateway.invalid/v1", "gpt-6.2-sol", "max_tokens", 4096),
         ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-max", "max_tokens", 8192),
         ("https://gateway.invalid/v1", "gpt-4o", "max_tokens", 4096),
         ("https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3.2", "max_tokens", 4096),
@@ -1297,6 +1299,19 @@ def test_actual_sdk_sends_only_the_effective_output_parameter(
     body = json.loads(requests[0].content)
     assert body[parameter] == expected
     assert ("max_tokens" in body) != ("max_completion_tokens" in body)
+
+
+def test_openai_text_and_structured_requests_use_one_completion_budget(temp_db: None, transport: Transport) -> None:
+    config = catalog(base_url="https://api.openai.com/v1")
+    config.routes[0].model = "gpt-6.2-sol"
+    save_model_configuration(config)
+    requests = transport([(200, response("文本结果")), (200, response())])
+    assert llm.call_text("整理原文") == "文本结果"
+    assert call(llm.new_editorial_budget()).error is None
+    assert len(requests) == 2
+    for request in requests:
+        body = json.loads(request.content)
+        assert body["max_completion_tokens"] == 512 and "max_tokens" not in body
 
 
 @pytest.mark.parametrize(("limit", "expected"), [(None, 4096), (512, 512), (65536, 65536)])
