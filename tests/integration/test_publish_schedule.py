@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -74,6 +75,50 @@ def test_admin_schedule_cannot_send_early_or_after_cancel_or_revocation(
     with get_session() as db:
         task = db.get(UploadTask, tid)
         assert task and task.attempts == 0 and task.status == "failed_permanent"
+
+
+@pytest.mark.parametrize("action", ["manual", "biliup"])
+def test_cancelled_slot_allows_new_explicit_submission_without_replaying_schedule(
+    review_client: TestClient, pcm_wav: Path, monkeypatch: MonkeyPatch, tmp_path: Path, action: str
+) -> None:
+    from app.publishing import journal, uploader
+
+    calls: list[list[str]] = []
+
+    def upload(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, b"BV12345678901", b"")
+
+    monkeypatch.setattr(journal, "_JOURNAL_DIR", tmp_path / "journal")
+    monkeypatch.setattr(uploader, "run_cancellable", upload)
+    monkeypatch.setattr(uploader.settings, "biliup_upload_cmd", 'biliup upload "{file}"')
+    cid = _clip(pcm_wav, monkeypatch)
+    at = datetime.now(UTC) + timedelta(hours=1)
+    (tid,) = scheduler.schedule(
+        scheduler.PublishPlan(clips=[cid], targets=["biliup"], times=[at], confirm=True), "admin"
+    )
+    scheduler.cancel(tid)
+    assert uploader.enqueue_and_upload(cid).status == "cancelled"
+    assert process_upload_task(tid, explicit_retry=True).status == "cancelled"
+    assert not calls
+    if action == "manual":
+        result = review_client.post(
+            f"/api/clips/{cid}/confirm-manual-upload", auth=ADMIN, params={"submission_id": "BV12345678901"}
+        )
+        assert result.status_code == 200, result.text
+        with get_session() as db:
+            assert db.get_one(UploadTask, tid).status == "cancelled"
+            receipt = db.exec(select(UploadTask).where(UploadTask.uploader == "manual")).one()
+            assert receipt.remote_id == "BV12345678901"
+    else:
+        result_task = uploader.enqueue_and_upload(cid, new_submission=True)
+        assert result_task.id == tid and result_task.status == "success" and result_task.scheduled_at is None
+        assert result_task.publish_generation == 1 and result_task.remote_id == "BV12345678901"
+        assert uploader.enqueue_and_upload(cid, new_submission=True).status == "success"
+    monkeypatch.setattr(scheduler, "utcnow", lambda: at + timedelta(seconds=1))
+    assert scheduler.next_due() is None
+    scheduler.dispatch_due(tid)
+    assert len(calls) == int(action == "biliup")
 
 
 @pytest.mark.asyncio

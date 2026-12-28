@@ -142,7 +142,7 @@ def _upload_clip(context: JobContext, payload: dict[str, Any]) -> dict[str, Any]
 
     context.report(10, "正在执行上传预检")
     context.check_cancelled()
-    task = enqueue_and_upload(int(payload["clip_id"]), job_attempt=context.token)
+    task = enqueue_and_upload(int(payload["clip_id"]), job_attempt=context.token, new_submission=True)
     context.check_cancelled()
     if task.status not in {UploadStatus.SUCCESS, UploadStatus.MANUAL_EXPORT_READY}:
         raise RuntimeError(

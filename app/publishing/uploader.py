@@ -447,8 +447,8 @@ def _upload_view(db: Session, task: UploadTask) -> UploadTask:
     return task
 
 
-def _resume_skipped_upload(task_id: int) -> UploadTask:
-    """重新预检确定尚未发送的跳过任务，以写锁和条件更新防止重复领取。"""
+def _resume_skipped_upload(task_id: int, *, cancelled_slot: UploadTask | None = None) -> UploadTask:
+    """重新预检跳过任务。仅明确的新投稿可复用同一代次已取消的预约。"""
     import json
 
     from sqlalchemy import text
@@ -464,8 +464,31 @@ def _resume_skipped_upload(task_id: int) -> UploadTask:
         task = db.get(UploadTask, task_id)
         if task is None:
             raise ValueError(f"上传任务不存在: id={task_id}")
-        if task.status != UploadStatus.SKIPPED or task.claimed_by or task.remote_id:
+        cancelled = (
+            cancelled_slot is not None
+            and task.status == "cancelled"
+            and task.scheduled_at is not None
+            and task.uploader == "biliup"
+            and task.publish_generation == cancelled_slot.publish_generation
+            and task.updated_at == cancelled_slot.updated_at
+        )
+        if (task.status != UploadStatus.SKIPPED and not cancelled) or task.claimed_by or task.remote_id:
             return _upload_view(db, task)
+        if cancelled:
+            from app.pipeline.rejection import publication_protected
+            from app.publishing.journal import read_pending_entries
+
+            clip = db.get(FinalClip, task.clip_id)
+            if (
+                clip is None
+                or clip.status in {ClipStatus.PUBLISHED, ClipStatus.REJECTED}
+                or publication_protected(db, clip)
+            ):
+                return task
+            if any(
+                e.get("clip_id") == task.clip_id or e.get("upload_task_id") == task.id for e in read_pending_entries()
+            ):
+                return task
         blocked = db.exec(
             select(UploadAttempt.id).where(
                 UploadAttempt.clip_id == task.clip_id,
@@ -479,7 +502,11 @@ def _resume_skipped_upload(task_id: int) -> UploadTask:
         task.last_error = None if pre.ok else ";".join(pre.reasons)
         db.add(task)
         db.flush()
-        if pre.ok:
+        if pre.ok and cancelled:
+            task.scheduled_at = None
+            task.status = UploadStatus.QUEUED
+            task.updated_at = utcnow()
+        elif pre.ok:
             db.exec(
                 text(
                     "UPDATE upload_tasks SET status='queued' WHERE id=:id AND status='skipped' "
@@ -595,13 +622,17 @@ def process_upload_task(
 
 
 @configured_task
-def enqueue_and_upload(clip_id: int, *, job_attempt: JobAttempt | None = None) -> UploadTask:
+def enqueue_and_upload(
+    clip_id: int, *, job_attempt: JobAttempt | None = None, new_submission: bool = False
+) -> UploadTask:
     """入队并立即执行上传(便于自动链路与 CLI 复用)。
 
     :param clip_id: 成品切片 id。
     :returns: 上传任务。
     """
     task = enqueue_upload(clip_id)
+    if new_submission and task.id is not None and task.status == "cancelled":
+        task = _resume_skipped_upload(task.id, cancelled_slot=task)
     if task.id is not None and (task.status == UploadStatus.QUEUED or job_attempt is not None):
         return process_upload_task(task.id, job_attempt=job_attempt)
     return task

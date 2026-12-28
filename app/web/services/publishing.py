@@ -60,6 +60,9 @@ def manual_confirmation_records(
     """持有发布写锁时核对上传任务、平台回执与待确认的投稿代次。"""
     uploads = list(db.exec(select(UploadTask).where(UploadTask.clip_id == clip_id)))
     targets = {u.id: u for u in uploads if u.id is not None}
+    uploads = [
+        u for u in uploads if not (u.scheduled_at and u.status == "cancelled" and not u.remote_id and not u.claimed_by)
+    ]
     if any(u.scheduled_at is not None for u in uploads):
         selected = [
             u for u in uploads if u.uploader == platform and u.scheduled_at and u.status in UNCERTAIN_UPLOAD_STATUSES
@@ -91,6 +94,10 @@ def manual_confirmation_records(
         owner = targets.get(attempt.upload_task_id)
         if owner is None or attempt.clip_id != clip_id:
             raise ClipConflict("投稿尝试与成片不匹配，请核对上传记录")
+        if owner.status == "cancelled" and (
+            attempt.status in UNCERTAIN_UPLOAD_STATUSES or attempt.status == UploadStatus.SUCCESS
+        ):
+            raise ClipConflict("取消的预约仍有待核对的回执")
         if attempt.status in UNCERTAIN_UPLOAD_STATUSES:
             if owner.publish_generation != attempt.publish_generation:
                 raise ClipConflict("历史投稿尝试尚未核对")
