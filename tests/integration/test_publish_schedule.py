@@ -76,9 +76,9 @@ def test_admin_schedule_cannot_send_early_or_after_cancel_or_revocation(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("unknown", [True, False])
+@pytest.mark.parametrize("unknown", ["youtube_shorts", "", "douyin"])
 async def test_two_enabled_upload_plugins_get_independent_receipts(
-    temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch, unknown: bool
+    temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch, unknown: str
 ) -> None:
     cid = await asyncio.to_thread(_clip, pcm_wav, monkeypatch)
     root = tmp_path / "plugins"
@@ -106,7 +106,7 @@ from app.publishing.uploader import Uploader, UploadResult
 class Plugin(BasePlugin, Uploader):
     name = '{name}'
     def upload(self, clip):
-        if {unknown} and self.name=="youtube_shorts":
+        if self.name=={unknown!r}:
             return UploadResult(False,'remote_result_unknown',request_may_have_been_sent=True)
         return UploadResult(True, 'success', self.name + str(clip['id']))
 """,
@@ -120,6 +120,32 @@ class Plugin(BasePlugin, Uploader):
         request = scheduler.PublishPlan(clips=[cid], targets=["douyin", "youtube_shorts"], times=[due], confirm=True)
         ids = await asyncio.to_thread(scheduler.schedule, request, "admin")
         monkeypatch.setattr(scheduler, "utcnow", lambda: due + timedelta(seconds=1))
+        if unknown == "douyin":
+            await asyncio.to_thread(scheduler.dispatch_due, ids[0])
+            with get_session() as db:
+                clip = db.get_one(FinalClip, cid)
+                independent = FinalClip(candidate_id=clip.candidate_id, file_path=str(pcm_wav), title="独立成片")
+                db.add(independent)
+                db.flush()
+                other = UploadTask(
+                    clip_id=independent.id,
+                    status="scheduled",
+                    uploader="youtube_shorts",
+                    scheduled_at=due + timedelta(seconds=1),
+                )
+                db.add(other)
+                db.flush()
+                other_id = other.id
+            assert other_id and scheduler.next_due() == other_id
+            await asyncio.to_thread(scheduler.dispatch_due, ids[1])
+            with get_session() as db:
+                assert db.get_one(UploadTask, ids[1]).attempts == 0
+            monkeypatch.setattr(scheduler, "utcnow", lambda: due + timedelta(minutes=15))
+            assert scheduler.next_due() == ids[1]
+            await asyncio.to_thread(scheduler.dispatch_due, ids[1])
+            with get_session() as db:
+                assert db.get_one(UploadTask, ids[1]).status == "failed_permanent"
+            return
         for tid in ids:
             assert scheduler.next_due() == tid
             await asyncio.to_thread(scheduler.dispatch_due, tid)

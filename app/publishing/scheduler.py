@@ -34,7 +34,7 @@ from app.pipeline.task_context import load_task_context
 from app.plugins import manager
 from app.publishing.execution import UploadFile, active_upload
 from app.publishing.journal import read_pending_entries
-from app.publishing.state_machine import begin_publish_write_transaction
+from app.publishing.state_machine import BLOCKING_ATTEMPT_STATUSES, begin_publish_write_transaction
 from app.publishing.uploader import BiliupUploader, precheck_clip
 
 
@@ -229,11 +229,24 @@ def cancel(task_id: int) -> None:
 
 
 def next_due() -> int | None:
-    """按 UTC 到期顺序选择，领取时重新检查。"""
+    """先跳过同片仍有在途或待核对尝试的预约，过期后仍领取以登记超时。"""
+    now = utcnow()
+    blocked = (
+        select(UploadAttempt.id)
+        .where(
+            UploadAttempt.clip_id == UploadTask.clip_id,
+            UploadAttempt.status.in_(sorted(BLOCKING_ATTEMPT_STATUSES - {"success"})),
+        )
+        .exists()
+    )
     with get_session() as db:
         return db.exec(
             select(UploadTask.id)
-            .where(UploadTask.status == "scheduled", UploadTask.scheduled_at <= utcnow())
+            .where(
+                UploadTask.status == "scheduled",
+                UploadTask.scheduled_at <= now,
+                (~blocked) | (UploadTask.scheduled_at <= now - timedelta(minutes=15)),
+            )
             .order_by(UploadTask.scheduled_at, UploadTask.id)
         ).first()
 
