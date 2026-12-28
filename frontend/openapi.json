@@ -5758,6 +5758,10 @@
             "title": "Errors",
             "type": "object"
           },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
           "false_positive_rate": {
             "anyOf": [
               {
@@ -5791,6 +5795,18 @@
               }
             ],
             "title": "Recall"
+          },
+          "unavailable": {
+            "title": "Unavailable",
+            "type": "integer"
+          },
+          "unconfirmed": {
+            "title": "Unconfirmed",
+            "type": "integer"
+          },
+          "unevaluated": {
+            "title": "Unevaluated",
+            "type": "integer"
           }
         },
         "required": [
@@ -5799,6 +5815,10 @@
           "matches",
           "false_positives",
           "missing",
+          "unavailable",
+          "unevaluated",
+          "unconfirmed",
+          "failed",
           "errors",
           "curve"
         ],

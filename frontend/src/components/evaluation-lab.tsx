@@ -37,6 +37,10 @@ function Results({ report }: { report: Schemas["LabReport"] }) {
               {i === 0 ? "A" : "B"} 组 · 缺少判断 {group.missing} 条
             </h4>
             <p>
+              缺少输入 {group.unavailable}，未评测 {group.unevaluated}
+              ，请求中或结果未确认 {group.unconfirmed}，失败 {group.failed}
+            </p>
+            <p>
               IoU 召回率 {pct(group.recall)}（匹配 {group.matches}）
             </p>
             <p>

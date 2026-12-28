@@ -5681,6 +5681,8 @@ export interface components {
             errors: {
                 [key: string]: string;
             };
+            /** Failed */
+            failed: number;
             /** False Positive Rate */
             false_positive_rate: number | null;
             /** False Positives */
@@ -5691,6 +5693,12 @@ export interface components {
             missing: number;
             /** Recall */
             recall: number | null;
+            /** Unavailable */
+            unavailable: number;
+            /** Unconfirmed */
+            unconfirmed: number;
+            /** Unevaluated */
+            unevaluated: number;
         };
         /**
          * LabReport

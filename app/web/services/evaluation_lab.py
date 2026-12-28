@@ -31,6 +31,7 @@ from app.db.entities import (
 from app.db.session import get_session
 
 Digest = Annotated[str, Field(pattern="^[a-f0-9]{64}$")]
+_UNCONFIRMED = "请求中或结果未确认"
 
 
 class Sample(BaseModel):
@@ -139,6 +140,10 @@ class LabMetrics(BaseModel):
     matches: int
     false_positives: int
     missing: int
+    unavailable: int
+    unevaluated: int
+    unconfirmed: int
+    failed: int
     errors: dict[str, str]
     curve: list[CostPoint]
 
@@ -312,7 +317,7 @@ def run_step(sid: int, step: LabStep) -> StepResult:
         db.add(
             AppSetting(
                 key=key,
-                value=Prediction(tokens=None, usd=None, selected=None, error="请求中或结果未确认").model_dump_json(),
+                value=Prediction(tokens=None, usd=None, selected=None, error=_UNCONFIRMED).model_dump_json(),
             )
         )
     execution = judge_editorial(
@@ -365,7 +370,7 @@ def compare(sid: int, request: LabComparison) -> LabReport:
     truth = [s.truth for s in common if s.positive]
     negatives = len(common) - len(truth)
 
-    def metrics(arm: dict[str, Prediction]) -> LabMetrics:
+    def metrics(arm: dict[str, Prediction], spec: LabArm) -> LabMetrics:
         selected = [s for s in common if arm[s.key].selected]
         matches = len(
             match_intervals([arm[s.key].bounds or s.bounds for s in selected if s.positive], truth, request.iou)
@@ -374,10 +379,20 @@ def compare(sid: int, request: LabComparison) -> LabReport:
         curve: list[CostPoint] = []
         tokens: int | None = 0
         usd: float | None = 0
+        unavailable = unevaluated = unconfirmed = failed = 0
         for s in samples:
             value = arm.get(s.key)
             if value is None:
+                if spec.route and s.evidence:
+                    unevaluated += 1
+                else:
+                    unavailable += 1
                 continue
+            if value.selected is None:
+                if value.error == _UNCONFIRMED:
+                    unconfirmed += 1
+                else:
+                    failed += 1
             tokens = tokens + value.tokens if tokens is not None and value.tokens is not None else None
             usd = usd + value.usd if usd is not None and value.usd is not None else None
             curve.append(CostPoint(tokens=tokens, usd=usd))
@@ -386,11 +401,19 @@ def compare(sid: int, request: LabComparison) -> LabReport:
             recall=matches / len(truth) if truth else None,
             false_positives=false,
             false_positive_rate=false / negatives if negatives else None,
-            missing=len(samples) - sum(v.selected is not None for v in arm.values()),
+            missing=unavailable + unevaluated + unconfirmed + failed,
+            unavailable=unavailable,
+            unevaluated=unevaluated,
+            unconfirmed=unconfirmed,
+            failed=failed,
             errors={k: v.error for k, v in arm.items() if v.error},
             curve=curve,
         )
 
     return LabReport(
-        common=len(common), positives=len(truth), negatives=negatives, left=metrics(left), right=metrics(right)
+        common=len(common),
+        positives=len(truth),
+        negatives=negatives,
+        left=metrics(left, request.left),
+        right=metrics(right, request.right),
     )

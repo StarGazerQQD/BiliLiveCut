@@ -11,6 +11,9 @@ from app.analysis.editorial_samples import assign
 from app.db.entities import HighlightCandidate, HighlightEvent, RawSegment, ReviewStatus
 from app.db.session import get_session
 from app.pipeline.workers.analyze import score_hotspot_event
+from app.web.services.evaluation_lab import LabComparison, LabReport
+from app.web.services.evaluation_lab import compare as compare_lab
+from tests.editorial_fixtures import install_editorial_service
 from tests.integration.test_review_workflow import review_client as review_client
 from tests.unit.test_editorial_review import _seed, _service
 
@@ -58,6 +61,19 @@ def test_lab_freezes_only_human_labels_and_never_applies_experiments(
     sent = _service(monkeypatch, "reject")
     route = state["routes"][0]["id"]
     replay = {"version": version["id"], "route": route, "confirm": True}
+    before = review_client.post(
+        path + "/compare",
+        json=compare
+        | {
+            "left": {"rules": {"weights": state["weights"] | {"volume": 0, "danmaku": 0}}},
+            "right": {"route": route},
+        },
+        auth=ADMIN,
+    ).json()
+    assert before["common"] == 0
+    assert before["left"]["missing"] == before["left"]["unavailable"] == 1
+    assert before["right"]["missing"] == before["right"]["unevaluated"] == 1
+    assert before["right"]["curve"] == []
     assert review_client.post(path + "/step", json=replay | {"route": "0" * 64}, auth=ADMIN).status_code == 409
     assert not sent
     result = review_client.post(path + "/step", json=replay, auth=ADMIN)
@@ -68,6 +84,7 @@ def test_lab_freezes_only_human_labels_and_never_applies_experiments(
     compare["right"] = {"route": route}
     metrics = review_client.post(path + "/compare", json=compare, auth=ADMIN).json()
     assert metrics["right"]["recall"] == 0 and metrics["common"] == 1
+    assert metrics["right"]["missing"] == metrics["right"]["unevaluated"] == 0
     with get_session() as db:
         event = db.get(HighlightEvent, event.id)
         assert event and event.review_status == ReviewStatus.APPROVED_SOLO
@@ -75,6 +92,43 @@ def test_lab_freezes_only_human_labels_and_never_applies_experiments(
     assert len(review_client.post(path, auth=ADMIN).json()["versions"]) == 2
     assert review_client.post(path + "/compare", json=compare, auth=ADMIN).json() == metrics
     assert len(sent) == 1
+
+
+def test_lab_separates_inflight_and_failed_predictions_from_negatives(
+    review_client: TestClient, pcm_wav: Path, monkeypatch: MonkeyPatch
+) -> None:
+    hid, _ = _seed(pcm_wav)
+    _service(monkeypatch, "recommend")
+    candidate = score_hotspot_event(hid)
+    assert candidate and candidate.session_id is not None
+    sid = candidate.session_id
+    with get_session() as db:
+        event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate.id)).one()
+        event.review_status = ReviewStatus.REJECTED
+        event.review_by = "manual"
+    path = f"/api/sessions/{sid}/evaluation-lab"
+    state = review_client.post(path, auth=ADMIN).json()
+    version = state["versions"][0]["id"]
+    route = state["routes"][0]["id"]
+    comparison = {"version": version, "left": {"route": route}, "right": {"route": route}}
+    pending: list[LabReport] = []
+
+    def unavailable(prompt: str, *, max_tokens: int) -> None:
+        pending.append(compare_lab(sid, LabComparison.model_validate(comparison)))
+
+    sent = install_editorial_service(monkeypatch, unavailable)
+    step = {"version": version, "route": route, "confirm": True}
+    result = review_client.post(path + "/step", json=step, auth=ADMIN)
+    assert result.status_code == 200 and result.json()["error"]
+    assert pending and all(p.left.unconfirmed == p.left.missing == 1 and p.left.failed == 0 for p in pending)
+    count = len(sent)
+    assert review_client.post(path + "/step", json=step, auth=ADMIN).json()["remaining"] == 0
+    after = review_client.post(path + "/compare", json=comparison, auth=ADMIN).json()
+    assert len(sent) == count
+    assert after["common"] == after["negatives"] == 0 and after["left"]["false_positive_rate"] is None
+    assert after["left"]["failed"] == after["left"]["missing"] == 1
+    assert after["left"]["unconfirmed"] == after["left"]["unevaluated"] == after["left"]["unavailable"] == 0
+    assert after["left"]["curve"] == [{"tokens": None, "usd": None}]
 
 
 def test_lab_protects_holdout(review_client: TestClient, pcm_wav: Path) -> None:
