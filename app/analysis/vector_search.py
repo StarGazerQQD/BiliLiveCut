@@ -116,15 +116,19 @@ def _semantic(
 ) -> list[str]:
     with opened(directory(token.library), item) as reader:
         vector = hybrid.query_vector(query)
-        top: dict[str, float] = {}
-        rows = _selected(reader, allowed(), history)
-        while batch := list(islice(rows, 2048)):
-            check_cancellation()
-            flat = b"".join(reader.row(slot) for _, slot in batch)
-            for idx, score in embedding_topk(vector, flat, len(batch)):
-                if score < 0.50:
-                    break
-                key = batch[idx][0]
-                top[key] = max(score, top.get(key, 0.0))
-            top = dict(sorted(top.items(), key=lambda pair: (-pair[1], pair[0]))[:100])
-        return list(top)
+        return exact_sources(vector, _selected(reader, allowed(), history), reader.row)
+
+
+def exact_sources(vector: bytes, rows: Iterator[tuple[str, int]], read: Callable[[int], bytes]) -> list[str]:
+    """精排授权片段并按原始来源取最大分，评测与正式查询共享同一规则。"""
+    top: dict[str, float] = {}
+    while batch := list(islice(rows, 2048)):
+        check_cancellation()
+        flat = b"".join(read(slot) for _, slot in batch)
+        for idx, score in embedding_topk(vector, flat, len(batch)):
+            if score < 0.50:
+                break
+            key = batch[idx][0]
+            top[key] = max(score, top.get(key, 0.0))
+        top = dict(sorted(top.items(), key=lambda pair: (-pair[1], pair[0]))[:100])
+    return list(top)
