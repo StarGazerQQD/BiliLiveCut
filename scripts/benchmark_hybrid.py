@@ -52,13 +52,14 @@ def _seed(rows: int, visible: int) -> None:
 
 def _profile(profile: cProfile.Profile) -> dict[str, tuple[int, float]]:
     result = {}
-    names = {"_encode", "_vectors", "_chunks", "_semantic", "embedding_topk", "fuse", "search"}
+    names = {"_encode", "_vectors", "_chunks", "_semantic", "embedding_topk", "fuse", "search", "indexed", "_selected"}
     for row in profile.getstats():
         code = row.code
         if (
             not isinstance(code, str)
             and code.co_name in names
-            and Path(code.co_filename).stem in {"knowledge_search", "hybrid", "dispatcher", "speedups_round2"}
+            and Path(code.co_filename).stem
+            in {"knowledge_search", "hybrid", "dispatcher", "speedups_round2", "vector_search"}
         ):
             result[f"{Path(code.co_filename).stem}.{code.co_name}"] = (row.callcount, round(row.totaltime, 4))
     return result
@@ -125,6 +126,27 @@ def run(root: Path, args: argparse.Namespace) -> None:
             flush=True,
         )
         _seed(args.rows, args.visible)
+        if not args.legacy:
+            from app.analysis.semantic_index import build_index
+            from app.analysis.vector_store import directory
+
+            start = time.perf_counter()
+            item = build_index()
+            if build_index() != item:
+                raise AssertionError("无修改却重新生成了索引")
+            size = sum(f.stat().st_size for f in directory(item.library).iterdir())
+            print(
+                json.dumps(
+                    dict(
+                        build_s=round(time.perf_counter() - start, 4),
+                        vectors=item.count,
+                        encoded=item.encoded,
+                        index_bytes=size,
+                        **peak,
+                    )
+                ),
+                flush=True,
+            )
         app = FastAPI()
         app.include_router(router, prefix="/api")
         cache = root / "storage/search-cache/bge-v1.sqlite3"
@@ -198,6 +220,7 @@ def main() -> None:
     parser.add_argument("--query", default="星河大赛")
     parser.add_argument("--deep", action="store_true")
     parser.add_argument("--profile", action="store_true")
+    parser.add_argument("--legacy", action="store_true")
     args = parser.parse_args()
     if not 1 <= args.rows <= 1_000_000 or args.repeats < 1:
         parser.error("请使用 1 到 1000000 条样本和正数轮次")
@@ -207,6 +230,7 @@ def main() -> None:
             DATABASE_URL=f"sqlite:///{root.as_posix()}/bench.db",
             STORAGE_ROOT=str(root / "storage"),
             BLC_APP_ROOT=str(root),
+            HYBRID_INDEX_ENABLED="false" if args.legacy else "true",
             ASR_NO_MODEL_DOWNLOAD="1",
         )
         run(root, args)

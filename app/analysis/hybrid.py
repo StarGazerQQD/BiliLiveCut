@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from collections.abc import Iterable, Iterator
-from contextlib import closing
+from contextlib import closing, contextmanager
 from functools import lru_cache
 from importlib.util import find_spec
 from threading import Lock
@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from app.models.optional_assets import Stamp
 
 _LOCK = Lock()
+_INFERENCE = Lock()
 _TOP = 100
 _SIZE = 512 * 4
 
@@ -49,6 +50,21 @@ def _engine(root: Path, identity: tuple[Stamp, ...], threads: int) -> tuple[Toke
     if tuple(stamp(root / name) for name in BGE_FILES) != identity:
         raise ValueError("加载时检索模型发生变化")
     return tokenizer, model
+
+
+def local_engine() -> tuple[Tokenizer, ort.InferenceSession]:
+    """后台与前台共用同一版本的已校验模型。"""
+    root = bge_directory()
+    with _INFERENCE:
+        return _engine(root, tuple(stamp(root / name) for name in BGE_FILES), governed_onnx_threads(max_threads=2))
+
+
+def encode(engine: tuple[Tokenizer, ort.InferenceSession], texts: list[str]) -> list[bytes]:
+    """串行化单批推理，不在建库期间持续持有查询锁。"""
+    with _INFERENCE:
+        result = _encode(engine, texts)
+    check_cancellation()
+    return result
 
 
 def _encode(engine: tuple[Tokenizer, ort.InferenceSession], texts: list[str]) -> list[bytes]:
@@ -101,7 +117,7 @@ def _vectors(cache: sqlite3.Connection, engine: tuple[Tokenizer, ort.InferenceSe
     pending = list(missing)
     for i in range(0, len(pending), 8):
         subset = pending[i : i + 8]
-        vectors = _encode(engine, [missing[k] for k in subset])
+        vectors = encode(engine, [missing[k] for k in subset])
         pairs = list(zip(subset, vectors, strict=True))
         with cache:
             cache.executemany("INSERT OR REPLACE INTO vectors(digest,vec) VALUES (?,?)", pairs)
@@ -109,10 +125,14 @@ def _vectors(cache: sqlite3.Connection, engine: tuple[Tokenizer, ort.InferenceSe
     return b"".join(values[k] for k in keys)
 
 
+def query_vector(query: str) -> bytes:
+    """本地查询前缀固定，文档侧不添加。"""
+    return encode(local_engine(), ["为这个句子生成表示以用于检索相关文章：" + query])[0]
+
+
 def _semantic(query: str, documents: Iterable[tuple[str, str]]) -> list[str]:
-    root = bge_directory()
-    engine = _engine(root, tuple(stamp(root / name) for name in BGE_FILES), governed_onnx_threads(max_threads=2))
-    needle = _encode(engine, ["为这个句子生成表示以用于检索相关文章：" + query])[0]
+    engine = local_engine()
+    needle = query_vector(query)
     top: dict[str, float] = {}
     iterator = _chunks(documents)
     with closing(sqlite3.connect(_cache_path(), timeout=5)) as cache:
@@ -149,19 +169,33 @@ def fuse(lexical: list[str], semantic: list[str]) -> list[str]:
     return sorted(scores, key=lambda key: -scores[key])
 
 
-def rank(query: str, documents: Iterable[tuple[str, str]], lexical: list[str]) -> list[str]:
-    """只消费调用方已过滤的最新来源。查询和文档均不发送给外部模型。"""
-    if not bge_directory().is_dir() or any(find_spec(p) is None for p in ("tokenizers", "onnxruntime")):
+def installed() -> bool:
+    """不联网探测本地依赖。"""
+    return bge_directory().is_dir() and all(find_spec(p) is not None for p in ("tokenizers", "onnxruntime"))
+
+
+@contextmanager
+def search_guard() -> Iterator[None]:
+    """检索忙或模型损坏时保留显式错误，不跨模式降级。"""
+    if not installed():
         raise SearchUnavailable("请先安装本地中文检索模型和依赖，或取消混合检索")
     from onnxruntime.capi.onnxruntime_pybind11_state import Fail, InvalidArgument, RuntimeException
 
     if not _LOCK.acquire(blocking=False):
         raise SearchUnavailable("本地检索正在计算，请稍后重试")
     try:
-        return fuse(lexical, _semantic(query, documents))
-    except OperationCancelledError:
+        check_cancellation()
+        yield
+        check_cancellation()
+    except (OperationCancelledError, SearchUnavailable):
         raise
     except (OSError, sqlite3.Error, ValueError, RuntimeError, Fail, InvalidArgument, RuntimeException) as exc:
         raise SearchUnavailable("本地混合检索失败，请检查模型和检索缓存") from exc
     finally:
         _LOCK.release()
+
+
+def rank(query: str, documents: Iterable[tuple[str, str]], lexical: list[str]) -> list[str]:
+    """只消费调用方已过滤的最新来源。查询和文档均不发送给外部模型。"""
+    with search_guard():
+        return fuse(lexical, _semantic(query, documents))

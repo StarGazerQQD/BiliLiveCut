@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from app.analysis.hybrid import rank
 from app.analysis.interaction_index import refresh
 from app.analysis.knowledge import Scope, Statement, create_entry, decide, scope_for
+from app.analysis.semantic_index import build_index
 from app.core.cancellation import OperationCancelledError, cancellation_scope
 from app.db.session import get_session
 from app.web.routers.interactions import router as history
@@ -30,6 +31,8 @@ def test_real_hybrid_endpoints(temp_db: None, tmp_path: Path) -> None:
         public = create_entry(db, Scope(kind="global", key="global"), statement, [], actor="local-admin")
         private = scope_for(db, "user", None, "another", initialize=True)
         create_entry(db, private, statement, [], actor="another")
+    first = build_index()
+    assert first.encoded == first.count > 0 and build_index() == first
     api = FastAPI()
     api.include_router(knowledge, prefix="/api")
     api.include_router(history, prefix="/api")
@@ -43,6 +46,9 @@ def test_real_hybrid_endpoints(temp_db: None, tmp_path: Path) -> None:
         assert [item["entry"] for item in data.json()["items"]] == [public.entry]
         with get_session() as db:
             decide(db, public.entry, 1, "withdraw", "local-admin")
+        assert client.get("/api/knowledge", params=params).status_code == 503
+        changed = build_index()
+        assert changed.generation != first.generation and changed.encoded == 0
         assert client.get("/api/knowledge", params=params).json() == {"total": 0, "items": []}
         assert client.get("/api/knowledge", params=params | {"decision": "withdrawn"}).json()["total"] == 1
     with cancellation_scope(lambda: True), pytest.raises(OperationCancelledError):

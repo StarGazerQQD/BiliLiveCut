@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlmodel import Session
 
+from app.analysis import vector_search
 from app.analysis.hybrid import rank
 from app.analysis.knowledge import REVISION, Category, Decision, Scope, Version, scope_for
 from app.db.schema import rebuild_knowledge_index
@@ -130,6 +131,7 @@ def search(
 ) -> SearchPage:
     """选择每项的最新修订，再按可见范围、有效时点及原样输入的检索词筛选。"""
     validate_query(query)
+    token = vector_search.snapshot(db) if hybrid and query.strip() and decision != "withdrawn" else None
     conditions = [
         "s.key GLOB :prefix",
         """NOT EXISTS (SELECT 1 FROM main.app_settings next
@@ -192,15 +194,19 @@ def search(
             lexical_sql += """ AND f.doc_type='knowledge'
                                AND instr(blc_casefold(f.body), blc_casefold(:q)) ORDER BY s.key"""
         literal = list(conn.execute(text(lexical_sql), args).scalars())
-        documents = conn.execute(
-            text(
-                "SELECT s.key,json_extract(s.value,'$.statement.topic'),json_extract(s.value,'$.statement.body')"
-                + visible
-                + " ORDER BY s.key"
-            ),
-            args,
-        )
-        keys = rank(query, ((key, topic + " " + body) for key, topic, body in documents), literal)
+        if token is not None:
+            allowed = conn.execute(text("SELECT s.key" + visible + " ORDER BY s.key"), args).scalars()
+            keys = vector_search.indexed(token, query, allowed, literal)
+        else:
+            documents = conn.execute(
+                text(
+                    "SELECT s.key,json_extract(s.value,'$.statement.topic'),json_extract(s.value,'$.statement.body')"
+                    + visible
+                    + " ORDER BY s.key"
+                ),
+                args,
+            )
+            keys = rank(query, ((key, topic + " " + body) for key, topic, body in documents), literal)
         args["hits"] = json.dumps(keys[offset : offset + limit])
         rows = conn.execute(
             text(
@@ -210,7 +216,9 @@ def search(
             ),
             args,
         )
-        return SearchPage(items=[Version.model_validate_json(r[0]) for r in rows], total=len(keys))
+        page = SearchPage(items=[Version.model_validate_json(r[0]) for r in rows], total=len(keys))
+        vector_search.verify(token)
+        return page
     if query:
         if len(query) >= 3:
             conditions.append(

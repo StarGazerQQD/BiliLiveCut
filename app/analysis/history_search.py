@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlmodel import Session
 
+from app.analysis import vector_search
 from app.analysis.hybrid import rank
 from app.analysis.interaction_evidence import EventKind
 from app.analysis.interaction_graph import Relation
@@ -17,6 +18,7 @@ from app.analysis.knowledge import MissingKnowledgeScope, scope_for
 from app.analysis.source_history import REVISION_PREFIX
 from app.analysis.transcription.vocabulary import search_terms
 from app.db.import_records import STAGED_SESSIONS
+from app.db.search_epochs import Epoch
 from app.db.session import search_connection
 from app.recording.metadata import SessionMetadata, decode_metadata
 
@@ -53,6 +55,11 @@ class ArchivePage(BaseModel):
     total: int
     indexed_sessions: int
     pending_sessions: int
+    _search_epoch: Epoch | None = None
+
+    def verify_current(self) -> None:
+        """定位原片后再次检查访问范围，水位不进入响应。"""
+        vector_search.verify(self._search_epoch)
 
 
 class FtsDocumentHit(BaseModel):
@@ -188,6 +195,7 @@ def search_archive(
         raise InvalidArchiveQuery("按主播筛选时需要指定来源平台")
     if since and until and since >= until:
         raise InvalidArchiveQuery("结束时间必须晚于开始时间")
+    token = vector_search.snapshot(db) if hybrid and query.strip() else None
     sessions = catalog(db)
     scope = [
         s
@@ -201,7 +209,9 @@ def search_archive(
         raise InvalidArchiveQuery("检索词不能包含空字符")
     terms = {str(s.session_id): search_terms(db, s.session_id, q) for s in scope if s.indexed}
     page = ArchivePage(items=[], total=0, indexed_sessions=len(terms), pending_sessions=len(scope) - len(terms))
+    page._search_epoch = token
     if not terms:
+        page.verify_current()
         return page
     words = {w for group in terms.values() for w in group if len(w) >= 3}
     params: dict[str, object] = {
@@ -231,6 +241,7 @@ def search_archive(
             SELECT m.session_id sid,
                    m.event_id eid,
                    e.id row_id,
+                   e.digest digest,
                    e.kind kind,
                    e.source source,
                    e.actor actor,
@@ -247,7 +258,7 @@ def search_archive(
                AND (e.kind != 'speech' OR EXISTS (
                    SELECT 1 FROM current_audio a WHERE a.sid = m.session_id AND a.rev = e.revision))
         ), observations AS (
-            SELECT e.sid, e.eid, e.record_json record, e.stamp, e.row_id, e.body_text, e.actor
+            SELECT e.sid, e.eid, e.record_json record, e.stamp, e.row_id, e.body_text, e.actor, e.digest
               FROM current_events e
               JOIN json_each(:scope) g ON e.sid = CAST(g.key AS INTEGER)
              WHERE (:kind IS NULL OR e.kind = :kind)
@@ -291,8 +302,14 @@ def search_archive(
             )
         ]
         params["q"] = ""
-        documents = conn.execute(text(sql + "SELECT eid,body_text,actor FROM valid ORDER BY eid,sid"), params)
-        keys = rank(q, ((eid, (actor or "") + " " + (body or "")) for eid, body, actor in documents), lexical)
+        if token is not None:
+            allowed = conn.execute(
+                text(sql + "SELECT eid||':'||sid||':'||digest FROM valid ORDER BY eid,sid"), params
+            ).scalars()
+            keys = vector_search.indexed(token, q, allowed, lexical, history=True)
+        else:
+            documents = conn.execute(text(sql + "SELECT eid,body_text,actor FROM valid ORDER BY eid,sid"), params)
+            keys = rank(q, ((eid, (actor or "") + " " + (body or "")) for eid, body, actor in documents), lexical)
         page.total = len(keys)
         params["hits"] = json.dumps(keys[offset : offset + limit])
         for sid, copies, record in conn.execute(
@@ -310,6 +327,7 @@ def search_archive(
                     sessions=sorted(json.loads(copies)),
                 )
             )
+        page.verify_current()
         return page
     rows = conn.execute(
         text(

@@ -127,6 +127,7 @@ def find_history(
                         if other.location and (best.location is None or other.location.status == "located"):
                             best = other
                 items.append(LocatedArchiveHit(hit=best.hit, sessions=item.sessions, location=best.location))
+            page.verify_current()
             return LocatedArchivePage(
                 items=items,
                 total=page.total,

@@ -95,6 +95,7 @@ LABELS: dict[str, str] = {
     "editorial_room_feedback_enabled": "允许向编辑判断和单片文案路由发送本房间已确认的编辑反馈",
     "summary_model_max_attempts": "整场总结总请求次数上限",
     "summary_chapters_enabled": "长场次按小时分章生成并核验后综合（增加模型请求）",
+    "hybrid_index_enabled": "安装 BGE 后在本机后台维护混合检索索引",
     "editorial_model_deadline_s": "编辑分析总时间预算（秒）",
     "transcript_llm_refine_enabled": "LLM 整理转写与摘要",
     "transcript_llm_refine_max_tokens": "转写整理输出 Token 上限",

@@ -144,6 +144,7 @@ async def _application_lifespan(_app: FastAPI, ownership: ServiceOwnership) -> A
 
     # V0.1.6:启动持久化任务队列 Worker。
     from app.analysis.llm import close_clients
+    from app.analysis.search_worker import SearchWorker
     from app.notify.delivery import request_stop_delivery, start_email_delivery, stop_email_delivery
     from app.pipeline.lifecycle import shutdown_event
     from app.pipeline.task_worker import get_worker
@@ -176,6 +177,7 @@ async def _application_lifespan(_app: FastAPI, ownership: ServiceOwnership) -> A
     from app.recording.settlement import RecordingSettlement
 
     settlement = RecordingSettlement(rooms_service.finalize_recording_requests)
+    search_worker = SearchWorker()
     supervisor = Supervisor(
         [
             Service("qr_login", stop=qr_logins.stop),
@@ -187,6 +189,7 @@ async def _application_lifespan(_app: FastAPI, ownership: ServiceOwnership) -> A
             Service("plugins", plugin_manager.start, plugin_manager.stop),
             Service("recording_settlement", settlement.start, settlement.stop, settlement.request_stop),
             Service("worker", task_worker.start, task_worker.stop, task_worker.request_stop),
+            Service("hybrid_index", search_worker.start, search_worker.stop, search_worker.request_stop),
             Service(
                 "web_jobs",
                 partial(web_job_manager.start, before_recovery=partial(recover_stages, progress)),
