@@ -673,6 +673,8 @@ def session_timeline_summary_view(
             with get_session() as db:
                 if balance_pause.blocked(db, providers):
                     return {**base, "status": "pending", "message": balance_pause.MESSAGE}
+        if request_status == "pending" and request["attempts"] and (retry := _gmt8_iso(request["next_retry_at"])):
+            return {**base, "status": "pending", "message": f"等待重试，计划时间 {retry}"}
         return {
             **base,
             "status": "generating" if request_status == "running" else "pending",

@@ -49,6 +49,9 @@ export function SessionSummary({ value }: { value: unknown }) {
     <div className="space-y-4">
       <p className="text-sm text-muted-foreground" role="status">
         {executionLabels[text(summary.status)] || "尚无整场总结"}
+        {summary.status === "pending" && summary.message
+          ? ` · ${text(summary.message)}`
+          : null}
       </p>
       <div className="text-sm">
         <span>事实核验：</span>

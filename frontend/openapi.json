@@ -9759,6 +9759,53 @@
         "title": "SearchPage",
         "type": "object"
       },
+      "SegmentSummaryProgress": {
+        "additionalProperties": true,
+        "description": "同一场次连续摘要状态，分页和文本筛选不影响计数。",
+        "properties": {
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "integer"
+          },
+          "preserved": {
+            "title": "Preserved",
+            "type": "integer"
+          },
+          "ready": {
+            "title": "Ready",
+            "type": "integer"
+          },
+          "retrying": {
+            "title": "Retrying",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "ready",
+              "partial_failed",
+              "failed",
+              "waiting_retry"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "ready",
+          "failed",
+          "preserved",
+          "retrying",
+          "pending"
+        ],
+        "title": "SegmentSummaryProgress",
+        "type": "object"
+      },
       "SelectionRequest": {
         "additionalProperties": false,
         "description": "时间均相对场次时间线原点；合并和拆分保留原候选。",
@@ -13376,6 +13423,27 @@
               }
             ],
             "title": "Summary Needs Context"
+          },
+          "summary_progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SegmentSummaryProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "summary_retry_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Retry At"
           },
           "summary_status": {
             "anyOf": [
@@ -19789,6 +19857,46 @@
           }
         },
         "summary": "Reanalyze Session"
+      }
+    },
+    "/api/sessions/{session_id}/retry-failed-summaries": {
+      "post": {
+        "description": "单独补做本场失败的分段摘要，不触发转写和整场重新分析。",
+        "operationId": "retry_failed_segment_summaries_api_sessions__session_id__retry_failed_summaries_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionActionRequestedResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Retry Failed Segment Summaries"
       }
     },
     "/api/sessions/{session_id}/segments/{segment_id}/evidence": {

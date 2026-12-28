@@ -286,6 +286,76 @@ it("renders the API summary and its pending-context state beside unchanged ASR",
   client.clear();
 });
 
+it("confirms a whole-session retry once and reloads the preserved and waiting states", async () => {
+  const user = userEvent.setup();
+  const submitted: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        submitted.push(String(url));
+        return Response.json({ requested: true });
+      }
+      const waiting = submitted.length > 0;
+      const summary_progress = {
+        status: waiting ? "waiting_retry" : "partial_failed",
+        ready: 19,
+        failed: waiting ? 0 : 1,
+        preserved: waiting ? 0 : 1,
+        retrying: waiting ? 1 : 0,
+        pending: 0,
+      };
+      return Response.json([
+        {
+          id: 7,
+          session_id: 1,
+          text: "正文一",
+          summary_progress,
+          summary_status: waiting ? "pending" : "ready",
+          summary_retry_at: waiting ? "2026-12-26T00:10:00Z" : null,
+          summary_error: "provider_error",
+          context_summary: "保留的原摘要",
+        },
+        {
+          id: 8,
+          session_id: 1,
+          text: "正文二",
+          summary_progress,
+          summary_status: "ready",
+        },
+      ]);
+    }),
+  );
+  const client = new QueryClient();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/?session=1"]}>
+        <TranscriptsPage />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  expect(
+    await screen.findByText("场次 #1 分段摘要 · 部分失败"),
+  ).toBeInTheDocument();
+  expect(screen.getByText(/成功 19 · 失败 1/)).toBeInTheDocument();
+  expect(screen.getByText(/本次生成失败，沿用上次/)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "补做失败摘要" }));
+  expect(screen.getByText(/可能产生费用/)).toBeInTheDocument();
+  expect(submitted).toEqual([]);
+  await user.click(screen.getByRole("button", { name: "确认操作" }));
+  expect(
+    await screen.findByText("场次 #1 分段摘要 · 等待重试"),
+  ).toBeInTheDocument();
+  expect(screen.getByText(/分段摘要等待重试 ·/)).toBeInTheDocument();
+  expect(screen.getByText("保留的原摘要")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "补做失败摘要" })).toBeNull();
+  expect(submitted).toEqual([
+    expect.stringMatching(/\/api\/sessions\/1\/retry-failed-summaries$/),
+  ]);
+  view.unmount();
+  client.clear();
+});
+
 it.each([
   ["pending", "分段摘要等待前文或处理"],
   ["running", "分段摘要生成中"],

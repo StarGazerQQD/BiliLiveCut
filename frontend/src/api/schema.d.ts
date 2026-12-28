@@ -2025,6 +2025,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/retry-failed-summaries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retry Failed Segment Summaries
+         * @description 单独补做本场失败的分段摘要，不触发转写和整场重新分析。
+         */
+        post: operations["retry_failed_segment_summaries_api_sessions__session_id__retry_failed_summaries_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/segments/{segment_id}/evidence": {
         parameters: {
             query?: never;
@@ -7296,6 +7316,29 @@ export interface components {
             total: number;
         };
         /**
+         * SegmentSummaryProgress
+         * @description 同一场次连续摘要状态，分页和文本筛选不影响计数。
+         */
+        SegmentSummaryProgress: {
+            /** Failed */
+            failed: number;
+            /** Pending */
+            pending: number;
+            /** Preserved */
+            preserved: number;
+            /** Ready */
+            ready: number;
+            /** Retrying */
+            retrying: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "ready" | "partial_failed" | "failed" | "waiting_retry";
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * SelectionRequest
          * @description 时间均相对场次时间线原点；合并和拆分保留原候选。
          */
@@ -8478,6 +8521,9 @@ export interface components {
             summary_error?: string | null;
             /** Summary Needs Context */
             summary_needs_context?: boolean | null;
+            summary_progress?: components["schemas"]["SegmentSummaryProgress"] | null;
+            /** Summary Retry At */
+            summary_retry_at?: string | null;
             /** Summary Status */
             summary_status?: string | null;
             /** Text */
@@ -12275,6 +12321,37 @@ export interface operations {
                 "application/json": components["schemas"]["ReanalysisRequest"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionActionRequestedResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    retry_failed_segment_summaries_api_sessions__session_id__retry_failed_summaries_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

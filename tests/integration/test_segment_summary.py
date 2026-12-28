@@ -87,6 +87,60 @@ def run_one() -> summaries.SegmentSummaryClaim:
     return claim
 
 
+def test_retry_failed_summary_keeps_prefix_and_reports_whole_session_across_pages(
+    service: list[dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from app.web.main import app
+
+    session, ids = seed(["第一段正文。", "第二段正文。"])
+    first = run_one()
+
+    async def invalid(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"message": "rejected"}})
+
+    with monkeypatch.context() as scope:
+        scope.setattr(httpx.AsyncHTTPTransport, "handle_async_request", invalid)
+        claim = summaries.claim_pending_segment_summary()
+        assert claim and not summaries.execute_segment_summary_claim(claim)
+    assert summaries.claim_pending_segment_summary() is None
+    with get_session() as db:
+        assert (
+            json.loads(db.get_one(AppSetting, f"segment_summary_queue:v1:{session}").value)["status"]
+            == "partial_failed"
+        )
+    client = TestClient(app)
+    path = f"/api/transcripts?session_id={session}&limit=1"
+    retry = f"/api/sessions/{session}/retry-failed-summaries"
+    for offset in (0, 1):
+        progress = client.get(f"{path}&offset={offset}").json()[0]["summary_progress"]
+        assert progress["status"] == "partial_failed" and progress["failed"] == progress["ready"] == 1
+    assert client.post(retry).json()["requested"] is True
+    assert client.post(retry).json()["requested"] is False
+    assert client.get(path).json()[0]["summary_progress"]["status"] == "waiting_retry"
+    resumed = run_one()
+    assert resumed.step.retry_at is None
+    assert resumed.step.segment_id == ids[1] and resumed.step.operation_id != claim.step.operation_id
+    assert resumed.parent_operation == first.step.operation_id
+    assert summaries.claim_pending_segment_summary() is None
+    assert client.post(retry).json()["requested"] is False
+    final = client.get(path).json()[0]["summary_progress"]
+    assert final["status"] == "ready" and final["ready"] == 2 and final["failed"] == 0
+    assert len(service) == 2
+
+
+def test_unfinished_transcript_prefix_never_reports_all_ready(service: list[dict[str, object]]) -> None:
+    from app.web.services.transcripts import list_transcripts
+
+    session, _ = seed(["先前正文。", None, "待处理的正文。"])
+    run_one()
+    assert summaries.claim_pending_segment_summary() is None
+    records = list_transcripts(session_id=session)
+    assert {r["summary_status"] for r in records} == {"pending", "ready"}
+    assert all(r["summary_progress"]["status"] == "pending" for r in records)
+
+
 def test_knowledge_switch_and_withdrawal_survive_summary_reanalysis(service: list[dict[str, object]]) -> None:
     from app.analysis.knowledge import decide, set_automatic, versions
     from app.analysis.knowledge_search import search
@@ -342,6 +396,8 @@ def test_forced_failure_preserves_same_source_success_and_separate_error(
         view = summaries.segment_summary_view(db, session, ids[0])
         assert view["summary_status"] == "ready" and view["context_summary"] == "本段继续讨论赛制。"
         assert view["summary_error"] == "invalid_output"
+        assert view["summary_progress"]["status"] == "failed"
+        assert view["summary_progress"]["preserved"] == 1
         records = read_outputs(db, session, "segment-summary", ids[0], 0, 10)
         assert records[0].operation_id == claim.step.operation_id
         assert records[0].body == "not-json" and records[0].status == "needs_review"
@@ -402,6 +458,8 @@ def test_transient_failure_resumes_once_with_same_operation_after_restart(
         summaries.request_segment_summary(db, session)
         view = summaries.segment_summary_view(db, session, ids[0])
         assert view["summary_status"] == "pending" and view["summary_error"] == "provider_error"
+        assert view["summary_progress"]["status"] == "waiting_retry"
+        assert view["summary_retry_at"]
     other, _ = seed(["另一场原文。"])
     assert run_one().step.session_id == other
     assert summaries.claim_pending_segment_summary() is None

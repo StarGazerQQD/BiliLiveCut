@@ -401,6 +401,17 @@ class UnlinkedSessionHistoryItem(ApiContractModel):
     matching_count: int | None = None
 
 
+class SegmentSummaryProgress(ApiContractModel):
+    """同一场次连续摘要状态，分页和文本筛选不影响计数。"""
+
+    status: Literal["pending", "ready", "partial_failed", "failed", "waiting_retry"]
+    ready: int
+    failed: int
+    preserved: int
+    retrying: int
+    pending: int
+
+
 class TranscriptItem(SessionSource):
     """分段语音转写条目。"""
 
@@ -427,6 +438,8 @@ class TranscriptItem(SessionSource):
     summary: str | None
     refinement_summary: str
     summary_status: str | None = None
+    summary_progress: SegmentSummaryProgress | None = None
+    summary_retry_at: str | None = None
     context_summary: str | None = None
     summary_needs_context: bool | None = None
     summary_error: str | None = None

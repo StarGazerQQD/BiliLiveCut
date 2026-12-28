@@ -577,6 +577,11 @@ def test_real_invalid_summary_stops_after_three_failures_without_resetting_budge
     identities: set[str] = set()
     for attempt in range(1, 4):
         assert not _continue(session_id)
+        view = session_summary.session_timeline_summary_view(session_id, processing_state="completed", ended=True)
+        if attempt < 3:
+            assert view["status"] == "pending" and "等待重试" in view["message"]
+        else:
+            assert view["status"] == "failed" and "等待重试" not in str(view.get("message"))
         with get_session() as db:
             row = db.get(AppSetting, f"session_timeline_summary_request:{session_id}")
             payload = json.loads(row.value)

@@ -23,13 +23,21 @@ import {
   QueryState,
   Refresh,
 } from "@/components/workbench";
-import { number, rows, text, time } from "@/lib/data";
+import { number, obj, rows, text, time } from "@/lib/data";
 import {
   download,
   LIBRARY_PAGE_SIZE,
   LibraryBrowser,
   useLibraryState,
 } from "./shared";
+
+const summaryLabels: Record<string, string> = {
+  ready: "全部成功",
+  failed: "全部失败",
+  partial_failed: "部分失败",
+  waiting_retry: "等待重试",
+  pending: "等待转写或处理",
+};
 
 export function TranscriptsPage() {
   const library = useLibraryState("transcripts");
@@ -63,8 +71,18 @@ export function TranscriptsPage() {
         <QueryState query={query}>
           {transcripts.length ? (
             <div className="space-y-4">
-              {transcripts.map((entry) => {
+              {transcripts.map((entry, index) => {
                 const id = number(entry.id);
+                const progress = obj(entry.summary_progress);
+                const session = number(entry.session_id);
+                const showProgress =
+                  session > 0 &&
+                  progress.status &&
+                  transcripts.findIndex(
+                    (row) =>
+                      row.session_id === entry.session_id &&
+                      row.summary_progress,
+                  ) === index;
                 const hasContextStatus =
                   entry.summary_status && entry.summary_status !== "legacy";
                 const refinementSummary =
@@ -77,6 +95,52 @@ export function TranscriptsPage() {
                 return (
                   <Card key={id} className="gap-0 py-0 shadow-none">
                     <CardContent className="p-5">
+                      {showProgress ? (
+                        <div className="mb-4 flex flex-wrap items-center gap-2 border-b pb-3 text-sm">
+                          <span role="status">
+                            场次 #{session} 分段摘要 ·{" "}
+                            {summaryLabels[text(progress.status)] || "状态未知"}
+                          </span>
+                          <span>
+                            成功 {number(progress.ready)} · 失败{" "}
+                            {number(progress.failed)} · 等待重试{" "}
+                            {number(progress.retrying)} · 待完成{" "}
+                            {number(progress.pending)}
+                          </span>
+                          {number(progress.preserved) > 0 ? (
+                            <span>
+                              失败项中有 {number(progress.preserved)}{" "}
+                              条沿用上次正文
+                            </span>
+                          ) : null}
+                          {progress.status === "partial_failed" ||
+                          progress.status === "failed" ? (
+                            <ConfirmButton
+                              title={`补做场次 #${session} 的失败摘要？`}
+                              description="本次会调用模型处理整场中的失败项，包括当前页以外的分段。前文发生变化时，还会重新生成受影响的后续摘要，可能产生费用。"
+                              onConfirm={async () => {
+                                const result = await send<{
+                                  requested: boolean;
+                                }>(
+                                  `/api/sessions/${session}/retry-failed-summaries`,
+                                  "POST",
+                                );
+                                if (result.requested)
+                                  toast.success("失败摘要已加入补做队列");
+                                else
+                                  toast.info(
+                                    "场次状态已变化，本次没有新增任务",
+                                  );
+                                await cache.invalidateQueries({
+                                  queryKey: ["api"],
+                                });
+                              }}
+                            >
+                              补做失败摘要
+                            </ConfirmButton>
+                          ) : null}
+                        </div>
+                      ) : null}
                       <div className="mb-4 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                         <FileText className="size-4 text-primary" />
                         <span>
@@ -223,11 +287,17 @@ export function TranscriptsPage() {
                       {hasContextStatus ? (
                         <p className="mt-2 text-xs text-muted-foreground">
                           {entry.summary_status === "ready"
-                            ? "连续上下文摘要已生成"
+                            ? entry.summary_error
+                              ? "本次生成失败，沿用上次分段摘要"
+                              : "连续上下文摘要已生成"
                             : entry.summary_status === "archived"
                               ? "从原库恢复的分段摘要"
                               : entry.summary_status === "pending"
-                                ? "分段摘要等待前文或处理"
+                                ? entry.summary_retry_at
+                                  ? `分段摘要等待重试 · ${time(entry.summary_retry_at)}`
+                                  : entry.summary_error
+                                    ? "分段摘要等待重试"
+                                    : "分段摘要等待前文或处理"
                                 : entry.summary_status === "running"
                                   ? "分段摘要生成中"
                                   : entry.summary_status === "stale"

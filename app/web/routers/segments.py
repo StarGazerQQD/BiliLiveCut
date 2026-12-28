@@ -229,6 +229,17 @@ def download_danmaku_archive(session_id: int) -> StreamingResponse:
     )
 
 
+@router.post("/sessions/{session_id}/retry-failed-summaries", response_model=SessionActionRequestedResponse)
+def retry_failed_segment_summaries(session_id: int) -> dict[str, int | bool]:
+    """单独补做本场失败的分段摘要，不触发转写和整场重新分析。"""
+    from app.analysis.segment_summary import retry_failed_summaries
+
+    try:
+        return {"session_id": session_id, "requested": retry_failed_summaries(session_id)}
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail="无法登记补做，请核对分段摘要开关和模型配置") from exc
+
+
 @router.post("/sessions/{session_id}/timeline-summary", response_model=SessionActionRequestedResponse)
 def regenerate_session_timeline_summary(session_id: int) -> dict[str, int | bool]:
     """使当前整场总结失效，并持久化重新生成请求。"""

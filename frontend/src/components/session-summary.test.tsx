@@ -3,6 +3,22 @@ import { expect, it } from "vitest";
 import { SessionSummary } from "./session-summary";
 import { OutputBody } from "./model-outputs";
 
+it("explains a scheduled retry while retaining the adopted summary", () => {
+  render(
+    <SessionSummary
+      value={{
+        status: "pending",
+        message: "等待重试，计划时间 09:30",
+        summary: "上次采用的正文",
+      }}
+    />,
+  );
+  expect(screen.getByRole("status")).toHaveTextContent(
+    "等待重试，计划时间 09:30",
+  );
+  expect(screen.getByText("上次采用的正文")).toBeInTheDocument();
+});
+
 it("exports the verified chapter timeline separately from drafts", () => {
   render(
     <SessionSummary
