@@ -30,12 +30,15 @@ class SelectionRequest(BaseModel):
     start_s: float | None = Field(default=None, ge=0)
     end_s: float | None = Field(default=None, ge=0)
     cut_s: float | None = Field(default=None, ge=0)
+    adjacent_only: bool = False
 
     @model_validator(mode="after")
     def check_ranges(self) -> Self:
         """每个动作只接受与其含义相符的编号和时间。"""
         if len(set(self.parents)) != len(self.parents) or any(i <= 0 for i in self.parents):
             raise ValueError("父候选编号必须是互不重复的正整数")
+        if self.adjacent_only and self.action != "merge":
+            raise ValueError("只有合并允许限制相邻片段")
         if self.action == "add":
             if self.parents or self.cut_s is not None or self.start_s is None or self.end_s is None:
                 raise ValueError("人工补选需要开始和结束时间")
@@ -54,7 +57,7 @@ def select_candidates(db: Session, sid: int, request: SelectionRequest, actor: s
     if media is None:
         raise ValueError("场次不存在")
     operation = stable_id(scope_for(db, "session", sid, actor, initialize=True).key, actor, str(request.operation_id))
-    fingerprint = stable_id(request.model_dump_json())
+    fingerprint = stable_id(request.model_dump_json(exclude=set() if request.adjacent_only else {"adjacent_only"}))
     keys = [f"editor:{operation}:{i}" for i in range(2 if request.action == "split" else 1)]
     saved = db.exec(
         select(HighlightCandidate)
@@ -85,6 +88,13 @@ def select_candidates(db: Session, sid: int, request: SelectionRequest, actor: s
         assert request.start_s is not None and request.end_s is not None
         ranges = [(request.start_s, request.end_s)]
     elif request.action == "merge":
+        if request.adjacent_only:
+            spans = sorted(zip(starts, ends, strict=True))
+            last = spans[0][1]
+            for start, end in spans[1:]:
+                if start - last > 8:
+                    raise ValueError("快速合并只接受相互重叠或间隔不超过 8 秒的相邻片段")
+                last = max(last, end)
         ranges = [(min(starts), max(ends))]
     else:
         assert request.cut_s is not None
@@ -132,7 +142,12 @@ def select_candidates(db: Session, sid: int, request: SelectionRequest, actor: s
         assert candidate.id is not None
         db.add(
             HighlightEvent(
-                candidate_id=candidate.id, session_id=sid, segment_id=segment.id, raw_start_ts=start, raw_end_ts=end
+                candidate_id=candidate.id,
+                session_id=sid,
+                segment_id=segment.id,
+                raw_start_ts=start,
+                raw_end_ts=end,
+                review_by=actor if request.adjacent_only else "auto",
             )
         )
         add_audit(db, actor=actor, action=request.action, candidate_id=candidate.id, details=details)

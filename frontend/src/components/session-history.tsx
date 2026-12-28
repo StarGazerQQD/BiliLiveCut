@@ -43,6 +43,7 @@ export function SessionHistory() {
     const query = new URLSearchParams();
     for (const field of [
       "q",
+      "hybrid",
       "session_id",
       "kind",
       "source",
@@ -103,6 +104,15 @@ export function SessionHistory() {
                 maxLength={200}
                 defaultValue={saved.get("q") || ""}
               />
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                name="hybrid"
+                value="true"
+                defaultChecked={saved.get("hybrid") === "true"}
+              />{" "}
+              本地语义混合检索
             </label>
             <label>
               主播

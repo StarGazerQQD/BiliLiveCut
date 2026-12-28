@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from app.core.configuration import ConfigurationConflict
 from app.core.execution import run_sync
+from app.models.balance_pause import resume
 from app.models.configuration import model_configuration_view, save_model_configuration
 from app.models.contracts import ModelConfigurationChange, ModelConfigurationView, ModelProbe, ModelProbeResult
 from app.web.contracts import LlmProvidersTestResponse, LlmProvidersViewResponse
@@ -81,6 +82,22 @@ def get_model_configuration() -> ModelConfigurationView:
         return model_configuration_view()
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="已保存的模型配置无效，请检查旧服务地址和路由配置") from exc
+
+
+class ResumeModelConnection(BaseModel):
+    """通过暂停编号防止旧页面误恢复新的欠费任务。"""
+
+    model_config = ConfigDict(extra="forbid")
+    connection_id: str
+    pause_id: str
+
+
+@router.post("/model-configuration/resume")
+def resume_model_connection(req: ResumeModelConnection) -> ModelConfigurationView:
+    """恢复当前连接的等待任务，不重新提交终态任务。"""
+    if not resume(req.connection_id, req.pause_id):
+        raise HTTPException(status_code=409, detail="暂停状态已经变化，请刷新模型设置。")
+    return model_configuration_view()
 
 
 @router.put("/model-configuration")

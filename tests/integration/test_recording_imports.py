@@ -18,6 +18,7 @@ from sqlmodel import select
 
 from app.core.paths import resolve_storage_path
 from app.db.entities import AppSetting, Danmaku, LiveRoom, RawSegment, RecordingSession, SegmentTask
+from app.db.import_records import ImportRecord
 from app.db.session import get_session
 from app.jobs.context import JobContext
 from app.jobs.contracts import JobAttempt, JobCancelled, JobData, now_iso
@@ -49,6 +50,10 @@ def _ready_import(monkeypatch: MonkeyPatch, *, comments: bool = True, audio: boo
     record.comments_uploaded = comments
     with get_session() as db:
         save_import(db, record)
+    return _claim_import(record)
+
+
+def _claim_import(record: ImportRecord) -> str:
     from app.db import job_store
 
     now = now_iso()
@@ -434,9 +439,17 @@ async def test_restart_sealed_import_requeues_same_job_once(
             job = response.json()["job"]
             assert (job["id"], job["status"], job["attempt"]) == (import_id, "queued", 2)
             done = await _wait_for_status(import_id, {"succeeded"}, timeout_s=20)
-            repeated = (await client.post(endpoint)).json()
+            again = await client.post(endpoint)
+            assert again.status_code == 202
+            repeated = again.json()
             assert repeated["job"]["attempt"] == done["attempt"] == 2
             assert repeated["session_id"] == done["result"]["session_id"] == get_import(import_id).session_id
+            # 成功事务已提交，模拟后台仍持锁清理上传副本。
+            with recording_imports.import_lock(import_id):
+                cleaning = await client.post(endpoint)
+                assert cleaning.status_code == 202
+                assert cleaning.json() == repeated
+                assert (await client.delete(f"/api/recording-imports/{import_id}")).status_code == 409
         with get_session() as db:
             assert len(db.exec(select(RecordingSession)).all()) == 1
     finally:

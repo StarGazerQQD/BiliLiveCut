@@ -673,6 +673,7 @@
             "enum": [
               "approve",
               "reject",
+              "reject_low",
               "publish",
               "delete"
             ],
@@ -709,6 +710,14 @@
               }
             ],
             "title": "Reason"
+          },
+          "triage_revisions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "maxProperties": 200,
+            "title": "Triage Revisions",
+            "type": "object"
           }
         },
         "required": [
@@ -716,6 +725,41 @@
           "action"
         ],
         "title": "BatchRequest",
+        "type": "object"
+      },
+      "BenchmarkInfo": {
+        "description": "只向浏览器提供样本覆盖范围。",
+        "properties": {
+          "excluded": {
+            "title": "Excluded",
+            "type": "integer"
+          },
+          "id": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "negative": {
+            "title": "Negative",
+            "type": "integer"
+          },
+          "positive": {
+            "title": "Positive",
+            "type": "integer"
+          },
+          "replayable": {
+            "title": "Replayable",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "positive",
+          "negative",
+          "excluded",
+          "replayable"
+        ],
+        "title": "BenchmarkInfo",
         "type": "object"
       },
       "Body_import_ass_file_api_templates_import_ass_post": {
@@ -1121,6 +1165,55 @@
           "revision"
         ],
         "title": "ChapterEdition",
+        "type": "object"
+      },
+      "ChapterSummary": {
+        "additionalProperties": false,
+        "description": "仅由已通过原文核验的章节生成，不覆盖人工编辑的章节。",
+        "properties": {
+          "end_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End At"
+          },
+          "start_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start At"
+          },
+          "summary": {
+            "minLength": 1,
+            "title": "Summary",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "start_at",
+          "end_at",
+          "summary"
+        ],
+        "title": "ChapterSummary",
         "type": "object"
       },
       "ChapterView": {
@@ -1548,7 +1641,7 @@
       },
       "CloudFrame": {
         "additionalProperties": false,
-        "description": "实际送给模型的画面身份和原片时刻，不包含文件路径或图片正文。",
+        "description": "单张图片的摘要和主帧。拼图另记按行排列的四个实际来源。",
         "properties": {
           "file_seconds": {
             "minimum": 0.0,
@@ -1574,6 +1667,14 @@
             "pattern": "^[0-9a-f]{64}$",
             "title": "Sha256",
             "type": "string"
+          },
+          "storyboard": {
+            "items": {
+              "$ref": "#/components/schemas/FrameSource"
+            },
+            "maxItems": 4,
+            "title": "Storyboard",
+            "type": "array"
           }
         },
         "required": [
@@ -2497,6 +2598,39 @@
         "title": "CorrectionRequest",
         "type": "object"
       },
+      "CostPoint": {
+        "description": "已报告的用量和估算费用，缺失时保持未知。",
+        "properties": {
+          "tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens"
+          },
+          "usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd"
+          }
+        },
+        "required": [
+          "tokens",
+          "usd"
+        ],
+        "title": "CostPoint",
+        "type": "object"
+      },
       "CutRange": {
         "additionalProperties": false,
         "description": "一个左闭右开的场次时钟区间；同一场次可在序列中出现多次。",
@@ -3250,6 +3384,7 @@
                   "deadline",
                   "timeout",
                   "rate_limited",
+                  "insufficient_balance",
                   "unauthorized",
                   "provider_error",
                   "unsupported_format",
@@ -3486,6 +3621,7 @@
                   "deadline",
                   "timeout",
                   "rate_limited",
+                  "insufficient_balance",
                   "unauthorized",
                   "provider_error",
                   "unsupported_format",
@@ -4477,6 +4613,14 @@
               }
             ],
             "title": "Segment Id"
+          },
+          "speaker_turns": {
+            "items": {
+              "$ref": "#/components/schemas/SpeakerTurn"
+            },
+            "maxItems": 64,
+            "title": "Speaker Turns",
+            "type": "array"
           }
         },
         "title": "EvidenceDetail",
@@ -4535,6 +4679,104 @@
           "evidence"
         ],
         "title": "EvidenceView",
+        "type": "object"
+      },
+      "FileReceipt": {
+        "description": "只记录已刷盘、可以恢复的字节数与分片摘要。",
+        "properties": {
+          "chain": {
+            "default": "",
+            "title": "Chain",
+            "type": "string"
+          },
+          "link_stamp": {
+            "default": "",
+            "title": "Link Stamp",
+            "type": "string"
+          },
+          "modified": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modified"
+          },
+          "received": {
+            "exclusiveMinimum": 0.0,
+            "title": "Received",
+            "type": "integer"
+          },
+          "total": {
+            "exclusiveMinimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "received",
+          "total"
+        ],
+        "title": "FileReceipt",
+        "type": "object"
+      },
+      "FlashRequest": {
+        "additionalProperties": false,
+        "description": "管理员确认已预览的单个峰值版本。",
+        "properties": {
+          "revision": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision"
+        ],
+        "title": "FlashRequest",
+        "type": "object"
+      },
+      "FrameSource": {
+        "additionalProperties": false,
+        "description": "实际送给模型的画面身份和原片时刻，不包含文件路径或图片正文。",
+        "properties": {
+          "file_seconds": {
+            "minimum": 0.0,
+            "title": "File Seconds",
+            "type": "number"
+          },
+          "segment_id": {
+            "minimum": 1.0,
+            "title": "Segment Id",
+            "type": "integer"
+          },
+          "session_id": {
+            "minimum": 1.0,
+            "title": "Session Id",
+            "type": "integer"
+          },
+          "session_seconds": {
+            "minimum": 0.0,
+            "title": "Session Seconds",
+            "type": "number"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "segment_id",
+          "session_id",
+          "file_seconds",
+          "session_seconds",
+          "sha256"
+        ],
+        "title": "FrameSource",
         "type": "object"
       },
       "FrozenSummary": {
@@ -4663,6 +4905,36 @@
         "title": "ImportJobAcceptedResponse",
         "type": "object"
       },
+      "ImportPart": {
+        "additionalProperties": false,
+        "description": "同一场次内的单个视频和配套弹幕，仅接受文件名。",
+        "properties": {
+          "comments_name": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comments Name"
+          },
+          "video_name": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Video Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "video_name"
+        ],
+        "title": "ImportPart",
+        "type": "object"
+      },
       "ImportRecord": {
         "additionalProperties": false,
         "description": "版本化导入清单，session_id 与全部分析输入在同一事务中公开。",
@@ -4712,6 +4984,19 @@
             ],
             "title": "Duration S"
           },
+          "extra_parts": {
+            "items": {
+              "$ref": "#/components/schemas/ImportPart"
+            },
+            "maxItems": 99,
+            "title": "Extra Parts",
+            "type": "array"
+          },
+          "hardlink": {
+            "default": false,
+            "title": "Hardlink",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -4737,6 +5022,13 @@
           "owner": {
             "title": "Owner",
             "type": "string"
+          },
+          "receipts": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FileReceipt"
+            },
+            "title": "Receipts",
+            "type": "object"
           },
           "request_id": {
             "anyOf": [
@@ -4809,8 +5101,8 @@
           }
         },
         "required": [
-          "title",
           "video_name",
+          "title",
           "id",
           "owner",
           "created_at"
@@ -4820,7 +5112,7 @@
       },
       "ImportRequest": {
         "additionalProperties": false,
-        "description": "创建导入时的文件声明；服务端从不接受客户端本地路径。",
+        "description": "首个视频沿用原字段，后续视频严格按声明顺序拼接。",
         "properties": {
           "comments_name": {
             "anyOf": [
@@ -4834,6 +5126,19 @@
               }
             ],
             "title": "Comments Name"
+          },
+          "extra_parts": {
+            "items": {
+              "$ref": "#/components/schemas/ImportPart"
+            },
+            "maxItems": 99,
+            "title": "Extra Parts",
+            "type": "array"
+          },
+          "hardlink": {
+            "default": false,
+            "title": "Hardlink",
+            "type": "boolean"
           },
           "offset_s": {
             "default": 0,
@@ -4868,8 +5173,8 @@
           }
         },
         "required": [
-          "title",
-          "video_name"
+          "video_name",
+          "title"
         ],
         "title": "ImportRequest",
         "type": "object"
@@ -5367,6 +5672,269 @@
           "providers"
         ],
         "title": "LLMProvidersRequest",
+        "type": "object"
+      },
+      "LabArm": {
+        "additionalProperties": false,
+        "description": "单组规则或模型配置。",
+        "properties": {
+          "route": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Route"
+          },
+          "rules": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScoringOptions"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "threshold": {
+            "default": 0.5,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Threshold",
+            "type": "number"
+          }
+        },
+        "title": "LabArm",
+        "type": "object"
+      },
+      "LabComparison": {
+        "description": "固定基准下两组可比较的决策。",
+        "properties": {
+          "iou": {
+            "default": 0.5,
+            "exclusiveMinimum": 0.0,
+            "maximum": 1.0,
+            "title": "Iou",
+            "type": "number"
+          },
+          "left": {
+            "$ref": "#/components/schemas/LabArm"
+          },
+          "right": {
+            "$ref": "#/components/schemas/LabArm"
+          },
+          "version": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "left",
+          "right"
+        ],
+        "title": "LabComparison",
+        "type": "object"
+      },
+      "LabMetrics": {
+        "description": "单组指标与累计用量。",
+        "properties": {
+          "curve": {
+            "items": {
+              "$ref": "#/components/schemas/CostPoint"
+            },
+            "title": "Curve",
+            "type": "array"
+          },
+          "errors": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Errors",
+            "type": "object"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "false_positive_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "False Positive Rate"
+          },
+          "false_positives": {
+            "title": "False Positives",
+            "type": "integer"
+          },
+          "matches": {
+            "title": "Matches",
+            "type": "integer"
+          },
+          "missing": {
+            "title": "Missing",
+            "type": "integer"
+          },
+          "recall": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recall"
+          },
+          "unavailable": {
+            "title": "Unavailable",
+            "type": "integer"
+          },
+          "unconfirmed": {
+            "title": "Unconfirmed",
+            "type": "integer"
+          },
+          "unevaluated": {
+            "title": "Unevaluated",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "recall",
+          "false_positive_rate",
+          "matches",
+          "false_positives",
+          "missing",
+          "unavailable",
+          "unevaluated",
+          "unconfirmed",
+          "failed",
+          "errors",
+          "curve"
+        ],
+        "title": "LabMetrics",
+        "type": "object"
+      },
+      "LabReport": {
+        "description": "共用正负样本分母的双组报告。",
+        "properties": {
+          "common": {
+            "title": "Common",
+            "type": "integer"
+          },
+          "left": {
+            "$ref": "#/components/schemas/LabMetrics"
+          },
+          "negatives": {
+            "title": "Negatives",
+            "type": "integer"
+          },
+          "positives": {
+            "title": "Positives",
+            "type": "integer"
+          },
+          "right": {
+            "$ref": "#/components/schemas/LabMetrics"
+          }
+        },
+        "required": [
+          "common",
+          "positives",
+          "negatives",
+          "left",
+          "right"
+        ],
+        "title": "LabReport",
+        "type": "object"
+      },
+      "LabRoute": {
+        "description": "由服务端核验的模型策略身份。",
+        "properties": {
+          "id": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "LabRoute",
+        "type": "object"
+      },
+      "LabState": {
+        "description": "场次可用的评测基准与选项。",
+        "properties": {
+          "routes": {
+            "items": {
+              "$ref": "#/components/schemas/LabRoute"
+            },
+            "title": "Routes",
+            "type": "array"
+          },
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/BenchmarkInfo"
+            },
+            "title": "Versions",
+            "type": "array"
+          },
+          "weights": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Weights",
+            "type": "object"
+          }
+        },
+        "required": [
+          "versions",
+          "weights",
+          "routes"
+        ],
+        "title": "LabState",
+        "type": "object"
+      },
+      "LabStep": {
+        "description": "已明确授权发送证据的一次请求。",
+        "properties": {
+          "confirm": {
+            "const": true,
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "route": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Route",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "route",
+          "confirm"
+        ],
+        "title": "LabStep",
         "type": "object"
       },
       "LarkTestResponse": {
@@ -5886,6 +6454,7 @@
                   "deadline",
                   "timeout",
                   "rate_limited",
+                  "insufficient_balance",
                   "unauthorized",
                   "provider_error",
                   "unsupported_format",
@@ -5910,7 +6479,7 @@
             "type": "string"
           },
           "number": {
-            "maximum": 32.0,
+            "maximum": 64.0,
             "minimum": 1.0,
             "title": "Number",
             "type": "integer"
@@ -6161,6 +6730,13 @@
           "asr_selection": {
             "title": "Asr Selection",
             "type": "string"
+          },
+          "balance_pauses": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Balance Pauses",
+            "type": "object"
           },
           "connections": {
             "items": {
@@ -7319,6 +7895,54 @@
         "title": "PluginToggleBody",
         "type": "object"
       },
+      "PublishPlan": {
+        "additionalProperties": false,
+        "description": "每条成片对应一个含时区的时刻，多个平台共用同一时刻。",
+        "properties": {
+          "clips": {
+            "items": {
+              "exclusiveMinimum": 0.0,
+              "type": "integer"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Clips",
+            "type": "array"
+          },
+          "confirm": {
+            "const": true,
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "targets": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Targets",
+            "type": "array"
+          },
+          "times": {
+            "items": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Times",
+            "type": "array"
+          }
+        },
+        "required": [
+          "clips",
+          "targets",
+          "times",
+          "confirm"
+        ],
+        "title": "PublishPlan",
+        "type": "object"
+      },
       "QrCodeLoginResponse": {
         "additionalProperties": true,
         "description": "网页二维码登录状态响应。",
@@ -7579,6 +8203,11 @@
             },
             "title": "Imports",
             "type": "array"
+          },
+          "local_links": {
+            "default": false,
+            "title": "Local Links",
+            "type": "boolean"
           },
           "max_comment_bytes": {
             "default": 0,
@@ -8062,6 +8691,26 @@
           "side"
         ],
         "title": "RestoreEdition",
+        "type": "object"
+      },
+      "ResumeModelConnection": {
+        "additionalProperties": false,
+        "description": "通过暂停编号防止旧页面误恢复新的欠费任务。",
+        "properties": {
+          "connection_id": {
+            "title": "Connection Id",
+            "type": "string"
+          },
+          "pause_id": {
+            "title": "Pause Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "connection_id",
+          "pause_id"
+        ],
+        "title": "ResumeModelConnection",
         "type": "object"
       },
       "RetranscribeResponse": {
@@ -9001,6 +9650,113 @@
         "title": "Scope",
         "type": "object"
       },
+      "ScoringOptions": {
+        "additionalProperties": false,
+        "description": "完整评分参数；拒绝未知维度、非有限数和无效权重。",
+        "properties": {
+          "alpha": {
+            "default": 0.5,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Alpha",
+            "type": "number"
+          },
+          "beta": {
+            "default": 0.5,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Beta",
+            "type": "number"
+          },
+          "cooldown_s": {
+            "default": 60,
+            "maximum": 3600.0,
+            "minimum": 0.0,
+            "title": "Cooldown S",
+            "type": "number"
+          },
+          "iou_threshold": {
+            "default": 0.5,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Iou Threshold",
+            "type": "number"
+          },
+          "post_roll_s": {
+            "default": 30,
+            "maximum": 600.0,
+            "minimum": 0.0,
+            "title": "Post Roll S",
+            "type": "number"
+          },
+          "pre_roll_s": {
+            "default": 60,
+            "maximum": 600.0,
+            "minimum": 0.0,
+            "title": "Pre Roll S",
+            "type": "number"
+          },
+          "weights": {
+            "additionalProperties": false,
+            "properties": {
+              "audio_events": {
+                "default": 0.1,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "danmaku": {
+                "default": 0.3,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "danmaku_sentiment": {
+                "default": 0.15,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "keywords": {
+                "default": 0.2,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "laughter": {
+                "default": 0.1,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "speech_rate": {
+                "default": 0.15,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "trend": {
+                "default": 0.15,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "volume": {
+                "default": 0.25,
+                "minimum": 0.0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "volume",
+              "danmaku",
+              "keywords",
+              "speech_rate",
+              "laughter",
+              "trend",
+              "danmaku_sentiment",
+              "audio_events"
+            ],
+            "title": "评分权重",
+            "type": "object"
+          }
+        },
+        "title": "ScoringOptions",
+        "type": "object"
+      },
       "SearchPage": {
         "description": "返回匹配总数，分页不会改变筛选和排序。",
         "properties": {
@@ -9023,6 +9779,53 @@
         "title": "SearchPage",
         "type": "object"
       },
+      "SegmentSummaryProgress": {
+        "additionalProperties": true,
+        "description": "同一场次连续摘要状态，分页和文本筛选不影响计数。",
+        "properties": {
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "integer"
+          },
+          "preserved": {
+            "title": "Preserved",
+            "type": "integer"
+          },
+          "ready": {
+            "title": "Ready",
+            "type": "integer"
+          },
+          "retrying": {
+            "title": "Retrying",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "ready",
+              "partial_failed",
+              "failed",
+              "waiting_retry"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "ready",
+          "failed",
+          "preserved",
+          "retrying",
+          "pending"
+        ],
+        "title": "SegmentSummaryProgress",
+        "type": "object"
+      },
       "SelectionRequest": {
         "additionalProperties": false,
         "description": "时间均相对场次时间线原点；合并和拆分保留原候选。",
@@ -9035,6 +9838,11 @@
             ],
             "title": "Action",
             "type": "string"
+          },
+          "adjacent_only": {
+            "default": false,
+            "title": "Adjacent Only",
+            "type": "boolean"
           },
           "cut_s": {
             "anyOf": [
@@ -9561,6 +10369,24 @@
             "title": "Analysis Basis",
             "type": "string"
           },
+          "chapter_timeline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Timeline"
+          },
+          "chapters": {
+            "items": {
+              "$ref": "#/components/schemas/ChapterSummary"
+            },
+            "title": "Chapters",
+            "type": "array"
+          },
           "character_count": {
             "default": 0,
             "minimum": 0.0,
@@ -9573,6 +10399,17 @@
             },
             "title": "Coverage",
             "type": "object"
+          },
+          "draft_chapter": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draft Chapter"
           },
           "draft_generated_at": {
             "anyOf": [
@@ -10065,6 +10902,82 @@
           "ready_dir"
         ],
         "title": "SettingsOverviewResponse",
+        "type": "object"
+      },
+      "SongExport": {
+        "description": "持久化结果仅保存曲目与受控导出标识。",
+        "properties": {
+          "export_id": {
+            "title": "Export Id",
+            "type": "string"
+          },
+          "missing_transcripts": {
+            "title": "Missing Transcripts",
+            "type": "integer"
+          },
+          "playlist": {
+            "title": "Playlist",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "integer"
+          },
+          "tracks": {
+            "items": {
+              "$ref": "#/components/schemas/SongTrack"
+            },
+            "title": "Tracks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "session_id",
+          "export_id",
+          "tracks",
+          "playlist",
+          "missing_transcripts"
+        ],
+        "title": "SongExport",
+        "type": "object"
+      },
+      "SongTrack": {
+        "description": "曲目时间分别以原场次和导出总集为起点。",
+        "properties": {
+          "collection_s": {
+            "title": "Collection S",
+            "type": "number"
+          },
+          "end_s": {
+            "title": "End S",
+            "type": "number"
+          },
+          "evidence": {
+            "title": "Evidence",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "start_s": {
+            "title": "Start S",
+            "type": "number"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "source",
+          "evidence",
+          "start_s",
+          "end_s",
+          "collection_s"
+        ],
+        "title": "SongTrack",
         "type": "object"
       },
       "SourceAddress": {
@@ -10658,6 +11571,34 @@
         "title": "SourceSpan",
         "type": "object"
       },
+      "SpeakerTurn": {
+        "additionalProperties": false,
+        "description": "来源片内的说话人提示。",
+        "properties": {
+          "end_s": {
+            "minimum": 0.0,
+            "title": "End S",
+            "type": "number"
+          },
+          "speaker": {
+            "pattern": "^(host|game_audio|guest_[1-8])$",
+            "title": "Speaker",
+            "type": "string"
+          },
+          "start_s": {
+            "minimum": 0.0,
+            "title": "Start S",
+            "type": "number"
+          }
+        },
+        "required": [
+          "start_s",
+          "end_s",
+          "speaker"
+        ],
+        "title": "SpeakerTurn",
+        "type": "object"
+      },
       "SplitTopicRequest": {
         "additionalProperties": false,
         "description": "拆分主题请求体（提取指定事件组成新主题）。",
@@ -10793,6 +11734,31 @@
           "status"
         ],
         "title": "StatusResponse",
+        "type": "object"
+      },
+      "StepResult": {
+        "description": "本次评测的进度和失败原因。",
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "remaining": {
+            "title": "Remaining",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "remaining"
+        ],
+        "title": "StepResult",
         "type": "object"
       },
       "StopRequest": {
@@ -12126,6 +13092,17 @@
         "additionalProperties": true,
         "description": "分段语音转写条目。",
         "properties": {
+          "alignment_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alignment Label"
+          },
           "audio_evidence": {
             "$ref": "#/components/schemas/JsonValue"
           },
@@ -12466,6 +13443,27 @@
               }
             ],
             "title": "Summary Needs Context"
+          },
+          "summary_progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SegmentSummaryProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "summary_retry_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Retry At"
           },
           "summary_status": {
             "anyOf": [
@@ -12948,6 +13946,21 @@
               }
             ],
             "title": "Remote Id"
+          },
+          "scheduled_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scheduled At"
           },
           "status": {
             "title": "Status",
@@ -13854,7 +14867,7 @@
     },
     "/api/clips/{clip_id}/confirm-manual-upload": {
       "post": {
-        "description": "V0.1.12.7: 确认手动上传完成, 将 FinalClip 标记为 PUBLISHED。\n\nManualUploader 导出清单后, FinalClip 不会自动标记为 PUBLISHED。\n用户需在前端确认已完成手动投稿, 然后调用此接口完成状态更新。\n\n:param clip_id: FinalClip.id。\n:param platform: 投稿平台 (如 bilibili)。\n:param submission_id: 稿件号 (如 BV 号)。\n:param published_url: 已发布链接。\n:returns: 操作结果。",
+        "description": "V0.1.12.7: 确认手动上传完成, 将 FinalClip 标记为 PUBLISHED。\n\nManualUploader 导出清单后, FinalClip 不会自动标记为 PUBLISHED。\n用户需在前端确认已完成手动投稿, 然后调用此接口完成状态更新。\n\n:param clip_id: FinalClip.id。\n:param platform: 投稿平台 (如 bilibili)。\n:param submission_id: 稿件号 (如 BV 号)。\n:param published_url: 已发布链接。\n:param upload_task_id: 通过预约行核对的目标任务。\n:param publish_generation: 该任务的投稿代次。\n:returns: 操作结果。",
         "operationId": "confirm_manual_upload_api_clips__clip_id__confirm_manual_upload_post",
         "parameters": [
           {
@@ -13912,6 +14925,38 @@
                 }
               ],
               "title": "Published Url"
+            }
+          },
+          {
+            "in": "query",
+            "name": "upload_task_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Upload Task Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "publish_generation",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Publish Generation"
             }
           }
         ],
@@ -14324,6 +15369,16 @@
               "maxLength": 200,
               "title": "Q",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "hybrid",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Hybrid",
+              "type": "boolean"
             }
           },
           {
@@ -15010,6 +16065,16 @@
               "maxLength": 200,
               "title": "Q",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "hybrid",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Hybrid",
+              "type": "boolean"
             }
           },
           {
@@ -15957,6 +17022,45 @@
         "summary": "Put Model Configuration"
       }
     },
+    "/api/model-configuration/resume": {
+      "post": {
+        "description": "恢复当前连接的等待任务，不重新提交终态任务。",
+        "operationId": "resume_model_connection_api_model_configuration_resume_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResumeModelConnection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelConfigurationView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Resume Model Connection"
+      }
+    },
     "/api/model-configuration/test": {
       "post": {
         "description": "仅测试指定文本路由，保留真实执行的取消与收尾约束。",
@@ -16569,6 +17673,64 @@
               ],
               "title": "Kind",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "index",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "title": "Index",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Offset"
+            }
+          },
+          {
+            "in": "query",
+            "name": "total",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Total"
+            }
+          },
+          {
+            "in": "query",
+            "name": "modified",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Modified"
             }
           }
         ],
@@ -18028,6 +19190,184 @@
         "summary": "Edit Session Selection"
       }
     },
+    "/api/sessions/{session_id}/evaluation-lab": {
+      "get": {
+        "description": "列出本场冻结样本和已启用的分析路由。",
+        "operationId": "evaluation_overview_api_sessions__session_id__evaluation_lab_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Evaluation Overview"
+      },
+      "post": {
+        "description": "按审核事实冻结独立的调参基准集。",
+        "operationId": "freeze_evaluation_api_sessions__session_id__evaluation_lab_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Freeze Evaluation"
+      }
+    },
+    "/api/sessions/{session_id}/evaluation-lab/compare": {
+      "post": {
+        "description": "在相同样本上比较两组决策，无外部调用。",
+        "operationId": "compare_evaluations_api_sessions__session_id__evaluation_lab_compare_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LabComparison"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Compare Evaluations"
+      }
+    },
+    "/api/sessions/{session_id}/evaluation-lab/step": {
+      "post": {
+        "description": "按管理员确认的路由评测下一个样本。",
+        "operationId": "evaluate_sample_api_sessions__session_id__evaluation_lab_step_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LabStep"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Evaluate Sample"
+      }
+    },
     "/api/sessions/{session_id}/model-outputs": {
       "get": {
         "description": "返回本场次可查看的模型输出和校验问题记录。",
@@ -18363,6 +19703,16 @@
               ],
               "title": "Candidate"
             }
+          },
+          {
+            "in": "query",
+            "name": "editors",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Editors",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -18381,6 +19731,73 @@
           }
         },
         "summary": "Download Project"
+      }
+    },
+    "/api/sessions/{session_id}/narrative/render": {
+      "post": {
+        "description": "仅为已保存且仍可定位的剪辑序列提交后台渲染。",
+        "operationId": "render_narrative_api_sessions__session_id__narrative_render_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "title": "Revision",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "candidate",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Candidate"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAcceptedResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Render Narrative"
       }
     },
     "/api/sessions/{session_id}/open-storage-directory": {
@@ -18492,6 +19909,46 @@
           }
         },
         "summary": "Reanalyze Session"
+      }
+    },
+    "/api/sessions/{session_id}/retry-failed-summaries": {
+      "post": {
+        "description": "单独补做本场失败的分段摘要，不触发转写和整场重新分析。",
+        "operationId": "retry_failed_segment_summaries_api_sessions__session_id__retry_failed_summaries_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionActionRequestedResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Retry Failed Segment Summaries"
       }
     },
     "/api/sessions/{session_id}/segments/{segment_id}/evidence": {
@@ -18620,6 +20077,162 @@
           }
         },
         "summary": "Get Segment Source"
+      }
+    },
+    "/api/sessions/{session_id}/singing-stream": {
+      "get": {
+        "description": "读取本场最近一次成功导出的歌单。",
+        "operationId": "singing_result_api_sessions__session_id__singing_stream_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SongExport"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Singing Result Api Sessions  Session Id  Singing Stream Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Singing Result"
+      },
+      "post": {
+        "description": "按完整场次生成单曲、歌回总集和歌单。",
+        "operationId": "export_songs_api_sessions__session_id__singing_stream_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAcceptedResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Export Songs"
+      }
+    },
+    "/api/sessions/{session_id}/singing-stream/{export_id}/{index}/{kind}": {
+      "get": {
+        "description": "按已完成的作业清单下载文件。",
+        "operationId": "download_song_api_sessions__session_id__singing_stream__export_id___index___kind__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "export_id",
+            "required": true,
+            "schema": {
+              "title": "Export Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "index",
+            "required": true,
+            "schema": {
+              "title": "Index",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "flac",
+                "mp4",
+                "playlist"
+              ],
+              "title": "Kind",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download Song"
       }
     },
     "/api/sessions/{session_id}/timeline": {
@@ -20554,6 +22167,114 @@
         "summary": "Get Uploads"
       }
     },
+    "/api/uploads/schedule": {
+      "get": {
+        "description": "只列出当前可以预约的上传器。",
+        "operationId": "schedule_targets_api_uploads_schedule_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "Response Schedule Targets Api Uploads Schedule Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Schedule Targets"
+      },
+      "post": {
+        "description": "逐片确认投稿时间和目标平台。",
+        "operationId": "schedule_uploads_api_uploads_schedule_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishPlan"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "title": "Response Schedule Uploads Api Uploads Schedule Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Schedule Uploads"
+      }
+    },
+    "/api/uploads/schedule/{task_id}/cancel": {
+      "post": {
+        "description": "仅取消尚未领取的预约。",
+        "operationId": "cancel_scheduled_upload_api_uploads_schedule__task_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Cancel Scheduled Upload Api Uploads Schedule  Task Id  Cancel Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Scheduled Upload"
+      }
+    },
     "/api/uploads/{task_id}/confirm-not-received": {
       "post": {
         "description": "人工确认平台未收稿，仅允许管理员操作。",
@@ -20947,6 +22668,23 @@
               "title": "Offset",
               "type": "integer"
             }
+          },
+          {
+            "in": "query",
+            "name": "triage",
+            "required": false,
+            "schema": {
+              "default": "none",
+              "enum": [
+                "none",
+                "advice",
+                "topic",
+                "confidence",
+                "low"
+              ],
+              "title": "Triage",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -21179,6 +22917,59 @@
         ]
       }
     },
+    "/review/api/{candidate_id}/flash": {
+      "post": {
+        "description": "只接受管理员的显式提交，打开通知链接不触发写操作。",
+        "operationId": "confirm_flash_review_api__candidate_id__flash_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "candidate_id",
+            "required": true,
+            "schema": {
+              "title": "Candidate Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FlashRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewMutationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm Flash",
+        "tags": [
+          "review"
+        ]
+      }
+    },
     "/review/api/{candidate_id}/model-outputs": {
       "get": {
         "description": "读取候选对应的模型正文，审核员仅可查看非盲审候选明确关联的热点。",
@@ -21261,6 +23052,16 @@
             "schema": {
               "title": "Candidate Id",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "peak",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Peak",
+              "type": "boolean"
             }
           }
         ],

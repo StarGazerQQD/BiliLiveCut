@@ -67,6 +67,8 @@ export function useBackgroundJob(path: string, label: string) {
   return {
     busy,
     feedback,
+    progress: waiting ? job.data?.progress : undefined,
+    message: waiting ? job.data?.message : undefined,
     result: id
       ? status === "succeeded"
         ? job.data?.result

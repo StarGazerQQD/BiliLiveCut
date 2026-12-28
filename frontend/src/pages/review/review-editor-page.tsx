@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, CheckCheck, Save, ShieldCheck, Undo2 } from "lucide-react";
 import { EditorialBack } from "@/components/editorial-navigation";
@@ -38,6 +38,18 @@ export function ReviewPage() {
   return <ReviewEditor key={params.id} />;
 }
 
+function presetReasons(decision: unknown) {
+  if (["not_exciting", "rejected"].includes(String(decision)))
+    return ["纯读答谢", "挂机背景音乐", "片段过碎，缺少上下文"];
+  if (
+    ["approved_solo", "approved_collection", "in_collection"].includes(
+      String(decision),
+    )
+  )
+    return ["铺垫和结尾完整", "互动清晰", "讲解完整"];
+  return [];
+}
+
 function ReviewEditor() {
   const { id = "" } = useParams();
   const path = `/review/api/${id}`;
@@ -48,6 +60,10 @@ function ReviewEditor() {
   const cache = useQueryClient();
   const data = obj(query.data);
   const candidate = obj(data.candidate);
+  const [search] = useSearchParams();
+  const flash = search.get("flash") === "1";
+  const flashVersion = text(candidate.flash_revision, "");
+  const [submitted, setSubmitted] = useState("");
   const boundary = obj(data.boundary);
   const start = text(boundary.adjusted_start_ts || candidate.start_ts, "");
   const end = text(boundary.adjusted_end_ts || candidate.end_ts, "");
@@ -203,6 +219,52 @@ function ReviewEditor() {
                   />
                 )}
               </>
+            )}
+            {flash && Number(id) === candidate.id && (
+              <section className="space-y-3 rounded-xl border bg-card p-4">
+                <h2 className="font-semibold">高能快报 · 峰值预览</h2>
+                <video
+                  aria-label="峰值预览"
+                  key={flashVersion + revision}
+                  src={preview + "?peak=true&" + revision}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  className="aspect-video w-full rounded-lg bg-black"
+                />
+                {submitted ? (
+                  <p role="status">
+                    闪切投稿已受理，请在后台作业与投稿记录中核对结果。
+                  </p>
+                ) : auth.authenticated &&
+                  auth.role === "admin" &&
+                  flashVersion ? (
+                  <ConfirmButton
+                    key={flashVersion}
+                    title="确认闪切投稿？"
+                    description="将批准该候选，按上方峰值前后各 8 秒与当前审核范围的交集出片，生成文案并直接向 B 站投稿。执行中无法取消。"
+                    confirm="确认闪切投稿"
+                    disabled={
+                      action.isPending ||
+                      draft.dirty ||
+                      Boolean(claim.active && !owned)
+                    }
+                    onConfirm={async () => {
+                      await write("flash", { revision: flashVersion });
+                      setSubmitted(flashVersion);
+                    }}
+                  >
+                    闪切投稿
+                  </ConfirmButton>
+                ) : (
+                  <p className="text-sm">
+                    仅管理员可在直播期间提交尚未审核的高分候选。请核对快报和上传开关、审核及草稿状态。
+                  </p>
+                )}
+                <p className="text-sm text-muted-foreground">
+                  下方为完整审片区，常规审核与闪切分开操作。
+                </p>
+              </section>
             )}
             <div className="overflow-hidden rounded-2xl border bg-slate-950">
               <video
@@ -489,7 +551,19 @@ function ReviewEditor() {
                   value={draft.value.decision}
                   disabled={disabled}
                   onChange={(next) =>
-                    draft.update({ ...draft.value, decision: next })
+                    draft.update({
+                      ...draft.value,
+                      decision: next,
+                      reason:
+                        presetReasons(draft.value.decision).includes(
+                          String(draft.value.reason),
+                        ) &&
+                        !presetReasons(next).includes(
+                          String(draft.value.reason),
+                        )
+                          ? ""
+                          : draft.value.reason,
+                    })
                   }
                 />
                 <FormField
@@ -503,12 +577,31 @@ function ReviewEditor() {
                     draft.update({ ...draft.value, goal: next })
                   }
                 />
+                <div className="flex flex-wrap gap-1">
+                  {presetReasons(draft.value.decision).map((value) => (
+                    <Button
+                      type="button"
+                      key={value}
+                      size="sm"
+                      variant={
+                        draft.value.reason === value ? "default" : "outline"
+                      }
+                      disabled={disabled}
+                      onClick={() =>
+                        draft.update({ ...draft.value, reason: value })
+                      }
+                    >
+                      {value}
+                    </Button>
+                  ))}
+                </div>
                 <FormField
                   field={{
                     name: "reason",
                     label: "审核备注",
                     type: "textarea",
-                    description: "可先保存草稿，领取到期后需重新领取。",
+                    description:
+                      "可先保存草稿。开启本地审片反馈后，提交固定原因或调整边界会生成待确认的房间反馈。",
                   }}
                   value={draft.value.reason}
                   disabled={disabled}

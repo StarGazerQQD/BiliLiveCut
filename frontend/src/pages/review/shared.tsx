@@ -75,6 +75,42 @@ const evidenceLabels: Record<string, string> = {
   last_error: "最近错误",
 };
 
+function SpeakerTurns({ turns }: { turns: unknown }) {
+  if (!Array.isArray(turns) || !turns.length) return null;
+  return (
+    <div aria-label="说话人时间轴" className="flex flex-wrap gap-2 text-xs">
+      {turns.map((turn, index) => {
+        if (
+          !turn ||
+          typeof turn.label !== "string" ||
+          !Number.isFinite(turn.start) ||
+          !Number.isFinite(turn.end)
+        )
+          return null;
+        const color =
+          turn.speaker === "host"
+            ? "bg-amber-100 text-amber-950"
+            : turn.speaker === "game_audio"
+              ? "bg-slate-200 text-slate-950"
+              : ["guest_1", "guest_3", "guest_5", "guest_7"].includes(
+                    turn.speaker,
+                  )
+                ? "bg-cyan-100 text-cyan-950"
+                : "bg-violet-100 text-violet-950";
+        return (
+          <span key={index} className={"rounded px-2 py-1 " + color}>
+            分段 {turn.segment_id} · {turn.label} {turn.start.toFixed(1)}–
+            {turn.end.toFixed(1)} 秒
+          </span>
+        );
+      })}
+      <span className="text-muted-foreground">
+        声纹估计，匿名编号仅在当前分段有效。
+      </span>
+    </div>
+  );
+}
+
 export function Evidence({ value }: { value: unknown }) {
   if (value === null || value === undefined)
     return <span className="text-xs text-muted-foreground">暂无数据</span>;
@@ -97,6 +133,9 @@ export function Evidence({ value }: { value: unknown }) {
   )
     return (
       <div className="space-y-3">
+        {"speaker_turns" in value && (
+          <SpeakerTurns turns={value.speaker_turns} />
+        )}
         <p className="whitespace-pre-wrap text-sm leading-8">
           {value.text || "当前没有语音文本"}
         </p>

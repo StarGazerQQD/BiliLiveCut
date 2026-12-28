@@ -1,0 +1,107 @@
+# ruff: noqa: D100
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
+
+import pytest
+
+from app.analysis.editorial_contracts import EvidenceDetail, TimeRange
+from app.analysis.editorial_evidence import _window_words
+from app.analysis.speaker_turns import clip_turns, speaker_at, stored_turns
+from app.analysis.transcription.models import ASRTranscriptResult, Word
+from app.analysis.transcription.speakers import SpeakerClusters, speaker_identity, supply_speakers
+from app.analysis.transcription.timing import asr_timing
+from app.clipping.core import _subtitle_content
+from app.db.entities import RawSegment, Transcript
+from app.db.session import get_session
+from app.recording.source_location import SourceSection
+from app.web.routers.review_router import _candidate_transcript
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def test_ambiguous_profiles_and_bounded_anonymous_clusters() -> None:
+    voice = {"0": 1.0}
+    assert SpeakerClusters([("host", voice), ("game_audio", voice)]).identify(voice) is None
+    groups = SpeakerClusters([("host", voice), ("game_audio", {"1": 1.0})])
+    assert groups.identify(voice) == "host"
+    assert groups.identify({"1": 2.0}) == "game_audio"
+    assert groups.identify({"0": 0.5, "9": 0.866}) is None
+    for n in range(1, 9):
+        assert groups.identify({str(n + 1): 1.0}) == f"guest_{n}"
+    assert groups.identify({"2": 2.0}) == "guest_1"
+    assert groups.identify({"99": 1.0}) is None
+
+
+def test_speaker_assets_missing_and_room_scoped_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BLC_MODELS_DIR", str(tmp_path))
+    result = ASRTranscriptResult("文字")
+    supply_speakers(result, "unused", None, 18)
+    assert result.text == "文字" and result.metadata == {"speaker_status": "missing"}
+    root = tmp_path / "campplus"
+    root.mkdir()
+    (root / "campplus_zh.onnx").touch()
+    first, other = speaker_identity(18), speaker_identity(19)
+    profile = tmp_path / "speaker_profiles" / "bilibili-18" / "host"
+    profile.mkdir(parents=True)
+    (profile / "a.wav").touch()
+    assert speaker_identity(18) != first
+    assert speaker_identity(19) == other
+
+
+def test_hotspot_maps_speakers_once_and_discards_untrusted_properties() -> None:
+    result = ASRTranscriptResult("测试", aligned_words=[Word("测试", 1.0, 2.0)])
+    result.metadata["speakers"] = [
+        {"speaker": "host", "start": 0, "end": 3, "vector": [1.0]},
+        {"speaker": "untrusted", "start": 3, "end": 4},
+    ]
+    timing, words = asr_timing(result, "hotspot_window", 7, 11)
+    assert timing["speakers"] == [{"speaker": "host", "start": 7, "end": 10}]
+    raw = {
+        "type": "asr",
+        "start_ts": "1970-01-01T00:00:27+00:00",
+        "detail": {"start_offset_s": 7, "end_offset_s": 11, "asr_timing": {**timing, "words": words}},
+    }
+    bounds = TimeRange(start_s=28, end_s=29)
+    value = _window_words(raw, 0, bounds, bounds)
+    assert value and value[0] == "测试"
+    assert EvidenceDetail(speaker_turns=value[2]).model_dump()["speaker_turns"] == [
+        {"speaker": "host", "start_s": 28, "end_s": 29}
+    ]
+    assert "speaker_turns" not in EvidenceDetail().model_dump()
+    assert clip_turns(timing["speakers"] * 2, 0, 10) == []
+
+
+def test_saved_roles_visible_on_reopening_review_and_in_relative_ass(temp_db: None) -> None:
+    origin = datetime(2026, 1, 1, tzinfo=UTC)
+    segment = RawSegment(id=7, session_id=1, seq=0, file_path="segment.ts", duration_s=5, start_ts=origin)
+    auxiliary = json.dumps(
+        {
+            "asr_timing": {
+                "coordinate": "source_segment_seconds",
+                "speakers": [{"speaker": "host", "start": 0, "end": 2}, {"speaker": "guest_1", "start": 2, "end": 4}],
+            }
+        }
+    )
+    words = [{"w": "甲", "start": 1, "end": 2}, {"w": "乙", "start": 2, "end": 3}]
+    assert speaker_at(stored_turns(auxiliary), 1, 3) is None
+    with get_session() as db:
+        db.add(Transcript(segment_id=7, final_text="甲乙", words_json=json.dumps(words), auxiliary_json=auxiliary))
+    with get_session() as db:
+        result = _candidate_transcript(
+            db, [SourceSection(segment, 1, 3)], origin + timedelta(seconds=1), origin + timedelta(seconds=3)
+        )
+    assert result and result["speaker_turns"] == [
+        {"speaker": "host", "label": "主播", "segment_id": 7, "start": 0, "end": 1},
+        {"speaker": "guest_1", "label": "说话人1", "segment_id": 7, "start": 1, "end": 2},
+    ]
+    name, ass = _subtitle_content([segment], 1, 2, None, styled=True)
+    assert name == "sub.ass" and "【主播】甲" in ass and "【说话人1】乙" in ass
+    assert ass.count("Dialogue:") == 2 and r"\k" not in ass and ass.count(r"\1c&") == 2
+    _, vertical = _subtitle_content([segment], 1, 2, None, styled=True, vertical=True, karaoke=True)
+    assert "PlayResY: 1920" in vertical and vertical.count(r"\k") == 2
+    _, plain = _subtitle_content([segment], 1, 2, None, styled=False)
+    assert "主播" not in plain and "甲乙" in plain

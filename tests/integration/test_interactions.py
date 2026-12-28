@@ -204,6 +204,22 @@ def test_session_lookup_rechecks_source_before_offering_media(temp_db: None, tmp
             lookup(db, sid, hit.record.event.id)
 
 
+def test_missing_semantic_assets_do_not_change_literal_search(
+    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.analysis.history_search import search_archive
+    from app.analysis.hybrid import SearchUnavailable
+
+    monkeypatch.setenv("BLC_MODELS_DIR", str(tmp_path / "absent"))
+    sid = _session(tmp_path, _room(), START, ["第一次比赛。"], playable=True)
+    refresh(sid)
+    with get_session() as db:
+        assert search_archive(db, "第一次", session_id=sid).total == 1
+        with pytest.raises(SearchUnavailable):
+            search_archive(db, "第一次", session_id=sid, hybrid=True)
+        assert search_archive(db, "", session_id=sid, hybrid=True).total == 1
+
+
 def test_non_ascii_literals_and_confirmed_aliases_match_both_indexes(temp_db: None, tmp_path: Path) -> None:
     from app.analysis.knowledge import Statement, VocabularyTerm, create_entry, decide, scope_for
 
@@ -712,6 +728,21 @@ def test_sentence_boundaries_namespaces_and_unanswered_chat(temp_db: None, tmp_p
     edges = suggest(sid, payment.id, sid)
     assert next(e for e in edges if e.target == phrases["SC#12谢谢。"].id).strength == "possible"
     assert all(e.relation != "fulfillment" for e in edges)
+
+
+def test_terminal_punctuation_keeps_word_precision_in_speech_archive(temp_db: None, tmp_path: Path) -> None:
+    sid = _session(tmp_path, _room(), START, [])
+    with get_session() as db:
+        transcript = db.exec(select(Transcript)).one()
+        transcript.final_text = "谢谢。"
+        transcript.words_json = json.dumps(
+            [{"w": "谢谢", "start": 115, "end": 119}, {"w": "。", "start": 120, "end": 120}]
+        )
+        db.add(transcript)
+    refresh(sid)
+    with get_session() as db:
+        event = list_events(db, sid, "谢谢", "speech", 0, 10).items[0].record.event
+        assert (event.precision, event.start, event.end) == ("word", 115, 120)
 
 
 def test_same_numeric_creator_and_room_are_separate_and_words_locate_late_thanks(temp_db: None, tmp_path: Path) -> None:

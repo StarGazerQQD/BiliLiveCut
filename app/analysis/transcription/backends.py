@@ -259,6 +259,7 @@ class FunASRBackend:
         events: list[EmotionEvent] = []
         tags = {
             "BGM": "music",
+            "Singing": "singing",
             "Laughter": "laughter",
             "Applause": "applause",
             "HAPPY": "emotion:HAPPY",

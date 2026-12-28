@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
+from app.publishing import scheduler as publish_scheduler
 from app.recording.library_rebuild import LibraryRebuild
 from app.web.services import clips as clips_service
 from app.web.services import notifications as notifications_service
@@ -129,6 +130,45 @@ def get_uploads(limit: int = 50) -> list[dict[str, Any]]:
     """返回上传任务队列。"""
     limit = _clamp(limit, 1, _MAX_QUERY_LIMIT)
     return publishing_service.list_uploads(limit=limit)
+
+
+def _publish_admin(request: Request) -> str:
+    from app.web.services.review_workflow import review_actor
+
+    actor, role = review_actor(request)
+    if role != "admin":
+        raise HTTPException(403, "仅管理员可安排投稿")
+    return actor
+
+
+@router.get("/uploads/schedule")
+def schedule_targets(request: Request) -> list[str]:
+    """只列出当前可以预约的上传器。"""
+    _publish_admin(request)
+    return list(publish_scheduler.targets())
+
+
+@router.post("/uploads/schedule")
+def schedule_uploads(request: Request, payload: publish_scheduler.PublishPlan) -> list[int]:
+    """逐片确认投稿时间和目标平台。"""
+    actor = _publish_admin(request)
+    try:
+        return publish_scheduler.schedule(payload, actor)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(
+            409, str(exc) if isinstance(exc, publish_scheduler.ScheduleConflict) else "无法核对成片文件或授权"
+        ) from exc
+
+
+@router.post("/uploads/schedule/{task_id}/cancel")
+def cancel_scheduled_upload(task_id: int, request: Request) -> dict[str, str]:
+    """仅取消尚未领取的预约。"""
+    _publish_admin(request)
+    try:
+        publish_scheduler.cancel(task_id)
+    except publish_scheduler.ScheduleConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"status": "cancelled"}
 
 
 @router.post("/clips/{clip_id}/enqueue", response_model=ClipSubmissionResponse, response_model_exclude_unset=True)

@@ -259,6 +259,7 @@ def _load_providers(capability: TextCapability) -> list[LLMProvider]:
                 0,
                 LLMProvider(
                     id="trend",
+                    connection_id="dedicated-trends",
                     name="网感采集专用",
                     base_url=settings.trend_base_url,
                     api_key=settings.trend_api_key,
@@ -277,6 +278,7 @@ def _load_providers(capability: TextCapability) -> list[LLMProvider]:
     revisions = authorization_revisions()
     for provider in items:
         if provider.authorize is not None:
+            provider.authorization_revision = revisions.get(provider.connection_id, 0)
             continue
         connection_id = provider.connection_id or f"legacy-{provider.id}"
         provider.authorization_revision = revisions.get(connection_id, 0)

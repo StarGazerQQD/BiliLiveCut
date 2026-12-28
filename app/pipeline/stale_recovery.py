@@ -232,36 +232,42 @@ def recover_stale() -> None:
 @media_reference_scope()
 def recover_orphans() -> None:
     """恢复孤立任务: stale 恢复 + 孤立片段任务创建。"""
-    from app.pipeline.stage_result import make_pipeline_key, make_stage_key
-    from app.recording.intents import pipeline_disabled
-
     recover_stale()
     with get_session() as db:
-        assigned = select(SegmentTask.segment_id).where(SegmentTask.segment_id == RawSegment.id).exists()
-        orphan_segs = db.exec(
-            select(RawSegment).where(
-                RawSegment.status == OldStatus.RECORDED,
-                ~assigned,
-            )
-        ).all()
-        disabled = {sid for sid in {seg.session_id for seg in orphan_segs} if pipeline_disabled(db, sid)}
-        created = 0
-        for seg in orphan_segs:
-            if seg.session_id in disabled:
-                continue
-            pipeline_key = make_pipeline_key(seg.id)
-            stage_key = make_stage_key(seg.id, "recorded")
-            t = SegmentTask(
-                segment_id=seg.id,
-                session_id=seg.session_id,
+        if db.get_bind().dialect.name == "sqlite":
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        restore_recorded_tasks(db)
+
+
+def restore_recorded_tasks(db: Session, *, session_id: int | None = None) -> int:
+    """在调用者的写事务中补建遗漏任务，保留所有既有任务及历史阶段。"""
+    from app.pipeline.stage_result import make_pipeline_key
+    from app.recording.intents import allow_task_recovery
+
+    assigned = select(SegmentTask.segment_id).where(SegmentTask.segment_id == RawSegment.id).exists()
+    missing = select(RawSegment.id, RawSegment.session_id).where(RawSegment.status == OldStatus.RECORDED, ~assigned)
+    if session_id is not None:
+        missing = missing.where(RawSegment.session_id == session_id)
+    segments = db.exec(missing.order_by(RawSegment.session_id, RawSegment.seq)).all()
+    disabled = {sid for sid in {sid for _, sid in segments} if not allow_task_recovery(db, sid)}
+    created = 0
+    for identity, sid in segments:
+        if sid in disabled:
+            continue
+        db.add(
+            SegmentTask(
+                segment_id=identity,
+                session_id=sid,
                 stage=TaskStatus.RECORDED,
-                pipeline_key=pipeline_key,
-                stage_key=stage_key,
+                pipeline_key=make_pipeline_key(identity),
+                stage_key=make_stage_key(identity, TaskStatus.RECORDED),
             )
-            db.add(t)
-            created += 1
-        if created:
-            logger.info("恢复: 为 {} 个孤立片段创建任务。", created)
+        )
+        created += 1
+    if created:
+        db.flush()
+        logger.info("补建录制分段处理任务 session={} count={}", session_id, created)
+    return created
 
 
 def release_stopped_computations(worker_id: str) -> int:

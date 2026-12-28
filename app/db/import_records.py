@@ -31,15 +31,50 @@ def next_room_id(db: Session) -> int:
     return max(pending or 0, db.exec(select(func.max(LiveRoom.id))).one() or 0) + 1
 
 
-class ImportRequest(BaseModel):
-    """创建导入时的文件声明；服务端从不接受客户端本地路径。"""
+class ImportPart(BaseModel):
+    """同一场次内的单个视频和配套弹幕，仅接受文件名。"""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    title: str = Field(min_length=1, max_length=200)
     video_name: str = Field(min_length=1, max_length=255)
     comments_name: str | None = Field(default=None, min_length=1, max_length=255)
+
+
+class ImportRequest(ImportPart):
+    """首个视频沿用原字段，后续视频严格按声明顺序拼接。"""
+
+    title: str = Field(min_length=1, max_length=200)
+    extra_parts: list[ImportPart] = Field(default_factory=list, max_length=99)
+    hardlink: bool = False
     offset_s: float = Field(default=0, ge=-604800, le=604800)
     request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+
+    def parts(self) -> list[ImportPart]:
+        """按播放顺序返回所有视频声明。"""
+        return [ImportPart(video_name=self.video_name, comments_name=self.comments_name), *self.extra_parts]
+
+    def files(self) -> dict[str, str]:
+        """使用与客户端路径无关的固定键管理每份上传。"""
+        names = {}
+        for i, part in enumerate(self.parts()):
+            suffix = f"_{i}" if i else ""
+            names["video" + suffix] = part.video_name
+            if part.comments_name:
+                names["comments" + suffix] = part.comments_name
+        return names
+
+    def has_comments(self) -> bool:
+        """判断任一分段是否声明了弹幕。"""
+        return any(part.comments_name for part in self.parts())
+
+
+class FileReceipt(BaseModel):
+    """只记录已刷盘、可以恢复的字节数与分片摘要。"""
+
+    received: int = Field(gt=0)
+    total: int = Field(gt=0)
+    chain: str = ""
+    link_stamp: str = ""
+    modified: int | None = None
 
 
 class ImportRecord(ImportRequest):
@@ -51,6 +86,7 @@ class ImportRecord(ImportRequest):
     created_at: datetime
     video_uploaded: bool = False
     comments_uploaded: bool = False
+    receipts: dict[str, FileReceipt] = Field(default_factory=dict)
     sealed: bool = False
     job_id: str | None = None
     session_id: int | None = None
@@ -62,7 +98,24 @@ class ImportRecord(ImportRequest):
 
     def uploads_complete(self) -> bool:
         """检查声明的所有输入是否已上传。"""
-        return self.video_uploaded and (self.comments_name is None or self.comments_uploaded)
+        return self.video_uploaded and (not self.has_comments() or self.comments_uploaded)
+
+    def uploaded(self, key: str) -> bool:
+        """查询单文件确认状态，兼容仅有汇总状态的历史清单。"""
+        receipt = self.receipts.get(key)
+        if receipt is not None:
+            return receipt.received == receipt.total
+        return not self.extra_parts and (self.video_uploaded if key == "video" else self.comments_uploaded)
+
+    def acknowledge(self, key: str, receipt: FileReceipt) -> None:
+        """更新一个文件的进度并重算该类输入的完成状态。"""
+        self.receipts[key] = receipt
+        kind = key.partition("_")[0]
+        complete = all(self.uploaded(name) for name in self.files() if name.startswith(kind))
+        if kind == "video":
+            self.video_uploaded = complete
+        else:
+            self.comments_uploaded = complete
 
     def storage_json(self) -> str:
         """持久化时保留导入目录，公开响应仍排除本机路径。"""

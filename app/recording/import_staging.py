@@ -147,6 +147,8 @@ def stage_comments(context: JobContext, record: ImportRecord, report: CommentRep
                 "ts": record.created_at + timedelta(seconds=event.offset_s),
                 "content": event.text,
                 "user": event.user,
+                "msg_type": event.msg_type,
+                "value": event.value,
             }
             for event in report.events[first : first + _BATCH_SIZE]
         ]

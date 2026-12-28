@@ -50,6 +50,7 @@ class AudioFeatures:
     :param rms: 每帧 RMS 能量(已归一化到峰值=1),形状 ``(n,)``。
     :param duration_s: 音频总时长(秒)。
     :param silences: 静音区间列表 ``[(start_s, end_s), ...]``。
+    :param raw_rms_peak: 归一化前的帧能量峰值，历史特征可能未保存。
     """
 
     sample_rate: int
@@ -58,6 +59,7 @@ class AudioFeatures:
     rms: np.ndarray
     duration_s: float
     silences: list[tuple[float, float]]
+    raw_rms_peak: float | None = None
 
     def peak_offset(self) -> float:
         """返回能量最高帧对应的时间偏移(秒)。
@@ -363,6 +365,7 @@ def analyze_audio(path: str, hop_s: float = 0.1) -> AudioFeatures:
     """
     hop = max(1, int(_SAMPLE_RATE * hop_s))
     count, values = _stream_pcm_frames(path, hop)
+    raw_rms_peak = float(np.max(values)) if values.size else 0.0
     times, rms = _normalize_envelope(values, hop_s)
     duration = count / _SAMPLE_RATE
     silences = find_silences(times, rms)
@@ -373,6 +376,7 @@ def analyze_audio(path: str, hop_s: float = 0.1) -> AudioFeatures:
         rms=rms,
         duration_s=duration,
         silences=silences,
+        raw_rms_peak=raw_rms_peak,
     )
 
 

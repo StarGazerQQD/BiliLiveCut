@@ -9,6 +9,7 @@ import re
 import shutil
 import threading
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
@@ -26,8 +27,9 @@ from app.db.import_records import IMPORT_PREFIX, ImportRecord, ImportRequest, ge
 from app.db.session import get_session
 from app.jobs.context import JobContext
 from app.pipeline.stage_result import make_pipeline_key, make_stage_key
-from app.recording.import_comments import COMMENT_SUFFIXES, CommentReport, preprocess_comments
+from app.recording.import_comments import COMMENT_SUFFIXES, MAX_EVENTS, CommentReport, preprocess_comments
 from app.recording.import_staging import ImportStage, discard_comments, release_stage, stage_comments
+from app.recording.import_uploads import verify_video
 from app.recording.session_storage import bind_new_storage
 
 VIDEO_SUFFIXES = {".mp4", ".mkv", ".flv", ".ts", ".mov", ".webm", ".m4v"}
@@ -59,10 +61,12 @@ def list_imports() -> list[ImportRecord]:
 
 def create_import(request: ImportRequest, owner: str) -> ImportRecord:
     """校验文件声明并创建可恢复的上传清单。"""
-    for name, suffixes in ((request.video_name, VIDEO_SUFFIXES), (request.comments_name, COMMENT_SUFFIXES)):
-        if name is None:
-            continue
-        if "/" in name or "\\" in name or "\x00" in name or Path(name).suffix.lower() not in suffixes:
+    names = request.files()
+    if len({name.casefold() for name in names.values()}) != len(names):
+        raise ValueError("同一场次不能重复声明同名文件")
+    for key, name in names.items():
+        suffixes = VIDEO_SUFFIXES if key.startswith("video") else COMMENT_SUFFIXES
+        if re.search(r"[/\\:\x00-\x1f]", name) or Path(name).suffix.lower() not in suffixes:
             raise ValueError("文件名或格式不支持")
     if not request.title.strip():
         raise ValueError("标题不能为空白")
@@ -82,7 +86,7 @@ def create_import(request: ImportRequest, owner: str) -> ImportRecord:
             **request.model_dump(), id=import_id, owner=owner, created_at=datetime.now(UTC), locations=locations
         )
         directories = {import_directory(record.id, locations)}
-        if record.comments_name:
+        if record.has_comments():
             directories.add(import_directory(record.id, locations, danmaku=True))
         for directory in directories:
             directory.mkdir(parents=True, exist_ok=False)
@@ -90,14 +94,13 @@ def create_import(request: ImportRequest, owner: str) -> ImportRecord:
         return record
 
 
-def upload_path(record: ImportRecord, kind: Literal["video", "comments"]) -> Path:
+def upload_path(record: ImportRecord, kind: Literal["video", "comments"], index: int = 0) -> Path:
     """生成与用户文件名无关的受控目标路径。"""
-    name = record.video_name if kind == "video" else record.comments_name
+    key = f"{kind}_{index}" if index else kind
+    name = record.files().get(key)
     if name is None:
-        raise ValueError("本次导入未声明弹幕文件")
-    return import_directory(record.id, record.locations, danmaku=kind == "comments") / (
-        kind + Path(name).suffix.lower()
-    )
+        raise ValueError("本次导入未声明弹幕文件或视频分段")
+    return import_directory(record.id, record.locations, danmaku=kind == "comments") / (key + Path(name).suffix.lower())
 
 
 def _probe_video(path: Path, context: JobContext) -> float:
@@ -137,7 +140,7 @@ def _probe_video(path: Path, context: JobContext) -> float:
     return duration
 
 
-def _split_video(path: Path, directory: Path, context: JobContext) -> list[tuple[Path, float, float]]:
+def _split_video(path: Path, directory: Path, context: JobContext, first: int = 0) -> list[tuple[Path, float, float]]:
     directory.mkdir(exist_ok=True)
     context.report(15, "正在按关键帧分段，长视频可能需要数分钟")
     run_cancellable(
@@ -164,6 +167,11 @@ def _split_video(path: Path, directory: Path, context: JobContext) -> list[tuple
             "disabled",
             "-f",
             "segment",
+            # 内层 MKV 若独立平移负音频时间戳，视频起点和跨段切换点会一起后移。
+            "-segment_format_options",
+            "avoid_negative_ts=disabled",
+            "-segment_start_number",
+            str(first),
             "-segment_time",
             str(settings.segment_duration_s),
             "-reset_timestamps",
@@ -184,7 +192,7 @@ def _split_video(path: Path, directory: Path, context: JobContext) -> list[tuple
     )
     segments: list[tuple[Path, float, float]] = []
     with (directory / "segments.csv").open(encoding="utf-8", newline="") as stream:
-        for index, row in enumerate(csv.reader(stream)):
+        for index, row in enumerate(csv.reader(stream), first):
             context.check_cancelled()
             expected = directory / f"part_{index:06d}.mkv"
             if len(row) != 3 or Path(row[0]).name != expected.name or not expected.is_file():
@@ -202,43 +210,109 @@ def _split_video(path: Path, directory: Path, context: JobContext) -> list[tuple
     return segments
 
 
+def _inputs(record: ImportRecord, context: JobContext) -> tuple[list[tuple[Path, float]], CommentReport, float]:
+    inputs = []
+    duration = 0.0
+    events = []
+    empty = outside = 0
+    for index, part in enumerate(record.parts()):
+        context.check_cancelled()
+        path = upload_path(record, "video", index)
+        verify_video(record, index, path, context.check_cancelled)
+        seconds = _probe_video(path, context)
+        if duration + seconds > 604800:
+            raise ValueError("合场总时长不能超过 7 天")
+        inputs.append((path, seconds))
+        if part.comments_name:
+            report = preprocess_comments(upload_path(record, "comments", index), seconds, offset_s=record.offset_s)
+            empty += report.empty_count
+            outside += report.outside_count
+            if len(events) + len(report.events) + empty + outside > MAX_EVENTS:
+                raise ValueError(f"合场弹幕最多允许 {MAX_EVENTS} 条事件")
+            events.extend(replace(event, offset_s=duration + event.offset_s) for event in report.events)
+        duration += seconds
+    return inputs, CommentReport(events, empty, outside), duration
+
+
+def _prepare_media(
+    inputs: list[tuple[Path, float]], directory: Path, context: JobContext, *, hardlink: bool
+) -> list[tuple[str, float, float, int]]:
+    directory.mkdir(exist_ok=True)
+    if (
+        not hardlink
+        and shutil.disk_usage(directory.parent).free < sum(path.stat().st_size for path, _ in inputs) + 256 * 1024**2
+    ):
+        raise ValueError("磁盘空间不足，需要保留至少一份视频大小加 256 MiB 用于分段")
+    prepared = []
+    origin = 0.0
+    for index, (video, seconds) in enumerate(inputs):
+        context.check_cancelled()
+        if hardlink:
+            path = directory / f"linked_{index:06d}{video.suffix}"
+            path.hardlink_to(video)
+            parts = [(path, 0.0, seconds)]
+        else:
+            parts = _split_video(video, directory, context, len(prepared))
+        if abs(parts[-1][2] - seconds) > max(2.0, seconds * 0.001) or parts[-1][1] >= seconds:
+            raise ValueError("分段总时长与原视频不一致，可能存在损坏或不连续时间戳")
+        if index + 1 < len(inputs):
+            from app.clipping.core import probe_concat_media
+
+            probe_concat_media(
+                str(parts[-1][0]), context.cancelled, transition_s=seconds - (parts[-1][1] if len(parts) > 1 else 0)
+            )
+        for pos, (path, start, end) in enumerate(parts):
+            # 以每个文件的媒体时长为边界，避免复用封装时间戳带来的累计漂移。
+            prepared.append(
+                (
+                    to_storage_relative(path),
+                    origin + (start if pos else 0),
+                    origin + (seconds if pos == len(parts) - 1 else end),
+                    path.stat().st_size,
+                )
+            )
+        origin += seconds
+    return prepared
+
+
+def _remove_uploads(record: ImportRecord) -> None:
+    for index in range(len(record.extra_parts) + 1):
+        upload_path(record, "video", index).unlink(missing_ok=True)
+
+
 def prepare_import(context: JobContext, import_id: str) -> dict[str, object]:
     """可恢复地预处理文件；所有媒体就绪后一次性发布场次、弹幕和任务。"""
     with import_lock(import_id):
         record = get_import(import_id)
         if record.session_id is not None:
-            upload_path(record, "video").unlink(missing_ok=True)
+            _remove_uploads(record)
             return {"import_id": import_id, "session_id": record.session_id}
         if not record.sealed or not record.uploads_complete():
             raise ValueError("文件尚未上传完整")
         context.check_cancelled()
         discard_comments(import_id, context.token)
         context.report(5, "正在检查视频媒体流与时长")
-        video = upload_path(record, "video")
-        duration = _probe_video(video, context)
-        report = (
-            preprocess_comments(upload_path(record, "comments"), duration, offset_s=record.offset_s)
-            if record.comments_name
-            else CommentReport([], 0, 0)
-        )
+        inputs, report, duration = _inputs(record, context)
         context.report(10, f"弹幕预处理完成：{len(report.events)} 条有效事件")
-        directory = video.parent / "segments"
+        directory = inputs[0][0].parent / "segments"
         _remove_unpublished_parts(directory, record)
         published = False
         try:
-            if shutil.disk_usage(video.parent).free < video.stat().st_size + 256 * 1024**2:
-                raise ValueError("磁盘空间不足，需要保留至少一份视频大小加 256 MiB 用于分段")
-            parts = _split_video(video, directory, context)
-            if abs(parts[-1][2] - duration) > max(2.0, duration * 0.001):
-                raise ValueError("分段总时长与原视频不一致，可能存在损坏或不连续时间戳")
+            prepared = _prepare_media(inputs, directory, context, hardlink=record.hardlink)
             context.report(85, "正在登记分析输入与持久任务")
             context.check_cancelled()
-            prepared = [(to_storage_relative(path), start, end, path.stat().st_size) for path, start, end in parts]
             stage = stage_comments(context, record, report)
+            if record.hardlink:
+                for index, (video, _) in enumerate(inputs):
+                    verify_video(
+                        record, index, directory / f"linked_{index:06d}{video.suffix}", context.check_cancelled
+                    )
             with context.result_transaction() as db:
                 record = get_import(import_id, db)
                 release_stage(db, stage)
-                _publish_import(db, record, prepared, report, duration, context, stage)
+                _publish_import(
+                    db, record, prepared, report, duration, context, stage, [seconds for _, seconds in inputs]
+                )
                 context.complete(db, {"import_id": import_id, "session_id": record.session_id})
             published = True
         finally:
@@ -246,7 +320,7 @@ def prepare_import(context: JobContext, import_id: str) -> dict[str, object]:
                 discard_comments(import_id, context.token)
                 # 事务回滚不会撤销内存清单上的场次编号，必须按数据库的实际发布状态判断。
                 _remove_unpublished_parts(directory, get_import(import_id))
-        video.unlink(missing_ok=True)
+        _remove_uploads(record)
         return {"import_id": import_id, "session_id": record.session_id}
 
 
@@ -258,7 +332,11 @@ def unpublished_parts(directory: Path, record: ImportRecord) -> Iterator[Path]:
         raise ValueError("分段目录无效")
     if directory.exists():
         for path in directory.iterdir():
-            if path.name == "segments.csv" or re.fullmatch(r"part_[0-9]{6}\.mkv", path.name):
+            if (
+                path.name == "segments.csv"
+                or re.fullmatch(r"part_[0-9]{6}\.mkv", path.name)
+                or (record.hardlink and path.suffix in VIDEO_SUFFIXES and re.fullmatch(r"linked_[0-9]{6}", path.stem))
+            ):
                 yield path
 
 
@@ -275,8 +353,18 @@ def _publish_import(
     duration: float,
     context: JobContext,
     stage: ImportStage,
+    durations: list[float],
 ) -> None:
     origin = record.created_at
+    coverage: list[tuple[str, str]] = []
+    elapsed = 0.0
+    for part, seconds in zip(record.parts(), durations, strict=True):
+        begin = (origin + timedelta(seconds=elapsed)).isoformat()
+        elapsed += seconds
+        if part.comments_name:
+            if coverage and coverage[-1][1] == begin:
+                begin = coverage.pop()[0]
+            coverage.append((begin, (origin + timedelta(seconds=elapsed)).isoformat()))
     room = LiveRoom(
         id=stage.room_id,
         platform="local",
@@ -337,7 +425,8 @@ def _publish_import(
                 {
                     "version": 1,
                     "import_id": record.id,
-                    "has_comments": bool(record.comments_name),
+                    "has_comments": record.has_comments(),
+                    "comment_intervals": coverage,
                 }
             ),
         )

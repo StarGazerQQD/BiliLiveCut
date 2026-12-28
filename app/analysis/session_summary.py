@@ -11,6 +11,7 @@ from typing import Any
 from uuid import uuid4
 
 from loguru import logger
+from pydantic import TypeAdapter, ValidationError
 from sqlmodel import Session, select
 
 from app.analysis.llm_providers import active_providers
@@ -26,6 +27,7 @@ from app.analysis.session_summary_tree import (
     summary_hash,
     summary_policy,
 )
+from app.analysis.summary_chapters import ChapterSummary, timeline
 from app.analysis.summary_verification import SummaryDraftNode
 from app.core.cancellation import OperationCancelledError, OperationShutdownError, check_cancellation, check_shutdown
 from app.core.config import settings
@@ -41,6 +43,7 @@ from app.db.entities import (
     Transcript,
 )
 from app.db.session import get_session
+from app.models import balance_pause
 from app.recording.intents import pipeline_disabled, terminal_settlement_pending
 
 _RESULT_PREFIX = "session_timeline_summary:"
@@ -48,6 +51,7 @@ ARCHIVED_SUMMARY_PREFIX = "library_rebuild:session_summary:"
 _REQUEST_PREFIX = "session_timeline_summary_request:"
 _REANALYSIS_PREFIX = "session_reanalysis:"
 _SUMMARY_VERSION = 3
+_CHAPTERS = TypeAdapter(list[ChapterSummary])
 _REQUEST_VERSION = 4
 _REQUEST_FIELDS = {
     "version",
@@ -280,7 +284,7 @@ def recover_running_session_summary_requests() -> int:
 def claim_pending_session_summary() -> SessionSummaryClaim | None:
     """原子领取一个已经结束且分析稳定的整场总结请求。"""
     now = datetime.now(UTC)
-    configured = bool(active_providers("summary"))
+    providers = active_providers("summary")
     with _SUMMARY_LOCK, get_session() as db:
         if db.get_bind().dialect.name == "sqlite":
             db.connection().exec_driver_sql("BEGIN IMMEDIATE")
@@ -305,7 +309,7 @@ def claim_pending_session_summary() -> SessionSummaryClaim | None:
                 continue
             if not _session_ready(db, session_id):
                 continue
-            if not configured and _session_transcript_blocks(db, session_id):
+            if (not providers or balance_pause.blocked(db, providers)) and _session_transcript_blocks(db, session_id):
                 continue
             payload.update(
                 {
@@ -338,6 +342,9 @@ def execute_session_summary_claim(claim: SessionSummaryClaim) -> bool:
         return False
     except SessionSummaryUnconfigured:
         _return_claim_to_queue(claim, error=_UNCONFIGURED_MESSAGE, count_attempt=False)
+        return False
+    except balance_pause.BalancePaused:
+        _return_claim_to_queue(claim, error=balance_pause.MESSAGE, count_attempt=False, wait_for_balance=True)
         return False
     except SummaryProgressPending:
         _return_claim_to_queue(claim, error="本轮成功节点已保存，等待继续生成", count_attempt=False)
@@ -388,6 +395,7 @@ def build_session_timeline_summary(session_id: int, *, claim: SessionSummaryClai
             and (previous["coverage"]["mode"] == "degraded" or previous.get("summary_mode") == "recovered")
         )
 
+    chapters: list[ChapterSummary] = []
     if not blocks:
         generated = "本场没有可供分析的最终 ASR 文本。"
         source = "empty"
@@ -474,6 +482,7 @@ def build_session_timeline_summary(session_id: int, *, claim: SessionSummaryClai
                         "operation_id": operation_id,
                         "generation": generation,
                         "draft_summary": body,
+                        "draft_chapter": tree.current_chapter,
                         "draft_generated_at": generated_at,
                         "parsed": parsed,
                         "verification": {
@@ -527,7 +536,7 @@ def build_session_timeline_summary(session_id: int, *, claim: SessionSummaryClai
             )
 
         budget = ModelCallBudget(
-            max_attempts=settings.summary_model_max_attempts,
+            max_attempts=min(settings.summary_model_max_attempts, 64 if settings.summary_chapters_enabled else 32),
             max_elapsed_s=settings.editorial_model_deadline_s,
             cancelled=cancelled,
             journal=ModelRequestJournal(target=f"session-summary:{session_id}", guard=validate),
@@ -557,6 +566,7 @@ def build_session_timeline_summary(session_id: int, *, claim: SessionSummaryClai
             generation=generation,
         )
         source = "llm"
+        chapters = tree.chapters
 
     return {
         "version": _SUMMARY_VERSION,
@@ -570,6 +580,7 @@ def build_session_timeline_summary(session_id: int, *, claim: SessionSummaryClai
         "generated_at": _now_iso(),
         "coverage": coverage,
         "summary_mode": "recovered" if recovered else coverage["mode"],
+        **({"chapters": _CHAPTERS.dump_python(chapters, mode="json")} if chapters else {}),
     }
 
 
@@ -630,6 +641,7 @@ def session_timeline_summary_view(
     ):
         base.update(
             draft_summary=progress["draft_summary"],
+            draft_chapter=progress.get("draft_chapter"),
             draft_parsed=progress.get("parsed", True),
             draft_generated_at=_gmt8_iso(progress.get("draft_generated_at")),
             verification=progress["verification"],
@@ -637,6 +649,8 @@ def session_timeline_summary_view(
     if result and result["transcript_signature"] == signature and result["coverage"] == coverage:
         base.update(
             summary=result["summary"],
+            chapters=result.get("chapters", []),
+            chapter_timeline=timeline(_CHAPTERS.validate_python(result.get("chapters", []))),
             source=result["source"],
             generated_at=_gmt8_iso(result["generated_at"]),
         )
@@ -652,8 +666,15 @@ def session_timeline_summary_view(
         elif request_status == "pending":
             base["verification"] = {**base["verification"], "status": "pending"}
     if request_status in {"pending", "running"}:
-        if request_status == "pending" and blocks and not active_providers("summary"):
-            return {**base, "status": "unconfigured", "message": _UNCONFIGURED_MESSAGE}
+        if request_status == "pending" and blocks:
+            providers = active_providers("summary")
+            if not providers:
+                return {**base, "status": "unconfigured", "message": _UNCONFIGURED_MESSAGE}
+            with get_session() as db:
+                if balance_pause.blocked(db, providers):
+                    return {**base, "status": "pending", "message": balance_pause.MESSAGE}
+        if request_status == "pending" and request["attempts"] and (retry := _gmt8_iso(request["next_retry_at"])):
+            return {**base, "status": "pending", "message": f"等待重试，计划时间 {retry}"}
         return {
             **base,
             "status": "generating" if request_status == "running" else "pending",
@@ -684,6 +705,7 @@ def session_timeline_summary_view(
             "source": result["source"],
             "generated_at": _gmt8_iso(result["generated_at"]),
             "draft_summary": None,
+            "draft_chapter": None,
             "verification": {**base["verification"], "status": "verified", "error": None},
         }
     # GET 仅报告缺失或过期状态；实际请求由生命周期或用户显式操作登记。
@@ -812,6 +834,7 @@ def _return_claim_to_queue(
     error: str,
     count_attempt: bool,
     terminal: bool = False,
+    wait_for_balance: bool = False,
 ) -> None:
     with _SUMMARY_LOCK, get_session() as db:
         if db.get_bind().dialect.name == "sqlite":
@@ -829,7 +852,9 @@ def _return_claim_to_queue(
                 "request_id": uuid4().hex,
                 "attempts": attempts,
                 "started_at": None,
-                "next_retry_at": None if failed else (datetime.now(UTC) + timedelta(seconds=delay_s)).isoformat(),
+                "next_retry_at": None
+                if failed or wait_for_balance
+                else (datetime.now(UTC) + timedelta(seconds=delay_s)).isoformat(),
                 "last_error": sanitize_diagnostic(error, limit=2000),
             }
         )
@@ -966,8 +991,13 @@ def _decode_request(raw: str | None) -> dict[str, Any]:
 def _decode_result(raw: str | None) -> dict[str, Any]:
     """解析当前且唯一的整场分析结果格式。"""
     value = _decode_object(raw)
-    if set(value) != _RESULT_FIELDS or value.get("version") != _SUMMARY_VERSION:
+    if set(value) - {"chapters"} != _RESULT_FIELDS or value.get("version") != _SUMMARY_VERSION:
         return {}
+    if "chapters" in value:
+        try:
+            _CHAPTERS.validate_python(value["chapters"])
+        except ValidationError:
+            return {}
     if not isinstance(value["session_id"], int) or isinstance(value["session_id"], bool):
         return {}
     if value["analysis_basis"] != "full_session_asr":

@@ -24,7 +24,7 @@ def cmd_upload(
     """
     from app.publishing.uploader import enqueue_and_upload
 
-    task = enqueue_and_upload(clip_id)
+    task = enqueue_and_upload(clip_id, new_submission=True)
     console.print(
         f"[green]上传任务[/green] id={task.id} 状态={task.status} 上传器={task.uploader} {task.last_error or ''}"
     )

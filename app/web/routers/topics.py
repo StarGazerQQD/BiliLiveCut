@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from functools import partial
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from app.core.execution import run_sync
+from app.jobs._songs import SongExport
 from app.web.contracts import (
     JobAcceptedResponse,
     StatusResponse,
@@ -16,6 +17,7 @@ from app.web.contracts import (
     TopicListResponse,
     TopicSplitResponse,
 )
+from app.web.media_response import MediaFileResponse
 from app.web.services.source_identity import attach_session_sources
 
 
@@ -158,6 +160,58 @@ def _session_exists(session_id: int) -> bool:
 
     with get_session() as db:
         return db.get(RecordingSession, session_id) is not None
+
+
+def _singing_admin(request: Request) -> str:
+    from app.web.services.review_workflow import review_actor
+
+    actor, role = review_actor(request)
+    if role != "admin":
+        raise HTTPException(403, "歌回导出仅限管理员")
+    return actor
+
+
+@router.post("/sessions/{session_id}/singing-stream", response_model=JobAcceptedResponse)
+async def export_songs(session_id: int, request: Request) -> dict[str, Any]:
+    """按完整场次生成单曲、歌回总集和歌单。"""
+    from app.web.services.background_jobs import web_job_manager
+
+    actor = _singing_admin(request)
+    if not await run_sync(partial(_session_exists, session_id)):
+        raise HTTPException(404, "录制场次不存在")
+    job = await web_job_manager.enqueue(
+        "singing_stream",
+        {"session_id": session_id},
+        label=f"场次 #{session_id} 歌回导出",
+        owner=actor,
+        dedup_key=f"singing:{session_id}",
+    )
+    return {"status": "accepted", "job": job}
+
+
+@router.get("/sessions/{session_id}/singing-stream")
+def singing_result(session_id: int, request: Request) -> SongExport | None:
+    """读取本场最近一次成功导出的歌单。"""
+    from app.pipeline._singing import latest_export
+
+    _singing_admin(request)
+    return latest_export(session_id)
+
+
+@router.get("/sessions/{session_id}/singing-stream/{export_id}/{index}/{kind}")
+def download_song(
+    session_id: int, export_id: str, index: int, kind: Literal["flac", "mp4", "playlist"], request: Request
+) -> MediaFileResponse:
+    """按已完成的作业清单下载文件。"""
+    from app.pipeline._singing import song_file
+
+    _singing_admin(request)
+    try:
+        path = song_file(session_id, export_id, kind, index)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(404, "未找到该歌回文件") from exc
+    mime = {"flac": "audio/flac", "mp4": "video/mp4", "playlist": "text/plain"}
+    return MediaFileResponse(str(path), filename=path.name, media_type=mime[kind])
 
 
 @router.post("/sessions/{session_id}/cluster", response_model=JobAcceptedResponse)

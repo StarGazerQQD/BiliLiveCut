@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 import pytest
@@ -50,6 +50,39 @@ def test_fallback_dedup_hash_uses_sha256() -> None:
     expected = hashlib.sha256(f"7:{start.timestamp()}:{end.timestamp()}".encode()).hexdigest()
     assert digest == expected
     assert len(digest) == 64
+
+
+@pytest.mark.parametrize("offset_minutes", [None, 0, 480, -330])
+def test_candidate_and_event_reopen_with_same_utc_instants(temp_db: None, offset_minutes: int | None) -> None:
+    from app.pipeline.workers.analyze import _draft_clusters_existing
+
+    utc = datetime(2026, 1, 1, 23, 59, 55, 123456)
+    start = (
+        utc
+        if offset_minutes is None
+        else utc.replace(tzinfo=UTC).astimezone(timezone(timedelta(minutes=offset_minutes)))
+    )
+    peak = start + timedelta(seconds=4)
+    end = start + timedelta(seconds=10)
+    with get_session() as db:
+        candidate = _get_or_create_candidate(
+            db, "utc-test", 7, peak, start, end, 0.8, 0.9, 0.85, "{}", "测试", CandidateStatus.PENDING
+        )
+        assert candidate.id is not None
+        event_id = _get_or_create_event(db, candidate.id, 7, start, end, 0.8, 0.9, 0.85, "{}", "测试")
+    with get_session() as db:
+        saved = db.exec(select(HC)).one()
+        event = db.get_one(HE, event_id)
+        assert saved.start_ts == event.raw_start_ts == utc
+        assert saved.end_ts == event.raw_end_ts == utc + timedelta(seconds=10)
+        assert saved.peak_ts == utc + timedelta(seconds=4)
+        assert _draft_clusters_existing(
+            db,
+            dict(session_id=7, start_ts=start, end_ts=end, peak_ts=peak),
+            dedup_hash="other",
+            cooldown_s=0,
+            iou_threshold=1,
+        )
 
 
 class TestGetOrCreateCandidate:
@@ -105,22 +138,10 @@ class TestGetOrCreateCandidate:
 
     def test_non_unique_exception_not_swallowed(self, _use_temp_db: None) -> None:
         """非唯一约束的 IntegrityError 不应被吞掉。"""
-        with pytest.raises((_IntegrityError, ValueError, Exception)):
-            with get_session() as db:
-                _get_or_create_candidate(
-                    db=db,
-                    dedup_hash=hashlib.sha1(b"boom").hexdigest(),
-                    session_id=1,
-                    peak_ts=datetime.now(UTC),
-                    start_ts=None,
-                    end_ts=None,  # type: ignore[arg-type]
-                    rule_score=0.5,
-                    llm_score=0.0,
-                    highlight_score=0.5,
-                    features_json="{}",
-                    reason="",
-                    initial_status=CandidateStatus.PENDING,
-                )
+        args = self._make_args(hashlib.sha1(b"boom").hexdigest())
+        args["session_id"] = None
+        with pytest.raises(_IntegrityError, match="NOT NULL.*session_id"), get_session() as db:
+            _get_or_create_candidate(db=db, **args)
 
     def test_concurrent_creates_one_record(self, _use_temp_db: None) -> None:
         """两个 Worker 并发创建相同 dedup, 应只保留一条。"""

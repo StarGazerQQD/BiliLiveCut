@@ -371,7 +371,7 @@ def test_local_asr_pipeline_shares_memory_audio_with_zero_temp_files_or_memmap(
         window = kwargs["input"]
         assert isinstance(window, np.ndarray) and window.flags.writeable
         auxiliary_windows.append(window)
-        return [{"text": "<|Laughter|>"}]
+        return [{"text": "<|Laughter|><|Singing|><|BGM|><|Applause|>"}]
 
     def fake_auto_model(**kwargs: object) -> object:
         model_name = str(kwargs.get("model", ""))
@@ -387,6 +387,7 @@ def test_local_asr_pipeline_shares_memory_audio_with_zero_temp_files_or_memmap(
     assert "零落盘内存共享" in result.text
     assert result.metadata["sensevoice_status"] == "available"
     assert any(ev.event_type == "laughter" for ev in result.emotions)
+    assert {"singing", "music", "applause"} <= {ev.event_type for ev in result.emotions}
     assert result.metadata["audio_evidence"]["sample_count"] == sample_count
 
 

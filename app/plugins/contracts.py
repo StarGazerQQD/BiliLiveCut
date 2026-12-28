@@ -17,7 +17,7 @@ PLUGIN_API_VERSION = "1"
 
 PluginSettingValue: TypeAlias = str | float | bool | None
 PluginSettingKind: TypeAlias = Literal["text", "number", "boolean", "select", "password"]
-PluginCapability: TypeAlias = Literal["highlight_scorer", "live_source"]
+PluginCapability: TypeAlias = Literal["highlight_scorer", "live_source", "uploader"]
 
 
 class PluginManifest(BaseModel):

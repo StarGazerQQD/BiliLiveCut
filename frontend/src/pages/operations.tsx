@@ -32,6 +32,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
+import { PublishSchedule } from "@/components/publish-schedule";
 
 export function TasksPage() {
   const [params, setParams] = useSearchParams();
@@ -217,6 +218,9 @@ export function UploadsPage() {
       description="核对每一次投稿结果。手动模式导出清单后，还需要在成品库确认平台投稿。"
       actions={<Refresh refresh={query.refetch} />}
     >
+      {auth.role === "admin" && (
+        <PublishSchedule refresh={() => void query.refetch()} />
+      )}
       <QueryState query={query}>
         {rows(query.data).length ? (
           <div className="space-y-4">
@@ -227,6 +231,12 @@ export function UploadsPage() {
                     <Upload className="size-5 text-primary" />
                     <h2 className="flex-1 text-sm font-semibold">
                       {text(item.title, `投稿任务 #${item.id}`)}
+                      {item.scheduled_at
+                        ? " · 成片 #" +
+                          item.clip_id +
+                          " · " +
+                          time(item.scheduled_at)
+                        : null}
                     </h2>
                     <Status value={item.status || item.stage} />
                   </div>
@@ -263,48 +273,105 @@ export function UploadsPage() {
                         查看平台稿件
                       </ExternalLink>
                     ) : null}
+                    {auth.role === "admin" && item.status === "scheduled" && (
+                      <ConfirmButton
+                        title="取消这次预约？"
+                        description={
+                          "只取消 " + item.uploader + " 的未领取投稿。"
+                        }
+                        onConfirm={() =>
+                          action.mutateAsync({
+                            path:
+                              "/api/uploads/schedule/" + item.id + "/cancel",
+                          })
+                        }
+                      >
+                        取消预约
+                      </ConfirmButton>
+                    )}
                     {auth.role === "admin" &&
                       item.uploader !== "manual" &&
                       [
                         "reconciliation_required",
                         "remote_result_unknown",
                       ].includes(text(item.status)) && (
+                        <>
+                          {item.scheduled_at ? (
+                            <FormDialog
+                              key={`receipt-${item.id}-${item.publish_generation}`}
+                              id={`receipt-${item.id}-${item.publish_generation}`}
+                              trigger={
+                                <Button size="sm" variant="outline">
+                                  确认平台已收稿
+                                </Button>
+                              }
+                              title="登记平台回执"
+                              description={`请先核对 ${item.uploader} 送达的成片 #${item.clip_id}（任务 #${item.id}，第 ${item.publish_generation} 次）。仅更新这个平台的回执，不会再次上传。`}
+                              fields={[
+                                {
+                                  name: "submission_id",
+                                  label: "稿件号",
+                                  required: true,
+                                },
+                              ]}
+                              submit="已核实收稿"
+                              onSubmit={(body) =>
+                                action.mutateAsync({
+                                  path: `/api/clips/${item.clip_id}/confirm-manual-upload?${new URLSearchParams(
+                                    {
+                                      platform: text(item.uploader),
+                                      submission_id: text(
+                                        body.submission_id,
+                                        "",
+                                      ).trim(),
+                                      upload_task_id: String(item.id),
+                                      publish_generation: String(
+                                        item.publish_generation,
+                                      ),
+                                    },
+                                  )}`,
+                                })
+                              }
+                            />
+                          ) : null}
+                          <ConfirmButton
+                            key={`${item.id}-${item.publish_generation}`}
+                            title="确认平台未收稿？"
+                            description={`请先在平台核实成片 #${item.clip_id} 的本次投稿（任务 #${item.id}，${item.publish_generation ? `第 ${item.publish_generation} 次` : "旧版记录"}）。误判可能导致重复投稿。确认后可手动重试或淘汰，不会自动上传。`}
+                            confirm="已核实未收稿"
+                            onConfirm={() =>
+                              action.mutateAsync({
+                                path: `/api/uploads/${item.id}/confirm-not-received`,
+                                body: {
+                                  clip_id: item.clip_id,
+                                  publish_generation: item.publish_generation,
+                                  confirmed: true,
+                                },
+                              })
+                            }
+                          >
+                            确认平台未收稿
+                          </ConfirmButton>
+                        </>
+                      )}
+                    {!item.scheduled_at &&
+                      [
+                        "failed",
+                        "failed_retryable",
+                        "failed_permanent",
+                      ].includes(text(item.status || item.stage)) && (
                         <ConfirmButton
-                          key={`${item.id}-${item.publish_generation}`}
-                          title="确认平台未收稿？"
-                          description={`请先在平台核实成片 #${item.clip_id} 的本次投稿（任务 #${item.id}，${item.publish_generation ? `第 ${item.publish_generation} 次` : "旧版记录"}）。误判可能导致重复投稿。确认后可手动重试或淘汰，不会自动上传。`}
-                          confirm="已核实未收稿"
+                          title="重试上传？"
+                          description="如果平台结果不明确，请先核对稿件，避免重复投稿。"
                           onConfirm={() =>
                             action.mutateAsync({
-                              path: `/api/uploads/${item.id}/confirm-not-received`,
-                              body: {
-                                clip_id: item.clip_id,
-                                publish_generation: item.publish_generation,
-                                confirmed: true,
-                              },
+                              path: `/api/uploads/${item.task_id || item.id}/retry`,
                             })
                           }
                         >
-                          确认平台未收稿
+                          重试上传
                         </ConfirmButton>
                       )}
-                    {[
-                      "failed",
-                      "failed_retryable",
-                      "failed_permanent",
-                    ].includes(text(item.status || item.stage)) && (
-                      <ConfirmButton
-                        title="重试上传？"
-                        description="如果平台结果不明确，请先核对稿件，避免重复投稿。"
-                        onConfirm={() =>
-                          action.mutateAsync({
-                            path: `/api/uploads/${item.task_id || item.id}/retry`,
-                          })
-                        }
-                      >
-                        重试上传
-                      </ConfirmButton>
-                    )}
                     <Button variant="ghost" size="sm" asChild>
                       <Link to="/clips">查看成品库</Link>
                     </Button>
@@ -467,6 +534,15 @@ export function TrendsPage() {
   const query = useApi(`/api/trends?limit=100&days=${days}`, 30000);
   const collect = useBackgroundJob("/api/trends/collect", "资料采集");
   const data = obj(query.data);
+  const region = data.region_id ? "分区 " + String(data.region_id) : "全站";
+  const source =
+    data.source === "popular"
+      ? "B 站热门"
+      : data.source === "ranking"
+        ? "B 站排行榜 · " + region
+        : data.source === "rss"
+          ? "RSSHub 公开榜 · " + region
+          : "";
   return (
     <Page
       eyebrow="ANALYZE / CULTURE"
@@ -478,7 +554,11 @@ export function TrendsPage() {
           <FormDialog
             id="trend-collect"
             title="立即采集资料"
-            description="将联网采集并写入资料库，需要已启用相关配置。"
+            description={
+              source
+                ? source + "。只在本地筛选标题和标签，不调用模型。"
+                : "将联网采集并写入资料库，需要已启用相关配置。"
+            }
             trigger={
               <Button disabled={collect.busy || data.enabled !== true}>
                 {data.enabled === false ? "采集未启用" : "立即采集"}
@@ -493,6 +573,7 @@ export function TrendsPage() {
     >
       <div className="flex gap-3">
         <Status value={data.enabled ? "enabled" : "disabled"} />
+        <span>{source ? source + " · 不调用模型" : "模型采集"}</span>
         <select
           className="native-select ml-auto w-36"
           aria-label="资料时间范围"

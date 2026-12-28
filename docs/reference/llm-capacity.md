@@ -20,7 +20,9 @@
 | LKEAP `deepseek-r1-0528` | 128000 | 96000 | 16000 | [旧接口](https://cloud.tencent.com/document/product/1772/115969) |
 | 旧混元 `hunyuan-turbos-latest` | 未核实 | 未核实 | 未核实 | [已下线及旧平台停服公告](https://cloud.tencent.com/document/product/1729/131925) |
 
-Kimi、MiMo、MiniMax 发送 `max_completion_tokens`，其余已核实型号使用 `max_tokens`。输出是否包含思考以服务契约为准；豆包、LKEAP 回答预算之外分别预留 256000、32000 思考 token，硅基流动按通用思考上界预留 32768。豆包通用 API 页仍有旧的 65536 参数范围，目录使用具体新型号表并保留该文档差异，服务返回的真实错误仍会报告。
+使用 OpenAI 官方端点 `https://api.openai.com/v1` 时，普通生成、结构化请求和连接测试统一发送 `max_completion_tokens`。[Chat Completions 接口](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) 将可见输出与推理开销都计入该额度。未收录的型号仍按手填限制或默认 4096 计算，第三方兼容地址不会仅凭模型名切换参数。通过系统代理访问时仍按目标地址判断。
+
+Kimi、MiMo、MiniMax 也发送 `max_completion_tokens`，其余已核实型号使用 `max_tokens`。输出是否包含思考以服务契约为准。豆包、LKEAP 回答预算之外分别预留 256000、32000 思考 token，硅基流动按通用思考上界预留 32768。豆包通用 API 页仍有旧的 65536 参数范围，目录使用具体新型号表并保留该文档差异，服务返回的真实错误仍会报告。
 
 千帆、ModelScope、StepFun、Infini 预设需要填写账号实际模型 ID，不能给整个平台指定统一容量。千帆 [models API](https://cloud.baidu.com/doc/qianfan-api/s/Dmba8k71y) 提供可为空的容量字段；StepFun [模型对象](https://platform.stepfun.com/docs/zh/api-reference/models/object.md) 和 Infini [说明](https://docs.infini-ai.com/shared/gen-studio/coding-tools/gs-use-cline-n-roocode.html) 不提供完整容量，ModelScope 的容量接口本次未核实。依据当前服务模型卡手动填写即可，无需修改源代码。
 

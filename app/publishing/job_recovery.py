@@ -24,9 +24,15 @@ class UploadJobBinding(BaseModel):
 
 def bind_upload_job(db: Session, job_attempt: JobAttempt, upload: UploadTask, attempt: UploadAttempt | None) -> None:
     """在领取上传的同一写事务绑定当前页面作业，先于外部副作用。"""
+    from app.publishing._flash import flash_source_matches
+
     job = job_store.require_running(db, job_attempt)
     if (
-        job["type"] == "clip_upload"
+        job["type"] == "flash_publish"
+        and upload.uploader == "biliup"
+        and attempt is not None
+        and flash_source_matches(db, job, upload.clip_id, attempt.request_fingerprint)
+        or job["type"] == "clip_upload"
         and job["payload"]["clip_id"] == upload.clip_id
         or job["type"] == "upload_retry"
         and job["payload"]["upload_task_id"] == upload.id

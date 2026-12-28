@@ -126,6 +126,7 @@ class UploadExecution(BaseModel):
         *,
         task_lease: TaskLease | None,
         job_attempt: JobAttempt | None,
+        request_fingerprint: str | None,
     ) -> str | None:
         """发送之前复验原来源的当前权限、审核与执行代次。"""
         if self.task_lease != task_lease or self.job_attempt != job_attempt:
@@ -139,6 +140,14 @@ class UploadExecution(BaseModel):
                 job = job_store.require_running(db, job_attempt)
             except JobSuperseded:
                 return "页面上传作业已结束或执行代次已改变"
+            if job["type"] == "flash_publish":
+                from app.publishing._flash import flash_source_matches
+
+                return (
+                    None
+                    if flash_source_matches(db, job, self.clip_id, request_fingerprint)
+                    else "闪切投稿授权、审核或素材已改变"
+                )
             if not (
                 job["type"] == "clip_upload"
                 and job["payload"]["clip_id"] == self.clip_id

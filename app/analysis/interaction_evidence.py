@@ -242,7 +242,7 @@ def speech_events(
     if precision == "word" and length:
         # 精度只看完整词，定位仍检查所有相交词，越界时保留原有降级规则。
         index = cache.get(revision.words_json)
-        tokens = [index.words[i] for i in index.timeline.overlap(0, length)]
+        tokens = [index.words[i] for i in index.indices(0, length, length)]
     elif precision == "sentence":
         tokens = [(s["text"], s["start"], s["end"]) for s in sentences]
     starts: dict[int, float] = {}

@@ -192,6 +192,33 @@ def test_manual_reanalysis_of_direct_transcript_can_create_task_without_enabling
         assert db.get(LiveRoom, recording.room_id).auto_analyze is False
 
 
+def test_explicit_reanalysis_resumes_stalled_transcript_without_changing_room(temp_db: None, pcm_wav: Path) -> None:
+    from app.pipeline.scheduler import advance_transcribed
+    from app.web.routers.segments import ReanalysisRequest, reanalyze_session
+
+    _, segment_id = _seed(pcm_wav)
+    with get_session() as db:
+        session_id = db.get(RawSegment, segment_id).session_id
+        room_id = db.get(RecordingSession, session_id).room_id
+        db.get(LiveRoom, room_id).auto_analyze = False
+        db.add(
+            SegmentTask(
+                segment_id=segment_id,
+                session_id=session_id,
+                stage=TaskStatus.TRANSCRIBED,
+                context_json='{"reanalysis":{"reason":"manual"}}',
+            )
+        )
+    advance_transcribed()
+    with get_session() as db:
+        assert db.exec(select(SegmentTask.stage)).one() == TaskStatus.TRANSCRIBED
+    assert reanalyze_session(session_id, ReanalysisRequest(reason="自定义理由"))["requested"]
+    assert process_pending_session_reanalyses()[0].queued == 1
+    with get_session() as db:
+        assert db.exec(select(SegmentTask.stage)).one() == TaskStatus.QUEUED_FOR_ANALYSIS
+        assert db.get(LiveRoom, room_id).auto_analyze is False
+
+
 @pytest.mark.parametrize(
     "request_mode", ["automatic", "legacy", "manual", "manual_then_automatic", "manual_during_consume"]
 )

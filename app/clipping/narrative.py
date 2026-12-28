@@ -178,6 +178,7 @@ def _captions(
     length: int,
     settings: tuple[int, int, int, int],
     word_cache: TranscriptWindowCache,
+    editor: bool,
 ) -> list[TimelineCue]:
     duration = raw.duration_s
     if not duration and raw.end_ts and raw.start_ts:
@@ -202,7 +203,7 @@ def _captions(
             for left, right, text in sorted(rows, key=lambda row: row[0])
             if text.strip()
         ]
-        rows = group_subtitle_rows(local, *settings, duration_s=right_s - left_s)
+        rows = local if editor else group_subtitle_rows(local, *settings, duration_s=right_s - left_s)
     elif not rows and window.text and left_s == 0 and right_s >= duration:
         rows.append((0.0, duration, window.text))
     else:
@@ -217,7 +218,7 @@ def _captions(
 
 
 def compile_timeline(
-    db: Session, sid: int, cid: int | None, draft: NarrativeDraft
+    db: Session, sid: int, cid: int | None, draft: NarrativeDraft, *, editor: bool = False, include_markers: bool = True
 ) -> tuple[NarrativeView, dict[int, Path]]:
     """按同一展示帧率解析预览与导出，缺失区间仍占据原选时长。"""
     _, candidate, event = context(db, sid, cid)
@@ -229,7 +230,10 @@ def compile_timeline(
     settings = break_settings(default_template(db))
     markers: dict[int, list[tuple[int, str]]] = {}
     for source_sid, media in maps.items():
-        points = timeline_markers(db, source_sid, media.lag)
+        if not include_markers:
+            markers[source_sid] = []
+            continue
+        points = timeline_markers(db, source_sid, media.lag, chat_only=editor)
         if points is None:
             view.unindexed_sessions.append(source_sid)
             markers[source_sid] = []
@@ -301,6 +305,7 @@ def compile_timeline(
                             length,
                             settings,
                             word_cache,
+                            editor,
                         )
                     )
             view.pieces.append(

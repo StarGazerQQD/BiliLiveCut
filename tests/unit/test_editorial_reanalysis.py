@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -43,6 +43,40 @@ def _targets() -> list[ReanalysisTarget]:
     with get_session() as db:
         session_id = db.exec(select(RawSegment.session_id)).first()
         return list_reanalysis_targets(db, session_id)
+
+
+@pytest.mark.parametrize("as_string", [True, False])
+def test_reanalysis_writes_utc_without_changing_draft(
+    temp_db: None, pcm_wav: Path, monkeypatch: MonkeyPatch, as_string: bool
+) -> None:
+    hotspot_id, segment_id = _seed(pcm_wav)
+    _service(monkeypatch, "recommend")
+    with get_session() as db:
+        db.delete(db.get_one(HotspotEvent, hotspot_id))
+    original = score_segment_direct(segment_id)
+    assert original is not None
+    drafts = compute_reanalysis(_targets(), cancelled=lambda: False)
+    payload = drafts[0].payload
+    assert payload is not None
+    expected: dict[str, datetime] = {}
+    for key in ("peak_ts", "start_ts", "end_ts"):
+        value = payload[key]
+        instant = datetime.fromisoformat(value) if isinstance(value, str) else value
+        if instant.tzinfo is None:
+            instant = instant.replace(tzinfo=UTC)
+        expected[key] = instant.astimezone(UTC).replace(tzinfo=None)
+        local = instant.astimezone(timezone(timedelta(hours=8)))
+        payload[key] = local.isoformat() if as_string else local
+    snapshot = payload.copy()
+    with get_session() as db:
+        assert commit_reanalysis(db, drafts)["updated"] == 1
+    assert payload == snapshot
+    with get_session() as db:
+        candidate = db.get_one(HighlightCandidate, original.id)
+        event = db.exec(select(HighlightEvent)).one()
+        assert candidate.start_ts == event.raw_start_ts == expected["start_ts"]
+        assert candidate.end_ts == event.raw_end_ts == expected["end_ts"]
+        assert candidate.peak_ts == expected["peak_ts"]
 
 
 @pytest.mark.parametrize("legacy", [False, True])

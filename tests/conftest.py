@@ -108,12 +108,25 @@ def temp_db(tmp_path: Path, monkeypatch: MonkeyPatch) -> Iterator[None]:
     # 重建数据库引擎以指向临时库。
     import importlib
 
+    from loguru import logger
+
     from app.db import session as session_module
 
+    logger.complete()
+    session_module.engine.dispose()
     importlib.reload(session_module)
-    session_module.init_db()
-
-    yield
+    # 部分测试会临时替换模块上的 engine，清理时仍须释放本轮实际创建的连接池。
+    temporary_engine = session_module.engine
+    try:
+        session_module.init_db()
+        yield
+    finally:
+        try:
+            logger.complete()
+        finally:
+            with session_module._database_log_lock:
+                session_module._validated_database = None
+                temporary_engine.dispose()
 
 
 @pytest.fixture

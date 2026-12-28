@@ -46,6 +46,7 @@ export const editorialLabels: Record<string, string> = {
   context_unavailable: "上下文不可用",
   daily_budget: "每日预算耗尽",
   rate_limited: "服务请求限流",
+  insufficient_balance: "余额不足或需要付费，等待恢复",
   evidence_changed: "证据已变化",
   provider_error: "服务返回错误",
   unsupported_format: "服务不支持请求格式",
@@ -321,6 +322,15 @@ export function EditorialResult({
                   候选画面 · 分段 #{attempt.cloud_evidence.frame.segment_id} ·
                   原片第 {attempt.cloud_evidence.frame.file_seconds} 秒 · 场次第{" "}
                   {attempt.cloud_evidence.frame.session_seconds} 秒
+                </p>
+              )}
+              {!!attempt.cloud_evidence?.frame?.storyboard?.length && (
+                <p>
+                  四帧拼图 · 按行排列 · 场次第{" "}
+                  {attempt.cloud_evidence.frame.storyboard
+                    .map((source) => source.session_seconds)
+                    .join("、")}{" "}
+                  秒
                 </p>
               )}
               {attempt.cloud_evidence &&

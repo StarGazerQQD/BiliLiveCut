@@ -13,6 +13,39 @@ vi.mock("@/api/auth", () => ({
 }));
 afterEach(() => vi.unstubAllGlobals());
 
+it("previews ordered parts and per-part archives as one session only on request", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ imports: [], local_links: true })),
+  );
+  const client = new QueryClient();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <ImportsPage />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const input = await screen.findByLabelText("选择录播视频");
+  await userEvent.upload(input, [
+    new File(["x"], "10.mp4"),
+    new File(["y"], "2.mp4"),
+  ]);
+  await userEvent.upload(
+    screen.getByLabelText("选择弹幕文件"),
+    new File(["x"], "2.jsonl"),
+  );
+  const merge = screen.getByLabelText(/按文件名自然排序，合并/);
+  expect(merge).not.toBeChecked();
+  await userEvent.click(merge);
+  const preview = screen.getByLabelText("文件配对与上传队列");
+  expect(preview).toHaveTextContent("共 2 段 · 合为 1 场");
+  expect(preview.querySelector("li")).toHaveTextContent("2.mp4 → 2.jsonl");
+  expect(screen.getByLabelText(/本机硬链接/)).not.toBeChecked();
+  view.unmount();
+  client.clear();
+});
+
 it.each(["failed", "cancelled"])(
   "retries the existing %s job for a sealed recording",
   async (status) => {

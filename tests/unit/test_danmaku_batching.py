@@ -77,7 +77,7 @@ async def test_completed_journal_backlog_flushes_full_batches_and_tail(temp_db: 
     original_open = Path.open
 
     def hold_reads(path: Path, mode: str = "r", *args: object, **kwargs: object) -> IO[str] | IO[bytes]:
-        if path == journal_path(1) and mode == "rb" and not release.is_set():
+        if mode == "rb" and path == pending and not release.is_set():
             reading.set()
             if not release.wait(10):
                 raise TimeoutError("controlled journal read was not released")
@@ -87,10 +87,14 @@ async def test_completed_journal_backlog_flushes_full_batches_and_tail(temp_db: 
     try:
         await capture.start()
         # 只控制外部文件读取，完整积压先到位，事务数不依赖收发线程的交错顺序。
+        # 在安装拦截器前解析一次路径，避免每条消息的归档和写入都触发额外文件系统查询。
+        pending = journal_path(1)
         monkeypatch.setattr(Path, "open", hold_reads)
         assert capture._task is not None
         await asyncio.wait_for(asyncio.shield(capture._task), 5)
+        assert feed.sent.is_set()
         assert await asyncio.to_thread(reading.wait, 2)
+        assert await asyncio.to_thread(stored_count) == 0
         release.set()
         async with asyncio.timeout(5):
             while await asyncio.to_thread(stored_count) != 253:

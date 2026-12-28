@@ -98,6 +98,17 @@ def test_rebuild_repairs_shared_knowledge_only_and_indexes_vocabulary(temp_db: N
             )
 
 
+def test_hybrid_requires_installed_model_only_when_requested(
+    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BLC_MODELS_DIR", str(tmp_path / "absent"))
+    api = FastAPI()
+    api.include_router(router, prefix="/api")
+    with TestClient(api) as client:
+        assert client.get("/api/knowledge", params={"q": "试一下", "hybrid": True}).status_code == 503
+        assert client.get("/api/knowledge", params={"q": "试一下"}).status_code == 200
+
+
 def test_knowledge_unicode_queries_and_invalid_nul(temp_db: None) -> None:
     with get_session() as db:
         create_entry(db, Scope(kind="global", key="global"), Statement(topic="Ω神", body="Übung"), [], actor="admin")

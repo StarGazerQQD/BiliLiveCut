@@ -1,14 +1,18 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
+import json
 from datetime import datetime
 
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlmodel import Session
 
+from app.analysis import vector_search
+from app.analysis.hybrid import SearchUnavailable, rank
 from app.analysis.knowledge import REVISION, Category, Decision, Scope, Version, scope_for
 from app.db.schema import rebuild_knowledge_index
+from app.db.search_epochs import invalidate_lexical, lexical_revision
 from app.db.session import search_connection
 
 
@@ -106,7 +110,27 @@ def vocabulary_uses(db: Session, entry: str, sequence: int, *, offset: int, limi
 def rebuild_index(db: Session) -> int:
     """从主库的全部修订重新生成共享全文索引。"""
     db.flush()
-    return rebuild_knowledge_index(db.connection())
+    count = rebuild_knowledge_index(db.connection())
+    invalidate_lexical(db)
+    return count
+
+
+def lexical_statement(query: str, filters: str, args: dict[str, object]) -> str:
+    """生成混合检索词面排名，评测也按同一条 SQL 核对融合结果。"""
+    sql = (
+        """SELECT s.key FROM main.fts_search_index f
+                         JOIN main.app_settings s ON s.key=f.source_key"""
+        + filters
+    )
+    if len(query) >= 3:
+        args["phrase"] = '"' + query.replace('"', '""') + '"'
+        return sql + " AND f.doc_type='knowledge' AND f.body MATCH :phrase ORDER BY f.rank,s.key"
+    args["q"] = query
+    return (
+        sql
+        + """ AND f.doc_type='knowledge'
+                               AND instr(blc_casefold(f.body), blc_casefold(:q)) ORDER BY s.key"""
+    )
 
 
 def search(
@@ -122,11 +146,13 @@ def search(
     known_at: datetime | None = None,
     mentioned_in: str | None = None,
     vocabulary_only: bool = False,
+    hybrid: bool = False,
     limit: int = 50,
     offset: int = 0,
 ) -> SearchPage:
     """选择每项的最新修订，再按可见范围、有效时点及原样输入的检索词筛选。"""
     validate_query(query)
+    token = vector_search.snapshot(db) if hybrid and query.strip() and decision != "withdrawn" else None
     conditions = [
         "s.key GLOB :prefix",
         """NOT EXISTS (SELECT 1 FROM main.app_settings next
@@ -171,6 +197,56 @@ def search(
         conditions.append("instr(blc_casefold(:material), blc_casefold(json_extract(s.value,'$.statement.topic'))) > 0")
         args["material"] = mentioned_in
     query = query.strip()
+    if hybrid and query and decision != "withdrawn":
+        conditions.append("json_extract(s.value,'$.decision') != 'withdrawn'")
+        filters = " WHERE " + " AND ".join(conditions)
+        visible = " FROM main.app_settings s" + filters
+        conn = search_connection(db)
+        lexical_sql = lexical_statement(query, filters, args)
+
+        def literal() -> list[str]:
+            return list(conn.execute(text(lexical_sql), args).scalars())
+
+        if token is not None:
+            window = vector_search.indexed(
+                token,
+                query,
+                lambda: conn.execute(text("SELECT s.key" + visible + " ORDER BY s.key"), args).scalars(),
+                literal,
+                filters=lexical_sql,
+                lexical_version=lexical_revision(db),
+                args=args,
+                offset=offset,
+                limit=limit,
+            )
+            hits, total = window
+        else:
+            documents = conn.execute(
+                text(
+                    "SELECT s.key,"
+                    "coalesce(json_extract(s.value,'$.statement.topic'),json_extract(s.value,'$.title'),''),"
+                    "coalesce(json_extract(s.value,'$.statement.body'),json_extract(s.value,'$.body'),'')"
+                    + visible
+                    + " ORDER BY s.key"
+                ),
+                args,
+            )
+            keys = rank(query, ((key, topic + " " + body) for key, topic, body in documents), literal())
+            hits, total = keys[offset : offset + limit], len(keys)
+        args["hits"] = json.dumps(hits)
+        rows = conn.execute(
+            text(
+                "SELECT s.value FROM json_each(:hits) h CROSS JOIN main.app_settings s ON s.key=h.value"
+                + filters
+                + " ORDER BY h.key"
+            ),
+            args,
+        )
+        page = SearchPage(items=[Version.model_validate_json(r[0]) for r in rows], total=total)
+        vector_search.verify(token)
+        if len(page.items) != len(hits):
+            raise SearchUnavailable("知识来源发生变化，请重新检索")
+        return page
     if query:
         if len(query) >= 3:
             conditions.append(

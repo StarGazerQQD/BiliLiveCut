@@ -308,6 +308,11 @@ def build_event_evidence_bundle(
             {
                 "cloud_evidence": {
                     "frames": settings.editorial_cloud_frames_enabled,
+                    **(
+                        {"storyboard": True}
+                        if settings.editorial_cloud_frames_enabled and settings.editorial_cloud_storyboard
+                        else {}
+                    ),
                     "knowledge": settings.editorial_cloud_knowledge_enabled,
                 }
             }

@@ -13,7 +13,7 @@ import time
 import uuid
 from contextlib import nullcontext
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
@@ -57,6 +57,9 @@ from app.publishing.state_machine import (
 
 _logger = logging.getLogger(__name__)
 
+if TYPE_CHECKING:
+    from app.publishing.uploader import Uploader
+
 # ── Status transition validation (delegates to centralized state_machine) ──
 
 _VALID_TRANSITIONS: dict[str, set[str]] = {k: set(v) for k, v in UPLOAD_ATTEMPT_TRANSITIONS.items()}
@@ -73,7 +76,7 @@ def _generate_attempt_token() -> str:
 
 
 def _atomic_claim_upload_task(
-    db: Session, upload_task_id: int, worker_id: str, *, retry_generation: int | None = None
+    db: Session, upload_task_id: int, worker_id: str, *, retry_generation: int | None = None, scheduled: bool = False
 ) -> int | None:
     """原子占用 UploadTask — 使用条件 SQL UPDATE。
 
@@ -93,24 +96,31 @@ def _atomic_claim_upload_task(
                claimed_by = :worker_id,
                publish_generation = publish_generation + 1
                WHERE id = :task_id
-               AND (status IN ('queued', 'failed', 'failed_retryable')
+               AND ((:scheduled=1 AND status='scheduled' AND scheduled_at IS NOT NULL)
+                    OR (:scheduled=0 AND scheduled_at IS NULL AND (status IN ('queued', 'failed', 'failed_retryable')
                     OR (status = 'failed_permanent' AND publish_generation = :retry_generation
-                        AND coalesce(remote_id, '') = ''))
+                        AND coalesce(remote_id, '') = ''))))
                AND NOT EXISTS (
                    SELECT 1 FROM final_clips c WHERE c.id = upload_tasks.clip_id
-                   AND c.status IN ('published', 'rejected')
+                   AND (c.status='rejected' OR (c.status='published' AND :scheduled=0))
                )
                AND (claimed_by IS NULL OR claimed_by = '')
                AND NOT EXISTS (
                    SELECT 1 FROM upload_tasks other
                    WHERE other.clip_id = upload_tasks.clip_id AND other.id != upload_tasks.id
                    AND other.uploader != 'manual'
-                   AND other.status IN ('preparing', 'uploading', 'success',
-                                        'reconciliation_required', 'remote_result_unknown')
+                   AND (other.status IN ('preparing', 'uploading','reconciliation_required','remote_result_unknown')
+                      OR (:scheduled=0 AND other.status='scheduled')
+                      OR (other.status='success' AND (:scheduled=0 OR other.scheduled_at IS NULL)))
                )
                RETURNING publish_generation"""
         ),
-        params={"worker_id": worker_id, "task_id": upload_task_id, "retry_generation": retry_generation},
+        params={
+            "worker_id": worker_id,
+            "task_id": upload_task_id,
+            "retry_generation": retry_generation,
+            "scheduled": int(scheduled),
+        },
     )
     row = result.fetchone()
     if row is None:
@@ -189,6 +199,7 @@ def prepare_upload_attempt(
     task_lease: TaskLease | None = None,
     job_attempt: JobAttempt | None = None,
     retry_generation: int | None = None,
+    scheduled: bool = False,
 ) -> dict[str, Any]:
     """为 Web、CLI 和 Worker 原子领取同一上传任务并持久化请求前记录。"""
     from app.publishing.uploader import precheck_clip
@@ -197,7 +208,9 @@ def prepare_upload_attempt(
         if job_attempt is not None:
             begin_publish_write_transaction(db)
         clip_snapshot, snapshot = load_publish_upload(db, upload_task_id)
-        if snapshot is not None:
+        if snapshot is not None and not scheduled:
+            if snapshot.scheduled_at is not None:
+                return {"error": "请通过排班执行预约投稿", "permanent": True}
             completed = _completed_upload(db, snapshot.clip_id, task_lease=task_lease, job_attempt=job_attempt)
             if completed is not None:
                 return completed
@@ -211,7 +224,11 @@ def prepare_upload_attempt(
         if upload_task is None:
             return {"error": "上传任务不存在", "permanent": True}
         clip_id = upload_task.clip_id
-        completed = _completed_upload(db, clip_id, task_lease=task_lease, job_attempt=job_attempt)
+        if scheduled and (upload_task.status != "scheduled" or upload_task.remote_id or upload_task.claimed_by):
+            return {"error": "预约已取消或已领取", "permanent": True}
+        completed = (
+            None if scheduled else _completed_upload(db, clip_id, task_lease=task_lease, job_attempt=job_attempt)
+        )
         if completed is not None:
             return completed
         if task_lease is not None:
@@ -222,6 +239,9 @@ def prepare_upload_attempt(
             select(UploadAttempt.id).where(
                 UploadAttempt.clip_id == clip_id,
                 UploadAttempt.status.in_(sorted(BLOCKING_ATTEMPT_STATUSES)),
+                ((UploadAttempt.status != UploadStatus.SUCCESS) | (UploadAttempt.upload_task_id == upload_task_id))
+                if scheduled
+                else True,
             )
         ).first()
         if blocked is not None:
@@ -237,18 +257,24 @@ def prepare_upload_attempt(
             and not upload_task.claimed_by
             and not upload_task.remote_id
         )
-        if not recheck_skipped and not is_claimable_upload_task(upload_task, retry_generation=retry_generation):
+        if (
+            not scheduled
+            and not recheck_skipped
+            and not is_claimable_upload_task(upload_task, retry_generation=retry_generation)
+        ):
             return {"error": f"上传任务不能领取: {upload_task.status}", "permanent": True}
         if clip is None:
             upload_task.status = "failed_permanent"
             upload_task.last_error = "切片不存在"
             db.add(upload_task)
             return {"error": "切片不存在", "permanent": True}
-        if clip.status in {ClipStatus.REJECTED, ClipStatus.PUBLISHED}:
+        if clip.status == ClipStatus.REJECTED or (not scheduled and clip.status == ClipStatus.PUBLISHED):
             return {"error": "成片已被拒绝或发布", "permanent": True}
         if precheck is not None:
             upload_task.precheck_json = json.dumps({"ok": precheck.ok, "reasons": precheck.reasons}, ensure_ascii=False)
         if precheck is None or not precheck.ok:
+            if scheduled:
+                return {"error": "预约未通过上传预检", "permanent": True}
             if not retry_permanent:
                 upload_task.status = UploadStatus.SKIPPED
             upload_task.last_error = ";".join(precheck.reasons) if precheck is not None else "切片不存在"
@@ -260,17 +286,23 @@ def prepare_upload_attempt(
         fingerprint = file_proof.fingerprint(clip)
         if fingerprint != prepared_fingerprint:
             return {"error": "上传预检期间成片内容或文案发生改变", "permanent": True}
+        if scheduled:
+            from app.publishing.scheduler import check_schedule
+
+            check_schedule(db, upload_task, clip, fingerprint)
         if recheck_skipped:
             transition_upload_task(upload_task, UploadStatus.QUEUED)
             db.flush()
-        generation = _atomic_claim_upload_task(db, upload_task_id, worker_id, retry_generation=retry_generation)
+        generation = _atomic_claim_upload_task(
+            db, upload_task_id, worker_id, retry_generation=retry_generation, scheduled=scheduled
+        )
         if generation is None:
             return {"error": "同一成片的上传已被占用", "permanent": False}
         attempt = UploadAttempt(
             upload_task_id=upload_task_id,
             publish_generation=generation,
             attempt_token=_generate_attempt_token(),
-            platform="bilibili",
+            platform="bilibili" if upload_task.uploader == "biliup" else upload_task.uploader,
             clip_id=clip_id,
             status="prepared",
             started_at=datetime.now(UTC),
@@ -360,11 +392,12 @@ def execute_remote_upload(
     *,
     task_lease: TaskLease | None = None,
     job_attempt: JobAttempt | None = None,
+    scheduled_uploader: Uploader | None = None,
 ) -> dict[str, Any]:
     """原子标记一次请求已发出，只调用上传器一次，保留不确定结果。"""
     from app.publishing.uploader import classify_upload_error, get_uploader
 
-    uploader = get_uploader()
+    uploader = scheduled_uploader or get_uploader()
     file_proof: UploadFile | None = None
     preflight_error: str | None = None
     with get_session() as db:
@@ -399,15 +432,28 @@ def execute_remote_upload(
             if upload_task is None or not binding.matches(attempt, upload_task):
                 error = "上传占用身份或发布代次已改变"
             elif (
-                not current_bool(db, "biliup_enabled") or uploader.name != binding.uploader or uploader.name == "manual"
+                (scheduled_uploader is None and not current_bool(db, "biliup_enabled"))
+                or (scheduled_uploader is not None) != (upload_task.scheduled_at is not None)
+                or uploader.name != binding.uploader
+                or uploader.name == "manual"
             ):
                 error = "自动上传设置已改变，当前尝试不能发送"
-            elif clip is None or clip.status in {ClipStatus.REJECTED, ClipStatus.PUBLISHED}:
+            elif (
+                clip is None
+                or clip.status == ClipStatus.REJECTED
+                or (scheduled_uploader is None and clip.status == ClipStatus.PUBLISHED)
+            ):
                 error = "成片不存在、已被拒绝或已发布"
             elif file_proof is None or file_proof.fingerprint(clip) != attempt.request_fingerprint:
                 error = "上传内容或文案与准备时的请求指纹不一致"
             else:
-                error = error or binding.source_error(db, task_lease=task_lease, job_attempt=job_attempt)
+                if scheduled_uploader is not None:
+                    from app.publishing.scheduler import check_schedule
+
+                    check_schedule(db, upload_task, clip, attempt.request_fingerprint)
+                error = error or binding.source_error(
+                    db, task_lease=task_lease, job_attempt=job_attempt, request_fingerprint=attempt.request_fingerprint
+                )
         except (OSError, ValueError) as exc:
             from app.core.sanitize import safe_exception_summary
 
@@ -445,6 +491,22 @@ def execute_remote_upload(
         try:
             started = time.monotonic()
             result = uploader.upload(payload)
+            if scheduled_uploader is not None:
+                from app.publishing.uploader import UploadResult
+
+                if (
+                    not isinstance(result, UploadResult)
+                    or result.success != (result.outcome == "success")
+                    or result.outcome
+                    not in {"success", "failed_permanent", "failed_retryable", "remote_result_unknown"}
+                    or (result.success and (not isinstance(result.remote_id, str) or not result.remote_id.strip()))
+                ):
+                    return {
+                        **base,
+                        "outcome": "remote_result_unknown",
+                        "error_message": "平台回执无效，需要人工核对",
+                        "request_may_have_been_sent": True,
+                    }
         except Exception as exc:  # noqa: BLE001 - 第三方上传器边界必须保留未知结果，不能重发
             classified = classify_upload_error(exc)
             return {

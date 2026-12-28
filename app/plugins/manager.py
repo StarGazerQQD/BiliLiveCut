@@ -16,7 +16,7 @@ from functools import partial
 from pathlib import Path
 from threading import Lock
 from types import ModuleType
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from loguru import logger
 from pydantic import ValidationError
@@ -46,6 +46,9 @@ from app.plugins.highlight import (
 from app.plugins.imports import PluginImports, redirected
 from app.plugins.live_source import LiveSource, SourceError
 from app.sources.registry import SourceRegistry, source_registry
+
+if TYPE_CHECKING:
+    from app.publishing.uploader import Uploader
 
 _MAX_MANIFEST_BYTES = 64 * 1024
 _SETTING_KEY_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
@@ -613,8 +616,40 @@ class PluginManager:
             sys.modules.pop(name, None)
         importlib.invalidate_caches()
 
+    def uploaders(self) -> dict[str, str]:
+        """仅列出已启用且能接收投稿的插件及其版本。"""
+        return {
+            r.manifest.id: r.manifest.version
+            for r in tuple(self._records.values())
+            if r.enabled and r.loaded and not r.stopping and "uploader" in r.manifest.capabilities
+        }
+
+    @contextmanager
+    def use_uploader(self, name: str, version: str) -> Iterator[Uploader]:
+        """停用时等待当前投稿结束，不把旧预约交给新版本。"""
+        from app.publishing.uploader import Uploader
+
+        record = self._records.get(name)
+        if record is None or self.uploaders().get(name) != version:
+            raise PluginStateError("预约的投稿插件已变更或停用")
+        instance = record.instance
+        if not isinstance(instance, Uploader) or instance.name != name:
+            raise PluginStateError("投稿插件身份不匹配")
+        with record.synchronous_hook(instance):
+            yield instance
+
     def _validate_capabilities(self, record: _PluginRecord, instance: BiliLiveCutPlugin) -> None:
         """校验声明能力的接口形状及单提供者约束。"""
+        if "uploader" in record.manifest.capabilities:
+            from app.publishing.uploader import Uploader
+
+            if (
+                not isinstance(instance, Uploader)
+                or instance.name != record.manifest.id
+                or instance.name in {"manual", "biliup"}
+                or inspect.iscoroutinefunction(instance.upload)
+            ):
+                raise PluginValidationError("投稿插件必须实现同步 Uploader，名称与插件 ID 相同且不能占用内置名称")
         if "highlight_scorer" not in record.manifest.capabilities:
             return
         if not isinstance(instance, HighlightScoringPlugin):

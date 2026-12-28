@@ -116,13 +116,18 @@ def _write_project(archive: ZipFile, root: ET.Element, marks: ET.Element, marker
         stream.write(tail)
 
 
-def export_project(view: NarrativeView, paths: dict[int, Path]) -> bytes:
-    """生成直接引用原片的 Shotcut 工程及采用相同帧坐标的可编辑配套文件。"""
+def validate_sources(view: NarrativeView, paths: dict[int, Path]) -> None:
+    """导出或渲染之前核对每个区间的原片归属。"""
     if not view.pieces:
         raise NarrativeError("草稿中尚无可导出的片段")
     missing = {p.item + 1 for p in view.pieces if p.status != "located" or p.segment_id not in paths}
     if missing:
         raise NarrativeError("以下片段存在缺失或无法确认归属的原片：" + ", ".join(map(str, sorted(missing))))
+
+
+def export_project(view: NarrativeView, paths: dict[int, Path]) -> bytes:
+    """生成直接引用原片的 Shotcut 工程及采用相同帧坐标的可编辑配套文件。"""
+    validate_sources(view, paths)
     root = ET.Element("mlt", {"title": "BiliLiveCut", "producer": "main_bin", "version": "7.0.0"})
     ET.SubElement(
         root,

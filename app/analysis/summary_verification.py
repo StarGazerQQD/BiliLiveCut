@@ -354,6 +354,7 @@ class SummaryVerifier:
                 if checked.error in {
                     "cancelled",
                     "unauthorized",
+                    "insufficient_balance",
                     "evidence_changed",
                     "attempt_budget",
                     "deadline",
@@ -376,6 +377,7 @@ class SummaryVerifier:
                     draft.revisions.append(revision_identity)
                     self.save(draft)
                     self.guard()
+                    previous_count = self.budget.request_count
                     raw = llm.call_text(
                         self.revision_prompt(
                             {
@@ -393,6 +395,10 @@ class SummaryVerifier:
                     )
                     replacement, issue = parse_summary_output(raw)
                     self.guard()
+                    if raw is None and self.budget.last_failure == "insufficient_balance":
+                        draft.revisions.remove(revision_identity)
+                        self.save(draft)
+                        raise SummaryCheckFailure("余额不足，等待恢复局部修订", "insufficient_balance")
                     if self.output_target is not None:
                         self.budget.save_output(
                             self.output_target,
@@ -400,6 +406,7 @@ class SummaryVerifier:
                             replacement if issue is None else raw or None,
                             [issue] if issue is not None else [],
                             validated=issue is None,
+                            number=0 if self.budget.request_count == previous_count else None,
                         )
                     if isinstance(replacement, str) and replacement.strip() and replacement != draft.summary[start:end]:
                         original = draft.summary[start:end]

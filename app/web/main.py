@@ -27,6 +27,7 @@ from loguru import logger
 
 from app import __version__
 from app.core.execution import run_sync
+from app.core.http_limits import MAX_COMMENT_BYTES, MAX_VIDEO_BYTES, request_body_limit
 from app.core.logging import setup_logging
 from app.core.supervisor import Service, Supervisor
 from app.db.service_ownership import ServiceOwnership
@@ -143,6 +144,7 @@ async def _application_lifespan(_app: FastAPI, ownership: ServiceOwnership) -> A
 
     # V0.1.6:启动持久化任务队列 Worker。
     from app.analysis.llm import close_clients
+    from app.analysis.search_worker import SearchWorker
     from app.notify.delivery import request_stop_delivery, start_email_delivery, stop_email_delivery
     from app.pipeline.lifecycle import shutdown_event
     from app.pipeline.task_worker import get_worker
@@ -175,6 +177,7 @@ async def _application_lifespan(_app: FastAPI, ownership: ServiceOwnership) -> A
     from app.recording.settlement import RecordingSettlement
 
     settlement = RecordingSettlement(rooms_service.finalize_recording_requests)
+    search_worker = SearchWorker()
     supervisor = Supervisor(
         [
             Service("qr_login", stop=qr_logins.stop),
@@ -186,6 +189,7 @@ async def _application_lifespan(_app: FastAPI, ownership: ServiceOwnership) -> A
             Service("plugins", plugin_manager.start, plugin_manager.stop),
             Service("recording_settlement", settlement.start, settlement.stop, settlement.request_stop),
             Service("worker", task_worker.start, task_worker.stop, task_worker.request_stop),
+            Service("hybrid_index", search_worker.start, search_worker.stop, search_worker.request_stop),
             Service(
                 "web_jobs",
                 partial(web_job_manager.start, before_recovery=partial(recover_stages, progress)),
@@ -670,13 +674,18 @@ class _RateLimitMiddleware(_BaseMiddleware):
         # 代理头由 Uvicorn 按可信 peer 处理，限流不再次信任原始头。
         client_ip = request.client.host if request.client else "unknown"
 
+        # 文件数据单独限流，避免局域网连续传输分片耗尽控制接口额度。
+        limit = _RATE_LIMIT
+        if request_body_limit(request.url.path, request.method) in {MAX_VIDEO_BYTES, MAX_COMMENT_BYTES}:
+            client_ip = "upload:" + client_ip
+            limit = 2048
         now = _time.time()
         entry = _rate_buckets.get(client_ip)
         if entry is None or now - entry[0] > _RATE_WINDOW:
             _rate_buckets[client_ip] = (now, 1)
         else:
             count = entry[1] + 1
-            if count > _RATE_LIMIT:
+            if count > limit:
                 return _JSONResponse(
                     {"detail": "请求过于频繁,请稍后重试。"},
                     status_code=429,

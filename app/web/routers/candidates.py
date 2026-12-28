@@ -42,7 +42,8 @@ class BatchRequest(DecisionNote):
     model_config = ConfigDict(extra="forbid")
 
     candidate_ids: list[int]
-    action: Literal["approve", "reject", "publish", "delete"]
+    action: Literal["approve", "reject", "reject_low", "publish", "delete"]
+    triage_revisions: dict[str, str] = Field(default_factory=dict, max_length=200)
 
     @field_validator("candidate_ids")
     @classmethod
@@ -143,6 +144,8 @@ async def batch_candidates(request: BatchRequest, http_request: Request) -> dict
     """
     results: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
+    if request.action == "reject_low" and len(set(request.candidate_ids)) != len(request.candidate_ids):
+        raise HTTPException(422, "低置信批量操作不接受重复编号")
     for cid in request.candidate_ids:
         try:
             if request.action == "approve":
@@ -167,6 +170,19 @@ async def batch_candidates(request: BatchRequest, http_request: Request) -> dict
                     dedup_key=f"candidate-render:{cid}",
                 )
                 results.append({"candidate_id": cid, "status": "accepted", "job_id": job["id"]})
+            elif request.action == "reject_low":
+                from app.web.routers.review_router import ReviewSubmitRequest, _submit_review_sync
+
+                await run_sync(
+                    partial(
+                        _submit_review_sync,
+                        cid,
+                        http_request,
+                        ReviewSubmitRequest(decision="rejected", reason="低置信假高能", goal=request.goal),
+                        expected_triage=request.triage_revisions.get(str(cid), ""),
+                    )
+                )
+                results.append({"candidate_id": cid, "status": "rejected"})
             elif request.action == "reject":
                 from app.web.services.review_workflow import review_actor
 

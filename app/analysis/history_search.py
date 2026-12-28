@@ -9,6 +9,8 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlmodel import Session
 
+from app.analysis import vector_search
+from app.analysis.hybrid import SearchUnavailable, rank
 from app.analysis.interaction_evidence import EventKind
 from app.analysis.interaction_graph import Relation
 from app.analysis.interaction_index import CURRENT_AUDIO, EventHit, EventRecord
@@ -16,6 +18,7 @@ from app.analysis.knowledge import MissingKnowledgeScope, scope_for
 from app.analysis.source_history import REVISION_PREFIX
 from app.analysis.transcription.vocabulary import search_terms
 from app.db.import_records import STAGED_SESSIONS
+from app.db.search_epochs import Epoch, lexical_revision
 from app.db.session import search_connection
 from app.recording.metadata import SessionMetadata, decode_metadata
 
@@ -52,6 +55,11 @@ class ArchivePage(BaseModel):
     total: int
     indexed_sessions: int
     pending_sessions: int
+    _search_epoch: Epoch | None = None
+
+    def verify_current(self) -> None:
+        """定位原片后再次检查访问范围，水位不进入响应。"""
+        vector_search.verify(self._search_epoch)
 
 
 class FtsDocumentHit(BaseModel):
@@ -170,12 +178,14 @@ def search_archive(
     db: Session,
     query: str,
     *,
+    actor: str = "local-admin",
     session_id: int | None = None,
     platform: str | None = None,
     creator: str | None = None,
     kind: EventKind | None = None,
     source: ArchiveSource | None = None,
     relation: Relation | None = None,
+    hybrid: bool = False,
     since: datetime | None = None,
     until: datetime | None = None,
     offset: int = 0,
@@ -186,6 +196,10 @@ def search_archive(
         raise InvalidArchiveQuery("按主播筛选时需要指定来源平台")
     if since and until and since >= until:
         raise InvalidArchiveQuery("结束时间必须晚于开始时间")
+    q = query.strip()
+    if "\x00" in q:
+        raise InvalidArchiveQuery("检索词不能包含空字符")
+    token = vector_search.snapshot(db) if hybrid and q else None
     sessions = catalog(db)
     scope = [
         s
@@ -194,12 +208,11 @@ def search_archive(
         and (not platform or platform == s.platform)
         and (not creator or s.creator == creator)
     ]
-    q = query.strip()
-    if "\x00" in q:
-        raise InvalidArchiveQuery("检索词不能包含空字符")
     terms = {str(s.session_id): search_terms(db, s.session_id, q) for s in scope if s.indexed}
     page = ArchivePage(items=[], total=0, indexed_sessions=len(terms), pending_sessions=len(scope) - len(terms))
+    page._search_epoch = token
     if not terms:
+        page.verify_current()
         return page
     words = {w for group in terms.values() for w in group if len(w) >= 3}
     params: dict[str, object] = {
@@ -224,11 +237,17 @@ def search_archive(
             f" OR (length(w.value) >= 3 AND CAST(e.id AS TEXT) IN ("
             f"SELECT source_key FROM {table}(:match) WHERE doc_type='interaction_event'))"
         )
-    sql = f"""
-        WITH {CURRENT_AUDIO}, current_events AS (
+
+    def statement(*, by_key: bool = False) -> str:
+        # 只在回表时限制观察项。已确认关系的另一端仍可在全部已登记来源中核验。
+        selection = "e.eid IN (SELECT value FROM json_each(:hits)) AND " if by_key else ""
+        materialization = "NOT MATERIALIZED" if by_key else ""
+        return f"""
+        WITH {CURRENT_AUDIO}, current_events AS {materialization} (
             SELECT m.session_id sid,
                    m.event_id eid,
                    e.id row_id,
+                   e.digest digest,
                    e.kind kind,
                    e.source source,
                    e.actor actor,
@@ -245,10 +264,10 @@ def search_archive(
                AND (e.kind != 'speech' OR EXISTS (
                    SELECT 1 FROM current_audio a WHERE a.sid = m.session_id AND a.rev = e.revision))
         ), observations AS (
-            SELECT e.sid, e.eid, e.record_json record, e.stamp
+            SELECT e.sid, e.eid, e.record_json record, e.stamp, e.row_id, e.body_text, e.actor, e.digest
               FROM current_events e
               JOIN json_each(:scope) g ON e.sid = CAST(g.key AS INTEGER)
-             WHERE (:kind IS NULL OR e.kind = :kind)
+             WHERE {selection}(:kind IS NULL OR e.kind = :kind)
                AND (:source IS NULL OR e.source = :source)
                AND (:q = '' OR e.uid = :q OR e.upstream = :q
                     OR EXISTS (SELECT 1 FROM json_each(g.value) w WHERE
@@ -271,7 +290,67 @@ def search_archive(
             SELECT eid, max(julianday(stamp)) latest, min(sid) sid, json_group_array(sid) copies FROM valid GROUP BY eid
         )
     """
+
+    sql = statement()
     conn = search_connection(db)
+    if hybrid and q:
+        # 字面检索沿用原作用域及别名校验；向量检索只放宽词面，不放宽其他条件。
+        order = (
+            """LEFT JOIN (
+                   SELECT source_key, rank FROM fts_search_index(:match)
+                    WHERE doc_type='interaction_event' LIMIT -1
+               ) f ON f.source_key=CAST(v.row_id AS TEXT) ORDER BY f.rank IS NULL, f.rank,"""
+            if words
+            else "ORDER BY "
+        )
+
+        def lexical() -> list[str]:
+            return list(
+                conn.execute(
+                    text(sql + "SELECT v.eid FROM valid v " + order + " julianday(v.stamp) DESC,v.eid"), params
+                ).scalars()
+            )
+
+        expanded = params | {"q": ""}
+        if token is not None:
+            hits, page.total = vector_search.indexed(
+                token,
+                q,
+                lambda: conn.execute(
+                    text(sql + "SELECT eid||':'||sid||':'||digest FROM valid ORDER BY eid,sid"), expanded
+                ).scalars(),
+                lexical,
+                history=True,
+                lexical_version=lexical_revision(db) if words else None,
+                filters=sql + order,
+                args=params | {"actor": actor, "platform": platform, "creator": creator, "session_id": session_id},
+                offset=offset,
+                limit=limit,
+            )
+        else:
+            documents = conn.execute(text(sql + "SELECT eid,body_text,actor FROM valid ORDER BY eid,sid"), expanded)
+            keys = rank(q, ((eid, (actor or "") + " " + (body or "")) for eid, body, actor in documents), lexical())
+            hits, page.total = keys[offset : offset + limit], len(keys)
+        expanded["hits"] = json.dumps(hits)
+        for sid, copies, record in conn.execute(
+            text(
+                statement(by_key=True)
+                + """
+            SELECT g.sid,g.copies,v.record FROM json_each(:hits) h JOIN grouped g ON g.eid=h.value
+            JOIN valid v ON v.eid=g.eid AND v.sid=g.sid ORDER BY h.key"""
+            ),
+            expanded,
+        ):
+            page.items.append(
+                ArchiveHit(
+                    hit=EventHit(session_id=sid, record=EventRecord.model_validate_json(record)),
+                    sessions=sorted(json.loads(copies)),
+                )
+            )
+        page.verify_current()
+        if len(page.items) != len(hits):
+            raise SearchUnavailable("历史来源发生变化，请重新检索")
+        return page
     rows = conn.execute(
         text(
             sql

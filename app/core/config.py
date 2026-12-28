@@ -183,6 +183,8 @@ class Settings(BaseSettings):
     )
     # 辅助特征提取: SenseVoice-Small (情感/笑声/音乐/事件)
     asr_sensevoice: bool = False
+    asr_forced_alignment: bool = False
+    asr_speaker_labels: bool = False
     # 读取历史复核和回退设置，当前主引擎显式选择。
     asr_funasr_review: bool = True
     asr_fallback_whisper: bool = True
@@ -230,8 +232,13 @@ class Settings(BaseSettings):
     editorial_model_max_attempts: int = Field(default=8, ge=1, le=32)
     editorial_goal: Literal["general", "explanation", "story", "interaction"] = "general"
     editorial_cloud_frames_enabled: bool = False
+    editorial_cloud_storyboard: bool = False
     editorial_cloud_knowledge_enabled: bool = False
-    summary_model_max_attempts: int = Field(default=32, ge=1, le=32)
+    review_feedback_enabled: bool = False
+    editorial_room_feedback_enabled: bool = False
+    summary_chapters_enabled: bool = False
+    hybrid_index_enabled: bool = True
+    summary_model_max_attempts: int = Field(default=32, ge=1, le=64)
     editorial_model_deadline_s: float = Field(default=1800.0, ge=1.0, le=14400.0)
     # 每个录制切片完成 ASR 后，是否调用 LLM 整理正文并生成摘要。
     transcript_llm_refine_enabled: bool = True
@@ -243,6 +250,8 @@ class Settings(BaseSettings):
 
     # ---------- 网感资料库(联网采集热门内容,供评分/文案参考) ----------
     trend_enabled: bool = False  # 是否启用网感资料库(默认关闭,按需开启)
+    trend_source: Literal["model", "popular", "ranking", "rss"] = "model"
+    trend_region_id: int = Field(default=0, ge=0, le=999999)
     # 未保存独立业务路由时兼容原热点专用配置，留空按旧通用列表回退。
     trend_api_key: str = Field(
         default="", repr=False, description="原热点专用密钥；保存独立业务路由后使用热点路由连接。"
@@ -275,6 +284,7 @@ class Settings(BaseSettings):
     danmaku_event_lag_s: float = Field(default=7.5, ge=0.0, le=60.0)
     # Event-first 热点检测器的统一时间参数；三者必须按 bucket 整数对齐。
     hotspot_bucket_s: float = Field(default=10.0, ge=5.0, le=10.0)
+    hotspot_visual_enabled: bool = False
     hotspot_baseline_window_s: float = Field(default=90.0, ge=60.0, le=120.0)
     hotspot_detector_tick_s: float = Field(default=20.0, ge=15.0, le=30.0)
     hotspot_min_baseline_buckets: int = Field(default=3, ge=2, le=12)
@@ -417,6 +427,32 @@ class Settings(BaseSettings):
 
     # ---------- 通知/Webhook (V0.1.8 P2) ----------
     notify_enabled: bool = False  # 是否启用通知
+    notify_flash_enabled: bool = False
+    notify_flash_origin: str = Field(default="", max_length=260)
+    notify_flash_qq_port: int = Field(default=3000, ge=1, le=65535)
+    notify_flash_qq_group: str = Field(default="", pattern=r"^(?:[1-9][0-9]{0,14})?$")
+    notify_flash_qq_token: str = Field(default="", repr=False, pattern=r"^[!-~]{0,512}$")
+    notify_flash_telegram_chat: str = Field(default="", pattern=r"^(?:-?[1-9][0-9]{0,18}|@[a-zA-Z0-9_]{5,32})?$")
+    notify_flash_telegram_token: str = Field(default="", repr=False, pattern=r"^(?:[0-9]{1,20}:[a-zA-Z0-9_-]{1,256})?$")
+    notify_flash_discord_secret: str = Field(
+        default="", repr=False, pattern=r"^(?:https://discord\.com/api/webhooks/[0-9]{1,20}/[a-zA-Z0-9_-]{1,256})?$"
+    )
+    notify_flash_bark_token: str = Field(default="", repr=False, pattern=r"^[a-zA-Z0-9_-]{0,256}$")
+
+    @field_validator("notify_flash_origin")
+    @classmethod
+    def validate_flash_origin(cls, value: str) -> str:
+        """通知只包含公开站点根地址，禁止携带路径、账号或查询参数。"""
+        import re
+
+        if not value:
+            return value
+        if not re.fullmatch(r"https?://(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::[0-9]{1,5})?/?", value):
+            raise ValueError("请填写审片站点根地址，不含路径或凭据")
+        origin = urlsplit(value)
+        if origin.port == 0 or (origin.scheme == "http" and origin.hostname not in {"localhost", "127.0.0.1", "::1"}):
+            raise ValueError("远程审片必须使用 HTTPS 和有效端口")
+        return value.rstrip("/")
 
     # 钉钉机器人 Webhook。
     dingtalk_webhook: str = ""  # 钉钉机器人 Webhook 地址

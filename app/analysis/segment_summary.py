@@ -22,6 +22,7 @@ from app.core.config import settings
 from app.core.runtime_settings import configured_entry
 from app.db.entities import AppSetting, RawSegment, SegmentTask, TaskStatus, Transcript
 from app.db.session import get_session
+from app.models import balance_pause
 from app.models.capacity import ModelCapacityError, output_budget
 
 _QUEUE = "segment_summary_queue:v1:"
@@ -91,7 +92,9 @@ class SummaryQueue(BaseModel):
 
     session_id: int
     generation: str
-    status: Literal["pending", "running", "ready"] = "pending"
+    status: Literal[
+        "pending", "running", "ready", "partial_failed", "failed", "waiting_retry", "waiting_source", "empty"
+    ] = "pending"
     retry_at: datetime | None = None
 
 
@@ -182,7 +185,7 @@ def request_segment_summary(db: Session, session_id: int, *, force: bool = False
     _put(db, key, queue)
 
 
-def _chunks(db: Session, session_id: int) -> list[SourceChunk]:
+def _chunks(db: Session, session_id: int, *, deferred: list[int] | None = None) -> list[SourceChunk]:
     from app.analysis.source_history import revision_marker
 
     segments = db.exec(
@@ -206,7 +209,7 @@ def _chunks(db: Session, session_id: int) -> list[SourceChunk]:
         if ids
         else {}
     )
-    for segment in segments:
+    for index, segment in enumerate(segments):
         transcript = transcripts.get(segment.id)
         if transcript is None:
             task = tasks.get(segment.id)
@@ -215,6 +218,8 @@ def _chunks(db: Session, session_id: int) -> list[SourceChunk]:
                 or json.loads(task.context_json or "{}").get("event_first", {}).get("asr_mode") == "unavailable"
             )
             if not unavailable:
+                if deferred is not None:
+                    deferred.extend(s.id for s in segments[index:])
                 break
         text = transcript.final_text.strip() if transcript else ""
         result.append(
@@ -268,7 +273,9 @@ def _following(chunks: list[SourceChunk], index: int, saved: SummaryStep | None)
 
 
 def _candidate(db: Session, queue: SummaryQueue, policy: str, now: datetime) -> SegmentSummaryClaim | datetime | None:
-    chunks = _chunks(db, queue.session_id)
+    deferred: list[int] = []
+    chunks = _chunks(db, queue.session_id, deferred=deferred)
+    failed = completed = 0
     steps = _steps(db, queue.session_id)
     parent: SummaryStep | None = None
     history: list[int] = []
@@ -286,9 +293,14 @@ def _candidate(db: Session, queue: SummaryQueue, policy: str, now: datetime) -> 
             if saved.status == "running":
                 return None
             if saved.status == "ready":
+                if saved.error:
+                    failed += 1
+                else:
+                    completed += 1
                 parent, memory, history = saved, saved.memory, saved.history_ids
                 continue
             if saved.status == "failed":
+                failed += 1
                 history.append(chunk.segment_id)
                 continue
             if saved.retry_at is not None and saved.retry_at > now:
@@ -333,22 +345,35 @@ def _candidate(db: Session, queue: SummaryQueue, policy: str, now: datetime) -> 
             policy,
             (parent.published_operation or parent.operation_id) if parent else None,
         )
+    if deferred:
+        queue.status = "waiting_source"
+    elif failed:
+        queue.status = "partial_failed" if completed else "failed"
+    else:
+        queue.status = "ready" if completed else "empty"
     return None
 
 
 def claim_pending_segment_summary() -> SegmentSummaryClaim | None:
     """短事务原子领取每场最早待处理段，未完成前段不被越过。"""
-    if not settings_store.transcript_llm_refine_enabled() or not llm_providers.active_providers("transcript"):
+    if not settings_store.transcript_llm_refine_enabled():
+        return None
+    providers = llm_providers.active_providers("transcript")
+    if not providers:
         return None
     policy = summary_policy()
     now = datetime.now(UTC)
     with get_session() as db:
         if db.get_bind().dialect.name == "sqlite":
             db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        if balance_pause.blocked(db, providers):
+            return None
         rows = db.exec(select(AppSetting).where(AppSetting.key_prefix(_QUEUE)).order_by(AppSetting.updated_at)).all()
         for row in rows:
             queue = SummaryQueue.model_validate_json(row.value)
-            if queue.status != "pending" or (queue.retry_at is not None and queue.retry_at > now):
+            if queue.status not in {"pending", "waiting_retry"} or (
+                queue.retry_at is not None and queue.retry_at > now
+            ):
                 continue
             claim = _candidate(db, queue, policy, now)
             if isinstance(claim, SegmentSummaryClaim):
@@ -358,8 +383,8 @@ def claim_pending_segment_summary() -> SegmentSummaryClaim | None:
                 _put(db, f"{_STEP}{queue.session_id}:{claim.step.segment_id}", claim.step)
                 return claim
             queue.retry_at = claim
-            # 延迟恢复期间继续等待，录制追加也会重新登记。
-            queue.status = "pending" if claim is not None else "ready"
+            if claim is not None:
+                queue.status = "waiting_retry"
             _put(db, row.key, queue)
     return None
 
@@ -566,6 +591,9 @@ def execute_segment_summary_claim(claim: SegmentSummaryClaim) -> bool:
             if isinstance(result.value, SegmentSummaryOutput):
                 value = result.value
         check_cancellation()
+        if error == "insufficient_balance":
+            release_segment_summary(claim)
+            return False
         retry_delay = max(_MIN_RETRY_DELAY_S, retry_after_s) if retry_after_s is not None else None
         with get_session() as db:
             if db.get_bind().dialect.name == "sqlite":
@@ -599,7 +627,7 @@ def execute_segment_summary_claim(claim: SegmentSummaryClaim) -> bool:
             _put(db, f"{_STEP}{step.session_id}:{step.segment_id}", step)
             row = db.get(AppSetting, f"{_QUEUE}{step.session_id}")
             queue = SummaryQueue.model_validate_json(row.value)
-            queue.status = "pending"
+            queue.status = "waiting_retry" if scheduled_retry else "pending"
             queue.retry_at = step.retry_at if scheduled_retry else None
             _put(db, row.key, queue)
         logger.info(
@@ -671,15 +699,19 @@ def compensate_segment_summaries(*, after_key: str = "", limit: int = 16) -> str
         ).all()
         for row in rows:
             queue = SummaryQueue.model_validate_json(row.value)
-            if queue.status == "ready" and _candidate(db, queue, policy, now) is not None:
-                queue.status = "pending"
-                _put(db, row.key, queue)
+            if queue.status in {"ready", "partial_failed", "failed", "empty", "waiting_source"}:
+                previous = queue.status
+                if _candidate(db, queue, policy, now) is not None:
+                    queue.status = "pending"
+                if queue.status != previous:
+                    _put(db, row.key, queue)
     return rows[-1].key if len(rows) == limit else ""
 
 
 def segment_summary_views(db: Session, session_id: int) -> dict[int, dict[str, object]]:
     """每场批量核对链身份，运行中的前段不能掩盖下游已经过期的摘要。"""
-    chunks = _chunks(db, session_id)
+    deferred: list[int] = []
+    chunks = _chunks(db, session_id, deferred=deferred)
     steps = _steps(db, session_id)
     row = db.get(AppSetting, f"{_QUEUE}{session_id}")
     if row is None:
@@ -689,6 +721,7 @@ def segment_summary_views(db: Session, session_id: int) -> dict[int, dict[str, o
             views.update({int(key): value for key, value in json.loads(archived.value).items()})
         return views
     policy, prefix_digest = summary_policy(), ""
+    queue = SummaryQueue.model_validate_json(row.value)
     parent: SummaryStep | None = None
     invalid = False
     result: dict[int, dict[str, object]] = {}
@@ -706,17 +739,100 @@ def segment_summary_views(db: Session, session_id: int) -> dict[int, dict[str, o
             previous = SummaryStep.model_validate(current.previous)
             if previous.signature == signature and previous.status == "ready":
                 published = previous
+        state = current.status if current else "stale" if saved else "pending"
+        active = current if current and current.generation == queue.generation else None
+        if current and not active:
+            state = "pending"
         result[chunk.segment_id] = {
-            "summary_status": current.status if current else "stale" if saved else "pending",
+            "summary_status": state,
+            "summary_retry_at": active.retry_at.isoformat()
+            if active and state == "pending" and active.retry_at
+            else None,
             "context_summary": published.summary if published else None,
             "summary_needs_context": published.needs_context if published else False,
-            "summary_error": current.error if current else None,
+            "summary_error": active.error if active else None,
         }
         if published is not None:
             parent = published
         elif current is None or current.status != "failed":
             invalid = True
+    for identity in deferred:
+        result[identity] = {"summary_status": "pending", "context_summary": None}
+    if result:
+        progress = _summary_progress(result)
+        for entry in result.values():
+            entry["summary_progress"] = progress
     return result
+
+
+def _summary_progress(views: dict[int, dict[str, object]]) -> dict[str, object]:
+    """按本场最新步骤统计，已保留旧正文的重算失败单独计数。"""
+    ready = failed = retrying = preserved = 0
+    for view in views.values():
+        state = view["summary_status"]
+        if state == "failed" or (state == "ready" and view.get("summary_error")):
+            failed += 1
+            preserved += int(bool(view.get("context_summary")))
+        elif state == "ready":
+            ready += 1
+        elif state == "pending" and (view.get("summary_retry_at") or view.get("summary_error")):
+            retrying += 1
+    pending = len(views) - failed - ready - retrying
+    if retrying:
+        status = "waiting_retry"
+    elif pending:
+        status = "pending"
+    elif failed:
+        status = "partial_failed" if ready else "failed"
+    else:
+        status = "ready"
+    return {
+        "status": status,
+        "ready": ready,
+        "failed": failed,
+        "preserved": preserved,
+        "retrying": retrying,
+        "pending": pending,
+    }
+
+
+def retry_failed_summaries(session_id: int) -> bool:
+    """补做同一来源的失败步骤，优先复用成功前缀，依赖变化时由原队列重算。"""
+    if not settings_store.transcript_llm_refine_enabled() or not llm_providers.active_providers("transcript"):
+        raise ValueError("请先启用分段摘要并配置转写模型路由")
+    with get_session() as db:
+        if db.get_bind().dialect.name == "sqlite":
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        row = db.get(AppSetting, f"{_QUEUE}{session_id}")
+        if row is None:
+            return False
+        queue = SummaryQueue.model_validate_json(row.value)
+        if queue.status in {"running", "waiting_retry"}:
+            return False
+        views = segment_summary_views(db, session_id)
+        if any(v["summary_status"] in {"pending", "running", "stale"} for v in views.values()):
+            return False
+        changed = False
+        for identity, view in views.items():
+            if view["summary_status"] != "failed" and not view.get("summary_error"):
+                continue
+            step = _step(db, session_id, identity)
+            if step is None or step.generation != queue.generation:
+                continue
+            if step.status == "ready":
+                step.previous = step.model_dump(mode="json", exclude={"previous"})
+                step.summary = None
+            step.status = "pending"
+            step.operation_id = uuid4().hex
+            step.lease = uuid4().hex
+            step.retry_at = None
+            step.prepared_memory = None
+            step.prepared_history_ids = None
+            _put(db, f"{_STEP}{session_id}:{identity}", step)
+            changed = True
+        if changed:
+            request_segment_summary(db, session_id)
+        return changed
 
 
 def segment_summary_view(db: Session, session_id: int, segment_id: int) -> dict[str, object]:

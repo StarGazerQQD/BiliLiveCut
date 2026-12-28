@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC
 from typing import Any
 
 from sqlmodel import Session, col, or_, select
@@ -48,11 +49,34 @@ def _check_pending_publication(db: Session, clip_id: int, task_ids: set[int]) ->
 
 
 def manual_confirmation_records(
-    db: Session, clip_id: int, submission_id: str | None
+    db: Session,
+    clip_id: int,
+    submission_id: str | None,
+    platform: str | None = None,
+    *,
+    upload_task_id: int | None = None,
+    publish_generation: int | None = None,
 ) -> tuple[list[UploadTask], list[UploadAttempt], list[SegmentTask]]:
     """持有发布写锁时核对上传任务、平台回执与待确认的投稿代次。"""
     uploads = list(db.exec(select(UploadTask).where(UploadTask.clip_id == clip_id)))
     targets = {u.id: u for u in uploads if u.id is not None}
+    uploads = [
+        u for u in uploads if not (u.scheduled_at and u.status == "cancelled" and not u.remote_id and not u.claimed_by)
+    ]
+    if any(u.scheduled_at is not None for u in uploads):
+        selected = [
+            u for u in uploads if u.uploader == platform and u.scheduled_at and u.status in UNCERTAIN_UPLOAD_STATUSES
+        ]
+        if len(selected) != 1 or not submission_id:
+            raise ClipConflict("请按待核对预约的平台标识和稿件号单独确认")
+        uploads = selected
+    if upload_task_id is not None or publish_generation is not None:
+        if (
+            len(uploads) != 1
+            or not uploads[0].scheduled_at
+            or (uploads[0].id, uploads[0].publish_generation) != (upload_task_id, publish_generation)
+        ):
+            raise ClipConflict("预约任务或投稿次数已变化，请刷新后核对")
     _check_pending_publication(db, clip_id, set(targets))
     attempts = list(
         db.exec(
@@ -64,10 +88,16 @@ def manual_confirmation_records(
     tasks = list(db.exec(select(SegmentTask).where(SegmentTask.clip_id == clip_id)))
     if is_publish_chain_busy(tasks, uploads, attempts):
         raise ClipConflict("成片正在处理，不能确认手动投稿")
+    if any(u.scheduled_at is not None for u in uploads):
+        attempts = [a for a in attempts if a.upload_task_id == uploads[0].id]
     for attempt in attempts:
         owner = targets.get(attempt.upload_task_id)
         if owner is None or attempt.clip_id != clip_id:
             raise ClipConflict("投稿尝试与成片不匹配，请核对上传记录")
+        if owner.status == "cancelled" and (
+            attempt.status in UNCERTAIN_UPLOAD_STATUSES or attempt.status == UploadStatus.SUCCESS
+        ):
+            raise ClipConflict("取消的预约仍有待核对的回执")
         if attempt.status in UNCERTAIN_UPLOAD_STATUSES:
             if owner.publish_generation != attempt.publish_generation:
                 raise ClipConflict("历史投稿尝试尚未核对")
@@ -91,7 +121,12 @@ def confirm_not_received(task_id: int, clip_id: int, generation: int, actor: str
     with get_session() as db:
         begin_publish_write_transaction(db)
         clip = db.get(FinalClip, clip_id)
-        if clip is None or clip.status not in {ClipStatus.GENERATED, ClipStatus.READY, ClipStatus.REVIEWING}:
+        if clip is None or clip.status not in {
+            ClipStatus.GENERATED,
+            ClipStatus.READY,
+            ClipStatus.REVIEWING,
+            ClipStatus.PUBLISHED,
+        }:
             raise ClipConflict("成片不存在或已经发布、拒绝")
         uploads = db.exec(select(UploadTask).where(UploadTask.clip_id == clip_id)).all()
         upload = next((u for u in uploads if u.id == task_id), None)
@@ -112,6 +147,11 @@ def confirm_not_received(task_id: int, clip_id: int, generation: int, actor: str
         if is_publish_chain_busy(tasks, uploads, attempts):
             raise ClipConflict("成片正在处理，不能确认未收稿")
         _check_pending_publication(db, clip_id, ids)
+        if upload.scheduled_at is not None:
+            uploads = [upload]
+            attempts = [a for a in attempts if a.upload_task_id == task_id]
+        elif clip.status == ClipStatus.PUBLISHED:
+            raise ClipConflict("成片已经发布")
         for record in uploads:
             if record.uploader == "manual" and record.remote_id == "manual":
                 continue
@@ -142,7 +182,11 @@ def confirm_not_received(task_id: int, clip_id: int, generation: int, actor: str
         message = "管理员已核实平台未收稿，可手动重试或淘汰成片"
         transition_upload_task(upload, "failed_permanent", last_error=message)
         for task in tasks:
-            if task.stage == TaskStatus.AWAITING_PUBLISH_CONFIRMATION and publication_matches_task(db, task, clip):
+            if (
+                upload.scheduled_at is None
+                and task.stage == TaskStatus.AWAITING_PUBLISH_CONFIRMATION
+                and publication_matches_task(db, task, clip)
+            ):
                 mark_failed(task, message, permanent=True)
         db.add(
             SystemLog(
@@ -174,6 +218,7 @@ def list_uploads(limit: int = 50) -> list[dict[str, Any]]:
             "id": t.id,
             "clip_id": t.clip_id,
             "uploader": t.uploader,
+            "scheduled_at": t.scheduled_at.replace(tzinfo=UTC) if t.scheduled_at else None,
             "status": UploadStatus.MANUAL_EXPORT_READY
             if t.uploader == "manual" and t.status == UploadStatus.SUCCESS and not confirmed
             else t.status,

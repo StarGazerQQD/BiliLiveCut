@@ -372,14 +372,19 @@ def _import_artifacts(record: ImportRecord, copies: dict[str, Path]) -> Iterator
 def _refresh_uploads(row: AppSetting, record: ImportRecord, copies: dict[str, Path]) -> None:
     """恢复缺失输入的上传入口，包括上轮删除后、写回清单前断电的情况。"""
     changed = False
-    for kind, path in copies.items():
-        uploaded = record.video_uploaded if kind == "video" else record.comments_uploaded
-        if not uploaded or not path.parent.is_dir():
+    for key, path in copies.items():
+        uploaded = record.uploaded(key)
+        if not path.parent.is_dir():
             continue
+        if not uploaded:
+            if key not in record.receipts:
+                continue
+            path = path.with_suffix(path.suffix + ".part")
         try:
             path.lstat()
         except FileNotFoundError:
-            if kind == "video":
+            record.receipts.pop(key, None)
+            if key.startswith("video"):
                 record.video_uploaded = False
             else:
                 record.comments_uploaded = False
@@ -446,13 +451,18 @@ def cleanup_import_files(maintenance: JobContext | None) -> int:
                         continue
                     if record.job_id and jobs.get(record.job_id) != (import_id, record.owner):
                         continue
-                    if Path(record.video_name).suffix.lower() not in VIDEO_SUFFIXES:
+                    if any(
+                        Path(name).suffix.lower()
+                        not in (VIDEO_SUFFIXES if key.startswith("video") else COMMENT_SUFFIXES)
+                        for key, name in record.files().items()
+                    ):
                         continue
-                    copies = {"video": upload_path(record, "video")}
-                    if record.comments_name:
-                        if Path(record.comments_name).suffix.lower() not in COMMENT_SUFFIXES:
-                            continue
-                        copies["comments"] = upload_path(record, "comments")
+                    copies = {}
+                    for i, part in enumerate(record.parts()):
+                        suffix = f"_{i}" if i else ""
+                        copies["video" + suffix] = upload_path(record, "video", i)
+                        if part.comments_name:
+                            copies["comments" + suffix] = upload_path(record, "comments", i)
                     removed += _remove_expired(
                         _import_artifacts(record, copies), cutoff, maintenance, limit=100 - removed
                     )

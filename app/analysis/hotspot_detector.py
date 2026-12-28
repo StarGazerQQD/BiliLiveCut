@@ -31,6 +31,7 @@ from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import _join_word_tokens, extract_transcript_window
 from app.analysis.transcription.quality import assess_transcript_quality
 from app.analysis.transcription.timing import sentences_from_payload
+from app.analysis.visual import Change, scan
 from app.core.config import settings
 from app.db.entities import Danmaku, DanmakuType, LiveRoom, RawSegment, RecordingSession, Transcript
 from app.db.session import get_session
@@ -135,11 +136,13 @@ class SignalBucket:
     asr_speech_rate: float | None = None
     trend_score: float | None = None
     trend_terms: tuple[str, ...] = ()
+    visual: Change | None = None
+    visual_offset_s: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class EvidenceItem:
-    """可扩展的热点证据；``type`` 不设枚举以允许未来 ``visual``。"""
+    """可扩展的热点证据，视觉变化只提供数值，不推断事件内容。"""
 
     type: str
     start_ts: datetime
@@ -380,6 +383,7 @@ class HotspotDetector:
             tick_count,
             self.config.min_baseline_buckets,
             self.config.detection_threshold,
+            visual=[b.visual.score if b.visual else None for b in buckets],
         )
         if not triggered_rows:
             return []
@@ -399,6 +403,8 @@ class HotspotDetector:
                 "asr": asr_score,
                 "trend": trend_score,
             }
+            if visual := _visual_peak(current):
+                modality_scores["visual"] = visual.score
             transcript_text = _join_bucket_text(current)
             text_features = (transcript_text, novelty_triplet)
             peak_bucket = max(current, key=_bucket_peak_strength)
@@ -449,8 +455,12 @@ class HotspotDetector:
             "asr": _asr_modality_score(current, baseline, text_features=text_features),
             "trend": _trend_modality_score(current),
         }
-        heat_score, evidence_coverage = dynamic_weighted_score(modality_scores, _HEAT_WEIGHTS)
-        clip_score, _ = dynamic_weighted_score(modality_scores, _CLIP_WEIGHTS)
+        heat_weights, clip_weights = _HEAT_WEIGHTS, _CLIP_WEIGHTS
+        if visual := _visual_peak(current):
+            modality_scores["visual"] = visual.score
+            heat_weights, clip_weights = {**heat_weights, "visual": 0.30}, {**clip_weights, "visual": 0.20}
+        heat_score, evidence_coverage = dynamic_weighted_score(modality_scores, heat_weights)
+        clip_score, _ = dynamic_weighted_score(modality_scores, clip_weights)
         semantic_scores: dict[str, float | None] = {
             "asr": modality_scores["asr"],
             "trend": modality_scores["trend"],
@@ -602,6 +612,11 @@ def _segment_signal_buckets(
     duration_s = max(0.0, datetime_epoch(end_ts) - datetime_epoch(start_ts))
     bucket_count = max(1, math.ceil(duration_s / cfg.bucket_s))
     builders = [_BucketBuilder() for _ in range(bucket_count)]
+    changes: dict[int, Change] = {}
+    for change in scan(segment, duration_s):
+        idx = _bucket_index(change.offset, duration_s, cfg.bucket_s, bucket_count)
+        if idx is not None and (idx not in changes or change.score > changes[idx].score):
+            changes[idx] = change
     _fill_danmaku(builders, danmaku_rows, start_ts, duration_s, cfg.bucket_s, lag_s=lag_s)
     _fill_audio(builders, audio_features, duration_s, cfg.bucket_s)
     auxiliary = _transcript_auxiliary(transcript)
@@ -623,6 +638,8 @@ def _segment_signal_buckets(
             aliases=aliases,
             trends=trends,
         )
+        if change := changes.get(index):
+            bucket = replace(bucket, visual=change, visual_offset_s=change.offset - index * cfg.bucket_s)
         previous_audio_mean = bucket.audio_rms_mean
         buckets.append(bucket)
     return buckets, session_id, segment_seq
@@ -776,7 +793,7 @@ def _fill_transcript(
         words = []
     else:
         words, sentences = window.words, window.sentences
-    _fill_words(builders, words, duration_s, bucket_s)
+    _fill_words(builders, words, duration_s, bucket_s, include_terminal=True)
 
     for sentence in sentences:
         start, end = sentence["start"], sentence["end"]
@@ -795,10 +812,22 @@ def _fill_transcript(
 
 
 def _fill_words(
-    builders: Sequence[_BucketBuilder], words: list[dict[str, object]], duration_s: float, bucket_s: float
+    builders: Sequence[_BucketBuilder],
+    words: list[dict[str, object]],
+    duration_s: float,
+    bucket_s: float,
+    *,
+    include_terminal: bool = False,
 ) -> None:
+    def center(word: dict[str, object]) -> float:
+        start, end = float(word["start"]), float(word["end"])
+        if include_terminal and start == end == duration_s:
+            # 仅调整分桶坐标，证据中的原始词时间不变。
+            return math.nextafter(duration_s, 0.0)
+        return (start + end) / 2
+
     if len(words) >= max(128, len(builders)) and get_backend() == "Rust":
-        centers = [(float(w["start"]) + float(w["end"])) / 2 if str(w["w"]).strip() else -1.0 for w in words]
+        centers = [center(w) if str(w["w"]).strip() else -1.0 for w in words]
         groups = audio_bucket_indices(centers, duration_s, bucket_s, len(builders))
         for builder, indices in zip(builders, groups, strict=True):
             builder.asr_tokens.extend(words[i] for i in indices)
@@ -807,7 +836,7 @@ def _fill_words(
     for word in words:
         if not str(word["w"]).strip():
             continue
-        middle = (float(word["start"]) + float(word["end"])) / 2
+        middle = center(word)
         index = _bucket_index(middle, duration_s, bucket_s, len(builders))
         if index is not None:
             builders[index].asr_tokens.append(word)
@@ -1001,6 +1030,21 @@ def _build_tick_evidence(
     start_ts = current[0].start_ts
     end_ts = current[-1].end_ts
     evidence: list[EvidenceItem] = []
+    if visual := _visual_peak(current):
+        evidence.append(
+            EvidenceItem(
+                type="visual",
+                start_ts=start_ts,
+                end_ts=end_ts,
+                metrics={
+                    "score": visual.score,
+                    "cut": visual.cut,
+                    "motion": visual.motion,
+                    "light": visual.light,
+                    "source_seconds": visual.offset,
+                },
+            )
+        )
     danmaku_score = scores.get("danmaku")
     if danmaku_score is not None:
         observed = [b for b in current if b.danmaku_count is not None]
@@ -1151,8 +1195,13 @@ def _weighted_bucket_average(
     return weighted / total if total else 0.0
 
 
+def _visual_peak(buckets: Sequence[SignalBucket]) -> Change | None:
+    return max((b.visual for b in buckets if b.visual), key=lambda c: c.score, default=None)
+
+
 def _bucket_peak_strength(bucket: SignalBucket) -> float:
     return max(
+        bucket.visual.score if bucket.visual else 0.0,
         bucket.audio_rms_peak or 0.0,
         bucket.sensevoice_intensity or 0.0,
         bucket.danmaku_intensity or 0.0,
@@ -1162,6 +1211,14 @@ def _bucket_peak_strength(bucket: SignalBucket) -> float:
 
 def _bucket_midpoint(bucket: SignalBucket) -> datetime:
     duration_s = datetime_epoch(bucket.end_ts) - datetime_epoch(bucket.start_ts)
+    if (
+        bucket.visual
+        and bucket.visual.score > 0
+        and bucket.visual.score >= _bucket_peak_strength(bucket)
+        and bucket.visual_offset_s is not None
+        and 0 <= bucket.visual_offset_s < duration_s
+    ):
+        return bucket.start_ts + timedelta(seconds=bucket.visual_offset_s)
     return bucket.start_ts + timedelta(seconds=duration_s / 2.0)
 
 

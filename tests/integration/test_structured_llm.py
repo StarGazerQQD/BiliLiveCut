@@ -855,6 +855,60 @@ def test_proxy_preflight_respects_authorization_and_persists_no_body(temp_db: No
         assert "代理" in row.issues[0].reason and "private-input" not in row.model_dump_json()
 
 
+@pytest.mark.parametrize("resume", [False, True])
+def test_proxy_failure_after_valid_batch_preserves_previous_body(
+    temp_db: None, monkeypatch: MonkeyPatch, transport: Transport, resume: bool
+) -> None:
+    from app.analysis.model_outputs import read_outputs
+    from app.core import model_network
+    from app.db.session import get_session
+
+    save_model_configuration(catalog())
+    monkeypatch.setattr(model_network, "system_proxies", lambda: {})
+    requests = transport([(200, response())])
+    budget = llm.new_editorial_budget(target="batch-7", operation_id="a" * 32)
+    target = (1, "hotspot", 7)
+    assert call(budget, output_target=target).value is not None
+    if resume:
+        budget = llm.new_editorial_budget(target="batch-7", operation_id=budget.operation_id)
+    monkeypatch.setattr(model_network, "system_proxies", lambda: {"https": "socks4://invalid:8080"})
+    for _ in range(2):
+        assert call(budget, output_target=target).error == "provider_error"
+    assert budget.request_count == len(requests) == 1
+    with get_session() as db:
+        diagnostic, previous = read_outputs(db, 1, "hotspot", 7, 0, 20)
+    assert diagnostic.number == 0 and diagnostic.status == "no_body" and "代理" in diagnostic.issues[0].reason
+    assert previous.number == 1 and previous.status == "validated" and previous.body == '{"answer":"有效正文"}'
+    assert previous.operation_id == diagnostic.operation_id == budget.operation_id
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_sent_fallback_has_no_unsent_proxy_attempt(
+    temp_db: None, monkeypatch: MonkeyPatch, transport: Transport, valid: bool
+) -> None:
+    from app.analysis.model_outputs import read_outputs
+    from app.core import model_network
+    from app.db.session import get_session
+
+    config = catalog(routes=2)
+    config.connections.append(
+        ConnectionChange(id="local", name="本地服务", base_url="http://127.0.0.1:9000/v1", api_key="test")
+    )
+    config.routes[1].connection_id = "local"
+    save_model_configuration(config)
+    monkeypatch.setattr(model_network, "system_proxies", lambda: {"https": "socks4://invalid:8080"})
+    requests = transport([(200, response())] if valid else [(200, response("坏格式"))] * 2)
+    budget = llm.new_editorial_budget()
+    assert (call(budget, output_target=(1, "hotspot", 7)).value is not None) == valid
+    assert budget.request_count == len(requests) == (1 if valid else 2)
+    assert all(request.url.host == "127.0.0.1" for request in requests)
+    with get_session() as db:
+        (row,) = read_outputs(db, 1, "hotspot", 7, 0, 20)
+    assert row.number == len(requests) and row.phase == "final"
+    assert all("代理" not in issue.reason for issue in row.issues)
+    assert row.status == ("validated" if valid else "needs_review")
+
+
 def test_invalid_system_proxy_preserves_direct_route_and_skips_accounting(
     temp_db: None, monkeypatch: MonkeyPatch
 ) -> None:
@@ -1221,7 +1275,9 @@ def test_truncated_output_repair_asks_for_concise_complete_json(temp_db: None, t
     [
         ("https://api.deepseek.com", "deepseek-flash", "max_tokens", 393216),
         ("https://api.deepseek.com/v1", "deepseek-v4-pro", "max_tokens", 393216),
-        ("https://api.openai.com/v1", "gpt-4o", "max_tokens", 16384),
+        ("https://api.openai.com/v1", "gpt-4o", "max_completion_tokens", 16384),
+        ("https://api.openai.com/v1", "gpt-6.2-sol", "max_completion_tokens", 4096),
+        ("https://gateway.invalid/v1", "gpt-6.2-sol", "max_tokens", 4096),
         ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-max", "max_tokens", 8192),
         ("https://gateway.invalid/v1", "gpt-4o", "max_tokens", 4096),
         ("https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3.2", "max_tokens", 4096),
@@ -1243,6 +1299,19 @@ def test_actual_sdk_sends_only_the_effective_output_parameter(
     body = json.loads(requests[0].content)
     assert body[parameter] == expected
     assert ("max_tokens" in body) != ("max_completion_tokens" in body)
+
+
+def test_openai_text_and_structured_requests_use_one_completion_budget(temp_db: None, transport: Transport) -> None:
+    config = catalog(base_url="https://api.openai.com/v1")
+    config.routes[0].model = "gpt-6.2-sol"
+    save_model_configuration(config)
+    requests = transport([(200, response("文本结果")), (200, response())])
+    assert llm.call_text("整理原文") == "文本结果"
+    assert call(llm.new_editorial_budget()).error is None
+    assert len(requests) == 2
+    for request in requests:
+        body = json.loads(request.content)
+        assert body["max_completion_tokens"] == 512 and "max_tokens" not in body
 
 
 @pytest.mark.parametrize(("limit", "expected"), [(None, 4096), (512, 512), (65536, 65536)])

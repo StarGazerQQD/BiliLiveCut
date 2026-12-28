@@ -8,6 +8,31 @@ import pytest
 from loguru import logger
 
 
+def test_temp_db_closes_its_own_pool_after_engine_swap(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy import create_engine
+
+    from app.db import session
+
+    connections: list[sqlite3.Connection] = []
+
+    def verify_closed() -> None:
+        for connection in connections:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+                connection.execute("SELECT 1")
+
+    # 先登记验证，使其晚于 temp_db 的清理执行，保留真实连接引用以排除垃圾回收的影响。
+    request.addfinalizer(verify_closed)
+    request.getfixturevalue("temp_db")
+    with session.engine.connect() as first, session.engine.connect() as second:
+        connections.extend([first.connection.driver_connection, second.connection.driver_connection])
+        assert connections[0] is not connections[1]
+    alternate = create_engine("sqlite://")
+    request.addfinalizer(alternate.dispose)
+    monkeypatch.setattr(session, "engine", alternate)
+
+
 def test_sqlite_directory_handling_respects_driver_and_uri(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from sqlalchemy.engine import make_url
 

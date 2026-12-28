@@ -33,6 +33,7 @@ FailureCode = Literal[
     "deadline",
     "timeout",
     "rate_limited",
+    "insufficient_balance",
     "unauthorized",
     "provider_error",
     "unsupported_format",
@@ -91,6 +92,12 @@ class EditorialTarget(_StrictContract):
         return self
 
 
+class SpeakerTurn(TimeRange):
+    """来源片内的说话人提示。"""
+
+    speaker: str = Field(pattern=r"^(host|game_audio|guest_[1-8])$")
+
+
 class EvidenceDetail(_StrictContract):
     """允许进入模型输入的有限诊断字段，不接收路径、凭据或任意元数据。"""
 
@@ -100,6 +107,7 @@ class EvidenceDetail(_StrictContract):
     quality: ShortText | None = None
     count: int | None = Field(default=None, ge=0)
     role: str | None = Field(default=None, max_length=64)
+    speaker_turns: list[SpeakerTurn] = Field(default_factory=list, max_length=64, exclude_if=lambda v: not v)
     metrics: dict[Annotated[str, Field(min_length=1, max_length=64)], float] = Field(
         default_factory=dict,
         max_length=24,
@@ -131,6 +139,18 @@ class EditorialEvidence(_StrictContract):
             raise ValueError("已知时间证据需要有效的起止时间")
         if self.state not in {"available", "degraded"} and self.excerpts:
             raise ValueError("不可用证据不能携带可引用正文")
+        previous = self.start_s
+        for turn in self.detail.speaker_turns:
+            if (
+                self.type not in {"asr", "context_asr"}
+                or not self.excerpts
+                or previous is None
+                or self.end_s is None
+                or turn.start_s < previous
+                or turn.end_s > self.end_s
+            ):
+                raise ValueError("说话人区间超出转写证据或重叠")
+            previous = turn.end_s
         if self.state in {"available", "degraded"} and not self.excerpts and not self.detail.metrics:
             raise ValueError("可用证据必须包含实际正文或测量指标")
         return self
@@ -256,7 +276,7 @@ class ModelFailureDiagnostic(_StrictContract):
     request_id: str | None = Field(default=None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
 
 
-class CloudFrame(_StrictContract):
+class FrameSource(_StrictContract):
     """实际送给模型的画面身份和原片时刻，不包含文件路径或图片正文。"""
 
     segment_id: int = Field(ge=1)
@@ -264,6 +284,32 @@ class CloudFrame(_StrictContract):
     file_seconds: Seconds
     session_seconds: Seconds
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class CloudFrame(FrameSource):
+    """单张图片的摘要和主帧。拼图另记按行排列的四个实际来源。"""
+
+    storyboard: list[FrameSource] = Field(default_factory=list, max_length=4, exclude_if=lambda v: not v)
+
+    @model_validator(mode="after")
+    def check_storyboard(self) -> Self:
+        """四格属于同场次、按实际播放时刻排序且包含主帧。"""
+        if self.storyboard and (
+            len(self.storyboard) != 4
+            or any(s.session_id != self.session_id for s in self.storyboard)
+            or any(
+                a.session_seconds >= b.session_seconds
+                for a, b in zip(self.storyboard, self.storyboard[1:], strict=False)
+            )
+            or not any(
+                s.segment_id == self.segment_id
+                and s.session_seconds == self.session_seconds
+                and s.file_seconds == self.file_seconds
+                for s in self.storyboard
+            )
+        ):
+            raise ValueError("拼图来源与主帧不一致")
+        return self
 
 
 class CloudKnowledgeVersion(_StrictContract):
@@ -286,7 +332,7 @@ class CloudEvidenceReceipt(_StrictContract):
 class ModelAttempt(_StrictContract):
     """单次实际请求的诊断，不保存地址、凭据、原始正文或异常。"""
 
-    number: int = Field(ge=1, le=32)
+    number: int = Field(ge=1, le=64)
     purpose: ModelPurpose
     provider_id: Identity
     model: str = Field(min_length=1, max_length=256)

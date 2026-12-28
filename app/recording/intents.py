@@ -13,7 +13,7 @@ from sqlmodel import Session, select
 from app.analysis.room_config import merge_room_config
 from app.core.paths import to_storage_relative
 from app.db.cleanup_index import enqueue_cleanup
-from app.db.entities import AppSetting, LiveRoom
+from app.db.entities import AppSetting, LiveRoom, RecordingSession
 from app.plugins.live_source import SourceRoom
 from app.recording.writer_ownership import WriterIdentity
 
@@ -115,6 +115,20 @@ def session_automation(db: Session, session_id: int, room: LiveRoom) -> tuple[bo
         if record.cli_produce is not None:
             return True, record.cli_produce or room.auto_render
     return room.auto_analyze, room.auto_render
+
+
+def allow_task_recovery(db: Session, session_id: int) -> bool:
+    """新场次沿用录制回调的分析授权，无执行记录的历史场次保留原补建策略。"""
+    execution = load_execution(db, session_id)
+    if execution is None:
+        return True
+    if not execution.final_analysis:
+        return False
+    recording = db.get(RecordingSession, session_id)
+    if recording is None or recording.room_id != execution.room_id or execution.session_id != session_id:
+        return False
+    room = db.get(LiveRoom, execution.room_id)
+    return room is not None and session_automation(db, session_id, room)[0]
 
 
 def all_intents(db: Session) -> list[RecordingIntent]:

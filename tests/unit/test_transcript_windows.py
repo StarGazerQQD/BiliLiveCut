@@ -131,6 +131,71 @@ def test_corrected_text_keeps_cross_sentence_timing_with_optional_untimed_tail(
         assert window.precise == (not tail)
 
 
+@pytest.mark.parametrize("whole", [True, False])
+def test_physical_end_includes_only_the_terminal_point_word(whole: bool) -> None:
+    from app.analysis.transcript_windows import TranscriptWindowCache, full_text_precision
+
+    words = [{"w": "你好", "start": 0.5, "end": 4.8}, {"w": "。", "start": 5, "end": 5}]
+    raw = json.dumps(words + [{"w": "越界", "start": 5, "end": 5.1}])
+    for cache in (None, TranscriptWindowCache()):
+        window = extract_transcript_window(
+            "你好。", raw, start_s=0, end_s=5, duration_s=5, whole_words_only=whole, word_cache=cache
+        )
+        assert window.words == words and window.text == "你好。"
+        assert full_text_precision("你好。", raw, [], 0, 5, word_cache=cache) == "word"
+        assert not extract_transcript_window("", raw, start_s=5, end_s=7, duration_s=5, word_cache=cache).words
+
+
+@pytest.mark.parametrize("boundary", [2.0, 2.1])
+@pytest.mark.parametrize("tail_start", [2.0, 3.5])
+def test_untimed_neighbor_cannot_replace_the_previous_sentence_words(boundary: float, tail_start: float) -> None:
+    result = ASRTranscriptResult(
+        text="原文。尾句",
+        segments=[
+            ASRSegmentResult(
+                0,
+                2,
+                "原文。",
+                words=[Word("原文", 0.1, boundary), Word("。", boundary, boundary)],
+                metadata={"timestamp_source": "provider"},
+            ),
+            ASRSegmentResult(tail_start, 6, "尾句", metadata={"timestamp_source": "provider"}),
+        ],
+    )
+    timing, words = asr_timing(result, "full_segment", 0, 6, text="改字。尾句")
+    spans = stored_sentences(json.dumps({"asr_timing": timing}))
+    for end in (3, 6):
+        window = extract_transcript_window(
+            "改字。尾句", json.dumps(words), start_s=0, end_s=end, duration_s=6, sentences=spans, whole_words_only=True
+        )
+        assert window.words == words
+        assert window.sentences == (spans[1:] if end == 6 else [])
+        assert window.text == ("原文。尾句" if end == 6 else "原文。")
+        assert window.precise == (end == 3)
+    chunks = [
+        extract_transcript_window(
+            "改字。尾句", json.dumps(words), start_s=left, end_s=right, duration_s=6, sentences=spans
+        )
+        for left, right in ((0, boundary), (boundary, 6))
+    ]
+    assert chunks[0].text == "原文"
+    assert chunks[1].text == "。" + ("尾句" if boundary <= tail_start else "")
+    assert chunks[0].words + chunks[1].words == words
+
+
+def test_missing_middle_word_keeps_only_one_terminal_mark_on_sentence_fallback() -> None:
+    window = extract_transcript_window(
+        "甲乙。",
+        None,
+        start_s=0,
+        end_s=2,
+        duration_s=2,
+        decoded_words=[{"w": "甲", "start": 0, "end": 1}, {"w": "。", "start": 2, "end": 2}],
+        sentences=[{"text": "甲乙。", "start": 0, "end": 2}],
+    )
+    assert window.text == "甲乙。" and not window.precise and not window.words
+
+
 def test_window_coordinates_and_provider_only_sentence_evidence() -> None:
     result = ASRTranscriptResult(
         text="第一句。下一句。",

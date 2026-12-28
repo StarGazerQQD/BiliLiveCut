@@ -946,9 +946,10 @@ def _finalize_manual_markers(session_id: int, db: Session | None = None) -> None
 
 
 def finalize_recording_requests(db: Session, session_id: int) -> tuple[bool, bool]:
-    """人工打点、分析/总结请求及清算标记原子提交，重启不会重复登记。"""
+    """分段补建、人工打点、分析及总结请求与清算标记原子提交。"""
     from app.analysis.reanalysis import request_session_reanalysis
     from app.analysis.session_summary import request_session_timeline_summary_in_session
+    from app.pipeline.stale_recovery import restore_recorded_tasks
 
     execution = intents.load_execution(db, session_id)
     if execution is not None and execution.settled:
@@ -957,7 +958,11 @@ def finalize_recording_requests(db: Session, session_id: int) -> tuple[bool, boo
         raise RuntimeError("弹幕补做尚未完成，保留录制收尾请求")
     _finalize_manual_markers(session_id, db)
     analyze = execution is None or execution.final_analysis
-    reanalysis = analyze and request_session_reanalysis(session_id, reason="session_finalized", db=db)
+    allow_tasks = intents.allow_task_recovery(db, session_id)
+    if execution is not None and allow_tasks:
+        # 尾片恢复不经过实时回调，实时回调也可能在分段提交后被取消。
+        restore_recorded_tasks(db, session_id=session_id)
+    reanalysis = allow_tasks and request_session_reanalysis(session_id, reason="session_finalized", db=db)
     summary = analyze and (
         reanalysis
         or request_session_timeline_summary_in_session(

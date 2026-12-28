@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Iterator
+from contextlib import closing
 from pathlib import Path
 
 import httpx
@@ -296,7 +297,7 @@ async def test_real_docker_stream_ends_when_session_or_password_is_revoked(
 
 
 def _update_room(path: str) -> None:
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute("UPDATE live_rooms SET title = ?", ("来自其他进程",))
 
 

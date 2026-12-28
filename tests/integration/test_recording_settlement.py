@@ -273,8 +273,11 @@ async def test_periodic_settlement_respects_persisted_no_pipeline_policy(
     from app.analysis.reanalysis import request_session_reanalysis
     from app.analysis.session_summary import compensate_session_summaries
     from app.db.entities import SegmentTask, TaskStatus
-    from app.pipeline.scheduler import advance_recorded
+    from app.pipeline.claiming import pop_and_claim
+    from app.pipeline.lease import TaskLease
+    from app.pipeline.scheduler import advance_recorded, advance_transcribed
     from app.pipeline.stale_recovery import recover_orphans
+    from app.pipeline.workers.transcribe import commit_transcript
 
     room_id, session_id, _, writer = await seed_execution()
     writer.close()
@@ -306,6 +309,15 @@ async def test_periodic_settlement_respects_persisted_no_pipeline_policy(
     with get_session() as db:
         assert db.exec(select(SegmentTask.stage)).one() == TaskStatus.QUEUED_FOR_TRANS
         assert db.get(AppSetting, f"session_timeline_summary_request:{session_id}") is not None
+    claim = pop_and_claim(TaskStatus.QUEUED_FOR_TRANS)
+    assert claim is not None
+    lease = TaskLease(claim.id, claim.claimed_by, claim.lease_token, TaskStatus.TRANSCRIBING)
+    commit_transcript(lease, {"segment_id": claim.segment_id, "final_text": "本次手动分析"}, 1)
+    advance_transcribed()
+    with get_session() as db:
+        assert db.get(SegmentTask, claim.id).stage == TaskStatus.QUEUED_FOR_ANALYSIS
+        assert intents.pipeline_disabled(db, session_id)
+    assert not request_session_reanalysis(session_id, reason="session_finalized")
 
 
 async def test_danmaku_journal_failure_does_not_block_video_finalization(
@@ -394,13 +406,71 @@ async def test_terminal_database_outage_is_recovered_after_writer_exit(runtime: 
         assert intents.load_intent(db, room_id).state != "blocked"
 
 
+@pytest.mark.parametrize(
+    ("automatic", "cli", "expected"), [(True, None, True), (False, None, False), (False, False, True)]
+)
+async def test_settlement_fills_only_missing_recorded_tasks_for_this_session(
+    runtime: RuntimeSource, video: Path, automatic: bool, cli: bool | None, expected: bool
+) -> None:
+    from app.db.entities import SegmentStatus, SegmentTask, TaskStatus
+    from app.pipeline.stage_result import make_pipeline_key, make_stage_key
+    from app.pipeline.stale_recovery import recover_orphans
+    from app.recording.recovery import recover_pending_recordings
+
+    room_id, sid, _, writer = await seed_execution()
+    directory = session_raw_dir(sid)
+    prefix = "part000_0123456789ab_"
+    path = directory / f"{prefix}00000.ts"
+    try:
+        path.write_bytes(video.read_bytes())
+        with get_session() as db:
+            db.get_one(LiveRoom, room_id).auto_analyze = automatic
+            execution = intents.load_execution(db, sid)
+            assert execution is not None
+            execution.cli_produce = cli
+            intents.save(db, execution)
+            db.flush()
+            intents.adopt_attempt(db, sid, directory, prefix, directory / f"{prefix}segments.csv")
+            db.add_all(
+                [
+                    RawSegment(id=21, session_id=sid, seq=0, file_path="previous.ts"),
+                    RawSegment(id=22, session_id=sid, seq=1, file_path="callback-cancelled.ts"),
+                    RawSegment(id=23, session_id=sid, seq=2, file_path="scored.ts", status=SegmentStatus.SCORED),
+                    RawSegment(id=24, session_id=sid + 1, seq=0, file_path="other.ts"),
+                    SegmentTask(segment_id=21, session_id=sid, stage=TaskStatus.FAILED, attempts=4),
+                ]
+            )
+    finally:
+        writer.close()
+    assert recover_pending_recordings(rooms.finalize_recording_requests) == [sid]
+    assert rooms.queue_recording_end(sid) == (False, False)
+    with get_session() as db:
+        tail = db.exec(select(RawSegment).where(RawSegment.session_id == sid, RawSegment.seq == 3)).one()
+        tasks = {item.segment_id: item for item in db.exec(select(SegmentTask))}
+        assert set(tasks) == ({21, 22, tail.id} if expected else {21})
+        assert tasks[21].stage == TaskStatus.FAILED and tasks[21].attempts == 4
+        for identity in set(tasks) - {21}:
+            task = tasks[identity]
+            assert task.stage == TaskStatus.RECORDED and task.session_id == sid
+            assert task.pipeline_key == make_pipeline_key(identity)
+            assert task.stage_key == make_stage_key(identity, TaskStatus.RECORDED)
+        if not expected:
+            assert db.get(AppSetting, f"session_reanalysis:{sid}") is None
+    recover_orphans()
+    recover_orphans()
+    with get_session() as db:
+        assert set(db.exec(select(SegmentTask.segment_id).where(SegmentTask.session_id == sid))) == set(tasks)
+
+
 @pytest.mark.parametrize("finalized", [False, True])
 async def test_tail_registration_is_bounded_and_required_even_after_terminal_status(
     runtime: RuntimeSource,
     video: Path,
     finalized: bool,
 ) -> None:
-    _, session_id, _, writer = await seed_execution()
+    from app.db.entities import SegmentTask
+
+    room_id, session_id, _, writer = await seed_execution()
     directory = session_raw_dir(session_id)
     prefix = "part000_0123456789ab_"
     listing = directory / f"{prefix}segments.csv"
@@ -412,6 +482,7 @@ async def test_tail_registration_is_bounded_and_required_even_after_terminal_sta
             path.write_bytes(media)
             rows.writerow([path.name, index, index + 1])
     with get_session() as db:
+        db.get_one(LiveRoom, room_id).auto_analyze = True
         intents.adopt_attempt(db, session_id, directory, prefix, listing)
     writer.close()
     if finalized:
@@ -426,6 +497,7 @@ async def test_tail_registration_is_bounded_and_required_even_after_terminal_sta
     with get_session() as db:
         segments = db.exec(select(RawSegment).order_by(RawSegment.seq)).all()
         assert len(segments) == 21
+        assert set(db.exec(select(SegmentTask.segment_id))) == {s.id for s in segments}
         assert all(previous.end_ts == following.start_ts for previous, following in pairwise(segments))
         assert intents.load_execution(db, session_id).settled
         assert intents.load_execution(db, session_id).recovery_after == ""

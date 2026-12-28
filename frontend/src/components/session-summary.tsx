@@ -41,10 +41,17 @@ export function SessionSummary({ value }: { value: unknown }) {
     Array.isArray(verification.issues) ? verification.issues : []
   ) as Schemas["OutputIssue"][];
   const total = Number(verification.total_nodes || 0);
+  const chapters = Array.isArray(summary.chapters)
+    ? summary.chapters.map(obj)
+    : [];
+  const timeline = text(summary.chapter_timeline, "");
   return (
     <div className="space-y-4">
       <p className="text-sm text-muted-foreground" role="status">
         {executionLabels[text(summary.status)] || "尚无整场总结"}
+        {summary.status === "pending" && summary.message
+          ? ` · ${text(summary.message)}`
+          : null}
       </p>
       <div className="text-sm">
         <span>事实核验：</span>
@@ -71,6 +78,43 @@ export function SessionSummary({ value }: { value: unknown }) {
             </p>
           </article>
         )}
+      {chapters.length > 0 && (
+        <details>
+          <summary>当前采用的小时章节（{chapters.length}）</summary>
+          <p>
+            各章节依据原文核验，全场总纲依据已核验章节综合。人工编辑的章节保持独立。
+          </p>
+          {timeline ? (
+            <>
+              <p>首章为零点，保留录制间隔。发布剪辑版前请核对时间。</p>
+              <a
+                className="underline"
+                download="chapters.txt"
+                href={
+                  "data:text/plain;charset=utf-8," +
+                  encodeURIComponent(timeline)
+                }
+              >
+                导出章节时间轴
+              </a>
+              <pre className="whitespace-pre-wrap">{timeline}</pre>
+            </>
+          ) : (
+            <p>时间依据不完整，无法导出时间轴。</p>
+          )}
+          {chapters.map((chapter, index) => (
+            <article key={index} className="my-3">
+              <h4>
+                第 {index + 1} 章 · {text(chapter.title)}
+              </h4>
+              <p className="whitespace-pre-wrap">{text(chapter.summary)}</p>
+            </article>
+          ))}
+        </details>
+      )}
+      {!ready && typeof summary.draft_chapter === "number" && (
+        <p>以下为第 {summary.draft_chapter} 章草稿，全场总纲尚未完成。</p>
+      )}
       {typeof body === "string" && body.trim() && (
         <article aria-label={bodyLabel}>
           <p className="mb-2 text-sm font-medium">

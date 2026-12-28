@@ -52,6 +52,56 @@ def test_run_cancellable_enforces_timeout() -> None:
         )
 
 
+def test_timeout_caps_long_poll_and_preserves_both_pipes() -> None:
+    command = [
+        sys.executable,
+        "-u",
+        "-c",
+        "import sys,time; sys.stdout.write('out'); sys.stderr.write('err'); time.sleep(4)",
+    ]
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        run_cancellable(command, capture_output=True, timeout=2, poll_interval_s=10)
+    assert caught.value.timeout == 2
+    assert caught.value.stdout == b"out"
+    assert caught.value.stderr == b"err"
+
+
+def test_command_drains_large_pipes_and_closes_unused_stdin() -> None:
+    command = [
+        sys.executable,
+        "-c",
+        "import sys; assert not sys.stdin.read(); "
+        "sys.stderr.buffer.write(b'e' * 1048576); sys.stdout.buffer.write(b'o' * 1048576); sys.exit(7)",
+    ]
+    with pytest.raises(subprocess.CalledProcessError) as caught:
+        run_cancellable(command, stdin=subprocess.PIPE, capture_output=True, check=True, timeout=10)
+    assert caught.value.returncode == 7
+    assert caught.value.stdout == b"o" * 1048576
+    assert caught.value.stderr == b"e" * 1048576
+
+
+def test_parent_exit_stops_inherited_writer_before_late_output() -> None:
+    # Windows 等待直接进程的句柄，即使轮询间隔很长，也应在父进程退出时立即回收后代。
+    command = [
+        sys.executable,
+        "-c",
+        "import subprocess,sys; "
+        "subprocess.Popen([sys.executable, '-c', \"import time; time.sleep(5); print('late')\"]); "
+        "print('parent')",
+    ]
+    result = run_cancellable(
+        command, capture_output=True, text=True, timeout=15, poll_interval_s=10 if os.name == "nt" else 0.05
+    )
+    assert result.returncode == 0
+    assert result.stdout.strip() == "parent"
+
+
+def test_invalid_text_reaches_caller_as_decode_error() -> None:
+    command = [sys.executable, "-c", "import sys; sys.stdout.buffer.write(bytes([255]))"]
+    with pytest.raises(UnicodeDecodeError):
+        run_cancellable(command, stdout=subprocess.PIPE, text=True, encoding="utf-8", timeout=10)
+
+
 def test_shutdown_refuses_new_command_before_launch(tmp_path: Path) -> None:
     from app.pipeline.lifecycle import shutdown_event
 
@@ -69,6 +119,7 @@ def _descendant_command(pid_file: Path, *, parent_exit: bool = False) -> list[st
     script = (
         "import subprocess,sys,time; from pathlib import Path; "
         "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(300)']); "
+        "print('owned', flush=True); print('started', file=sys.stderr, flush=True); "
         f"Path({str(pid_file)!r}).write_text(str(child.pid)); " + ("sys.exit(0)" if parent_exit else "time.sleep(300)")
     )
     return [sys.executable, "-c", script]
@@ -97,9 +148,11 @@ def test_owned_command_reaps_descendant_and_preserves_unrelated_process(tmp_path
         if reason == "parent_exit":
             result = run_cancellable(command, capture_output=True, timeout=10, poll_interval_s=0.05)
             assert result.returncode == 0
+            assert result.stdout.strip() == b"owned"
+            assert result.stderr.strip() == b"started"
         else:
             error = ProcessCancelledError if reason == "cancel" else subprocess.TimeoutExpired
-            with pytest.raises(error):
+            with pytest.raises(error) as caught:
                 run_cancellable(
                     command,
                     cancel_check=pid_file.exists if reason == "cancel" else None,
@@ -107,6 +160,10 @@ def test_owned_command_reaps_descendant_and_preserves_unrelated_process(tmp_path
                     timeout=2 if reason == "timeout" else 10,
                     poll_interval_s=0.05,
                 )
+            if reason == "timeout":
+                assert isinstance(caught.value, subprocess.TimeoutExpired)
+                assert caught.value.stdout.strip() == b"owned"
+                assert caught.value.stderr.strip() == b"started"
         _assert_descendant_stopped(pid_file)
         assert unrelated.poll() is None
     finally:

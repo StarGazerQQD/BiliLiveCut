@@ -84,7 +84,7 @@ _REQUIRED_EXPORTS = """
     audio_bucket_indices bucket_audio_features bucket_danmaku_features
     consecutive_repeat_details asr_quality_statistics review_text_statistics pcm16_statistics
     pcm16_float32 pcm16_waveform_peaks PcmStreamAccumulator grayscale_frame_metrics batch_grayscale_frame_metrics
-    silero_block silero_spans OrderedWeightSum review_second_runs
+    silero_block silero_spans ctc_path OrderedWeightSum review_second_runs visual_deltas embedding_topk
     unpack_bilibili_danmaku_frames render_danmaku_ass_content audio_peak_offsets find_silence_ranges
     robust_relative_uplift danmaku_text_features danmaku_baseline_rate danmaku_center_weighted_rate
     detect_hotspot_ticks_soa group_srt_blocks cluster_similarity_matrix cluster_candidate_groups
@@ -570,6 +570,22 @@ def create_pcm_stream_accumulator(hop_samples: int) -> Any:
     return _fallback_round2.PcmStreamAccumulator(hop_samples)
 
 
+def embedding_topk(query: bytes, data: bytes, limit: int) -> list[tuple[int, float]]:
+    """比较已归一化的中文语义向量，分数相同时保留输入顺序。"""
+    if limit < 0:
+        raise ValueError("向量结果上限不能为负数")
+    if _rust_backend is not None:
+        return _rust_backend.embedding_topk(query, data, limit)
+    return _fallback_round2.embedding_topk(query, data, limit)
+
+
+def visual_deltas(raw: bytes) -> list[tuple[float, float, float]]:
+    """计算相邻 RGB 缩略帧的直方图、运动和高亮变化。"""
+    if _rust_backend is not None:
+        return _rust_backend.visual_deltas(raw)
+    return _fallback_round2.visual_deltas(raw)
+
+
 def grayscale_frame_metrics(pixels: bytes, width: int, height: int) -> tuple[float, float]:
     """单遍计算 8-bit 灰度裸帧的平均亮度与 3×3 拉普拉斯清晰度方差。"""
     if _rust_backend is not None:
@@ -809,6 +825,7 @@ def detect_hotspot_ticks_soa(
     tick_count: int,
     min_baseline_buckets: int,
     detection_threshold: float,
+    visual: Sequence[float | None] | None = None,
 ) -> list[
     tuple[
         tuple[int, int],
@@ -842,6 +859,7 @@ def detect_hotspot_ticks_soa(
             tick_count,
             min_baseline_buckets,
             detection_threshold,
+            visual,
         )
     return _fallback_round2.detect_hotspot_ticks_soa(
         valid_mask,
@@ -866,6 +884,7 @@ def detect_hotspot_ticks_soa(
         tick_count,
         min_baseline_buckets,
         detection_threshold,
+        visual,
     )
 
 
@@ -1144,6 +1163,8 @@ __all__ = [
     "nano_word_ends",
     "bucket_danmaku_features",
     "batch_grayscale_frame_metrics",
+    "visual_deltas",
+    "embedding_topk",
     "normalize_asr_text",
     "normalize_asr_with_indexes",
     "cluster_candidate_groups",

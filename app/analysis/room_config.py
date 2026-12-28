@@ -10,6 +10,7 @@
 - recording_wait_for_next_live: 重连预算耗尽后等待一次真实离线再允许自动录制。
 - highlight_scorer_mode: 高光评分插件的房间级模式覆盖。
 - danmaku_sampling: Bilibili 消息的房间级数据库采样比例与高密度规则。
+- portrait: 竖屏布局、字幕和标题选项。
 
 配置存储在 ``LiveRoom.room_config_json`` 中。
 """
@@ -19,10 +20,50 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from copy import deepcopy
+from typing import Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.accelerators.dispatcher import rewrite_aliases
 from app.analysis.danmaku_sampling import DanmakuSamplingPolicy
 from app.db.entities import LiveRoom
+
+
+class PortraitRegion(BaseModel):
+    """相对原始画面左上角的万分比坐标。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+    x: int = Field(ge=0, lt=10000)
+    y: int = Field(ge=0, lt=10000)
+    w: int = Field(ge=1, le=10000)
+    h: int = Field(ge=1, le=10000)
+
+    @model_validator(mode="after")
+    def check_bounds(self) -> Self:
+        """拒绝超出原片的裁剪区域。"""
+        if self.x + self.w > 10000 or self.y + self.h > 10000:
+            raise ValueError("竖屏选区超出原片范围")
+        return self
+
+
+class PortraitPolicy(BaseModel):
+    """房间选择模板后才覆盖全局画幅。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+    mode: Literal["inherit", "blur", "split"] = "inherit"
+    upper: PortraitRegion | None = None
+    lower: PortraitRegion | None = None
+    karaoke: bool = False
+    hook: bool = False
+    cover: bool = False
+
+    @model_validator(mode="after")
+    def check_layout(self) -> Self:
+        """双区模板必须同时设置两个区域。"""
+        if self.mode == "split" and (self.upper is None or self.lower is None):
+            raise ValueError("请同时框选主播和主画面")
+        return self
+
 
 _DEFAULT_CONFIG: dict = {
     "hotwords": [],
@@ -35,6 +76,7 @@ _DEFAULT_CONFIG: dict = {
     "recording_wait_for_next_live": False,
     "highlight_scorer_mode": "inherit",
     "danmaku_sampling": DanmakuSamplingPolicy().model_dump(),
+    "portrait": PortraitPolicy().model_dump(),
 }
 _CONFIG_KEYS = frozenset(_DEFAULT_CONFIG)
 
@@ -54,8 +96,8 @@ def load_room_config(room: LiveRoom | None) -> dict[str, object]:
         raise ValueError("room_config_json 不是有效 JSON") from exc
     if not isinstance(parsed, dict):
         raise ValueError("room_config_json 必须是对象")
-    # 新增采样字段采用默认值读取，既有房间无需重建数据库。
-    parsed.setdefault("danmaku_sampling", deepcopy(_DEFAULT_CONFIG["danmaku_sampling"]))
+    for key in ("danmaku_sampling", "portrait"):
+        parsed.setdefault(key, deepcopy(_DEFAULT_CONFIG[key]))
     missing = _CONFIG_KEYS - set(parsed)
     unknown = set(parsed) - _CONFIG_KEYS
     if missing:
@@ -71,11 +113,13 @@ def merge_room_config(room: LiveRoom, updates: dict[str, object]) -> dict[str, o
     if unknown:
         raise ValueError(f"room_config 包含未知字段: {sorted(unknown)}")
     merged: dict[str, object] = load_room_config(room)
-    if "danmaku_sampling" in updates:
-        policy = updates["danmaku_sampling"]
-        if not isinstance(policy, dict):
-            raise ValueError("danmaku_sampling 必须是对象")
-        updates = {**updates, "danmaku_sampling": {**merged["danmaku_sampling"], **policy}}
+    for key in ("danmaku_sampling", "portrait"):
+        if key in updates:
+            policy = updates[key]
+            previous = merged[key]
+            if not isinstance(policy, dict) or not isinstance(previous, dict):
+                raise ValueError(f"{key} 必须是对象")
+            updates = {**updates, key: {**previous, **policy}}
     merged.update(updates)
     return _validate_room_config(merged)
 
@@ -110,6 +154,7 @@ def _validate_room_config(merged: dict[str, object]) -> dict[str, object]:
     merged["aliases"] = _alias_map(merged["aliases"], name="aliases")
     merged["learned_aliases"] = _alias_map(merged["learned_aliases"], name="learned_aliases")
     merged["danmaku_sampling"] = DanmakuSamplingPolicy.model_validate(merged["danmaku_sampling"]).model_dump()
+    merged["portrait"] = PortraitPolicy.model_validate(merged["portrait"]).model_dump()
     return merged
 
 

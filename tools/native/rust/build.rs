@@ -112,14 +112,20 @@ fn compile_libsais_msvc(src: &Path, include_dir: &Path, out_dir: &Path) {
     );
     std::fs::write(&batch, script).expect("failed to write compile_libsais.cmd");
 
+    // cmd 在 UNC 工作目录可能退回系统目录。用带引号的绝对路径直接执行，
+    // 避免 CALL 再次展开构建目录中形如 %NAME% 的字面量。
+    let mut batch_command = std::ffi::OsString::from("\"");
+    batch_command.push(std::path::absolute(&batch).expect("missing MSVC build directory"));
+    batch_command.push("\"");
     let status = Command::new("cmd.exe")
-        .current_dir(out_dir)
+        .current_dir(&build)
+        .env("BLC_BATCH", batch_command)
         .env("BLC_VCVARS", vcvars)
         .env("BLC_INC", include_dir)
         .env("BLC_SRC", src)
         .env("BLC_OBJ", obj)
         .env("BLC_LIB", lib)
-        .args(["/d", "/v:off", "/c", "compile_libsais.cmd"])
+        .args(["/d", "/v:off", "/c", "%BLC_BATCH%"])
         .status()
         .expect("failed to run cmd.exe for MSVC libsais build");
     assert!(status.success(), "MSVC compilation of libsais.c failed");

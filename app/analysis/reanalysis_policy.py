@@ -56,6 +56,26 @@ def task_protection_reason(task: SegmentTask) -> str | None:
 
 def event_protection_reason(db: Session, event: HighlightEvent, own_task_id: int | None = None) -> str | None:
     """统一保护人工认领、历史、边界和下游资产，不要求认领已有草稿。"""
+    if reason := _event_work_protection(db, event, own_task_id):
+        return reason
+    candidate = db.get_one(HighlightCandidate, event.candidate_id)
+    approval = db.get(AppSetting, approval_key(event.candidate_id, candidate.dedup_hash))
+    if approval is not None:
+        history = ApprovalHistory.model_validate_json(approval.value)
+        if history.current is not None or any(not item.expired_automatic for item in history.snapshots):
+            return "approved_draft"
+    return None
+
+
+def release_stale_approval(db: Session, event: HighlightEvent) -> None:
+    """在退回待审的事务中保留人工工作流、历史及下游资产依赖的审批版本。"""
+    from app.clipping.approved_sources import expire_automatic_version
+
+    if event.review_status == ReviewStatus.PENDING and _event_work_protection(db, event, None) is None:
+        expire_automatic_version(db, db.get_one(HighlightCandidate, event.candidate_id))
+
+
+def _event_work_protection(db: Session, event: HighlightEvent, own_task_id: int | None) -> str | None:
     if event.review_by != "auto":
         return "human_decision"
     if event.review_status in ReviewStatus.POSITIVE:
@@ -103,9 +123,6 @@ def event_protection_reason(db: Session, event: HighlightEvent, own_task_id: int
     candidate = db.get(HighlightCandidate, event.candidate_id)
     if candidate is None:
         return "missing_candidate"
-    approval = db.get(AppSetting, approval_key(event.candidate_id, candidate.dedup_hash))
-    if approval is not None and ApprovalHistory.model_validate_json(approval.value).snapshots:
-        return "approved_draft"
     imported = db.get(AppSetting, f"library_rebuild:review:{event.id}")
     if imported is not None and imported.value.strip() != "[]":
         return "human_workflow"

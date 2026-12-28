@@ -47,7 +47,7 @@ from app.pipeline.stage_result import (
     requeue_interrupted,
 )
 from app.pipeline.stale_recovery import resume_stage
-from app.pipeline.task_context import update_event_first_context
+from app.pipeline.task_context import load_task_context, update_event_first_context
 from app.pipeline.workers import (
     run_analyze,
     run_publish,
@@ -158,8 +158,10 @@ def advance_transcribed() -> None:
         for task in tasks:
             cfg = room_cfg_from_task(task, db)
             if not cfg.get("auto_analyze", False):
-                waiting["auto_analyze=off"] += 1
-                continue
+                reanalysis = load_task_context(task.context_json).get("reanalysis")
+                if not isinstance(reanalysis, dict) or reanalysis.get("explicit") is not True:
+                    waiting["auto_analyze=off"] += 1
+                    continue
             if not _analysis_lookahead_ready(db, task):
                 waiting["lookahead"] += 1
                 continue
@@ -402,7 +404,8 @@ def advance_approved() -> None:
             cfg = room_cfg_from_task(task, db)
             auto_render = bool(cfg.get("auto_render", False))
 
-            if auto_render:
+            # 无事件的旧任务只能停在等待手动渲染，已有审批依据的两条路径均先复核。
+            if auto_render or task.event_id is not None:
                 previous_error = task.last_error
                 error = render_approval_error(db, task, requeue_stale=True)
                 if error is not None:
@@ -413,6 +416,7 @@ def advance_approved() -> None:
                     task.last_error = error
                     db.add(task)
                     continue
+            if auto_render:
                 enqueue_next(task, TaskStatus.QUEUED_FOR_RENDER)
                 log_after_commit(
                     db,

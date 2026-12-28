@@ -1,0 +1,167 @@
+from __future__ import annotations
+
+import io
+import json
+import threading
+import time
+from datetime import timedelta
+from pathlib import Path
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlmodel import select
+
+from app.analysis.interaction_index import refresh
+from app.clipping.drafts import is_collection_clip
+from app.clipping.narrative import NarrativeError
+from app.core.paths import resolve_storage_path
+from app.db.entities import (
+    ClipStatus,
+    ClipVariant,
+    Danmaku,
+    FinalClip,
+    HighlightCandidate,
+    LiveRoom,
+    RawSegment,
+    Transcript,
+    UploadTask,
+)
+from app.db.session import get_session
+from app.jobs.context import JobContext
+from app.jobs.contracts import JobCancelled, validate_payload
+from app.pipeline._chronicle import chronicle_identity, render_chronicle
+from tests.integration.test_interactions import START, _room, _session
+from tests.integration.test_narrative_project import _client, _range
+from tests.integration.test_singing import _fixture_video
+
+
+def test_editor_archive_respects_frames_markers_and_revision(temp_db: None, tmp_path: Path) -> None:
+    room = _room()
+    first = _session(tmp_path, room, START, [], playable=True)
+    second = _session(tmp_path, room, START + timedelta(days=5), ["字幕"], playable=True)
+    with get_session() as db:
+        t = db.exec(select(Transcript).order_by(Transcript.id)).first()
+        assert t
+        t.final_text = "甲乙"
+        t.words_json = json.dumps([{"w": "甲", "start": 1, "end": 1.1}, {"w": "乙", "start": 1.1, "end": 1.4}])
+        for i in range(4):
+            db.add(Danmaku(room_id=123, session_id=first, ts=START + timedelta(seconds=1.3), content="鼓掌" + str(i)))
+    refresh(first)
+    with _client() as client:
+        path = f"/sessions/{first}/narrative"
+        req = {"revision": 0, "ranges": [_range(second, 1, 2, "后 & <场>"), _range(first, 1, 2, "前场")]}
+        assert client.put(path, json=req).status_code == 200
+        assert client.get(path + "/project?revision=0&editors=true").status_code == 409
+        response = client.get(path + "/project?revision=1&editors=true")
+        assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
+        with ZipFile(io.BytesIO(response.content)) as archive:
+            assert archive.testzip() is None
+            xml = ET.fromstring(archive.read("timeline.fcpxml"))
+            clips = xml.findall(".//spine/asset-clip")
+            assert [(c.get("offset"), c.get("name")) for c in clips] == [("0/30s", "后 & <场>"), ("30/30s", "前场")]
+            assert [n.text for n in clips[1].findall("./caption/text/text-style")] == ["甲", "乙"]
+            assert any("弹幕峰值 4 条" in str(n.get("value")) for n in clips[1].findall("marker"))
+            assert "00:00:01:00 00:00:02:00 00:00:00:00 00:00:01:00" in archive.read("timeline.edl").decode()
+            draft = json.loads(archive.read("Jianying/draft_content.json"))
+            assert draft["id"] == json.loads(archive.read("Jianying/draft_meta_info.json"))["draft_id"]
+            video, subtitles, marks, *_ = draft["tracks"]
+            assert len(draft["materials"]["videos"]) == 2 and draft["duration"] == 2000000
+            assert video["segments"][0]["source_timerange"] == {"start": 1000000, "duration": 1000000}
+            assert subtitles["segments"][-1]["target_timerange"] == {"start": 1100000, "duration": 300000}
+            assert all(not seg["visible"] for seg in marks["segments"])
+            assert not any(name.endswith(".mp4") for name in archive.namelist())
+
+
+def test_render_cross_session_rechecks_source_and_registers_for_review(temp_db: None, tmp_path: Path) -> None:
+    from app.web.main import app
+
+    room = _room()
+    first = _session(tmp_path, room, START, ["字幕"], playable=True)
+    second = _session(tmp_path, room, START + timedelta(days=7), [], playable=True)
+    with get_session() as db:
+        raw = db.exec(select(RawSegment).where(RawSegment.session_id == second)).one()
+        filename = resolve_storage_path(raw.file_path).with_name("带音轨.mp4")
+        _fixture_video(filename, 4, "192x108")
+        raw.file_path = str(filename)
+    path = f"/api/sessions/{first}/narrative"
+    with TestClient(app) as client:
+        req = {"revision": 0, "ranges": [_range(second, 1, 2, "标题 % & 录制"), _range(first, 1, 2, "第一场")]}
+        assert client.put(path, json=req).status_code == 200
+        url = path + "/render?revision=1"
+        assert client.post(url).status_code == 409
+        with get_session() as db:
+            owner = db.get(LiveRoom, room)
+            assert owner
+            owner.authorized = True
+        assert client.post(path + "/render?revision=2").status_code == 409
+        job = client.post(url).json()["job"]
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            state = client.get("/api/jobs/" + job["id"]).json()
+            if state["status"] in ("failed", "succeeded", "cancelled"):
+                break
+            time.sleep(0.15)
+        assert state["status"] == "succeeded", state.get("error")
+        result = state["result"]
+        assert result["duration_s"] == pytest.approx(6, abs=0.1)
+        assert result["sources"] == [second, first]
+        with get_session() as db:
+            clip = db.exec(select(FinalClip).where(is_collection_clip())).one()
+            assert clip.id == result["clip_id"] and clip.status == ClipStatus.REVIEWING
+            variant = db.exec(select(ClipVariant)).one()
+            assert variant.id == result["variant_id"] and variant.file_path == clip.file_path
+            candidate = db.exec(select(HighlightCandidate)).one()
+            assert candidate.session_id == second and clip.candidate_id == candidate.id
+            assert len(json.loads(candidate.features_json or "{}")["chronicle"]["ranges"]) == 2
+            assert not db.exec(select(UploadTask)).all()
+        assert client.get(f"/api/clips/{clip.id}/video", headers={"Range": "bytes=4-7"}).content == b"ftyp"
+        assert client.post(f"/api/clips/{clip.id}/publish").status_code == 200
+        with get_session() as db:
+            assert db.exec(select(FinalClip)).one().status == ClipStatus.READY
+
+
+async def test_chronicle_rejects_bad_requests_and_material_changed_in_queue(temp_db: None, tmp_path: Path) -> None:
+    from app.web.services.background_jobs import WebJobManager
+    from tests.integration.test_background_jobs import _wait_for_status
+
+    with pytest.raises(ValueError):
+        validate_payload(
+            "chronicle_render", {"session_id": 1, "candidate": None, "revision": True, "identity": "0" * 64}
+        )
+    room = _room()
+    sid = _session(tmp_path, room, START, [], playable=True)
+    with get_session() as db:
+        owner = db.get(LiveRoom, room)
+        assert owner
+        owner.authorized = True
+    with _client() as client:
+        request = {"revision": 0, "ranges": [_range(sid, 0, 2, "开场")]}
+        assert client.put(f"/sessions/{sid}/narrative", json=request).status_code == 200
+    before = chronicle_identity(sid, None, 1)
+    with get_session() as db:
+        resolve_storage_path(db.exec(select(RawSegment)).one().file_path).touch()
+    with pytest.raises(NarrativeError, match="核对"):
+        chronicle_identity(sid, None, 2)
+    assert chronicle_identity(sid, None, 1) != before
+    manager = WebJobManager()
+    try:
+        job = await manager.enqueue(
+            "chronicle_render",
+            {"session_id": sid, "candidate": None, "revision": 1, "identity": before},
+            owner="editor",
+            label="编年史",
+        )
+        state = await _wait_for_status(job["id"], {"failed", "succeeded"})
+        assert state["status"] == "failed" and "来源已变化" in state["error"]
+    finally:
+        await manager.stop()
+    stopped = threading.Event()
+    stopped.set()
+    with pytest.raises(JobCancelled):
+        render_chronicle(
+            JobContext("a" * 32, stopped), {"session_id": sid, "candidate": None, "revision": 1, "identity": before}
+        )
+    with get_session() as db:
+        assert not db.exec(select(FinalClip)).all()

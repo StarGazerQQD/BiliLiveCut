@@ -22,6 +22,7 @@ from app.db.session import get_session
 
 if TYPE_CHECKING:
     from app.jobs.context import JobContext
+    from app.web.services._flash import FlashApproval
 
 
 @media_reference_scope()
@@ -99,6 +100,7 @@ def approve_candidate_sync(
     progress_callback: Callable[[int, str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
     job_context: JobContext | None = None,
+    flash: FlashApproval | None = None,
 ) -> int | None:
     """同步批准候选并出片，供后台作业线程调用。
 
@@ -132,7 +134,10 @@ def approve_candidate_sync(
 
     claimed_task_id: int | None = None
     claimed_lease_token: str | None = None
+    start_ts = end_ts = None
     with get_session() as db:
+        if flash is not None:
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
         if job_context is not None:
             from app.db.job_store import check_approval_target
 
@@ -162,6 +167,8 @@ def approve_candidate_sync(
             _Ts.CANCELLING,
         }:
             raise RuntimeError("任务正在执行或取消中，不能重复人工出片")
+        if flash is not None:
+            start_ts, end_ts = flash.prepare(db, event, task, reviewed_by)
         already_approved = event.review_status in ReviewStatus.POSITIVE
         approved = approve_event_and_task(
             task_id=task.id if task is not None else None,
@@ -200,6 +207,11 @@ def approve_candidate_sync(
             task.attempts += 1
             db.add(task)
             claimed_task_id = task.id
+        if flash is not None:
+            from app.clipping.drafts import input_fingerprint
+
+            db.flush()
+            flash.approved = input_fingerprint(db, candidate_id, after_publication=True)
 
     if not already_approved:
         record_candidate_review_feedback(
@@ -239,6 +251,10 @@ def approve_candidate_sync(
                 task_lease=lease,
                 output_suffix=f"lease_{lease.lease_token}" if lease is not None else None,
                 job_context=job_context,
+                start_ts=start_ts,
+                end_ts=end_ts,
+                render_variants=flash is None,
+                flash_attempt=flash.context.token if flash else None,
             )
     except Exception as exc:
         if claimed_task_id is not None:

@@ -17,6 +17,7 @@ from app.core.runtime_settings import process_settings, settings_scope
 from app.notify.email_verification import send_verified_email
 
 _executor: ThreadPoolExecutor | None = None
+_preview_executor: ThreadPoolExecutor | None = None
 _lock = RLock()
 _pending: set[str] = set()
 _accepting = True
@@ -79,18 +80,24 @@ def _deliver_notification(channel: NotificationChannel, title: str, body: str, r
         return send_verified_email(title, f"<h2>{escape(title)}</h2><pre>{escape(body)}</pre>", html=True)
 
 
-def _enqueue(key: str, deliver: Callable[[], bool]) -> bool:
-    global _executor
+def _enqueue(key: str, deliver: Callable[[], bool], *, preview: bool = False) -> bool:
+    global _executor, _preview_executor
     with _lock:
         if not _accepting or key in _pending:
             return False
-        if len(_pending) >= 32:
+        if len(_pending) >= 32 or (preview and sum(k.startswith("flash:") for k in _pending) >= 4):
             logger.warning("运行提醒队列已满，本次保留业务日志，不影响录制")
             return False
-        if _executor is None:
-            _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="blc-notify")
+        if preview:
+            if _preview_executor is None:
+                _preview_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="blc-flash")
+            executor = _preview_executor
+        else:
+            if _executor is None:
+                _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="blc-notify")
+            executor = _executor
         try:
-            future = _executor.submit(deliver)
+            future = executor.submit(deliver)
         except RuntimeError:
             logger.warning("运行提醒线程无法接受投递，已提交的业务结果不受影响")
             return False
@@ -136,7 +143,7 @@ async def start_email_delivery() -> None:
     """允许当前宿主投递，不创建业务管理器或提前建立 SMTP 连接。"""
     global _accepting
     with _lock:
-        if not _accepting and _executor is not None:
+        if not _accepting and (_executor is not None or _preview_executor is not None):
             raise RuntimeError("通知投递线程尚未确认关闭，不能重新启动")
         _accepting = True
 
@@ -150,10 +157,16 @@ def request_stop_delivery() -> None:
 
 async def stop_email_delivery() -> None:
     """不再接收提醒，取消未开始的邮件，等待正在发送的邮件完成。"""
-    global _executor, _accepting
+    global _executor, _preview_executor, _accepting
     with _lock:
         _accepting = False
         executor = _executor
+        previews = _preview_executor
+    if previews is not None:
+        await run_sync(partial(previews.shutdown, wait=True, cancel_futures=True))
+        with _lock:
+            if _preview_executor is previews:
+                _preview_executor = None
     if executor is not None:
         await run_sync(partial(executor.shutdown, wait=True, cancel_futures=True))
         with _lock:

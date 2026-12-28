@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, HTTPException, Path, Query, Request
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from app.analysis.hybrid import SearchUnavailable
 from app.analysis.knowledge import (
     Category,
     Decision,
@@ -30,6 +31,7 @@ from app.analysis.knowledge_search import (
     vocabulary_uses,
 )
 from app.analysis.knowledge_sources import EvidenceView, LocalSource, capture
+from app.analysis.vector_search import watch_scan
 from app.db.session import get_session
 from app.plugins.live_source import SourceError
 from app.web.services.knowledge import resolve
@@ -82,6 +84,7 @@ def _actor(request: Request) -> str:
 def find_entries(
     request: Request,
     q: str = Query(default="", max_length=200),
+    hybrid: bool = False,
     scope: ScopeKind | None = None,
     session_id: int | None = Query(default=None, gt=0),
     category: Category | None = None,
@@ -93,24 +96,34 @@ def find_entries(
 ) -> SearchPage:
     """按证据类型、确认状态、有效时点及用户可见的范围查找。"""
     actor = _actor(request)
-    with get_session() as db:
+    active = hybrid and bool(q.strip()) and decision != "withdrawn"
+    with watch_scan(active) as check_scan, get_session() as db:
+        if active:
+            db.connection().exec_driver_sql("BEGIN")
         try:
             validate_query(q)
             selected = scope_for(db, scope, session_id, actor) if scope else None
         except (ValueError, SourceError) as exc:
             raise HTTPException(422, str(exc)) from exc
-        return search(
-            db,
-            actor,
-            query=q,
-            scope=selected,
-            category=category,
-            decision=decision,
-            current_only=current_only,
-            effective_at=effective_at,
-            limit=limit,
-            offset=offset,
-        )
+        try:
+            result = search(
+                db,
+                actor,
+                query=q,
+                hybrid=hybrid,
+                scope=selected,
+                category=category,
+                decision=decision,
+                current_only=current_only,
+                effective_at=effective_at,
+                limit=limit,
+                offset=offset,
+            )
+            if active:
+                check_scan()
+            return result
+        except SearchUnavailable as exc:
+            raise HTTPException(503, str(exc)) from exc
 
 
 @router.post("", status_code=201)

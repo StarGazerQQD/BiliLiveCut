@@ -108,6 +108,7 @@ class ASRTranscriptResult:
     model_source: str = ""  # "local" / "online" / "fallback" / "remote"
     model_catalog_id: str = ""  # 保留产生该记录的模型目录 ID
     loaded_from: str = ""  # 实际加载路径、仓库 ID 或远程服务基础地址
+    aligned_words: list[Word] = field(default_factory=list)
 
 
 def prompt_evidence(
@@ -143,6 +144,8 @@ def recognition_evidence(result: ASRTranscriptResult) -> dict[str, object]:
         "sensevoice_status",
         "sensevoice_error_type",
         "repetition_repair",
+        "forced_alignment",
+        "speaker_status",
     )
     evidence = {key: result.metadata[key] for key in keys if key in result.metadata}
     evidence.update(

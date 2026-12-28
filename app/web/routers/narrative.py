@@ -1,6 +1,9 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
+from functools import partial
+from typing import Any
+
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from app.clipping.narrative import (
@@ -13,8 +16,10 @@ from app.clipping.narrative import (
     save_draft,
 )
 from app.clipping.narrative_project import export_project
+from app.core.execution import run_sync
 from app.core.media_usage import media_reference_scope
 from app.db.session import get_session
+from app.web.contracts import JobAcceptedResponse
 from app.web.services.review_workflow import review_actor
 
 router = APIRouter(prefix="/sessions/{session_id}/narrative")
@@ -84,9 +89,39 @@ def update_narrative(
             raise HTTPException(422, str(exc)) from exc
 
 
+@router.post("/render", response_model=JobAcceptedResponse)
+async def render_narrative(
+    session_id: int, request: Request, revision: int = Query(gt=0), candidate: int | None = Query(None, gt=0)
+) -> dict[str, Any]:
+    """仅为已保存且仍可定位的剪辑序列提交后台渲染。"""
+    from app.pipeline._chronicle import chronicle_identity
+    from app.web.services.background_jobs import web_job_manager
+
+    _admin(request)
+    try:
+        identity = await run_sync(partial(chronicle_identity, session_id, candidate, revision))
+    except KeyError as exc:
+        raise HTTPException(404, "场次或候选不存在") from exc
+    except NarrativeError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    actor, _ = review_actor(request)
+    job = await web_job_manager.enqueue(
+        "chronicle_render",
+        {"session_id": session_id, "candidate": candidate, "revision": revision, "identity": identity},
+        label=f"场次 #{session_id} 编年史修订 {revision}",
+        owner=actor,
+        dedup_key=f"chronicle:{session_id}:{candidate}:{identity}",
+    )
+    return {"status": "accepted", "job": job}
+
+
 @router.get("/project", response_class=Response)
 def download_project(
-    session_id: int, request: Request, revision: int = Query(ge=0), candidate: int | None = Query(None, gt=0)
+    session_id: int,
+    request: Request,
+    revision: int = Query(ge=0),
+    candidate: int | None = Query(None, gt=0),
+    editors: bool = False,
 ) -> Response:
     """下载所选修订的原片引用、可编辑字幕及弹幕标记。"""
     _admin(request)
@@ -96,12 +131,20 @@ def download_project(
             draft = read_draft(db, session_id, candidate)
             if draft.revision != revision:
                 raise NarrativeConflict("草稿已更新，请重新预览后导出")
-            view, paths = compile_timeline(db, session_id, candidate, draft)
-            data = export_project(view, paths)
+            view, paths = compile_timeline(db, session_id, candidate, draft, editor=editors)
         except KeyError as exc:
             raise HTTPException(404, "场次或候选不存在") from exc
         except NarrativeError as exc:
             raise HTTPException(409, str(exc)) from exc
+    try:
+        if editors:
+            from app.clipping._editor_formats import editor_archive
+
+            data = editor_archive(view, paths)
+        else:
+            data = export_project(view, paths)
+    except NarrativeError as exc:
+        raise HTTPException(409, str(exc)) from exc
     return Response(
         data,
         media_type="application/zip",

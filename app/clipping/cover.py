@@ -210,7 +210,12 @@ def _extract_raw_grayscale_candidates(
 
 
 def _export_selected_jpeg(
-    video_path: Path, ts: float, cover_path: Path, cancel_check: Callable[[], bool] | None = None
+    video_path: Path,
+    ts: float,
+    cover_path: Path,
+    cancel_check: Callable[[], bool] | None = None,
+    *,
+    title_filter: str = "",
 ) -> bool:
     """仅为最终入选的 Top 候选帧导出高质量原尺寸 JPEG。"""
     try:
@@ -226,6 +231,7 @@ def _export_selected_jpeg(
                 f"{ts:.3f}",
                 "-i",
                 str(video_path),
+                *(["-vf", title_filter] if title_filter else []),
                 *ffmpeg_thread_args(),
                 "-frames:v",
                 "1",
@@ -338,15 +344,31 @@ def export_clip_cover(
     width: int,
     height: int,
     cancel_check: Callable[[], bool] | None,
+    *,
+    peak_first: bool = False,
+    body_start: float = 0,
+    body_duration: float | None = None,
+    title_filter: str = "",
 ) -> bool:
-    """灰度批量评分，平分时优先高光时刻，只发布一张与成片同名的封面。"""
-    last = max(0.0, duration - 0.05)
-    times = dict.fromkeys(round(min(last, max(0.0, t)), 3) for t in (peak, duration / 4, duration / 2, duration * 0.75))
-    scores = _score_frames(video, list(enumerate(times)), width, height, cancel_check)
+    """竖屏封面优先提取正片峰值，其他候选按灰度得分排序。"""
+    span = duration if body_duration is None else min(duration - body_start, body_duration)
+    last = body_start + max(0.0, span - 0.05)
+    times = dict.fromkeys(
+        round(min(last, max(body_start, t)), 3)
+        for t in (peak, body_start + span / 4, body_start + span / 2, body_start + span * 0.75)
+    )
     temporary = destination.with_name(f".{uuid4().hex}.jpg")
     try:
+        if peak_first:
+            first = next(iter(times))
+            if _export_selected_jpeg(video, first, temporary, cancel_check, title_filter=title_filter):
+                temporary.replace(destination)
+                return True
+            temporary.unlink(missing_ok=True)
+            times.pop(first)
+        scores = _score_frames(video, list(enumerate(times)), width, height, cancel_check) if times else []
         for _, _, ts, _, _ in scores:
-            if _export_selected_jpeg(video, ts, temporary, cancel_check):
+            if _export_selected_jpeg(video, ts, temporary, cancel_check, title_filter=title_filter):
                 temporary.replace(destination)
                 return True
             temporary.unlink(missing_ok=True)

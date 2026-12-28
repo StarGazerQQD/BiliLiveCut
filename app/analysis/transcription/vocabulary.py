@@ -62,6 +62,7 @@ class Vocabulary(BaseModel):
     aliases: dict[str, str]
     sources: dict[str, list[str]]
     revisions: list[TermRevision] = Field(default_factory=list)
+    speaker_room: int | None = Field(default=None, exclude=True)
 
     @property
     def prompt(self) -> str | None:
@@ -124,6 +125,8 @@ def for_segment(db: Session, segment: RawSegment) -> Vocabulary:
     config = load_room_config(room)
     terms = effective_hotwords(config)
     vocabulary = Vocabulary(terms=terms, aliases=config["aliases"], sources=prompt_sources(db, segment, terms))
+    if room and room.platform == "bilibili" and room.room_id and room.room_id > 0:
+        vocabulary.speaker_room = room.room_id
     _include_knowledge(db, segment.session_id, vocabulary)
     return vocabulary
 

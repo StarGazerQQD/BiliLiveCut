@@ -283,6 +283,7 @@ class UploadTaskItem(ApiContractModel):
     status: str
     publish_generation: int = 0
     attempts: int = 0
+    scheduled_at: TimestampValue = None
     remote_id: str | None = None
     last_error: str | None = None
     created_at: TimestampValue = None
@@ -400,6 +401,17 @@ class UnlinkedSessionHistoryItem(ApiContractModel):
     matching_count: int | None = None
 
 
+class SegmentSummaryProgress(ApiContractModel):
+    """同一场次连续摘要状态，分页和文本筛选不影响计数。"""
+
+    status: Literal["pending", "ready", "partial_failed", "failed", "waiting_retry"]
+    ready: int
+    failed: int
+    preserved: int
+    retrying: int
+    pending: int
+
+
 class TranscriptItem(SessionSource):
     """分段语音转写条目。"""
 
@@ -420,11 +432,14 @@ class TranscriptItem(SessionSource):
     scope: Literal["full_segment"]
     evidence_id: str | None
     timing_precision: Literal["word", "sentence", "segment", "unknown"]
+    alignment_label: str | None = None
     source_start_s: float | None
     source_end_s: float | None
     summary: str | None
     refinement_summary: str
     summary_status: str | None = None
+    summary_progress: SegmentSummaryProgress | None = None
+    summary_retry_at: str | None = None
     context_summary: str | None = None
     summary_needs_context: bool | None = None
     summary_error: str | None = None
@@ -854,6 +869,7 @@ class RecordingImportsListResponse(ApiContractModel):
     max_video_bytes: int = 0
     max_comment_bytes: int = 0
     engine: str = ""
+    local_links: bool = False
 
 
 class ImportJobAcceptedResponse(ApiContractModel):

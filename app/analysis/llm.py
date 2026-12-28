@@ -73,6 +73,7 @@ from app.core.http_transport import (
 from app.core.model_network import ModelProxyError, model_proxy, model_verify
 from app.core.paths import storage_root
 from app.core.sanitize import sanitize_diagnostic
+from app.models import balance_pause
 from app.models.capacity import (
     DEFAULT_OUTPUT_TOKENS,
     ModelCapacityError,
@@ -484,6 +485,7 @@ def _complete(
     *,
     budget: ModelCallBudget | None = None,
     purpose: ModelPurpose = "text",
+    private_context: Callable[[], str] | None = None,
 ) -> str:
     """用单个 provider 完成一次对话补全(失败会抛异常)。
 
@@ -502,7 +504,9 @@ def _complete(
     try:
         call_budget = budget or new_editorial_budget()
         with call_budget.operation() if budget is None else nullcontext():
-            return _complete_using_client(client, provider, prompt, max_tokens, extra_body, call_budget, purpose)
+            return _complete_using_client(
+                client, provider, prompt, max_tokens, extra_body, call_budget, purpose, private_context
+            )
     finally:
         retired = None
         with _client_cache_lock:
@@ -535,6 +539,8 @@ def _text_attempt(
     if provider.authorize is not None:
         provider.authorize()
     _check_text_budget(budget, before_request=True, force_identity=True)
+    if purpose != "probe" and balance_pause.paused(provider):
+        raise _StructuredFailure("insufficient_balance")
     budget.start_request(
         provider_id=provider.id,
         connection_id=provider.connection_id or provider.id,
@@ -609,12 +615,16 @@ def _text_attempt(
         raise
     except APIStatusError as exc:
         error = (
-            "unauthorized"
+            "insufficient_balance"
+            if exc.status_code == 402
+            else "unauthorized"
             if exc.status_code in {401, 403}
             else "rate_limited"
             if exc.status_code == 429
             else "provider_error"
         )
+        if error == "insufficient_balance" and purpose != "probe":
+            balance_pause.pause(provider)
         diagnostic = _http_failure_diagnostic(exc, provider, unsupported=False)
         request_id = diagnostic.request_id
         raise
@@ -669,12 +679,15 @@ def _text_response(
     extra_body: dict[str, object] | None,
     budget: ModelCallBudget,
     purpose: ModelPurpose,
+    private_context: Callable[[], str] | None = None,
 ) -> object:
     from openai import APIConnectionError, APIStatusError
 
     while True:
         try:
-            return _text_attempt(client, provider, prompt, max_tokens, extra_body, budget, purpose)
+            message = prompt + private_context() if private_context else prompt
+            limit = output_budget(provider, max_tokens, [{"role": "user", "content": message}])
+            return _text_attempt(client, provider, message, limit, extra_body, budget, purpose)
         except APIStatusError as exc:
             if not _wait_transport_retry(provider, budget, _transport_retry_delay(exc)):
                 raise
@@ -694,10 +707,10 @@ def _complete_using_client(
     extra_body: dict[str, object] | None,
     budget: ModelCallBudget,
     purpose: ModelPurpose,
+    private_context: Callable[[], str] | None = None,
 ) -> str:
     """在客户端租用期间完成正文提取和空正文重试。"""
-    max_tokens = output_budget(provider, max_tokens, [{"role": "user", "content": prompt}])
-    resp = _text_response(client, provider, prompt, max_tokens, extra_body, budget, purpose)
+    resp = _text_response(client, provider, prompt, max_tokens, extra_body, budget, purpose, private_context)
     text = _extract_text(resp)
     if text:
         return text
@@ -731,7 +744,9 @@ def _complete_using_client(
         retry_mode,
     )
 
-    retry_resp = _text_response(client, provider, prompt, max_tokens, retry_extra or None, budget, purpose)
+    retry_resp = _text_response(
+        client, provider, prompt, max_tokens, retry_extra or None, budget, purpose, private_context
+    )
     retry_text = _extract_text(retry_resp)
     if retry_text:
         return retry_text
@@ -1091,6 +1106,8 @@ def _http_failure_diagnostic(
         summary = "服务明确不支持所请求的响应格式。"
     elif status in {401, 403}:
         summary = "服务拒绝模型授权，请检查连接凭据及权限。"
+    elif status == 402:
+        summary = "模型连接余额不足或需要付费。"
     elif status == 429:
         summary = "服务限制请求频率或账户额度。"
     elif isinstance(status, int) and status >= 500:
@@ -1584,7 +1601,12 @@ def _structured_attempt(
         diagnostic = _http_failure_diagnostic(exc, provider, unsupported=unsupported)
         request_id = diagnostic.request_id
         retry_after_s = _transport_retry_delay(exc)
-        if unsupported:
+        if exc.status_code == 402:
+            error = "insufficient_balance"
+            connection_rejected = True
+            if purpose != "probe":
+                balance_pause.pause(provider)
+        elif unsupported:
             error = "unsupported_format"
         elif exc.status_code in {401, 403}:
             error = "unauthorized"
@@ -1721,6 +1743,7 @@ def call_structured(
     output_target: OutputTarget | None = None,
     output_stage: str | None = None,
     on_final_output: Callable[[ModelOutput], None] | None = None,
+    selected_route: provs.LLMProvider | None = None,
 ) -> StructuredCallResult[_Result]:
     """严格结构化调用，格式协商、一次修复与路由切换全部消耗共享预算。"""
     encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
@@ -1736,6 +1759,15 @@ def call_structured(
     if purpose not in {"explanation", "review", "grounding", "context"}:
         raise ValueError("结构化请求用途无效")
     providers = provs.active_providers(capability)
+    if selected_route is not None:
+        providers = [
+            route
+            for route in providers
+            if (route.id, route.connection_id, route.model, route.base_url)
+            == (selected_route.id, selected_route.connection_id, selected_route.model, selected_route.base_url)
+        ]
+        if len(providers) != 1:
+            providers = []
     with (
         budget.operation(),
         _output_history(budget, output_target, output_stage or purpose, on_final_output) as outputs,
@@ -1747,6 +1779,7 @@ def call_structured(
             return StructuredCallResult(value=None, error="disabled")
         last: StructuredCallResult[_Result] = StructuredCallResult(value=None, error="provider_error")
         rejected: set[str] = set()
+        preflight_failure: _StructuredAttemptResult[_Result] | None = None
         for provider in providers:
             connection = provider.connection_id or provider.id
             if connection in rejected:
@@ -1773,6 +1806,8 @@ def call_structured(
                 try:
                     context = search_context(provider, search_query or encoded, budget)
                 except SearchFailure as exc:
+                    if exc.code == "insufficient_balance":
+                        balance_pause.defer_analysis(capability)
                     return StructuredCallResult(value=None, error=exc.code)
                 except OperationCancelledError:
                     return StructuredCallResult(value=None, error="cancelled")
@@ -1780,6 +1815,10 @@ def call_structured(
                     outputs.clear()
                     return StructuredCallResult(value=None, error="unauthorized")
             while True:
+                if purpose != "probe" and balance_pause.paused(provider):
+                    if not outputs:
+                        last = StructuredCallResult(value=None, error="insufficient_balance")
+                    break
                 interruption = budget.interruption()
                 if interruption is not None:
                     return StructuredCallResult(value=None, error=interruption)
@@ -1815,6 +1854,7 @@ def call_structured(
                             attachment.receipt.model_copy(update={"knowledge": [], "knowledge_token_upper_bound": 0}),
                             image=attachment.image,
                             media_identity=attachment.media_identity,
+                            sources=attachment.sources,
                         )
                 messages = structured_messages(
                     provider,
@@ -1832,7 +1872,12 @@ def call_structured(
                             "content": [
                                 {
                                     "type": "text",
-                                    "text": "本次候选的直接画面证据：" + attachment.receipt.frame.model_dump_json(),
+                                    "text": (
+                                        "候选四帧按左上、右上、左下、右下排列，时间见 storyboard。仅以可见画面为依据。"
+                                        if attachment.receipt.frame.storyboard
+                                        else "本次候选的直接画面证据："
+                                    )
+                                    + attachment.receipt.frame.model_dump_json(),
                                 },
                                 {"type": "image_url", "image_url": {"url": attachment.image}},
                             ],
@@ -1877,8 +1922,7 @@ def call_structured(
                 elif budget.request_count > previous_count:
                     outputs.append((budget.request_count, attempt))
                 elif attempt.issues and not outputs:
-                    # 所有路由都在发送前失败时保留原因，不把未发出的请求计入预算或覆盖已有草稿。
-                    outputs.append((previous_count, attempt))
+                    preflight_failure = attempt
                 if last.error is None or last.error in {"unauthorized", "cancelled", "deadline", "evidence_changed"}:
                     return last
                 if _wait_transport_retry(provider, budget, last.retry_after_s):
@@ -1913,7 +1957,12 @@ def call_structured(
                     continue
                 break
             if allow_search and provider.deepseek_search_enabled:
-                return last
+                break
+        if not outputs and preflight_failure is not None:
+            # 实际请求从 1 编号。预检失败只在所有路由均未发送时单独记录。
+            outputs.append((0, preflight_failure))
+        if last.error == "insufficient_balance":
+            balance_pause.defer_analysis(capability)
         return last
 
 
@@ -1924,6 +1973,7 @@ def call_text(
     capability: TextCapability = "analysis",
     budget: ModelCallBudget | None = None,
     search_query: str | None = None,
+    private_context: Callable[[], str] | None = None,
 ) -> str | None:
     """按优先级遍历多个大模型完成文本生成,失败自动降级到下一个。
 
@@ -1935,7 +1985,13 @@ def call_text(
     :returns: 模型输出文本;不可用或全部失败时返回 ``None``。
     """
     return _call_text_routes(
-        prompt, max_tokens, capability=capability, budget=budget, search=False, search_query=search_query
+        prompt,
+        max_tokens,
+        capability=capability,
+        budget=budget,
+        search=False,
+        search_query=search_query,
+        private_context=private_context,
     )
 
 
@@ -1993,6 +2049,7 @@ def _call_text_routes(
     budget: ModelCallBudget | None,
     search: bool,
     search_query: str | None,
+    private_context: Callable[[], str] | None = None,
 ) -> str | None:
     from openai import APIStatusError, OpenAIError
 
@@ -2003,9 +2060,15 @@ def _call_text_routes(
     with call_budget.operation():
         call_budget.note_failure(None)
         for provider in provs.active_providers(capability):
+            deepseek_search = provider.deepseek_search_enabled and (capability != "trends" or search)
+            if balance_pause.paused(provider):
+                if call_budget.last_failure is None:
+                    call_budget.note_failure("insufficient_balance")
+                if deepseek_search:
+                    break
+                continue
             call_budget.note_failure(None)
             before_route = call_budget.request_count
-            deepseek_search = provider.deepseek_search_enabled and (capability != "trends" or search)
             search_param = provider.web_search_param.strip() if search and not deepseek_search else ""
             extra = _low_reasoning_options(provider)
             if search_param:
@@ -2023,7 +2086,14 @@ def _call_text_routes(
                     continue
                 context = search_context(provider, search_query or prompt, call_budget) if deepseek_search else ""
                 try:
-                    return _complete(provider, prompt + context, max_tokens, extra or None, budget=call_budget)
+                    return _complete(
+                        provider,
+                        prompt + context,
+                        max_tokens,
+                        extra or None,
+                        budget=call_budget,
+                        **({"private_context": private_context} if private_context else {}),
+                    )
                 except APIStatusError as exc:
                     if not search_param or not _unsupported_search(exc, search_param):
                         raise
@@ -2046,6 +2116,8 @@ def _call_text_routes(
                 return None
             except SearchFailure as exc:
                 call_budget.note_failure(exc.code)
+                if exc.code == "insufficient_balance":
+                    balance_pause.defer_analysis(capability)
                 logger.warning(
                     "真实搜索未完成 operation={} provider={} error={}", call_budget.operation_id, provider.id, exc.code
                 )
@@ -2077,10 +2149,12 @@ def _call_text_routes(
                     type(exc).__name__,
                 )
             if deepseek_search:
-                return None
+                break
             check_cancellation()
             if call_budget.interruption() == "cancelled":
                 raise OperationCancelledError("模型请求所属执行已取消")
+    if call_budget.last_failure == "insufficient_balance":
+        balance_pause.defer_analysis(capability)
     logger.error("所有已配置大模型均未产生有效正文。")
     return None
 

@@ -48,6 +48,10 @@ SECRETS = {
     "dingtalk_secret",
     "wecom_webhook",
     "lark_app_secret",
+    "notify_flash_qq_token",
+    "notify_flash_telegram_token",
+    "notify_flash_discord_secret",
+    "notify_flash_bark_token",
     "smtp_password",
     "database_url",
     "biliup_upload_cmd",
@@ -133,6 +137,13 @@ def _read_rows(db: Session | None = None) -> tuple[dict[str, str], int]:
     values = {row.key: row.value for row in rows if row.key not in BOOTSTRAP}
     revision = int(values.pop(_REVISION, "0"))
     return values, revision
+
+
+def read_notification_configuration(db: Session) -> Settings:
+    """在领取投递或投稿的同一事务复查目标和开关。"""
+    keys = [k for k in Settings.model_fields if k.startswith("notify_")]
+    stored = db.exec(select(AppSetting).where(AppSetting.key.in_(keys))).all()
+    return _validated({row.key: row.value for row in stored})[0]
 
 
 def read_asr_configuration(db: Session) -> Settings:

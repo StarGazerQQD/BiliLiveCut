@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import time
 from collections.abc import Callable, Sequence
-from typing import Any
+from concurrent.futures import Future, wait
+from threading import Thread
+from typing import IO, Any
 
 from app.analysis.transcription.process_tree import ProcessTree
 from app.core.execution import retain_cleanup
@@ -20,6 +23,54 @@ class ProcessCancelledError(RuntimeError):
 
 class ProcessShutdownError(ProcessCancelledError):
     """服务关闭中止了受监管命令，可安全重新排队且不计为业务失败。"""
+
+
+class _WindowsPipes:
+    """每条管道只读一次，监管线程独立等待进程句柄，不依赖后代关闭写端。"""
+
+    def __init__(self) -> None:
+        self.readers: dict[str, Future[str | bytes]] = {}
+
+    def start(self, process: subprocess.Popen[str] | subprocess.Popen[bytes]) -> None:
+        """关闭不用的输入，分别排空两条输出管道。"""
+        streams = {"stdout": process.stdout, "stderr": process.stderr}
+        try:
+            if process.stdin is not None:
+                process.stdin.close()
+            for name, stream in streams.items():
+                if stream is not None:
+                    result: Future[str | bytes] = Future()
+                    reader = Thread(
+                        target=self._read, args=(stream, result), name=f"blc-{name}-{process.pid}", daemon=True
+                    )
+                    reader.start()
+                    self.readers[name] = result
+        finally:
+            for name, stream in streams.items():
+                if stream is not None and name not in self.readers:
+                    stream.close()
+
+    @staticmethod
+    def _read(stream: IO[str] | IO[bytes], result: Future[str | bytes]) -> None:
+        try:
+            with stream:
+                data = stream.read()
+        except BaseException as error:
+            result.set_exception(error)
+        else:
+            result.set_result(data)
+
+    def wait_closed(self) -> None:
+        """仅在进程树回收后等待 EOF，两条管道共用剩余清理时间。"""
+        if wait(self.readers.values(), timeout=remaining_shutdown(3)).not_done:
+            raise TimeoutError("所属命令进程树已终止，等待输出管道关闭超时")
+
+    def output(self) -> tuple[str | bytes | None, str | bytes | None]:
+        """转交已关闭管道的输出或原始读取异常。"""
+        self.wait_closed()
+        stdout = self.readers.get("stdout")
+        stderr = self.readers.get("stderr")
+        return stdout.result() if stdout else None, stderr.result() if stderr else None
 
 
 def run_cancellable(
@@ -61,9 +112,12 @@ def run_cancellable(
             raise
         plan.attach(tree)
         track_subprocess(process, tree)
+        pipes: _WindowsPipes | None = None
 
         def cleanup() -> None:
-            terminate_owned_process(process, tree)
+            terminate_owned_process(process, tree, drain_output=pipes is None)
+            if pipes is not None:
+                pipes.wait_closed()
             untrack_subprocess(process)
 
         release = retain_cleanup(cleanup)
@@ -80,6 +134,7 @@ def run_cancellable(
             release()
             raise
     started = time.monotonic()
+    expired: subprocess.TimeoutExpired | None = None
     stdout = stderr = None
     try:
         while True:
@@ -87,29 +142,49 @@ def run_cancellable(
                 raise ProcessShutdownError("服务关闭，中止媒体命令")
             if cancel_check is not None and cancel_check():
                 raise ProcessCancelledError("用户取消了外部处理")
-            if timeout is not None and time.monotonic() - started > timeout:
-                stdout, stderr = terminate_owned_process(process, tree)
-                raise subprocess.TimeoutExpired(command, timeout, output=stdout, stderr=stderr)
+            if os.name == "nt" and pipes is None:
+                pipes = _WindowsPipes()
+                pipes.start(process)
+            interval = poll_interval_s
+            if timeout is not None:
+                remaining = timeout - (time.monotonic() - started)
+                if remaining <= 0:
+                    expired = subprocess.TimeoutExpired(command, timeout)
+                    raise expired
+                interval = min(interval, remaining)
             try:
-                stdout, stderr = process.communicate(timeout=poll_interval_s)
-                if shutdown_event.is_set():
-                    raise ProcessShutdownError("服务关闭，中止媒体命令")
-                break
+                if pipes is not None:
+                    process.wait(timeout=interval)
+                else:
+                    stdout, stderr = process.communicate(timeout=interval)
             except subprocess.TimeoutExpired:
-                if process.poll() is not None:
-                    # 命令已退出但后代仍继承管道，先收尾进程树再排空输出。
-                    tree.terminate()
-                continue
+                if process.poll() is None:
+                    continue
+                # 命令已退出但后代仍继承管道，先收尾进程树再排空输出。
+                tree.terminate()
+                if pipes is None:
+                    stdout, stderr = process.communicate(timeout=remaining_shutdown(3))
+            if shutdown_event.is_set():
+                raise ProcessShutdownError("服务关闭，中止媒体命令")
+            break
     except BaseException as error:
         # 取消回调或管道读取本身异常也必须回收子进程。
         try:
-            terminate_owned_process(process, tree)
-        except (OSError, RuntimeError, subprocess.SubprocessError) as cleanup_error:
+            stdout, stderr = terminate_owned_process(process, tree, drain_output=pipes is None)
+            if pipes is not None:
+                stdout, stderr = pipes.output()
+            if expired is not None:
+                expired.output, expired.stderr = stdout, stderr
+        except (OSError, RuntimeError, subprocess.SubprocessError, UnicodeError) as cleanup_error:
             error.add_note(f"子进程清理失败: {safe_exception_summary(cleanup_error)}")
         raise
+    else:
+        if pipes is not None:
+            tree.terminate()
+            stdout, stderr = pipes.output()
     finally:
         tree.terminate()
-        if process.poll() is not None:
+        if process.poll() is not None and (pipes is None or all(reader.done() for reader in pipes.readers.values())):
             untrack_subprocess(process)
             release()
     result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)

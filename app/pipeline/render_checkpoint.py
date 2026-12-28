@@ -12,12 +12,14 @@ from sqlmodel import Session, select
 
 from app.analysis.editorial_review_sources import media_file_identity
 from app.clipping import approved_sources
+from app.clipping._portrait import portrait_options
 from app.clipping.core import probe_media
 from app.clipping.danmaku import render_danmaku_rows
 from app.clipping.drafts import _snapshot
 from app.clipping.models import ClipOptions
 from app.clipping.subtitles import default_template
 from app.clipping.title_cards import title_card_inputs
+from app.core.config import settings
 from app.core.paths import resolve_storage_path
 from app.db.cleanup_index import enqueue_cleanup
 from app.db.entities import (
@@ -100,6 +102,7 @@ def render_input_fingerprint(db: Session, task: SegmentTask, options: ClipOption
 
 def _render_inputs(db: Session, task: SegmentTask, options: ClipOptions) -> dict[str, object]:
     candidate = approved_task_candidate(db, task)
+    options = portrait_options(db, candidate, options)
     candidate_values = _snapshot(candidate)
     candidate_values.pop("status")
     event = db.get(HighlightEvent, task.event_id)
@@ -137,7 +140,11 @@ def _render_inputs(db: Session, task: SegmentTask, options: ClipOptions) -> dict
         # 旧成片只裁音频，不能复用到音画共用时间窗的渲染任务。
         data["silence_trim_version"] = 3
     if options.subtitle and segments:
-        data["subtitle_spacing_version"] = 2
+        data["subtitle_spacing_version"] = 3
+        if settings.asr_forced_alignment:
+            from app.models.optional_assets import alignment_identity
+
+            data["ctc"] = alignment_identity()
         snapshot = approved_sources.for_render(db, event, start, end)
         if snapshot is not None:
             rows = approved_sources.subtitle_rows(db, list(segments), snapshot)

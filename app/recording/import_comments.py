@@ -8,15 +8,17 @@ import json
 import math
 import re
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from app.accelerators.dispatcher import normalize_comment_rows
 from app.core.http_limits import MAX_COMMENT_BYTES
+from app.db.entities import DanmakuType
+from app.recording.import_events import archive_rows, recorder_event
 
 MAX_EVENTS = 300_000
 _MAX_XML_DEPTH = 32
-COMMENT_SUFFIXES = {".xml", ".json", ".srt", ".ass"}
+COMMENT_SUFFIXES = {".xml", ".json", ".jsonl", ".srt", ".ass"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,6 +28,8 @@ class CommentEvent:
     offset_s: float
     text: str
     user: str | None = None
+    msg_type: str = DanmakuType.DANMAKU
+    value: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -68,7 +72,7 @@ def _decode(data: bytes) -> str:
             raise ValueError("文本编码不支持，请保存为 UTF-8") from exc
 
 
-def _xml(text: str) -> list[tuple[object, object, object, object]]:
+def _xml(text: str, weights: dict[int, tuple[str, float]]) -> list[tuple[object, object, object, object]]:
     if re.search(r"<!\s*(?:DOCTYPE|ENTITY)", text, re.IGNORECASE):
         raise ValueError("XML 不允许 DTD 或实体声明")
     rows = []
@@ -80,7 +84,7 @@ def _xml(text: str) -> list[tuple[object, object, object, object]]:
                     raise ValueError('XML 必须采用 B 站 <i><d p="秒数,...">文本</d></i> 格式')
                 if len(stack) >= _MAX_XML_DEPTH:
                     raise ValueError(f"XML 嵌套深度不得超过 {_MAX_XML_DEPTH} 层")
-                if len(stack) == 2 and stack[1].tag == "d":
+                if len(stack) == 2 and stack[1].tag in {"d", "sc", "gift", "guard"}:
                     raise ValueError("XML 弹幕条目不支持嵌套节点")
                 stack.append(node)
                 continue
@@ -88,6 +92,10 @@ def _xml(text: str) -> list[tuple[object, object, object, object]]:
             if len(stack) == 2 and node.tag == "d":
                 offset = node.get("p", "").partition(",")[0]
                 _append(rows, (offset, None, node.text or "", node.get("user")))
+            elif len(stack) == 2 and node.tag in {"sc", "gift", "guard"}:
+                content, user, kind, value = recorder_event(node)
+                weights[len(rows)] = (kind, value)
+                _append(rows, (node.get("ts"), None, content, user))
             stack.pop()
             if stack:
                 stack[-1].remove(node)
@@ -178,7 +186,7 @@ def _ass(text: str) -> list[tuple[object, object, object, object]]:
 def preprocess_comments(path: Path, duration_s: float, *, offset_s: float = 0.0) -> CommentReport:
     """限制输入大小并统一格式、时间、文本；保留真实重复弹幕及稳定顺序。"""
     if path.suffix.lower() not in COMMENT_SUFFIXES:
-        raise ValueError("弹幕仅支持 XML、JSON、SRT、ASS")
+        raise ValueError("弹幕仅支持 XML、JSON、JSONL、SRT、ASS")
     if not math.isfinite(duration_s) or duration_s <= 0 or not math.isfinite(offset_s):
         raise ValueError("媒体时长或时间偏移无效")
     with path.open("rb") as stream:
@@ -186,19 +194,40 @@ def preprocess_comments(path: Path, duration_s: float, *, offset_s: float = 0.0)
     if len(data) > MAX_COMMENT_BYTES:
         raise ValueError("弹幕文件不能超过 32 MiB")
     text = _decode(data).replace("\r\n", "\n").replace("\r", "\n")
-    parser = {".xml": _xml, ".json": _json, ".srt": _srt, ".ass": _ass}[path.suffix.lower()]
-    rows = parser(text)
+    weights: dict[int, tuple[str, float]] = {}
+    suffix = path.suffix.lower()
+    if suffix == ".xml":
+        rows = _xml(text, weights)
+    elif suffix == ".jsonl":
+        rows = []
+        for point, content, user, kind, value in archive_rows(text):
+            if kind != DanmakuType.DANMAKU:
+                weights[len(rows)] = (kind, value)
+            _append(rows, (point, None, content, user))
+    else:
+        rows = {".json": _json, ".srt": _srt, ".ass": _ass}[suffix](text)
     del text, data
     if len(rows) > MAX_EVENTS:
         raise ValueError(f"弹幕最多允许 {MAX_EVENTS} 条事件")
     events: list[CommentEvent] = []
     empty = outside = 0
-    for first in range(0, len(rows), 1024):
-        batch = rows[first : first + 1024]
-        result = _normalize_batch(batch, first, duration_s, offset_s)
-        events.extend(result.events)
-        empty += result.empty_count
-        outside += result.outside_count
+    first = 0
+    # 按原始行号拆开付费事件，避免过滤空白或越界行后权重附着到相邻弹幕。
+    for pos in [*weights, len(rows)]:
+        while first < pos:
+            batch = rows[first : min(first + 1024, pos)]
+            result = _normalize_batch(batch, first, duration_s, offset_s)
+            events.extend(result.events)
+            empty += result.empty_count
+            outside += result.outside_count
+            first += len(batch)
+        if pos in weights:
+            kind, value = weights[pos]
+            result = _normalize_rows([rows[pos]], pos, duration_s, offset_s)
+            events.extend(replace(event, msg_type=kind, value=value) for event in result.events)
+            empty += result.empty_count
+            outside += result.outside_count
+            first += 1
     if outside and not events:
         raise ValueError("所有非空事件均在视频时间范围外，请检查时间偏移或所选文件")
     events.sort(key=lambda event: event.offset_s)

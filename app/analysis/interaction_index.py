@@ -201,7 +201,12 @@ def _database_events(db: Session, sid: int, origin: str) -> Iterator[Interaction
     media = session_maps(db, [sid]).get(sid)
     if media is None:
         return
-    kinds: dict[str, EventKind] = {DanmakuType.DANMAKU: "chat", DanmakuType.GIFT: "gift", DanmakuType.SUPERCHAT: "sc"}
+    kinds: dict[str, EventKind] = {
+        DanmakuType.DANMAKU: "chat",
+        DanmakuType.GIFT: "gift",
+        DanmakuType.SUPERCHAT: "sc",
+        DanmakuType.GUARD: "guard",
+    }
     rows = db.exec(select(Danmaku).where(Danmaku.session_id == sid, Danmaku.msg_type.in_(kinds)).order_by(Danmaku.id))
     for chunk in rows.partitions(256):
         clocks = message_clocks(db, [row.id for row in chunk if row.id is not None])
@@ -432,7 +437,9 @@ _ACTIVE_JOIN = """ FROM interaction_members m
           SELECT 1 FROM current_audio a WHERE a.sid = :sid AND a.rev = e.revision)) """
 
 
-def timeline_markers(db: Session, sid: int, lag: float) -> Iterator[tuple[float, str]] | None:
+def timeline_markers(
+    db: Session, sid: int, lag: float, *, chat_only: bool = False
+) -> Iterator[tuple[float, str]] | None:
     """读取当前场次已发布的非语音标记，仅在只有接收时间时扣除弹幕延迟。"""
     if current_index(db, sid) is None:
         return None
@@ -445,8 +452,9 @@ def timeline_markers(db: Session, sid: int, lag: float) -> Iterator[tuple[float,
           FROM interaction_members m JOIN interaction_events e
             ON e.session_id=m.session_id AND e.event_id=m.event_id AND e.digest=m.digest
          WHERE m.session_id=:sid AND m.active=1 AND e.kind!='speech' AND e.stamp!=''
+           AND (:chat_only=0 OR e.kind='chat')
     """),
-        {"sid": sid, "lag": lag},
+        {"sid": sid, "lag": lag, "chat_only": int(chat_only)},
     )
     return ((datetime_epoch(datetime.fromisoformat(stamp)) - delay, body) for stamp, body, delay in rows)
 

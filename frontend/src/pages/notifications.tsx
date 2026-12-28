@@ -74,6 +74,34 @@ const ruleFields: FieldSpec[] = [
   },
 ];
 
+const flashFields: FieldSpec[] = [
+  { name: "notify_flash_enabled", label: "启用直播高能快报", type: "boolean" },
+  {
+    name: "notify_flash_origin",
+    label: "审片站点根地址",
+    placeholder: "https://review.example.org",
+  },
+  {
+    name: "notify_flash_qq_port",
+    label: "本机 OneBot HTTP 端口",
+    type: "number",
+  },
+  { name: "notify_flash_qq_group", label: "QQ 群号" },
+  { name: "notify_flash_qq_token", label: "OneBot 访问令牌", type: "password" },
+  { name: "notify_flash_telegram_chat", label: "Telegram 会话 ID" },
+  {
+    name: "notify_flash_telegram_token",
+    label: "Telegram 机器人令牌",
+    type: "password",
+  },
+  {
+    name: "notify_flash_discord_secret",
+    label: "Discord Webhook 地址",
+    type: "password",
+  },
+  { name: "notify_flash_bark_token", label: "Bark 设备密钥", type: "password" },
+];
+
 const larkFields: FieldSpec[] = [
   { name: "lark_app_id", label: "App ID", placeholder: "cli_…" },
   {
@@ -251,7 +279,13 @@ export default function NotificationsPage() {
                 (value !== "" && value !== null),
             )
             .map(([key, value]) => {
-              if (["smtp_port", "notify_connection_cooldown_s"].includes(key)) {
+              if (
+                [
+                  "smtp_port",
+                  "notify_connection_cooldown_s",
+                  "notify_flash_qq_port",
+                ].includes(key)
+              ) {
                 if (value === "" || !Number.isFinite(Number(value)))
                   throw new Error("端口与提醒间隔必须为有效数字");
                 return [key, Number(value)];
@@ -346,6 +380,28 @@ export default function NotificationsPage() {
                       : "尚未配置"}
                     。更改服务或邮箱后，原验证自动失效。
                   </p>
+                </CardContent>
+              </Card>
+              <Card>
+                <CardContent className="space-y-5">
+                  <div>
+                    <h2 className="font-semibold">直播高能快报</h2>
+                    <p className="mt-1 text-sm text-muted-foreground">
+                      开启运行提醒，填写审片站点根地址和至少一组接收配置。直播中评分达到
+                      0.90 时推送审片链接。QQ 使用本机 OneBot，远程访问需要
+                      HTTPS。只有管理员能确认投稿。
+                    </p>
+                  </div>
+                  <div className="grid gap-5 sm:grid-cols-2">
+                    {flashFields.map((field) => (
+                      <FormField
+                        key={field.name}
+                        field={notificationField(field)}
+                        value={values[field.name]}
+                        onChange={(value) => change(field.name, value)}
+                      />
+                    ))}
+                  </div>
                 </CardContent>
               </Card>
               <Card>

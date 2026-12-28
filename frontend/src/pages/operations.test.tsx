@@ -18,6 +18,43 @@ vi.mock("@/api/auth", () => ({
 }));
 afterEach(() => vi.unstubAllGlobals());
 
+it("confirms only the reviewed scheduled platform and generation", async () => {
+  auth.role = "admin";
+  const task = {
+    id: 9,
+    clip_id: 8,
+    uploader: "youtube_shorts",
+    publish_generation: 2,
+    status: "reconciliation_required",
+    scheduled_at: "2030-01-01T00:00:00Z",
+  };
+  const fetcher = vi.fn(async (_path: string, init?: RequestInit) =>
+    init?.method === "POST"
+      ? Response.json({ status: "published" })
+      : Response.json([task]),
+  );
+  vi.stubGlobal("fetch", fetcher);
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <UploadsPage />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  await userEvent.click(await screen.findByText("确认平台已收稿"));
+  expect(fetcher.mock.calls.some(([, init]) => init?.method === "POST")).toBe(
+    false,
+  );
+  await userEvent.type(screen.getByRole("textbox", { name: /稿件号/ }), "r+1");
+  await userEvent.click(screen.getByText("已核实收稿"));
+  await waitFor(() =>
+    expect(fetcher).toHaveBeenCalledWith(
+      "/api/clips/8/confirm-manual-upload?platform=youtube_shorts&submission_id=r%2B1&upload_task_id=9&publish_generation=2",
+      expect.objectContaining({ method: "POST" }),
+    ),
+  );
+});
+
 it.each(["admin", "reviewer"])(
   "limits negative confirmation to admins (%s)",
   async (role) => {

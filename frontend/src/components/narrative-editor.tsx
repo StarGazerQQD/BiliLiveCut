@@ -5,6 +5,9 @@ import { NarrativePreview } from "@/components/narrative-preview";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { download } from "@/pages/library";
+import { useBackgroundJob } from "@/components/background-job";
+import { ConfirmButton } from "@/components/workbench";
+import { obj } from "@/lib/data";
 
 type View = Schemas["NarrativeView"];
 type Range = Schemas["CutRange"];
@@ -47,15 +50,32 @@ function Editor({
   const prefix = `/api/sessions/${sid}/narrative`,
     suffix = candidate ? `?candidate=${candidate}` : "";
   const query = useApi<View>(prefix + suffix, false);
+  const renderParams = new URLSearchParams(suffix);
+  renderParams.set("revision", String(query.data?.draft.revision ?? 0));
+  const renderJob = useBackgroundJob(
+    prefix + "/render?" + renderParams,
+    "编年史渲染",
+  );
+  const clip = obj(renderJob.result).clip_id;
   const catalog = useApi<Schemas["ArchiveSession"][]>(
     "/api/history/sessions",
     false,
   );
   const [source, setSource] = useState(sid);
+  const [creator, setCreator] = useState(false);
+  const [page, setPage] = useState(0);
+  const host = catalog.data?.find((item) => item.session_id === sid);
+  const across = creator && !!host?.creator;
+  const scope = across
+    ? "platform=" +
+      encodeURIComponent(host.platform) +
+      "&creator=" +
+      encodeURIComponent(host.creator ?? "")
+    : "session_id=" + source;
   const [search, setSearch] = useState(""),
     [term, setTerm] = useState("");
   const found = useApi<Schemas["LocatedArchivePage"]>(
-    `/api/history/search?session_id=${source}&q=${encodeURIComponent(term)}`,
+    `/api/history/search?${scope}&q=${encodeURIComponent(term)}&offset=${page * 30}`,
     false,
     !!term,
   );
@@ -113,17 +133,20 @@ function Editor({
       setError((e as Error).message);
     }
   }
-  async function submit(mode: "save" | "preview" | "download") {
+  async function submit(mode: "save" | "preview" | "download" | "editors") {
     if (!query.data) return;
     setBusy(true);
     setError("");
     try {
-      if (mode === "download") {
+      if (mode === "download" || mode === "editors") {
         const params = new URLSearchParams(suffix);
+        if (mode === "editors") params.set("editors", "true");
         params.set("revision", String(query.data.draft.revision));
         await download(
           prefix + "/project?" + params,
-          `session-${sid}-edit.zip`,
+          mode === "editors"
+            ? "session-" + sid + "-editors.zip"
+            : "session-" + sid + "-edit.zip",
         );
       } else {
         const ranges = displayed.map((r) => ({
@@ -167,6 +190,7 @@ function Editor({
             value={source}
             onChange={(e) => {
               setSource(Number(e.target.value));
+              setPage(0);
               setTerm("");
               pick("", null, null);
             }}
@@ -204,7 +228,26 @@ function Editor({
             查找互动或字幕
             <Input value={search} onChange={(e) => setSearch(e.target.value)} />
           </label>
-          <Button variant="outline" onClick={() => setTerm(search.trim())}>
+          {host?.creator && (
+            <label>
+              <input
+                type="checkbox"
+                checked={creator}
+                onChange={(e) => {
+                  setCreator(e.target.checked);
+                  setPage(0);
+                }}
+              />{" "}
+              检索本主播全部场次
+            </label>
+          )}
+          <Button
+            variant="outline"
+            onClick={() => {
+              setPage(0);
+              setTerm(search.trim());
+            }}
+          >
             查找原片
           </Button>
         </div>
@@ -213,10 +256,15 @@ function Editor({
             {found.error && <p role="alert">{found.error.message}</p>}
             {found.data?.items.map((i) => (
               <Button
-                key={i.hit.record.event.id}
+                key={i.hit.session_id + ":" + i.hit.record.event.id}
                 variant="ghost"
-                disabled={i.location?.session_start_s == null}
-                onClick={() =>
+                disabled={
+                  i.location?.session_start_s == null ||
+                  i.location.status !== "located"
+                }
+                onClick={() => {
+                  if (!i.location) return;
+                  setSource(i.location.session_id);
                   pick(
                     i.hit.record.event.text.slice(0, 240) || "互动",
                     i.location?.session_start_s,
@@ -224,13 +272,33 @@ function Editor({
                     i.location?.spans?.length === 1
                       ? i.location.spans[0].segment_id
                       : null,
-                  )
-                }
+                  );
+                }}
               >
+                {across && "场次 #" + i.location?.session_id + " · "}
                 {i.hit.record.event.text || i.hit.record.event.kind}
               </Button>
             ))}
-            {found.data?.total === 0 && <p>当前场次未找到匹配记录。</p>}
+            {found.data?.total === 0 && <p>未找到匹配记录。</p>}
+            {found.data && found.data.total > 30 && (
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  disabled={page === 0}
+                  onClick={() => setPage(page - 1)}
+                >
+                  上一页
+                </Button>
+                第 {page + 1} 页
+                <Button
+                  variant="outline"
+                  disabled={(page + 1) * 30 >= found.data.total}
+                  onClick={() => setPage(page + 1)}
+                >
+                  下一页
+                </Button>
+              </div>
+            )}
           </div>
         )}
         <div className="flex flex-wrap items-end gap-2">
@@ -386,7 +454,54 @@ function Editor({
         >
           下载 Shotcut 工程
         </Button>
+        <Button
+          variant="outline"
+          disabled={
+            busy ||
+            !!draft ||
+            !displayed.length ||
+            !!view?.pieces?.some((p) => !p.media_url)
+          }
+          onClick={() => void submit("editors")}
+        >
+          导出剪映草稿、FCPXML 与 EDL
+        </Button>
+        <ConfirmButton
+          title="按已保存顺序渲染编年史？"
+          description="每段前加入 2 秒标题卡，原片显示日期。将以手选首段登记独立来源，生成的成片需要另外审核和确认投稿。"
+          disabled={
+            busy ||
+            !!draft ||
+            renderJob.busy ||
+            !query.data.draft.revision ||
+            !displayed.length ||
+            !!view?.pieces?.some((p) => !p.media_url)
+          }
+          onConfirm={() => renderJob.submit()}
+        >
+          渲染编年史
+        </ConfirmButton>
       </div>
+      {renderJob.feedback}
+      {renderJob.progress != null && (
+        <span>
+          {" "}
+          {renderJob.progress}% {renderJob.message}
+        </span>
+      )}
+      {typeof clip === "number" && (
+        <div className="space-y-2">
+          <video
+            className="max-h-80 w-full"
+            controls
+            preload="none"
+            src={"/api/clips/" + clip + "/video"}
+          />
+          <a className="underline" href="/clips?status=reviewing">
+            前往成片页审核并确认投稿 · 成片 #{clip}
+          </a>
+        </div>
+      )}
       {error && <p role="alert">{error}</p>}
       {view?.unindexed_sessions?.length ? (
         <p>

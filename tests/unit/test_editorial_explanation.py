@@ -90,6 +90,11 @@ def test_reference_mapping_does_not_mutate_source_or_accept_original_long_id() -
 def test_sdk_short_references_preserve_long_excerpt_and_persist_original_id(
     temp_db: None, monkeypatch: MonkeyPatch
 ) -> None:
+    from app.analysis.model_journal import ModelRequestJournal
+    from app.analysis.model_outputs import read_outputs
+    from app.core import model_network
+    from app.db.session import get_session
+
     original_id = "original:" + "x" * 200
     excerpt = "主播详细介绍挑战规则。" * 250
     source = _source(evidence=[_evidence(evidence_id=original_id, excerpts=[excerpt])])
@@ -110,9 +115,11 @@ def test_sdk_short_references_preserve_long_excerpt_and_persist_original_id(
         )
 
     requests = install_editorial_service(monkeypatch, respond, grounded=True)
+    monkeypatch.setattr(model_network, "system_proxies", lambda: {})
+    budget = ModelCallBudget(max_attempts=4, max_elapsed_s=30, journal=ModelRequestJournal())
     result = explain(
         source,
-        ModelCallBudget(max_attempts=4, max_elapsed_s=30),
+        budget,
         max_tokens=65536,
         max_title_chars=64,
         max_summary_chars=1000,
@@ -124,6 +131,17 @@ def test_sdk_short_references_preserve_long_excerpt_and_persist_original_id(
     assert grounding["candidate"]["evidence_ids"] == ["E1"]
     assert grounding["evidence"][0]["quotes"] == [{"quote_id": "Q1", "text": excerpt}]
     assert original_id not in json.dumps(requests)
+
+    monkeypatch.setattr(model_network, "system_proxies", lambda: {"https": "socks4://invalid:8080"})
+    failed = explain(source, budget, max_tokens=65536, max_title_chars=64, max_summary_chars=1000, max_entities=50)
+    assert failed.error == "provider_error" and len(requests) == budget.request_count == 2
+    target = source.target
+    with get_session() as db:
+        rows = read_outputs(db, target.session_id, target.kind, target.target_id, 0, 20)
+    for stage, number in (("explanation_generation", 1), ("explanation", 2)):
+        diagnostic, previous = [row for row in rows if row.stage == stage]
+        assert diagnostic.number == 0 and diagnostic.status == "no_body"
+        assert previous.number == number and previous.status == "validated" and previous.body
 
 
 def test_quote_id_cannot_be_used_with_another_evidence_id() -> None:

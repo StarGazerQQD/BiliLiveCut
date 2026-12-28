@@ -64,6 +64,7 @@ class IsolatedPipeline:
         self._external_check = check_cancelled
         self._last_check = 0.0
         self._vocabulary: str | None = None
+        self.speaker_room: int | None = None
 
     def bind_vocabulary(self, fingerprint: str | None) -> None:
         """固定当次任务词典的来源与版本，用于识别可复用的断点。"""
@@ -138,6 +139,7 @@ class IsolatedPipeline:
                 window,
                 self.check_cancelled,
                 vocabulary=self._vocabulary,
+                speaker_room=self.speaker_room,
                 pcm=pcm,
             )
             if self._lease is not None
@@ -151,6 +153,7 @@ class IsolatedPipeline:
             {
                 "audio_path": audio_path,
                 "initial_prompt": initial_prompt,
+                "speaker_room": self.speaker_room,
                 "settings": payload,
                 "context": self._context,
                 "audio_evidence": asdict(evidence),

@@ -21,6 +21,7 @@ from app.core.http_transport import (
     bounded_http_request,
 )
 from app.core.model_network import ModelProxyError, model_proxy
+from app.models import balance_pause
 from app.models.configuration import ModelAuthorizationError
 from app.models.contracts import DEEPSEEK_SEARCH_BASE_URLS
 
@@ -63,6 +64,8 @@ def search_context(provider: LLMProvider, query: str, budget: ModelCallBudget) -
         raise SearchFailure(interruption)
     if provider.authorize is not None:
         provider.authorize()
+    if balance_pause.paused(provider):
+        raise SearchFailure("insufficient_balance")
     endpoint = "https://api.deepseek.com/v1/tools/search"
     try:
         proxy = model_proxy(endpoint, settings)
@@ -98,6 +101,9 @@ def search_context(provider: LLMProvider, query: str, budget: ModelCallBudget) -
                 timeout=timeout,
             )
         budget.request_receipt(usage, None)
+        if response.status_code == 402:
+            balance_pause.pause(provider)
+            raise SearchFailure("insufficient_balance")
         if response.status_code != 200:
             raise SearchFailure(
                 "unauthorized"

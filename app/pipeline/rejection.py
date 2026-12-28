@@ -46,7 +46,7 @@ def publication_protected(db: Session, clip: FinalClip) -> bool:
         select(UploadTask.id).where(
             UploadTask.clip_id == clip.id,
             UploadTask.uploader != "manual",
-            UploadTask.status.in_(["preparing", "uploading", "success", *UNCERTAIN_UPLOAD_STATUSES]),
+            UploadTask.status.in_(["scheduled", "preparing", "uploading", "success", *UNCERTAIN_UPLOAD_STATUSES]),
         )
     ).first()
     return upload is not None

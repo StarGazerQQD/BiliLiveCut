@@ -1351,7 +1351,7 @@ def migrate_schema_incremental(
     if not _can_incrementally_migrate_v6(target_path):
         raise _MigrationSourceChanged(f"数据库不符合 v6 -> v{CURRENT_SCHEMA_VERSION} 增量迁移前置校验: {target_path}")
 
-    _get_engine().dispose()
+    # 原地升级不替换数据库文件。保留共享池，避免并发校验者把借出的连接归还到已弃用的池。
     snapshot_path = target_path.with_name(
         f"{target_path.stem}_migrate_v6_to_v{CURRENT_SCHEMA_VERSION}_{uuid4().hex[:8]}.bak"
     )

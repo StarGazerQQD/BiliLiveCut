@@ -97,8 +97,14 @@ def asr_budget_device(config: Settings) -> str:
 def background_task_cost(stage: str, config: Settings) -> dict[str, int | float]:
     """按任务使用的模型或视频编码设备核算同一份配额。"""
     if stage == "asr":
-        return get_task_cost(stage, asr_budget_device(config))
-    return get_task_cost(stage, "gpu" if stage == "render" and config.clip_video_encoder != "cpu" else "cpu")
+        cost = get_task_cost(stage, asr_budget_device(config))
+    else:
+        cost = get_task_cost(stage, "gpu" if stage == "render" and config.clip_video_encoder != "cpu" else "cpu")
+    if stage in {"asr", "render"} and config.asr_forced_alignment:
+        cost["memory_mb"] += 1024
+    if stage == "asr" and config.asr_speaker_labels:
+        cost["memory_mb"] += 512
+    return cost
 
 
 def asr_slot_limit(config: Settings, limits: Settings, *, require_slot: bool = False) -> int:

@@ -47,7 +47,16 @@ def load_danmaku_coverage(db: Session, session_id: int) -> DanmakuCoverageSnapsh
     lag_s = evidence.lag_s if evidence is not None else 0.0
     if is_local_session(session_id, db):
         row = db.get(AppSetting, f"local_source:{session_id}")
-        available = row is not None and json.loads(row.value).get("has_comments") is True
+        metadata = json.loads(row.value) if row else {}
+        if "comment_intervals" in metadata:
+            intervals = metadata["comment_intervals"]
+            return DanmakuCoverageSnapshot(
+                lag_s,
+                None,
+                tuple(datetime.fromisoformat(x[0]) for x in intervals),
+                tuple(datetime.fromisoformat(x[1]) for x in intervals),
+            )
+        available = metadata.get("has_comments") is True
         return DanmakuCoverageSnapshot(lag_s, available, (), ())
     if evidence is None:
         return DanmakuCoverageSnapshot(lag_s, None, (), ())
@@ -93,8 +102,7 @@ def session_has_danmaku(
 
     with get_session() if db is None else nullcontext(db) as db:
         if is_local_session(session_id, db):
-            row = db.get(AppSetting, f"local_source:{session_id}")
-            return row is not None and json.loads(row.value).get("has_comments") is True
+            return load_danmaku_coverage(db, session_id).contains(start, end)
         evidence = read_evidence(db, session_id)
         if evidence is not None:
             if start is None or end is None:

@@ -14,7 +14,7 @@ def main() -> int:
     if npm is None or not (root / "frontend/node_modules/typescript").is_dir():
         print("React 检查需要 Node.js 24；请先执行 npm --prefix frontend ci")
         return 1
-    for command in ("typecheck", "lint", "test"):
+    for command in ("typecheck", "lint", "format:check", "test"):
         result = subprocess.run([npm, "run", command], cwd=root / "frontend", check=False)
         if result.returncode:
             return result.returncode

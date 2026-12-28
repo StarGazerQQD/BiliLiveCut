@@ -40,7 +40,7 @@ export function planImports(
   });
   const seen = new Set<string>();
   for (const file of comments) {
-    validate(file, commentLimit, /\.(xml|json|srt|ass)$/i);
+    validate(file, commentLimit, /\.(xml|json|jsonl|srt|ass)$/i);
     const stem = key(fileStem(file.name));
     if (seen.has(stem)) throw new Error(`同名弹幕有多个文件：${file.name}`);
     seen.add(stem);

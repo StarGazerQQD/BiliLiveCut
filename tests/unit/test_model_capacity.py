@@ -23,6 +23,24 @@ def route(base_url: str = "https://custom.invalid/v1", model: str = "custom") ->
     return LLMProvider(id="capacity", name="容量", base_url=base_url, model=model, api_key="unused")
 
 
+@pytest.mark.parametrize(
+    ("endpoint", "parameter"),
+    [
+        ("https://API.OPENAI.com:443/v1/", "max_completion_tokens"),
+        ("https://api.openai.com.invalid/v1", "max_tokens"),
+        ("http://api.openai.com/v1", "max_tokens"),
+        ("https://api.openai.com:444/v1", "max_tokens"),
+        ("https://api.openai.com/v1/proxy", "max_tokens"),
+        ("https://api.openai.com/v1?custom=1", "max_tokens"),
+        ("https://example@api.openai.com/v1", "max_tokens"),
+    ],
+)
+def test_completion_parameter_is_an_endpoint_contract_not_a_capacity_guess(endpoint: str, parameter: str) -> None:
+    provider = route(endpoint, "gpt-6.2-sol")
+    assert model_capacity(endpoint, provider.model) is None
+    assert output_arguments(provider, 256) == {parameter: 256}
+
+
 @pytest.mark.parametrize("profile", MODEL_CAPACITIES, ids=lambda item: item.id)
 def test_catalog_capacity_respects_explicit_lower_limit_and_exact_endpoint(profile: ModelCapacity) -> None:
     provider = route(profile.base_urls[0], profile.models[0])

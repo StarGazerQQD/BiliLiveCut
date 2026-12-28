@@ -15,6 +15,7 @@ from app.analysis.editorial_contracts import (
 )
 from app.analysis.model_outputs import OutputIssue
 from app.analysis.reanalysis_targets import ReanalysisSelection, ReanalysisTarget
+from app.analysis.summary_chapters import ChapterSummary
 from app.recording.source_location import SourceLocation
 
 
@@ -93,6 +94,9 @@ class SessionSummaryPresentation(BaseModel):
     needs_regeneration: bool = False
     coverage: dict[str, JsonValue] = Field(default_factory=dict)
     draft_summary: str | None = None
+    draft_chapter: int | None = None
+    chapters: list[ChapterSummary] = Field(default_factory=list)
+    chapter_timeline: str | None = None
     draft_parsed: bool = True
     draft_generated_at: str | None = None
     verification: SummaryVerificationPresentation = Field(default_factory=SummaryVerificationPresentation)
