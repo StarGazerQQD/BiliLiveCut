@@ -32,10 +32,14 @@ def watch_scan(active: bool) -> Iterator[Callable[[], None]]:
         return
     with get_session() as observer:
         conn = observer.connection()
+        tracked = epoch(observer)
         initial = conn.exec_driver_sql("PRAGMA data_version").scalar_one()
 
         def verify_scan() -> None:
-            if conn.exec_driver_sql("PRAGMA data_version").scalar_one() != initial:
+            if tracked:
+                if epoch(observer) != tracked:
+                    raise hybrid.SearchUnavailable("扫描期间来源发生变化，请重新查询")
+            elif conn.exec_driver_sql("PRAGMA data_version").scalar_one() != initial:
                 raise hybrid.SearchUnavailable("扫描期间媒体库已更新，请重新查询")
 
         yield verify_scan

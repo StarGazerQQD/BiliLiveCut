@@ -62,6 +62,89 @@ def test_trigger_loss_requires_fresh_epoch(temp_db: None) -> None:
     assert ensure_epoch() != initial
 
 
+def test_cancel_tracking_install_rolls_back_and_restores_timeout(temp_db: None) -> None:
+    from app.core.cancellation import OperationCancelledError, cancellation_scope
+
+    calls = 0
+
+    def cancel_after_lock() -> bool:
+        nonlocal calls
+        calls += 1
+        return calls >= 3
+
+    with cancellation_scope(cancel_after_lock), pytest.raises(OperationCancelledError):
+        ensure_epoch()
+    with get_session() as db:
+        conn = db.connection()
+        assert conn.exec_driver_sql("PRAGMA busy_timeout").scalar_one() == 30000
+        assert not conn.exec_driver_sql("SELECT 1 FROM sqlite_master WHERE name GLOB 'blc_search_v1_*'").first()
+        assert epoch(db) is None
+    assert ensure_epoch().revision
+
+
+def test_corrupt_and_hardlinked_files_cannot_supply_cached_rows(temp_db: None, tmp_path: Path) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from app.analysis.index_maintenance import reusable
+    from app.analysis.vector_store import DamagedIndex, Writer, checked, current, directory, opened
+
+    token = ensure_epoch()
+    root = directory(token.library)
+    root.mkdir(parents=True)
+    writer = Writer(root, token, None)
+    with closing(sqlite3.connect(writer.mapping)) as db:
+        db.execute("CREATE TABLE parts(slot INTEGER)")
+    writer.data.touch()
+    item = writer.publish()
+    with opened(root, item) as reader:
+        assert reader.db.execute("SELECT count(*) FROM parts").fetchone() == (0,)
+    link = tmp_path / "second-link"
+    link.hardlink_to(writer.data)
+    with pytest.raises(ValueError):
+        checked(root, writer.data.name)
+    link.unlink()
+    with writer.mapping.open("r+b") as stream:
+        stream.truncate(12)
+    with pytest.raises(DamagedIndex):
+        current(root, token.library)
+    assert reusable(root, token.library) is None
+    with (root / "current.json").open("r+b") as stream:
+        stream.truncate(1)
+    assert reusable(root, token.library) is None
+
+
+def test_manual_fts_repair_invalidates_rank_but_reuses_vectors(temp_db: None) -> None:
+    from app.analysis.knowledge_search import rebuild_index, search
+    from app.db.search_epochs import lexical_revision
+
+    with get_session() as db:
+        create_entry(
+            db, Scope(kind="global", key="global"), Statement(topic="潮汐", body="潮水观测"), [], actor="local-admin"
+        )
+    token = ensure_epoch()
+    with get_session() as db:
+        db.connection().exec_driver_sql("DELETE FROM fts_search_index WHERE doc_type='knowledge'")
+        assert search(db, "local-admin", query="潮汐").total == 0
+        before = lexical_revision(db)
+    with get_session() as db:
+        assert rebuild_index(db) == 1
+        assert search(db, "local-admin", query="潮汐").total == 1
+        assert search(db, "local-admin", query="潮水观测").total == 1
+        assert epoch(db) == token
+        assert lexical_revision(db) != before
+
+
+def test_invalid_history_query_rejected_even_without_model(
+    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.analysis.history_search import InvalidArchiveQuery, search_archive
+
+    monkeypatch.setenv("BLC_MODELS_DIR", str(tmp_path / "empty"))
+    with get_session() as db, pytest.raises(InvalidArchiveQuery, match="空字符"):
+        search_archive(db, "\x00", hybrid=True)
+
+
 def test_legacy_scan_detects_concurrent_commit_without_tracking(temp_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.analysis.vector_search import watch_scan
     from app.core.config import get_settings

@@ -1,6 +1,9 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
+import asyncio
+import errno
+import os
 from typing import TYPE_CHECKING
 
 import pytest
@@ -12,10 +15,13 @@ from app.analysis.hybrid import SearchUnavailable, rank
 from app.analysis.interaction_index import refresh
 from app.analysis.knowledge import Scope, Statement, create_entry, decide, scope_for
 from app.analysis.knowledge_search import search
+from app.analysis.search_worker import SearchWorker
 from app.analysis.semantic_index import build_index
-from app.analysis.vector_store import directory
+from app.analysis.vector_store import current, directory
 from app.core.cancellation import OperationCancelledError, cancellation_scope
-from app.db.session import get_session
+from app.core.config import get_settings
+from app.db.search_epochs import ensure_epoch
+from app.db.session import get_session, init_db
 from app.web.routers.interactions import router as history
 from app.web.routers.knowledge import router as knowledge
 from tests.conftest import temp_db as temp_db
@@ -122,3 +128,102 @@ def test_real_index_refresh_corruption_and_interrupted_publish(temp_db: None) ->
     with get_session() as db:
         page = search(db, "local-admin", query="结果", hybrid=True)
         assert page.total == 2 and {i.statement.body for i in page.items} == {"潮汐预测结果", "风向研究结果"}
+
+
+async def test_real_worker_restart_and_legacy_switch(temp_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """旧库启动、新建索引、重新启动及关闭后台维护均使用实际服务。"""
+    with get_session() as db:
+        create_entry(
+            db, Scope(kind="global", key="global"), Statement(topic="夜空", body="观察北斗星"), [], actor="local-admin"
+        )
+        assert search(db, "local-admin", query="北斗星").total == 1
+    worker = SearchWorker()
+    await worker.start()
+    await worker.start()
+    try:
+        async with asyncio.timeout(30):
+            while True:
+                with get_session() as db:
+                    try:
+                        page = search(db, "local-admin", query="北斗星", hybrid=True)
+                    except SearchUnavailable:
+                        page = None
+                if page is not None:
+                    break
+                await asyncio.sleep(0.1)
+        assert page.total == 1
+    finally:
+        worker.request_stop()
+        await worker.stop()
+    generation = build_index()
+    init_db()
+    await worker.start()
+    await worker.stop()
+    assert build_index() == generation
+    with monkeypatch.context() as ctx:
+        ctx.setenv("HYBRID_INDEX_ENABLED", "false")
+        get_settings.cache_clear()
+        with get_session() as db:
+            assert search(db, "local-admin", query="北斗星", hybrid=True) == page
+    get_settings.cache_clear()
+
+
+def test_cancel_and_disk_full_leave_previous_manifest(temp_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """在真实构建中取消，随后只在文件系统原子替换的边界注入磁盘写满。"""
+    with get_session() as db:
+        entry = create_entry(
+            db, Scope(kind="global", key="global"), Statement(topic="初稿", body="流星雨"), [], actor="local-admin"
+        )
+    first = build_index()
+    root = directory(first.library)
+    with get_session() as db:
+        decide(db, entry.entry, 1, "correct", "local-admin", Statement(topic="修订", body="流星雨预测"))
+    with cancellation_scope(lambda: len(list(root.glob("*.f32"))) > 1), pytest.raises(OperationCancelledError):
+        build_index()
+    assert current(root, first.library) == first
+    replace = os.replace
+
+    def disk_full(src: Path, dest: Path) -> None:
+        if dest == root / "current.json":
+            raise OSError(errno.ENOSPC, "磁盘空间不足")
+        replace(src, dest)
+
+    with monkeypatch.context() as ctx:
+        ctx.setattr(os, "replace", disk_full)
+        with pytest.raises(OSError) as error:
+            build_index()
+        assert error.value.errno == errno.ENOSPC
+    assert current(root, first.library) == first and len(list(root.glob("*.owner"))) == 1
+    with get_session() as db:
+        assert search(db, "local-admin", query="预测").total == 1
+        with pytest.raises(SearchUnavailable):
+            search(db, "local-admin", query="预测", hybrid=True)
+    assert build_index().revision == ensure_epoch().revision
+    with get_session() as db:
+        assert search(db, "local-admin", query="预测", hybrid=True).total == 1
+
+
+def test_stale_generation_and_lost_model_reject_cached_page(
+    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """缓存预热后破坏派生文件并移走模型入口，普通搜索仍可使用。"""
+    with get_session() as db:
+        create_entry(
+            db, Scope(kind="global", key="global"), Statement(topic="潮汐", body="潮水观测"), [], actor="local-admin"
+        )
+    item = build_index()
+    with get_session() as db:
+        assert search(db, "local-admin", query="潮汐", hybrid=True).total == 1
+    root = directory(item.library)
+    with (root / (item.generation + ".f32")).open("r+b") as f:
+        f.truncate(2)
+    with get_session() as db, pytest.raises(SearchUnavailable):
+        search(db, "local-admin", query="潮汐", hybrid=True)
+    assert build_index().generation != item.generation
+    with get_session() as db:
+        assert search(db, "local-admin", query="潮汐", hybrid=True).total == 1
+    monkeypatch.setenv("BLC_MODELS_DIR", str(tmp_path / "missing"))
+    with get_session() as db:
+        assert search(db, "local-admin", query="潮汐").total == 1
+        with pytest.raises(SearchUnavailable):
+            search(db, "local-admin", query="潮汐", hybrid=True)

@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, NamedTuple
 from uuid import UUID, uuid4
 
+from app.core.cancellation import check_cancellation
 from app.db.library_identity import LIBRARY_ID_KEY
 from app.db.session import get_session
 
@@ -103,6 +104,13 @@ def lexical_revision(db: Session) -> str | None:
     )
 
 
+def invalidate_lexical(db: Session) -> None:
+    """手动修复全文索引不经过原始表触发器，在同一事务作废词面排序。"""
+    db.connection().exec_driver_sql(
+        "UPDATE app_settings SET value=?, updated_at=CURRENT_TIMESTAMP WHERE key=?", (uuid4().hex, _LEXICAL)
+    )
+
+
 def _installed(db: Session) -> dict[str, str]:
     return dict(
         db.connection()
@@ -137,7 +145,14 @@ def ensure_epoch() -> Epoch:
             return current
     with get_session(operation="install_search_tracking") as db:
         conn = db.connection()
-        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        check_cancellation()
+        timeout = int(conn.exec_driver_sql("PRAGMA busy_timeout").scalar_one())
+        try:
+            conn.exec_driver_sql("PRAGMA busy_timeout=250")
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+        finally:
+            conn.exec_driver_sql(f"PRAGMA busy_timeout={timeout}")
+        check_cancellation()
         current = epoch(db)
         if current:
             return current
@@ -156,4 +171,5 @@ def ensure_epoch() -> Epoch:
         current = epoch(db)
         if not current:
             raise ValueError("无法建立媒体库检索水位")
+        check_cancellation()
         return current

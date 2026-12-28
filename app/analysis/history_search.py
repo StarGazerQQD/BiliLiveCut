@@ -196,7 +196,10 @@ def search_archive(
         raise InvalidArchiveQuery("按主播筛选时需要指定来源平台")
     if since and until and since >= until:
         raise InvalidArchiveQuery("结束时间必须晚于开始时间")
-    token = vector_search.snapshot(db) if hybrid and query.strip() else None
+    q = query.strip()
+    if "\x00" in q:
+        raise InvalidArchiveQuery("检索词不能包含空字符")
+    token = vector_search.snapshot(db) if hybrid and q else None
     sessions = catalog(db)
     scope = [
         s
@@ -205,9 +208,6 @@ def search_archive(
         and (not platform or platform == s.platform)
         and (not creator or s.creator == creator)
     ]
-    q = query.strip()
-    if "\x00" in q:
-        raise InvalidArchiveQuery("检索词不能包含空字符")
     terms = {str(s.session_id): search_terms(db, s.session_id, q) for s in scope if s.indexed}
     page = ArchivePage(items=[], total=0, indexed_sessions=len(terms), pending_sessions=len(scope) - len(terms))
     page._search_epoch = token

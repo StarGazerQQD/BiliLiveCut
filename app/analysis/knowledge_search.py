@@ -12,7 +12,7 @@ from app.analysis import vector_search
 from app.analysis.hybrid import SearchUnavailable, rank
 from app.analysis.knowledge import REVISION, Category, Decision, Scope, Version, scope_for
 from app.db.schema import rebuild_knowledge_index
-from app.db.search_epochs import lexical_revision
+from app.db.search_epochs import invalidate_lexical, lexical_revision
 from app.db.session import search_connection
 
 
@@ -110,7 +110,27 @@ def vocabulary_uses(db: Session, entry: str, sequence: int, *, offset: int, limi
 def rebuild_index(db: Session) -> int:
     """从主库的全部修订重新生成共享全文索引。"""
     db.flush()
-    return rebuild_knowledge_index(db.connection())
+    count = rebuild_knowledge_index(db.connection())
+    invalidate_lexical(db)
+    return count
+
+
+def lexical_statement(query: str, filters: str, args: dict[str, object]) -> str:
+    """生成混合检索词面排名，评测也按同一条 SQL 核对融合结果。"""
+    sql = (
+        """SELECT s.key FROM main.fts_search_index f
+                         JOIN main.app_settings s ON s.key=f.source_key"""
+        + filters
+    )
+    if len(query) >= 3:
+        args["phrase"] = '"' + query.replace('"', '""') + '"'
+        return sql + " AND f.doc_type='knowledge' AND f.body MATCH :phrase ORDER BY f.rank,s.key"
+    args["q"] = query
+    return (
+        sql
+        + """ AND f.doc_type='knowledge'
+                               AND instr(blc_casefold(f.body), blc_casefold(:q)) ORDER BY s.key"""
+    )
 
 
 def search(
@@ -182,18 +202,7 @@ def search(
         filters = " WHERE " + " AND ".join(conditions)
         visible = " FROM main.app_settings s" + filters
         conn = search_connection(db)
-        lexical_sql = (
-            """SELECT s.key FROM main.fts_search_index f
-                         JOIN main.app_settings s ON s.key=f.source_key"""
-            + filters
-        )
-        if len(query) >= 3:
-            args["phrase"] = '"' + query.replace('"', '""') + '"'
-            lexical_sql += " AND f.doc_type='knowledge' AND f.body MATCH :phrase ORDER BY f.rank,s.key"
-        else:
-            args["q"] = query
-            lexical_sql += """ AND f.doc_type='knowledge'
-                               AND instr(blc_casefold(f.body), blc_casefold(:q)) ORDER BY s.key"""
+        lexical_sql = lexical_statement(query, filters, args)
 
         def literal() -> list[str]:
             return list(conn.execute(text(lexical_sql), args).scalars())
@@ -205,7 +214,7 @@ def search(
                 lambda: conn.execute(text("SELECT s.key" + visible + " ORDER BY s.key"), args).scalars(),
                 literal,
                 filters=lexical_sql,
-                lexical_version=lexical_revision(db) if len(query) >= 3 else None,
+                lexical_version=lexical_revision(db),
                 args=args,
                 offset=offset,
                 limit=limit,
@@ -214,7 +223,9 @@ def search(
         else:
             documents = conn.execute(
                 text(
-                    "SELECT s.key,json_extract(s.value,'$.statement.topic'),json_extract(s.value,'$.statement.body')"
+                    "SELECT s.key,"
+                    "coalesce(json_extract(s.value,'$.statement.topic'),json_extract(s.value,'$.title'),''),"
+                    "coalesce(json_extract(s.value,'$.statement.body'),json_extract(s.value,'$.body'),'')"
                     + visible
                     + " ORDER BY s.key"
                 ),

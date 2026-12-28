@@ -21,6 +21,7 @@ from app.analysis.vector_store import Manifest, Writer, checked, directory, open
 from app.core.cancellation import check_cancellation
 from app.db.search_epochs import ensure_epoch, epoch
 from app.db.session import get_session
+from app.models.optional_assets import bge_directory, verify_bge
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -47,7 +48,8 @@ def _parts() -> Generator[Part, None, None]:
                     text("""
             SELECT s.key, json_array(json_extract(value,'$.scope.kind'),json_extract(value,'$.scope.key'),
                 json_extract(value,'$.statement.effective_from'),json_extract(value,'$.statement.effective_until')),
-                json_extract(value,'$.statement.topic') || ' ' || json_extract(value,'$.statement.body')
+                coalesce(json_extract(value,'$.statement.topic'),json_extract(value,'$.title'),'') ||
+                ' ' || coalesce(json_extract(value,'$.statement.body'),json_extract(value,'$.body'),'')
             FROM app_settings s WHERE s.key GLOB :prefix
             AND NOT EXISTS (SELECT 1 FROM app_settings n
                     WHERE n.key>s.key AND n.key<substr(s.key,1,length(s.key)-16)||'~')
@@ -62,28 +64,36 @@ def _parts() -> Generator[Part, None, None]:
         for key, scope, body in rows:
             for i, (_, chunk) in enumerate(hybrid._chunks([(key, body)])):
                 yield Part(key, scope, i, chunk)
+    with get_session() as db:
+        audio = {
+            (sid, revision)
+            for sid, revision in db.connection().execute(
+                text(f"WITH {CURRENT_AUDIO} SELECT sid,rev FROM current_audio"),
+                {"revision_glob": REVISION_PREFIX + "*", "revisions": REVISION_PREFIX},
+            )
+        }
     position = 0
     while True:
         with get_session() as db:
             events = (
                 db.connection()
                 .execute(
-                    text(f"""
-            WITH {CURRENT_AUDIO}
-            SELECT e.event_id,e.session_id,e.digest,e.actor,e.body_text,e.id
+                    text("""
+            SELECT e.event_id,e.session_id,e.digest,e.actor,e.body_text,e.kind,e.revision,e.id
               FROM interaction_events e CROSS JOIN interaction_members m
                 ON e.session_id=m.session_id AND e.event_id=m.event_id AND m.digest=e.digest
-             WHERE e.id>:after AND m.active=1 AND (e.kind!='speech' OR EXISTS (
-                SELECT 1 FROM current_audio a WHERE a.sid=e.session_id AND a.rev=e.revision))
+             WHERE e.id>:after AND m.active=1
              ORDER BY e.id LIMIT 2048"""),
-                    {"revision_glob": REVISION_PREFIX + "*", "revisions": REVISION_PREFIX, "after": position},
+                    {"after": position},
                 )
                 .all()
             )
         if not events:
             break
         position = events[-1][-1]
-        for eid, sid, digest, actor, body, _ in events:
+        for eid, sid, digest, actor, body, kind, revision, _ in events:
+            if kind == "speech" and (sid, revision) not in audio:
+                continue
             key = f"{eid}:{sid}:{digest}"
             for i, (_, chunk) in enumerate(hybrid._chunks([(key, (actor or "") + " " + (body or ""))])):
                 yield Part(key, str(sid), i, chunk)
@@ -128,6 +138,7 @@ def _append(
 
 
 def _write(writer: Writer) -> None:
+    check_cancellation()
     encode = partial(hybrid.encode, hybrid.local_engine())
     with writer.data.open("xb") as stream, closing(sqlite3.connect(writer.mapping)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
@@ -149,7 +160,9 @@ def _write(writer: Writer) -> None:
 def build_index() -> Manifest:
     """由后台执行。跨进程单写者，按内容复用旧代分块，未完成的文件不可见。"""
     check_cancellation()
+    verify_bge(bge_directory())
     token = ensure_epoch()
+    check_cancellation()
     root = directory(token.library)
     root.mkdir(exist_ok=True, parents=True)
     with FileLock(str(checked(root, "writer.lock")), timeout=0):

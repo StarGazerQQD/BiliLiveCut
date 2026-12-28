@@ -80,7 +80,7 @@ def _partition(rows: int, visible: int) -> Partition:
             keys.append(key)
             vectors.append(reader.row(slot))
     verify(token)
-    if len(set(keys)) != (rows * visible + 99) // 100 + 12:
+    if len(set(keys)) != rows * visible // 100 + 12:
         raise AssertionError("合成授权域与来源映射不一致")
     return Partition(scope.digest(), tuple(keys), tuple(vectors))
 
@@ -167,16 +167,17 @@ def run(folder: Path, args: argparse.Namespace) -> None:
     init_db()
     try:
         part = _partition(args.rows, args.visible)
-        from app.analysis.knowledge_search import search
-        from app.db.session import get_session
+        from sqlalchemy import text
+
+        from app.analysis.knowledge_search import lexical_statement
+        from app.db.session import get_session, search_connection
 
         with get_session() as db:
             literals = []
             for q in _QUERIES:
-                literal = search(db, "local-admin", query=q, limit=len(part.rows))
-                literals.append(
-                    ["knowledge:v1:revision:" + entry.entry + f":{entry.sequence:016d}" for entry in literal.items]
-                )
+                params: dict[str, object] = {}
+                sql = lexical_statement(q, " WHERE json_extract(s.value,'$.scope.kind')='global'", params)
+                literals.append(list(search_connection(db).execute(text(sql), params).scalars()))
         queries = [query_vector(q) for q in _QUERIES]
         visible = set(part.sources)
         if any(not set(keys) <= visible for keys in literals):
