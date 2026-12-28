@@ -49,7 +49,13 @@ def _check_pending_publication(db: Session, clip_id: int, task_ids: set[int]) ->
 
 
 def manual_confirmation_records(
-    db: Session, clip_id: int, submission_id: str | None, platform: str | None = None
+    db: Session,
+    clip_id: int,
+    submission_id: str | None,
+    platform: str | None = None,
+    *,
+    upload_task_id: int | None = None,
+    publish_generation: int | None = None,
 ) -> tuple[list[UploadTask], list[UploadAttempt], list[SegmentTask]]:
     """持有发布写锁时核对上传任务、平台回执与待确认的投稿代次。"""
     uploads = list(db.exec(select(UploadTask).where(UploadTask.clip_id == clip_id)))
@@ -61,6 +67,13 @@ def manual_confirmation_records(
         if len(selected) != 1 or not submission_id:
             raise ClipConflict("请按待核对预约的平台标识和稿件号单独确认")
         uploads = selected
+    if upload_task_id is not None or publish_generation is not None:
+        if (
+            len(uploads) != 1
+            or not uploads[0].scheduled_at
+            or (uploads[0].id, uploads[0].publish_generation) != (upload_task_id, publish_generation)
+        ):
+            raise ClipConflict("预约任务或投稿次数已变化，请刷新后核对")
     _check_pending_publication(db, clip_id, set(targets))
     attempts = list(
         db.exec(

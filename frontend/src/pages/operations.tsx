@@ -295,24 +295,64 @@ export function UploadsPage() {
                         "reconciliation_required",
                         "remote_result_unknown",
                       ].includes(text(item.status)) && (
-                        <ConfirmButton
-                          key={`${item.id}-${item.publish_generation}`}
-                          title="确认平台未收稿？"
-                          description={`请先在平台核实成片 #${item.clip_id} 的本次投稿（任务 #${item.id}，${item.publish_generation ? `第 ${item.publish_generation} 次` : "旧版记录"}）。误判可能导致重复投稿。确认后可手动重试或淘汰，不会自动上传。`}
-                          confirm="已核实未收稿"
-                          onConfirm={() =>
-                            action.mutateAsync({
-                              path: `/api/uploads/${item.id}/confirm-not-received`,
-                              body: {
-                                clip_id: item.clip_id,
-                                publish_generation: item.publish_generation,
-                                confirmed: true,
-                              },
-                            })
-                          }
-                        >
-                          确认平台未收稿
-                        </ConfirmButton>
+                        <>
+                          {item.scheduled_at ? (
+                            <FormDialog
+                              key={`receipt-${item.id}-${item.publish_generation}`}
+                              id={`receipt-${item.id}-${item.publish_generation}`}
+                              trigger={
+                                <Button size="sm" variant="outline">
+                                  确认平台已收稿
+                                </Button>
+                              }
+                              title="登记平台回执"
+                              description={`请先核对 ${item.uploader} 送达的成片 #${item.clip_id}（任务 #${item.id}，第 ${item.publish_generation} 次）。仅更新这个平台的回执，不会再次上传。`}
+                              fields={[
+                                {
+                                  name: "submission_id",
+                                  label: "稿件号",
+                                  required: true,
+                                },
+                              ]}
+                              submit="已核实收稿"
+                              onSubmit={(body) =>
+                                action.mutateAsync({
+                                  path: `/api/clips/${item.clip_id}/confirm-manual-upload?${new URLSearchParams(
+                                    {
+                                      platform: text(item.uploader),
+                                      submission_id: text(
+                                        body.submission_id,
+                                        "",
+                                      ).trim(),
+                                      upload_task_id: String(item.id),
+                                      publish_generation: String(
+                                        item.publish_generation,
+                                      ),
+                                    },
+                                  )}`,
+                                })
+                              }
+                            />
+                          ) : null}
+                          <ConfirmButton
+                            key={`${item.id}-${item.publish_generation}`}
+                            title="确认平台未收稿？"
+                            description={`请先在平台核实成片 #${item.clip_id} 的本次投稿（任务 #${item.id}，${item.publish_generation ? `第 ${item.publish_generation} 次` : "旧版记录"}）。误判可能导致重复投稿。确认后可手动重试或淘汰，不会自动上传。`}
+                            confirm="已核实未收稿"
+                            onConfirm={() =>
+                              action.mutateAsync({
+                                path: `/api/uploads/${item.id}/confirm-not-received`,
+                                body: {
+                                  clip_id: item.clip_id,
+                                  publish_generation: item.publish_generation,
+                                  confirmed: true,
+                                },
+                              })
+                            }
+                          >
+                            确认平台未收稿
+                          </ConfirmButton>
+                        </>
                       )}
                     {!item.scheduled_at &&
                       [

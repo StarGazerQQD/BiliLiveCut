@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
@@ -76,9 +77,11 @@ def test_admin_schedule_cannot_send_early_or_after_cancel_or_revocation(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("unknown", ["youtube_shorts", "", "douyin"])
+@pytest.mark.parametrize(
+    ("unknown", "received"), [("youtube_shorts", True), ("youtube_shorts", False), ("", False), ("douyin", False)]
+)
 async def test_two_enabled_upload_plugins_get_independent_receipts(
-    temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch, unknown: str
+    temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch, unknown: str, received: bool
 ) -> None:
     cid = await asyncio.to_thread(_clip, pcm_wav, monkeypatch)
     root = tmp_path / "plugins"
@@ -157,7 +160,35 @@ class Plugin(BasePlugin, Uploader):
                 ("success", 1, "douyin" + str(cid)),
                 ("reconciliation_required", 1, None) if unknown else ("success", 1, "youtube_shorts" + str(cid)),
             ]
-        if unknown:
+        if received:
+            from app.web.routers.clips import confirm_manual_upload
+
+            for identity, generation in ((ids[0], 1), (ids[1], 2)):
+                with pytest.raises(HTTPException) as conflict:
+                    await asyncio.to_thread(
+                        confirm_manual_upload,
+                        cid,
+                        platform=unknown,
+                        submission_id="receipt",
+                        upload_task_id=identity,
+                        publish_generation=generation,
+                    )
+                assert conflict.value.status_code == 409
+            await asyncio.to_thread(
+                confirm_manual_upload,
+                cid,
+                platform=unknown,
+                submission_id="receipt",
+                upload_task_id=ids[1],
+                publish_generation=1,
+            )
+            with get_session() as db:
+                records = db.exec(select(UploadTask).order_by(UploadTask.id)).all()
+                assert [(t.status, t.attempts, t.remote_id) for t in records] == [
+                    ("success", 1, "douyin" + str(cid)),
+                    ("success", 1, "receipt"),
+                ]
+        elif unknown:
             from app.web.services.publishing import confirm_not_received
 
             await asyncio.to_thread(confirm_not_received, ids[1], cid, 1, "admin")

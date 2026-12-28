@@ -70,6 +70,8 @@ def confirm_manual_upload(
     platform: str | None = None,
     submission_id: str | None = None,
     published_url: str | None = None,
+    upload_task_id: int | None = None,
+    publish_generation: int | None = None,
 ) -> dict[str, Any]:
     """V0.1.12.7: 确认手动上传完成, 将 FinalClip 标记为 PUBLISHED。
 
@@ -80,6 +82,8 @@ def confirm_manual_upload(
     :param platform: 投稿平台 (如 bilibili)。
     :param submission_id: 稿件号 (如 BV 号)。
     :param published_url: 已发布链接。
+    :param upload_task_id: 通过预约行核对的目标任务。
+    :param publish_generation: 该任务的投稿代次。
     :returns: 操作结果。
     """
     import json as _json
@@ -113,7 +117,14 @@ def confirm_manual_upload(
             raise HTTPException(status_code=409, detail="已拒绝的成片不能确认投稿")
         submission_id = (submission_id or "").strip() or None
         try:
-            uploads, attempts, tasks = manual_confirmation_records(db, clip_id, submission_id, platform)
+            uploads, attempts, tasks = manual_confirmation_records(
+                db,
+                clip_id,
+                submission_id,
+                platform,
+                upload_task_id=upload_task_id,
+                publish_generation=publish_generation,
+            )
         except clips_service.ClipConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         transition_clip_published(clip)

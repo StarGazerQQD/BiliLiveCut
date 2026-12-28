@@ -14847,7 +14847,7 @@
     },
     "/api/clips/{clip_id}/confirm-manual-upload": {
       "post": {
-        "description": "V0.1.12.7: 确认手动上传完成, 将 FinalClip 标记为 PUBLISHED。\n\nManualUploader 导出清单后, FinalClip 不会自动标记为 PUBLISHED。\n用户需在前端确认已完成手动投稿, 然后调用此接口完成状态更新。\n\n:param clip_id: FinalClip.id。\n:param platform: 投稿平台 (如 bilibili)。\n:param submission_id: 稿件号 (如 BV 号)。\n:param published_url: 已发布链接。\n:returns: 操作结果。",
+        "description": "V0.1.12.7: 确认手动上传完成, 将 FinalClip 标记为 PUBLISHED。\n\nManualUploader 导出清单后, FinalClip 不会自动标记为 PUBLISHED。\n用户需在前端确认已完成手动投稿, 然后调用此接口完成状态更新。\n\n:param clip_id: FinalClip.id。\n:param platform: 投稿平台 (如 bilibili)。\n:param submission_id: 稿件号 (如 BV 号)。\n:param published_url: 已发布链接。\n:param upload_task_id: 通过预约行核对的目标任务。\n:param publish_generation: 该任务的投稿代次。\n:returns: 操作结果。",
         "operationId": "confirm_manual_upload_api_clips__clip_id__confirm_manual_upload_post",
         "parameters": [
           {
@@ -14905,6 +14905,38 @@
                 }
               ],
               "title": "Published Url"
+            }
+          },
+          {
+            "in": "query",
+            "name": "upload_task_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Upload Task Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "publish_generation",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Publish Generation"
             }
           }
         ],

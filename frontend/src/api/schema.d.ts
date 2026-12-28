@@ -167,6 +167,8 @@ export interface paths {
          *     :param platform: 投稿平台 (如 bilibili)。
          *     :param submission_id: 稿件号 (如 BV 号)。
          *     :param published_url: 已发布链接。
+         *     :param upload_task_id: 通过预约行核对的目标任务。
+         *     :param publish_generation: 该任务的投稿代次。
          *     :returns: 操作结果。
          */
         post: operations["confirm_manual_upload_api_clips__clip_id__confirm_manual_upload_post"];
@@ -9132,6 +9134,8 @@ export interface operations {
                 platform?: string | null;
                 submission_id?: string | null;
                 published_url?: string | null;
+                upload_task_id?: number | null;
+                publish_generation?: number | null;
             };
             header?: never;
             path: {
