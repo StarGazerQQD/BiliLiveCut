@@ -304,7 +304,7 @@ export function LlmPage({
         connection_id: connection.id,
         pause_id: pauses[String(connection.id)],
       });
-      toast.success("已恢复连接，等待中的任务将继续执行");
+      toast.success("已解除暂停。请检查任务状态，已超时的摘要需手动补做。");
     } catch (reason) {
       setError((reason as Error).message);
     } finally {
@@ -446,9 +446,10 @@ export function LlmPage({
                 className="flex flex-wrap items-center justify-between gap-3"
                 role="status"
               >
-                <p>
+                <p className="min-w-0 flex-1 basis-64">
                   {text(connection.name)}{" "}
-                  因余额不足或需要付费已暂停。充值后恢复会继续执行等待中的任务并可能产生费用。
+                  因余额不足或需要付费已暂停。充值后可继续执行仍有预算的任务，可能产生费用。
+                  恢复不会延长原任务的截止时间。若摘要已超时，请在转写页选择“补做失败摘要”，或在场次页选择“生成整场总结”。
                 </p>
                 <Button disabled={busy} onClick={() => void resume(connection)}>
                   恢复任务

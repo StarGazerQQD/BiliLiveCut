@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from datetime import datetime, timedelta, tzinfo
+from typing import TYPE_CHECKING, Self
 
 import httpx
 import pytest
 
-from app.analysis import llm, segment_summary, session_summary
-from app.db.entities import SegmentTask, TaskStatus
+from app.analysis import llm, model_execution, model_journal, segment_summary, session_summary
+from app.db.entities import AppSetting, SegmentTask, TaskStatus
 from app.db.session import get_session
 from app.models.configuration import model_configuration_view, save_model_configuration
 from app.pipeline.claiming import pop_and_claim
@@ -102,9 +103,30 @@ def test_paused_analysis_preserves_queue_budget_and_local_detection(temp_db: Non
         assert task and task.attempts == 2 and task.stage == queue
 
 
+def _advance_budget_clock(monkeypatch: MonkeyPatch) -> None:
+    class FutureClock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            return super().now(tz) + timedelta(days=1)
+
+    monkeypatch.setattr(model_execution, "datetime", FutureClock)
+    monkeypatch.setattr(model_journal, "datetime", FutureClock)
+
+
+def _payment_records(operation: str, count: int) -> tuple[str, ...]:
+    with get_session() as db:
+        state = db.get_one(AppSetting, f"model_operation:v1:{operation}").value
+        receipts = tuple(db.get_one(AppSetting, f"model_request:v1:{operation}:{i}").value for i in range(1, count + 1))
+    assert model_journal.ModelOperationState.model_validate_json(state).request_count == count
+    last = model_journal.ModelRequestRecord.model_validate_json(receipts[-1])
+    assert last.attempt and last.attempt.error == "insufficient_balance"
+    return (state, *receipts)
+
+
+@pytest.mark.parametrize("expired", [False, True])
 @pytest.mark.parametrize("stop_at", [1, 2])
-def test_session_generation_and_verification_continue_same_operation(
-    review_client: TestClient, monkeypatch: MonkeyPatch, stop_at: int
+def test_session_generation_and_verification_resume_with_original_deadline(
+    review_client: TestClient, monkeypatch: MonkeyPatch, stop_at: int, expired: bool
 ) -> None:
     sid = _seed(count=1, length=40)
     _configure("enabled")
@@ -125,18 +147,37 @@ def test_session_generation_and_verification_continue_same_operation(
     assert _request(sid)["attempts"] == 0
     assert session_summary.claim_pending_session_summary() is None
     assert len(calls) == stop_at
+    operation = str(original["operation_id"])
+    records = _payment_records(operation, stop_at)
+    if expired:
+        _advance_budget_clock(monkeypatch)
     assert review_client.post(_RESUME, json=_resume_payload(), auth=("admin", "admin-pass")).status_code == 200
     claim = session_summary.claim_pending_session_summary()
+    if expired:
+        assert claim and not session_summary.execute_session_summary_claim(claim)
+        failed = _request(sid)
+        assert failed["status"] == "failed" and failed["attempts"] == 0
+        assert "deadline" in str(failed["last_error"])
+        assert len(calls) == stop_at and _payment_records(operation, stop_at) == records
+        assert session_summary.claim_pending_session_summary() is None
+        manual = review_client.post(f"/api/sessions/{sid}/timeline-summary", auth=("admin", "admin-pass"))
+        assert manual.json()["requested"] is True and _request(sid)["operation_id"] != operation
+        claim = session_summary.claim_pending_session_summary()
+        assert claim and session_summary.execute_session_summary_claim(claim)
+        assert _view(sid)["status"] == "ready" and len(calls) == stop_at + 2
+        assert _payment_records(operation, stop_at) == records
+        return
     assert claim and session_summary.execute_session_summary_claim(claim)
     assert _request(sid)["operation_id"] == original["operation_id"]
     assert _view(sid)["status"] == "ready"
     assert len(calls) == 3
 
 
+@pytest.mark.parametrize("expired", [False, True])
 def test_segment_summary_waits_for_resume(
-    service: list[dict[str, object]], monkeypatch: MonkeyPatch, review_client: TestClient
+    service: list[dict[str, object]], monkeypatch: MonkeyPatch, review_client: TestClient, expired: bool
 ) -> None:
-    seed(["开始讨论赛制。"])
+    sid, ids = seed(["开始讨论赛制。"])
     claim = segment_summary.claim_pending_segment_summary()
     assert claim
 
@@ -148,8 +189,25 @@ def test_segment_summary_waits_for_resume(
         assert not segment_summary.execute_segment_summary_claim(claim)
     assert segment_summary.claim_pending_segment_summary() is None
     assert not service
+    operation = claim.step.operation_id
+    records = _payment_records(operation, 1)
+    if expired:
+        _advance_budget_clock(monkeypatch)
     assert review_client.post(_RESUME, json=_resume_payload(), auth=("admin", "admin-pass")).status_code == 200
     resumed = segment_summary.claim_pending_segment_summary()
     assert resumed and resumed.step.operation_id == claim.step.operation_id
+    if expired:
+        assert not segment_summary.execute_segment_summary_claim(resumed)
+        assert not service and _payment_records(operation, 1) == records
+        with get_session() as db:
+            view = segment_summary.segment_summary_view(db, sid, ids[0])
+            assert view["summary_status"] == "failed" and view["summary_error"] == "deadline"
+        retry = f"/api/sessions/{sid}/retry-failed-summaries"
+        assert review_client.post(retry, auth=("admin", "admin-pass")).json()["requested"] is True
+        assert review_client.post(retry, auth=("admin", "admin-pass")).json()["requested"] is False
+        resumed = segment_summary.claim_pending_segment_summary()
+        assert resumed and resumed.step.operation_id != operation
     assert segment_summary.execute_segment_summary_claim(resumed)
     assert len(service) == 1
+    if expired:
+        assert _payment_records(operation, 1) == records

@@ -43,6 +43,9 @@ it("resumes only the displayed pause and keeps unsaved edits", async () => {
     </QueryClientProvider>,
   );
   const input = await screen.findByDisplayValue("连接一");
+  expect(screen.getByText(/恢复不会延长原任务的截止时间/)).toHaveTextContent(
+    /补做失败摘要.*生成整场总结/,
+  );
   await userEvent.type(input, "草稿");
   await userEvent.click(screen.getByRole("button", { name: "恢复任务" }));
   await waitFor(() => expect(screen.queryByText("恢复任务")).toBeNull());
