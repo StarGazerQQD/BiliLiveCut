@@ -21,7 +21,7 @@ from app.db.session import get_session
 from app.pipeline.task_context import event_first_context
 from app.recording.import_comments import MAX_COMMENT_BYTES
 from app.recording.import_staging import discard_unpublished
-from app.recording.import_uploads import CHUNK_BYTES, acknowledge, append_chunk, link_video
+from app.recording.import_uploads import CHUNK_BYTES, acknowledge, append_chunk, link_video, write_upload_piece
 from app.recording.imports import (
     MAX_VIDEO_BYTES,
     ImportRecord,
@@ -232,11 +232,10 @@ async def _receive_file(
                     raise HTTPException(413, "文件超过大小限制")
                 for start in range(0, len(chunk), 1024 * 1024):
                     piece = chunk[start : start + 1024 * 1024]
-                    if received % (64 * 1024 * 1024) < len(piece):
-                        usage = await asyncio.to_thread(shutil.disk_usage, destination.parent)
-                        if usage.free < len(piece) + 64 * 1024 * 1024:
-                            raise HTTPException(507, "磁盘剩余空间不足")
-                    await asyncio.to_thread(stream.write, piece)
+                    try:
+                        await run_sync(bind(write_upload_piece, stream, destination.parent, piece))
+                    except OSError as exc:
+                        raise HTTPException(507, "上传写入失败，请检查磁盘空间和权限") from exc
                     received += len(piece)
             if not received or (declared is not None and received != int(declared)):
                 raise HTTPException(400, "上传内容为空或长度不完整")

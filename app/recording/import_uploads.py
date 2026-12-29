@@ -2,18 +2,37 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import shutil
 import stat
 from collections.abc import Callable
 from pathlib import Path
+from typing import BinaryIO
 
 from app.core.config import settings
+from app.core.file_locks import exclusive_file_lock
 from app.core.http_limits import MAX_VIDEO_BYTES
+from app.core.paths import storage_root
 from app.db.import_records import FileReceipt, ImportRecord, get_import, save_import
 from app.db.session import get_session
 
 CHUNK_BYTES = 8 * 1024**2
+
+
+def require_import_space(directory: Path, size: int, *, margin: int = 64 * 1024**2) -> None:
+    """在目标盘保留当前录制停机阈值及额外写入余量。"""
+    reserve = math.ceil(settings.critical_disk_threshold_gb * 1024**3)
+    if shutil.disk_usage(directory).free < size + reserve + margin:
+        raise OSError("磁盘空间不足，导入需要为录制保留安全空间")
+
+
+def write_upload_piece(stream: BinaryIO, directory: Path, data: bytes) -> None:
+    """仅在检查空间和写入当前数据块时互斥，不占用客户端传输时间。"""
+    with exclusive_file_lock(storage_root() / ".import-write.lock"):
+        require_import_space(directory, len(data))
+        stream.write(data)
+        stream.flush()
 
 
 def acknowledge(import_id: str, key: str, receipt: FileReceipt) -> ImportRecord:
@@ -86,9 +105,21 @@ def append_chunk(
         raise ValueError("分片位置或文件身份不一致，请重新核对导入进度")
     if len(data) != min(CHUNK_BYTES, total - offset) or not data:
         raise ValueError("分片长度不完整")
-    if shutil.disk_usage(target.parent).free < len(data) + 64 * 1024**2:
-        raise OSError("磁盘剩余空间不足")
     partial = target.with_suffix(target.suffix + ".part")
+    with exclusive_file_lock(storage_root() / ".import-write.lock"):
+        require_import_space(target.parent, len(data))
+        _write_chunk(target, partial, offset, data)
+    digest = hashlib.sha256(bytes.fromhex(previous.chain) if previous else b"")
+    digest.update(data)
+    received = offset + len(data)
+    if received == total:
+        partial.replace(target)
+    return acknowledge(
+        record.id, key, FileReceipt(received=received, total=total, chain=digest.hexdigest(), modified=modified)
+    )
+
+
+def _write_chunk(target: Path, partial: Path, offset: int, data: bytearray) -> None:
     # 末片已改名但事务未提交时，按上次确认位置重新写入末片。
     if target.exists() and not partial.exists():
         target.replace(partial)
@@ -106,11 +137,3 @@ def append_chunk(
         stream.write(data)
         stream.flush()
         os.fsync(stream.fileno())
-    digest = hashlib.sha256(bytes.fromhex(previous.chain) if previous else b"")
-    digest.update(data)
-    received = offset + len(data)
-    if received == total:
-        partial.replace(target)
-    return acknowledge(
-        record.id, key, FileReceipt(received=received, total=total, chain=digest.hexdigest(), modified=modified)
-    )

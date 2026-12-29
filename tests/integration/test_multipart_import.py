@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
@@ -20,6 +21,9 @@ from app.recording.registered_media import registered_media
 from tests.integration.test_recording_imports import _claim_import, _video
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from typing import Literal
+
     from pytest import MonkeyPatch
 
 
@@ -123,6 +127,89 @@ def test_archive_rejects_mixed_sources_and_bad_payment(tmp_path: Path) -> None:
     path.write_text('<i><gift ts="1" price="nan"/></i>', encoding="utf-8")
     with pytest.raises(ValueError, match="付费事件"):
         preprocess_comments(path, 20)
+
+
+def _disk_free(monkeypatch: MonkeyPatch, directory: Path, available: Callable[[], int]) -> None:
+    disk_usage = shutil.disk_usage
+
+    def usage(path: Path) -> shutil._ntuple_diskusage:
+        result = disk_usage(path)
+        return result._replace(free=available()) if Path(path) == directory else result
+
+    monkeypatch.setattr(shutil, "disk_usage", usage)
+
+
+@pytest.mark.parametrize("kind", ["video", "comments"])
+def test_whole_upload_preserves_recording_space_on_each_write(
+    temp_db: None, monkeypatch: MonkeyPatch, kind: Literal["video", "comments"]
+) -> None:
+    from app.core.config import settings
+
+    client = _client()
+    uid = client.post(ROOT, json={"title": "整文件", "video_name": "a.mp4", "comments_name": "a.xml"}).json()["id"]
+    target = upload_path(get_import(uid), kind)
+    limit = 6 * 1024**3 + 64 * 1024**2
+    monkeypatch.setattr(settings, "critical_disk_threshold_gb", 6.0)
+
+    def available() -> int:
+        written = target.with_suffix(target.suffix + ".part").stat().st_size
+        return limit + 1024**2 - written
+
+    _disk_free(monkeypatch, target.parent, available)
+    url = f"{ROOT}/{uid}/files/{kind}"
+    assert client.put(url, content=b"a" * (1024**2 + 1)).status_code == 507
+    assert not target.exists() and not target.with_suffix(target.suffix + ".part").exists()
+    assert kind not in get_import(uid).receipts
+    assert client.put(url, content=b"a" * 1024**2).status_code == 200
+
+
+def test_space_failure_keeps_confirmed_chunk_resumable(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    from app.core.config import settings
+    from app.recording.import_uploads import CHUNK_BYTES
+
+    client = _client()
+    uid = client.post(ROOT, json={"title": "续传", "video_name": "a.mp4"}).json()["id"]
+    target = upload_path(get_import(uid), "video")
+    data = b"x" * CHUNK_BYTES
+    url = f"{ROOT}/{uid}/files/video?total={CHUNK_BYTES + 1}&modified=8&offset="
+    assert client.put(url + "0", content=data).status_code == 200
+    confirmed = get_import(uid).receipts["video"]
+    free = 7 * 1024**3 + 64 * 1024**2
+    monkeypatch.setattr(settings, "critical_disk_threshold_gb", 7.0)
+    _disk_free(monkeypatch, target.parent, lambda: free)
+    assert client.put(url + str(CHUNK_BYTES), content=b"z").status_code == 507
+    assert get_import(uid).receipts["video"] == confirmed
+    assert target.with_suffix(".mp4.part").read_bytes() == data
+    free += 1
+    assert client.put(url + str(CHUNK_BYTES), content=b"z").status_code == 200
+    assert target.read_bytes() == data + b"z"
+
+
+def test_split_checks_source_size_and_recording_reserve_before_publishing(
+    temp_db: None, monkeypatch: MonkeyPatch
+) -> None:
+    from app.core.config import settings
+    from tests.integration.test_recording_imports import _ready_import
+
+    uid = _ready_import(monkeypatch, comments=False)
+    target = upload_path(get_import(uid), "video")
+    monkeypatch.setattr(settings, "critical_disk_threshold_gb", 6.5)
+    free = int(6.5 * 1024**3) + target.stat().st_size + 256 * 1024**2 - 1
+    directory = target.parent / "segments"
+    pressure = False
+    _disk_free(monkeypatch, target.parent, lambda: 0 if pressure and directory.exists() else free)
+    with pytest.raises(OSError, match="空间"):
+        prepare_import(JobContext(uid, Event()), uid)
+    assert target.exists() and get_import(uid).session_id is None
+    assert not directory.exists()
+    free += 1
+    pressure = True
+    with pytest.raises(OSError, match="空间"):
+        prepare_import(JobContext(uid, Event()), uid)
+    assert target.exists() and get_import(uid).session_id is None
+    assert not list(directory.iterdir())
+    pressure = False
+    assert prepare_import(JobContext(uid, Event()), uid)["session_id"]
 
 
 def test_resumable_upload_recovers_durable_boundary_and_final_rename(temp_db: None) -> None:

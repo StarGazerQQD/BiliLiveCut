@@ -6,7 +6,6 @@ import csv
 import json
 import math
 import re
-import shutil
 import threading
 from collections.abc import Iterator
 from dataclasses import replace
@@ -29,7 +28,7 @@ from app.jobs.context import JobContext
 from app.pipeline.stage_result import make_pipeline_key, make_stage_key
 from app.recording.import_comments import COMMENT_SUFFIXES, MAX_EVENTS, CommentReport, preprocess_comments
 from app.recording.import_staging import ImportStage, discard_comments, release_stage, stage_comments
-from app.recording.import_uploads import verify_video
+from app.recording.import_uploads import require_import_space, verify_video
 from app.recording.session_storage import bind_new_storage
 
 VIDEO_SUFFIXES = {".mp4", ".mkv", ".flv", ".ts", ".mov", ".webm", ".m4v"}
@@ -141,6 +140,12 @@ def _probe_video(path: Path, context: JobContext) -> float:
 
 
 def _split_video(path: Path, directory: Path, context: JobContext, first: int = 0) -> list[tuple[Path, float, float]]:
+    def check_split() -> bool:
+        if context.cancelled():
+            return True
+        require_import_space(directory.parent, 0)
+        return False
+
     directory.mkdir(exist_ok=True)
     context.report(15, "正在按关键帧分段，长视频可能需要数分钟")
     run_cancellable(
@@ -188,8 +193,9 @@ def _split_video(path: Path, directory: Path, context: JobContext, first: int = 
         errors="replace",
         timeout=6 * 3600,
         check=True,
-        cancel_check=context.cancelled,
+        cancel_check=check_split,
     )
+    require_import_space(directory.parent, 0)
     segments: list[tuple[Path, float, float]] = []
     with (directory / "segments.csv").open(encoding="utf-8", newline="") as stream:
         for index, row in enumerate(csv.reader(stream), first):
@@ -237,12 +243,9 @@ def _inputs(record: ImportRecord, context: JobContext) -> tuple[list[tuple[Path,
 def _prepare_media(
     inputs: list[tuple[Path, float]], directory: Path, context: JobContext, *, hardlink: bool
 ) -> list[tuple[str, float, float, int]]:
+    if not hardlink:
+        require_import_space(directory.parent, sum(path.stat().st_size for path, _ in inputs), margin=256 * 1024**2)
     directory.mkdir(exist_ok=True)
-    if (
-        not hardlink
-        and shutil.disk_usage(directory.parent).free < sum(path.stat().st_size for path, _ in inputs) + 256 * 1024**2
-    ):
-        raise ValueError("磁盘空间不足，需要保留至少一份视频大小加 256 MiB 用于分段")
     prepared = []
     origin = 0.0
     for index, (video, seconds) in enumerate(inputs):
