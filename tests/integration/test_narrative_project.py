@@ -17,6 +17,7 @@ from sqlalchemy import URL
 from sqlmodel import Session, create_engine, select
 
 from app.clipping.narrative import NarrativeView, compile_timeline, read_draft
+from app.db.candidate_origin import is_chronicle_candidate
 from app.db.entities import (
     HighlightCandidate,
     HighlightEvent,
@@ -323,6 +324,20 @@ def test_old_candidate_and_duplicate_source_libraries_preserve_draft_identity(te
         assert client.put(path, params={"candidate": cid}, json=old).json()["draft"]["revision"] == 1
         assert client.get(path).json()["draft"]["ranges"] == []
     sources = []
+    with get_session() as db:
+        cut = read_draft(db, sid, cid)
+        for key, exclude in (("chronicle:new", {"owner"}), ("library:1:chronicle:old", {"owner", "session_id"})):
+            record = {"revision": cut.revision, "ranges": [r.model_dump(exclude=exclude) for r in cut.ranges]}
+            db.add(
+                HighlightCandidate(
+                    session_id=sid,
+                    dedup_hash=key,
+                    peak_ts=START,
+                    start_ts=START,
+                    end_ts=START + timedelta(seconds=2),
+                    features_json=json.dumps({"chronicle": record}),
+                )
+            )
     with closing(sqlite3.connect(tmp_path / "test.db")) as src:
         for name in ("library-a.db", "library-b.db"):
             with closing(sqlite3.connect(tmp_path / name)) as destination:
@@ -332,7 +347,15 @@ def test_old_candidate_and_duplicate_source_libraries_preserve_draft_identity(te
     engine = create_engine(URL.create("sqlite", database=str(rebuilt.database)))
     try:
         with Session(engine) as db:
-            candidates = db.exec(select(HighlightCandidate)).all()
+            synthetic = db.exec(select(HighlightCandidate).where(is_chronicle_candidate())).all()
+            assert len(synthetic) == 4
+            for item in synthetic:
+                source = json.loads(item.features_json or "{}")["chronicle"]["ranges"][0]
+                if item.dedup_hash.endswith(":old"):
+                    assert "session_id" not in source
+                else:
+                    assert source["session_id"] == item.session_id
+            candidates = db.exec(select(HighlightCandidate).where(~is_chronicle_candidate())).all()
             assert len(candidates) == 2
             for copy in candidates:
                 draft = read_draft(db, copy.session_id, copy.id)

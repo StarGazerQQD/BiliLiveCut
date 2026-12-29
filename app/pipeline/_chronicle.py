@@ -10,6 +10,7 @@ from uuid import uuid4
 from pydantic import JsonValue
 from sqlmodel import Session, select
 
+from app.analysis.editorial_samples import split_for
 from app.clipping._editor_formats import MediaInfo, inspect_media
 from app.clipping.core import _checked_render, _escape_filter_value, _font_option, _resolve_font, probe_concat_media
 from app.clipping.drafts import publication, register_variant, version_fingerprint
@@ -39,6 +40,7 @@ from app.db.entities import (
     LiveRoom,
     RecordingSession,
     RenderStatus,
+    ReviewStatus,
     SubtitleTemplate,
 )
 from app.db.session import get_session
@@ -55,7 +57,9 @@ def _load(db: Session, sid: int, candidate: int | None, revision: int) -> tuple[
         raise NarrativeError("请重新打开并核对已保存的草稿修订")
     view, paths = compile_timeline(db, sid, candidate, draft, include_markers=False)
     validate_sources(view, paths)
-    sources = {r.session_id for r in draft.ranges}
+    sources = {sid, *(r.session_id for r in draft.ranges)}
+    if len(sources) == 1 and split_for(db, sid) == "holdout":
+        raise NarrativeError("留出评测场次不能用于渲染编年史")
     authorized = set(
         db.exec(
             select(RecordingSession.id)
@@ -250,7 +254,7 @@ def _encode(
 
 
 def _save(
-    db: Session, ctx: JobContext, view: NarrativeView, file: Path, sha: str, info: tuple[float, int, int]
+    db: Session, ctx: JobContext, sid: int, view: NarrativeView, file: Path, sha: str, info: tuple[float, int, int]
 ) -> dict[str, JsonValue]:
     # 独立记录用户手选的首段和全序列来源，防止合集占用原审核候选的成片位置。
     first = view.draft.ranges[0]
@@ -258,10 +262,10 @@ def _save(
     end = start + timedelta(microseconds=first.end_us - first.start_us)
     details = {
         "revision": view.draft.revision,
-        "ranges": [r.model_dump(exclude={"owner", "session_id"}) for r in view.draft.ranges],
+        "ranges": [r.model_dump(exclude={"owner"}) for r in view.draft.ranges],
     }
     source = HighlightCandidate(
-        session_id=first.session_id,
+        session_id=sid,
         start_ts=start,
         end_ts=end,
         peak_ts=start,
@@ -274,8 +278,9 @@ def _save(
     db.flush()
     event = HighlightEvent(
         candidate_id=source.id,
-        session_id=first.session_id,
-        segment_id=view.pieces[0].segment_id,
+        session_id=sid,
+        segment_id=view.pieces[0].segment_id if first.session_id == sid else None,
+        review_status=ReviewStatus.IN_COLLECTION,
         raw_start_ts=start,
         raw_end_ts=end,
         review_by="manual",
@@ -331,7 +336,7 @@ def render_chronicle(ctx: JobContext, payload: dict[str, JsonValue]) -> dict[str
     if identity != payload["identity"]:
         raise NarrativeError("编年史来源已变化，请重新确认")
     media = inspect_media(view, paths)
-    root = session_clips_dir(view.draft.ranges[0].session_id)
+    root = session_clips_dir(sid)
     output = root / f"chronicle_{uuid4().hex}.mp4"
     with publication((output,)):
         info = _encode(ctx, view, media, output)
@@ -345,6 +350,6 @@ def render_chronicle(ctx: JobContext, payload: dict[str, JsonValue]) -> dict[str
             if _load(db, sid, cid, revision)[2] != identity:
                 raise NarrativeError("编年史来源已变化，请重新确认")
             ctx.check_cancelled()
-            result = _save(db, ctx, view, output, digest.hexdigest(), info)
+            result = _save(db, ctx, sid, view, output, digest.hexdigest(), info)
             ctx.complete(db, result)
     return result

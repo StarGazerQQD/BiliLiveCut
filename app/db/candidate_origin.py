@@ -1,0 +1,20 @@
+# ruff: noqa: D100
+from __future__ import annotations
+
+from sqlalchemy import ColumnElement, or_
+from sqlmodel import col
+
+from app.db.entities import HighlightCandidate
+
+_CHRONICLE = "chronicle:"
+
+
+def is_chronicle_key(key: str) -> bool:
+    """合库可多次添加 library:<编号>: 前缀，原有来源标记保持不变。"""
+    return key.startswith(_CHRONICLE) or (key.startswith("library:") and f":{_CHRONICLE}" in key)
+
+
+def is_chronicle_candidate() -> ColumnElement[bool]:
+    """按候选业务键筛选编年史，包含历史上仍标记为待审核的记录。"""
+    key = col(HighlightCandidate.dedup_hash)
+    return or_(key.op("GLOB")(f"{_CHRONICLE}*"), key.op("GLOB")(f"library:*:{_CHRONICLE}*"))

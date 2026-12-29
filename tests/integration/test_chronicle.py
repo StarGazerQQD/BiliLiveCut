@@ -13,18 +13,22 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
+from app.analysis.editorial_samples import assign
 from app.analysis.interaction_index import refresh
 from app.clipping.drafts import is_collection_clip
 from app.clipping.narrative import NarrativeError
-from app.core.paths import resolve_storage_path
+from app.core.paths import resolve_storage_path, session_clips_dir
+from app.db.candidate_origin import is_chronicle_candidate
 from app.db.entities import (
     ClipStatus,
     ClipVariant,
     Danmaku,
     FinalClip,
     HighlightCandidate,
+    HighlightEvent,
     LiveRoom,
     RawSegment,
+    ReviewStatus,
     Transcript,
     UploadTask,
 )
@@ -74,6 +78,36 @@ def test_editor_archive_respects_frames_markers_and_revision(temp_db: None, tmp_
             assert not any(name.endswith(".mp4") for name in archive.namelist())
 
 
+def test_cross_session_checks_host_room_and_rechecks_holdout_after_save(temp_db: None, tmp_path: Path) -> None:
+    room = _room()
+    host = _session(tmp_path, room, START, [], playable=True)
+    source = _session(tmp_path, room, START + timedelta(days=1), [], playable=True)
+    with get_session() as db:
+        other = LiveRoom(input_url="456", room_id=456, authorized=True)
+        db.add(other)
+        db.flush()
+        assert other.id
+        other_id = other.id
+        db.get_one(LiveRoom, room).authorized = True
+    foreign = _session(tmp_path, other_id, START, [], playable=True)
+    with _client() as client:
+        path = f"/sessions/{host}/narrative"
+        invalid = client.put(path, json={"revision": 0, "ranges": [_range(foreign, 0, 1, "跨房间")]})
+        assert invalid.status_code == 422 and "同一房间" in invalid.json()["detail"]
+        data = {"revision": 0, "ranges": [_range(source, 0, 1, "另一场")]}
+        assert client.put(path, json=data).status_code == 200
+        assert chronicle_identity(host, None, 1)
+        with get_session() as db:
+            assign(db, source, "holdout")
+        with pytest.raises(NarrativeError, match="留出"):
+            chronicle_identity(host, None, 1)
+        assert client.put(path, json={**data, "revision": 1}).status_code == 422
+        assert client.get(path + "/project?revision=1").status_code == 409
+        assert client.put(f"/sessions/{source}/narrative", json=data).status_code == 200
+        with pytest.raises(NarrativeError, match="留出"):
+            chronicle_identity(source, None, 1)
+
+
 def test_render_cross_session_rechecks_source_and_registers_for_review(temp_db: None, tmp_path: Path) -> None:
     from app.web.main import app
 
@@ -112,9 +146,14 @@ def test_render_cross_session_rechecks_source_and_registers_for_review(temp_db: 
             assert clip.id == result["clip_id"] and clip.status == ClipStatus.REVIEWING
             variant = db.exec(select(ClipVariant)).one()
             assert variant.id == result["variant_id"] and variant.file_path == clip.file_path
-            candidate = db.exec(select(HighlightCandidate)).one()
-            assert candidate.session_id == second and clip.candidate_id == candidate.id
-            assert len(json.loads(candidate.features_json or "{}")["chronicle"]["ranges"]) == 2
+            candidate = db.exec(select(HighlightCandidate).where(is_chronicle_candidate())).one()
+            assert candidate.session_id == first and clip.candidate_id == candidate.id
+            assert resolve_storage_path(clip.file_path).parent == session_clips_dir(first)
+            event = db.exec(select(HighlightEvent)).one()
+            assert event.session_id == first and event.segment_id is None
+            assert event.review_status == ReviewStatus.IN_COLLECTION
+            ranges = json.loads(candidate.features_json or "{}")["chronicle"]["ranges"]
+            assert [item["session_id"] for item in ranges] == [second, first]
             assert not db.exec(select(UploadTask)).all()
         assert client.get(f"/api/clips/{clip.id}/video", headers={"Range": "bytes=4-7"}).content == b"ftyp"
         assert client.post(f"/api/clips/{clip.id}/publish").status_code == 200

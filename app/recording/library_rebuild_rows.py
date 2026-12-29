@@ -14,6 +14,7 @@ from app.analysis.chapter_contracts import CHAPTERS, ChapterEdition
 from app.analysis.model_outputs import ModelOutput, output_prefix
 from app.clipping.narrative import NarrativeDraft, narrative_key
 from app.core.recording_storage import RecordingStorage
+from app.db.candidate_origin import is_chronicle_key
 from app.db.import_records import STAGED_SESSIONS
 from app.db.library_identity import LIBRARY_ID_KEY
 from app.db.schema import CURRENT_SCHEMA_VERSION
@@ -586,6 +587,14 @@ def import_library(
             if table == "highlight_candidates":
                 from app.clipping.approved_sources import ApprovalHistory, approval_key
 
+                if is_chronicle_key(original["dedup_hash"]) and row["features_json"]:
+                    features = json.loads(row["features_json"])
+                    chronicle = features.get("chronicle")
+                    # 旧版未保存来源编号，不能推测为发起场次。
+                    if chronicle and any("session_id" in item for item in chronicle["ranges"]):
+                        mapped = NarrativeDraft.model_validate(chronicle).remap(offsets)
+                        features["chronicle"] = mapped.model_dump(exclude_none=True)
+                        row["features_json"] = json.dumps(features, ensure_ascii=False)
                 saved = _setting(db, approval_key(old_id, original["dedup_hash"]))
                 if saved is not None:
                     ApprovalHistory.model_validate_json(saved)
