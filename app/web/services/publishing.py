@@ -38,8 +38,11 @@ from app.web.services.clips import ClipConflict
 
 
 def _check_pending_publication(db: Session, clip_id: int, task_ids: set[int]) -> None:
+    clip = db.get(FinalClip, clip_id)
     for job in iter_active_jobs_in_session(db):
         payload = job["payload"]
+        if job["type"] == "flash_publish" and clip is not None and payload.get("candidate_id") == clip.candidate_id:
+            raise ClipConflict("成片仍有闪切投稿作业，请等待作业结束")
         if (job["type"] == "clip_upload" and payload.get("clip_id") == clip_id) or (
             job["type"] == "upload_retry" and payload.get("upload_task_id") in task_ids
         ):

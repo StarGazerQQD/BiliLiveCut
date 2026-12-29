@@ -35,6 +35,7 @@ from app.db.entities import (
     Transcript,
 )
 from app.db.entities import SegmentStatus as OldStatus
+from app.db.job_store import active_flash_candidates
 from app.db.notifications import log_after_commit
 from app.db.session import get_session
 from app.pipeline.claiming import begin_task_write
@@ -259,7 +260,10 @@ def advance_candidate() -> None:
                 SegmentTask.stage == TaskStatus.CANDIDATE_CREATED, SegmentTask.id.in_(selected_ids)
             )
         ).all()
+        reserved = active_flash_candidates(db)
         for task in tasks:
+            if task.candidate_id in reserved:
+                continue
             cfg = room_cfg_from_task(task, db)
             auto_approve = bool(cfg.get("auto_approve", False))
             threshold = float(cfg.get("auto_approve_threshold", settings.highlight_auto_approve_threshold))
@@ -366,7 +370,10 @@ def advance_awaiting_review() -> None:
                 .where(classified.c.reason == "ready", classified.c.task_id.in_([row.task_id for row in ready]))
                 .order_by(classified.c.task_id)
             ).all()
+            reserved = active_flash_candidates(db)
             for task_id, candidate_id, event_id, score in current:
+                if candidate_id in reserved:
+                    continue
                 ok = approve_event_and_task(
                     task_id=task_id,
                     event_id=event_id,
@@ -403,7 +410,10 @@ def advance_approved() -> None:
     ):
         begin_task_write(db)
         tasks = db.exec(select(SegmentTask).where(eligible, SegmentTask.id.in_(ids))).all()
+        reserved = active_flash_candidates(db)
         for task in tasks:
+            if task.candidate_id in reserved:
+                continue
             waiting = task.stage == TaskStatus.APPROVED_WAITING_RENDER
             auto_render = not waiting and bool(room_cfg_from_task(task, db).get("auto_render", False))
 

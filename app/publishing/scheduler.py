@@ -173,15 +173,18 @@ def schedule(plan: PublishPlan, actor: str) -> list[int]:
             raise ScheduleConflict("预约时间必须在未来")
         if any(row.get("clip_id") in plan.clips for row in read_pending_entries()):
             raise ScheduleConflict("成片有待恢复的成功回执")
-        if any(
-            job["type"] == "clip_upload" and job["payload"].get("clip_id") in plan.clips
-            for job in iter_active_jobs_in_session(db)
-        ):
-            raise ScheduleConflict("成片已有上传作业")
+        flash_candidates = set()
+        for job in iter_active_jobs_in_session(db):
+            if job["type"] == "clip_upload" and job["payload"].get("clip_id") in plan.clips:
+                raise ScheduleConflict("成片已有上传作业")
+            if job["type"] == "flash_publish":
+                flash_candidates.add(job["payload"]["candidate_id"])
         for cid, slot in zip(plan.clips, plan.times, strict=True):
             clip = db.get(FinalClip, cid)
             if not clip or clip.status == ClipStatus.REJECTED:
                 raise ScheduleConflict("成片已被拒绝或删除")
+            if clip.candidate_id in flash_candidates:
+                raise ScheduleConflict("成片仍有闪切投稿作业，请等待作业结束")
             decision = _decision(db, clip)
             previous = {t.uploader: t for t in db.exec(select(UploadTask).where(UploadTask.clip_id == cid))}
             retry_other_platform = (

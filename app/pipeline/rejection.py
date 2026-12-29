@@ -21,12 +21,16 @@ from app.db.entities import (
     UploadStatus,
     UploadTask,
 )
+from app.db.job_store import active_flash
+from app.jobs.contracts import JobAttempt
 from app.pipeline.stage_result import request_cancellation
 from app.publishing.state_machine import UNCERTAIN_UPLOAD_STATUSES
 
 
-def publication_protected(db: Session, clip: FinalClip) -> bool:
+def publication_protected(db: Session, clip: FinalClip, *, flash_attempt: JobAttempt | None = None) -> bool:
     """发布中、已有回执或平台结果未核实的成片不能重复投稿或拒绝。"""
+    if active_flash(db, clip.candidate_id, own_attempt=flash_attempt):
+        return True
     active = db.exec(
         select(SegmentTask.id).where(SegmentTask.clip_id == clip.id, SegmentTask.stage == TaskStatus.PUBLISHING)
     ).first()

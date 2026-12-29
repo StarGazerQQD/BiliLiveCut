@@ -34,6 +34,7 @@ from app.db.entities import (
     UploadStatus,
     UploadTask,
 )
+from app.db.job_store import active_flash
 from app.db.session import get_session
 from app.jobs.contracts import JobAttempt
 from app.pipeline.lease import TaskLease, approved_task_candidate, still_owns_lease
@@ -224,6 +225,8 @@ def prepare_upload_attempt(
         if upload_task is None:
             return {"error": "上传任务不存在", "permanent": True}
         clip_id = upload_task.clip_id
+        if clip is not None and active_flash(db, clip.candidate_id, own_attempt=job_attempt):
+            return {"error": "成片仍有闪切投稿作业，请等待作业结束", "permanent": False}
         if scheduled and (
             upload_task.status != "scheduled"
             or upload_task.remote_id

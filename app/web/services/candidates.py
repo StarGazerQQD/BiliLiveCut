@@ -122,7 +122,8 @@ def approve_candidate_sync(
         shutdown_event,
     )
     from app.core.process_control import ProcessCancelledError, ProcessShutdownError
-    from app.db.entities import HighlightEvent, SegmentTask
+    from app.db import job_store
+    from app.db.entities import FinalClip, HighlightEvent, SegmentTask
     from app.db.entities import TaskStatus as _Ts
     from app.jobs.contracts import JobCancelled
     from app.pipeline.approval import approve_event_and_task, render_approval_error
@@ -134,6 +135,7 @@ def approve_candidate_sync(
     from app.pipeline.scheduler import settle_cancellation
     from app.pipeline.stage_result import enqueue_next, mark_completed, mark_failed, request_cancellation
     from app.pipeline.stale_recovery import resume_stage
+    from app.web.services.review_workflow import has_flash_review
 
     claimed_task_id: int | None = None
     claimed_lease_token: str | None = None
@@ -151,9 +153,9 @@ def approve_candidate_sync(
     ):
         begin_task_write(db)
         if job_context is not None:
-            from app.db.job_store import check_approval_target
-
-            check_approval_target(db, job_context.token, candidate_id)
+            job_store.check_approval_target(db, job_context.token, candidate_id)
+        if flash is None and job_store.active_flash(db, candidate_id):
+            raise RuntimeError("候选仍有闪切作业，不能同时出片")
         # 查找关联 task 和 event
         task = db.exec(
             select(SegmentTask)
@@ -181,13 +183,18 @@ def approve_candidate_sync(
             raise RuntimeError("任务正在执行或取消中，不能重复人工出片")
         if flash is not None:
             start_ts, end_ts = flash.prepare(db, event, task, reviewed_by)
+        elif job_store.has_confirmed_flash(db, candidate_id) or (
+            has_flash_review(event, db.get_one(HighlightCandidate, candidate_id))
+            and db.exec(select(FinalClip.id).where(FinalClip.candidate_id == candidate_id)).first() is not None
+        ):
+            raise RuntimeError("闪切已生成成片，请查看已有成片或明确选择重新剪辑")
         elif event.review_status == ReviewStatus.PENDING and event.review_by == "auto":
             from app.clipping.approved_sources import has_approval_history
 
             # 旧出片作业可能晚于调度器的退回决定执行，不能代替用户重新审核。
             if has_approval_history(db, db.get_one(HighlightCandidate, candidate_id)):
                 raise RuntimeError("自动批准已退回待审，需要人工复核")
-        already_approved = event.review_status in ReviewStatus.POSITIVE
+        already_approved = flash is None and event.review_status in ReviewStatus.POSITIVE
         reuse_auto = (
             already_approved
             and event.review_by == "auto"

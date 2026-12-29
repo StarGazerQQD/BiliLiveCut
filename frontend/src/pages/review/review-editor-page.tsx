@@ -258,7 +258,7 @@ function ReviewEditor() {
                   </ConfirmButton>
                 ) : (
                   <p className="text-sm">
-                    仅管理员可在直播期间提交尚未审核的高分候选。请核对快报和上传开关、审核及草稿状态。
+                    当前仅可预览。管理员可在直播期间确认待审或自动批准的高分候选。已进入渲染队列或已有成片时，请查看作业和投稿记录。
                   </p>
                 )}
                 <p className="text-sm text-muted-foreground">

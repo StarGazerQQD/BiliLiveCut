@@ -578,11 +578,14 @@ def process_upload_task(
         payload = {"id": clip.id, "file_path": clip.file_path, "title": clip.title, "description": clip.description}
         manual = task.uploader == "manual"
     if manual:
+        from app.db.job_store import active_flash
         from app.pipeline.workers.publish import _atomic_claim_upload_task
 
         # 本地清单写入很短且可幂等重做；同事务领取和完成，进程退出自动回滚。
         with get_session() as db:
             begin_publish_write_transaction(db)
+            if active_flash(db, clip.candidate_id, own_attempt=job_attempt):
+                raise ValueError("成片仍有闪切投稿作业，请等待作业结束")
             claimed = _atomic_claim_upload_task(db, task_id, f"manual-{uuid4().hex}", retry_generation=retry_generation)
             current = db.get(UploadTask, task_id)
             assert current is not None

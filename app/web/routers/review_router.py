@@ -26,7 +26,7 @@ from app.clipping._preview import preview_path as _review_preview_path  # noqa: 
 from app.clipping.drafts import is_collection_clip
 from app.core.execution import run_sync
 from app.core.media_usage import media_reference_scope
-from app.db.job_store import require_candidate_identity
+from app.db.job_store import active_flash, has_confirmed_flash, require_candidate_identity
 from app.web.contracts import (
     ReviewAuditResponse,
     ReviewDetailResponse,
@@ -1008,6 +1008,10 @@ def _submit_review_sync(
 
         event = _require_event(db, c)
         require_edit_claim(event, actor, role)
+        if active_flash(db, candidate_id):
+            raise HTTPException(409, "候选仍有闪切作业，请等待作业结束")
+        if decision == ReviewStatus.APPROVED_SOLO and has_confirmed_flash(db, candidate_id):
+            raise HTTPException(409, "闪切已生成成片，请查看已有成片或明确选择重新剪辑")
         task = _latest_task(db, candidate_id)
         if expected_triage is not None:
             if role != "admin" or decision != ReviewStatus.REJECTED:
