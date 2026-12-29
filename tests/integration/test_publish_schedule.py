@@ -52,6 +52,15 @@ def _clip(media: Path, monkeypatch: MonkeyPatch) -> int:
         return clip.id
 
 
+@pytest.mark.parametrize("time", ["9999-12-31T23:59:00-05:00", "9999-12-31T23:45:00Z", "0001-01-01T00:00:00+08:00"])
+def test_schedule_rejects_unrepresentable_utc_windows(review_client: TestClient, time: str) -> None:
+    body = {"clips": [1], "targets": ["biliup"], "times": [time], "confirm": True}
+    response = review_client.post(PATH, auth=ADMIN, json=body)
+    assert response.status_code == 422
+    with get_session() as db:
+        assert db.exec(select(UploadTask)).first() is None
+
+
 def test_admin_schedule_cannot_send_early_or_after_cancel_or_revocation(
     review_client: TestClient, pcm_wav: Path, monkeypatch: MonkeyPatch
 ) -> None:

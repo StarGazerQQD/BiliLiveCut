@@ -6,6 +6,7 @@ import { ConfirmButton } from "@/components/workbench";
 type Clip = Schemas["ClipItem"];
 type Slot = { id: number; at: string };
 const timeError = "请按先后顺序设置未来时刻，每条至少相隔一分钟。";
+const windowLimit = Date.UTC(10000, 0, 1) - 15 * 60000;
 
 function localMinute(d: Date) {
   if (!Number.isFinite(d.getTime()) || d.getFullYear() > 9999) return "";
@@ -52,6 +53,7 @@ function validSlots(slots: Slot[], now: number) {
     const date = new Date(at);
     return (
       date.getTime() > now &&
+      date.getTime() < windowLimit &&
       localMinute(date) === at &&
       (!i || date.getTime() - new Date(slots[i - 1].at).getTime() >= 60000)
     );
@@ -110,6 +112,7 @@ export function PublishSchedule({ refresh }: { refresh: () => void }) {
     }
   }
   const valid = validSlots(slots, now);
+  const displayed = slots.map(({ at }) => new Date(at));
   return (
     <details className="rounded-lg border p-4">
       <summary className="cursor-pointer font-medium">错峰投稿</summary>
@@ -198,13 +201,13 @@ export function PublishSchedule({ refresh }: { refresh: () => void }) {
             " · " +
             slots
               .map(
-                (s) =>
+                (s, index) =>
                   "#" +
                   s.id +
                   " " +
                   s.at.replace("T", " ") +
                   " " +
-                  utcOffset(new Date(s.at)),
+                  utcOffset(displayed[index]),
               )
               .join("，")
           }
@@ -214,13 +217,21 @@ export function PublishSchedule({ refresh }: { refresh: () => void }) {
               setNow(current);
               throw new Error(timeError);
             }
+            if (
+              slots.some(
+                (s, i) => new Date(s.at).getTime() !== displayed[i].getTime(),
+              )
+            ) {
+              setNow(current);
+              throw new Error("本地时区已改变，请核对新的预约时刻后再次确认。");
+            }
             const result = await send<number[]>(
               "/api/uploads/schedule",
               "POST",
               {
                 clips: slots.map((s) => s.id),
                 targets,
-                times: slots.map((s) => new Date(s.at).toISOString()),
+                times: displayed.map((date) => date.toISOString()),
                 confirm: true,
               },
             );

@@ -40,6 +40,8 @@ from app.publishing.journal import read_pending_entries
 from app.publishing.state_machine import BLOCKING_ATTEMPT_STATUSES, begin_publish_write_transaction, released_schedule
 from app.publishing.uploader import BiliupUploader, precheck_clip
 
+_SCHEDULE_WINDOW = timedelta(minutes=15)
+
 
 class ScheduleConflict(ValueError):
     """当前成片不能接受预约或旧授权失效。"""
@@ -59,10 +61,17 @@ class PublishPlan(BaseModel):
         """批次内不重复，错峰时间严格递增。"""
         if len(set(self.clips)) != len(self.clips) or len(set(self.targets)) != len(self.targets):
             raise ValueError("成片和平台不能重复")
+        try:
+            times = [slot.astimezone(UTC) for slot in self.times]
+        except OverflowError as exc:
+            raise ValueError("预约时间超出 UTC 日期范围") from exc
+        if any(slot > datetime.max.replace(tzinfo=UTC) - _SCHEDULE_WINDOW for slot in times):
+            raise ValueError("预约时间须能容纳完整的十五分钟执行窗口")
         if len(self.times) != len(self.clips) or any(
-            b - a < timedelta(minutes=1) for a, b in zip(self.times, self.times[1:], strict=False)
+            b - a < timedelta(minutes=1) for a, b in zip(times, times[1:], strict=False)
         ):
             raise ValueError("每个成片需要独立时间，按时间升序至少相隔一分钟")
+        self.times = times
         return self
 
 
@@ -261,7 +270,7 @@ def cancel(task_id: int) -> None:
 
 def _waiting_for_quota(precheck: str | None, scheduled_at: datetime, now: datetime) -> bool:
     # 限流等待不能延长原授权。过期项仍需领取，登记失败后才允许重新排班。
-    if not precheck or now >= scheduled_at.replace(tzinfo=UTC) + timedelta(minutes=15):
+    if not precheck or now >= scheduled_at.replace(tzinfo=UTC) + _SCHEDULE_WINDOW:
         return False
     try:
         data = json.loads(precheck)
@@ -294,7 +303,7 @@ def next_due() -> int | None:
             .where(
                 UploadTask.status == "scheduled",
                 UploadTask.scheduled_at <= now,
-                (~blocked) | (UploadTask.scheduled_at <= now - timedelta(minutes=15)),
+                (~blocked) | (UploadTask.scheduled_at <= now - _SCHEDULE_WINDOW),
             )
             .order_by(UploadTask.scheduled_at, UploadTask.id)
             .execution_options(yield_per=64)
@@ -313,7 +322,7 @@ def check_schedule(db: Session, task: UploadTask, clip: FinalClip, fingerprint: 
         or not task.scheduled_at
         or not task.scheduled_at.replace(tzinfo=UTC)
         <= utcnow()
-        < task.scheduled_at.replace(tzinfo=UTC) + timedelta(minutes=15)
+        < task.scheduled_at.replace(tzinfo=UTC) + _SCHEDULE_WINDOW
     ):
         raise ScheduleConflict("预约未到期或已错过十五分钟执行窗口")
     auth = Authorization.model_validate_json(row.value)
@@ -369,7 +378,7 @@ def dispatch_due(task_id: int) -> None:
                     result = execute_remote_upload(token, scheduled_uploader=uploader)
                     commit_publish_result(token, prepared["publish_generation"], result)
                     return
-                if not prepared.get("permanent") and utcnow() < auth.at + timedelta(minutes=15):
+                if not prepared.get("permanent") and utcnow() < auth.at.astimezone(UTC) + _SCHEDULE_WINDOW:
                     return
                 reason = (
                     "达到投稿频率上限，已错过十五分钟预约窗口，请重新安排"

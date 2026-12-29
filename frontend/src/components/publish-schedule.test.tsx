@@ -5,6 +5,7 @@ import { PublishSchedule } from "./publish-schedule";
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
 
@@ -84,6 +85,27 @@ it("allows a one-minute gap and blocks duplicate or empty slots", async () => {
   fireEvent.change(slot(2), { target: { value: slot(4).value } });
   expect(screen.getByText("确认排班")).toBeDisabled();
   fireEvent.change(slot(2), { target: { value: "" } });
+  expect(screen.getByText("确认排班")).toBeDisabled();
+});
+
+it("does not submit a different instant after changing time zones", async () => {
+  vi.stubEnv("TZ", "America/New_York");
+  const { user, fetch } = await openSchedule();
+  fireEvent.change(slot(4), { target: { value: "2084-01-15T17:59" } });
+  await user.click(screen.getByText("确认排班"));
+  expect(await screen.findByRole("alertdialog")).toHaveTextContent("UTC-05:00");
+  vi.stubEnv("TZ", "Asia/Kathmandu");
+  await user.click(screen.getByText("确认操作"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("时区");
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the entire appointment window within supported UTC dates", async () => {
+  vi.stubEnv("TZ", "Etc/UTC");
+  await openSchedule();
+  fireEvent.change(slot(4), { target: { value: "9999-12-31T23:44" } });
+  expect(screen.getByText("确认排班")).toBeEnabled();
+  fireEvent.change(slot(4), { target: { value: "9999-12-31T23:45" } });
   expect(screen.getByText("确认排班")).toBeDisabled();
 });
 
