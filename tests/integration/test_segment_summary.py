@@ -341,6 +341,60 @@ def test_late_release_cannot_revoke_a_committed_success(service: list[dict[str, 
     assert summaries.claim_pending_segment_summary() is None and len(service) == 1
 
 
+@pytest.mark.parametrize("force", [False, True])
+def test_compensation_does_not_overwrite_a_claim_made_during_scan(
+    service: list[dict[str, object]], force: bool
+) -> None:
+    from sqlalchemy import event
+    from sqlalchemy.engine import Connection, ExecutionContext
+
+    from app.db import session as database
+    from app.db.entities import SegmentTask, TaskStatus
+
+    sid, ids = seed([None, "后段内容。"])
+    assert summaries.claim_pending_segment_summary() is None
+    key = f"segment_summary_queue:v1:{sid}"
+    with get_session() as db:
+        before = json.loads(db.get_one(AppSetting, key).value)
+        assert before["status"] == "waiting_source"
+        db.add(SegmentTask(segment_id=ids[0], session_id=sid, stage=TaskStatus.FAILED))
+
+    triggered = False
+    claim: summaries.SegmentSummaryClaim | None = None
+
+    def claim_from_other_connection(
+        connection: Connection,
+        cursor: object,
+        statement: str,
+        parameters: object,
+        context: ExecutionContext,
+        executemany: bool,
+    ) -> None:
+        nonlocal triggered, claim
+        if triggered or not statement.startswith("SELECT") or f"segment_summary_step:v1:{sid}:" not in str(parameters):
+            return
+        triggered = True
+        with get_session() as other:
+            assert other.connection() is not connection
+            summaries.request_segment_summary(other, sid, force=force)
+        claim = summaries.claim_pending_segment_summary()
+
+    event.listen(database.engine, "after_cursor_execute", claim_from_other_connection)
+    try:
+        assert summaries.compensate_segment_summaries(limit=1) == key
+    finally:
+        event.remove(database.engine, "after_cursor_execute", claim_from_other_connection)
+    assert claim is not None and claim.step.segment_id == ids[1]
+    assert (claim.step.generation != before["generation"]) is force
+    with get_session() as db:
+        queue = json.loads(db.get_one(AppSetting, key).value)
+        assert queue["generation"] == claim.step.generation
+        assert queue["status"] == "running"
+    assert summaries.execute_segment_summary_claim(claim)
+    assert summaries.claim_pending_segment_summary() is None
+    assert len(service) == 1
+
+
 def test_terminal_predecessor_gap_wakes_waiting_queue_without_a_transcript(service: list[dict[str, object]]) -> None:
     from app.db.entities import SegmentTask, TaskStatus
     from app.web.services.source_replay import replay
