@@ -243,6 +243,8 @@ def test_only_persisted_manual_request_authorizes_failed_refinement_retry(
     with get_session() as db:
         transcript = db.exec(select(Transcript).where(Transcript.segment_id == segment_id)).one()
         session_id = db.get(RawSegment, segment_id).session_id
+        recording = db.get_one(RecordingSession, session_id)
+        db.get_one(LiveRoom, recording.room_id).auto_analyze = True
         raw = transcript.final_text
         db.add(SegmentTask(segment_id=segment_id, session_id=session_id, stage=TaskStatus.COMPLETED))
     draft = compute_refinement(raw, target=f"segment:{segment_id}")

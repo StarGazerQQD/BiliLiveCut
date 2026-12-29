@@ -150,7 +150,7 @@ def request_session_reanalysis(
     """持久化场次重分析请求，等待当前尾段流水线稳定后执行。
 
     同一场次的重复请求会合并；只要任一请求要求重新转写，最终请求就保留该要求。
-    纯录制场次仅接受明确的人工请求，其他场次可按房间配置或已有任务自动触发。
+    自动请求遵循本场录制策略和房间设置，已有任务不授予新的重分析权限。
     """
     from app.db.entities import LiveRoom, RecordingSession
 
@@ -164,13 +164,10 @@ def request_session_reanalysis(
             raise ValueError(f"录制会话不存在: session_id={session_id}")
         if db.exec(select(RawSegment.id).where(RawSegment.session_id == session_id).limit(1)).first() is None:
             return False
-        has_tasks = db.exec(select(SegmentTask.id).where(SegmentTask.session_id == session_id).limit(1)).first()
-        room = db.get(LiveRoom, recording.room_id)
-        if not explicit and has_tasks is not None and pipeline_disabled(db, session_id):
-            return False
-        if not explicit and has_tasks is None:
+        if not explicit:
             from app.recording.intents import session_automation
 
+            room = db.get(LiveRoom, recording.room_id)
             if room is None or not session_automation(db, session_id, room)[0]:
                 return False
 
