@@ -68,14 +68,14 @@ class SourceSection:
         assert self.segment.start_ts is not None and self.segment.end_ts is not None
         return round(datetime_epoch(self.segment.end_ts) - datetime_epoch(self.segment.start_ts), 6)
 
-    def can_join(self, following: SourceSection) -> bool:
-        """核对两份完整原片的物理切换点与录制时钟。"""
+    def can_join(self, following: SourceSection, *, max_gap_s: float = 0) -> bool:
+        """核对完整原片切换点。默认要求时钟严格连续，始终拒绝重叠。"""
         assert self.segment.start_ts is not None and following.segment.start_ts is not None
+        end = datetime_epoch(self.segment.start_ts + timedelta(seconds=self.end_s))
         return (
             self.end_s == round(self.file_duration, 6)
             and following.start_s == 0
-            and datetime_epoch(self.segment.start_ts + timedelta(seconds=self.end_s))
-            == datetime_epoch(following.segment.start_ts)
+            and 0 <= round(datetime_epoch(following.segment.start_ts) - end, 6) <= max_gap_s
         )
 
 

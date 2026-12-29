@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from app.analysis._singing import SingingEvidence
+from app.analysis._singing import SingingEvidence, Song
 from app.analysis.audio import analyze_audio
 from app.core.config import settings
 from app.core.paths import raw_dir, session_clips_dir
@@ -19,7 +19,15 @@ from app.db.entities import Danmaku, LiveRoom, RawSegment, RecordingSession, Ses
 from app.db.session import get_session
 from app.jobs.context import JobContext
 from app.jobs.contracts import JobCancelled, validate_payload
-from app.pipeline._singing import _comments, _Inputs, _song_inputs, _sources, _text_identity, run_singing_export
+from app.pipeline._singing import (
+    _comments,
+    _Inputs,
+    _song_inputs,
+    _song_sections,
+    _sources,
+    _text_identity,
+    run_singing_export,
+)
 from app.recording.source_location import SourceSection
 
 
@@ -53,7 +61,7 @@ def _fixture_video(path: Path, seconds: int, dim: str, sound: bool = True, *, pa
     )
 
 
-def _setup(*, packet_gap: bool = False) -> int:
+def _setup(*, packet_gap: bool = False, boundary_ms: int = 0) -> int:
     t = datetime(2026, 1, 1, tzinfo=UTC)
     with get_session() as db:
         room = LiveRoom(room_id=12345, input_url="12345", authorized=True)
@@ -67,7 +75,7 @@ def _setup(*, packet_gap: bool = False) -> int:
         sid = session.id
         assert sid is not None
         db.add(Danmaku(session_id=sid, room_id=12345, ts=t + timedelta(seconds=70), content="《海边》"))
-    for index, (offset, seconds, dim) in enumerate([(0, 25, "128x72"), (25, 70, "96x72")]):
+    for index, (offset, seconds, dim) in enumerate([(0, 25, "128x72"), (25 + boundary_ms / 1000, 70, "96x72")]):
         path = raw_dir() / f"song-{index}.mp4"
         _fixture_video(path, seconds, dim, packet_gap=packet_gap and index == 0)
         with get_session() as db:
@@ -147,6 +155,30 @@ def test_singing_job_exports_contiguous_sources_and_keeps_last_success(temp_db: 
         assert _run(client, url)["status"] == "failed"
         assert client.get(url).json() == result
         assert len(list(session_clips_dir(sid).glob("singing-*"))) == 1
+
+
+@pytest.mark.parametrize(("boundary_ms", "titles"), [(1, ["月光", "海边"]), (2, ["海边"]), (-100, ["海边"])])
+def test_singing_joins_only_clock_rounding_and_preserves_other_songs(
+    temp_db: None, boundary_ms: int, titles: list[str]
+) -> None:
+    from app.web.main import app
+
+    sid = _setup(boundary_ms=boundary_ms)
+    with get_session() as db:
+        media = _sources(db, sid)
+    song = Song(4, 43, "月光", "报幕", "音乐候选")
+    if boundary_ms == 1:
+        first, second = _song_sections(media, song)
+        assert not first.can_join(second)
+        assert second.segment.id is not None
+        media.reconnect_ids.add(second.segment.id)
+    with pytest.raises(ValueError, match="重连或重叠"):
+        _song_sections(media, song)
+    url = f"/api/sessions/{sid}/singing-stream"
+    with TestClient(app) as client:
+        result = _run(client, url)
+        assert result["status"] == "succeeded", result.get("error")
+        assert [track["title"] for track in client.get(url).json()["tracks"]] == titles
 
 
 def test_singing_fills_timestamp_gap_in_place_and_writes_16_bit_flac(temp_db: None) -> None:

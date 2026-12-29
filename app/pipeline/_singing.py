@@ -8,6 +8,7 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 from typing import Literal
 
@@ -30,7 +31,9 @@ from app.pipeline.collection import _collection_inputs
 from app.pipeline.render_checkpoint import file_stamp
 from app.recording.imports import _INPUT_FORMATS, _probe_video
 from app.recording.registered_media import registered_media
-from app.recording.source_location import SessionMedia, SourceSection, can_concat_sections, message_clocks, session_maps
+from app.recording.source_location import SessionMedia, SourceSection, message_clocks, session_maps
+
+_CLOCK_GAP_S = 0.001
 
 
 def _comments(db: Session, media: SessionMedia) -> list[tuple[float, str]]:
@@ -109,8 +112,6 @@ def _detect(
         context.report(3 + i * 38 // len(media.intervals), f"分析歌回分段 {i + 1}/{len(media.intervals)}")
         assert seg.id is not None
         left, right = round(lo - media.origin, 6), round(hi - media.origin, 6)
-        if groups and left < groups[-1].last:
-            raise ValueError("原片时间重叠，无法唯一定位歌曲")
         with get_session() as db:
             row = db.exec(select(Transcript).where(Transcript.segment_id == seg.id)).first()
             inputs.texts[seg.id] = _text_identity(row)
@@ -120,7 +121,7 @@ def _detect(
                 continue
             path = registered_media(db, seg)
         section = SourceSection(seg, 0, round(hi - lo, 6))
-        if previous is None or not previous.can_join(section) or seg.id in media.reconnect_ids:
+        if previous is None or not previous.can_join(section, max_gap_s=_CLOCK_GAP_S) or seg.id in media.reconnect_ids:
             groups.append(SingingEvidence(left, right))
         previous = section
         group = groups[-1]
@@ -147,8 +148,28 @@ def _render(args: list[str], context: JobContext) -> None:
     )
 
 
+def _song_sections(media: SessionMedia, song: Song) -> list[SourceSection]:
+    start = datetime.fromtimestamp(media.origin + song.start, UTC)
+    end = datetime.fromtimestamp(media.origin + song.end, UTC)
+    location = media.locate("singing", start, end, time_basis="session", allow_media=False)
+    # 仅允许两段已定位原片之间的毫秒级舍入差，首尾和来源歧义仍须拒绝。
+    for i, span in enumerate(location.spans):
+        if span.status == "located" and not (i and span.reconnect):
+            continue
+        if (
+            span.status == "gap"
+            and 0 < i < len(location.spans) - 1
+            and span.session_start_s is not None
+            and span.session_end_s is not None
+            and round(span.session_end_s - span.session_start_s, 6) <= _CLOCK_GAP_S
+        ):
+            continue
+        raise ValueError("单曲跨越未登记、重连或重叠的原片")
+    return media.sections(location)
+
+
 def _song_inputs(sections: list[SourceSection], sources: _Inputs, cancel: Callable[[], bool]) -> list[str]:
-    if not sections or not can_concat_sections(sections):
+    if not sections or not all(a.can_join(b, max_gap_s=_CLOCK_GAP_S) for a, b in pairwise(sections)):
         raise ValueError("单曲原片无法连续拼接")
     budget = current_budget()
     args = ffmpeg_filter_args(budget)
@@ -259,14 +280,10 @@ def _export(
     videos = []
     for i, song in enumerate(songs, 1):
         context.report(42 + (i - 1) * 42 // len(songs), f"导出单曲 {i}/{len(songs)}")
-        start = datetime.fromtimestamp(media.origin + song.start, UTC)
-        end = datetime.fromtimestamp(media.origin + song.end, UTC)
-        location = media.locate("singing", start, end, time_basis="session", allow_media=False)
-        if location.status != "located":
-            raise ValueError("单曲跨越未登记或重叠的原片")
+        sections = _song_sections(media, song)
         video = folder / f"{i}.mp4"
         flac = folder / f"{i}.flac"
-        args = _song_inputs(media.sections(location), inputs, context.cancelled)
+        args = _song_inputs(sections, inputs, context.cancelled)
         _render(
             [
                 *args,
