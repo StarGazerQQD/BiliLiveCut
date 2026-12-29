@@ -11,6 +11,7 @@ from app.analysis.editorial_evidence import hotspot_source_segment
 from app.analysis.editorial_samples import split_for
 from app.analysis.reanalysis_targets import ReanalysisTarget, target_fingerprint, target_protection
 from app.analysis.scoring_config import get_scoring_config
+from app.db.candidate_origin import is_chronicle_candidate
 from app.db.entities import (
     CandidateStatus,
     HighlightCandidate,
@@ -145,6 +146,7 @@ def suggestions(db: Session, room_id: int) -> list[str]:
         .where(
             RecordingSession.room_id == room_id,
             HighlightEvent.session_id == RecordingSession.id,
+            ~is_chronicle_candidate(),
             HighlightEvent.review_by != "auto",
         )
         .order_by(HighlightEvent.updated_at.desc(), HighlightEvent.id.desc())

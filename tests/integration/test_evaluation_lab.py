@@ -47,6 +47,24 @@ def test_lab_freezes_only_human_labels_and_never_applies_experiments(
     state = response.json()
     version = state["versions"][0]
     assert version["positive"] == version["replayable"] == 1
+    with get_session() as db:
+        synthetic = HighlightCandidate(
+            session_id=candidate.session_id,
+            peak_ts=candidate.peak_ts,
+            start_ts=candidate.start_ts,
+            end_ts=candidate.end_ts,
+            dedup_hash="library:1:chronicle:manual",
+        )
+        db.add(synthetic)
+        db.flush()
+        db.add(
+            HighlightEvent(
+                candidate_id=synthetic.id,
+                session_id=candidate.session_id,
+                review_by="manual",
+                review_status=ReviewStatus.IN_COLLECTION,
+            )
+        )
     assert review_client.post(path, auth=ADMIN).json()["versions"] == [version]
     assert "excerpts" not in response.text and "api_key" not in response.text
     compare = {

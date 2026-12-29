@@ -12,6 +12,7 @@ from loguru import logger
 from sqlmodel import col, select
 
 from app.core.media_usage import media_reference_scope
+from app.db.candidate_origin import is_chronicle_candidate, is_chronicle_key
 from app.db.entities import (
     CandidateStatus,
     HighlightCandidate,
@@ -45,6 +46,8 @@ def set_candidate_status(
         cand = db.get(HighlightCandidate, candidate_id)
         if cand is None:
             raise ValueError(f"候选不存在: id={candidate_id}")
+        if is_chronicle_key(cand.dedup_hash):
+            raise CandidateInUseError("编年史请在成片页审核")
         session_id = cand.session_id
         if status == CandidateStatus.REJECTED:
             from app.pipeline.rejection import reject_candidate_and_outputs
@@ -172,6 +175,8 @@ def approve_candidate_sync(
 
         if event is None:
             raise ValueError(f"候选数据不完整：缺少审核事件 candidate_id={candidate_id}")
+        if is_chronicle_key(db.get_one(HighlightCandidate, candidate_id).dedup_hash):
+            raise ValueError("编年史不能按首段独立出片")
         if task is not None and task.stage in {
             _Ts.TRANSCRIBING,
             _Ts.ANALYZING,
@@ -421,6 +426,7 @@ def list_candidates(limit: int = 50, status: str | None = None) -> list[dict[str
         stmt = (
             select(HighlightCandidate, HighlightEvent.review_status)
             .outerjoin(HighlightEvent, col(HighlightEvent.candidate_id) == col(HighlightCandidate.id))
+            .where(~is_chronicle_candidate())
             .order_by(col(HighlightCandidate.highlight_score).desc(), col(HighlightCandidate.id).desc())
         )
         if status:

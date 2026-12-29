@@ -8,6 +8,7 @@ from loguru import logger
 from sqlmodel import Session, select
 
 from app.clipping.drafts import is_collection_clip
+from app.db.candidate_origin import is_chronicle_key
 from app.db.entities import (
     CandidateStatus,
     ClipStatus,
@@ -82,6 +83,8 @@ def reject_candidate_and_outputs(
     candidate = db.get(HighlightCandidate, candidate_id)
     if candidate is None:
         raise ValueError(f"候选不存在: id={candidate_id}")
+    if is_chronicle_key(candidate.dedup_hash):
+        raise ValueError("编年史请在成片页驳回")
     event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate_id)).first()
     if event is None:
         raise ValueError(f"候选数据不完整：缺少审核事件 candidate_id={candidate_id}")

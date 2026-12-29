@@ -19,6 +19,7 @@ from app.analysis.editorial_samples import split_for
 from app.analysis.highlight import weighted_rule_score
 from app.analysis.knowledge import MissingKnowledgeScope, scope_for
 from app.analysis.scoring_config import ScoringOptions, get_scoring_config
+from app.db.candidate_origin import is_chronicle_candidate, is_chronicle_event
 from app.db.entities import (
     AppSetting,
     HighlightCandidate,
@@ -179,11 +180,15 @@ def _benchmark(db: Session, sid: int) -> Benchmark:
         raise HTTPException(404, "场次不存在")
     starts = db.exec(select(RawSegment.start_ts).where(RawSegment.session_id == sid)).all()
     origin = min([datetime_epoch(recording.started_at)] + [datetime_epoch(t) for t in starts if t])
-    candidates = {c.id: c for c in db.exec(select(HighlightCandidate).where(HighlightCandidate.session_id == sid))}
+    query = select(HighlightCandidate).where(HighlightCandidate.session_id == sid, ~is_chronicle_candidate())
+    candidates = {c.id: c for c in db.exec(query)}
     hotspots = {
         f"hotspot:{h.id}": h.candidate_id for h in db.exec(select(HotspotEvent).where(HotspotEvent.session_id == sid))
     }
-    events = {e.candidate_id: e for e in db.exec(select(HighlightEvent).where(HighlightEvent.session_id == sid))}
+    events = {
+        e.candidate_id: e
+        for e in db.exec(select(HighlightEvent).where(HighlightEvent.session_id == sid, ~is_chronicle_event()))
+    }
     samples: list[Sample] = []
     dimensions = ScoringOptions().weights
     seen: set[int] = set()

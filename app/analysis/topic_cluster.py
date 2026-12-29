@@ -33,6 +33,7 @@ from app.accelerators.dispatcher import (
     text_similarity_many,
 )
 from app.core.resource_governor import sync_native_threads
+from app.db.candidate_origin import is_chronicle_candidate, is_chronicle_key
 from app.db.entities import (
     HighlightCandidate,
     HighlightEvent,
@@ -217,6 +218,7 @@ def cluster_candidates(session_id: int) -> list[dict[str, object]]:
             .join(HighlightEvent, HighlightEvent.candidate_id == HighlightCandidate.id)
             .where(
                 HighlightCandidate.session_id == session_id,
+                ~is_chronicle_candidate(),
                 HighlightCandidate.status.in_(["pending", "approved"]),
             )
         ).all()
@@ -427,6 +429,9 @@ def add_event_to_topic(event_id: int, topic_id: int) -> bool:
         event = db.get(HighlightEvent, event_id)
         topic = db.get(Topic, topic_id)
         if event is None or topic is None or event.session_id != topic.session_id:
+            return False
+        candidate = db.get(HighlightCandidate, event.candidate_id)
+        if candidate is not None and is_chronicle_key(candidate.dedup_hash):
             return False
         existing = db.exec(
             select(HighlightTopic).where(

@@ -11,6 +11,7 @@ from app.clipping._preview import peak_window
 from app.clipping.approved_sources import has_approval_history
 from app.clipping.drafts import input_fingerprint
 from app.db import job_store
+from app.db.candidate_origin import is_chronicle_key
 from app.db.entities import (
     CandidateStatus,
     FinalClip,
@@ -43,6 +44,7 @@ def offer(db: Session, candidate: HighlightCandidate, event: HighlightEvent) -> 
     """管理员只能接管待审或自动批准且尚未进入渲染队列的候选。"""
     if (
         candidate.id is None
+        or is_chronicle_key(candidate.dedup_hash)
         or candidate.status not in {CandidateStatus.PENDING, CandidateStatus.APPROVED}
         or event.candidate_id != candidate.id
         or event.session_id != candidate.session_id

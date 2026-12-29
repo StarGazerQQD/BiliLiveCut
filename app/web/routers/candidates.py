@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.execution import run_sync
+from app.db.candidate_origin import is_chronicle_key
 from app.db.entities import CandidateStatus
 from app.db.job_store import require_candidate_identity
 from app.web.contracts import (
@@ -74,6 +75,8 @@ def _approval_context(candidate_id: int) -> tuple[str, str] | None:
         candidate = db.get(HighlightCandidate, candidate_id)
         if candidate is None:
             return None
+        if is_chronicle_key(candidate.dedup_hash):
+            raise HTTPException(409, "编年史请在成片页审核")
         identity = require_candidate_identity(db, candidate_id)
         source_label = source_identities_for_sessions(db, [candidate.session_id]).get(
             candidate.session_id, unknown_source_identity()
@@ -120,6 +123,8 @@ def reject_candidate(candidate_id: int, request: Request, note: DecisionNote | N
             reviewed_by=actor,
             **(note.model_dump(exclude_none=True) if note else {}),
         )
+    except candidates_service.CandidateInUseError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"status": "rejected"}
