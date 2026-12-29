@@ -135,7 +135,13 @@ def approve_event_and_task(
             return False
 
         label = _source_label(source, approved_by)
-        if event.review_status not in ReviewStatus.POSITIVE:
+        human_takeover = (
+            source == "human"
+            and event.review_by == "auto"
+            and task is not None
+            and task.stage in {TaskStatus.APPROVED, TaskStatus.APPROVED_WAITING_RENDER}
+        )
+        if event.review_status not in ReviewStatus.POSITIVE or human_takeover:
             from app.clipping.approved_sources import freeze
 
             freeze(db, candidate, event)
@@ -172,7 +178,7 @@ def approve_event_and_task(
                     event_id=event_id,
                 )
             db.add(task)
-        elif task_id is not None:
+        elif task is not None and task.stage != TaskStatus.APPROVED_WAITING_RENDER:
             logger.warning(
                 "approve_event_and_task: task {} 状态 {} 不在可批准状态, 跳过 task stage 更新",
                 task_id,
@@ -218,7 +224,7 @@ def render_approval_error(db: Session, task: SegmentTask, *, requeue_stale: bool
     assert event is not None
     if event.review_by == "auto" and not automatic_review_is_current(db, event, candidate):
         reason = "自动批准的编辑判断或来源已失效，需要人工复核"
-        if requeue_stale and task.stage == TaskStatus.APPROVED:
+        if requeue_stale and task.stage in {TaskStatus.APPROVED, TaskStatus.APPROVED_WAITING_RENDER}:
             from app.analysis.reanalysis_policy import release_stale_approval
 
             enqueue_next(task, TaskStatus.AWAITING_REVIEW)

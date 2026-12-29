@@ -25,6 +25,7 @@ from app.core.runtime_settings import configured_execution
 from app.core.sanitize import safe_exception_summary
 from app.db.entities import (
     HighlightCandidate,
+    HighlightEvent,
     LiveRoom,
     RawSegment,
     RecordingSession,
@@ -382,14 +383,18 @@ def advance_awaiting_review() -> None:
 
 @media_reference_scope()
 def advance_approved() -> None:
-    """APPROVED → QUEUED_FOR_RENDER 或 APPROVED_WAITING_RENDER。"""
+    """推进新批准的任务，并复验仍在等待手动渲染的自动批准。"""
     import logging
 
     _logger = logging.getLogger(__name__)
     from app.pipeline.approval import render_approval_error
 
+    automatic = select(HighlightEvent.id).where(HighlightEvent.review_by == "auto")
+    eligible = (SegmentTask.stage == TaskStatus.APPROVED) | (
+        (SegmentTask.stage == TaskStatus.APPROVED_WAITING_RENDER) & SegmentTask.event_id.in_(automatic)
+    )
     with get_session() as db:
-        ids = db.exec(select(SegmentTask.id).where(SegmentTask.stage == TaskStatus.APPROVED)).all()
+        ids = db.exec(select(SegmentTask.id).where(eligible)).all()
     if not ids:
         return
     with (
@@ -397,12 +402,10 @@ def advance_approved() -> None:
         get_session(operation="advance_approved") as db,
     ):
         begin_task_write(db)
-        tasks = db.exec(
-            select(SegmentTask).where(SegmentTask.stage == TaskStatus.APPROVED, SegmentTask.id.in_(ids))
-        ).all()
+        tasks = db.exec(select(SegmentTask).where(eligible, SegmentTask.id.in_(ids))).all()
         for task in tasks:
-            cfg = room_cfg_from_task(task, db)
-            auto_render = bool(cfg.get("auto_render", False))
+            waiting = task.stage == TaskStatus.APPROVED_WAITING_RENDER
+            auto_render = not waiting and bool(room_cfg_from_task(task, db).get("auto_render", False))
 
             # 无事件的旧任务只能停在等待手动渲染，已有审批依据的两条路径均先复核。
             if auto_render or task.event_id is not None:
@@ -416,6 +419,9 @@ def advance_approved() -> None:
                     task.last_error = error
                     db.add(task)
                     continue
+            if waiting:
+                # 已在等待手动渲染的任务只复验，不因开关变化自动启动出片。
+                continue
             if auto_render:
                 enqueue_next(task, TaskStatus.QUEUED_FOR_RENDER)
                 log_after_commit(

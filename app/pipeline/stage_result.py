@@ -58,7 +58,11 @@ _VALID_TRANSITIONS: dict[str, set[str]] = {
     },
     TaskStatus.REVIEWED_WAITING_ACTION: {TaskStatus.APPROVED, TaskStatus.CANCELLED},
     TaskStatus.APPROVED: {TaskStatus.APPROVED_WAITING_RENDER, TaskStatus.QUEUED_FOR_RENDER, TaskStatus.AWAITING_REVIEW},
-    TaskStatus.APPROVED_WAITING_RENDER: {TaskStatus.QUEUED_FOR_RENDER, TaskStatus.CANCELLED},
+    TaskStatus.APPROVED_WAITING_RENDER: {
+        TaskStatus.QUEUED_FOR_RENDER,
+        TaskStatus.AWAITING_REVIEW,
+        TaskStatus.CANCELLED,
+    },
     TaskStatus.QUEUED_FOR_RENDER: {TaskStatus.RENDERING},
     TaskStatus.RENDERING: {
         TaskStatus.RENDERED,

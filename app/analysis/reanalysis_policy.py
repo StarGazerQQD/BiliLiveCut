@@ -71,11 +71,16 @@ def release_stale_approval(db: Session, event: HighlightEvent) -> None:
     """在退回待审的事务中保留人工工作流、历史及下游资产依赖的审批版本。"""
     from app.clipping.approved_sources import expire_automatic_version
 
-    if event.review_status == ReviewStatus.PENDING and _event_work_protection(db, event, None) is None:
+    if (
+        event.review_status == ReviewStatus.PENDING
+        and _event_work_protection(db, event, None, expiring_automatic=True) is None
+    ):
         expire_automatic_version(db, db.get_one(HighlightCandidate, event.candidate_id))
 
 
-def _event_work_protection(db: Session, event: HighlightEvent, own_task_id: int | None) -> str | None:
+def _event_work_protection(
+    db: Session, event: HighlightEvent, own_task_id: int | None, *, expiring_automatic: bool = False
+) -> str | None:
     if event.review_by != "auto":
         return "human_decision"
     if event.review_status in ReviewStatus.POSITIVE:
@@ -107,6 +112,9 @@ def _event_work_protection(db: Session, event: HighlightEvent, own_task_id: int 
 
     for job in iter_active_jobs_in_session(db):
         if job["type"] == "editorial_reanalysis":
+            continue
+        # 普通出片在领取时会拒绝已退回的批准。仅解除失效字幕时跳过它，重评仍等待作业结束。
+        if expiring_automatic and job["type"] == "candidate_render":
             continue
         payload = job["payload"]
         event_ids = payload.get("event_ids")

@@ -113,6 +113,8 @@ def approve_candidate_sync(
     :param cancel_check: 可选的取消检查。
     :returns: 生成的 clip_id。
     """
+    from app.analysis.editorial_review_sources import media_validation_scope
+    from app.analysis.media_validation_windows import task_media_windows
     from app.core.cancellation import (
         OperationCancelledError,
         OperationShutdownError,
@@ -123,7 +125,8 @@ def approve_candidate_sync(
     from app.db.entities import HighlightEvent, SegmentTask
     from app.db.entities import TaskStatus as _Ts
     from app.jobs.contracts import JobCancelled
-    from app.pipeline.approval import approve_event_and_task
+    from app.pipeline.approval import approve_event_and_task, render_approval_error
+    from app.pipeline.claiming import begin_task_write
     from app.pipeline.heartbeat import start_heartbeat_thread
     from app.pipeline.highlight_feedback import record_candidate_review_feedback
     from app.pipeline.lease import LeaseLostError, TaskLease, still_owns_lease
@@ -135,13 +138,21 @@ def approve_candidate_sync(
     claimed_task_id: int | None = None
     claimed_lease_token: str | None = None
     start_ts = end_ts = None
-    with get_session() as db:
-        if flash is not None:
-            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    automatic_events = select(HighlightEvent.id).where(
+        HighlightEvent.candidate_id == candidate_id,
+        HighlightEvent.review_by == "auto",
+        col(HighlightEvent.review_status).in_(ReviewStatus.POSITIVE),
+    )
+    with (
+        media_validation_scope(
+            load_windows=lambda source: task_media_windows(source, event_ids=source.exec(automatic_events))
+        ),
+        get_session() as db,
+    ):
+        begin_task_write(db)
         if job_context is not None:
             from app.db.job_store import check_approval_target
 
-            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
             check_approval_target(db, job_context.token, candidate_id)
         # 查找关联 task 和 event
         task = db.exec(
@@ -162,6 +173,7 @@ def approve_candidate_sync(
         if task is not None and task.stage in {
             _Ts.TRANSCRIBING,
             _Ts.ANALYZING,
+            _Ts.QUEUED_FOR_RENDER,
             _Ts.RENDERING,
             _Ts.PUBLISHING,
             _Ts.CANCELLING,
@@ -169,8 +181,26 @@ def approve_candidate_sync(
             raise RuntimeError("任务正在执行或取消中，不能重复人工出片")
         if flash is not None:
             start_ts, end_ts = flash.prepare(db, event, task, reviewed_by)
+        elif event.review_status == ReviewStatus.PENDING and event.review_by == "auto":
+            from app.clipping.approved_sources import has_approval_history
+
+            # 旧出片作业可能晚于调度器的退回决定执行，不能代替用户重新审核。
+            if has_approval_history(db, db.get_one(HighlightCandidate, candidate_id)):
+                raise RuntimeError("自动批准已退回待审，需要人工复核")
         already_approved = event.review_status in ReviewStatus.POSITIVE
-        approved = approve_event_and_task(
+        reuse_auto = (
+            already_approved
+            and event.review_by == "auto"
+            and task is not None
+            and task.stage in {_Ts.APPROVED, _Ts.APPROVED_WAITING_RENDER}
+        )
+        if reuse_auto:
+            if task.event_id != event.id:
+                raise RuntimeError("任务与自动批准事件不一致，需要人工复核")
+            error = render_approval_error(db, task)
+            if error:
+                raise RuntimeError(error)
+        elif not approve_event_and_task(
             task_id=task.id if task is not None else None,
             event_id=event.id,
             approved_by=event.review_by if already_approved else reviewed_by,
@@ -178,8 +208,7 @@ def approve_candidate_sync(
             source="human",
             review_decision=event.review_status if already_approved else ReviewStatus.APPROVED_SOLO,
             db=db,
-        )
-        if not approved:
+        ):
             raise RuntimeError(f"候选审批状态提交失败: candidate_id={candidate_id}")
         if not already_approved or reason or goal:
             from app.web.services.review_workflow import add_audit

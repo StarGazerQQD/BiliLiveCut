@@ -56,6 +56,11 @@ def _history(db: Session, candidate: HighlightCandidate) -> tuple[AppSetting, Ap
     return saved, ApprovalHistory.model_validate_json(saved.value)
 
 
+def has_approval_history(db: Session, candidate: HighlightCandidate) -> bool:
+    """区分从未批准的候选和曾经批准又退回待审的候选。"""
+    return bool(_history(db, candidate)[1].snapshots)
+
+
 def active_version(db: Session, candidate: HighlightCandidate) -> int | None:
     """取得人工操作之前的字幕版本，用于撤销同一范围内的多次修订。"""
     return _history(db, candidate)[1].current
