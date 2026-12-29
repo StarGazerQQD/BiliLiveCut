@@ -13,8 +13,9 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from app.core import settings_store
-from app.db.entities import ClipStatus, FinalClip, LiveRoom, SegmentTask, TaskStatus, UploadTask
+from app.db.entities import ClipStatus, FinalClip, LiveRoom, SegmentTask, TaskStatus, UploadAttempt, UploadTask
 from app.db.session import get_session
+from app.pipeline.stale_recovery import sync_segment_task_from_attempt
 from app.plugins import manager
 from app.publishing import scheduler
 from app.publishing.uploader import process_upload_task
@@ -75,6 +76,33 @@ def test_admin_schedule_cannot_send_early_or_after_cancel_or_revocation(
     with get_session() as db:
         task = db.get(UploadTask, tid)
         assert task and task.attempts == 0 and task.status == "failed_permanent"
+
+
+def test_expired_schedule_without_attempt_can_be_rescheduled_only_explicitly(
+    temp_db: None, pcm_wav: Path, monkeypatch: MonkeyPatch
+) -> None:
+    cid = _clip(pcm_wav, monkeypatch)
+    due = datetime.now(UTC) + timedelta(hours=1)
+    plan = scheduler.PublishPlan(clips=[cid], targets=["biliup"], times=[due], confirm=True)
+    (tid,) = scheduler.schedule(plan, "admin")
+    monkeypatch.setattr(scheduler, "utcnow", lambda: due + timedelta(minutes=15))
+    scheduler.dispatch_due(tid)
+    assert scheduler.next_due() is None
+    assert sync_segment_task_from_attempt() == 0
+    with get_session() as db:
+        task = db.get_one(UploadTask, tid)
+        assert task.status == "failed_permanent" and task.attempts == 0
+        assert db.exec(select(UploadAttempt)).first() is None
+        assert db.exec(select(SegmentTask)).one().stage == TaskStatus.AWAITING_PUBLISH_CONFIRMATION
+    later = due + timedelta(hours=1)
+    replacement = scheduler.PublishPlan(clips=[cid], targets=["biliup"], times=[later], confirm=True)
+    assert scheduler.schedule(replacement, "admin") == [tid]
+    scheduler.dispatch_due(tid)
+    with get_session() as db:
+        task = db.get_one(UploadTask, tid)
+        assert task.status == "scheduled" and task.attempts == 0
+        assert task.scheduled_at and task.scheduled_at.replace(tzinfo=UTC) == later
+        assert db.exec(select(UploadAttempt)).first() is None
 
 
 @pytest.mark.parametrize("action", ["manual", "biliup"])
@@ -170,7 +198,13 @@ class Plugin(BasePlugin, Uploader):
         monkeypatch.setattr(scheduler, "utcnow", lambda: due + timedelta(seconds=1))
         if unknown == "douyin":
             await asyncio.to_thread(scheduler.dispatch_due, ids[0])
+            await asyncio.to_thread(sync_segment_task_from_attempt)
+            assert await asyncio.to_thread(sync_segment_task_from_attempt) == 0
             with get_session() as db:
+                first = db.get_one(UploadTask, ids[0])
+                assert (first.status, first.attempts, first.remote_id) == ("reconciliation_required", 1, None)
+                assert db.get_one(UploadTask, ids[1]).status == "scheduled"
+                assert db.exec(select(SegmentTask)).one().stage == TaskStatus.AWAITING_PUBLISH_CONFIRMATION
                 clip = db.get_one(FinalClip, cid)
                 independent = FinalClip(candidate_id=clip.candidate_id, file_path=str(pcm_wav), title="独立成片")
                 db.add(independent)
