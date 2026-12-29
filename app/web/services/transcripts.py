@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 import threading
 from datetime import UTC, datetime, timedelta, timezone
@@ -16,6 +17,7 @@ from weakref import WeakValueDictionary
 from sqlalchemy import func
 from sqlmodel import Session, select
 
+from app.analysis.speaker_turns import clip_turns, stored_turns
 from app.analysis.transcript_windows import full_text_precision
 from app.analysis.transcription.content import auxiliary_fields, refined_transcript_text, transcript_text
 from app.analysis.transcription.forced_alignment import Alignment, align_text, alignment_label
@@ -118,7 +120,9 @@ def correct_transcript(
             source = snapshot.segment_id, snapshot.final_text
             if expected_revision is None:
                 expected_revision = _editing_revision(snapshot)
-            if align:
+            if snapshot.final_text == corrected and snapshot.words_json not in (None, "", "[]"):
+                align = False
+            if align or stored_turns(snapshot.auxiliary_json):
                 current = reader.get(RawSegment, snapshot.segment_id)
                 if current is not None:
                     media = _alignment_source(reader, current)
@@ -139,7 +143,7 @@ def correct_transcript(
         segment = db.get(RawSegment, transcript.segment_id)
         if segment is None:
             raise TranscriptNotFoundError("转写对应的原始片段不存在")
-        if aligned_json is not None and _alignment_source(db, segment) != media:
+        if media is not None and _alignment_source(db, segment) != media:
             raise TranscriptRetranscribeConflict("对齐期间原片已更换，请核对后再提交；校正草稿仍保留")
         from app.db.entities import LiveRoom, RecordingSession
 
@@ -178,31 +182,38 @@ def correct_transcript(
             correction["source_refs"] = roots
         if "transcript_refinement" in auxiliary:
             correction["refinement"] = auxiliary.pop("transcript_refinement")
-        if "asr_timing" in auxiliary:
-            correction["previous_timing"] = auxiliary.pop("asr_timing")
-        if "forced_alignment" in auxiliary:
-            correction["previous_alignment"] = auxiliary.pop("forced_alignment")
-        if transcript.words_json:
-            correction["previous_words_json"] = transcript.words_json
+        if corrected != original or aligned_json is not None:
+            if "asr_timing" in auxiliary:
+                correction["previous_timing"] = auxiliary.pop("asr_timing")
+            if "forced_alignment" in auxiliary:
+                correction["previous_alignment"] = auxiliary.pop("forced_alignment")
+            if transcript.words_json:
+                correction["previous_words_json"] = transcript.words_json
+            transcript.words_json = aligned_json
+            # 角色区间来自声音。改字使旧词句失效，但不改变同一原片中的说话人。
+            turns = stored_turns(transcript.auxiliary_json)
+            if turns or aligned_json is not None:
+                end = alignment.duration if alignment and aligned_json is not None else segment.duration_s
+                if end is not None and (not math.isfinite(end) or end <= 0):
+                    end = None
+                turns = clip_turns(turns, 0.0, end if end is not None else math.inf)
+                auxiliary["asr_timing"] = {
+                    "scope": "full_segment",
+                    "coordinate": "source_segment_seconds",
+                    "precision": "word" if aligned_json is not None else ("segment" if end else "unknown"),
+                    "start": 0.0,
+                    "end": end,
+                    "sentences": [],
+                    **({"speakers": turns} if turns else {}),
+                }
         history.append(correction)
         auxiliary["manual_correction"] = {key: correction[key] for key in ("actor", "original_text", "learned_aliases")}
         if roots:
             auxiliary["manual_correction"]["source_refs"] = roots
         transcript.final_text = corrected
         transcript.final_text_source = "manual"
-        transcript.words_json = None
         if alignment is not None:
             auxiliary["forced_alignment"] = alignment.evidence()
-            if aligned_json is not None:
-                transcript.words_json = aligned_json
-                auxiliary["asr_timing"] = {
-                    "scope": "full_segment",
-                    "coordinate": "source_segment_seconds",
-                    "precision": "word",
-                    "start": 0.0,
-                    "end": alignment.duration,
-                    "sentences": [],
-                }
         transcript.auxiliary_json = json.dumps(auxiliary, ensure_ascii=False)
         db.add(transcript)
         revision = append_revision(db, transcript, "manual", actor=actor)

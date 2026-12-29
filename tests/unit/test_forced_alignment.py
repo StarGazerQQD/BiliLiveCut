@@ -11,7 +11,15 @@ import numpy as np
 import pytest
 
 from app.accelerators import dispatcher
-from app.analysis.transcription.forced_alignment import _bbpe, _ctc_path, align_scores, alignment_text, supply_words
+from app.analysis.speaker_turns import stored_turns
+from app.analysis.transcription.forced_alignment import (
+    _bbpe,
+    _ctc_path,
+    align_scores,
+    align_text,
+    alignment_text,
+    supply_words,
+)
 from app.analysis.transcription.models import ASRSegmentResult, ASRTranscriptResult, Word, transcript_from_payload
 from app.analysis.transcription.timing import asr_timing
 from app.commands.doctor import _report_asr
@@ -21,9 +29,11 @@ from app.db.entities import LiveRoom, RawSegment, RecordingSession, Transcript
 from app.db.session import get_session
 from app.models import optional_assets
 from app.models.optional_assets import alignment_identity, verify_ctc
-from app.web.services.transcripts import correct_transcript, list_transcripts
+from app.web.services.transcripts import TranscriptRetranscribeConflict, correct_transcript, list_transcripts
 
 if TYPE_CHECKING:
+    from types import FrameType
+
     from numpy.typing import NDArray
     from pytest import MonkeyPatch
 
@@ -169,6 +179,89 @@ def test_optional_assets_and_budget_are_independent_of_remote_route(tmp_path: Pa
     before_cost = background_task_cost("asr", config.model_copy(update={"asr_forced_alignment": False}))
     assert background_task_cost("asr", config)["memory_mb"] == before_cost["memory_mb"] + 1024
     assert before_cost["gpu"] == 0
+
+
+def _spoken_transcript(path: str) -> int:
+    with get_session() as db:
+        room = LiveRoom(input_url="2", room_id=2)
+        db.add(room)
+        db.flush()
+        session = RecordingSession(room_id=room.id, status="stopped", started_at=datetime.now(UTC))
+        db.add(session)
+        db.flush()
+        segment = RawSegment(session_id=session.id, seq=0, file_path=path, duration_s=5, status="transcribed")
+        db.add(segment)
+        db.flush()
+        timing = {
+            "coordinate": "source_segment_seconds",
+            "scope": "full_segment",
+            "precision": "word",
+            "speakers": [
+                {"speaker": "host", "start": 0, "end": 2, "extra": "ignored"},
+                {"speaker": "guest_1", "start": 2, "end": 5},
+                {"speaker": "unknown", "start": 3, "end": 5},
+            ],
+            "sentences": [{"text": "甲", "start": 1, "end": 2}],
+        }
+        row = Transcript(
+            segment_id=segment.id,
+            final_text="甲",
+            words_json=json.dumps([{"w": "甲", "start": 1, "end": 2}]),
+            auxiliary_json=json.dumps({"asr_timing": timing}),
+        )
+        db.add(row)
+        db.flush()
+        return row.id
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_manual_edit_keeps_turns_but_only_the_original_spelling_keeps_word_times(
+    temp_db: None, monkeypatch: MonkeyPatch, enabled: bool
+) -> None:
+    monkeypatch.setattr(settings, "asr_forced_alignment", enabled)
+    tid = _spoken_transcript("gone.wav")
+    correct_transcript(tid, "甲", reason="核对来源", learn_dictionary=False)
+    with get_session() as db:
+        current = db.get_one(Transcript, tid)
+        assert current.words_json and json.loads(current.words_json)[0]["w"] == "甲"
+        assert json.loads(current.auxiliary_json)["asr_timing"]["precision"] == "word"
+    correct_transcript(tid, "乙", learn_dictionary=False)
+    with get_session() as db:
+        updated = db.get_one(Transcript, tid)
+        assert updated.words_json is None
+        data = json.loads(updated.auxiliary_json)
+        assert data["corrections"][-1]["previous_timing"]["sentences"][0]["text"] == "甲"
+        assert data["asr_timing"]["sentences"] == [] and data["asr_timing"]["precision"] == "segment"
+        assert (
+            data["asr_timing"]["speakers"]
+            == stored_turns(updated.auxiliary_json)
+            == [
+                {"speaker": "host", "start": 0, "end": 2},
+                {"speaker": "guest_1", "start": 2, "end": 5},
+            ]
+        )
+
+
+def test_media_change_during_unavailable_alignment_rejects_correction(
+    temp_db: None, monkeypatch: MonkeyPatch, pcm_wav: Path
+) -> None:
+    monkeypatch.setattr(settings, "asr_forced_alignment", True)
+    monkeypatch.setenv("BLC_MODELS_DIR", str(pcm_wav.parent / "missing-ctc"))
+    tid = _spoken_transcript(str(pcm_wav))
+
+    def observe(frame: FrameType, event: str, arg: object) -> None:
+        if event == "return" and frame.f_code is align_text.__code__:
+            pcm_wav.rename(pcm_wav.with_suffix(".moved"))
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        with pytest.raises(TranscriptRetranscribeConflict, match="原片已更换"):
+            correct_transcript(tid, "乙", learn_dictionary=False)
+    finally:
+        sys.setprofile(previous)
+    with get_session() as db:
+        assert db.get_one(Transcript, tid).final_text == "甲"
 
 
 def test_correction_after_media_loss_archives_prior_times_and_explains_unavailability(

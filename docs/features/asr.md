@@ -24,6 +24,8 @@
 
 默认关闭。源码环境可沿用 `asr-ctc` 或 `asr-all` 的依赖，无须下载 CTC 权重。运行 `python -m app.models.optional_assets --speakers`，在高级设置中开启「使用本地 CAM++ 区分说话人并为字幕分色」，或设置 `ASR_SPEAKER_LABELS=true`。可用 `doctor` 核查。仅新转写任务生效，已有审批保留当时的标签。
 
+人工校正会保留同一原片上的有效说话人区间。只更新校正说明时，已有的词时间继续有效。改动正文后，原词句时间留在历史版本中，只有重新定位成功才会给新正文标注字时间。
+
 命令从 [openEuler 的 CAM++ 导出仓库](https://huggingface.co/openEuler/campplus-speaker) 安装锁定版本 `5a0af9e6c20161bd84a95d827cfd5030dd621f82`，文件 28,281,138 字节，校验 SHA-256。可离线复制模型根目录下的 `campplus` 文件夹。转写不自动下载，任务额外预留 512 MiB 内存。缺少权重、参考文件损坏或依赖不可用时保留普通转写。
 
 如需标记主播或游戏配音，仅使用有权处理的单人参考录音。在模型根目录下创建 `speaker_profiles/bilibili-真实房间号/host/` 或 `speaker_profiles/bilibili-真实房间号/game_audio/`，分别放入 16 kHz 单声道 PCM16 WAV 文件。每类按文件名使用前四份，每份不超过 1,000,000 字节，建议录制 3 至 10 秒清晰人声。移除参考文件会影响后续任务，既有转写不自动改写。请自行保护本地参考文件。
