@@ -4,7 +4,7 @@ from __future__ import annotations
 from sqlalchemy import ColumnElement, or_
 from sqlmodel import col, select
 
-from app.db.entities import HighlightCandidate, HighlightEvent
+from app.db.entities import HighlightCandidate, HighlightEvent, HighlightTopic
 
 _CHRONICLE = "chronicle:"
 
@@ -26,5 +26,15 @@ def is_chronicle_event() -> ColumnElement[bool]:
         select(HighlightCandidate.id)
         .where(HighlightCandidate.id == HighlightEvent.candidate_id, is_chronicle_candidate())
         .correlate(HighlightEvent)
+        .exists()
+    )
+
+
+def is_chronicle_topic_link() -> ColumnElement[bool]:
+    """识别旧库中指向编年史首段的话题关联，不删除历史关系。"""
+    return (
+        select(HighlightEvent.id)
+        .where(HighlightEvent.id == HighlightTopic.event_id, is_chronicle_event())
+        .correlate(HighlightTopic)
         .exists()
     )

@@ -20,7 +20,7 @@ from app.analysis.highlight import _is_duplicate
 from app.analysis.interaction_index import refresh
 from app.analysis.threshold_learning import _collect_scores, record_feedback, sync_candidate_feedback
 from app.analysis.timeline import datetime_epoch
-from app.analysis.topic_cluster import add_event_to_topic
+from app.analysis.topic_cluster import add_event_to_topic, get_topic, list_topics, reorder_topic_events, split_topic
 from app.cli import app
 from app.clipping.core import prepare_clip, render_clip_to_file
 from app.clipping.drafts import is_collection_clip
@@ -35,6 +35,7 @@ from app.db.entities import (
     FinalClip,
     HighlightCandidate,
     HighlightEvent,
+    HighlightTopic,
     LiveRoom,
     RawSegment,
     ReviewStatus,
@@ -47,6 +48,8 @@ from app.db.session import get_session
 from app.jobs.context import JobContext
 from app.jobs.contracts import JobCancelled, validate_payload
 from app.pipeline._chronicle import chronicle_identity, render_chronicle
+from app.pipeline.collection import collection_source_clip, get_collection_events
+from app.publishing.collection_copywriter import generate_copywriter_for_topic
 from app.publishing.copywriter import generate_copy
 from app.web.services.candidates import approve_candidate_sync, list_candidates
 from app.web.services.timeline import _timeline_candidates
@@ -120,6 +123,51 @@ def test_historical_chronicle_cannot_be_reviewed_or_learned_as_a_single_clip(
         db.get_one(HighlightEvent, eid).review_status = ReviewStatus.IN_COLLECTION
         db.flush()
         assert assign(db, sid, "holdout") == "holdout"
+
+
+def test_old_topic_membership_cannot_turn_a_chronicle_into_collection_material(temp_db: None, tmp_path: Path) -> None:
+    sid = _session(tmp_path, _room(), START, [])
+    with get_session() as db:
+        topic = Topic(session_id=sid)
+        db.add(topic)
+        db.flush()
+        tid = topic.id
+        assert tid
+        ids: list[int] = []
+        for key in ("library:2:chronicle:old", "regular"):
+            candidate = HighlightCandidate(
+                session_id=sid,
+                dedup_hash=key,
+                peak_ts=START,
+                start_ts=START,
+                end_ts=START + timedelta(seconds=10),
+            )
+            db.add(candidate)
+            db.flush()
+            event = HighlightEvent(candidate_id=candidate.id, session_id=sid)
+            db.add(event)
+            db.flush()
+            assert event.id
+            ids.append(event.id)
+            db.add(HighlightTopic(event_id=event.id, topic_id=tid))
+            db.add(FinalClip(candidate_id=candidate.id, file_path=f"clips/{event.id}.mp4", status=ClipStatus.READY))
+            db.flush()
+            assert (collection_source_clip(db, candidate) is None) == key.startswith("library:")
+    old, regular = ids
+    listed = list_topics(sid)
+    detail = get_topic(tid)
+    assert detail and detail["event_ids"] == listed[0]["event_ids"] == [regular]
+    assert detail["event_count"] == listed[0]["event_count"] == 1
+    assert [event["event_id"] for event in get_collection_events(tid)] == [regular]
+    assert not reorder_topic_events(tid, [old, regular])
+    assert reorder_topic_events(tid, [regular])
+    assert split_topic(tid, [old]) is None
+    with pytest.raises(ValueError, match="不属于当前主题"):
+        generate_copywriter_for_topic(tid, event_ids=[old])
+    assert split_topic(tid, [regular]) is not None
+    assert generate_copywriter_for_topic(tid) is None
+    with get_session() as db:
+        assert db.exec(select(HighlightTopic).where(HighlightTopic.topic_id == tid)).one().event_id == old
 
 
 def test_chronicle_never_suppresses_real_highlights_in_the_same_time_window(temp_db: None, tmp_path: Path) -> None:

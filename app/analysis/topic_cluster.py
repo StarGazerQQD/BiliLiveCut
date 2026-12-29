@@ -33,7 +33,7 @@ from app.accelerators.dispatcher import (
     text_similarity_many,
 )
 from app.core.resource_governor import sync_native_threads
-from app.db.candidate_origin import is_chronicle_candidate, is_chronicle_key
+from app.db.candidate_origin import is_chronicle_candidate, is_chronicle_key, is_chronicle_topic_link
 from app.db.entities import (
     HighlightCandidate,
     HighlightEvent,
@@ -339,7 +339,9 @@ def list_topics(session_id: int | None = None) -> list[dict]:
     result = []
     for t in topics:
         with get_session() as db:
-            links = db.exec(select(HighlightTopic).where(HighlightTopic.topic_id == t.id)).all()
+            links = db.exec(
+                select(HighlightTopic).where(HighlightTopic.topic_id == t.id, ~is_chronicle_topic_link())
+            ).all()
         result.append(
             {
                 "id": t.id,
@@ -369,7 +371,7 @@ def get_topic(topic_id: int) -> dict | None:
         t = db.get(Topic, topic_id)
         if t is None:
             return None
-        links = db.exec(select(HighlightTopic).where(HighlightTopic.topic_id == t.id)).all()
+        links = db.exec(select(HighlightTopic).where(HighlightTopic.topic_id == t.id, ~is_chronicle_topic_link())).all()
     return {
         "id": t.id,
         "session_id": t.session_id,
@@ -515,7 +517,9 @@ def split_topic(topic_id: int, event_ids: list[int]) -> int | None:
         t = db.get(Topic, topic_id)
         if t is None:
             return None
-        links = db.exec(select(HighlightTopic).where(HighlightTopic.topic_id == topic_id)).all()
+        links = db.exec(
+            select(HighlightTopic).where(HighlightTopic.topic_id == topic_id, ~is_chronicle_topic_link())
+        ).all()
         if not set(event_ids).issubset({link.event_id for link in links}):
             return None
         new_topic = Topic(
@@ -558,7 +562,9 @@ def reorder_topic_events(topic_id: int, event_ids: list[int], chapter_titles: di
     :returns: 成功返回 ``True``。
     """
     with get_session() as db:
-        links = db.exec(select(HighlightTopic).where(HighlightTopic.topic_id == topic_id)).all()
+        links = db.exec(
+            select(HighlightTopic).where(HighlightTopic.topic_id == topic_id, ~is_chronicle_topic_link())
+        ).all()
         if db.get(Topic, topic_id) is None or len(event_ids) != len(set(event_ids)):
             return False
         if set(event_ids) != {link.event_id for link in links}:

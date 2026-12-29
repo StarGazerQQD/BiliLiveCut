@@ -41,6 +41,7 @@ from app.core.paths import resolve_storage_path, session_clips_dir, to_storage_r
 from app.core.process_control import ProcessCancelledError, run_cancellable
 from app.core.resource_governor import current_budget, ffmpeg_filter_args, ffmpeg_thread_args
 from app.core.sanitize import safe_exception_summary
+from app.db.candidate_origin import is_chronicle_key, is_chronicle_topic_link
 from app.db.entities import (
     CandidateStatus,
     ClipStatus,
@@ -76,6 +77,8 @@ def chapter_cards(titles: list[str] | None, count: int, enabled: bool) -> list[s
 
 def collection_source_clip(db: Session, candidate: HighlightCandidate) -> FinalClip | None:
     """选取最新的可用单片，避免把上次的合集作为本次的输入。"""
+    if is_chronicle_key(candidate.dedup_hash):
+        return None
     if candidate.status in {CandidateStatus.REJECTED, CandidateStatus.CLEANED}:
         return None
     return db.exec(
@@ -103,6 +106,7 @@ def get_collection_events(topic_id: int) -> list[dict[str, object]]:
             select(HighlightTopic)
             .where(
                 HighlightTopic.topic_id == topic_id,
+                ~is_chronicle_topic_link(),
             )
             .order_by(HighlightTopic.sort_order.asc(), HighlightTopic.created_at.asc())
         ).all()
