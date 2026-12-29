@@ -142,7 +142,14 @@ def test_parent_abrupt_exit_reclaims_owned_tree_and_preserves_unrelated_process(
 import json, os, subprocess, sys, time
 from pathlib import Path
 from app.core.process_spawn import spawn_owned
-code = "import subprocess,sys,time;from pathlib import Path;assert sys.stdin.buffer.readline()==b'start'+bytes([10]);sys.stdout.buffer.write(b'ready'+bytes([10]));sys.stdout.buffer.flush();child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)']);Path(sys.argv[1]).write_text(str(child.pid));time.sleep(60)"
+code = (
+    "import subprocess,sys,time;from pathlib import Path;"
+    "assert sys.stdin.buffer.readline()==b'start'+bytes([10]);"
+    "sys.stdout.buffer.write(b'ready'+bytes([10]));sys.stdout.buffer.flush();"
+    "child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)']);"
+    "target=Path(sys.argv[1]);tmp=target.with_suffix('.tmp');"
+    "tmp.write_text(str(child.pid));tmp.replace(target);time.sleep(60)"
+)
 closed = int(sys.argv[3])
 if closed >= 0:
     os.close(closed)
@@ -150,7 +157,10 @@ process, tree = spawn_owned([sys.executable, '-c', code, sys.argv[2]], stdin=sub
 process.stdin.write(b'start\\n')
 process.stdin.flush()
 assert process.stdout.readline() == b'ready\\n'
-Path(sys.argv[1]).write_text(json.dumps({'actor':os.getpid(),'child':process.pid}))
+target = Path(sys.argv[1])
+tmp = target.with_suffix('.tmp')
+tmp.write_text(json.dumps({'actor':os.getpid(),'child':process.pid}))
+tmp.replace(target)
 process.wait()
 """
     unrelated = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(60)"])

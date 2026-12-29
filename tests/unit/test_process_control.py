@@ -116,11 +116,13 @@ def test_shutdown_refuses_new_command_before_launch(tmp_path: Path) -> None:
 
 
 def _descendant_command(pid_file: Path, *, parent_exit: bool = False) -> list[str]:
+    # 文件出现即触发取消或回收，只在 PID 完整写入并关闭后发布信号。
     script = (
         "import subprocess,sys,time; from pathlib import Path; "
         "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(300)']); "
         "print('owned', flush=True); print('started', file=sys.stderr, flush=True); "
-        f"Path({str(pid_file)!r}).write_text(str(child.pid)); " + ("sys.exit(0)" if parent_exit else "time.sleep(300)")
+        f"target=Path({str(pid_file)!r}); tmp=target.with_suffix('.tmp'); "
+        "tmp.write_text(str(child.pid)); tmp.replace(target); " + ("sys.exit(0)" if parent_exit else "time.sleep(300)")
     )
     return [sys.executable, "-c", script]
 
