@@ -181,7 +181,7 @@ def _render_inputs(db: Session, task: SegmentTask, options: ClipOptions) -> dict
     cards = title_card_inputs(db, candidate)
     if cards is not None:
         template, variables = cards
-        data["title_cards"] = {"render_version": 5, "template": _snapshot(template), "variables": variables}
+        data["title_cards"] = {"render_version": 6, "template": _snapshot(template), "variables": variables}
     return data
 
 

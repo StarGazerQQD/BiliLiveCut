@@ -45,8 +45,38 @@ def test_windows_font_collection_and_missing_default(tmp_path: Path, monkeypatch
     monkeypatch.setattr(core, "_windows_font_file", fonts.get)
     assert core._resolve_font("Noto Sans SC") == ("Microsoft YaHei", fonts["Microsoft YaHei"])
     assert core._resolve_font("Custom") == ("Custom", None)
+    assert core._font_option("微软雅黑").startswith("fontfile=")
+    assert core._font_option("Custom").endswith("msyh.ttc")
+    fonts["SimHei"] = tmp_path / "simhei.ttf"
+    assert core._font_option("黑体").endswith("simhei.ttf")
     fonts["Noto Sans SC"] = tmp_path / "noto.ttf"
     assert core._resolve_font("Noto Sans SC") == ("Noto Sans SC", fonts["Noto Sans SC"])
+    fonts.clear()
+    with pytest.raises(ValueError, match="字体文件"):
+        core._font_option("Unknown")
+
+
+def test_blank_resolved_cards_and_titles_never_reach_drawtext(temp_db: None, tmp_path: Path) -> None:
+    from app.db.entities import IntroTemplate
+    from app.db.session import get_session
+
+    with get_session() as db:
+        db.add(
+            IntroTemplate(
+                name="blank",
+                is_default=True,
+                intro_enabled=True,
+                intro_text="{game_name}",
+                outro_enabled=True,
+                outro_text=" \u200b ",
+            )
+        )
+    assert _prepare_cards(1, tmp_path) is None
+    options = ClipOptions(hook=True, peak_cover=True, portrait_title="\x00 \u200b")
+    assert core._portrait_text(options, tmp_path) == core._portrait_text(options, tmp_path, cover=True) == ""
+    with pytest.raises(ValueError, match="正文不能为空"):
+        _render_text_card(tmp_path / "empty.mp4", " \n", 1, "Arial", 16, "white", "black", 320, 180)
+    assert not list(tmp_path.glob("*.txt"))
 
 
 def test_invalid_title_encoding_leaves_no_temporary_files(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:

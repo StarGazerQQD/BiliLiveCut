@@ -26,7 +26,7 @@ from uuid import uuid4
 from loguru import logger
 from sqlmodel import select
 
-from app.clipping.core import _escape_filter_value, _windows_font_file, probe_concat_media
+from app.clipping.core import _card_text, _escape_filter_value, _font_option, probe_concat_media
 from app.clipping.drafts import (
     input_fingerprint,
     is_collection_clip,
@@ -527,8 +527,7 @@ def _collection_inputs(
     paths: list[str], titles: list[str], directory: Path, cancel_check: Callable[[], bool] | None
 ) -> tuple[list[str], list[float]]:
     """统一画幅和采样率，按实测输入和实际插入的标题卡记录各章起点。"""
-    font_file = _windows_font_file("Microsoft YaHei") or _windows_font_file("Arial")
-    font = f"fontfile={_escape_filter_value(font_file.as_posix())}" if font_file else "font=sans"
+    font = None
     budget = current_budget()
     command = ffmpeg_filter_args(budget)
     filters: list[str] = []
@@ -544,10 +543,11 @@ def _collection_inputs(
         command.extend([*ffmpeg_thread_args(budget, streams=len(paths)), "-i", path])
         starts.append(elapsed)
         elapsed += duration
-        if i < len(titles) and titles[i].strip():
+        if i < len(titles) and (title := _card_text(titles[i])):
+            font = font or _font_option("Noto Sans SC")
             elapsed += CHAPTER_CARD_SECONDS
             text = directory / f"chapter_{i}.txt"
-            text.write_text(titles[i], encoding="utf-8")
+            text.write_text(title, encoding="utf-8")
             filters.append(
                 f"color=c=0x1a1a2e:s={width}x{height}:d={CHAPTER_CARD_SECONDS}:r=30,"
                 f"drawtext=expansion=none:textfile={_escape_filter_value(text.as_posix())}:{font}:"
