@@ -77,6 +77,24 @@ def test_maintenance_reclaims_only_expired_unused_preview_cache(temp_db: None) -
     assert run_disk_maintenance()["cleaned_previews"] == 0
 
 
+def _record_interrupted_export(kind: str) -> None:
+    import json
+
+    from app.db.entities import AppSetting
+    from tests.integration.test_job_transactions import _job
+
+    job = _job(job_type=kind)
+    job["payload"] = {"session_id": 1}
+    if kind == "chronicle_render":
+        job["payload"].update(revision=1, candidate=None, identity="a" * 64)
+    at = datetime.now(UTC) - timedelta(days=settings.raw_retention_days + 1)
+    start = (at - timedelta(minutes=5)).isoformat()
+    end = (at + timedelta(minutes=5)).isoformat()
+    job.update(created_at=start, started_at=start, updated_at=end, finished_at=end, status="failed")
+    with get_session() as db:
+        db.add(AppSetting(key="web_job:" + job["id"], value=json.dumps(job)))
+
+
 def test_maintenance_reclaims_only_owned_idle_export_scratch(temp_db: None) -> None:
     from app.core.paths import session_clips_dir
     from app.db.entities import RecordingSession
@@ -107,11 +125,20 @@ def test_maintenance_reclaims_only_owned_idle_export_scratch(temp_db: None) -> N
             _expire(path)
     with get_session() as db:
         db.add(FinalClip(candidate_id=3, file_path=to_storage_relative(shared / "part0.mkv")))
+    assert run_disk_maintenance()["cleaned_export_files"] == 0
+    _record_interrupted_export("singing_stream")
+    _record_interrupted_export("chronicle_render")
+    backup = root / ".chronicle-20261119" / "part0.mkv"
+    backup.parent.mkdir()
+    backup.write_bytes(b"saved")
+    earlier = time.time() - (settings.raw_retention_days + 2) * 86400
+    os.utime(backup, (earlier, earlier))
     assert run_disk_maintenance(cleanup=False)["cleaned_export_files"] == 0
     with media_reference_scope():
         assert run_disk_maintenance()["cleaned_export_files"] == 0
     assert run_disk_maintenance()["cleaned_export_files"] == 4
     assert not chapter.exists() and not song.exists()
+    assert backup.read_bytes() == b"saved"
     assert all(path.is_file() for path in keep)
     assert run_disk_maintenance()["cleaned_export_files"] == 0
 
@@ -131,6 +158,7 @@ def test_export_cleanup_preserves_rebuilt_source_even_when_another_session_reuse
     source.parent.mkdir(parents=True)
     source.write_bytes(b"source")
     _expire(source)
+    _record_interrupted_export("singing_stream")
     assert run_disk_maintenance()["cleaned_export_files"] == 0
     assert source.read_bytes() == b"source"
 
@@ -150,6 +178,7 @@ def test_export_cleanup_skips_hardlinks_and_finishes_large_directories_next_roun
         _expire(path)
     link = root / "original.mkv"
     link.hardlink_to(path)
+    _record_interrupted_export("chronicle_render")
     assert run_disk_maintenance()["cleaned_export_files"] == 0
     link.unlink()
     assert run_disk_maintenance()["cleaned_export_files"] == 100

@@ -159,6 +159,7 @@ def _clean_export_folder(
     limit: int,
     *,
     allowed: set[str] | None = None,
+    windows: list[tuple[float, float]] | None = None,
 ) -> int:
     if not _plain_directory(folder):
         return 0
@@ -181,6 +182,12 @@ def _clean_export_folder(
     # 分批删除会刷新父目录时间。存在文件时按文件判断，空目录才单独核对时间。
     if not files and max(contents.stat().st_mtime, folder.stat().st_mtime) > cutoff:
         return 0
+    if allowed is None:
+        # 临时目录名不含作业编号，所有文件必须能追溯到同一场次的一次导出。
+        stamps = [info.st_mtime for info in files.values()] or [folder.stat().st_mtime, contents.stat().st_mtime]
+        first, last = min(stamps), max(stamps)
+        if not windows or not any(start <= first and last <= end for start, end in windows):
+            return 0
     for batch in _file_batches(files):
         if maintenance is not None:
             maintenance.check_cancelled()
@@ -270,13 +277,25 @@ def cleanup_export_files(maintenance: JobContext | None) -> int:
     """仅回收本库场次目录中可识别且已过期的导出残留。"""
     from app.db.job_store import has_blocking_active_jobs
 
+    windows: dict[tuple[int, str], list[tuple[float, float]]] = {}
+
+    def remember(job: JobData) -> None:
+        kind = {"singing_stream": "singing", "chronicle_render": "chronicle"}.get(job["type"])
+        if not kind or not job["started_at"]:
+            return
+        sid = job["payload"]["session_id"]
+        start = datetime.fromisoformat(job["started_at"])
+        end = datetime.fromisoformat(job["finished_at"] or job["updated_at"])
+        if type(sid) is int and start.tzinfo and end.tzinfo and end.timestamp() <= cutoff:
+            windows.setdefault((sid, kind), []).append((start.timestamp(), end.timestamp()))
+
     with media_cleanup_scope() as acquired:
         root = storage_root() / "clips"
         if not acquired or media_in_use() or not root.is_dir() or not _plain_directory(root):
             return 0
         cutoff = time.time() - settings.raw_retention_days * 86400
         with get_session(operation="export_cleanup_jobs") as db:
-            if has_blocking_active_jobs(db, maintenance.token if maintenance else None):
+            if has_blocking_active_jobs(db, maintenance.token if maintenance else None, on_terminal=remember):
                 return 0
             try:
                 sessions = _export_sessions(db, root)
@@ -301,7 +320,9 @@ def cleanup_export_files(maintenance: JobContext | None) -> int:
                     if removed >= 100 or cancellation_requested():
                         break
                     if match := _EXPORT_TEMP.fullmatch(folder.name):
-                        removed += _clean_export_folder(folder, match[1], cutoff, maintenance, 100 - removed)
+                        removed += _clean_export_folder(
+                            folder, match[1], cutoff, maintenance, 100 - removed, windows=windows.get((sid, match[1]))
+                        )
                     elif folder.name in obsolete:
                         removed += _clean_export_folder(
                             folder,
