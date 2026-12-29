@@ -285,7 +285,7 @@ def _jianying(archive: ZipFile, view: NarrativeView, media: dict[int, MediaInfo]
                 "text": cue.text,
                 "styles": [
                     {
-                        "range": [0, len(cue.text)],
+                        "range": [0, len(cue.text.encode("utf-16-le", errors="surrogatepass")) // 2],
                         "size": 8.0,
                         "fill": {"content": {"solid": {"color": [1.0, 1.0, 1.0], "alpha": 1.0}}},
                     }

@@ -251,7 +251,7 @@ def test_editor_archive_limits_last_frame_and_moves_following_cues(tmp_path: Pat
         frames=62,
         pieces=[part, part.model_copy(update={"item": 1, "sequence_in": 31, "sequence_out": 62})],
         cues=[
-            TimelineCue(kind="subtitle", start=28, end=31, text="前"),
+            TimelineCue(kind="subtitle", start=28, end=31, text="前🌙𠮷"),
             TimelineCue(kind="interaction", start=30, end=30, text="越界"),
             TimelineCue(kind="cut", start=31, end=31, text="后"),
         ],
@@ -265,6 +265,11 @@ def test_editor_archive_limits_last_frame_and_moves_following_cues(tmp_path: Pat
         assert json.loads(archive.read("markers.json")) == [{"kind": "cut", "start": 30, "end": 30, "text": "后"}]
         draft = json.loads(archive.read("Jianying/draft_content.json"))
         assert draft["duration"] == 2000000
+        styles = {
+            content["text"]: content["styles"][0]["range"]
+            for content in (json.loads(item["content"]) for item in draft["materials"]["texts"])
+        }
+        assert styles == {"前🌙𠮷": [0, 5], "后": [0, 1]}
         assert all(seg["source_timerange"]["duration"] == 1000000 for seg in draft["tracks"][0]["segments"])
     assert view.frames == 62 and part.sequence_out == 31
     with pytest.raises(NarrativeError, match="超过实际原片"):
