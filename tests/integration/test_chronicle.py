@@ -16,8 +16,10 @@ from sqlmodel import select
 
 from app.analysis.editorial_evaluation_io import session_records
 from app.analysis.editorial_samples import assign
+from app.analysis.highlight import _is_duplicate
 from app.analysis.interaction_index import refresh
 from app.analysis.threshold_learning import _collect_scores, record_feedback, sync_candidate_feedback
+from app.analysis.timeline import datetime_epoch
 from app.analysis.topic_cluster import add_event_to_topic
 from app.cli import app
 from app.clipping.core import prepare_clip, render_clip_to_file
@@ -118,6 +120,27 @@ def test_historical_chronicle_cannot_be_reviewed_or_learned_as_a_single_clip(
         db.get_one(HighlightEvent, eid).review_status = ReviewStatus.IN_COLLECTION
         db.flush()
         assert assign(db, sid, "holdout") == "holdout"
+
+
+def test_chronicle_never_suppresses_real_highlights_in_the_same_time_window(temp_db: None, tmp_path: Path) -> None:
+    sid = _session(tmp_path, _room(), START, [])
+    start = datetime_epoch(START)
+    for key, duplicate in (("chronicle:1", False), ("library:2:chronicle:1", False), ("regular", True)):
+        with get_session() as db:
+            db.add(
+                HighlightCandidate(
+                    session_id=sid,
+                    peak_ts=START + timedelta(seconds=5),
+                    start_ts=START,
+                    end_ts=START + timedelta(seconds=10),
+                    dedup_hash=key,
+                )
+            )
+        assert _is_duplicate(sid, (start, start + 10), 0.8) is duplicate
+        assert (
+            _is_duplicate(sid, (start + 11, start + 20), 0.8, peak_ts=START + timedelta(seconds=12), cooldown_s=10)
+            is duplicate
+        )
 
 
 def test_dashboard_counts_chronicle_outputs_without_inflating_candidates(

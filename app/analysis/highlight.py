@@ -29,6 +29,7 @@ from app.accelerators.dispatcher import (
 from app.analysis import audio as audio_mod
 from app.core.config import settings
 from app.core.runtime_settings import configured_task
+from app.db.candidate_origin import is_chronicle_candidate
 from app.db.entities import (
     HighlightCandidate,
     RawSegment,
@@ -471,7 +472,9 @@ def _is_duplicate(
     from app.analysis.timeline import datetime_distance_s, datetime_epoch
 
     with get_session() as db:
-        rows = db.exec(select(HighlightCandidate).where(HighlightCandidate.session_id == session_id)).all()
+        rows = db.exec(
+            select(HighlightCandidate).where(HighlightCandidate.session_id == session_id, ~is_chronicle_candidate())
+        ).all()
     for c in rows:
         if c.id == exclude_candidate_id:
             continue
