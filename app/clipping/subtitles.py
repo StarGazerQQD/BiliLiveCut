@@ -83,6 +83,11 @@ def styled_subtitles(
     )
 
 
+def _word_gap(previous: str, text: str) -> str:
+    boundary = previous[-1:] + text[:1]
+    return " " if len(boundary) == 2 and boundary.isascii() and boundary.isalnum() else ""
+
+
 def karaoke_subtitles(
     template: SubtitleTemplate | None,
     entries: list[tuple[float, float, str]],
@@ -110,30 +115,42 @@ def karaoke_subtitles(
         }
     )
     limit, min_ms, max_ms, gap = break_settings(style)
+    scale = rf"\fscx{style.scale_x}\fscy{style.scale_y}"
+    pulse = rf"\fscx{round(style.scale_x * 1.12)}\fscy{round(style.scale_y * 1.12)}"
+    if vertical:
+        width = style.play_res_x - style.margin_l - style.margin_r - 2 * style.outline - style.shadow
+        cell = (style.font_size + max(style.spacing, 0)) * style.scale_x / 100
+        limit = min(limit, max(1, int(width / max(1, cell * (1.12 if highlight else 1)))))
     rows: list[list[tuple[float, float, str]]] = []
     length = 0
+    previous = ""
     for entry in entries:
-        start, end, text = entry
+        start, end, raw = entry
+        text = _plain_text(raw, truncate=False)
+        separator = _word_gap(previous, text)
         if (
             not rows
             or entry not in timed
             or rows[-1][-1] not in timed
             or speakers.get(entry) != speakers.get(rows[-1][-1])
-            or length + len(text) + 1 > limit
+            or length + len(separator) + len(text) > limit
             or (start - rows[-1][-1][1]) * 1000 >= gap
             or (end - rows[-1][0][0]) * 1000 > max_ms
         ):
             rows.append([])
-            length = 0
+            role = speakers.get(entry)
+            length = len(LABELS[role]) + 2 if role in LABELS else 0
+            separator = ""
         rows[-1].append(entry)
-        length += len(text)
+        length += len(separator) + len(text)
+        previous = text
     events = []
-    for i, row in enumerate(rows):
+    # 同一百分秒开始的多行可同时显示，只有后一个不同的起点才能截断当前行。
+    starts = list(dict.fromkeys(round(row[0][0] * 100) for row in rows))
+    deadlines = dict(zip(starts, [*starts[1:], round(duration * 100)], strict=True)) if starts else {}
+    for row in rows:
         start = round(row[0][0] * 100)
-        next_start = rows[i + 1][0][0] if i + 1 < len(rows) else duration
-        end = min(
-            round(duration * 100), round(next_start * 100), max(round(row[-1][1] * 100), start + round(min_ms / 10))
-        )
+        end = min(round(duration * 100), deadlines[start], max(round(row[-1][1] * 100), start + round(min_ms / 10)))
         if end <= start:
             continue
         parts = []
@@ -153,25 +170,27 @@ def karaoke_subtitles(
             )
             color = palette[list(LABELS).index(role)]
             parts.append(rf"{{\1c&H{color}&}}【{LABELS[role]}】")
+            if highlight:
+                parts.append(rf"{{\1c&H{style.primary_color[-6:]}&}}")
         previous = ""
         for j, word in enumerate(row):
             text = _plain_text(word[2], truncate=False)
-            if (
-                previous
-                and text
-                and previous[-1].isascii()
-                and previous[-1].isalnum()
-                and text[0].isascii()
-                and text[0].isalnum()
-            ):
-                parts.append(" ")
+            if highlight and word in timed:
+                # 先复位缩放，避免空格与后续词继承前词的动画状态。
+                parts.append(f"{{{scale}}}")
+            parts.append(_word_gap(previous, text))
             if highlight and word in timed:
                 # 绝对时间先量化后相减，避免逐词舍入引起整行漂移。
                 onset = round(word[0] * 100)
                 stop = round(row[j + 1][0] * 100) if j + 1 < len(row) else round(word[1] * 100)
                 ticks = max(0, min(end, stop) - onset)
                 t = max(0, onset - start) * 10
-                parts.append(rf"{{\k{ticks}\t({t},{t + 60},\fscx112\fscy112)\t({t + 60},{t + 150},\fscx100\fscy100)}}")
+                parts.append(rf"{{\k{ticks}\t({t},{t + 60},{pulse})\t({t + 60},{t + 150},{scale})}}")
+            if vertical and len(row) == 1:
+                # 整句只有一份时间时只插入视觉换行，保留原始时轴。
+                prefix = len(LABELS[role]) + 2 if role in LABELS else 0
+                first = max(0, limit - prefix)
+                text = r"\N".join([text[:first], *(text[k : k + limit] for k in range(first, len(text), limit))])
             parts.append(text)
             previous = text
         events.append(

@@ -16,7 +16,15 @@ from app.clipping.models import ClipOptions
 from app.clipping.subtitles import karaoke_subtitles
 from app.core.config import settings
 from app.core.paths import resolve_storage_path
-from app.db.entities import HighlightCandidate, HighlightEvent, LiveRoom, RawSegment, RecordingSession, Transcript
+from app.db.entities import (
+    HighlightCandidate,
+    HighlightEvent,
+    LiveRoom,
+    RawSegment,
+    RecordingSession,
+    SubtitleTemplate,
+    Transcript,
+)
 from app.db.session import get_session
 
 UPPER = {"x": 0, "y": 0, "w": 5000, "h": 10000}
@@ -87,6 +95,36 @@ def test_timed_words_are_highlighted_without_injected_tags_or_estimated_karaoke(
     assert r"\k22" in result and r"\k26" in result and r"\t(" in result
     lines = [line for line in result.splitlines() if line.startswith("Dialogue:")]
     assert len(lines) == 2 and "0:00:01.50" in lines[-1] and r"\k" not in lines[-1]
+
+
+def test_portrait_karaoke_reserves_speaker_width_and_resets_each_word() -> None:
+    words = [(i / 10, (i + 1) / 10, "字") for i in range(12)]
+    result = karaoke_subtitles(None, words, set(words), 2, "Arial", speakers=dict.fromkeys(words, "game_audio"))
+    lines = [line for line in result.splitlines() if line.startswith("Dialogue:")]
+    assert [line.count("字") for line in lines] == [8, 4]
+    assert all(r"{\1c&HC6C6C6&}【游戏配音】{\1c&H5CE4FF&}" in line for line in lines)
+    assert result.count(r"{\fscx100\fscy100}{\k10") == 12
+    assert result.count(r"\fscx112\fscy112") == 12
+
+
+def test_karaoke_respects_template_scale_and_counts_only_rendered_spaces() -> None:
+    style = SubtitleTemplate(name="Test", max_chars_per_line=5, scale_x=80, scale_y=90)
+    words = [(i / 10, (i + 1) / 10, text) for i, text in enumerate(["A ", "B", "C", "D"])]
+    result = karaoke_subtitles(style, words, set(words), 2, "Arial")
+    lines = [line for line in result.splitlines() if line.startswith("Dialogue:")]
+    assert [line.count(r"\k") for line in lines] == [3, 1]
+    assert lines[0].count(r"{\fscx80\fscy90} {\k10") == 2
+    assert r"\fscx90\fscy101" in lines[0]
+
+
+def test_karaoke_preserves_rows_starting_in_same_tick_and_wraps_untimed_sentences() -> None:
+    timed = [(i * 0.0005, 0.3, "字") for i in range(9)]
+    words = [*timed, (0.8, 1.6, "甲乙丙丁戊己庚辛壬癸")]
+    result = karaoke_subtitles(None, words, set(timed), 2, "Arial", speakers=dict.fromkeys(words, "game_audio"))
+    lines = [line for line in result.splitlines() if line.startswith("Dialogue:")]
+    assert sum(line.count("字") for line in lines) == 9
+    assert sum(line.count(r"\k") for line in lines) == 9
+    assert r"甲乙丙丁戊己庚辛\N壬癸" in lines[-1] and r"\k" not in lines[-1]
 
 
 def _video(source: Path, size: str, seconds: int) -> None:
