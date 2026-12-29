@@ -14,6 +14,7 @@ from app.accelerators import dispatcher
 from app.analysis.speaker_turns import stored_turns
 from app.analysis.transcription.forced_alignment import (
     _bbpe,
+    _collect_scores,
     _ctc_path,
     align_scores,
     align_text,
@@ -42,6 +43,25 @@ def _scores(*columns: int) -> NDArray[np.float32]:
     values = np.full((len(columns), 7), -18, dtype=np.float32)
     values[np.arange(len(columns)), columns] = 0
     return values
+
+
+def test_emission_blocks_share_one_read_only_buffer_for_alignment() -> None:
+    values = np.full((17, 2000), -18.0, dtype=np.float32)
+    values[:16, 6] = 0
+    values[16, 8] = 0
+    blocks = [values[:16, ::2], values[16:, ::2]]
+    scores = _collect_scores(blocks, 17)
+    assert isinstance(scores.base, bytes) and len(scores.base) == scores.nbytes
+    assert scores.flags.c_contiguous and not scores.flags.writeable
+    np.testing.assert_array_equal(scores, values[:, ::2])
+    assert align_scores("AB", scores, 0.68, lambda s: [3 if s == "A" else 4]).ends == (0.68,)
+    with pytest.raises(ValueError, match="帧数"):
+        _collect_scores(blocks, 18)
+    with pytest.raises(ValueError, match="矩阵无效"):
+        _collect_scores([values], 17)
+    values[0, 0] = np.nan
+    with pytest.raises(ValueError, match="矩阵无效"):
+        _collect_scores(blocks, 17)
 
 
 def test_alignment_repeated_characters_subwords_and_punctuation() -> None:

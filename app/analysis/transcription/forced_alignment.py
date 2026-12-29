@@ -1,6 +1,7 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
+import io
 import math
 import threading
 import unicodedata
@@ -30,7 +31,7 @@ from app.models.optional_assets import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
 
     import onnxruntime as ort
     from numpy.typing import NDArray
@@ -42,6 +43,7 @@ _LOCK = threading.Lock()
 _FRAME_RATE = 25
 _STRIDE = 1 / _FRAME_RATE
 _MAX_FRAMES = 45_000
+_MAX_CACHED_BYTES = 64 * 1024 * 1024
 
 
 class _DurationLimit(ValueError):
@@ -271,6 +273,26 @@ def _engine(identity: AlignmentIdentity, threads: int) -> tuple[ort.InferenceSes
 
 
 def _emissions(model: ort.InferenceSession, audio: NormalizedAudioBuffer) -> NDArray[np.float32]:
+    length = math.ceil(audio.evidence.duration_s / _STRIDE)
+    return _collect_scores(_emission_blocks(model, audio, length), length)
+
+
+def _collect_scores(blocks: Iterable[NDArray[np.float32]], length: int) -> NDArray[np.float32]:
+    # 按块写入，结束后让 NumPy 和 Rust 共享不可变缓冲区，避免再对整段矩阵调用 tobytes。
+    with io.BytesIO() as buffer:
+        for block in blocks:
+            if block.ndim != 2 or block.shape[1] != 1000 or not np.isfinite(block).all():
+                raise ValueError("CTC 发射矩阵无效")
+            buffer.write(np.ascontiguousarray(block, dtype=np.float32))
+        raw = buffer.getvalue()
+    if len(raw) != length * 1000 * np.dtype(np.float32).itemsize:
+        raise ValueError("CTC 发射矩阵帧数不符")
+    return np.ndarray((length, 1000), dtype=np.float32, buffer=raw)
+
+
+def _emission_blocks(
+    model: ort.InferenceSession, audio: NormalizedAudioBuffer, length: int
+) -> Iterator[NDArray[np.float32]]:
     import torch
     from torchaudio.compliance.kaldi import fbank
 
@@ -285,8 +307,6 @@ def _emissions(model: ort.InferenceSession, audio: NormalizedAudioBuffer) -> NDA
         )
         for i in inputs[1:]
     ]
-    length = math.ceil(audio.evidence.duration_s / _STRIDE)
-    scores = np.empty((length, 1000), dtype=np.float32)
     # 每次送入 64 帧及 13 帧右上下文。特征窗口额外携带左右样本，避免在块边界做镜像补齐。
     for base in range(0, length, 256):
         check_cancellation(force=False)
@@ -306,10 +326,7 @@ def _emissions(model: ort.InferenceSession, audio: NormalizedAudioBuffer) -> NDA
             start = (offset - base) * 4
             batch = features[None, start : start + 77]
             logits, *states = model.run(None, dict(zip(names, [batch, *states], strict=True)))
-            if not np.isfinite(logits).all():
-                raise ValueError("CTC 发射矩阵无效")
-            scores[offset : offset + 16] = logits[0, : min(16, length - offset)]
-    return np.ndarray(scores.shape, dtype=np.float32, buffer=scores.tobytes())
+            yield logits[0, : min(16, length - offset)]
 
 
 @lru_cache(maxsize=1)
@@ -350,6 +367,9 @@ def align_text(text: str, path: Path, audio: NormalizedAudioBuffer | None = None
                 return Alignment("limit")
             if audio is None:
                 scores, duration = _file_scores(path, stamp(path), model)
+                # 当前调用仍持有矩阵，超出预算的长录音在调用结束后即可回收。
+                if scores.nbytes > _MAX_CACHED_BYTES:
+                    _file_scores.cache_clear()
             else:
                 duration = audio.evidence.duration_s
                 if not 0 < duration <= _MAX_FRAMES * _STRIDE:
