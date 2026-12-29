@@ -10956,6 +10956,7 @@
         "description": "持久化结果仅保存曲目与受控导出标识。",
         "properties": {
           "export_id": {
+            "pattern": "^[0-9a-f]{32}-[1-9][0-9]*$",
             "title": "Export Id",
             "type": "string"
           },
