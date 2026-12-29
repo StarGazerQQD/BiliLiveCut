@@ -27,7 +27,7 @@ from app.analysis.session_summary_tree import (
     summary_hash,
     summary_policy,
 )
-from app.analysis.summary_chapters import ChapterSummary, timeline
+from app.analysis.summary_chapters import ChapterSummary, exceeds_six_hours, timeline
 from app.analysis.summary_verification import SummaryDraftNode
 from app.core.cancellation import OperationCancelledError, OperationShutdownError, check_cancellation, check_shutdown
 from app.core.config import settings
@@ -695,9 +695,17 @@ def session_timeline_summary_view(
         }
 
     if result and result["transcript_signature"] == signature and result["coverage"] == coverage:
+        # 分章开关只影响下一次生成。将差异留在展示层，避免后台补偿自动重算已采用的总结。
+        has_chapters = bool(result.get("chapters"))
+        chapter_change = (
+            not settings.summary_chapters_enabled
+            if has_chapters
+            else settings.summary_chapters_enabled and exceeds_six_hours(blocks)
+        )
         return {
             **base,
             "status": "ready",
+            "needs_regeneration": chapter_change,
             "summary_mode": result.get("summary_mode", coverage["mode"]),
             "transcript_count": result["transcript_count"],
             "character_count": result["character_count"],

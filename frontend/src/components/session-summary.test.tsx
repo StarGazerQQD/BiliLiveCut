@@ -19,6 +19,21 @@ it("explains a scheduled retry while retaining the adopted summary", () => {
   expect(screen.getByText("上次采用的正文")).toBeInTheDocument();
 });
 
+it("explains a chapter policy change without hiding the verified result", () => {
+  render(
+    <SessionSummary
+      value={{
+        status: "ready",
+        summary: "旧总结仍然有效",
+        needs_regeneration: true,
+        verification: { status: "verified" },
+      }}
+    />,
+  );
+  expect(screen.getByText("旧总结仍然有效")).toBeVisible();
+  expect(screen.getByText(/手动重新生成.*可能产生模型费用/)).toBeVisible();
+});
+
 it("exports the verified chapter timeline separately from drafts", () => {
   render(
     <SessionSummary
