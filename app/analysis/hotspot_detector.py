@@ -614,6 +614,8 @@ def _segment_signal_buckets(
     builders = [_BucketBuilder() for _ in range(bucket_count)]
     changes: dict[int, Change] = {}
     for change in scan(segment, duration_s):
+        if change.score <= 0:
+            continue
         idx = _bucket_index(change.offset, duration_s, cfg.bucket_s, bucket_count)
         if idx is not None and (idx not in changes or change.score > changes[idx].score):
             changes[idx] = change
@@ -1196,7 +1198,7 @@ def _weighted_bucket_average(
 
 
 def _visual_peak(buckets: Sequence[SignalBucket]) -> Change | None:
-    return max((b.visual for b in buckets if b.visual), key=lambda c: c.score, default=None)
+    return max((b.visual for b in buckets if b.visual and b.visual.score > 0), key=lambda c: c.score, default=None)
 
 
 def _bucket_peak_strength(bucket: SignalBucket) -> float:

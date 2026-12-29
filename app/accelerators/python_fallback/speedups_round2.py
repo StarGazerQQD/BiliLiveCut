@@ -1310,7 +1310,9 @@ def detect_hotspot_ticks_soa(
             for score in (dm_score, audio_score, sv_score, asr_score, tr_score)
         )
         _, _, _, asr_score, tr_score = modalities
-        vision = max((v for v in visual[index:cur_end] if v is not None), default=None) if visual is not None else None
+        vision = None
+        if visual is not None:
+            vision = max((v for v in visual[index:cur_end] if v is not None and v > 0), default=None)
         scores = modalities if vision is None else (*modalities, vision)
         heat_score, evidence_coverage = _soa_dynamic_weighted(
             scores, _SOA_HEAT_WEIGHTS if vision is None else (*_SOA_HEAT_WEIGHTS, 0.30)

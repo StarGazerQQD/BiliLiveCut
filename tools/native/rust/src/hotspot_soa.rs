@@ -635,7 +635,8 @@ pub fn detect_hotspot_ticks_soa(
             let [dm_score, audio_score, sv_score, asr_score, tr_score] = modalities;
             let vision = visual
                 .as_ref()
-                .and_then(|v| v[index..cur_end].iter().flatten().copied().reduce(f64::max));
+                .and_then(|v| v[index..cur_end].iter().flatten().copied().reduce(f64::max))
+                .filter(|score| *score > 0.0);
             let weighted = |weights: &[f64; 5], extra: f64| {
                 if vision.is_none() {
                     return dynamic_weighted(&modalities, weights);

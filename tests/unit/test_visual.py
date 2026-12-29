@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import subprocess
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -22,6 +23,30 @@ from app.db.session import get_session
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+@pytest.mark.parametrize("motion", [0.0, 1 / 255])
+def test_static_visual_does_not_dilute_speech_or_add_evidence(motion: float) -> None:
+    start = datetime.now(UTC)
+    speech = [
+        SignalBucket(
+            start + timedelta(seconds=10 * i),
+            start + timedelta(seconds=10 * i + 10),
+            sensevoice_intensity=0.6 if i == 6 else None,
+        )
+        for i in range(10)
+    ]
+    still = [replace(b, visual=Change(i * 10, 0, motion, 0), visual_offset_s=0) for i, b in enumerate(speech)]
+    args = (*_pack_signal_buckets_soa(still), 9, 2, 3, 0.55)
+    for kernel in (dispatcher, reference):
+        expected = kernel.detect_hotspot_ticks_soa(*args)
+        assert expected and kernel.detect_hotspot_ticks_soa(*args, visual=[0.0] * len(still)) == expected
+    detector = HotspotDetector()
+    (before,) = detector.detect(1, speech)
+    (after,) = detector.detect(1, still)
+    assert after.heat_score == before.heat_score and after.clip_score == before.clip_score
+    assert after.evidence_coverage == before.evidence_coverage and after.peak_ts == before.peak_ts
+    assert all(item.type != "visual" for item in after.evidence)
 
 
 def test_visual_delta_single_pass_and_dynamic_weights() -> None:
