@@ -24,7 +24,7 @@ from app.clipping.narrative import (
     read_draft,
 )
 from app.clipping.narrative_project import validate_sources
-from app.clipping.subtitles import styled_subtitles
+from app.clipping.subtitles import default_template, styled_subtitles
 from app.core.config import settings
 from app.core.paths import session_clips_dir, to_storage_relative
 from app.core.process_control import run_cancellable
@@ -51,7 +51,9 @@ from app.pipeline.render_checkpoint import file_stamp
 from app.recording.imports import _INPUT_FORMATS
 
 
-def _load(db: Session, sid: int, candidate: int | None, revision: int) -> tuple[NarrativeView, dict[int, Path], str]:
+def _load(
+    db: Session, sid: int, candidate: int | None, revision: int
+) -> tuple[NarrativeView, dict[int, Path], str, SubtitleTemplate]:
     draft = read_draft(db, sid, candidate)
     if draft.revision != revision or revision <= 0:
         raise NarrativeError("请重新打开并核对已保存的草稿修订")
@@ -71,6 +73,20 @@ def _load(db: Session, sid: int, candidate: int | None, revision: int) -> tuple[
         raise NarrativeError("编年史来源中仍有未确认录制授权的场次")
     digest = hashlib.sha256()
     digest.update(draft.model_dump_json().encode())
+    template = default_template(db)
+    style = template.model_copy() if template else SubtitleTemplate(name="Default")
+    if any(cue.kind == "subtitle" for cue in view.cues):
+        ignored = {
+            "id",
+            "name",
+            "description",
+            "created_at",
+            "updated_at",
+            "is_default",
+            "raw_style_line",
+            "raw_format_line",
+        }
+        digest.update(style.model_dump_json(exclude=ignored).encode())
     for piece in view.pieces:
         digest.update(piece.model_dump_json(exclude={"media_url"}).encode())
     for cue in view.cues:
@@ -78,7 +94,7 @@ def _load(db: Session, sid: int, candidate: int | None, revision: int) -> tuple[
             digest.update(cue.model_dump_json().encode())
     for key, path in sorted(paths.items()):
         digest.update(json.dumps([key, str(path), file_stamp(str(path))]).encode())
-    return view, paths, digest.hexdigest()
+    return view, paths, digest.hexdigest(), style
 
 
 def chronicle_identity(sid: int, candidate: int | None, revision: int) -> str:
@@ -113,6 +129,7 @@ def _piece(
     width: int,
     height: int,
     card: int,
+    style: SubtitleTemplate,
 ) -> None:
     item = view.draft.ranges[p.item]
     day = _date(item).astimezone().date().isoformat()
@@ -121,7 +138,6 @@ def _piece(
     # 无索引的 TS 从源头按展示时钟解码。烧录字幕前再把选区归零。
     offset = p.source_in if source.transport_stream else 0
     font = _font_option("Noto Sans SC")
-    family, _ = _resolve_font("Noto Sans SC")
     vf = [
         f"setpts=PTS-STARTPTS,fps={FPS},trim=start_frame={offset}:end_frame={offset + frames},setpts=PTS-STARTPTS",
         f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1",
@@ -134,7 +150,8 @@ def _piece(
         if c.kind == "subtitle" and p.sequence_in <= c.start < p.sequence_out
     ]
     if rows:
-        text = styled_subtitles(SubtitleTemplate(name="Default"), rows, duration, family)
+        family, _ = _resolve_font(style.font_name)
+        text = styled_subtitles(style, rows, duration, family)
         if text:
             track = output.with_suffix(".ass")
             track.write_text(text, encoding="utf-8")
@@ -206,7 +223,7 @@ def _piece(
 
 
 def _encode(
-    ctx: JobContext, view: NarrativeView, sources: dict[int, MediaInfo], output: Path
+    ctx: JobContext, view: NarrativeView, sources: dict[int, MediaInfo], output: Path, style: SubtitleTemplate
 ) -> tuple[float, int, int]:
     first = sources[view.pieces[0].segment_id]
     width, height = first.width + first.width % 2, first.height + first.height % 2
@@ -219,7 +236,7 @@ def _encode(
             part = root / f"part{i}.mkv"
             card = CHAPTER_CARD_SECONDS if previous != piece.item else 0
             previous = piece.item
-            _piece(ctx, view, piece, sources[piece.segment_id], part, width, height, card)
+            _piece(ctx, view, piece, sources[piece.segment_id], part, width, height, card, style)
             entries.extend(
                 [f"file {part.name}", f"duration {(piece.sequence_out - piece.sequence_in) / FPS + card:.9f}"]
             )
@@ -338,14 +355,14 @@ def render_chronicle(ctx: JobContext, payload: dict[str, JsonValue]) -> dict[str
     ctx.report(2, "复核草稿、场次授权和原片")
     with get_session() as db:
         db.connection().exec_driver_sql("BEGIN")
-        view, paths, identity = _load(db, sid, cid, revision)
+        view, paths, identity, style = _load(db, sid, cid, revision)
     if identity != payload["identity"]:
         raise NarrativeError("编年史来源已变化，请重新确认")
     media = inspect_media(view, paths)
     root = session_clips_dir(sid)
     output = root / f"chronicle_{uuid4().hex}.mp4"
     with publication((output,)):
-        info = _encode(ctx, view, media, output)
+        info = _encode(ctx, view, media, output, style)
         ctx.report(95, "检查成片并登记审核版本")
         digest = hashlib.sha256()
         with output.open("rb") as stream:

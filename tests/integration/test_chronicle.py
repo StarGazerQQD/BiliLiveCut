@@ -42,6 +42,7 @@ from app.db.entities import (
     LiveRoom,
     RawSegment,
     ReviewStatus,
+    SubtitleTemplate,
     ThresholdFeedback,
     Topic,
     Transcript,
@@ -293,6 +294,37 @@ def test_cross_session_checks_host_room_and_rechecks_holdout_after_save(temp_db:
         assert client.put(f"/sessions/{source}/narrative", json=data).status_code == 200
         with pytest.raises(NarrativeError, match="留出"):
             chronicle_identity(source, None, 1)
+
+
+def test_chronicle_binds_burned_subtitles_to_default_style(temp_db: None, tmp_path: Path) -> None:
+    from app.clipping._editor_formats import inspect_media
+    from app.pipeline._chronicle import _load, _piece
+
+    room = _room()
+    sid = _session(tmp_path, room, START, ["字幕"], playable=True)
+    with get_session() as db:
+        owner = db.get(LiveRoom, room)
+        assert owner
+        owner.authorized = True
+    with _client() as client:
+        request = {"revision": 0, "ranges": [_range(sid, 1, 2, "字幕")]}
+        assert client.put(f"/sessions/{sid}/narrative", json=request).status_code == 200
+    original = chronicle_identity(sid, None, 1)
+    assert original == chronicle_identity(sid, None, 1)
+    with get_session() as db:
+        db.add(
+            SubtitleTemplate(name="自定", is_default=True, font_name="Arial", font_size=51, primary_color="&H00ABCDEF")
+        )
+    with get_session() as db:
+        view, paths, identity, style = _load(db, sid, None, 1)
+        assert identity != original
+        db.exec(select(SubtitleTemplate).where(SubtitleTemplate.name == "自定")).one().primary_color = "&H00FEDCBA"
+    assert identity != chronicle_identity(sid, None, 1)
+    part = view.pieces[0]
+    media = inspect_media(view, paths)[part.segment_id]
+    output = tmp_path / "chapter.mkv"
+    _piece(JobContext("a" * 32, threading.Event()), view, part, media, output, 192, 108, 0, style)
+    assert "Style: Default,Arial,51,&H00ABCDEF," in output.with_suffix(".ass").read_text(encoding="utf-8")
 
 
 def test_chronicle_cuts_transport_stream_accurately_and_pads_short_audio(temp_db: None, tmp_path: Path) -> None:
