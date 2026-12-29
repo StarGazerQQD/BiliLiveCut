@@ -317,6 +317,12 @@ def _export(
     ]
 
 
+def _playlist_time(offset: float) -> str:
+    minutes, seconds = divmod(round(offset), 60)
+    hours, minutes = divmod(minutes, 60)
+    return (f"{hours:02}:" if hours else "") + f"{minutes:02}:{seconds:02}"
+
+
 def run_singing_export(context: JobContext, payload: dict[str, JsonValue]) -> dict[str, JsonValue]:
     """独立目录内计算并验证，在作业代次仍有效时发布整套文件。"""
     sid = payload["session_id"]
@@ -334,9 +340,7 @@ def run_singing_export(context: JobContext, payload: dict[str, JsonValue]) -> di
         stage = Path(work) / "tracks"
         stage.mkdir()
         tracks = _export(media, songs, inputs, stage, context)
-        playlist = "\n".join(
-            f"{int(t.collection_s) // 60:02}:{int(t.collection_s) % 60:02} 《{t.title}》" for t in tracks
-        )
+        playlist = "\n".join(f"{_playlist_time(t.collection_s)} 《{t.title}》" for t in tracks)
         (stage / "playlist.txt").write_text(playlist + "\n", encoding="utf-8", newline="\n")
         result = SongExport(
             session_id=sid, export_id=export_id, tracks=tracks, playlist=playlist, missing_transcripts=missing

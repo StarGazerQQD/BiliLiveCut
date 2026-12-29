@@ -22,6 +22,7 @@ from app.jobs.contracts import JobCancelled, validate_payload
 from app.pipeline._singing import (
     _comments,
     _Inputs,
+    _playlist_time,
     _song_inputs,
     _song_sections,
     _sources,
@@ -273,6 +274,21 @@ def test_singing_splits_at_announcement_and_never_promotes_tied_titles() -> None
     assert first.title == "未识别" and first.end == 60
     assert (last.title, last.start, last.end) == ("新曲", 60, 126)
     assert not SingingEvidence(0, 50, music=[(0, 50, False)]).detect([])
+
+
+@pytest.mark.parametrize(
+    ("seconds", "stamp"), [(3599.4, "59:59"), (3599.6, "01:00:00"), (3665, "01:01:05"), (7530, "02:05:30")]
+)
+def test_playlist_carries_rounded_seconds_into_hours(seconds: float, stamp: str) -> None:
+    assert _playlist_time(seconds) == stamp
+
+
+def test_singing_preserves_english_word_boundaries_and_announcement_end_time() -> None:
+    evidence = SingingEvidence(0, 120)
+    words = [{"w": token, "start": i, "end": i + 1} for i, token in enumerate(["下一首唱《", "My", "Heart", "》"])]
+    row = Transcript(segment_id=1, final_text="下一首唱《My Heart》", words_json=json.dumps(words))
+    evidence.add(row, 10, 30, None)
+    assert evidence.announcements == [(13, "My Heart")]
 
 
 def test_singing_uses_announcement_word_time_within_continuous_music() -> None:
