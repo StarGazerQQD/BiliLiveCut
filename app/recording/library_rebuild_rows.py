@@ -18,6 +18,8 @@ from app.db.candidate_origin import is_chronicle_key
 from app.db.import_records import STAGED_SESSIONS
 from app.db.library_identity import LIBRARY_ID_KEY
 from app.db.schema import CURRENT_SCHEMA_VERSION
+from app.jobs._songs import SONG_ARCHIVE, ArchivedSongExport, SongExport
+from app.jobs.contracts import JobData, decode_job
 from app.recording.danmaku_journal import _MAX_LINE_BYTES, _Cursor, _Message, _record_adapter
 from app.recording.intents import SESSION_PREFIX, RecordingExecution
 from app.recording.session_storage import (
@@ -124,6 +126,61 @@ def _mapped_file(value: str, root: Path, mappings: dict[Path, Path]) -> Path:
     if path.resolve() != path or not any(path.is_relative_to(base) for base in (root, *mappings.values())):
         raise ValueError("媒体路径超出指定目录，请指定其实际原片或弹幕根目录")
     return path
+
+
+def _archive_songs(
+    db: sqlite3.Connection,
+    target: sqlite3.Connection,
+    root: Path,
+    mappings: dict[Path, Path],
+    sessions: dict[int, int],
+    offset: int,
+) -> None:
+    """按新场次保存可下载的歌单，不恢复旧任务或复制成品。"""
+    latest: dict[int, tuple[bool, str, str]] = {}
+
+    def save(entry: ArchivedSongExport, *, local: bool) -> None:
+        old = entry.export.session_id
+        if old not in sessions:
+            return
+        entry.clips = _mapped_file(str(entry.clips), root, mappings)
+        entry.export.session_id = old + offset
+        put_setting(target, entry.key, entry.model_dump_json())
+        rank = (local, entry.updated_at, entry.key)
+        sid = entry.export.session_id
+        if sid not in latest or rank > latest[sid]:
+            latest[sid] = rank
+
+    def save_job(job: JobData, job_id: str, attempt: int, dedup: str) -> None:
+        result = SongExport.from_job(job, job_id, attempt, dedup)
+        save(
+            ArchivedSongExport(
+                export=result, clips=root / "clips", physical_session=result.session_id, updated_at=job["updated_at"]
+            ),
+            local=True,
+        )
+
+    for key, raw in db.execute("SELECT key,value FROM app_settings WHERE key GLOB ?", (SONG_ARCHIVE + "*",)):
+        archived = ArchivedSongExport.model_validate_json(raw)
+        if archived.key != key:
+            raise ValueError("歌回归档与来源场次或作业不一致")
+        save(archived, local=False)
+    legacy = "SELECT key,value FROM app_settings WHERE key GLOB 'web_job:*'"
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='web_jobs'").fetchone():
+        legacy += " AND NOT EXISTS (SELECT 1 FROM web_jobs WHERE job_id=substr(key,length('web_job:')+1))"
+        for job_id, attempt, dedup, raw in db.execute(
+            "SELECT job_id,attempt,dedup_key,payload_json FROM web_jobs "
+            "WHERE job_type='singing_stream' AND status='succeeded'"
+        ):
+            save_job(decode_job(raw), job_id, attempt, dedup)
+    for key, raw in db.execute(legacy):
+        data = json.loads(raw)
+        if not isinstance(data, dict) or data.get("type") != "singing_stream" or data.get("status") != "succeeded":
+            continue
+        job = decode_job(raw)
+        save_job(job, key.removeprefix("web_job:"), job["attempt"], job["dedup_key"] or "")
+    for sid, (_, _, key) in latest.items():
+        put_setting(target, f"library_rebuild:latest_singing:{sid}", key)
 
 
 def _archive_model_outputs(
@@ -606,6 +663,7 @@ def import_library(
                     new_cut_key = narrative_key(row["session_id"], row["id"], row["dedup_hash"])
                     put_setting(target, new_cut_key, cut.remap(offsets).model_dump_json())
             target.execute(sql, tuple(row[column] for column in columns))
+    _archive_songs(db, target, root, directory_maps, session_rooms, offsets["recording_sessions"])
     _copy_hint_sources(db, target, rooms)
     _copy_knowledge(db, target, offsets, check_cancelled)
     _copy_interactions(db, target, offsets["recording_sessions"], check_cancelled)

@@ -22,9 +22,18 @@ from app.core.config import settings
 from app.core.paths import session_clips_dir
 from app.core.process_control import run_cancellable
 from app.core.resource_governor import current_budget, ffmpeg_filter_args, ffmpeg_thread_args
-from app.db.entities import Danmaku, DanmakuType, RawSegment, RecordingSession, SessionStatus, Transcript, WebJobRecord
+from app.db.entities import (
+    AppSetting,
+    Danmaku,
+    DanmakuType,
+    RawSegment,
+    RecordingSession,
+    SessionStatus,
+    Transcript,
+    WebJobRecord,
+)
 from app.db.session import get_session
-from app.jobs._songs import SongExport, SongTrack
+from app.jobs._songs import SONG_ARCHIVE, ArchivedSongExport, SongExport, SongTrack
 from app.jobs.context import JobContext
 from app.jobs.contracts import decode_job
 from app.pipeline.collection import _collection_inputs
@@ -373,9 +382,8 @@ def _directory(sid: int, export_id: str) -> Path:
     return folder
 
 
-def latest_export(sid: int, job_id: str | None = None) -> SongExport | None:
-    """只从本场成功作业解析文件身份。"""
-    query = select(WebJobRecord.payload_json).where(
+def _lookup_export(sid: int, job_id: str | None) -> tuple[SongExport, Path | None] | None:
+    query = select(WebJobRecord).where(
         WebJobRecord.job_type == "singing_stream",
         WebJobRecord.status == "succeeded",
         WebJobRecord.dedup_key == f"singing:{sid}",
@@ -383,26 +391,44 @@ def latest_export(sid: int, job_id: str | None = None) -> SongExport | None:
     if job_id:
         query = query.where(WebJobRecord.job_id == job_id)
     with get_session() as db:
-        raw = db.exec(query.order_by(WebJobRecord.updated_at.desc()).limit(1)).first()
-    if not raw:
-        return None
-    job = decode_job(raw)
-    result = SongExport.model_validate(job["result"])
-    if (
-        result.session_id != sid
-        or job["payload"].get("session_id") != sid
-        or result.export_id != f"{job['id']}-{job['attempt']}"
-    ):
-        raise ValueError("歌回导出记录不匹配")
-    return result
+        record = db.exec(query.order_by(WebJobRecord.updated_at.desc(), WebJobRecord.job_id.desc()).limit(1)).first()
+        if record:
+            return SongExport.from_job(
+                decode_job(record.payload_json), record.job_id, record.attempt, record.dedup_key
+            ), None
+        prefix = f"{SONG_ARCHIVE}{sid}:"
+        if job_id:
+            key = prefix + job_id
+        else:
+            latest = db.get(AppSetting, f"library_rebuild:latest_singing:{sid}")
+            if not latest:
+                return None
+            key = latest.value
+        item = db.get(AppSetting, key) if key.startswith(prefix) else None
+        if not item:
+            return None
+        archive = ArchivedSongExport.model_validate_json(item.value)
+        if archive.key != key or not archive.clips.is_absolute():
+            raise ValueError("歌回归档索引无效")
+        folder = archive.clips / f"session_{archive.physical_session}" / f"singing-{archive.export.export_id}"
+        return archive.export, folder
+
+
+def latest_export(sid: int, job_id: str | None = None) -> SongExport | None:
+    """优先读取本库成功歌单，旧导出通过重建索引访问。"""
+    found = _lookup_export(sid, job_id)
+    return found[0] if found else None
 
 
 def song_file(sid: int, export_id: str, kind: Literal["mp4", "flac", "playlist"], index: int) -> Path:
     """只允许读取当前作业清单中的固定文件。"""
-    export = latest_export(sid, export_id.split("-")[0])
-    if export is None or export.export_id != export_id or not 0 <= index <= len(export.tracks):
+    found = _lookup_export(sid, export_id.split("-")[0])
+    if not found:
         raise FileNotFoundError
-    folder = _directory(sid, export_id)
+    export, archive = found
+    if export.export_id != export_id or not 0 <= index <= len(export.tracks):
+        raise FileNotFoundError
+    folder = archive or _directory(sid, export_id)
     if index == 0 and kind == "mp4":
         file = folder / "collection.mp4"
     elif index == 0 and kind == "playlist":
