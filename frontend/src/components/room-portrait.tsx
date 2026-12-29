@@ -15,11 +15,12 @@ import {
 import { obj } from "@/lib/data";
 
 type Region = { x: number; y: number; w: number; h: number };
+type Draft = Partial<Record<keyof Region, number | null>>;
 type Part = "upper" | "lower";
 type Policy = {
   mode: "inherit" | "blur" | "split";
-  upper: Region | null;
-  lower: Region | null;
+  upper: Draft | null;
+  lower: Draft | null;
   karaoke: boolean;
   hook: boolean;
   cover: boolean;
@@ -48,8 +49,47 @@ const defaults: Policy = {
   cover: false,
 };
 const full = { x: 0, y: 0, w: 10000, h: 10000 };
+
+// 未编辑过的宽高跟随起点，主动清空的字段保留空值，等待用户重新填写。
+function dimensions({
+  x = 0,
+  y = 0,
+  w = 10000 - (x ?? 0),
+  h = 10000 - (y ?? 0),
+}: Draft) {
+  return { x, y, w, h };
+}
+
+function region(draft: Draft | null): Region | null {
+  if (!draft) return null;
+  const { x, y, w, h } = dimensions(draft);
+  if (
+    x == null ||
+    y == null ||
+    w == null ||
+    h == null ||
+    ![x, y, w, h].every(Number.isInteger) ||
+    x < 0 ||
+    y < 0 ||
+    w <= 0 ||
+    h <= 0 ||
+    x + w > 10000 ||
+    y + h > 10000
+  )
+    return null;
+  return { x, y, w, h };
+}
+
 function point(event: PointerEvent<HTMLDivElement>) {
   const r = event.currentTarget.getBoundingClientRect();
+  if (
+    r.width <= 0 ||
+    r.height <= 0 ||
+    ![r.width, r.height, r.left, r.top, event.clientX, event.clientY].every(
+      Number.isFinite,
+    )
+  )
+    return null;
   const clamp = (n: number) =>
     Math.min(10000, Math.max(0, Math.round(n * 10000)));
   return {
@@ -63,12 +103,13 @@ function RegionEditor({
   change,
 }: {
   value: Policy;
-  change: (part: Part, region: Region | null) => void;
+  change: (part: Part, region: Draft | null) => void;
 }) {
   const [part, setPart] = useState<Part>("upper");
   const [file, setFile] = useState<File | null>(null);
   const player = useRef<HTMLVideoElement>(null);
   const [duration, setDuration] = useState(0);
+  const [ready, setReady] = useState(false);
   const [previewError, setPreviewError] = useState(false);
   const drag = useRef<{ id: number; x: number; y: number } | null>(null);
   useEffect(() => {
@@ -92,11 +133,18 @@ function RegionEditor({
       URL.revokeObjectURL(source);
     };
   }, [file]);
-  const current = value[part];
+  const current = value[part] ? dimensions(value[part]) : null;
+  function failPreview() {
+    drag.current = null;
+    setReady(false);
+    setFile(null);
+    setPreviewError(true);
+  }
   function move(event: PointerEvent<HTMLDivElement>) {
     const start = drag.current;
-    if (!start || start.id !== event.pointerId) return;
+    if (!ready || !start || start.id !== event.pointerId) return;
     const end = point(event);
+    if (!end) return;
     const w = Math.abs(start.x - end.x),
       h = Math.abs(start.y - end.y);
     if (w && h)
@@ -120,6 +168,7 @@ function RegionEditor({
             event.currentTarget.value = "";
             drag.current = null;
             setDuration(0);
+            setReady(false);
             const invalid = Boolean(
               selected?.type && !selected.type.startsWith("video/"),
             );
@@ -139,7 +188,7 @@ function RegionEditor({
             onClick={() => setPart(key)}
           >
             {label}
-            {value[key] ? " ✓" : ""}
+            {region(value[key]) ? " ✓" : ""}
           </Button>
         ))}
       </div>
@@ -154,24 +203,33 @@ function RegionEditor({
             muted
             playsInline
             onLoadedMetadata={(e) => {
-              const seconds = e.currentTarget.duration;
+              const {
+                videoWidth,
+                videoHeight,
+                duration: seconds,
+              } = e.currentTarget;
+              if (!(videoWidth > 0 && videoHeight > 0)) {
+                failPreview();
+                return;
+              }
+              setReady(true);
               if (Number.isFinite(seconds)) setDuration(seconds);
             }}
-            onError={() => {
-              setFile(null);
-              setPreviewError(true);
-            }}
+            onError={failPreview}
           />
           <div
             data-testid="portrait-frame"
             className="absolute inset-0 cursor-crosshair touch-none select-none"
             onPointerDown={(e) => {
-              if (e.button !== 0 || drag.current) return;
+              if (!ready || e.button !== 0 || drag.current) return;
+              const start = point(e);
+              if (!start) return;
               e.currentTarget.setPointerCapture(e.pointerId);
-              drag.current = { id: e.pointerId, ...point(e) };
+              drag.current = { id: e.pointerId, ...start };
             }}
             onPointerMove={move}
             onPointerUp={(e) => {
+              if (drag.current?.id !== e.pointerId) return;
               move(e);
               drag.current = null;
             }}
@@ -180,7 +238,7 @@ function RegionEditor({
             }}
           >
             {parts.map(([key, label]) => {
-              const r = value[key];
+              const r = region(value[key]);
               return (
                 r && (
                   <span
@@ -234,17 +292,15 @@ function RegionEditor({
               min={axis === "h" || axis === "w" ? 0.01 : 0}
               step="0.01"
               max={100}
-              value={current ? current[axis] / 100 : ""}
+              value={current?.[axis] != null ? current[axis] / 100 : ""}
               placeholder={String(full[axis] / 100)}
               className="mt-1 w-full rounded border bg-background p-1"
               onChange={(e) => {
                 const next = e.currentTarget.valueAsNumber;
-                change(
-                  part,
-                  Number.isFinite(next)
-                    ? { ...(current ?? full), [axis]: Math.round(next * 100) }
-                    : null,
-                );
+                change(part, {
+                  ...value[part],
+                  [axis]: Number.isFinite(next) ? Math.round(next * 100) : null,
+                });
               }}
             />
           </label>
@@ -268,26 +324,21 @@ export function RoomPortrait({ room }: { room: Row }) {
   const [error, setError] = useState("");
   const [value, setValue] = useState<Policy>(defaults);
   const query = useQueryClient();
-  const invalid =
-    value.mode === "split" &&
-    parts.some(([key]) => {
-      const r = value[key];
-      return (
-        !r ||
-        r.x < 0 ||
-        r.y < 0 ||
-        r.w <= 0 ||
-        r.h <= 0 ||
-        r.x + r.w > 10000 ||
-        r.y + r.h > 10000
-      );
-    });
+  const portrait = {
+    ...value,
+    upper: region(value.upper),
+    lower: region(value.lower),
+  };
+  const invalid = parts.some(
+    ([key]) => (value.mode === "split" || value[key] != null) && !portrait[key],
+  );
   async function save() {
+    if (invalid || busy) return;
     setBusy(true);
     setError("");
     try {
       await send(`/api/rooms/${room.id}`, "PATCH", {
-        room_config: { portrait: value },
+        room_config: { portrait },
       });
       setOpen(false);
       await query.invalidateQueries({ queryKey: ["api"] });
@@ -348,7 +399,9 @@ export function RoomPortrait({ room }: { room: Row }) {
           )}
           {invalid && (
             <p className="text-xs text-muted-foreground">
-              请设置两个完整且不越界的区域。
+              {value.mode === "split"
+                ? "请设置两个完整且不越界的区域。"
+                : "请切回双区同框，补全或清除有误的选区。"}
             </p>
           )}
           {value.mode !== "inherit" && (
