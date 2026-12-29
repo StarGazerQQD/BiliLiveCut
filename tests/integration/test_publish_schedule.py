@@ -107,6 +107,85 @@ def test_expired_schedule_without_attempt_can_be_rescheduled_only_explicitly(
         assert db.exec(select(UploadAttempt)).first() is None
 
 
+@pytest.mark.parametrize("mode", ["resume", "expire", "bad_title", "revoked"])
+def test_scheduled_quota_wait_has_no_attempt_and_respects_original_window(
+    temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch, mode: str
+) -> None:
+    from app.publishing import journal, uploader
+
+    calls: list[list[str]] = []
+
+    def send(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, b"BV12345678901", b"")
+
+    cid = _clip(pcm_wav, monkeypatch)
+    monkeypatch.setattr(journal, "_JOURNAL_DIR", tmp_path / "journal")
+    monkeypatch.setattr(uploader, "run_cancellable", send)
+    monkeypatch.setattr(uploader.settings, "biliup_upload_cmd", 'biliup upload "{file}"')
+    monkeypatch.setattr(uploader.settings, "upload_max_per_hour", 1)
+    due = datetime.now(UTC) + timedelta(hours=1)
+    (tid,) = scheduler.schedule(
+        scheduler.PublishPlan(clips=[cid], targets=["biliup"], times=[due], confirm=True), "admin"
+    )
+    now = due
+    monkeypatch.setattr(scheduler, "utcnow", lambda: now)
+    monkeypatch.setattr(uploader, "utcnow", lambda: now)
+    with get_session() as db:
+        clip = db.get_one(FinalClip, cid)
+        if mode == "bad_title":
+            clip.title = ""
+        sent = FinalClip(candidate_id=clip.candidate_id, file_path="prior.mp4")
+        db.add(sent)
+        db.flush()
+        prior = now - timedelta(minutes=45 if mode == "expire" else 55)
+        db.add(UploadTask(clip_id=sent.id, uploader="biliup", status="success", updated_at=prior))
+    scheduler.dispatch_due(tid)
+    assert not calls
+    with get_session() as db:
+        task = db.get_one(UploadTask, tid)
+        assert task.attempts == task.publish_generation == 0
+        assert db.exec(select(UploadAttempt)).first() is None
+        if mode == "bad_title":
+            assert task.status == "failed_permanent" and "标题为空" in (task.last_error or "")
+            return
+        assert task.status == "scheduled" and "频率" in (task.last_error or "")
+        assert task.scheduled_at and task.scheduled_at.replace(tzinfo=UTC) == due
+        if mode == "revoked":
+            db.exec(select(LiveRoom)).one().authorized = False
+        other = FinalClip(candidate_id=db.get_one(FinalClip, cid).candidate_id, file_path="next.mp4")
+        db.add(other)
+        db.flush()
+        following = UploadTask(
+            clip_id=other.id, uploader="biliup", status="scheduled", scheduled_at=due + timedelta(minutes=1)
+        )
+        db.add(following)
+        db.flush()
+        next_id = following.id
+    now += timedelta(minutes=5)
+    assert next_id and scheduler.next_due() == next_id
+    scheduler.cancel(next_id)
+    assert scheduler.next_due() is None
+    scheduler.dispatch_due(tid)
+    assert not calls
+    now = due + (timedelta(minutes=15) if mode == "expire" else timedelta(minutes=5, microseconds=1))
+    assert scheduler.next_due() == tid
+    scheduler.dispatch_due(tid)
+    scheduler.dispatch_due(tid)
+    assert len(calls) == int(mode == "resume")
+    with get_session() as db:
+        task = db.get_one(UploadTask, tid)
+        assert task.status == ("success" if mode == "resume" else "failed_permanent")
+        assert task.attempts == len(calls)
+    if mode == "expire":
+        later = now + timedelta(minutes=1)
+        assert scheduler.schedule(
+            scheduler.PublishPlan(clips=[cid], targets=["biliup"], times=[later], confirm=True), "admin"
+        ) == [tid]
+        with get_session() as db:
+            assert db.get_one(UploadTask, tid).precheck_json is None
+
+
 @pytest.mark.parametrize("action", ["manual", "biliup"])
 @pytest.mark.parametrize("ended", ["cancelled", "failed_permanent"])
 def test_ended_slot_allows_new_explicit_submission_without_replaying_schedule(

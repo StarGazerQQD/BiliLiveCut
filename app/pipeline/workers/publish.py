@@ -224,7 +224,14 @@ def prepare_upload_attempt(
         if upload_task is None:
             return {"error": "上传任务不存在", "permanent": True}
         clip_id = upload_task.clip_id
-        if scheduled and (upload_task.status != "scheduled" or upload_task.remote_id or upload_task.claimed_by):
+        if scheduled and (
+            upload_task.status != "scheduled"
+            or upload_task.remote_id
+            or upload_task.claimed_by
+            or snapshot is None
+            or upload_task.scheduled_at != snapshot.scheduled_at
+            or upload_task.updated_at != snapshot.updated_at
+        ):
             return {"error": "预约已取消或已领取", "permanent": True}
         completed = (
             None if scheduled else _completed_upload(db, clip_id, task_lease=task_lease, job_attempt=job_attempt)
@@ -271,13 +278,20 @@ def prepare_upload_attempt(
         if clip.status == ClipStatus.REJECTED or (not scheduled and clip.status == ClipStatus.PUBLISHED):
             return {"error": "成片已被拒绝或发布", "permanent": True}
         if precheck is not None:
-            upload_task.precheck_json = json.dumps({"ok": precheck.ok, "reasons": precheck.reasons}, ensure_ascii=False)
+            report = {"ok": precheck.ok, "reasons": precheck.reasons}
+            if scheduled and precheck.retry_at is not None:
+                report["retry_at"] = precheck.retry_at.isoformat()
+            upload_task.precheck_json = json.dumps(report, ensure_ascii=False)
         if precheck is None or not precheck.ok:
+            reason = ";".join(precheck.reasons) if precheck is not None else "切片不存在"
             if scheduled:
-                return {"error": "预约未通过上传预检", "permanent": True}
+                if precheck is not None and precheck.retry_at is not None:
+                    upload_task.last_error = reason
+                    return {"error": reason, "permanent": False, "retry_at": precheck.retry_at}
+                return {"error": f"预约未通过上传预检，{reason}", "permanent": True}
             if not retry_permanent:
                 upload_task.status = UploadStatus.SKIPPED
-            upload_task.last_error = ";".join(precheck.reasons) if precheck is not None else "切片不存在"
+            upload_task.last_error = reason
             db.add(upload_task)
             if task_lease is not None and precheck is not None and precheck.retry_at is not None:
                 return {"error": upload_task.last_error, "permanent": False, "retry_at": precheck.retry_at}

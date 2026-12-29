@@ -1,11 +1,13 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
+import json
 from contextlib import nullcontext
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal, Self
 from uuid import uuid4
 
+from loguru import logger
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 from sqlmodel import Session, select
 
@@ -223,6 +225,7 @@ def schedule(plan: PublishPlan, actor: str) -> list[int]:
                     task = UploadTask(clip_id=cid, uploader=target)
                 task.scheduled_at = slot.astimezone(UTC)
                 task.status = "scheduled"
+                task.precheck_json = None
                 task.last_error = None
                 task.updated_at = utcnow()
                 db.add(task)
@@ -252,6 +255,21 @@ def cancel(task_id: int) -> None:
         task.updated_at = utcnow()
 
 
+def _waiting_for_quota(precheck: str | None, scheduled_at: datetime, now: datetime) -> bool:
+    # 限流等待不能延长原授权。过期项仍需领取，登记失败后才允许重新排班。
+    if not precheck or now >= scheduled_at.replace(tzinfo=UTC) + timedelta(minutes=15):
+        return False
+    try:
+        data = json.loads(precheck)
+        retry_at = data.get("retry_at") if isinstance(data, dict) else None
+        if retry_at is None:
+            return False
+        return now < datetime.fromisoformat(retry_at)
+    except (ValueError, TypeError):
+        logger.warning("预约等待时间无效，将重新执行上传预检")
+        return False
+
+
 def next_due() -> int | None:
     """先跳过同片仍有在途或待核对尝试的预约，过期后仍领取以登记超时。"""
     now = utcnow()
@@ -264,15 +282,20 @@ def next_due() -> int | None:
         .exists()
     )
     with get_session() as db:
-        return db.exec(
-            select(UploadTask.id)
+        due = db.exec(
+            select(UploadTask.id, UploadTask.scheduled_at, UploadTask.precheck_json)
             .where(
                 UploadTask.status == "scheduled",
                 UploadTask.scheduled_at <= now,
                 (~blocked) | (UploadTask.scheduled_at <= now - timedelta(minutes=15)),
             )
             .order_by(UploadTask.scheduled_at, UploadTask.id)
-        ).first()
+            .execution_options(yield_per=64)
+        )
+        for task_id, scheduled_at, precheck in due:
+            if not _waiting_for_quota(precheck, scheduled_at, now):
+                return task_id
+    return None
 
 
 def check_schedule(db: Session, task: UploadTask, clip: FinalClip, fingerprint: str) -> None:
@@ -311,11 +334,13 @@ def dispatch_due(task_id: int) -> None:
 
     with get_session() as db:
         task = db.get(UploadTask, task_id)
+        now = utcnow()
         if (
             task is None
             or task.status != "scheduled"
             or not task.scheduled_at
-            or task.scheduled_at.replace(tzinfo=UTC) > utcnow()
+            or task.scheduled_at.replace(tzinfo=UTC) > now
+            or _waiting_for_quota(task.precheck_json, task.scheduled_at, now)
         ):
             return
         row = db.get(AppSetting, _auth_key(task))
@@ -339,7 +364,11 @@ def dispatch_due(task_id: int) -> None:
                     return
                 if not prepared.get("permanent") and utcnow() < auth.at + timedelta(minutes=15):
                     return
-                reason = prepared.get("error", "预约未通过投稿检查")
+                reason = (
+                    "达到投稿频率上限，已错过十五分钟预约窗口，请重新安排"
+                    if prepared.get("retry_at")
+                    else prepared.get("error", "预约未通过投稿检查")
+                )
         except (manager.PluginStateError, ValueError, OSError):
             with get_session() as db:
                 pending = db.get(UploadTask, task_id)
