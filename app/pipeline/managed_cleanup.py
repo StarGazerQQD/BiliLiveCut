@@ -35,10 +35,12 @@ from app.db.entities import (
     RawSegment,
     RecordingSession,
     SessionStatus,
+    WebJobRecord,
 )
 from app.db.import_records import IMPORT_PREFIX, ImportRecord
 from app.db.session import get_session
-from app.jobs._songs import SONG_ARCHIVE, ArchivedSongExport
+from app.jobs._songs import SONG_ARCHIVE, ArchivedSongExport, SongExport
+from app.jobs.contracts import decode_job
 from app.recording import intents
 from app.recording.session_storage import LOCATION_PREFIX, OWNER_PREFIX, get_locations, session_identity
 from app.recording.writer_ownership import SessionWriter, WriterIdentity
@@ -149,7 +151,15 @@ def _plain_directory(path: Path) -> bool:
     )
 
 
-def _clean_export_folder(folder: Path, kind: str, cutoff: float, maintenance: JobContext | None, limit: int) -> int:
+def _clean_export_folder(
+    folder: Path,
+    kind: str,
+    cutoff: float,
+    maintenance: JobContext | None,
+    limit: int,
+    *,
+    allowed: set[str] | None = None,
+) -> int:
     if not _plain_directory(folder):
         return 0
     contents = folder
@@ -162,7 +172,7 @@ def _clean_export_folder(folder: Path, kind: str, cutoff: float, maintenance: Jo
     pattern = _CHAPTER_FILE if kind == "chronicle" else _SONG_FILE
     files: dict[Path, stat_result] = {}
     for path in contents.iterdir():
-        if not pattern.fullmatch(path.name):
+        if not pattern.fullmatch(path.name) or (allowed is not None and path.name not in allowed):
             return 0
         info = _expired_file(path, cutoff)
         if info is None or info.st_nlink != 1:
@@ -210,6 +220,52 @@ def _export_sessions(db: Session, root: Path) -> set[int]:
     return sessions
 
 
+def _song_files(count: int) -> set[str]:
+    names = {"collection.mp4", "playlist.txt"}
+    names.update(f"{i}.{ext}" for i in range(1, count + 1) for ext in ("mp4", "flac"))
+    return names
+
+
+def _complete_export(session: Path, export: SongExport) -> bool:
+    folder = session / f"singing-{export.export_id}"
+    if not export.tracks or not folder.is_dir() or not _plain_directory(folder):
+        return False
+    for name in _song_files(len(export.tracks)):
+        path = folder / name
+        if not path.is_file() or path.resolve() != path or not path.stat().st_size:
+            return False
+    playlist = (export.playlist + "\n").encode()
+    with (folder / "playlist.txt").open("rb") as stream:
+        return stream.read(len(playlist) + 1) == playlist
+
+
+def _replaced_exports(db: Session, cutoff: float) -> tuple[dict[int, SongExport], dict[int, dict[str, int]]]:
+    """按下载接口的顺序锁定最新成功版本，从每次成功替代时起计算旧版保留期。"""
+    latest: dict[int, SongExport] = {}
+    expired: dict[int, dict[str, int]] = {}
+    query = (
+        select(WebJobRecord)
+        .where(WebJobRecord.job_type == "singing_stream", WebJobRecord.status == "succeeded")
+        .order_by(WebJobRecord.dedup_key, WebJobRecord.updated_at.desc(), WebJobRecord.job_id.desc())
+    )
+    previous: dict[int, float] = {}
+    for row in db.exec(query.execution_options(yield_per=128)):
+        job = decode_job(row.payload_json)
+        export = SongExport.from_job(job, row.job_id, row.attempt, row.dedup_key)
+        sid = export.session_id
+        latest.setdefault(sid, export)
+        if job["updated_at"] != row.updated_at or not job["finished_at"]:
+            raise ValueError("歌回成功作业缺少一致的终态时间")
+        times = (datetime.fromisoformat(row.updated_at), datetime.fromisoformat(job["finished_at"]))
+        if any(t.tzinfo is None for t in times):
+            raise ValueError("歌回成功时间缺少时区")
+        finished = max(t.timestamp() for t in times)
+        if sid in previous and max(finished, previous[sid]) <= cutoff and export.tracks:
+            expired.setdefault(sid, {})[f"singing-{export.export_id}"] = len(export.tracks)
+        previous[sid] = finished
+    return latest, expired
+
+
 def cleanup_export_files(maintenance: JobContext | None) -> int:
     """仅回收本库场次目录中可识别且已过期的导出残留。"""
     from app.db.job_store import has_blocking_active_jobs
@@ -218,15 +274,16 @@ def cleanup_export_files(maintenance: JobContext | None) -> int:
         root = storage_root() / "clips"
         if not acquired or media_in_use() or not root.is_dir() or not _plain_directory(root):
             return 0
+        cutoff = time.time() - settings.raw_retention_days * 86400
         with get_session(operation="export_cleanup_jobs") as db:
             if has_blocking_active_jobs(db, maintenance.token if maintenance else None):
                 return 0
             try:
                 sessions = _export_sessions(db, root)
-            except ValidationError:
-                logger.warning("重建来源目录记录无效，暂缓清理导出文件")
+                latest, expired = _replaced_exports(db, cutoff)
+            except ValueError:
+                logger.warning("重建来源或歌回成功记录无效，暂缓清理导出文件")
                 return 0
-        cutoff = time.time() - settings.raw_retention_days * 86400
         removed = 0
         for sid in sessions:
             if maintenance is not None:
@@ -237,11 +294,23 @@ def cleanup_export_files(maintenance: JobContext | None) -> int:
             try:
                 if not session.is_dir() or not _plain_directory(session):
                     continue
+                obsolete = expired.get(sid, {})
+                if obsolete and not _complete_export(session, latest[sid]):
+                    obsolete = {}
                 for folder in session.iterdir():
                     if removed >= 100 or cancellation_requested():
                         break
                     if match := _EXPORT_TEMP.fullmatch(folder.name):
                         removed += _clean_export_folder(folder, match[1], cutoff, maintenance, 100 - removed)
+                    elif folder.name in obsolete:
+                        removed += _clean_export_folder(
+                            folder,
+                            "published",
+                            cutoff,
+                            maintenance,
+                            100 - removed,
+                            allowed=_song_files(obsolete[folder.name]),
+                        )
             except (OSError, ValueError) as exc:
                 logger.warning("暂缓回收导出目录 session={} error={}", sid, type(exc).__name__)
         return removed

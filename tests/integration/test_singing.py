@@ -126,6 +126,66 @@ def _run(client: TestClient, url: str) -> dict[str, object]:
     raise AssertionError("歌回作业未按时结束")
 
 
+def test_reclaim_only_replaced_song_files_after_replacement_retention(temp_db: None) -> None:
+    from app.core.media_usage import media_reference_scope
+    from app.db.entities import WebJobRecord
+    from app.pipeline.managed_cleanup import cleanup_export_files
+    from app.web.main import app
+    from tests.integration.test_managed_cleanup import _expire
+
+    sid = _setup()
+    root = session_clips_dir(sid)
+    url = f"/api/sessions/{sid}/singing-stream"
+    with TestClient(app) as client:
+
+        def export() -> Path:
+            job = _run(client, url)
+            assert job["status"] == "succeeded", job.get("error")
+            result = client.get(url).json()
+            folder = root / f"singing-{result['export_id']}"
+            for path in folder.iterdir():
+                _expire(path)
+            return folder
+
+        old, new = export(), export()
+        assert new != old
+        assert cleanup_export_files(None) == 0
+        with get_session() as db:
+            jobs = db.exec(
+                select(WebJobRecord).where(WebJobRecord.job_type == "singing_stream").order_by(WebJobRecord.updated_at)
+            ).all()
+            assert len(jobs) == 2
+            for n, row in enumerate(jobs):
+                data = json.loads(row.payload_json)
+                row.updated_at = (datetime.now(UTC) - timedelta(days=settings.raw_retention_days + 2 - n)).isoformat()
+                data.update(updated_at=row.updated_at, finished_at=row.updated_at)
+                row.payload_json = json.dumps(data)
+                db.add(row)
+            session = db.get(RecordingSession, sid)
+            assert session
+            session.status = SessionStatus.RECORDING
+        assert _run(client, url)["status"] == "failed"
+        with media_reference_scope():
+            assert cleanup_export_files(None) == 0
+        track = new / "1.flac"
+        displaced = track.rename(new / "displaced.flac")
+        assert cleanup_export_files(None) == 0
+        displaced.rename(track)
+        extra = old / "3.mp4"
+        extra.write_bytes(b"unregistered")
+        _expire(extra)
+        assert cleanup_export_files(None) == 0
+        extra.unlink()
+        assert cleanup_export_files(None) == 6
+        assert not old.exists()
+        assert cleanup_export_files(None) == 0
+        assert client.get(f"{url}/{old.name.removeprefix('singing-')}/0/playlist").status_code == 404
+        assert client.get(f"{url}/{new.name.removeprefix('singing-')}/0/playlist").status_code == 200
+        assert (raw_dir() / "song-0.mp4").is_file()
+        with get_session() as db:
+            assert len(db.exec(select(WebJobRecord).where(WebJobRecord.job_type == "singing_stream")).all()) == 3
+
+
 def test_singing_job_exports_contiguous_sources_and_keeps_last_success(temp_db: None) -> None:
     from app.web.main import app
 
