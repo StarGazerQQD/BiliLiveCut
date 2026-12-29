@@ -28,6 +28,7 @@ class MediaInfo:
     height: int
     audio: bool
     duration_us: int
+    transport_stream: bool
 
 
 def inspect_media(view: NarrativeView, paths: dict[int, Path]) -> dict[int, MediaInfo]:
@@ -46,7 +47,7 @@ def inspect_media(view: NarrativeView, paths: dict[int, Path]) -> dict[int, Medi
                     "-format_whitelist",
                     _INPUT_FORMATS,
                     "-show_entries",
-                    "stream=codec_type,width,height,duration:format=duration",
+                    "stream=codec_type,width,height,duration:format=duration,format_name",
                     "-of",
                     "json",
                     str(path),
@@ -64,7 +65,12 @@ def inspect_media(view: NarrativeView, paths: dict[int, Path]) -> dict[int, Medi
             if not math.isfinite(seconds) or seconds <= 0 or min(width, height) <= 0:
                 raise ValueError("素材媒体参数无效")
             result[key] = MediaInfo(
-                path.resolve(), width, height, any(s["codec_type"] == "audio" for s in streams), round(seconds * US)
+                path.resolve(),
+                width,
+                height,
+                any(s["codec_type"] == "audio" for s in streams),
+                round(seconds * US),
+                "mpegts" in data["format"]["format_name"].split(","),
             )
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, StopIteration, TypeError) as exc:
             raise NarrativeError(f"分段 #{key} 的媒体信息无法确认") from exc

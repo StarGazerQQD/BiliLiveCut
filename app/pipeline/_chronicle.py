@@ -118,10 +118,12 @@ def _piece(
     day = _date(item).astimezone().date().isoformat()
     frames = p.sequence_out - p.sequence_in
     duration = frames / FPS
+    # 无索引的 TS 从源头按展示时钟解码。烧录字幕前再把选区归零。
+    offset = p.source_in if source.transport_stream else 0
     font = _font_option("Noto Sans SC")
     family, _ = _resolve_font("Noto Sans SC")
     vf = [
-        f"setpts=PTS-STARTPTS,fps={FPS},trim=end_frame={frames}",
+        f"setpts=PTS-STARTPTS,fps={FPS},trim=start_frame={offset}:end_frame={offset + frames},setpts=PTS-STARTPTS",
         f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1",
         f"drawtext={font}:text={day}:fontsize={max(10, height // 28)}:"
         "fontcolor=white:x=w-tw-8:y=8:box=1:boxcolor=black@0.6",
@@ -152,10 +154,9 @@ def _piece(
     args = [
         *ffmpeg_filter_args(current_budget()),
         *ffmpeg_thread_args(),
-        "-ss",
-        f"{p.source_in / FPS:.9f}",
+        *([] if source.transport_stream else ["-ss", f"{p.source_in / FPS:.9f}"]),
         "-t",
-        f"{duration:.9f}",
+        f"{(offset + frames) / FPS + (1 if source.transport_stream else 0):.9f}",
         "-protocol_whitelist",
         "file,pipe",
         "-format_whitelist",
@@ -165,7 +166,12 @@ def _piece(
     ]
     if not source.audio:
         args.extend(["-f", "lavfi", "-t", f"{duration:.9f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"])
-    af = f"aresample=48000,aformat=channel_layouts=stereo,atrim=end_sample={frames * 1600},asetpts=PTS-STARTPTS"
+    first_sample = offset * 48000 // FPS if source.audio else 0
+    stop_sample = first_sample + frames * 48000 // FPS
+    af = (
+        f"aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,apad=whole_len={stop_sample},"
+        f"atrim=start_sample={first_sample}:end_sample={stop_sample},asetpts=N/SR/TB"
+    )
     if card:
         af += f",adelay={card * 1000}:all=1"
     _run(

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import subprocess
 import threading
 import time
 from datetime import timedelta
@@ -26,6 +27,7 @@ from app.cli import app
 from app.clipping.core import prepare_clip, render_clip_to_file
 from app.clipping.drafts import is_collection_clip
 from app.clipping.narrative import NarrativeError
+from app.core.config import settings
 from app.core.paths import resolve_storage_path, session_clips_dir
 from app.db.candidate_origin import is_chronicle_candidate
 from app.db.entities import (
@@ -291,6 +293,96 @@ def test_cross_session_checks_host_room_and_rechecks_holdout_after_save(temp_db:
         assert client.put(f"/sessions/{source}/narrative", json=data).status_code == 200
         with pytest.raises(NarrativeError, match="留出"):
             chronicle_identity(source, None, 1)
+
+
+def test_chronicle_cuts_transport_stream_accurately_and_pads_short_audio(temp_db: None, tmp_path: Path) -> None:
+    from app.analysis.audio import analyze_audio
+    from app.web.main import app
+
+    room = _room()
+    first = _session(tmp_path, room, START, [], playable=True)
+    second = _session(tmp_path, room, START + timedelta(days=1), [], playable=True)
+    with get_session() as db:
+        owner = db.get(LiveRoom, room)
+        assert owner
+        owner.authorized = True
+        raw = db.exec(select(RawSegment).where(RawSegment.session_id == first)).one()
+        source = resolve_storage_path(raw.file_path).with_name("直播.ts")
+        subprocess.run(
+            [
+                settings.ffmpeg_path,
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=192x108:r=30:d=4,drawbox=color=white:t=fill:enable='gte(t,1.5)'",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=d=1.4:r=48000",
+                "-c:v",
+                "libx264",
+                "-g",
+                "120",
+                "-sc_threshold",
+                "0",
+                "-c:a",
+                "aac",
+                str(source),
+            ],
+            check=True,
+            timeout=20,
+        )
+        raw.file_path = str(source)
+        other = db.exec(select(RawSegment).where(RawSegment.session_id == second)).one()
+        next_source = resolve_storage_path(other.file_path).with_name("第二章.mp4")
+        _fixture_video(next_source, 4, "192x108")
+        other.file_path = str(next_source)
+    path = f"/api/sessions/{first}/narrative"
+    with TestClient(app) as client:
+        req = {"revision": 0, "ranges": [_range(first, 1, 2, "前"), _range(second, 1, 2, "后")]}
+        assert client.put(path, json=req).status_code == 200
+        job = client.post(path + "/render?revision=1").json()["job"]
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            state = client.get("/api/jobs/" + job["id"]).json()
+            if state["status"] in ("failed", "succeeded", "cancelled"):
+                break
+            time.sleep(0.15)
+        assert state["status"] == "succeeded", state.get("error")
+        with get_session() as db:
+            clip = db.get(FinalClip, state["result"]["clip_id"])
+            assert clip
+            output = resolve_storage_path(clip.file_path)
+        audio = analyze_audio(str(output))
+        assert audio.duration_s == pytest.approx(6, abs=0.1)
+        assert audio.rms[22] > 0.4 and audio.rms[52] > 0.4
+        assert audio.rms[26:49].max() < 0.05
+        for at, white in [(2.2, False), (2.8, True)]:
+            pixels = subprocess.check_output(
+                [
+                    settings.ffmpeg_path,
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-i",
+                    str(output),
+                    "-ss",
+                    str(at),
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    "crop=16:16,format=gray",
+                    "-f",
+                    "rawvideo",
+                    "pipe:1",
+                ],
+                timeout=20,
+            )
+            assert len(pixels) == 256
+            assert min(pixels) > 200 if white else max(pixels) < 50
 
 
 def test_render_cross_session_rechecks_source_and_registers_for_review(temp_db: None, tmp_path: Path) -> None:
