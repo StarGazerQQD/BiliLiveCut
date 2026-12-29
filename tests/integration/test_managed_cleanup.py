@@ -77,6 +77,67 @@ def test_maintenance_reclaims_only_expired_unused_preview_cache(temp_db: None) -
     assert run_disk_maintenance()["cleaned_previews"] == 0
 
 
+def test_maintenance_reclaims_only_owned_idle_export_scratch(temp_db: None) -> None:
+    from app.core.paths import session_clips_dir
+    from app.db.entities import RecordingSession
+
+    with get_session() as db:
+        db.add(RecordingSession(id=1, room_id=1))
+    root = session_clips_dir(1)
+    song = root / ".singing-abc123_4"
+    chapter = root / ".chronicle-12345678"
+    shared = root / ".chronicle-abcdefgh"
+    mixed = root / ".singing-aaaaaaaa" / "tracks"
+    stale = [song / "tracks/1.flac", song / "tracks/playlist.txt", chapter / "part0.ass", chapter / "parts.ffconcat"]
+    keep = [
+        root / "chronicle_backup.mp4",
+        root / ("singing-" + "a" * 32 + "-1") / "collection.mp4",
+        root / ".singing-backup" / "tracks/1.mp4",
+        root / ".chronicle-aaaabbbb" / "part0.mkv",
+        shared / "part0.mkv",
+        shared / "part0.txt",
+        mixed / "notes.txt",
+        mixed / "1.mp4",
+        session_clips_dir(2) / ".chronicle-12345678" / "part0.mkv",
+    ]
+    for path in stale + keep:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"test")
+        if path != keep[3]:
+            _expire(path)
+    with get_session() as db:
+        db.add(FinalClip(candidate_id=3, file_path=to_storage_relative(shared / "part0.mkv")))
+    assert run_disk_maintenance(cleanup=False)["cleaned_export_files"] == 0
+    with media_reference_scope():
+        assert run_disk_maintenance()["cleaned_export_files"] == 0
+    assert run_disk_maintenance()["cleaned_export_files"] == 4
+    assert not chapter.exists() and not song.exists()
+    assert all(path.is_file() for path in keep)
+    assert run_disk_maintenance()["cleaned_export_files"] == 0
+
+
+def test_export_cleanup_skips_hardlinks_and_finishes_large_directories_next_round(temp_db: None) -> None:
+    from app.core.paths import session_clips_dir
+    from app.db.entities import RecordingSession
+
+    with get_session() as db:
+        db.add(RecordingSession(id=1, room_id=1))
+    root = session_clips_dir(1)
+    folder = root / ".chronicle-01234567"
+    folder.mkdir()
+    for index in range(101):
+        path = folder / f"part{index}.mkv"
+        path.touch()
+        _expire(path)
+    link = root / "original.mkv"
+    link.hardlink_to(path)
+    assert run_disk_maintenance()["cleaned_export_files"] == 0
+    link.unlink()
+    assert run_disk_maintenance()["cleaned_export_files"] == 100
+    assert run_disk_maintenance()["cleaned_export_files"] == 1
+    assert not folder.exists()
+
+
 def test_cleanup_pages_history_once_and_respects_concurrent_refresh(temp_db: None) -> None:
     from app.db.entities import AppSetting
 

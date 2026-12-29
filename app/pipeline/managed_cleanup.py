@@ -47,6 +47,9 @@ if TYPE_CHECKING:
     from app.pipeline.render_checkpoint import MediaFacts, RenderCheckpoint
 
 _PREVIEW = re.compile(r"(?:[0-9a-f]{16}_[0-9a-f]{16}\.mp4|[0-9a-f]{32}\.partial\.(?:mp4|jpg))")
+_EXPORT_TEMP = re.compile(r"\.(singing|chronicle)-[a-z0-9_]{8}")
+_CHAPTER_FILE = re.compile(r"part(?:0|[1-9][0-9]*)\.(?:ass|txt|mkv)|parts\.ffconcat")
+_SONG_FILE = re.compile(r"[1-9][0-9]*\.(?:mp4|flac)|collection\.mp4|playlist\.txt")
 
 
 def _references(paths: set[str]) -> set[str]:
@@ -79,12 +82,12 @@ def _remove_expired(
     maintenance: JobContext | None,
     *,
     proofs: dict[Path, MediaFacts] | None = None,
+    identities: dict[Path, stat_result] | None = None,
     limit: int = 100,
 ) -> int:
     """在媒体独占门内分批复查文件身份、保留期和共享引用。"""
-    files = iter(paths)
     removed = 0
-    while batch := list(islice(files, 64)):
+    for batch in _file_batches(paths):
         if maintenance is not None:
             maintenance.check_cancelled()
         if cancellation_requested():
@@ -93,6 +96,8 @@ def _remove_expired(
         for path in batch:
             try:
                 if (info := _expired_file(path, cutoff)) is not None:
+                    if identities is not None and (info.st_nlink != 1 or not samestat(info, identities[path])):
+                        continue
                     candidates[path] = info, storage_path_aliases(path)
             except FileNotFoundError:
                 continue
@@ -118,6 +123,7 @@ def _remove_expired(
                 current = _expired_file(path, cutoff)
                 if (
                     current is not None
+                    and (identities is None or current.st_nlink == 1)
                     and samestat(info, current)
                     and info.st_size == current.st_size
                     and info.st_mtime_ns == current.st_mtime_ns
@@ -128,6 +134,90 @@ def _remove_expired(
             except (OSError, RuntimeError) as exc:
                 logger.warning("暂缓清理过期文件 name={} error={}", path.name, type(exc).__name__)
     return removed
+
+
+def _plain_directory(path: Path) -> bool:
+    info = path.lstat()
+    return (
+        stat.S_ISDIR(info.st_mode)
+        and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        and path.resolve() == path
+    )
+
+
+def _clean_export_folder(folder: Path, kind: str, cutoff: float, maintenance: JobContext | None, limit: int) -> int:
+    if not _plain_directory(folder):
+        return 0
+    contents = folder
+    if kind == "singing":
+        children = list(islice(folder.iterdir(), 2))
+        if children:
+            contents = folder / "tracks"
+            if children != [contents] or not _plain_directory(contents):
+                return 0
+    pattern = _CHAPTER_FILE if kind == "chronicle" else _SONG_FILE
+    files: dict[Path, stat_result] = {}
+    for path in contents.iterdir():
+        if not pattern.fullmatch(path.name):
+            return 0
+        info = _expired_file(path, cutoff)
+        if info is None or info.st_nlink != 1:
+            return 0
+        files[path] = info
+    # 分批删除会刷新父目录时间。存在文件时按文件判断，空目录才单独核对时间。
+    if not files and max(contents.stat().st_mtime, folder.stat().st_mtime) > cutoff:
+        return 0
+    for batch in _file_batches(files):
+        if maintenance is not None:
+            maintenance.check_cancelled()
+        if _references({alias for path in batch for alias in storage_path_aliases(path)}):
+            return 0
+    removed = _remove_expired(files, cutoff, maintenance, identities=files, limit=limit)
+    if removed == len(files) and not cancellation_requested():
+        if contents != folder and _plain_directory(contents):
+            contents.rmdir()
+        if _plain_directory(folder):
+            folder.rmdir()
+    return removed
+
+
+def _file_batches(files: Iterable[Path]) -> Iterator[list[Path]]:
+    items = iter(files)
+    while batch := list(islice(items, 64)):
+        yield batch
+
+
+def cleanup_export_files(maintenance: JobContext | None) -> int:
+    """仅回收本库场次目录中可识别且已过期的导出残留。"""
+    from app.db.job_store import has_blocking_active_jobs
+
+    with media_cleanup_scope() as acquired:
+        root = storage_root() / "clips"
+        if not acquired or media_in_use() or not root.is_dir() or not _plain_directory(root):
+            return 0
+        with get_session(operation="export_cleanup_jobs") as db:
+            if has_blocking_active_jobs(db, maintenance.token if maintenance else None):
+                return 0
+            sessions = db.exec(select(RecordingSession.id)).all()
+        cutoff = time.time() - settings.raw_retention_days * 86400
+        removed = 0
+        for sid in sessions:
+            if maintenance is not None:
+                maintenance.check_cancelled()
+            if removed >= 100 or cancellation_requested():
+                break
+            session = root / f"session_{sid}"
+            try:
+                if not session.is_dir() or not _plain_directory(session):
+                    continue
+                for folder in session.iterdir():
+                    if removed >= 100 or cancellation_requested():
+                        break
+                    if match := _EXPORT_TEMP.fullmatch(folder.name):
+                        removed += _clean_export_folder(folder, match[1], cutoff, maintenance, 100 - removed)
+            except (OSError, ValueError) as exc:
+                logger.warning("暂缓回收导出目录 session={} error={}", sid, type(exc).__name__)
+        return removed
 
 
 def cleanup_previews(maintenance: JobContext | None) -> int:
