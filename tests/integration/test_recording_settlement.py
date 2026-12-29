@@ -320,6 +320,70 @@ async def test_periodic_settlement_respects_persisted_no_pipeline_policy(
     assert not request_session_reanalysis(session_id, reason="session_finalized")
 
 
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("pure_recording", [False, True])
+async def test_retranscribe_authorizes_only_selected_segment_with_automation_off(
+    runtime: RuntimeSource, existing: bool, pure_recording: bool
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from app.db.entities import SegmentTask, TaskStatus, Transcript
+    from app.pipeline.claiming import pop_and_claim
+    from app.pipeline.lease import TaskLease
+    from app.pipeline.scheduler import advance_transcribed
+    from app.pipeline.task_context import load_task_context
+    from app.pipeline.workers.transcribe import commit_transcript
+    from app.web.main import app
+
+    room_id, sid, _, writer = await seed_execution()
+    writer.close()
+    mark_finalized(sid)
+    with get_session() as db:
+        room = db.get_one(LiveRoom, room_id)
+        room.auto_analyze = pure_recording
+        execution = intents.load_execution(db, sid)
+        execution.final_analysis = not pure_recording
+        execution.cli_produce = None
+        intents.save(db, execution)
+        sibling = RawSegment(session_id=sid, seq=0, file_path="0.ts")
+        selected = RawSegment(session_id=sid, seq=1, file_path="1.ts")
+        db.add_all([sibling, selected])
+        db.flush()
+        db.add(SegmentTask(segment_id=sibling.id, session_id=sid, stage=TaskStatus.TRANSCRIBED))
+        if existing:
+            db.add(
+                SegmentTask(
+                    segment_id=selected.id,
+                    session_id=sid,
+                    stage=TaskStatus.COMPLETED,
+                    context_json='{"reanalysis":{"preserve_identity":true,"refinement_only":true}}',
+                )
+            )
+        old = Transcript(segment_id=selected.id, final_text="旧内容")
+        db.add(old)
+        db.flush()
+        transcript_id, selected_id, sibling_id = old.id, selected.id, sibling.id
+    response = TestClient(app).post(f"/api/transcripts/{transcript_id}/retranscribe")
+    assert response.status_code == 200
+    claim = pop_and_claim(TaskStatus.QUEUED_FOR_TRANS)
+    assert claim and claim.segment_id == selected_id and claim.id == response.json()["task_id"]
+    lease = TaskLease(claim.id, claim.claimed_by, claim.lease_token, TaskStatus.TRANSCRIBING)
+    commit_transcript(lease, {"segment_id": selected_id, "final_text": "新内容"}, 1)
+    advance_transcribed()
+    with get_session() as db:
+        task = db.get_one(SegmentTask, claim.id)
+        assert task.stage == TaskStatus.QUEUED_FOR_ANALYSIS
+        authorization = load_task_context(task.context_json)["reanalysis"]
+        assert authorization == {"reason": "manual_retranscribe", "explicit": True, "retranscribe": True}
+        sibling_stage = db.exec(select(SegmentTask.stage).where(SegmentTask.segment_id == sibling_id)).one()
+        assert sibling_stage == TaskStatus.TRANSCRIBED
+        assert db.get(AppSetting, f"session_reanalysis:{sid}") is None
+        room = db.get_one(LiveRoom, room_id)
+        assert room.auto_analyze is pure_recording
+        assert intents.pipeline_disabled(db, sid) is pure_recording
+        assert not intents.session_automation(db, sid, room)[0]
+
+
 async def test_danmaku_journal_failure_does_not_block_video_finalization(
     runtime: RuntimeSource, monkeypatch: pytest.MonkeyPatch
 ) -> None:

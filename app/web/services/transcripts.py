@@ -849,6 +849,10 @@ def retranscribe_transcript(transcript_id: int) -> dict[str, int]:
             )
         else:
             _reset_task_for_transcription(task)
+        # 旧候选已撤回，仅授权该段重新分析，不沿用旧任务的原位重评或精修标记。
+        task.context_json = json.dumps(
+            {"reanalysis": {"reason": "manual_retranscribe", "explicit": True, "retranscribe": True}}
+        )
         record_queue_entry(task)
         db.add(task)
         db.flush()
@@ -922,4 +926,3 @@ def _reset_task_for_transcription(task: SegmentTask) -> None:
     task.completed_at = None
     task.processing_time_ms = None
     task.total_elapsed_ms = None
-    task.context_json = None

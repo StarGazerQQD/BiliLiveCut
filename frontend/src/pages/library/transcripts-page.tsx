@@ -390,7 +390,7 @@ export function TranscriptsPage() {
                         />
                         <ConfirmButton
                           title="重新转写这个分段？"
-                          description="会提交后台转写任务，原始媒体保留。模型与依赖需要已准备好。"
+                          description="将撤回本段旧转写及可重建的自动结果，保留原片。即使已关闭自动分析，本段转写后也会继续分析，可能产生模型费用。房间设置不变。"
                           onConfirm={() =>
                             action.mutateAsync({
                               path: `/api/transcripts/${id}/retranscribe`,
