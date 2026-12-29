@@ -216,3 +216,23 @@ def test_ci_reports_failure_before_session_finish(
     release_pytest.pytest_runtest_logreport(report)
     output = capsys.readouterr().out
     assert report.nodeid in output and phase in output and report.longreprtext in output
+
+
+@pytest.mark.parametrize("encoding", ["cp1252", "utf-8"])
+def test_ci_failure_is_flushed_even_on_legacy_streams(encoding: str, monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    report = pytest.TestReport(
+        nodeid="tests/test_capture.py::test_write[审批]",
+        location=("tests/test_capture.py", 1, "test_write"),
+        keywords={},
+        outcome="failed",
+        longrepr="AssertionError: 自动批准已失效 🔎",
+        when="call",
+    )
+    output = io.BytesIO()
+    with io.TextIOWrapper(output, encoding=encoding, errors="strict", newline="\n") as console:
+        with contextlib.redirect_stdout(console):
+            release_pytest.pytest_runtest_logreport(report)
+        expected = f"\nFAILED {report.nodeid} (call)\n{report.longreprtext}\n"
+        assert output.getvalue() == expected.encode(encoding, errors="backslashreplace")
+    assert report.failed
