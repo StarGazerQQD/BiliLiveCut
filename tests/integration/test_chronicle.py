@@ -6,6 +6,7 @@ import threading
 import time
 from datetime import timedelta
 from pathlib import Path
+from uuid import uuid4
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
@@ -95,6 +96,12 @@ def test_historical_chronicle_cannot_be_reviewed_or_learned_as_a_single_clip(
         assert review_client.post(f"/api/candidates/{cid}/{action}", auth=admin).status_code == 409
     rejected = review_client.post(f"/review/api/{cid}/review", json={"decision": "rejected"}, auth=admin)
     assert rejected.status_code == 409 and "成片页" in rejected.text
+    split = review_client.post(
+        f"/api/sessions/{sid}/editorial-selections",
+        json={"operation_id": str(uuid4()), "action": "split", "parents": [cid], "cut_s": 0.5, "reason": "拆分"},
+        auth=admin,
+    )
+    assert split.status_code == 409 and "编年史" in split.json()["detail"]
     assert not list_candidates()
     runner = CliRunner()
     listing = runner.invoke(app, ["list-candidates"])

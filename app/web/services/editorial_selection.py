@@ -13,6 +13,7 @@ from app.analysis.knowledge import scope_for, stable_id
 from app.analysis.timeline import datetime_epoch
 from app.clipping.core import validate_clip_boundary
 from app.core.config import settings
+from app.db.candidate_origin import is_chronicle_key
 from app.db.entities import HighlightCandidate, HighlightEvent
 from app.recording.source_location import recorded_segment_end, session_maps
 from app.web.services.review_workflow import add_audit, claim_state
@@ -78,6 +79,8 @@ def select_candidates(db: Session, sid: int, request: SelectionRequest, actor: s
         event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == cid)).first()
         if candidate is None or event is None or candidate.session_id != sid or event.session_id != sid:
             raise ValueError("父候选不存在或属于其他场次")
+        if is_chronicle_key(candidate.dedup_hash):
+            raise ValueError("编年史首段不能用于单片的合并或拆分")
         claim = claim_state(event)
         if claim["active"] and claim["claimed_by"] != actor:
             raise ValueError("父候选正由另一位审核者编辑")
