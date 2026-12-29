@@ -5,6 +5,7 @@ import subprocess
 import threading
 import time
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -48,7 +49,8 @@ def _fixture_video(path: Path, seconds: int, dim: str, sound: bool = True, *, pa
             "lavfi",
             "-i",
             audio,
-            *(["-af", "aselect='not(between(t,10,11))'"] if packet_gap else []),
+            # 在编码之后丢包，避免部分 FFmpeg 版本在编码过程中重排音频时间戳。
+            *(["-bsf:a", "noise=drop='between(pts*tb,10,11)'"] if packet_gap else []),
             "-t",
             str(seconds),
             "-c:v",
@@ -187,7 +189,30 @@ def test_singing_fills_timestamp_gap_in_place_and_writes_16_bit_flac(temp_db: No
     from app.web.main import app
 
     sid = _setup(packet_gap=True)
-    assert analyze_audio(str(raw_dir() / "song-0.mp4")).duration_s < 24.2
+    source = str(raw_dir() / "song-0.mp4")
+    packets = json.loads(
+        subprocess.check_output(
+            [
+                settings.ffprobe_path,
+                "-v",
+                "error",
+                "-select_streams",
+                "a:0",
+                "-show_entries",
+                "packet=pts_time",
+                "-of",
+                "json",
+                source,
+            ],
+            timeout=20,
+        )
+    )["packets"]
+    pts = [float(packet["pts_time"]) for packet in packets]
+    assert pts[0] == pytest.approx(0, abs=0.05)
+    assert pts[-1] == pytest.approx(25, abs=0.05)
+    (gap,) = [(a, b) for a, b in pairwise(pts) if b - a > 0.1]
+    assert gap == pytest.approx((10, 11), abs=0.05)
+    assert analyze_audio(source).duration_s < 24.2
     url = f"/api/sessions/{sid}/singing-stream"
     with TestClient(app) as client:
         job = _run(client, url)
