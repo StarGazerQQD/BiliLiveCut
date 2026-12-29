@@ -105,6 +105,9 @@ def _scan(path: Path, identity: tuple[int, ...], duration: float, ffmpeg: str) -
             check=True,
         )
         raw = result.stdout
+        if not raw and previous:
+            # 墙钟时长可能跨过批次边界，视频流已在上一批完整结束。
+            break
         if not raw or len(raw) % _FRAME or len(raw) > count * _FRAME:
             raise ValueError("视觉缩略帧流无效")
         first = 0 if previous else 1

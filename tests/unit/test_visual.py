@@ -55,8 +55,9 @@ def test_visual_delta_single_pass_and_dynamic_weights() -> None:
     assert draft.evidence_coverage == pytest.approx(0.3 / 1.3)
 
 
+@pytest.mark.parametrize(("length", "clock", "cut"), [(100, 100.0, 90), (90, 90.2, 60)])
 def test_silent_video_detects_bright_cut_across_batches(
-    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, length: int, clock: float, cut: int
 ) -> None:
     start = datetime.now(UTC)
     with get_session() as db:
@@ -70,9 +71,9 @@ def test_silent_video_detects_bright_cut_across_batches(
                 session_id=1,
                 seq=1,
                 file_path="raw/session_1/cut.mp4",
-                duration_s=100,
+                duration_s=length,
                 start_ts=start,
-                end_ts=start + timedelta(seconds=100),
+                end_ts=start + timedelta(seconds=clock),
             )
         )
     folder = tmp_path / "storage" / "raw" / "session_1"
@@ -86,9 +87,9 @@ def test_silent_video_detects_bright_cut_across_batches(
             "-f",
             "lavfi",
             "-i",
-            "color=black:s=160x90:r=2:d=100",
+            f"color=black:s=160x90:r=2:d={length}",
             "-vf",
-            "drawbox=c=white:t=fill:enable='gte(t,90)'",
+            f"drawbox=c=white:t=fill:enable='gte(t,{cut})'",
             "-c:v",
             "mpeg4",
             str(folder / "cut.mp4"),
@@ -100,5 +101,5 @@ def test_silent_video_detects_bright_cut_across_batches(
     monkeypatch.setattr(settings, "hotspot_visual_enabled", True)
     (draft,) = detect_segment_hotspots(1)
     assert draft.evidence[0].type == "visual" and draft.evidence[0].metrics["light"] > 0.9
-    assert draft.evidence[0].metrics["source_seconds"] == 90
+    assert draft.evidence[0].metrics["source_seconds"] == cut
     assert draft.semantic_confidence == 0
