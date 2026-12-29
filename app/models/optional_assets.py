@@ -15,7 +15,7 @@ from filelock import FileLock
 CTC_REPO = "csukuangfj/sherpa-onnx-streaming-zipformer-small-ctc-zh-int8-2025-04-01"
 CTC_REVISION = "763e4e5169ede1a08c65ee03b20ee6adb797ad0a"
 CTC_DEPS = ("torch", "torchaudio", "sentencepiece", "onnxruntime")
-CTC_ALGORITHM = 2
+CTC_ALGORITHM = 3
 CTC_FILES = {
     "model.int8.onnx": (26342340, "68c9c943840f7d9cf3e8a4970ba50f404feb5277f611fa82b7e72267786fa84a"),
     "bbpe.model": (255180, "503204e0690eff065e30d0e01898c9ab06d0e6dc376a741eb6846198f95b2f82"),

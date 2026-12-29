@@ -101,10 +101,34 @@ def test_alignment_refuses_repeats_without_blank_silence_unsupported_and_low_sco
     assert align_scores("的", _scores(0, 0, 0), 0.12, lambda _: [3]).status == "unmatched"
     assert align_scores("的", _scores(4, 4), 0.08, lambda _: [3]).words == ()
     assert align_scores("的", np.full((2, 7), -3.0, dtype=np.float32), 0.08, lambda _: [3]).words == ()
-    for text in ("？", "あ", "你好🛸"):
+    for text in ("？", "あ", "你好あ", "🛸", "～+￥🛸"):
         assert align_scores(text, _scores(3, 4), 0.08, lambda _: [3]).status == "unsupported"
     with pytest.raises(ValueError, match="发射矩阵"):
         align_scores("你", np.full((1, 7), np.nan, dtype=np.float32), 0.04, lambda _: [3])
+
+
+def test_symbols_and_fullwidth_spelling_retain_original_subtitle_text() -> None:
+    zero = "".join(_bbpe(b) for b in "零".encode())
+    labels = {"B": 3, "2": 4, zero: 5, "A": 6}
+    text = "～Ｂ２+〇＝￥🛸❤️\u200dＡ°"
+    result = align_scores(text, _scores(3, 4, 5, 6), 0.16, lambda token: [labels[token]])
+    assert result.parts == ("～Ｂ２+", "〇＝￥🛸❤️\u200d", "Ａ°")
+    assert "".join(result.parts) == text
+    assert result.starts == (0, 0.08, 0.12)
+    first = "".join(_bbpe(b) for b in "你".encode())
+    mixed = align_scores("你好🛸", _scores(3, 4), 0.08, lambda s: [3 if s == first else 4])
+    assert mixed.parts == ("你", "好🛸")
+
+
+def test_subtitle_rows_only_clip_short_overhang_without_losing_a_word() -> None:
+    result = align_scores("AB", _scores(3, 4), 0.08, lambda s: [3 if s == "A" else 4])
+    assert result.subtitle_rows(0.04) == [{"w": "AB", "start": 0, "end": 0.04}]
+    assert result.rows()[0]["end"] == 0.08
+    separate = align_scores("A B", _scores(3, 4), 0.08, lambda s: [3 if s == "A" else 4])
+    assert separate.subtitle_rows(0.04) is None
+    long_word = align_scores("A", _scores(*([3] * 25)), 1, lambda _: [3])
+    assert long_word.subtitle_rows(0.5) == [{"w": "A", "start": 0, "end": 0.5}]
+    assert long_word.subtitle_rows(0.499) is None
 
 
 @pytest.mark.parametrize("window", [True, False])

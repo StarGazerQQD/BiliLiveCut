@@ -81,6 +81,16 @@ class Alignment:
         """返回存储与字幕提取共用的源片段相对秒数。"""
         return [{"w": w, "start": s, "end": e} for w, s, e in zip(self.parts, self.starts, self.ends, strict=True)]
 
+    def subtitle_rows(self, duration: float) -> list[dict[str, str | float]] | None:
+        """仅允许渲染时裁去容器尾差，不能截掉整个词。"""
+        if not self.ends or not math.isfinite(duration) or self.ends[-1] > duration + 0.5:
+            return None
+        if self.starts[-1] >= duration:
+            return None
+        rows = self.rows()
+        rows[-1]["end"] = min(duration, self.ends[-1])
+        return rows
+
 
 def alignment_label(value: object) -> str | None:
     """只展示本地已知的状态，不展示模型路径或底层异常。"""
@@ -116,9 +126,22 @@ def _labels(text: str, encode: Callable[[str], list[int]]) -> tuple[list[int], l
     group_start = 0
     previous_ascii = False
     for index, char in enumerate(text):
-        if char.isspace() or unicodedata.category(char).startswith("P"):
+        category = unicodedata.category(char)
+        if (
+            char.isspace()
+            or category[0] in "PS"
+            or category == "Cf"
+            or "\ufe00" <= char <= "\ufe0f"
+            or "\U000e0100" <= char <= "\U000e01ef"
+            or char == "\u20e3"
+        ):
             previous_ascii = False
             continue
+        # 只改变编码器输入，字幕仍从原文按原位置切分。
+        if char == "〇":
+            char = "零"
+        elif "\uff01" <= char <= "\uff5e" and char.isalnum():
+            char = unicodedata.normalize("NFKC", char)
         if not ("\u3400" <= char <= "\u9fff" or char.isascii() and char.isalnum()):
             return [], [], []
         if char not in cached:

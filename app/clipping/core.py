@@ -800,8 +800,7 @@ def _subtitle_content(
                 from app.analysis.transcription.forced_alignment import align_text
 
                 aligned = align_text(transcript.final_text, resolve_storage_path(seg.file_path))
-                if aligned.ends and aligned.ends[-1] <= segment_duration:
-                    aligned_rows = aligned.rows()
+                aligned_rows = aligned.subtitle_rows(segment_duration)
             window = extract_transcript_window(
                 transcript.final_text,
                 transcript.words_json if aligned_rows is None else None,
