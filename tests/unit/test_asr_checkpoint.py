@@ -61,6 +61,32 @@ def test_settings_key_prefix_is_literal_and_case_sensitive(temp_db: None) -> Non
             AppSetting.key_prefix("")
 
 
+def test_alias_order_invalidates_only_aligned_results(temp_db: None, pcm_wav: Path) -> None:
+    lease = seed()
+    payload = {**asr_worker_settings(), "asr_primary": "openai_compatible", "asr_forced_alignment": True}
+
+    def checkpoint(aliases: dict[str, str]) -> ASRCheckpoint:
+        return ASRCheckpoint(lease, str(pcm_wav), payload, None, None, no_cancel, alignment_aliases=aliases)
+
+    first = checkpoint({"甲": "乙", "乙": "丙"})
+    first.save_chunk(
+        {
+            "index": 1,
+            "offset": 0,
+            "duration": 1,
+            "audio_digest": "a" * 64,
+            "response_size": 20,
+            "response": {"text": "甲"},
+        }
+    )
+    first.save_raw(ASRTranscriptResult(text="甲"))
+    assert checkpoint({"甲": "乙", "乙": "丙"}).raw() is not None
+    for changed in (checkpoint({"乙": "丙", "甲": "乙"}), checkpoint({"甲": "丁"}), checkpoint({})):
+        assert changed.raw() is None and changed.chunks() == first.chunks()
+    payload["asr_forced_alignment"] = False
+    assert checkpoint({"甲": "丁"}).raw_prefix == checkpoint({}).raw_prefix
+
+
 def test_raw_checkpoint_preserves_fields_and_rejects_old_lease(temp_db: None, pcm_wav: Path) -> None:
     from app.analysis.transcription.audio_normalization import decode_asr_pcm16
 

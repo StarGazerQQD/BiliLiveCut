@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from app.accelerators import dispatcher
-from app.analysis.transcription.forced_alignment import _bbpe, _ctc_path, align_scores, supply_words
+from app.analysis.transcription.forced_alignment import _bbpe, _ctc_path, align_scores, alignment_text, supply_words
 from app.analysis.transcription.models import ASRSegmentResult, ASRTranscriptResult, Word, transcript_from_payload
 from app.analysis.transcription.timing import asr_timing
 from app.commands.doctor import _report_asr
@@ -95,6 +95,21 @@ def test_alignment_refuses_repeats_without_blank_silence_unsupported_and_low_sco
         assert align_scores(text, _scores(3, 4), 0.08, lambda _: [3]).status == "unsupported"
     with pytest.raises(ValueError, match="发射矩阵"):
         align_scores("你", np.full((1, 7), np.nan, dtype=np.float32), 0.04, lambda _: [3])
+
+
+@pytest.mark.parametrize("window", [True, False])
+def test_alignment_follows_room_spelling_without_rewriting_the_recognition(window: bool) -> None:
+    original = ASRTranscriptResult(text="原始结果", final_text=" b站小明同学 ")
+    target = alignment_text(original, {"b站": "B站", "小明同学": "A"}, window=window)
+    assert target == ("B站A" if window else " B站A ")
+    assert original.text == "原始结果" and original.final_text == " b站小明同学 "
+    aligned = align_scores(target, _scores(3, 4, 5), 0.12, lambda x: [{"B": 3, "A": 5}.get(x, 4)])
+    original.aligned_words = list(aligned.words)
+    result = transcript_from_payload(asdict(original))
+    timing, words = asr_timing(result, "hotspot_window" if window else "full_segment", 2, 2.12, text=target)
+    assert timing["precision"] == "word"
+    assert "".join(str(row["w"]) for row in words) == target
+    assert words[0]["start"] == 2 and words[-1]["end"] == 2.12
 
 
 def test_hotspot_and_ipc_only_apply_to_the_aligned_text() -> None:

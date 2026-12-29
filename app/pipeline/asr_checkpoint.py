@@ -65,6 +65,7 @@ class ASRCheckpoint:
         check_cancelled: Callable[[], None],
         *,
         vocabulary: str | None = None,
+        alignment_aliases: dict[str, str] | None = None,
         speaker_room: int | None = None,
         pcm: bytes | None = None,
     ) -> None:
@@ -126,7 +127,10 @@ class ASRCheckpoint:
             from app.models.optional_assets import alignment_identity
 
             # 本地对齐变化只影响最终结果，不让已计费的远程语音分块失效。
-            aligned = hashlib.sha256(json.dumps((digest, alignment_identity())).encode()).hexdigest()
+            inputs: list[object] = [digest, alignment_identity()]
+            if alignment_aliases:
+                inputs.append(list(alignment_aliases.items()))
+            aligned = hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
             self.raw_prefix = f"asr_checkpoint:v1:{lease.task_id}:{aligned}:"
         if settings_payload.get("asr_speaker_labels"):
             from app.analysis.transcription.speakers import speaker_identity

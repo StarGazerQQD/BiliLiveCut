@@ -344,11 +344,26 @@ def align_text(text: str, path: Path, audio: NormalizedAudioBuffer | None = None
         return Alignment("unavailable")
 
 
-def supply_words(result: ASRTranscriptResult, path: Path, audio: NormalizedAudioBuffer | None) -> None:
+def alignment_text(result: ASRTranscriptResult, aliases: dict[str, str] | None, *, window: bool) -> str:
+    """按入库顺序生成对齐目标，保留原始识别结果供词表使用记录核对。"""
+    from app.analysis.room_config import apply_aliases
+
+    text = apply_aliases(result.final_text or result.text, aliases or {})
+    return text.strip() if window else text
+
+
+def supply_words(
+    result: ASRTranscriptResult,
+    path: Path,
+    audio: NormalizedAudioBuffer | None,
+    *,
+    aliases: dict[str, str] | None = None,
+    window: bool = False,
+) -> None:
     """仅补齐缺失的词时间，不改写模型正文、句级证据或已有词。"""
     if result.result_type != "speech" or any(segment.words for segment in result.segments):
         return
-    text = result.final_text or result.text
+    text = alignment_text(result, aliases, window=window)
     aligned = align_text(text, path, audio)
     result.metadata["forced_alignment"] = aligned.evidence()
     if aligned.parts and aligned.duration:
