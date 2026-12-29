@@ -188,7 +188,9 @@ async def _receive_file(
             try:
                 return await run_sync(bind(link_video, record, key, destination, total, modified))
             except (ValueError, OSError) as exc:
-                raise HTTPException(409, "请从同盘 storage/import-inbox 选择未更改的普通视频并确认支持硬链接") from exc
+                raise HTTPException(
+                    409, "请确认原片目录或存储根目录的 import-inbox 中只有一份匹配的同盘普通视频，且支持硬链接"
+                ) from exc
         if offset is not None or total is not None or modified is not None:
             if (
                 kind != "video"

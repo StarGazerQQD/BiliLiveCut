@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -346,6 +347,101 @@ def test_local_hardlink_registers_original_without_writing_or_deleting_it(temp_d
     assert client.put(url.replace(data["id"], second["id"])).status_code == 200
     assert client.delete(f"{ROOT}/{second['id']}").status_code == 200
     assert source.read_bytes() == original
+
+
+def _request_link(client: TestClient, source: Path) -> tuple[str, str, Path]:
+    response = client.post(ROOT, json={"title": "本机关联", "video_name": source.name, "hardlink": True})
+    assert response.is_success
+    uid = response.json()["id"]
+    info = source.stat()
+    url = f"{ROOT}/{uid}/files/video?total={info.st_size}&modified={info.st_mtime_ns // 1_000_000}"
+    return uid, url, upload_path(get_import(uid), "video")
+
+
+def test_link_uses_original_raw_location_and_rejects_ambiguous_inboxes(temp_db: None, tmp_path: Path) -> None:
+    from app.core.configuration import ConfigurationChange, save_configuration
+
+    raw = tmp_path / "external-raw"
+    source = raw / "import-inbox" / "same.mp4"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"original")
+    save_configuration(ConfigurationChange(values={"storage_raw_dir": str(raw)}))
+    client = _client()
+    uid, url, target = _request_link(client, source)
+    assert target.is_relative_to(raw)
+    save_configuration(ConfigurationChange(values={"storage_raw_dir": "another-raw"}))
+    old = tmp_path / "storage" / "import-inbox" / source.name
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_bytes(b"conflict")
+    shutil.copystat(source, old)
+    assert client.put(url).status_code == 409
+    assert not target.exists() and not get_import(uid).receipts
+    old.rename(old.with_name("other.mp4"))
+    assert client.put(url).status_code == 200
+    assert target.samefile(source)
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_link_receipt_failure_preserves_original_and_only_removes_new_link(
+    temp_db: None, tmp_path: Path, existing: bool
+) -> None:
+    from sqlalchemy.exc import IntegrityError
+
+    from app.db.import_records import IMPORT_PREFIX
+
+    source = tmp_path / "storage" / "import-inbox" / "local.mp4"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(b"original")
+    client = _client()
+    uid, url, target = _request_link(client, source)
+    if existing:
+        target.hardlink_to(source)
+    with get_session() as db:
+        db.connection().exec_driver_sql(
+            "CREATE TRIGGER reject_link BEFORE UPDATE ON app_settings "
+            f"WHEN NEW.key = '{IMPORT_PREFIX}{uid}' BEGIN SELECT RAISE(ABORT, 'receipt rejected'); END"
+        )
+    with pytest.raises(IntegrityError, match="receipt rejected"):
+        client.put(url)
+    assert not get_import(uid).receipts
+    assert target.exists() == existing
+    assert source.read_bytes() == b"original"
+    with get_session() as db:
+        db.connection().exec_driver_sql("DROP TRIGGER reject_link")
+    assert client.put(url).status_code == 200
+    assert target.samefile(source) and get_import(uid).uploaded("video")
+
+
+@pytest.mark.parametrize("replaced", [True, False])
+def test_link_rechecks_identity_and_timestamp_before_receipt(
+    temp_db: None, tmp_path: Path, monkeypatch: MonkeyPatch, replaced: bool
+) -> None:
+    source = tmp_path / "storage" / "import-inbox" / "local.mp4"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(b"original")
+    client = _client()
+    uid, url, target = _request_link(client, source)
+    real_link = os.link
+
+    def link_during_change(src: Path, dst: Path, *, follow_symlinks: bool = True) -> None:
+        real_link(src, dst, follow_symlinks=follow_symlinks)
+        if replaced:
+            other = tmp_path / "other.mp4"
+            other.write_bytes(b"another")
+            other.replace(target)
+        else:
+            os.utime(source, (1_600_000_000, 1_600_000_000))
+
+    monkeypatch.setattr(os, "link", link_during_change)
+    assert client.put(url).status_code == 409
+    assert not get_import(uid).receipts
+    assert source.read_bytes() == b"original"
+    if replaced:
+        assert target.read_bytes() == b"another"
+        assert client.put(url).status_code == 409
+        assert target.read_bytes() == b"another"
+    else:
+        assert not target.exists()
 
 
 def test_missing_sidecar_does_not_supply_false_zero_coverage(temp_db: None, tmp_path: Path) -> None:

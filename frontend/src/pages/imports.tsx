@@ -340,8 +340,8 @@ export default function ImportsPage() {
                         checked={!!draft.value.hardlink}
                         onChange={(e) => update({ hardlink: e.target.checked })}
                       />
-                      本机硬链接，仅读取同盘 storage/import-inbox
-                      中所选的同名视频，请勿编辑原件
+                      本机硬链接，从原片目录或存储根目录的 import-inbox
+                      关联同盘视频。请避免两处同名，请勿编辑原件
                     </label>
                   )}
                 </div>

@@ -46,6 +46,7 @@ it("previews ordered parts and per-part archives as one session only on request"
   expect(preview).toHaveTextContent("共 2 段 · 合为 1 场");
   expect(preview.querySelector("li")).toHaveTextContent("2.mp4 → 2.jsonl");
   expect(screen.getByLabelText(/本机硬链接/)).not.toBeChecked();
+  expect(screen.getByText(/原片目录或存储根目录的 import-inbox/)).toBeVisible();
   await userEvent.upload(input, [
     new File(["x"], "2_2.mp4"),
     new File(["y"], "2.mp4"),

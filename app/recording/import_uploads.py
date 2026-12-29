@@ -69,29 +69,75 @@ def verify_video(record: ImportRecord, index: int, path: Path, check: Callable[[
             raise ValueError("上传文件与分片摘要不一致，请清理后重新导入")
 
 
-def link_video(record: ImportRecord, key: str, target: Path, size: int, modified: int) -> ImportRecord:
-    """只有本机管理员可选用固定收件目录中的普通文件，永不写入原件。"""
-    inbox = Path(settings.storage_root).resolve() / "import-inbox"
+def _link_source(record: ImportRecord, key: str, target: Path, size: int, modified: int) -> tuple[Path, os.stat_result]:
     name = record.files()[key]
     if Path(name).name != name or "/" in name or "\\" in name or ":" in name or not 0 < size <= MAX_VIDEO_BYTES:
         raise ValueError("本机视频声明无效")
-    source = inbox / name
-    info = source.lstat()
-    if (
-        source.resolve(strict=True) != source
-        or not stat.S_ISREG(info.st_mode)
-        or info.st_size != size
-        or info.st_mtime_ns // 1_000_000 != modified
-        or info.st_dev != target.parent.stat().st_dev
-    ):
-        raise ValueError("请从同盘 storage/import-inbox 选择未更改的普通视频")
-    if not target.exists():
-        target.hardlink_to(source)
-    if target.is_symlink() or not os.path.samestat(info, target.lstat()):
-        raise ValueError("本机文件身份已变化，无法关联")
-    return acknowledge(
-        record.id, key, FileReceipt(received=size, total=size, modified=modified, link_stamp=_stamp(info))
-    )
+    storage = Path(settings.storage_root).expanduser().resolve()
+    raw = record.locations.base(record.locations.raw, storage)
+    device = target.parent.stat().st_dev
+    match: tuple[Path, os.stat_result] | None = None
+    for root in dict.fromkeys((raw, storage)):
+        source = root / "import-inbox" / name
+        try:
+            info = source.lstat()
+        except FileNotFoundError:
+            continue
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_dev != device
+            or info.st_size != size
+            or info.st_mtime_ns // 1_000_000 != modified
+            or source.resolve(strict=True) != source
+        ):
+            continue
+        if match and not os.path.samestat(match[1], info):
+            raise ValueError("两个收件目录中存在匹配的不同视频，请重命名后再选择")
+        match = source, info
+    if match is None:
+        raise ValueError("同盘收件目录中没有匹配的普通视频")
+    return match
+
+
+def _discard_new_link(target: Path, original: os.stat_result) -> None:
+    try:
+        current = target.lstat()
+    except FileNotFoundError:
+        return
+    # 外部程序可能已替换目标或移走原件，不删除未知文件或仅存的一份。
+    if current.st_nlink > 1 and os.path.samestat(original, current) and target.resolve(strict=True) == target:
+        target.unlink(missing_ok=True)
+
+
+def link_video(record: ImportRecord, key: str, target: Path, size: int, modified: int) -> ImportRecord:
+    """仅登记本机管理员所选的同盘普通视频，重试可复用同一原件的已有链接。"""
+    source, info = _link_source(record, key, target, size, modified)
+    stamp = _stamp(info)
+    try:
+        os.link(source, target, follow_symlinks=False)
+    except FileExistsError:
+        created = False
+    else:
+        created = True
+    confirmed = False
+    try:
+        linked = target.lstat()
+        if (
+            not stat.S_ISREG(linked.st_mode)
+            or not os.path.samestat(info, linked)
+            or _stamp(linked) != stamp
+            or source.resolve(strict=True) != source
+            or _stamp(source.lstat()) != stamp
+        ):
+            raise ValueError("本机文件身份已变化，无法关联")
+        updated = acknowledge(
+            record.id, key, FileReceipt(received=size, total=size, modified=modified, link_stamp=stamp)
+        )
+        confirmed = True
+        return updated
+    finally:
+        if created and not confirmed:
+            _discard_new_link(target, info)
 
 
 def append_chunk(
