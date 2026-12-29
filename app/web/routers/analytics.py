@@ -9,6 +9,7 @@ from fastapi import APIRouter, Query
 from sqlalchemy import ColumnElement, and_, case
 from sqlmodel import Session, func, select
 
+from app.db.candidate_origin import is_chronicle_candidate
 from app.db.entities import (
     ClipStatus,
     FinalClip,
@@ -26,9 +27,11 @@ from app.web.contracts import AnalyticsOverviewResponse
 router = APIRouter()
 
 
-def _daily_counts(db: Session, column: ColumnElement[datetime], start: datetime, end: datetime) -> dict[str, int]:
+def _daily_counts(
+    db: Session, column: ColumnElement[datetime], start: datetime, end: datetime, *filters: ColumnElement[bool]
+) -> dict[str, int]:
     day = func.date(column)
-    rows = db.exec(select(day, func.count()).where(column >= start, column < end).group_by(day)).all()
+    rows = db.exec(select(day, func.count()).where(column >= start, column < end, *filters).group_by(day)).all()
     return {str(value): count for value, count in rows}
 
 
@@ -39,7 +42,8 @@ def get_analytics(days: Annotated[int, Query(ge=1, le=365)] = 30) -> dict[str, o
     start = today - timedelta(days=days - 1)
     end = today + timedelta(days=1)
     clip_range = (FinalClip.created_at >= start, FinalClip.created_at < end)
-    candidate_range = (HighlightCandidate.created_at >= start, HighlightCandidate.created_at < end)
+    ordinary = ~is_chronicle_candidate()
+    candidate_range = (HighlightCandidate.created_at >= start, HighlightCandidate.created_at < end, ordinary)
     session_range = (RecordingSession.started_at >= start, RecordingSession.started_at < end)
 
     with get_session() as db:
@@ -88,7 +92,7 @@ def get_analytics(days: Annotated[int, Query(ge=1, le=365)] = 30) -> dict[str, o
 
         sessions = _daily_counts(db, RecordingSession.started_at, start, end)
         clips = _daily_counts(db, FinalClip.created_at, start, end)
-        candidates = _daily_counts(db, HighlightCandidate.created_at, start, end)
+        candidates = _daily_counts(db, HighlightCandidate.created_at, start, end, ordinary)
         daily_record = []
         for offset in range(days):
             day = (start + timedelta(days=offset)).date().isoformat()

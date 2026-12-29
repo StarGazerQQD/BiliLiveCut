@@ -8,6 +8,7 @@ from sqlalchemy import func
 from sqlmodel import select
 
 from app import __version_label__
+from app.db.candidate_origin import is_chronicle_candidate
 from app.db.entities import (
     Danmaku,
     FinalClip,
@@ -34,7 +35,7 @@ def dashboard_state() -> dict[str, Any]:
 
     with get_session() as db:
         rooms = [room for room in registered_rooms(db) if room.platform != "local"]
-        n_candidates = db.scalar(select(func.count()).select_from(HighlightCandidate)) or 0
+        n_candidates = db.scalar(select(func.count(HighlightCandidate.id)).where(~is_chronicle_candidate())) or 0
         n_clips = db.scalar(select(func.count()).select_from(FinalClip)) or 0
         sessions = db.exec(
             select(RecordingSession).where(

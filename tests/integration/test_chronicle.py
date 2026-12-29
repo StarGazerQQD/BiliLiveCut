@@ -120,6 +120,34 @@ def test_historical_chronicle_cannot_be_reviewed_or_learned_as_a_single_clip(
         assert assign(db, sid, "holdout") == "holdout"
 
 
+def test_dashboard_counts_chronicle_outputs_without_inflating_candidates(
+    review_client: TestClient, tmp_path: Path
+) -> None:
+    sid = _session(tmp_path, _room(), START, [])
+    with get_session() as db:
+        for key, score in (("regular", 0.8), ("chronicle:old", 0.0), ("library:2:chronicle:import", 0.0)):
+            candidate = HighlightCandidate(
+                session_id=sid,
+                dedup_hash=key,
+                peak_ts=START,
+                start_ts=START,
+                end_ts=START + timedelta(seconds=5),
+                highlight_score=score,
+            )
+            db.add(candidate)
+            db.flush()
+            db.add(FinalClip(candidate_id=candidate.id, file_path=f"clips/{candidate.id}.mp4", duration_s=5))
+    admin = ("admin", "admin-pass")
+    counts = review_client.get("/api/dashboard", auth=admin).json()["counts"]
+    assert counts["candidates"] == 1 and counts["clips"] == 3
+    report = review_client.get("/api/analytics", auth=admin).json()
+    assert report["overview"]["total_candidates"] == 1 and report["overview"]["avg_highlight_score"] == 0.8
+    assert report["score_distribution"]["0.0-0.3"] == 0 and report["score_distribution"]["0.7-0.85"] == 1
+    assert sum(day["candidates"] for day in report["daily_trend"]) == 1
+    assert sum(day["clips"] for day in report["daily_trend"]) == report["overview"]["total_clips"] == 3
+    assert sum(room["clips"] for room in report["room_ranking"]) == 3
+
+
 def test_editor_archive_respects_frames_markers_and_revision(temp_db: None, tmp_path: Path) -> None:
     room = _room()
     first = _session(tmp_path, room, START, [], playable=True)
