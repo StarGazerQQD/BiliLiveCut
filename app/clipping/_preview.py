@@ -8,11 +8,13 @@ from pathlib import Path
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
+from app.core.cancellation import check_cancellation
 from app.core.media_usage import media_reference_scope
 from app.db.entities import HighlightCandidate, HighlightEvent
 
 _LOCKS: WeakValueDictionary[int, threading.RLock] = WeakValueDictionary()
 _GUARD = threading.Lock()
+_RENDER_SLOTS = threading.BoundedSemaphore(2)
 
 
 def peak_window(candidate: HighlightCandidate, event: HighlightEvent) -> tuple[datetime, datetime]:
@@ -44,9 +46,8 @@ def preview_path(candidate_id: int, start_ts: datetime, end_ts: datetime) -> Pat
     if candidate_id <= 0:
         raise ValueError("candidate_id 必须是正整数")
     candidate_key = hashlib.sha256(f"candidate:{candidate_id}".encode()).hexdigest()[:16]
-    boundary_key = hashlib.sha256(f"{candidate_key}:{start_ts.isoformat()}:{end_ts.isoformat()}".encode()).hexdigest()[
-        :16
-    ]
+    identity = f"source-preview-v2:{candidate_key}:{start_ts.isoformat()}:{end_ts.isoformat()}"
+    boundary_key = hashlib.sha256(identity.encode()).hexdigest()[:16]
     preview_root = _review_preview_root()
     output_path = preview_root / f"{candidate_key}_{boundary_key}.mp4"
     if output_path.resolve() != output_path:
@@ -69,7 +70,10 @@ def ensure_preview(candidate_id: int, start_ts: datetime, end_ts: datetime) -> P
             os.utime(output_path, None)
             return output_path
         temp_path = preview_root / f"{uuid4().hex}.partial.mp4"
+        while not _RENDER_SLOTS.acquire(timeout=0.2):
+            check_cancellation()
         try:
+            check_cancellation()
             render_clip_to_file(
                 candidate_id,
                 temp_path,
@@ -84,9 +88,10 @@ def ensure_preview(candidate_id: int, start_ts: datetime, end_ts: datetime) -> P
                 ),
                 start_ts=start_ts,
                 end_ts=end_ts,
+                preview=True,
             )
             temp_path.replace(output_path)
         finally:
+            _RENDER_SLOTS.release()
             temp_path.unlink(missing_ok=True)
-            temp_path.with_suffix(".jpg").unlink(missing_ok=True)
         return output_path

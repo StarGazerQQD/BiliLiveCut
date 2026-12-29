@@ -921,6 +921,7 @@ def render_clip_to_file(
     *,
     start_ts: datetime | None = None,
     end_ts: datetime | None = None,
+    preview: bool = False,
 ) -> dict[str, object]:
     """纯渲染: 将候选切片生成到指定临时文件, 不写 DB, 不创建 FinalClip。
 
@@ -931,6 +932,7 @@ def render_clip_to_file(
     :param options: 切片选项; 默认取自配置。
     :param start_ts: 可选的显式剪辑起点，必须与 ``end_ts`` 同时提供。
     :param end_ts: 可选的显式剪辑终点，必须与 ``start_ts`` 同时提供。
+    :param preview: 审片预览跳过成片专用的房间布局、标题卡和封面。
     :returns: 文件元数据 dict:
         {"file_path", "duration_s", "width", "height", "size_bytes", "content_hash"}
     :raises ValueError: 候选不存在或找不到覆盖片段时。
@@ -943,7 +945,8 @@ def render_clip_to_file(
 
     with get_session() as db:
         cand = _single_candidate(db, candidate_id)
-        options = portrait_options(db, cand, options)
+        if not preview:
+            options = portrait_options(db, cand, options)
         session_id = cand.session_id
         if (start_ts is None) != (end_ts is None):
             raise ValueError("显式剪辑起点和终点必须同时提供。")
@@ -951,7 +954,7 @@ def render_clip_to_file(
         resolved_start_ts = _as_utc_naive(start_ts or (event.adjusted_start_ts if event else None) or cand.start_ts)
         resolved_end_ts = _as_utc_naive(end_ts or (event.adjusted_end_ts if event else None) or cand.end_ts)
         peak_ts = _as_utc_naive(cand.peak_ts)
-        subtitle_snapshot = for_render(db, event, resolved_start_ts, resolved_end_ts)
+        subtitle_snapshot = None if preview else for_render(db, event, resolved_start_ts, resolved_end_ts)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     segments = validate_clip_boundary(
@@ -989,7 +992,7 @@ def render_clip_to_file(
             )
 
         danmaku_path = _write_clip_danmaku(segments, resolved_start_ts, duration, options, work_dir)
-        cards = _prepare_cards(candidate_id, work_dir)
+        cards = None if preview else _prepare_cards(candidate_id, work_dir)
         _run_ffmpeg_clip(
             concat_list,
             output_path,
@@ -1008,7 +1011,7 @@ def render_clip_to_file(
 
     # 封面 (best-effort)
     cover_path = output_path.parent / f"{output_path.stem}.jpg"
-    cover_ready = _grab_cover(
+    cover_ready = not preview and _grab_cover(
         output_path,
         cover_path,
         peak_rel,

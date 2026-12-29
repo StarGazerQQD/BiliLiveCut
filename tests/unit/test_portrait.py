@@ -135,6 +135,45 @@ def _pixels(path: Path, seconds: float = 0) -> bytes:
     ).stdout
 
 
+def test_review_preview_uses_source_timeline_with_room_layout_and_title_cards(temp_db: None, tmp_path: Path) -> None:
+    from app.clipping._preview import _RENDER_SLOTS, ensure_preview
+    from app.core.cancellation import OperationCancelledError, cancellation_scope
+    from app.db.entities import IntroTemplate
+
+    room_id, session_id, cid = _seed()
+    source = tmp_path / "preview-source.mp4"
+    _video(source, "320x180", 4)
+    end = START + timedelta(seconds=4)
+    with get_session() as db:
+        room = db.get_one(LiveRoom, room_id)
+        room.room_config_json = json.dumps(merge_room_config(room, {"portrait": {**SPLIT, "hook": True}}))
+        db.add(room)
+        db.add(
+            RawSegment(session_id=session_id, seq=0, file_path=str(source), duration_s=4, start_ts=START, end_ts=end)
+        )
+        db.add(
+            IntroTemplate(
+                name="review",
+                is_default=True,
+                intro_enabled=True,
+                intro_duration_s=1,
+                intro_text="INTRO",
+                outro_enabled=True,
+                outro_duration_s=1,
+                outro_text="END",
+            )
+        )
+    with _RENDER_SLOTS, _RENDER_SLOTS, cancellation_scope(lambda: True), pytest.raises(OperationCancelledError):
+        ensure_preview(cid, START, end)
+    preview = ensure_preview(cid, START, end)
+    duration, width, height = core.probe_media(str(preview))
+    assert (width, height) == (320, 180)
+    assert duration == pytest.approx(4, abs=0.1)
+    assert not list(preview.parent.glob("*.jpg"))
+    with _RENDER_SLOTS, _RENDER_SLOTS, cancellation_scope(lambda: True):
+        assert ensure_preview(cid, START, end) == preview
+
+
 @pytest.mark.parametrize("mode", ["split", "blur"])
 def test_room_layout_and_peak_cover_render_through_real_variants(temp_db: None, tmp_path: Path, mode: str) -> None:
     room_id, session_id, cid = _seed()
