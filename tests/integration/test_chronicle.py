@@ -229,6 +229,48 @@ def test_dashboard_counts_chronicle_outputs_without_inflating_candidates(
     assert sum(room["clips"] for room in report["room_ranking"]) == 3
 
 
+def test_editor_archive_limits_last_frame_and_moves_following_cues(tmp_path: Path) -> None:
+    from app.clipping._editor_formats import editor_archive
+    from app.clipping.narrative import CutRange, NarrativeDraft, NarrativeView, TimelineCue, TimelinePiece
+
+    source = tmp_path / "one.mp4"
+    _fixture_video(source, 1, "128x72")
+    item = CutRange(session_id=1, start_us=0, end_us=1033333, label="试剪")
+    part = TimelinePiece(
+        item=0,
+        session_id=1,
+        segment_id=1,
+        source_in=0,
+        sequence_in=0,
+        sequence_out=31,
+        media_url=None,
+        status="located",
+    )
+    view = NarrativeView(
+        draft=NarrativeDraft(revision=1, ranges=[item, item]),
+        frames=62,
+        pieces=[part, part.model_copy(update={"item": 1, "sequence_in": 31, "sequence_out": 62})],
+        cues=[
+            TimelineCue(kind="subtitle", start=28, end=31, text="前"),
+            TimelineCue(kind="interaction", start=30, end=30, text="越界"),
+            TimelineCue(kind="cut", start=31, end=31, text="后"),
+        ],
+    )
+    with ZipFile(io.BytesIO(editor_archive(view, {1: source}))) as archive:
+        tree = ET.fromstring(archive.read("timeline.fcpxml"))
+        assert all(node.get("frameDuration") == "1/30s" for node in tree.findall(".//format"))
+        a, b = tree.findall(".//asset-clip")
+        assert a.get("duration") == b.get("duration") == b.get("offset") == "30/30s"
+        assert a.find("caption").get("duration") == "2/30s"
+        assert json.loads(archive.read("markers.json")) == [{"kind": "cut", "start": 30, "end": 30, "text": "后"}]
+        draft = json.loads(archive.read("Jianying/draft_content.json"))
+        assert draft["duration"] == 2000000
+        assert all(seg["source_timerange"]["duration"] == 1000000 for seg in draft["tracks"][0]["segments"])
+    assert view.frames == 62 and part.sequence_out == 31
+    with pytest.raises(NarrativeError, match="超过实际原片"):
+        editor_archive(view.model_copy(update={"pieces": [part.model_copy(update={"sequence_out": 32})]}), {1: source})
+
+
 def test_editor_archive_respects_frames_markers_and_revision(temp_db: None, tmp_path: Path) -> None:
     room = _room()
     first = _session(tmp_path, room, START, [], playable=True)
