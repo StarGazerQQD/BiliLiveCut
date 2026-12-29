@@ -258,6 +258,13 @@ def test_editor_archive_respects_frames_markers_and_revision(temp_db: None, tmp_
             assert "00:00:01:00 00:00:02:00 00:00:00:00 00:00:01:00" in archive.read("timeline.edl").decode()
             draft = json.loads(archive.read("Jianying/draft_content.json"))
             assert draft["id"] == json.loads(archive.read("Jianying/draft_meta_info.json"))["draft_id"]
+            links = {asset.attrib["src"] for asset in xml.findall(".//media-rep")}
+            assert len(links) == 2
+            assert all(link.startswith("media/") and Path(link).stem.isdecimal() for link in links)
+            assert {item["path"] for item in draft["materials"]["videos"]} == links
+            assert all(link.encode() in archive.read("timeline.edl") for link in links)
+            assert all(link.encode() in archive.read("Jianying/draft_meta_info.json") for link in links)
+            assert all(b"part.mp4" not in archive.read(name) for name in archive.namelist())
             video, subtitles, marks, *_ = draft["tracks"]
             assert len(draft["materials"]["videos"]) == 2 and draft["duration"] == 2000000
             assert video["segments"][0]["source_timerange"] == {"start": 1000000, "duration": 1000000}

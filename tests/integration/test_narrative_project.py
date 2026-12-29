@@ -201,7 +201,15 @@ def test_three_ordered_cuts_share_media_subtitle_and_marker_frames(temp_db: None
         ]
         assert client.put(path, json=edit).status_code == 409
         assert client.get(path + "/project?revision=0").status_code == 409
-        download = client.get(path + "/project?revision=1")
+        from app.web.main import app
+
+        remote = client.get(path + "/project?revision=1&desktop=true")
+        with ZipFile(io.BytesIO(remote.content)) as archive:
+            project = ET.fromstring(archive.read("timeline.mlt"))
+            links = [n.text for n in project.findall("./chain/property[@name='resource']")]
+            assert set(links) == {f"media/{piece.segment_id}.mp4" for piece in saved.pieces}
+        with TestClient(app) as desktop:
+            download = desktop.get("/api" + path + "/project?revision=1")
         assert download.status_code == 200 and "no-store" in download.headers["cache-control"]
         with ZipFile(io.BytesIO(download.content)) as z:
             assert set(z.namelist()) == {"timeline.mlt", "timeline.json", "subtitles.srt", "danmaku.srt"}

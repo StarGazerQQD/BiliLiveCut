@@ -136,13 +136,14 @@ def download_project(
             raise HTTPException(404, "场次或候选不存在") from exc
         except NarrativeError as exc:
             raise HTTPException(409, str(exc)) from exc
+    desktop = getattr(request.state, "allow_desktop", False) is True
     try:
         if editors:
             from app.clipping._editor_formats import editor_archive
 
-            data = editor_archive(view, paths)
+            data = editor_archive(view, paths, desktop=desktop)
         else:
-            data = export_project(view, paths)
+            data = export_project(view, paths, desktop=desktop)
     except NarrativeError as exc:
         raise HTTPException(409, str(exc)) from exc
     return Response(

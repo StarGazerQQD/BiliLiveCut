@@ -6,14 +6,14 @@ import math
 import subprocess
 from bisect import bisect_right
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import uuid4
 from xml.etree import ElementTree as ET
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from app.clipping.narrative import FPS, US, NarrativeError, NarrativeView, TimelineCue
-from app.clipping.narrative_project import _INVALID_XML, _subtitles, validate_sources
+from app.clipping.narrative_project import _INVALID_XML, _subtitles, project_reference, validate_sources
 from app.core.config import settings
 from app.core.process_control import run_cancellable
 from app.recording.imports import _INPUT_FORMATS
@@ -29,6 +29,11 @@ class MediaInfo:
     audio: bool
     duration_us: int
     transport_stream: bool
+
+    @property
+    def uri(self) -> str:
+        """相对引用由数字编号及固定媒体后缀组成，无需解析为服务器地址。"""
+        return self.path.as_uri() if self.path.is_absolute() else self.path.as_posix()
 
 
 def inspect_media(view: NarrativeView, paths: dict[int, Path]) -> dict[int, MediaInfo]:
@@ -113,7 +118,7 @@ def _edl(view: NarrativeView, media: dict[int, MediaInfo]) -> str:
             [
                 f"{index:03}  {reels[p.segment_id]} {track:<5} C        {clocks}",
                 "* FROM CLIP NAME: " + " ".join(src.path.name.splitlines()),
-                "* SOURCE FILE: " + src.path.as_uri(),
+                "* SOURCE FILE: " + src.uri,
                 "",
             ]
         )
@@ -166,7 +171,7 @@ def _fcpxml(view: NarrativeView, media: dict[int, MediaInfo], cues: list[Timelin
             start="0s",
             duration=f"{m.duration_us}/{US}s",
         )
-        ET.SubElement(asset, "media-rep", kind="original-media", src=m.path.as_uri())
+        ET.SubElement(asset, "media-rep", kind="original-media", src=m.uri)
     project = ET.SubElement(
         ET.SubElement(ET.SubElement(root, "library"), "event", name="BiliLiveCut"), "project", name="BiliLiveCut"
     )
@@ -209,7 +214,7 @@ def _jianying(archive: ZipFile, view: NarrativeView, media: dict[int, MediaInfo]
         key: dict(
             id=_id(),
             type="video",
-            path=str(m.path),
+            path=str(m.path) if m.path.is_absolute() else m.path.as_posix(),
             duration=m.duration_us,
             width=m.width,
             height=m.height,
@@ -326,9 +331,12 @@ def _jianying(archive: ZipFile, view: NarrativeView, media: dict[int, MediaInfo]
         archive.writestr(f"Jianying/{name}.json", json.dumps(doc, ensure_ascii=True))
 
 
-def editor_archive(view: NarrativeView, paths: dict[int, Path]) -> bytes:
+def editor_archive(view: NarrativeView, paths: dict[int, Path], *, desktop: bool = False) -> bytes:
     """按同一组原片和时间点生成可交给剪辑师的明文草稿及交换文件。"""
-    media = inspect_media(view, paths)
+    media = {
+        key: replace(item, path=project_reference(key, item.path, desktop=desktop))
+        for key, item in inspect_media(view, paths).items()
+    }
     cues = _cues(view)
     buffer = io.BytesIO()
     with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
