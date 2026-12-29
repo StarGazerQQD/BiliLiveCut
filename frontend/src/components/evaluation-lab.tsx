@@ -4,11 +4,34 @@ import { Button } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/workbench";
 
 type State = Schemas["LabState"];
+type NumericInput = number | "";
 type Arm = {
   route: string;
-  weights: Record<string, number>;
-  threshold: number;
+  weights: Record<string, NumericInput>;
+  threshold: NumericInput;
 };
+function readNumber(input: HTMLInputElement): NumericInput {
+  return Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : "";
+}
+
+function inputError(iou: NumericInput, arms: Arm[]): string {
+  if (iou === "" || iou <= 0 || iou > 1) return "IoU 下限须大于 0 且不超过 1。";
+  for (const [i, arm] of arms.entries()) {
+    if (arm.route) continue;
+    const group = i === 0 ? "A 组" : "B 组";
+    if (arm.threshold === "" || arm.threshold < 0 || arm.threshold > 1)
+      return group + "入选下限须在 0 到 1 之间。";
+    let sum = 0;
+    for (const weight of Object.values(arm.weights)) {
+      if (weight === "" || weight < 0)
+        return group + "请填写所有权重，权重不能为负数。";
+      sum += weight;
+    }
+    if (!Number.isFinite(sum) || sum <= 0)
+      return group + "权重之和须为大于 0 的有限数。";
+  }
+  return "";
+}
 const labels: Record<string, string> = {
   volume: "音量",
   danmaku: "弹幕",
@@ -113,7 +136,7 @@ export function EvaluationLab({ sid }: { sid: number }) {
   const [state, setState] = useState<State>();
   const [version, setVersion] = useState("");
   const [arms, setArms] = useState<Arm[]>([]);
-  const [iou, setIou] = useState(0.5);
+  const [iou, setIou] = useState<NumericInput>(0.5);
   const [report, setReport] = useState<Schemas["LabReport"]>();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -125,8 +148,10 @@ export function EvaluationLab({ sid }: { sid: number }) {
     [],
   );
   const dataset = state?.versions.find((v) => v.id === version);
+  const invalid = inputError(iou, arms);
   async function run(action: "load" | "freeze" | "compare" | "model") {
     if (busy) return;
+    if (invalid && action !== "load" && action !== "freeze") return;
     setBusy(true);
     setReport(undefined);
     setMessage("");
@@ -216,7 +241,10 @@ export function EvaluationLab({ sid }: { sid: number }) {
           <fieldset
             disabled={busy}
             className="my-3 space-y-3"
-            onChange={() => setReport(undefined)}
+            onChange={() => {
+              setReport(undefined);
+              setMessage("");
+            }}
           >
             <label>
               基准集{" "}
@@ -238,11 +266,11 @@ export function EvaluationLab({ sid }: { sid: number }) {
               <input
                 className="w-20"
                 type="number"
-                step=".05"
-                min=".01"
+                step="any"
+                min="0"
                 max="1"
                 value={iou}
-                onChange={(e) => setIou(e.target.valueAsNumber)}
+                onChange={(e) => setIou(readNumber(e.target))}
               />
             </label>
             <div className="grid gap-3 md:grid-cols-2">
@@ -276,14 +304,14 @@ export function EvaluationLab({ sid }: { sid: number }) {
                             <input
                               className="w-20"
                               type="number"
-                              step=".05"
+                              step="any"
                               min="0"
                               value={value}
                               onChange={(e) =>
                                 update({
                                   weights: {
                                     ...arm.weights,
-                                    [key]: e.target.valueAsNumber,
+                                    [key]: readNumber(e.target),
                                   },
                                 })
                               }
@@ -295,12 +323,12 @@ export function EvaluationLab({ sid }: { sid: number }) {
                           <input
                             className="w-20"
                             type="number"
-                            step=".05"
+                            step="any"
                             min="0"
                             max="1"
                             value={arm.threshold}
                             onChange={(e) =>
-                              update({ threshold: e.target.valueAsNumber })
+                              update({ threshold: readNumber(e.target) })
                             }
                           />
                         </label>
@@ -310,10 +338,13 @@ export function EvaluationLab({ sid }: { sid: number }) {
                 );
               })}
             </div>
-            <Button onClick={() => void run("compare")}>比较已有结果</Button>
+            {invalid && <p role="alert">{invalid}</p>}
+            <Button disabled={!!invalid} onClick={() => void run("compare")}>
+              比较已有结果
+            </Button>
             {models > 0 && (
               <ConfirmButton
-                disabled={busy || !dataset.replayable}
+                disabled={busy || !!invalid || !dataset.replayable}
                 title="确认调用所选模型？"
                 description={
                   "最多 " +
