@@ -158,13 +158,13 @@ def advance_transcribed() -> None:
         begin_task_write(db)
         tasks = db.exec(select(SegmentTask).where(SegmentTask.stage == TaskStatus.TRANSCRIBED)).all()
         for task in tasks:
-            cfg = room_cfg_from_task(task, db)
-            if not cfg.get("auto_analyze", False):
+            manual_only = not room_cfg_from_task(task, db).get("auto_analyze", False)
+            if manual_only:
                 reanalysis = load_task_context(task.context_json).get("reanalysis")
                 if not isinstance(reanalysis, dict) or reanalysis.get("explicit") is not True:
                     waiting["auto_analyze=off"] += 1
                     continue
-            if not _analysis_lookahead_ready(db, task):
+            if not _analysis_lookahead_ready(db, task, manual_only=manual_only):
                 waiting["lookahead"] += 1
                 continue
             enqueue_next(task, TaskStatus.QUEUED_FOR_ANALYSIS)
@@ -172,7 +172,7 @@ def advance_transcribed() -> None:
     _log_waiting_counts(TaskStatus.TRANSCRIBED, waiting)
 
 
-def _analysis_lookahead_ready(db: Session, task: SegmentTask) -> bool:
+def _analysis_lookahead_ready(db: Session, task: SegmentTask, *, manual_only: bool = False) -> bool:
     """判断当前转写是否已具备跨断点分析所需的后续上下文。"""
     segment = db.get(RawSegment, task.segment_id)
     session = db.get(RecordingSession, task.session_id)
@@ -198,7 +198,17 @@ def _analysis_lookahead_ready(db: Session, task: SegmentTask) -> bool:
         if transcript is not None:
             return True
         following_task = db.exec(select(SegmentTask).where(SegmentTask.segment_id == following.id)).first()
-        return following_task is not None and following_task.stage in {
+        if following_task is None:
+            # 手动请求之后才录到的相邻分段，纯录制结束后不会自动创建转写任务。
+            if not manual_only or session.ended_at is None:
+                return False
+            return session.status in {
+                SessionStatus.STOPPED,
+                SessionStatus.ERROR,
+                SessionStatus.INTERRUPTED,
+                SessionStatus.PAUSED,
+            }
+        return following_task.stage in {
             TaskStatus.TRANSCRIBED,
             TaskStatus.QUEUED_FOR_ANALYSIS,
             TaskStatus.ANALYZING,
