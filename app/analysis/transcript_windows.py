@@ -139,6 +139,8 @@ def _sentence_replacements(
         if start <= left < sentence["end"] <= end:
             # 越过句界的句尾标点仍排在下一句之前，仅调整拼接顺序。
             remaining.append((max(left, previous_word_start), sentence))
+        if start < end and left < end and start < sentence["end"]:
+            # 部分截到缺词句时也排除残词。不能借用窗口外的整句补写。
             replaced.update(own)
             boundary = sentence["end"]
             points = index.timeline.contained_many([(boundary, boundary)])[0]
@@ -185,6 +187,7 @@ def extract_transcript_window(
     if decoded_words is not None and (word_cache is not None or words_json is not None):
         raise ValueError("已解析词条不能与 JSON 或 JSON 缓存同时使用")
     replacements: list[tuple[float, SentenceSpan]] = []
+    replaced: set[int] = set()
     if word_cache is None and not sentences:
         words = _decode_words(words_json, decoded_words)
         has_words = bool(words)
@@ -227,7 +230,7 @@ def extract_transcript_window(
         return TranscriptWindow(
             text=_join_word_tokens(selected),
             words=selected,
-            precise=True,
+            precise=not replaced,
         )
 
     return TranscriptWindow(

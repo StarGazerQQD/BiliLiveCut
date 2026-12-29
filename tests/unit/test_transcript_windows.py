@@ -183,6 +183,29 @@ def test_untimed_neighbor_cannot_replace_the_previous_sentence_words(boundary: f
     assert chunks[0].words + chunks[1].words == words
 
 
+@pytest.mark.parametrize("whole", [False, True])
+def test_partial_incomplete_sentence_drops_stray_words_without_losing_valid_neighbors(whole: bool) -> None:
+    from app.analysis.transcript_windows import TranscriptWindowCache
+
+    valid = {"w": "前", "start": 0, "end": 1}
+    raw = json.dumps([valid, {"w": "甲", "start": 1, "end": 2}, {"w": "。", "start": 3, "end": 3}])
+    for cache in (None, TranscriptWindowCache()):
+        for start, end, precise in ((0, 1, True), (0, 2, False), (1, 2, False), (1.5, 3, False), (2, 3, False)):
+            window = extract_transcript_window(
+                "前甲乙。",
+                raw,
+                start_s=start,
+                end_s=end,
+                duration_s=3,
+                whole_words_only=whole,
+                word_cache=cache,
+                sentences=[{"text": "前", "start": 0, "end": 1}, {"text": "甲乙。", "start": 1, "end": 3}],
+            )
+            assert window.precise is precise and not window.sentences
+            assert window.text == ("前" if start == 0 else "")
+            assert window.words == ([valid] if start == 0 else [])
+
+
 def test_missing_middle_word_keeps_only_one_terminal_mark_on_sentence_fallback() -> None:
     window = extract_transcript_window(
         "甲乙。",
