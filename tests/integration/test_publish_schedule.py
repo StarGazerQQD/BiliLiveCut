@@ -107,7 +107,7 @@ def test_expired_schedule_without_attempt_can_be_rescheduled_only_explicitly(
         assert db.exec(select(UploadAttempt)).first() is None
 
 
-@pytest.mark.parametrize("mode", ["resume", "expire", "bad_title", "revoked"])
+@pytest.mark.parametrize("mode", ["resume", "expire", "bad_title", "revoked", "raised", "raised_revoked"])
 def test_scheduled_quota_wait_has_no_attempt_and_respects_original_window(
     temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch, mode: str
 ) -> None:
@@ -138,7 +138,8 @@ def test_scheduled_quota_wait_has_no_attempt_and_respects_original_window(
         sent = FinalClip(candidate_id=clip.candidate_id, file_path="prior.mp4")
         db.add(sent)
         db.flush()
-        prior = now - timedelta(minutes=45 if mode == "expire" else 55)
+        age = {"raised": 5, "raised_revoked": 5, "expire": 45}.get(mode, 55)
+        prior = now - timedelta(minutes=age)
         db.add(UploadTask(clip_id=sent.id, uploader="biliup", status="success", updated_at=prior))
     scheduler.dispatch_due(tid)
     assert not calls
@@ -151,7 +152,7 @@ def test_scheduled_quota_wait_has_no_attempt_and_respects_original_window(
             return
         assert task.status == "scheduled" and "频率" in (task.last_error or "")
         assert task.scheduled_at and task.scheduled_at.replace(tzinfo=UTC) == due
-        if mode == "revoked":
+        if mode in {"revoked", "raised_revoked"}:
             db.exec(select(LiveRoom)).one().authorized = False
         other = FinalClip(candidate_id=db.get_one(FinalClip, cid).candidate_id, file_path="next.mp4")
         db.add(other)
@@ -168,14 +169,18 @@ def test_scheduled_quota_wait_has_no_attempt_and_respects_original_window(
     assert scheduler.next_due() is None
     scheduler.dispatch_due(tid)
     assert not calls
-    now = due + (timedelta(minutes=15) if mode == "expire" else timedelta(minutes=5, microseconds=1))
+    if mode.startswith("raised"):
+        monkeypatch.setattr(uploader.settings, "upload_max_per_hour", 2)
+    else:
+        now = due + (timedelta(minutes=15) if mode == "expire" else timedelta(minutes=5, microseconds=1))
     assert scheduler.next_due() == tid
     scheduler.dispatch_due(tid)
     scheduler.dispatch_due(tid)
-    assert len(calls) == int(mode == "resume")
+    succeeds = mode in {"resume", "raised"}
+    assert len(calls) == int(succeeds)
     with get_session() as db:
         task = db.get_one(UploadTask, tid)
-        assert task.status == ("success" if mode == "resume" else "failed_permanent")
+        assert task.status == ("success" if succeeds else "failed_permanent")
         assert task.attempts == len(calls)
     if mode == "expire":
         later = now + timedelta(minutes=1)

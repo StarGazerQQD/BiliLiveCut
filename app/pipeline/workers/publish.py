@@ -284,6 +284,7 @@ def prepare_upload_attempt(
             report = {"ok": precheck.ok, "reasons": precheck.reasons}
             if scheduled and precheck.retry_at is not None:
                 report["retry_at"] = precheck.retry_at.isoformat()
+                report["quota_limit"] = precheck.quota_limit
             upload_task.precheck_json = json.dumps(report, ensure_ascii=False)
         if precheck is None or not precheck.ok:
             reason = ";".join(precheck.reasons) if precheck is not None else "切片不存在"

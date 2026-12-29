@@ -12,6 +12,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 from sqlmodel import Session, select
 
 from app.analysis.editorial_provenance import canonical_hash
+from app.core.config import settings
 from app.core.media_usage import media_reference_scope
 from app.core.runtime_settings import configured_task
 from app.core.settings_store import biliup_enabled, current_bool
@@ -264,7 +265,10 @@ def _waiting_for_quota(precheck: str | None, scheduled_at: datetime, now: dateti
         return False
     try:
         data = json.loads(precheck)
-        retry_at = data.get("retry_at") if isinstance(data, dict) else None
+        # 旧记录缺少计算依据或等待期间上限已改变时，重新预检，不能沿用旧等待时间。
+        if not isinstance(data, dict) or data.get("quota_limit") != settings.upload_max_per_hour:
+            return False
+        retry_at = data.get("retry_at")
         if retry_at is None:
             return False
         return now < datetime.fromisoformat(retry_at)

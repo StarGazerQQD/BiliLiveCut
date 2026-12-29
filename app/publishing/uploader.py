@@ -55,11 +55,13 @@ class PrecheckResult:
     :param ok: 是否通过全部校验。
     :param reasons: 未通过的原因列表。
     :param retry_at: 仅受频率限制时最早可重新预检的 UTC 时间。
+    :param quota_limit: 计算等待时间时采用的每小时上限。
     """
 
     ok: bool
     reasons: list[str] = field(default_factory=list)
     retry_at: datetime | None = None
+    quota_limit: int | None = None
 
 
 @dataclass(slots=True)
@@ -150,7 +152,9 @@ def precheck_clip(clip_id: int) -> PrecheckResult:
             retry_at = None
         reasons.append(f"超过投稿频率上限(每小时 {limit})")
 
-    return PrecheckResult(ok=not reasons, reasons=reasons, retry_at=retry_at)
+    return PrecheckResult(
+        ok=not reasons, reasons=reasons, retry_at=retry_at, quota_limit=limit if retry_at is not None else None
+    )
 
 
 def confirmed_upload() -> ColumnElement[bool]:
