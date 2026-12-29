@@ -11,6 +11,7 @@ from sqlmodel import Session, select
 
 from app.core.cancellation import cancellation_requested
 from app.core.paths import resolve_storage_path, storage_path_aliases, storage_root
+from app.db.candidate_origin import is_chronicle_candidate, is_chronicle_event, is_chronicle_key
 from app.db.entities import (
     AppSetting,
     CandidateStatus,
@@ -24,6 +25,7 @@ from app.db.entities import (
     ReviewStatus,
 )
 from app.db.session import get_session
+from app.pipeline.rejection import chronicle_rejection_target, sync_chronicle_rejection
 from app.recording.session_storage import get_locations
 
 _BATCH_SIZE = 32
@@ -53,7 +55,12 @@ def _snapshot() -> list[tuple[int, FinalClip | None]]:
             select(HighlightCandidate.id, FinalClip)
             .outerjoin(FinalClip, FinalClip.candidate_id == HighlightCandidate.id)
             .where(
-                HighlightCandidate.status == CandidateStatus.REJECTED,
+                or_(
+                    HighlightCandidate.status == CandidateStatus.REJECTED,
+                    (HighlightCandidate.status == CandidateStatus.CLIPPED)
+                    & is_chronicle_candidate()
+                    & (FinalClip.status == ClipStatus.REJECTED),
+                ),
                 ~select(AppSetting.key)
                 .where(AppSetting.key == "library_rebuild:session:" + cast(HighlightCandidate.session_id, String))
                 .exists(),
@@ -108,6 +115,7 @@ def _plan(clip: FinalClip, variants: list[ClipVariant], allowed_root: Path) -> _
             path = _checked_path(variant.file_path)
             if path == main and variant.variant_type in {
                 ClipVariantType.SINGLE,
+                ClipVariantType.COLLECTION_CHAPTER,
                 ClipVariantType.SUBTITLED,
                 ClipVariantType.NO_SUBTITLES,
             }:
@@ -131,7 +139,10 @@ def _variants(rows: list[tuple[int, FinalClip | None]]) -> dict[int, list[ClipVa
                 .join(ClipVariant, ClipVariant.event_id == HighlightEvent.id)
                 .where(
                     HighlightEvent.candidate_id.in_(ids),
-                    HighlightEvent.review_status.in_([ReviewStatus.REJECTED, ReviewStatus.NOT_EXCITING]),
+                    or_(
+                        HighlightEvent.review_status.in_([ReviewStatus.REJECTED, ReviewStatus.NOT_EXCITING]),
+                        is_chronicle_event(),
+                    ),
                     ClipVariant.render_status == RenderStatus.DONE,
                 )
             ):
@@ -148,7 +159,6 @@ def _can_delete(db: Session, candidate_id: int, plan: _Removal) -> bool:
     if (
         candidate is None
         or get_locations(db, candidate.session_id).source_session_id is not None
-        or candidate.status != CandidateStatus.REJECTED
         or current is None
         or current.candidate_id != candidate_id
         or (current.file_path, current.cover_path, current.status)
@@ -156,7 +166,14 @@ def _can_delete(db: Session, candidate_id: int, plan: _Removal) -> bool:
     ):
         return False
     event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate_id)).first()
-    if event is not None and (
+    # 普通合集可能共享一个真实候选，不能把它的章节当作单片自有文件。
+    chapter = any(v.variant_type == ClipVariantType.COLLECTION_CHAPTER for v in plan.variants)
+    if is_chronicle_key(candidate.dedup_hash):
+        if not chapter or not chronicle_rejection_target(db, current, candidate, event):
+            return False
+    elif chapter or candidate.status != CandidateStatus.REJECTED:
+        return False
+    elif event is not None and (
         event.session_id != candidate.session_id
         or event.review_status not in {ReviewStatus.REJECTED, ReviewStatus.NOT_EXCITING}
     ):
@@ -186,6 +203,8 @@ def _save_result(cursor: _Cursor, successful: list[_Removal], candidates: set[in
             snapshot = plan.clip
             if not _can_delete(db, snapshot.candidate_id, plan):
                 continue
+            if any(v.variant_type == ClipVariantType.COLLECTION_CHAPTER for v in plan.variants):
+                sync_chronicle_rejection(db, snapshot)
             for variant in plan.variants:
                 current = db.get_one(ClipVariant, variant.id)
                 current.file_path = None

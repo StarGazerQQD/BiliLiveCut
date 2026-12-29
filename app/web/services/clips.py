@@ -23,7 +23,7 @@ from app.db.entities import (
 )
 from app.db.session import get_session
 from app.jobs.contracts import JobAttempt
-from app.pipeline.rejection import publication_protected
+from app.pipeline.rejection import publication_protected, sync_chronicle_rejection
 from app.web.services.review_workflow import begin_review_write
 
 
@@ -191,6 +191,7 @@ def open_clips_directory(
     return path
 
 
+@media_reference_scope()
 def reject_clip(clip_id: int) -> None:
     """拒绝成品切片。
 
@@ -200,6 +201,7 @@ def reject_clip(clip_id: int) -> None:
         clip = _editable_clip(db, clip_id)
         clip.status = ClipStatus.REJECTED
         db.add(clip)
+        sync_chronicle_rejection(db, clip)
 
 
 # --------------------------------------------------------------------------- #

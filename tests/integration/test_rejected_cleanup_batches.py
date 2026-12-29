@@ -18,14 +18,18 @@ from app.db.entities import (
     CandidateStatus,
     ClipStatus,
     ClipVariant,
+    ClipVariantType,
     FinalClip,
     HighlightCandidate,
     HighlightEvent,
+    RenderStatus,
+    ReviewStatus,
     UploadAttempt,
     UploadTask,
 )
 from app.db.session import get_session
 from app.pipeline import storage_lifecycle
+from app.web.services.clips import reject_clip
 
 
 def _seed(count: int, *, single_candidate: bool = False, covers: bool = False) -> list[Path]:
@@ -61,6 +65,80 @@ def _seed(count: int, *, single_candidate: bool = False, covers: bool = False) -
             )
             files.append(path)
     return files
+
+
+def _chronicle_output(*, legacy: bool = False) -> Path:
+    (path,) = _seed(1)
+    with get_session() as db:
+        source = db.get_one(HighlightCandidate, 1)
+        source.dedup_hash = "chronicle:job"
+        source.status = CandidateStatus.CLIPPED
+        clip = db.get_one(FinalClip, 1)
+        clip.status = ClipStatus.REJECTED if legacy else ClipStatus.REVIEWING
+        db.add(
+            HighlightEvent(
+                id=1,
+                candidate_id=1,
+                session_id=1,
+                review_status=ReviewStatus.PENDING if legacy else ReviewStatus.IN_COLLECTION,
+                review_by="manual",
+            )
+        )
+        db.flush()
+        db.add(
+            ClipVariant(
+                event_id=1,
+                variant_type=ClipVariantType.COLLECTION_CHAPTER,
+                file_path=to_storage_relative(path),
+                render_status=RenderStatus.DONE,
+            )
+        )
+    return path
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_rejected_chronicle_reclaims_only_its_registered_chapter(temp_db: None, legacy: bool) -> None:
+    path = _chronicle_output(legacy=legacy)
+    if not legacy:
+        assert storage_lifecycle.cleanup_rejected_candidates() == 0
+        reject_clip(1)
+        with get_session() as db:
+            assert db.get_one(HighlightCandidate, 1).status == CandidateStatus.REJECTED
+            assert db.get_one(HighlightEvent, 1).review_status == ReviewStatus.REJECTED
+    assert path.is_file()
+    assert storage_lifecycle.cleanup_rejected_candidates() == 1
+    assert not path.exists()
+    with get_session() as db:
+        assert db.get_one(FinalClip, 1).status == ClipStatus.REJECTED
+        assert db.get_one(HighlightCandidate, 1).status == CandidateStatus.CLEANED
+        assert db.get_one(HighlightEvent, 1).review_status == ReviewStatus.REJECTED
+        assert db.exec(select(ClipVariant)).one().render_status == RenderStatus.CLEANED
+    assert storage_lifecycle.cleanup_rejected_candidates() == 0
+
+
+@pytest.mark.parametrize("guard", ["sibling", "shared", "hold", "unregistered", "upload"])
+def test_chronicle_rejection_preserves_protected_files(temp_db: None, guard: str) -> None:
+    path = _chronicle_output()
+    with get_session() as db:
+        if guard == "sibling":
+            db.add(FinalClip(candidate_id=1, file_path="clips/other.mp4", status=ClipStatus.READY))
+        elif guard == "shared":
+            db.add(FinalClip(candidate_id=2, file_path=to_storage_relative(path), status=ClipStatus.REVIEWING))
+        elif guard == "hold":
+            db.get_one(HighlightEvent, 1).review_status = ReviewStatus.HOLD
+        elif guard == "unregistered":
+            db.exec(select(ClipVariant)).one().file_path = "clips/different.mp4"
+    reject_clip(1)
+    with get_session() as db:
+        if guard == "upload":
+            db.add(UploadTask(clip_id=1, uploader="manual", status="queued"))
+        if guard in {"sibling", "hold"}:
+            assert db.get_one(HighlightCandidate, 1).status == CandidateStatus.CLIPPED
+    assert storage_lifecycle.cleanup_rejected_candidates() == 0
+    assert path.read_bytes() == b"real file"
+    with get_session() as db:
+        assert db.exec(select(ClipVariant)).one().render_status == RenderStatus.DONE
+        assert db.get(AppSetting, "rejected_cleanup:clip:1") is None
 
 
 def _rejected_outputs() -> tuple[Path, Path]:
