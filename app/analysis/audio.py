@@ -153,8 +153,17 @@ def analysis_probe_offsets(
     return sorted(selected)
 
 
-def _ffmpeg_pcm_command(path: str) -> list[str]:
+def _ffmpeg_pcm_command(path: str, *, timeline_s: float | None = None) -> list[str]:
     """构造受主机性能预算（T2.0）线程数约束的 FFmpeg PCM16 管道解码命令。"""
+    filters: list[str] = []
+    if timeline_s is not None:
+        # 只恢复时间戳证明的内部缺口，不延长已经中断的尾音。
+        filters = [
+            "-map",
+            "0:a:0",
+            "-af",
+            f"aresample={_SAMPLE_RATE}:async=1:first_pts=0,atrim=duration={timeline_s:.6f}",
+        ]
     return [
         settings.ffmpeg_path,
         "-hide_banner",
@@ -164,6 +173,7 @@ def _ffmpeg_pcm_command(path: str) -> list[str]:
         "-i",
         path,
         "-vn",
+        *filters,
         "-ac",
         "1",
         "-ar",
@@ -201,14 +211,16 @@ def _decode_pcm_bytes(path: str) -> bytes:
     return raw
 
 
-def _stream_pcm_frames(path: str, hop_samples: int, *, timeout: float = 600.0) -> tuple[int, np.ndarray]:
+def _stream_pcm_frames(
+    path: str, hop_samples: int, *, timeout: float = 600.0, timeline_s: float | None = None
+) -> tuple[int, np.ndarray]:
     """以固定 64KB 管道块流式消费 FFmpeg `s16le` 输出，单遍生成每帧原始 RMS 数组。"""
     from app.pipeline.lifecycle import shutdown_event, track_subprocess, untrack_subprocess
 
     if shutdown_event.is_set():
         raise ProcessShutdownError("服务正在关闭，不再启动音频分析命令")
 
-    cmd = _ffmpeg_pcm_command(path)
+    cmd = _ffmpeg_pcm_command(path, timeline_s=timeline_s)
     accumulator = create_pcm_stream_accumulator(hop_samples)
     stderr_chunks = bytearray()
 
@@ -356,15 +368,16 @@ def find_silences(
     )
 
 
-def analyze_audio(path: str, hop_s: float = 0.1) -> AudioFeatures:
+def analyze_audio(path: str, hop_s: float = 0.1, *, timeline_s: float | None = None) -> AudioFeatures:
     """对一个媒体文件做流式单遍音频分析（零临时文件落盘）。
 
     :param path: 媒体文件路径。
     :param hop_s: RMS 帧步长(秒)。
+    :param timeline_s: 按时间戳恢复内部缺口时的原片时长上限，默认按样本计时。
     :returns: :class:`AudioFeatures`。
     """
     hop = max(1, int(_SAMPLE_RATE * hop_s))
-    count, values = _stream_pcm_frames(path, hop)
+    count, values = _stream_pcm_frames(path, hop, timeline_s=timeline_s)
     raw_rms_peak = float(np.max(values)) if values.size else 0.0
     times, rms = _normalize_envelope(values, hop_s)
     duration = count / _SAMPLE_RATE

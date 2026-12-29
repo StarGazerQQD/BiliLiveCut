@@ -23,7 +23,7 @@ from app.pipeline._singing import _comments, _Inputs, _song_inputs, _sources, _t
 from app.recording.source_location import SourceSection
 
 
-def _fixture_video(path: Path, seconds: int, dim: str, sound: bool = True) -> None:
+def _fixture_video(path: Path, seconds: int, dim: str, sound: bool = True, *, packet_gap: bool = False) -> None:
     audio = "sine=frequency=440:sample_rate=48000" if sound else "anullsrc=r=48000:cl=stereo"
     subprocess.run(
         [
@@ -39,6 +39,7 @@ def _fixture_video(path: Path, seconds: int, dim: str, sound: bool = True) -> No
             "lavfi",
             "-i",
             audio,
+            *(["-af", "aselect='not(between(t,10,11))'"] if packet_gap else []),
             "-t",
             str(seconds),
             "-c:v",
@@ -52,7 +53,7 @@ def _fixture_video(path: Path, seconds: int, dim: str, sound: bool = True) -> No
     )
 
 
-def _setup() -> int:
+def _setup(*, packet_gap: bool = False) -> int:
     t = datetime(2026, 1, 1, tzinfo=UTC)
     with get_session() as db:
         room = LiveRoom(room_id=12345, input_url="12345", authorized=True)
@@ -68,7 +69,7 @@ def _setup() -> int:
         db.add(Danmaku(session_id=sid, room_id=12345, ts=t + timedelta(seconds=70), content="《海边》"))
     for index, (offset, seconds, dim) in enumerate([(0, 25, "128x72"), (25, 70, "96x72")]):
         path = raw_dir() / f"song-{index}.mp4"
-        _fixture_video(path, seconds, dim)
+        _fixture_video(path, seconds, dim, packet_gap=packet_gap and index == 0)
         with get_session() as db:
             seg = RawSegment(
                 session_id=sid,
@@ -146,6 +147,61 @@ def test_singing_job_exports_contiguous_sources_and_keeps_last_success(temp_db: 
         assert _run(client, url)["status"] == "failed"
         assert client.get(url).json() == result
         assert len(list(session_clips_dir(sid).glob("singing-*"))) == 1
+
+
+def test_singing_fills_timestamp_gap_in_place_and_writes_16_bit_flac(temp_db: None) -> None:
+    from app.pipeline._singing import song_file
+    from app.web.main import app
+
+    sid = _setup(packet_gap=True)
+    assert analyze_audio(str(raw_dir() / "song-0.mp4")).duration_s < 24.2
+    url = f"/api/sessions/{sid}/singing-stream"
+    with TestClient(app) as client:
+        job = _run(client, url)
+        assert job["status"] == "succeeded", job.get("error")
+        result = client.get(url).json()
+        flac = song_file(sid, result["export_id"], "flac", 1)
+        for path in (flac, song_file(sid, result["export_id"], "mp4", 1)):
+            audio = analyze_audio(str(path))
+            assert any(a <= 6.2 and b >= 6.8 for a, b in audio.silences)
+            assert audio.rms[50] > 0.5 and audio.rms[80] > 0.5
+    stream = json.loads(
+        subprocess.check_output(
+            [settings.ffprobe_path, "-v", "error", "-show_streams", "-of", "json", str(flac)], timeout=20
+        )
+    )["streams"][0]
+    assert (stream["sample_fmt"], stream["sample_rate"], stream["channels"]) == ("s16", "48000", 2)
+    assert float(stream["duration"]) == pytest.approx(39, abs=0.1)
+
+
+def test_singing_analysis_checks_the_first_audio_track(tmp_path: Path) -> None:
+    path = tmp_path / "two-audio.mp4"
+    subprocess.run(
+        [
+            settings.ffmpeg_path,
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=d=3:cl=stereo",
+            "-map",
+            "0:a",
+            "-map",
+            "1:a",
+            "-c:a",
+            "aac",
+            str(path),
+        ],
+        check=True,
+        timeout=20,
+    )
+    assert analyze_audio(str(path), timeline_s=3).duration_s == pytest.approx(1, abs=0.1)
 
 
 def test_singing_ignores_silent_media_without_energy_and_invalid_job(temp_db: None) -> None:

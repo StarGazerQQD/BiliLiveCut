@@ -128,7 +128,7 @@ def _detect(
         inputs.paths[seg.id] = path
         inputs.stamps[seg.id] = file_stamp(str(path))
         _probe_video(path, context)
-        audio = analyze_audio(str(path))
+        audio = analyze_audio(str(path), timeline_s=section.end_s)
         inputs.durations[seg.id] = audio.duration_s
         group.add(row, left, right - left, audio)
     songs = [song for group in groups for song in group.detect(comments)]
@@ -180,9 +180,10 @@ def _song_inputs(sections: list[SourceSection], sources: _Inputs, cancel: Callab
             f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
             f"setsar=1[v{i}]"
         )
+        samples = round((section.end_s - section.start_s) * 48000)
         graph.append(
-            f"[{i}:a:0]asetpts=PTS-STARTPTS,atrim={bounds},asetpts=PTS-STARTPTS,"
-            f"aformat=sample_rates=48000:channel_layouts=stereo[a{i}]"
+            f"[{i}:a:0]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,"
+            f"atrim={bounds},asetpts=PTS-STARTPTS,apad=whole_len={samples},atrim=end_sample={samples}[a{i}]"
         )
     inputs = "".join(f"[v{i}][a{i}]" for i in range(len(sections)))
     graph.append(f"{inputs}concat=n={len(sections)}:v=1:a=1[v][a];[a]asplit=2[mp4][flac]")
@@ -229,7 +230,7 @@ def _check_audio(path: Path, expected: float, context: JobContext) -> None:
             "-select_streams",
             "a:0",
             "-show_entries",
-            "stream=codec_name,duration",
+            "stream=codec_name,duration,sample_rate,channels,sample_fmt",
             "-of",
             "json",
             str(path),
@@ -243,6 +244,10 @@ def _check_audio(path: Path, expected: float, context: JobContext) -> None:
     codec = "flac" if path.suffix == ".flac" else "aac"
     if not streams or streams[0].get("codec_name") != codec:
         raise ValueError("导出音轨编码校验失败")
+    if streams[0].get("sample_rate") != "48000" or streams[0].get("channels") != 2:
+        raise ValueError("导出音轨采样率或声道数不符")
+    if codec == "flac" and streams[0].get("sample_fmt") != "s16":
+        raise ValueError("导出 FLAC 采样位深不符")
     actual = float(streams[0].get("duration") or 0)
     if not math.isfinite(actual) or abs(actual - expected) > 0.2:
         raise ValueError("导出音轨时长与曲目不一致")
@@ -263,7 +268,19 @@ def _export(
         flac = folder / f"{i}.flac"
         args = _song_inputs(media.sections(location), inputs, context.cancelled)
         _render(
-            [*args, *_video_output(video), "-map", "[flac]", "-c:a", "flac", *ffmpeg_thread_args(), str(flac)], context
+            [
+                *args,
+                *_video_output(video),
+                "-map",
+                "[flac]",
+                "-c:a",
+                "flac",
+                "-sample_fmt",
+                "s16",
+                *ffmpeg_thread_args(),
+                str(flac),
+            ],
+            context,
         )
         expected = song.end - song.start
         _checked_render(video, expected)
