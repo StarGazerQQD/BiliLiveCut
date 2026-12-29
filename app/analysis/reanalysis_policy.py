@@ -69,13 +69,14 @@ def event_protection_reason(db: Session, event: HighlightEvent, own_task_id: int
 
 def release_stale_approval(db: Session, event: HighlightEvent) -> None:
     """在退回待审的事务中保留人工工作流、历史及下游资产依赖的审批版本。"""
-    from app.clipping.approved_sources import expire_automatic_version
+    from app.clipping.approved_sources import record_automatic_return
 
-    if (
-        event.review_status == ReviewStatus.PENDING
-        and _event_work_protection(db, event, None, expiring_automatic=True) is None
-    ):
-        expire_automatic_version(db, db.get_one(HighlightCandidate, event.candidate_id))
+    if event.review_status == ReviewStatus.PENDING and event.review_by == "auto":
+        record_automatic_return(
+            db,
+            db.get_one(HighlightCandidate, event.candidate_id),
+            release_snapshot=_event_work_protection(db, event, None, expiring_automatic=True) is None,
+        )
 
 
 def _event_work_protection(

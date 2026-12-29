@@ -473,12 +473,14 @@ def test_expired_automatic_approval_releases_only_its_own_snapshot(
             assert ApprovalHistory.model_validate_json(db.get_one(AppSetting, key).value) == saved
 
 
+@pytest.mark.parametrize("legacy", [False, True])
 def test_delayed_render_job_does_not_keep_expired_approval_locked(
-    temp_db: None, pcm_wav: Path, monkeypatch: pytest.MonkeyPatch
+    temp_db: None, pcm_wav: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool
 ) -> None:
     from threading import Event
 
     from app.analysis.reanalysis_policy import event_protection_reason
+    from app.clipping.approved_sources import approval_key
     from app.db import job_store
     from app.jobs.context import JobContext
     from app.web.services.job_handlers import _render_candidate
@@ -489,6 +491,9 @@ def test_delayed_render_job_does_not_keep_expired_approval_locked(
         task = db.get_one(SegmentTask, task_id)
         event_id, candidate_id = task.event_id, task.candidate_id
         assert event_id and candidate_id
+        if legacy:
+            candidate = db.get_one(HighlightCandidate, candidate_id)
+            db.delete(db.get_one(AppSetting, approval_key(candidate_id, candidate.dedup_hash)))
     job = _job(job_type="candidate_render")
     job["payload"] = {"candidate_id": candidate_id, "reviewed_by": job["owner"]}
     ctx = JobContext(job_store.register(job)["id"], Event())

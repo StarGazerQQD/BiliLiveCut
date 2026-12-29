@@ -460,6 +460,27 @@ def test_peak_trim_does_not_train_room_padding(flash: None, tmp_path: Path, lega
         assert suggestions(db, rid) == []
 
 
+def test_returned_legacy_approval_without_subtitles_does_not_reopen_flash(flash: None, tmp_path: Path) -> None:
+    from app.db.entities import CandidateStatus, ReviewStatus, TaskStatus
+    from app.pipeline.scheduler import advance_approved
+
+    cid = _seed(tmp_path / "input.mp4")
+    with get_session() as db:
+        candidate = db.get_one(HighlightCandidate, cid)
+        candidate.status = CandidateStatus.APPROVED
+        event = db.exec(select(HighlightEvent)).one()
+        event.review_status = ReviewStatus.APPROVED_SOLO
+        task = db.exec(select(SegmentTask)).one()
+        task.stage = TaskStatus.APPROVED_WAITING_RENDER
+        db.flush()
+        assert offer(db, candidate, event)
+    advance_approved()
+    with get_session() as db:
+        event = db.exec(select(HighlightEvent)).one()
+        assert event.review_status == ReviewStatus.PENDING
+        assert offer(db, db.get_one(HighlightCandidate, cid), event) is None
+
+
 def test_flash_offer_distinguishes_automatic_shortlist_from_queued_render(flash: None, tmp_path: Path) -> None:
     from app.db.entities import CandidateStatus, ReviewStatus, TaskStatus
 
