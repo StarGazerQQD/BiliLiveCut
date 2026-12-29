@@ -1,8 +1,9 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
+import threading
 import wave
-from functools import lru_cache
+from functools import lru_cache, partial
 from importlib.util import find_spec
 from typing import TYPE_CHECKING
 
@@ -15,7 +16,10 @@ from app.analysis.transcription.vad import read_pcm, speech_spans
 from app.core.cancellation import OperationCancelledError, check_cancellation
 from app.models.optional_assets import SPEAKER_DEPS, SPEAKER_REVISION, speaker_directory, stamp, verify_speakers
 
+Vector = dict[str, float]
+
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     import onnxruntime as ort
@@ -25,10 +29,12 @@ if TYPE_CHECKING:
     from app.analysis.transcription.models import ASRTranscriptResult
     from app.models.optional_assets import Stamp
 
+    ProfileReader = Callable[[Path, Stamp], tuple[Vector, ...]]
+
 _RATE = 16000
 _MODEL = "campplus_zh.onnx"
 _MAX_GUESTS = 8
-Vector = dict[str, float]
+_RESOURCE_LOCK = threading.Lock()
 
 
 def _references(room: int | None) -> list[tuple[str, Path]]:
@@ -60,13 +66,43 @@ def speaker_identity(room: int | None) -> tuple[object, ...]:
     return (1, SPEAKER_REVISION, room, model, profiles, missing)
 
 
+def _profile_reader(encode: Callable[[NDArray[np.float32]], list[tuple[int, int, Vector]]]) -> ProfileReader:
+    # 缓存跟随模型会话释放，不持有旧模型或参考音频。
+    @lru_cache(maxsize=16)
+    def read(path: Path, identity: Stamp) -> tuple[Vector, ...]:
+        blocks = encode(read_pcm(str(path)))
+        check_cancellation()
+        if stamp(path) != identity:
+            raise ValueError("说话人参考文件在读取期间发生变化")
+        if not blocks:
+            raise ValueError("参考音频没有足够长的人声")
+        return tuple(vector for _, _, vector in blocks)
+
+    return read
+
+
 @lru_cache(maxsize=1)
-def _engine(root: Path, identity: Stamp, threads: int) -> ort.InferenceSession:
+def _engine(root: Path, identity: Stamp, threads: int) -> tuple[ort.InferenceSession, ProfileReader]:
     verify_speakers(root)
     model, _ = create_governed_onnx_session(root / _MODEL, preferred_device="cpu", explicit_threads=threads)
     if stamp(root / _MODEL) != identity:
         raise ValueError("CAM++ 在加载期间发生变化")
-    return model
+    return model, _profile_reader(partial(_voices, model))
+
+
+def _resources(root: Path, room: int | None) -> tuple[ort.InferenceSession, list[tuple[str, Vector]]]:
+    while not _RESOURCE_LOCK.acquire(timeout=0.2):
+        check_cancellation(force=False)
+    try:
+        check_cancellation()
+        model, read = _engine(root, stamp(root / _MODEL), governed_onnx_threads(max_threads=2))
+        refs = []
+        for role, ref in _references(room):
+            check_cancellation(force=False)
+            refs.extend((role, vector) for vector in read(ref, stamp(ref)))
+        return model, refs
+    finally:
+        _RESOURCE_LOCK.release()
 
 
 def _embedding(model: ort.InferenceSession, samples: NDArray[np.float32]) -> Vector:
@@ -142,14 +178,7 @@ def supply_speakers(
     from onnxruntime.capi.onnxruntime_pybind11_state import Fail, InvalidArgument, RuntimeException
 
     try:
-        check_cancellation()
-        model = _engine(root, stamp(root / _MODEL), governed_onnx_threads(max_threads=2))
-        refs = []
-        for role, ref in _references(room):
-            blocks = _voices(model, read_pcm(str(ref)))
-            if not blocks:
-                raise ValueError("参考音频没有足够长的人声")
-            refs.extend((role, vector) for _, _, vector in blocks)
+        model, refs = _resources(root, room)
         clusters = SpeakerClusters(refs)
         turns = []
         for a, b, voice in _voices(model, audio.samples if audio is not None else read_pcm(path)):
