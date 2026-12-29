@@ -26,7 +26,7 @@ from app.db.import_records import IMPORT_PREFIX, ImportRecord, ImportRequest, ge
 from app.db.session import get_session
 from app.jobs.context import JobContext
 from app.pipeline.stage_result import make_pipeline_key, make_stage_key
-from app.recording.import_comments import COMMENT_SUFFIXES, MAX_EVENTS, CommentReport, preprocess_comments
+from app.recording.import_comments import COMMENT_SUFFIXES, MAX_EVENTS, CommentReport, preprocess_comment_part
 from app.recording.import_staging import ImportStage, discard_comments, release_stage, stage_comments
 from app.recording.import_uploads import require_import_space, verify_video
 from app.recording.session_storage import bind_new_storage
@@ -230,14 +230,16 @@ def _inputs(record: ImportRecord, context: JobContext) -> tuple[list[tuple[Path,
             raise ValueError("合场总时长不能超过 7 天")
         inputs.append((path, seconds))
         if part.comments_name:
-            report = preprocess_comments(upload_path(record, "comments", index), seconds, offset_s=record.offset_s)
+            report = preprocess_comment_part(upload_path(record, "comments", index), seconds, offset_s=record.offset_s)
             empty += report.empty_count
             outside += report.outside_count
             if len(events) + len(report.events) + empty + outside > MAX_EVENTS:
                 raise ValueError(f"合场弹幕最多允许 {MAX_EVENTS} 条事件")
             events.extend(replace(event, offset_s=duration + event.offset_s) for event in report.events)
         duration += seconds
-    return inputs, CommentReport(events, empty, outside), duration
+    merged = CommentReport(events, empty, outside)
+    merged.validate_range()
+    return inputs, merged, duration
 
 
 def _prepare_media(

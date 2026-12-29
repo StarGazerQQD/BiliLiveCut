@@ -116,6 +116,63 @@ def test_multipart_publish_preserves_purchases_and_part_clocks(
     assert get_import(uid).warnings == ["已忽略 1 条视频时间范围外的事件"]
 
 
+def _upload_two_parts(tmp_path: Path, comments: tuple[str, str]) -> str:
+    from app.web.routers.recording_imports import _seal
+
+    client = _client()
+    data = client.post(
+        ROOT,
+        json={
+            "title": "重连",
+            "video_name": "a.mp4",
+            "comments_name": "a.xml",
+            "extra_parts": [{"video_name": "b.mp4", "comments_name": "b.xml"}],
+        },
+    ).json()
+    video = tmp_path / "source.mp4"
+    _video(video)
+    for index, xml in enumerate(comments):
+        base = f"{ROOT}/{data['id']}/files"
+        assert client.put(f"{base}/video?index={index}", content=video.read_bytes()).is_success
+        assert client.put(f"{base}/comments?index={index}", content=xml.encode()).is_success
+    return _claim_import(_seal(data["id"]))
+
+
+@pytest.mark.parametrize("valid_index", [0, 1])
+def test_outside_comments_in_one_part_keep_other_part_on_its_own_clock(
+    temp_db: None, tmp_path: Path, valid_index: int
+) -> None:
+    comments = ['<i><d p="13">超出分段</d></i>'] * 2
+    comments[valid_index] = '<i><d p="1">保留</d></i>'
+    uid = _upload_two_parts(tmp_path, (comments[0], comments[1]))
+    prepare_import(JobContext(uid, Event()), uid)
+    with get_session() as db:
+        session = db.exec(select(RecordingSession)).one()
+        event = db.exec(select(Danmaku)).one()
+        assert session.ended_at == session.started_at + timedelta(seconds=24)
+        assert event.content == "保留"
+        assert event.ts == session.started_at + timedelta(seconds=12 * valid_index + 1)
+    assert get_import(uid).warnings == ["已忽略 1 条视频时间范围外的事件"]
+
+
+@pytest.mark.parametrize(
+    ("first", "last", "reason"),
+    [
+        ('<i><d p="13">越界</d></i>', '<i><d p="13">越界</d></i>', "所有非空事件均在视频时间范围外"),
+        ('<i><d p="1">有效</d></i>', "<i>", "XML 格式无效"),
+    ],
+)
+def test_invalid_multipart_comments_never_publish_a_partial_session(
+    temp_db: None, tmp_path: Path, first: str, last: str, reason: str
+) -> None:
+    uid = _upload_two_parts(tmp_path, (first, last))
+    with pytest.raises(ValueError, match=reason):
+        prepare_import(JobContext(uid, Event()), uid)
+    with get_session() as db:
+        assert db.exec(select(RecordingSession)).first() is None
+        assert db.exec(select(SegmentTask)).first() is None
+
+
 def test_archive_rejects_mixed_sources_and_bad_payment(tmp_path: Path) -> None:
     path = tmp_path / "danmaku.jsonl"
     rows = _archive()
