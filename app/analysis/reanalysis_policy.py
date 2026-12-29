@@ -4,6 +4,7 @@ from __future__ import annotations
 from sqlmodel import Session, or_, select
 
 from app.clipping.approved_sources import ApprovalHistory, approval_key
+from app.db.candidate_origin import is_chronicle_event
 from app.db.entities import (
     AppSetting,
     CandidateStatus,
@@ -147,7 +148,8 @@ def segment_protection_reason(db: Session, segment_id: int, *, own_task_id: int 
             continue
         if reason := task_protection_reason(task):
             return reason
-    for event in db.exec(select(HighlightEvent).where(HighlightEvent.segment_id == segment_id)).all():
+    events = select(HighlightEvent).where(HighlightEvent.segment_id == segment_id, ~is_chronicle_event())
+    for event in db.exec(events).all():
         reason = event_protection_reason(db, event, own_task_id)
         if reason is not None:
             return reason

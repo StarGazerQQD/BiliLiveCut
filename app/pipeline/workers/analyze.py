@@ -715,6 +715,7 @@ def _commit_pipeline_reanalysis(db: Session, task: SegmentTask, drafts: object, 
         )
         .where(
             HighlightEvent.segment_id == task.segment_id,
+            ~is_chronicle_candidate(),
             HighlightCandidate.status.in_([CandidateStatus.PENDING, CandidateStatus.APPROVED]),
         )
         .order_by(HighlightCandidate.highlight_score.desc(), HighlightCandidate.id)
