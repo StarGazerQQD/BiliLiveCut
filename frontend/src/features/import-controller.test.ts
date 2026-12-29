@@ -53,6 +53,36 @@ it("checks the acknowledged prefix and resumes only the remaining bytes of a lat
   );
 });
 
+it("keeps declared indices when resuming an older merge in reverse picker order", async () => {
+  const record = {
+    id: "older",
+    video_name: "live_2.mp4",
+    extra_parts: [{ video_name: "live.mp4" }],
+  };
+  const first = new File(["a"], record.video_name);
+  const second = new File(["b"], record.extra_parts[0].video_name);
+  const ack = { received: 1, total: 1 };
+  client.api.mockResolvedValueOnce({ imports: [record] });
+  client.upload
+    .mockResolvedValueOnce({ ...record, receipts: { video: ack } })
+    .mockResolvedValueOnce({
+      ...record,
+      receipts: { video: ack, video_1: ack },
+      video_uploaded: true,
+    });
+  await runImportBatch(
+    [{ declaration: {}, record, videos: [second, first] }],
+    vi.fn(),
+  );
+  const path = "/api/recording-imports/older/files/video";
+  expect(client.upload.mock.calls.map(([url]) => url)).toEqual([
+    path,
+    path + "?index=1",
+  ]);
+  expect(client.upload.mock.calls[0][1]).toBe(first);
+  expect(client.upload.mock.calls[1][1]).toBe(second);
+});
+
 it("never submits a merged session on incomplete acknowledgements", async () => {
   const record = {
     id: "a",

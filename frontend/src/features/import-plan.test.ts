@@ -11,6 +11,30 @@ const plan = (videos: string[], comments: string[] = []) =>
   );
 
 describe("recording file pairing", () => {
+  it.each([
+    ["录播", " (2)"],
+    ["live", "_2"],
+    ["live", "-2"],
+    ["录播", "_p2"],
+    ["2026.直播", ".2"],
+  ])("orders the first %s video before its %s continuation", (name, suffix) => {
+    const first = name + ".mp4";
+    const second = name + suffix + ".mkv";
+    const archive = second + ".xml";
+    const pairs = plan([second, first], [archive, name + ".jsonl"]);
+    expect(pairs.map((p) => [p.video.name, p.comments?.name])).toEqual([
+      [first, name + ".jsonl"],
+      [second, archive],
+    ]);
+  });
+
+  it("resolves equal numeric stems consistently across file pickers", () => {
+    const videos = ["live2.mp4", "live02.mp4", "live10.mp4"];
+    const names = (list: string[]) => plan(list).map((p) => p.video.name);
+    expect(names(videos)).toEqual(names([...videos].reverse()));
+    expect(names(videos).at(-1)).toBe("live10.mp4");
+  });
+
   it("pairs normalized names and video extensions, naturally sorts every video", () => {
     const result = plan(
       ["片段10.mp4", "片段2.mp4", "CAFÉ.mp4"],

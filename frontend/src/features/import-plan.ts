@@ -63,5 +63,8 @@ export function planImports(
     numeric: true,
     sensitivity: "base",
   });
-  return pairs.sort((a, b) => order.compare(a.video.name, b.video.name));
+  // 数值相同的 2 和 02 也需要稳定顺序，不能依赖文件选择器。
+  return [...byStem]
+    .sort(([a], [b]) => order.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0))
+    .map(([, pair]) => pair);
 }
