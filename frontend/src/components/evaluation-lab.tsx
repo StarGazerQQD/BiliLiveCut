@@ -45,7 +45,17 @@ const labels: Record<string, string> = {
 const pct = (v: number | null) =>
   v == null ? "未知" : (v * 100).toFixed(1) + "%";
 
-function Results({ report }: { report: Schemas["LabReport"] }) {
+type Retry = { route: string; retry: Schemas["LabRetry"] };
+
+function Results({
+  report,
+  routes,
+  retry,
+}: {
+  report: Schemas["LabReport"];
+  routes: (Schemas["LabRoute"] | undefined)[];
+  retry: (action: Retry) => Promise<void>;
+}) {
   const groups = [report.left, report.right];
   return (
     <div aria-live="polite">
@@ -116,16 +126,48 @@ function Results({ report }: { report: Schemas["LabReport"] }) {
                 </figure>
               );
             })}
-            {Object.entries(group.errors).map(([key, error]) => (
-              <p key={key}>
-                {key} · {error}
-              </p>
-            ))}
+            {Object.entries(group.errors).map(([key, error]) => {
+              const route = routes[i];
+              const receipt = group.retryable?.[key];
+              const shared = routes[0]?.id === routes[1]?.id;
+              return (
+                <div key={key}>
+                  <p>
+                    {key} · {error}
+                  </p>
+                  {route && receipt && (!shared || i === 0) && (
+                    <ConfirmButton
+                      title="仅重试这条评测？"
+                      description={
+                        (shared ? "A、B" : i === 0 ? "A" : "B") +
+                        " 组 · " +
+                        route.name +
+                        " · " +
+                        key +
+                        "。原请求可能已计费。重新发送本条证据可能再次产生费用，其他样本不会重发。"
+                      }
+                      onConfirm={() =>
+                        retry({
+                          route: route.id,
+                          retry: {
+                            sample_key: key,
+                            receipt,
+                            confirm_possible_charge: true,
+                          },
+                        })
+                      }
+                    >
+                      重试此条
+                    </ConfirmButton>
+                  )}
+                </div>
+              );
+            })}
           </section>
         ))}
       </div>
       <p className="text-xs text-muted-foreground">
-        曲线按各组评测顺序累计，含失败请求。缺失用量时曲线停止，未知费用不计作零。
+        曲线按样本时间累计，含失败和重试请求。缺失用量时曲线停止，未知费用不计作零。
       </p>
     </div>
   );
@@ -138,7 +180,8 @@ export function EvaluationLab({ sid }: { sid: number }) {
   const [arms, setArms] = useState<Arm[]>([]);
   const [iou, setIou] = useState<NumericInput>(0.5);
   const [report, setReport] = useState<Schemas["LabReport"]>();
-  const [busy, setBusy] = useState(false);
+  const [running, setRunning] = useState<"batch" | "single" | null>(null);
+  const busy = running !== null;
   const [message, setMessage] = useState("");
   const stop = useRef(false);
   useEffect(
@@ -149,10 +192,10 @@ export function EvaluationLab({ sid }: { sid: number }) {
   );
   const dataset = state?.versions.find((v) => v.id === version);
   const invalid = inputError(iou, arms);
-  async function run(action: "load" | "freeze" | "compare" | "model") {
+  async function run(action: "load" | "freeze" | "compare" | "model" | Retry) {
     if (busy) return;
     if (invalid && action !== "load" && action !== "freeze") return;
-    setBusy(true);
+    setRunning(action === "model" ? "batch" : "single");
     setReport(undefined);
     setMessage("");
     stop.current = false;
@@ -173,7 +216,18 @@ export function EvaluationLab({ sid }: { sid: number }) {
         );
         return;
       }
-      if (action === "model" && dataset) {
+      if (typeof action === "object") {
+        setMessage("正在重试 " + action.retry.sample_key);
+        const step = await send<Schemas["StepResult"]>(path + "/step", "POST", {
+          version,
+          confirm: true,
+          ...action,
+        });
+        setMessage(
+          step.error ? "本条重试失败 · " + step.error : "本条评测已完成",
+        );
+      } else if (action === "model" && dataset) {
+        let failure: string | null = null;
         for (const route of new Set(arms.map((a) => a.route).filter(Boolean))) {
           let remaining = dataset.replayable;
           while (remaining > 0 && !stop.current) {
@@ -188,14 +242,23 @@ export function EvaluationLab({ sid }: { sid: number }) {
               "POST",
               { version, route, confirm: true },
             );
-            if (step.error)
-              throw new Error("已停止后续调用，请查看比较结果 · " + step.error);
+            if (step.error) {
+              failure = step.error;
+              break;
+            }
             if (step.remaining >= remaining)
               throw new Error("进度未更新，请刷新核对");
             remaining = step.remaining;
           }
+          if (failure || stop.current) break;
         }
-        setMessage(stop.current ? "已停止后续调用" : "已评测可重放样本");
+        setMessage(
+          failure
+            ? "已停止后续调用 · " + failure
+            : stop.current
+              ? "已停止后续调用"
+              : "本轮结束，已领取的样本未重发",
+        );
       }
       const [left, right] = arms.map((a) =>
         a.route
@@ -213,7 +276,7 @@ export function EvaluationLab({ sid }: { sid: number }) {
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "评测失败");
     } finally {
-      setBusy(false);
+      setRunning(null);
     }
   }
   const models = new Set(arms.map((a) => a.route).filter(Boolean)).size;
@@ -359,7 +422,7 @@ export function EvaluationLab({ sid }: { sid: number }) {
               </ConfirmButton>
             )}
           </fieldset>
-          {busy && models > 0 && (
+          {running === "batch" && (
             <Button
               onClick={() => {
                 stop.current = true;
@@ -371,7 +434,15 @@ export function EvaluationLab({ sid }: { sid: number }) {
         </>
       )}
       {message && <p role="status">{message}</p>}
-      {report && <Results report={report} />}
+      {report && (
+        <Results
+          report={report}
+          routes={arms.map((arm) =>
+            state?.routes.find((r) => r.id === arm.route),
+          )}
+          retry={run}
+        />
+      )}
     </details>
   );
 }

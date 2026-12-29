@@ -80,7 +80,7 @@ def freeze_evaluation(session_id: int, request: Request) -> LabState:
 
 @router.post("/sessions/{session_id}/evaluation-lab/step")
 def evaluate_sample(session_id: int, payload: LabStep, request: Request) -> StepResult:
-    """按管理员确认的路由评测下一个样本。"""
+    """按管理员确认的路由评测下一个样本，或单独重试指定样本。"""
     _admin(request)
     try:
         return run_step(session_id, payload)

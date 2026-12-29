@@ -1874,7 +1874,7 @@ export interface paths {
         put?: never;
         /**
          * Evaluate Sample
-         * @description 按管理员确认的路由评测下一个样本。
+         * @description 按管理员确认的路由评测下一个样本，或单独重试指定样本。
          */
         post: operations["evaluate_sample_api_sessions__session_id__evaluation_lab_step_post"];
         delete?: never;
@@ -5693,6 +5693,10 @@ export interface components {
             missing: number;
             /** Recall */
             recall: number | null;
+            /** Retryable */
+            retryable: {
+                [key: string]: string;
+            };
             /** Unavailable */
             unavailable: number;
             /** Unconfirmed */
@@ -5713,6 +5717,21 @@ export interface components {
             /** Positives */
             positives: number;
             right: components["schemas"]["LabMetrics"];
+        };
+        /**
+         * LabRetry
+         * @description 管理员对一条失败或中断记录的再次付费确认。
+         */
+        LabRetry: {
+            /**
+             * Confirm Possible Charge
+             * @constant
+             */
+            confirm_possible_charge: true;
+            /** Receipt */
+            receipt: string;
+            /** Sample Key */
+            sample_key: string;
         };
         /**
          * LabRoute
@@ -5748,6 +5767,7 @@ export interface components {
              * @constant
              */
             confirm: true;
+            retry?: components["schemas"]["LabRetry"] | null;
             /** Route */
             route: string;
             /** Version */

@@ -4,11 +4,12 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from app.analysis.editorial_samples import assign
-from app.db.entities import HighlightCandidate, HighlightEvent, HotspotEvent, RawSegment, ReviewStatus
+from app.db.entities import AppSetting, HighlightCandidate, HighlightEvent, HotspotEvent, RawSegment, ReviewStatus
 from app.db.session import get_session
 from app.pipeline.workers.analyze import score_hotspot_event
 from app.web.services.evaluation_lab import LabComparison, LabReport
@@ -184,6 +185,7 @@ def test_lab_separates_inflight_and_failed_predictions_from_negatives(
     result = review_client.post(path + "/step", json=step, auth=ADMIN)
     assert result.status_code == 200 and result.json()["error"]
     assert pending and all(p.left.unconfirmed == p.left.missing == 1 and p.left.failed == 0 for p in pending)
+    assert all(not p.left.retryable and p.left == p.right for p in pending)
     count = len(sent)
     assert review_client.post(path + "/step", json=step, auth=ADMIN).json()["remaining"] == 0
     after = review_client.post(path + "/compare", json=comparison, auth=ADMIN).json()
@@ -192,6 +194,108 @@ def test_lab_separates_inflight_and_failed_predictions_from_negatives(
     assert after["left"]["failed"] == after["left"]["missing"] == 1
     assert after["left"]["unconfirmed"] == after["left"]["unevaluated"] == after["left"]["unavailable"] == 0
     assert after["left"]["curve"] == [{"tokens": None, "usd": None}]
+    assert after["left"] == after["right"]
+    ((key, receipt),) = after["left"]["retryable"].items()
+    retry = {"sample_key": key, "receipt": receipt, "confirm_possible_charge": True}
+    for invalid in (
+        {"retry_failed": True},
+        {"retry": retry | {"confirm_possible_charge": False}},
+        {"retry": {"receipt": receipt}},
+    ):
+        assert review_client.post(path + "/step", json=step | invalid, auth=ADMIN).status_code == 422
+    for stale in ({"sample_key": "unknown"}, {"receipt": "0" * 64}):
+        assert review_client.post(path + "/step", json=step | {"retry": retry | stale}, auth=ADMIN).status_code == 409
+    assert len(sent) == count
+    retried = review_client.post(path + "/step", json=step | {"retry": retry}, auth=ADMIN)
+    assert retried.status_code == 200 and retried.json()["error"] == result.json()["error"]
+    assert all(not p.left.retryable for p in pending)
+    count_after = len(sent)
+    assert count_after > count
+    assert review_client.post(path + "/step", json=step | {"retry": retry}, auth=ADMIN).status_code == 409
+    assert len(sent) == count_after
+    updated = review_client.post(path + "/compare", json=comparison, auth=ADMIN).json()
+    new_receipt = updated["left"]["retryable"][key]
+    assert new_receipt != receipt
+    success = _service(monkeypatch, "reject")
+    request = step | {"retry": retry | {"receipt": new_receipt}}
+    assert review_client.post(path + "/step", json=request, auth=ADMIN).json() == {"remaining": 0, "error": None}
+    assert review_client.post(path + "/step", json=request, auth=ADMIN).status_code == 409
+    assert len(success) == 1
+    final = review_client.post(path + "/compare", json=comparison, auth=ADMIN).json()
+    assert final["common"] == 1 and final["left"]["retryable"] == {}
+    assert final["left"]["curve"] == [{"tokens": None, "usd": None}]
+
+
+def test_lab_resumes_legacy_orphan_only_with_matching_confirmation(
+    review_client: TestClient, pcm_wav: Path, monkeypatch: MonkeyPatch
+) -> None:
+    hid, _ = _seed(pcm_wav)
+    _service(monkeypatch, "recommend")
+    candidate = score_hotspot_event(hid)
+    assert candidate
+    with get_session() as db:
+        event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate.id)).one()
+        event.review_status = ReviewStatus.APPROVED_SOLO
+        event.review_by = "manual"
+    path = f"/api/sessions/{candidate.session_id}/evaluation-lab"
+    state = review_client.post(path, auth=ADMIN).json()
+    version = state["versions"][0]["id"]
+    route = state["routes"][0]["id"]
+    step = {"version": version, "route": route, "confirm": True}
+    comparison = {"version": version, "left": {"route": route}, "right": {"route": route}}
+    with get_session() as db:
+        frozen = db.exec(select(AppSetting).where(AppSetting.key_prefix("editorial_lab:v1:"))).one()
+        key = json.loads(frozen.value)["samples"][0]["key"]
+        trial = frozen.key.removesuffix("set:" + version) + f"trial:{version}:{route}:{key}"
+        db.add(AppSetting(key=trial, value='{"selected":null,"tokens":null,"usd":null,"error":"请求中或结果未确认"}'))
+    sent = _service(monkeypatch, "recommend")
+    assert review_client.post(path, auth=ADMIN).json()["versions"] == state["versions"]
+    assert review_client.post(path + "/step", json=step, auth=ADMIN).json()["remaining"] == 0
+    report = review_client.post(path + "/compare", json=comparison, auth=ADMIN).json()
+    assert report["left"]["unconfirmed"] == 1 and not sent
+    retry = {"sample_key": key, "receipt": report["left"]["retryable"][key], "confirm_possible_charge": True}
+    response = review_client.post(path + "/step", json=step | {"retry": retry}, auth=ADMIN)
+    assert response.status_code == 200 and response.json()["error"] is None
+    assert len(sent) == 1
+    final = review_client.post(path + "/compare", json=comparison, auth=ADMIN).json()["left"]
+    assert final["matches"] == 1 and not final["retryable"] and final["unconfirmed"] == 0
+    assert final["curve"] == [{"tokens": None, "usd": None}]
+
+
+def test_lab_retries_only_after_confirmation_and_accumulates_known_usage(
+    review_client: TestClient, pcm_wav: Path, monkeypatch: MonkeyPatch
+) -> None:
+    hid, _ = _seed(pcm_wav)
+    _service(monkeypatch, "recommend")
+    candidate = score_hotspot_event(hid)
+    assert candidate
+    with get_session() as db:
+        event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate.id)).one()
+        event.review_status = ReviewStatus.APPROVED_SOLO
+        event.review_by = "manual"
+    path = f"/api/sessions/{candidate.session_id}/evaluation-lab"
+    state = review_client.post(path, auth=ADMIN).json()
+    version = state["versions"][0]["id"]
+    route = state["routes"][0]["id"]
+    step = {"version": version, "route": route, "confirm": True}
+    comparison = {"version": version, "left": {"route": route}, "right": {"route": route}}
+
+    def malformed(prompt: str, *, max_tokens: int) -> str:
+        return "invalid"
+
+    attempts = install_editorial_service(monkeypatch, malformed)
+    assert review_client.post(path + "/step", json=step, auth=ADMIN).json()["error"]
+    report = review_client.post(path + "/compare", json=comparison, auth=ADMIN).json()["left"]
+    ((key, receipt),) = report["retryable"].items()
+    assert attempts and report["curve"][0]["tokens"] == len(attempts) * 50
+    retry = {"sample_key": key, "receipt": receipt, "confirm_possible_charge": True}
+    success = _service(monkeypatch, "recommend")
+    assert review_client.post(path + "/step", json=step | {"retry": retry}, auth=ADMIN).json()["error"] is None
+    assert len(success) == 1
+    final = review_client.post(path + "/compare", json=comparison, auth=ADMIN).json()["left"]
+    assert final["matches"] == 1 and final["missing"] == 0
+    assert final["curve"][0]["tokens"] == (len(attempts) + 1) * 50
+    assert final["curve"][0]["usd"] == pytest.approx((len(attempts) + 1) * 50 / 1_000_000)
 
 
 def test_lab_protects_holdout(review_client: TestClient, pcm_wav: Path) -> None:

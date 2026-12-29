@@ -5796,6 +5796,14 @@
             ],
             "title": "Recall"
           },
+          "retryable": {
+            "additionalProperties": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            "title": "Retryable",
+            "type": "object"
+          },
           "unavailable": {
             "title": "Unavailable",
             "type": "integer"
@@ -5820,6 +5828,7 @@
           "unconfirmed",
           "failed",
           "errors",
+          "retryable",
           "curve"
         ],
         "title": "LabMetrics",
@@ -5855,6 +5864,34 @@
           "right"
         ],
         "title": "LabReport",
+        "type": "object"
+      },
+      "LabRetry": {
+        "additionalProperties": false,
+        "description": "管理员对一条失败或中断记录的再次付费确认。",
+        "properties": {
+          "confirm_possible_charge": {
+            "const": true,
+            "title": "Confirm Possible Charge",
+            "type": "boolean"
+          },
+          "receipt": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Receipt",
+            "type": "string"
+          },
+          "sample_key": {
+            "minLength": 1,
+            "title": "Sample Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sample_key",
+          "receipt",
+          "confirm_possible_charge"
+        ],
+        "title": "LabRetry",
         "type": "object"
       },
       "LabRoute": {
@@ -5911,12 +5948,23 @@
         "type": "object"
       },
       "LabStep": {
+        "additionalProperties": false,
         "description": "已明确授权发送证据的一次请求。",
         "properties": {
           "confirm": {
             "const": true,
             "title": "Confirm",
             "type": "boolean"
+          },
+          "retry": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LabRetry"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "route": {
             "pattern": "^[a-f0-9]{64}$",
@@ -19320,7 +19368,7 @@
     },
     "/api/sessions/{session_id}/evaluation-lab/step": {
       "post": {
-        "description": "按管理员确认的路由评测下一个样本。",
+        "description": "按管理员确认的路由评测下一个样本，或单独重试指定样本。",
         "operationId": "evaluate_sample_api_sessions__session_id__evaluation_lab_step_post",
         "parameters": [
           {
