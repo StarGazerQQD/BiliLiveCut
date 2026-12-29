@@ -10,6 +10,7 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 import pytest
+from click.testing import CliRunner
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
@@ -18,6 +19,8 @@ from app.analysis.editorial_samples import assign
 from app.analysis.interaction_index import refresh
 from app.analysis.threshold_learning import _collect_scores, record_feedback, sync_candidate_feedback
 from app.analysis.topic_cluster import add_event_to_topic
+from app.cli import app
+from app.clipping.core import prepare_clip, render_clip_to_file
 from app.clipping.drafts import is_collection_clip
 from app.clipping.narrative import NarrativeError
 from app.core.paths import resolve_storage_path, session_clips_dir
@@ -88,6 +91,18 @@ def test_historical_chronicle_cannot_be_reviewed_or_learned_as_a_single_clip(
     rejected = review_client.post(f"/review/api/{cid}/review", json={"decision": "rejected"}, auth=admin)
     assert rejected.status_code == 409 and "成片页" in rejected.text
     assert not list_candidates()
+    runner = CliRunner()
+    listing = runner.invoke(app, ["list-candidates"])
+    assert listing.exit_code == 0 and "暂无高光候选" in listing.output
+    for command in ("clip", "produce"):
+        denied = runner.invoke(app, [command, str(cid)])
+        assert denied.exit_code == 1 and "编年史" in denied.output
+    with pytest.raises(ValueError, match="独立出片"):
+        prepare_clip(cid)
+    target = tmp_path / "standalone" / "single.mp4"
+    with pytest.raises(ValueError, match="独立出片"):
+        render_clip_to_file(cid, target)
+    assert not target.parent.exists()
     with pytest.raises(ValueError, match="独立出片"):
         approve_candidate_sync(cid)
     assert not add_event_to_topic(eid, tid)
@@ -95,6 +110,7 @@ def test_historical_chronicle_cannot_be_reviewed_or_learned_as_a_single_clip(
     assert record_feedback(room, cid, "rejected") is None
     assert sync_candidate_feedback(cid, decision=ReviewStatus.APPROVED_SOLO)["action"] is None
     with get_session() as db:
+        assert not db.exec(select(FinalClip)).all()
         assert _timeline_candidates(db, [sid])[0] == []
         assert session_records(db, sid)[1] == []
         assert db.exec(select(ThresholdFeedback)).one().action == "approved"

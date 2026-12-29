@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from loguru import logger
-from sqlmodel import select
+from sqlmodel import Session, select
 
 from app.accelerators.dispatcher import group_srt_blocks
 from app.analysis.speaker_turns import speaker_at, stored_turns
@@ -59,6 +59,7 @@ from app.core.resource_governor import (
     ffmpeg_thread_args,
 )
 from app.core.runtime_settings import configured_task
+from app.db.candidate_origin import is_chronicle_key
 from app.db.entities import (
     ClipVariant,
     ClipVariantType,
@@ -905,6 +906,15 @@ def _group_srt(
     return group_srt_blocks(words, max_chars, min_display_ms, max_display_ms, line_gap_ms)
 
 
+def _single_candidate(db: Session, candidate_id: int) -> HighlightCandidate:
+    candidate = db.get(HighlightCandidate, candidate_id)
+    if candidate is None:
+        raise ValueError(f"候选不存在: id={candidate_id}")
+    if is_chronicle_key(candidate.dedup_hash):
+        raise ValueError("编年史首段不能独立出片，请在成片页查看完整编年史")
+    return candidate
+
+
 def render_clip_to_file(
     candidate_id: int,
     output_path: str | Path,
@@ -930,14 +940,10 @@ def render_clip_to_file(
     from pathlib import Path as _P
 
     output_path = _P(output_path)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-
     options = options or ClipOptions.from_settings()
 
     with get_session() as db:
-        cand = db.get(HighlightCandidate, candidate_id)
-        if cand is None:
-            raise ValueError(f"候选不存在: id={candidate_id}")
+        cand = _single_candidate(db, candidate_id)
         options = portrait_options(db, cand, options)
         session_id = cand.session_id
         if (start_ts is None) != (end_ts is None):
@@ -948,6 +954,7 @@ def render_clip_to_file(
         peak_ts = _as_utc_naive(cand.peak_ts)
         subtitle_snapshot = for_render(db, event, resolved_start_ts, resolved_end_ts)
 
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     segments = validate_clip_boundary(
         session_id,
         resolved_start_ts,
@@ -1052,9 +1059,7 @@ def prepare_clip(
     suffix = output_suffix or (f"lease_{task_lease.lease_token}" if task_lease is not None else uuid4().hex)
     stem = f"clip_{candidate_id}{_normalize_output_suffix(suffix)}"
     with get_session() as db:
-        candidate = db.get(HighlightCandidate, candidate_id)
-        if candidate is None:
-            raise ValueError(f"候选不存在: id={candidate_id}")
+        candidate = _single_candidate(db, candidate_id)
         root = session_clips_dir(candidate.session_id)
     paths = tuple(
         root / f"{stem}{ending}"
@@ -1126,9 +1131,7 @@ def _prepare_clip(
     _raise_if_cancelled(cancel_check)
 
     with get_session() as db:
-        cand = db.get(HighlightCandidate, candidate_id)
-        if cand is None:
-            raise ValueError(f"候选不存在: id={candidate_id}")
+        cand = _single_candidate(db, candidate_id)
         options = portrait_options(db, cand, options)
         source_fingerprint = input_fingerprint(db, candidate_id)
         published_fingerprint = input_fingerprint(db, candidate_id, after_publication=True)
