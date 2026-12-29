@@ -16,6 +16,7 @@ from app.analysis.editorial_evaluation_io import datetime_epoch, session_records
 from app.analysis.editorial_provenance import canonical_hash
 from app.analysis.editorial_review import judge_editorial, review_policy_identity
 from app.analysis.editorial_samples import split_for
+from app.analysis.event_rule_features import event_rule_features, normalized_score
 from app.analysis.highlight import weighted_rule_score
 from app.analysis.knowledge import MissingKnowledgeScope, scope_for
 from app.analysis.scoring_config import ScoringOptions, get_scoring_config
@@ -182,9 +183,7 @@ def _benchmark(db: Session, sid: int) -> Benchmark:
     origin = min([datetime_epoch(recording.started_at)] + [datetime_epoch(t) for t in starts if t])
     query = select(HighlightCandidate).where(HighlightCandidate.session_id == sid, ~is_chronicle_candidate())
     candidates = {c.id: c for c in db.exec(query)}
-    hotspots = {
-        f"hotspot:{h.id}": h.candidate_id for h in db.exec(select(HotspotEvent).where(HotspotEvent.session_id == sid))
-    }
+    hotspots = {f"hotspot:{h.id}": h for h in db.exec(select(HotspotEvent).where(HotspotEvent.session_id == sid))}
     events = {
         e.candidate_id: e
         for e in db.exec(select(HighlightEvent).where(HighlightEvent.session_id == sid, ~is_chronicle_event()))
@@ -193,7 +192,13 @@ def _benchmark(db: Session, sid: int) -> Benchmark:
     dimensions = ScoringOptions().weights
     seen: set[int] = set()
     for row in records:
-        cid = int(row.key.split(":")[1]) if row.key.startswith("candidate:") else hotspots.get(row.key)
+        hotspot = hotspots.get(row.key)
+        if hotspot is not None:
+            cid = hotspot.candidate_id
+        elif row.key.startswith("candidate:"):
+            cid = int(row.key.split(":")[1])
+        else:
+            continue
         if cid is None or cid in seen or cid not in events or cid not in candidates:
             continue
         event = events[cid]
@@ -210,12 +215,22 @@ def _benchmark(db: Session, sid: int) -> Benchmark:
         b = datetime_epoch(end) - origin if end else row.bounds.end_s
         if not any(r.start_s <= a < b <= r.end_s for r in session.recording_ranges):
             continue
-        values = json.loads(candidates[cid].features_json or "{}").get("features")
-        features = (
-            {k: v for k, v in values.items() if k in dimensions and type(v) in (int, float) and 0 <= v <= 1}
-            if isinstance(values, dict)
-            else {}
-        )
+        candidate = candidates[cid]
+        try:
+            payload = json.loads(candidate.features_json or "{}")
+        except json.JSONDecodeError as exc:
+            raise HTTPException(409, f"候选 #{cid} 的评分记录损坏，请核对来源") from exc
+        if not isinstance(payload, dict):
+            raise HTTPException(409, f"候选 #{cid} 的评分记录格式无效")
+        values = payload.get("features")
+        signals = payload.get("signal_scores")
+        if "features" not in payload and isinstance(signals, dict):
+            values = event_rule_features(
+                signals, hotspot.evidence_json if hotspot else None, candidate.start_ts, candidate.end_ts
+            )
+        features = {}
+        if isinstance(values, dict):
+            features = {k: v for k in dimensions if (v := normalized_score(values.get(k))) is not None}
         samples.append(
             Sample(
                 key=row.key,

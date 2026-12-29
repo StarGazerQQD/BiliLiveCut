@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from app.analysis.editorial_samples import assign
-from app.db.entities import HighlightCandidate, HighlightEvent, RawSegment, ReviewStatus
+from app.db.entities import HighlightCandidate, HighlightEvent, HotspotEvent, RawSegment, ReviewStatus
 from app.db.session import get_session
 from app.pipeline.workers.analyze import score_hotspot_event
 from app.web.services.evaluation_lab import LabComparison, LabReport
@@ -27,6 +27,9 @@ def test_lab_freezes_only_human_labels_and_never_applies_experiments(
     review_client: TestClient, pcm_wav: Path, monkeypatch: MonkeyPatch
 ) -> None:
     hid, _ = _seed(pcm_wav)
+    with get_session() as db:
+        hotspot = db.get_one(HotspotEvent, hid)
+        hotspot.features_json = json.dumps({"ticks": [{"modality_scores": {"audio": 1, "danmaku": 0}}]})
     _service(monkeypatch, "recommend")
     candidate = score_hotspot_event(hid)
     assert candidate is not None
@@ -40,8 +43,7 @@ def test_lab_freezes_only_human_labels_and_never_applies_experiments(
         row = db.get(HighlightCandidate, candidate.id)
         assert row is not None
         features = json.loads(row.features_json or "{}")
-        features["features"] = {"volume": 1, "danmaku": 0}
-        row.features_json = json.dumps(features)
+        assert features["features"] == {"volume": 1, "danmaku": 0}
     response = review_client.post(path, auth=ADMIN)
     assert response.status_code == 200, response.text
     state = response.json()
@@ -76,6 +78,16 @@ def test_lab_freezes_only_human_labels_and_never_applies_experiments(
     assert metrics["left"]["recall"] == 1 and metrics["right"]["recall"] == 0
     assert metrics["left"]["false_positive_rate"] is None
     assert metrics["left"]["curve"][-1]["tokens"] == 0
+    assert metrics["common"] == 1
+    # 模拟旧版只保存信号分数的记录，重新冻结时不修改原候选。
+    with get_session() as db:
+        row = db.get_one(HighlightCandidate, candidate.id)
+        del features["features"]
+        row.features_json = json.dumps(features)
+    assert review_client.post(path, auth=ADMIN).json()["versions"] == [version]
+    with get_session() as db:
+        assert "features" not in json.loads(db.get_one(HighlightCandidate, candidate.id).features_json or "{}")
+    assert review_client.post(path + "/compare", json=compare, auth=ADMIN).json() == metrics
     sent = _service(monkeypatch, "reject")
     route = state["routes"][0]["id"]
     replay = {"version": version["id"], "route": route, "confirm": True}
@@ -110,6 +122,39 @@ def test_lab_freezes_only_human_labels_and_never_applies_experiments(
     assert len(review_client.post(path, auth=ADMIN).json()["versions"]) == 2
     assert review_client.post(path + "/compare", json=compare, auth=ADMIN).json() == metrics
     assert len(sent) == 1
+
+
+def test_freeze_recovers_only_available_dimensions_and_preserves_original_benchmark(
+    review_client: TestClient, pcm_wav: Path, monkeypatch: MonkeyPatch
+) -> None:
+    hid, _ = _seed(pcm_wav)
+    requests = _service(monkeypatch, "recommend")
+    candidate = score_hotspot_event(hid)
+    assert candidate and candidate.id
+    sent = len(requests)
+    path = f"/api/sessions/{candidate.session_id}/evaluation-lab"
+    with get_session() as db:
+        event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate.id)).one()
+        event.review_status = ReviewStatus.APPROVED_SOLO
+        event.review_by = "manual"
+        db.get_one(HighlightCandidate, candidate.id).features_json = '{"features":{}}'
+    state = review_client.post(path, auth=ADMIN).json()
+    original = state["versions"][0]["id"]
+    arm = {"rules": {"weights": state["weights"]}}
+    comparison = {"left": arm, "right": arm, "version": original}
+    before = review_client.post(path + "/compare", json=comparison, auth=ADMIN).json()
+    assert before["common"] == 0 and before["left"]["unavailable"] == 1
+    with get_session() as db:
+        row = db.get_one(HighlightCandidate, candidate.id)
+        row.features_json = '{"signal_scores":{"danmaku":0,"audio":false,"asr":1}}'
+    versions = review_client.post(path, auth=ADMIN).json()["versions"]
+    assert len(versions) == 2
+    new = next(v["id"] for v in versions if v["id"] != original)
+    assert review_client.post(path, auth=ADMIN).json()["versions"] == versions
+    assert review_client.post(path + "/compare", json=comparison, auth=ADMIN).json() == before
+    after = review_client.post(path + "/compare", json=comparison | {"version": new}, auth=ADMIN).json()
+    assert after["common"] == 1 and after["left"]["recall"] == 0
+    assert len(requests) == sent
 
 
 def test_lab_separates_inflight_and_failed_predictions_from_negatives(
