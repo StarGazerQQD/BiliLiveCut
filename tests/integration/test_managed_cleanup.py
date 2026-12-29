@@ -116,6 +116,25 @@ def test_maintenance_reclaims_only_owned_idle_export_scratch(temp_db: None) -> N
     assert run_disk_maintenance()["cleaned_export_files"] == 0
 
 
+def test_export_cleanup_preserves_rebuilt_source_even_when_another_session_reuses_its_number(temp_db: None) -> None:
+    from app.core.paths import clips_dir, session_clips_dir
+    from app.core.recording_storage import RecordingStorage
+    from app.db.entities import AppSetting, RecordingSession
+    from app.recording.session_storage import LOCATION_PREFIX
+
+    with get_session() as db:
+        db.add(RecordingSession(id=1, room_id=1))
+        db.add(RecordingSession(id=2, room_id=2))
+        layout = RecordingStorage(source_session_id=1, source_clips=str(clips_dir()))
+        db.add(AppSetting(key=f"{LOCATION_PREFIX}2", value=layout.model_dump_json()))
+    source = session_clips_dir(1) / ".singing-1234abcd" / "tracks" / "1.mp4"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"source")
+    _expire(source)
+    assert run_disk_maintenance()["cleaned_export_files"] == 0
+    assert source.read_bytes() == b"source"
+
+
 def test_export_cleanup_skips_hardlinks_and_finishes_large_directories_next_round(temp_db: None) -> None:
     from app.core.paths import session_clips_dir
     from app.db.entities import RecordingSession

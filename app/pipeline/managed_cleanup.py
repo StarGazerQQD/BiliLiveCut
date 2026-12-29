@@ -22,6 +22,7 @@ from app.core.cancellation import cancellation_requested
 from app.core.config import settings
 from app.core.media_usage import media_cleanup_scope, media_in_use
 from app.core.paths import clips_dir, storage_path_aliases, storage_root
+from app.core.recording_storage import RecordingStorage
 from app.db.cleanup_index import cleanup_batch, finish_cleanup
 from app.db.entities import (
     AppSetting,
@@ -37,11 +38,14 @@ from app.db.entities import (
 )
 from app.db.import_records import IMPORT_PREFIX, ImportRecord
 from app.db.session import get_session
+from app.jobs._songs import SONG_ARCHIVE, ArchivedSongExport
 from app.recording import intents
-from app.recording.session_storage import OWNER_PREFIX, get_locations, session_identity
+from app.recording.session_storage import LOCATION_PREFIX, OWNER_PREFIX, get_locations, session_identity
 from app.recording.writer_ownership import SessionWriter, WriterIdentity
 
 if TYPE_CHECKING:
+    from sqlmodel import Session
+
     from app.jobs.context import JobContext
     from app.jobs.contracts import JobData
     from app.pipeline.render_checkpoint import MediaFacts, RenderCheckpoint
@@ -187,6 +191,25 @@ def _file_batches(files: Iterable[Path]) -> Iterator[list[Path]]:
         yield batch
 
 
+def _export_sessions(db: Session, root: Path) -> set[int]:
+    """排除重建来源实际占用的物理目录，包括编号被另一场次复用的情况。"""
+    sessions = {sid for sid in db.exec(select(RecordingSession.id)) if sid is not None}
+    for prefix in (LOCATION_PREFIX, SONG_ARCHIVE):
+        query = select(AppSetting.value).where(AppSetting.key_prefix(prefix))
+        for value in db.exec(query.execution_options(yield_per=128)):
+            if prefix == LOCATION_PREFIX:
+                layout = RecordingStorage.model_validate_json(value)
+                if layout.source_session_id is None:
+                    continue
+                if not layout.source_clips or root.parent / layout.source_clips == root:
+                    sessions.discard(layout.source_session_id)
+            else:
+                archived = ArchivedSongExport.model_validate_json(value)
+                if archived.clips == root:
+                    sessions.discard(archived.physical_session)
+    return sessions
+
+
 def cleanup_export_files(maintenance: JobContext | None) -> int:
     """仅回收本库场次目录中可识别且已过期的导出残留。"""
     from app.db.job_store import has_blocking_active_jobs
@@ -198,7 +221,11 @@ def cleanup_export_files(maintenance: JobContext | None) -> int:
         with get_session(operation="export_cleanup_jobs") as db:
             if has_blocking_active_jobs(db, maintenance.token if maintenance else None):
                 return 0
-            sessions = db.exec(select(RecordingSession.id)).all()
+            try:
+                sessions = _export_sessions(db, root)
+            except ValidationError:
+                logger.warning("重建来源目录记录无效，暂缓清理导出文件")
+                return 0
         cutoff = time.time() - settings.raw_retention_days * 86400
         removed = 0
         for sid in sessions:
