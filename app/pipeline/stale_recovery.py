@@ -563,6 +563,12 @@ def sync_segment_task_from_attempt() -> int:
             if upload is not None and upload.publish_generation != attempt.publish_generation:
                 if attempt.status != UploadStatus.SUCCESS:
                     continue
+            # 重新预约和显式即时投稿在下一次领取时才递增代次，旧失败不能覆盖新排队状态。
+            if attempt.status == "failed_permanent" and (
+                upload.status in {"scheduled", "cancelled"}
+                or (upload.status == UploadStatus.QUEUED and (attempt.created_by_worker or "").startswith("scheduled-"))
+            ):
+                continue
             if attempt.status == UploadStatus.SUCCESS and clip is not None and clip.status != ClipStatus.PUBLISHED:
                 if can_transition_clip(clip.status, ClipStatus.PUBLISHED):
                     transition_clip_published(clip)
@@ -586,6 +592,9 @@ def sync_segment_task_from_attempt() -> int:
                         clear_claim=True,
                     )
                     db.add(upload)
+            # 预约失败只属于该平台。保留共用成片的审核决定，其他预约仍按各自的授权执行。
+            if upload.scheduled_at is not None and attempt.status == "failed_permanent":
+                continue
             tasks = db.exec(
                 select(SegmentTask).where(
                     SegmentTask.clip_id == attempt.clip_id,

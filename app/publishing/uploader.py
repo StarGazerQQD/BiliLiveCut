@@ -447,8 +447,8 @@ def _upload_view(db: Session, task: UploadTask) -> UploadTask:
     return task
 
 
-def _resume_skipped_upload(task_id: int, *, cancelled_slot: UploadTask | None = None) -> UploadTask:
-    """重新预检跳过任务。仅明确的新投稿可复用同一代次已取消的预约。"""
+def _resume_skipped_upload(task_id: int, *, ended_slot: UploadTask | None = None) -> UploadTask:
+    """重新预检跳过任务。仅明确的新投稿可复用同一代次已结束的预约。"""
     import json
 
     from sqlalchemy import text
@@ -457,6 +457,7 @@ def _resume_skipped_upload(task_id: int, *, cancelled_slot: UploadTask | None = 
     from app.publishing.state_machine import (
         BLOCKING_ATTEMPT_STATUSES,
         begin_publish_write_transaction,
+        released_schedule,
     )
 
     with get_session() as db:
@@ -464,17 +465,17 @@ def _resume_skipped_upload(task_id: int, *, cancelled_slot: UploadTask | None = 
         task = db.get(UploadTask, task_id)
         if task is None:
             raise ValueError(f"上传任务不存在: id={task_id}")
-        cancelled = (
-            cancelled_slot is not None
-            and task.status == "cancelled"
-            and task.scheduled_at is not None
+        reuse_slot = (
+            ended_slot is not None
+            and task.status == ended_slot.status
             and task.uploader == "biliup"
-            and task.publish_generation == cancelled_slot.publish_generation
-            and task.updated_at == cancelled_slot.updated_at
+            and task.publish_generation == ended_slot.publish_generation
+            and task.updated_at == ended_slot.updated_at
+            and released_schedule(db, task)
         )
-        if (task.status != UploadStatus.SKIPPED and not cancelled) or task.claimed_by or task.remote_id:
+        if (task.status != UploadStatus.SKIPPED and not reuse_slot) or task.claimed_by or task.remote_id:
             return _upload_view(db, task)
-        if cancelled:
+        if reuse_slot:
             from app.pipeline.rejection import publication_protected
             from app.publishing.journal import read_pending_entries
 
@@ -502,7 +503,7 @@ def _resume_skipped_upload(task_id: int, *, cancelled_slot: UploadTask | None = 
         task.last_error = None if pre.ok else ";".join(pre.reasons)
         db.add(task)
         db.flush()
-        if pre.ok and cancelled:
+        if pre.ok and reuse_slot:
             task.scheduled_at = None
             task.status = UploadStatus.QUEUED
             task.updated_at = utcnow()
@@ -631,8 +632,8 @@ def enqueue_and_upload(
     :returns: 上传任务。
     """
     task = enqueue_upload(clip_id)
-    if new_submission and task.id is not None and task.status == "cancelled":
-        task = _resume_skipped_upload(task.id, cancelled_slot=task)
+    if new_submission and task.id is not None and task.scheduled_at is not None:
+        task = _resume_skipped_upload(task.id, ended_slot=task)
     if task.id is not None and (task.status == UploadStatus.QUEUED or job_attempt is not None):
         return process_upload_task(task.id, job_attempt=job_attempt)
     return task

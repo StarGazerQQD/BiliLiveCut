@@ -30,6 +30,7 @@ from app.publishing.state_machine import (
     begin_publish_write_transaction,
     can_transition_attempt,
     is_publish_chain_busy,
+    released_schedule,
     transition_upload_task,
 )
 from app.publishing.uploader import confirmed_upload
@@ -60,9 +61,7 @@ def manual_confirmation_records(
     """持有发布写锁时核对上传任务、平台回执与待确认的投稿代次。"""
     uploads = list(db.exec(select(UploadTask).where(UploadTask.clip_id == clip_id)))
     targets = {u.id: u for u in uploads if u.id is not None}
-    uploads = [
-        u for u in uploads if not (u.scheduled_at and u.status == "cancelled" and not u.remote_id and not u.claimed_by)
-    ]
+    uploads = [u for u in uploads if not released_schedule(db, u)]
     if any(u.scheduled_at is not None for u in uploads):
         selected = [
             u for u in uploads if u.uploader == platform and u.scheduled_at and u.status in UNCERTAIN_UPLOAD_STATUSES

@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 import subprocess
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -106,8 +108,9 @@ def test_expired_schedule_without_attempt_can_be_rescheduled_only_explicitly(
 
 
 @pytest.mark.parametrize("action", ["manual", "biliup"])
-def test_cancelled_slot_allows_new_explicit_submission_without_replaying_schedule(
-    review_client: TestClient, pcm_wav: Path, monkeypatch: MonkeyPatch, tmp_path: Path, action: str
+@pytest.mark.parametrize("ended", ["cancelled", "failed_permanent"])
+def test_ended_slot_allows_new_explicit_submission_without_replaying_schedule(
+    review_client: TestClient, pcm_wav: Path, monkeypatch: MonkeyPatch, tmp_path: Path, action: str, ended: str
 ) -> None:
     from app.publishing import journal, uploader
 
@@ -125,9 +128,13 @@ def test_cancelled_slot_allows_new_explicit_submission_without_replaying_schedul
     (tid,) = scheduler.schedule(
         scheduler.PublishPlan(clips=[cid], targets=["biliup"], times=[at], confirm=True), "admin"
     )
-    scheduler.cancel(tid)
-    assert uploader.enqueue_and_upload(cid).status == "cancelled"
-    assert process_upload_task(tid, explicit_retry=True).status == "cancelled"
+    if ended == "cancelled":
+        scheduler.cancel(tid)
+    else:
+        monkeypatch.setattr(scheduler, "utcnow", lambda: at + timedelta(minutes=15))
+        scheduler.dispatch_due(tid)
+    assert uploader.enqueue_and_upload(cid).status == ended
+    assert process_upload_task(tid, explicit_retry=True).status == ended
     assert not calls
     if action == "manual":
         result = review_client.post(
@@ -135,7 +142,7 @@ def test_cancelled_slot_allows_new_explicit_submission_without_replaying_schedul
         )
         assert result.status_code == 200, result.text
         with get_session() as db:
-            assert db.get_one(UploadTask, tid).status == "cancelled"
+            assert db.get_one(UploadTask, tid).status == ended
             receipt = db.exec(select(UploadTask).where(UploadTask.uploader == "manual")).one()
             assert receipt.remote_id == "BV12345678901"
     else:
@@ -149,14 +156,17 @@ def test_cancelled_slot_allows_new_explicit_submission_without_replaying_schedul
     assert len(calls) == int(action == "biliup")
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("unknown", "received"), [("youtube_shorts", True), ("youtube_shorts", False), ("", False), ("douyin", False)]
-)
-async def test_two_enabled_upload_plugins_get_independent_receipts(
-    temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch, unknown: str, received: bool
-) -> None:
-    cid = await asyncio.to_thread(_clip, pcm_wav, monkeypatch)
+@asynccontextmanager
+async def _scheduled_plugins(
+    cid: int,
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    *,
+    unknown: str = "",
+    rejected: str = "",
+    sent: bool = False,
+    receipt: str | None = None,
+) -> AsyncIterator[tuple[datetime, list[int]]]:
     root = tmp_path / "plugins"
     host = manager.PluginManager(root)
     monkeypatch.setattr(manager, "plugin_manager", host)
@@ -182,6 +192,8 @@ from app.publishing.uploader import Uploader, UploadResult
 class Plugin(BasePlugin, Uploader):
     name = '{name}'
     def upload(self, clip):
+        if self.name == {rejected!r}:
+            return UploadResult(False, 'failed_permanent', {receipt!r}, '平台拒绝投稿', {sent!r})
         if self.name=={unknown!r}:
             return UploadResult(False,'remote_result_unknown',request_may_have_been_sent=True)
         return UploadResult(True, 'success', self.name + str(clip['id']))
@@ -196,6 +208,118 @@ class Plugin(BasePlugin, Uploader):
         request = scheduler.PublishPlan(clips=[cid], targets=["douyin", "youtube_shorts"], times=[due], confirm=True)
         ids = await asyncio.to_thread(scheduler.schedule, request, "admin")
         monkeypatch.setattr(scheduler, "utcnow", lambda: due + timedelta(seconds=1))
+        yield due, ids
+    finally:
+        await host.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("historical", [False, True])
+async def test_recovery_between_scheduled_platforms_keeps_other_target_eligible(
+    temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch, historical: bool
+) -> None:
+    from app.pipeline.stage_result import mark_failed
+
+    cid = await asyncio.to_thread(_clip, pcm_wav, monkeypatch)
+    async with _scheduled_plugins(cid, tmp_path, monkeypatch, rejected="douyin") as (_, ids):
+        await asyncio.to_thread(scheduler.dispatch_due, ids[0])
+        await asyncio.to_thread(sync_segment_task_from_attempt)
+        with get_session() as db:
+            first = db.get_one(UploadTask, ids[0])
+            assert (first.status, first.attempts, first.remote_id) == ("failed_permanent", 1, None)
+            task = db.exec(select(SegmentTask)).one()
+            assert task.stage == TaskStatus.AWAITING_PUBLISH_CONFIRMATION
+            if historical:
+                assert first.last_error
+                mark_failed(task, first.last_error, permanent=True)
+        assert scheduler.next_due() == ids[1]
+        await asyncio.to_thread(scheduler.dispatch_due, ids[1])
+        await asyncio.to_thread(sync_segment_task_from_attempt)
+        assert await asyncio.to_thread(sync_segment_task_from_attempt) == 0
+        for tid in ids:
+            await asyncio.to_thread(scheduler.dispatch_due, tid)
+        with get_session() as db:
+            tasks = db.exec(select(UploadTask).order_by(UploadTask.id)).all()
+            assert [(t.status, t.attempts, t.remote_id) for t in tasks] == [
+                ("failed_permanent", 1, None),
+                ("success", 1, f"youtube_shorts{cid}"),
+            ]
+            assert db.exec(select(SegmentTask)).one().stage == TaskStatus.COMPLETED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("sent", "receipt"), [(True, None), (False, " pending-123 "), (False, " ")])
+async def test_ambiguous_plugin_failure_still_requires_reconciliation(
+    temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch, sent: bool, receipt: str | None
+) -> None:
+    cid = await asyncio.to_thread(_clip, pcm_wav, monkeypatch)
+    async with _scheduled_plugins(cid, tmp_path, monkeypatch, rejected="douyin", sent=sent, receipt=receipt) as (
+        due,
+        ids,
+    ):
+        await asyncio.to_thread(scheduler.dispatch_due, ids[0])
+        await asyncio.to_thread(sync_segment_task_from_attempt)
+        assert scheduler.next_due() is None
+        with get_session() as db:
+            assert db.get_one(UploadTask, ids[0]).status == "reconciliation_required"
+            assert db.get_one(UploadTask, ids[0]).remote_id == ((receipt or "").strip() or None)
+            assert db.get_one(UploadTask, ids[1]).attempts == 0
+        plan = scheduler.PublishPlan(clips=[cid], targets=["douyin"], times=[due + timedelta(hours=1)], confirm=True)
+        with pytest.raises(scheduler.ScheduleConflict):
+            await asyncio.to_thread(scheduler.schedule, plan, "admin")
+
+
+def test_historical_schedule_failure_can_reschedule_same_platform_without_replaying_old_attempt(
+    temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    from app.pipeline.stage_result import mark_failed
+    from app.publishing import journal, uploader
+
+    calls: list[list[str]] = []
+
+    def upload(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, b"BV12345678901", b"")
+
+    monkeypatch.setattr(journal, "_JOURNAL_DIR", tmp_path / "journal")
+    monkeypatch.setattr(uploader, "run_cancellable", upload)
+    monkeypatch.setattr(uploader.settings, "biliup_upload_cmd", "")
+    cid = _clip(pcm_wav, monkeypatch)
+    due = datetime.now(UTC) + timedelta(hours=1)
+    plan = scheduler.PublishPlan(clips=[cid], targets=["biliup"], times=[due], confirm=True)
+    (tid,) = scheduler.schedule(plan, "admin")
+    monkeypatch.setattr(scheduler, "utcnow", lambda: due)
+    scheduler.dispatch_due(tid)
+    with get_session() as db:
+        upload_task = db.get_one(UploadTask, tid)
+        assert upload_task.status == "failed_permanent" and upload_task.last_error
+        mark_failed(db.exec(select(SegmentTask)).one(), upload_task.last_error, permanent=True)
+    assert not calls
+    monkeypatch.setattr(uploader.settings, "biliup_upload_cmd", 'biliup upload "{file}"')
+    later = due + timedelta(hours=1)
+    replacement = scheduler.PublishPlan(clips=[cid], targets=["biliup"], times=[later], confirm=True)
+    assert scheduler.schedule(replacement, "admin") == [tid]
+    assert sync_segment_task_from_attempt() == 0
+    monkeypatch.setattr(scheduler, "utcnow", lambda: later)
+    scheduler.dispatch_due(tid)
+    scheduler.dispatch_due(tid)
+    assert sync_segment_task_from_attempt() == 1
+    assert len(calls) == 1
+    with get_session() as db:
+        attempts = db.exec(select(UploadAttempt).order_by(UploadAttempt.id)).all()
+        assert [(a.publish_generation, a.status) for a in attempts] == [(1, "failed_permanent"), (2, "success")]
+        assert db.exec(select(SegmentTask)).one().stage == TaskStatus.COMPLETED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("unknown", "received"), [("youtube_shorts", True), ("youtube_shorts", False), ("", False), ("douyin", False)]
+)
+async def test_two_enabled_upload_plugins_get_independent_receipts(
+    temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch, unknown: str, received: bool
+) -> None:
+    cid = await asyncio.to_thread(_clip, pcm_wav, monkeypatch)
+    async with _scheduled_plugins(cid, tmp_path, monkeypatch, unknown=unknown) as (due, ids):
         if unknown == "douyin":
             await asyncio.to_thread(scheduler.dispatch_due, ids[0])
             await asyncio.to_thread(sync_segment_task_from_attempt)
@@ -274,5 +398,3 @@ class Plugin(BasePlugin, Uploader):
             with get_session() as db:
                 statuses = db.exec(select(UploadTask.status).order_by(UploadTask.id)).all()
                 assert list(statuses) == ["success", "failed_permanent"]
-    finally:
-        await host.stop()

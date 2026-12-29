@@ -500,11 +500,22 @@ def execute_remote_upload(
                     or result.outcome
                     not in {"success", "failed_permanent", "failed_retryable", "remote_result_unknown"}
                     or (result.success and (not isinstance(result.remote_id, str) or not result.remote_id.strip()))
+                    or (result.remote_id is not None and not isinstance(result.remote_id, str))
                 ):
                     return {
                         **base,
                         "outcome": "remote_result_unknown",
                         "error_message": "平台回执无效，需要人工核对",
+                        "request_may_have_been_sent": True,
+                    }
+                if result.outcome in {"failed_permanent", "failed_retryable"} and (
+                    result.request_may_have_been_sent or result.remote_id
+                ):
+                    return {
+                        **base,
+                        "outcome": "remote_result_unknown",
+                        "remote_id": (result.remote_id or "").strip() or None,
+                        "error_message": "平台报告失败但可能已收稿，需要人工核对",
                         "request_may_have_been_sent": True,
                     }
         except Exception as exc:  # noqa: BLE001 - 第三方上传器边界必须保留未知结果，不能重发

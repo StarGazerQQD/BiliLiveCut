@@ -34,7 +34,7 @@ from app.pipeline.task_context import load_task_context
 from app.plugins import manager
 from app.publishing.execution import UploadFile, active_upload
 from app.publishing.journal import read_pending_entries
-from app.publishing.state_machine import BLOCKING_ATTEMPT_STATUSES, begin_publish_write_transaction
+from app.publishing.state_machine import BLOCKING_ATTEMPT_STATUSES, begin_publish_write_transaction, released_schedule
 from app.publishing.uploader import BiliupUploader, precheck_clip
 
 
@@ -79,11 +79,34 @@ def targets() -> dict[str, str]:
     return {**({"biliup": "builtin"} if biliup_enabled() else {}), **manager.plugin_manager.uploaders()}
 
 
+def _eligible_stage(db: Session, task: SegmentTask) -> bool:
+    if task.stage in {TaskStatus.AWAITING_PUBLISH_CONFIRMATION, TaskStatus.COMPLETED}:
+        return True
+    # 旧版恢复会把单个平台的拒收写成整片失败。只接受有对应预约失败记录的待确认阶段。
+    if task.stage != TaskStatus.FAILED or task.failed_stage != TaskStatus.AWAITING_PUBLISH_CONFIRMATION:
+        return False
+    failures = db.exec(
+        select(UploadAttempt.platform, UploadTask.uploader)
+        .join(UploadTask, UploadTask.id == UploadAttempt.upload_task_id)
+        .where(
+            UploadTask.clip_id == task.clip_id,
+            UploadTask.scheduled_at.is_not(None),
+            UploadAttempt.clip_id == task.clip_id,
+            UploadAttempt.created_by_worker.startswith("scheduled-"),
+            UploadAttempt.status == "failed_permanent",
+            UploadAttempt.remote_id.is_(None),
+            UploadAttempt.remote_url.is_(None),
+            UploadAttempt.publish_generation <= UploadTask.publish_generation,
+        )
+    )
+    return any(platform == ("bilibili" if uploader == "biliup" else uploader) for platform, uploader in failures)
+
+
 def _decision(db: Session, clip: FinalClip) -> str:
     task = db.exec(select(SegmentTask).where(SegmentTask.clip_id == clip.id)).one_or_none()
     if (
         not task
-        or task.stage not in {TaskStatus.AWAITING_PUBLISH_CONFIRMATION, TaskStatus.COMPLETED}
+        or not _eligible_stage(db, task)
         or task.claimed_by
         or task.lease_token
         or task.candidate_id != clip.candidate_id
@@ -193,6 +216,7 @@ def schedule(plan: PublishPlan, actor: str) -> list[int]:
                     task.status not in {"cancelled", "failed_permanent", "failed_retryable", "failed", "skipped"}
                     or task.remote_id
                     or task.claimed_by
+                    or (task.scheduled_at is not None and not released_schedule(db, task))
                 ):
                     raise ScheduleConflict("该平台已有投稿任务")
                 if task is None:
