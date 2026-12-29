@@ -191,18 +191,19 @@ def _piece(
     )
     if card:
         af += f",adelay={card * 1000}:all=1"
+    # FFmpeg 8.0.1 分开调度音视频时，补齐短音轨再延迟章节卡可能停滞。
+    # 在同一滤镜图内处理两路，保留精确帧数、补静音和章节卡时长。
+    audio_input = 0 if source.audio else 1
     _run(
         ctx,
         [
             *args,
+            "-filter_complex",
+            f"[0:v:0]{','.join(vf)}[v];[{audio_input}:a:0]{af}[a]",
             "-map",
-            "0:v:0",
+            "[v]",
             "-map",
-            "0:a:0" if source.audio else "1:a:0",
-            "-vf",
-            ",".join(vf),
-            "-af",
-            af,
+            "[a]",
             "-c:v",
             "libx264",
             "-preset",

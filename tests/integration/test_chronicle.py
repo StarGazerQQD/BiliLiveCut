@@ -14,6 +14,7 @@ from zipfile import ZipFile
 import pytest
 from click.testing import CliRunner
 from fastapi.testclient import TestClient
+from pydantic import JsonValue
 from sqlmodel import select
 
 from app.analysis.editorial_evaluation_io import session_records
@@ -381,6 +382,24 @@ def test_chronicle_binds_burned_subtitles_to_default_style(temp_db: None, tmp_pa
     assert "Style: Default,Arial,51,&H00ABCDEF," in output.with_suffix(".ass").read_text(encoding="utf-8")
 
 
+def _wait_for_render(client: TestClient, url: str) -> dict[str, JsonValue]:
+    response = client.post(url)
+    assert response.status_code == 200, response.text
+    job_id = response.json()["job"]["id"]
+    deadline = time.monotonic() + 60
+    while True:
+        response = client.get("/api/jobs/" + job_id)
+        assert response.status_code == 200
+        state = response.json()
+        if state["status"] in ("failed", "succeeded", "cancelled") or time.monotonic() >= deadline:
+            assert state["status"] == "succeeded", {
+                key: state.get(key) for key in ("status", "progress", "message", "error")
+            }
+            assert isinstance(state["result"], dict)
+            return state["result"]
+        time.sleep(0.15)
+
+
 def test_chronicle_cuts_transport_stream_accurately_and_pads_short_audio(temp_db: None, tmp_path: Path) -> None:
     from app.analysis.audio import analyze_audio
     from app.web.main import app
@@ -430,16 +449,9 @@ def test_chronicle_cuts_transport_stream_accurately_and_pads_short_audio(temp_db
     with TestClient(app) as client:
         req = {"revision": 0, "ranges": [_range(first, 1, 2, "前"), _range(second, 1, 2, "后")]}
         assert client.put(path, json=req).status_code == 200
-        job = client.post(path + "/render?revision=1").json()["job"]
-        deadline = time.monotonic() + 60
-        while time.monotonic() < deadline:
-            state = client.get("/api/jobs/" + job["id"]).json()
-            if state["status"] in ("failed", "succeeded", "cancelled"):
-                break
-            time.sleep(0.15)
-        assert state["status"] == "succeeded", state.get("error")
+        result = _wait_for_render(client, path + "/render?revision=1")
         with get_session() as db:
-            clip = db.get(FinalClip, state["result"]["clip_id"])
+            clip = db.get(FinalClip, result["clip_id"])
             assert clip
             output = resolve_storage_path(clip.file_path)
         audio = analyze_audio(str(output))
@@ -493,15 +505,7 @@ def test_render_cross_session_rechecks_source_and_registers_for_review(temp_db: 
             assert owner
             owner.authorized = True
         assert client.post(path + "/render?revision=2").status_code == 409
-        job = client.post(url).json()["job"]
-        deadline = time.monotonic() + 60
-        while time.monotonic() < deadline:
-            state = client.get("/api/jobs/" + job["id"]).json()
-            if state["status"] in ("failed", "succeeded", "cancelled"):
-                break
-            time.sleep(0.15)
-        assert state["status"] == "succeeded", state.get("error")
-        result = state["result"]
+        result = _wait_for_render(client, url)
         assert result["duration_s"] == pytest.approx(6, abs=0.1)
         assert result["sources"] == [second, first]
         with get_session() as db:
