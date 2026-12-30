@@ -114,6 +114,40 @@ def test_corrupt_and_hardlinked_files_cannot_supply_cached_rows(temp_db: None, t
     assert reusable(root, token.library) is None
 
 
+def test_retired_generation_remains_readable_and_stale_query_reports_new_source(temp_db: None) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from app.analysis.index_maintenance import collect, mark
+    from app.analysis.vector_search import _semantic
+    from app.analysis.vector_store import WIDTH, Writer, directory, opened
+
+    token = ensure_epoch()
+    root = directory(token.library)
+    root.mkdir(parents=True)
+    writer = Writer(root, token, None)
+    mark(root, writer.generation, token.library)
+    with closing(sqlite3.connect(writer.mapping)) as db:
+        db.execute("CREATE TABLE parts(slot INTEGER)")
+    writer.data.write_bytes(bytes(WIDTH))
+    writer.count = 1
+    item = writer.publish()
+    with opened(root, item) as reader:
+        collect(root, token.library, set())
+        assert reader.row(0) == bytes(WIDTH)
+        assert reader.db.execute("SELECT count(*) FROM parts").fetchone() == (0,)
+    collect(root, token.library, set())
+    assert not writer.mapping.exists() and not writer.data.exists()
+    with pytest.raises(FileNotFoundError):
+        _semantic(token, item, "星星", list, False)
+    with get_session() as db:
+        create_entry(
+            db, Scope(kind="global", key="global"), Statement(topic="星星", body="新文"), [], actor="local-admin"
+        )
+    with pytest.raises(SearchUnavailable, match="来源已更新"):
+        _semantic(token, item, "星星", list, False)
+
+
 @pytest.mark.parametrize("busy", [1, 5])
 def test_busy_manifest_preserves_reusable_generation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, busy: int

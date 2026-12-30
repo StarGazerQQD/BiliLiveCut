@@ -159,24 +159,41 @@ class Reader:
         return window[local : local + WIDTH]
 
 
+def _unchanged(stream: BinaryIO, initial: os.stat_result) -> bool:
+    info = os.fstat(stream.fileno())
+    # POSIX 回收旧代文件时会更新 ctime，已打开的描述符仍指向原内容。
+    return (
+        os.path.samestat(info, initial)
+        and info.st_size == initial.st_size
+        and info.st_mtime_ns == initial.st_mtime_ns
+        and (info.st_nlink == 0 or (info.st_nlink == 1 and info.st_ctime_ns == initial.st_ctime_ns))
+    )
+
+
 @contextmanager
 def opened(root: Path, item: Manifest) -> Iterator[Reader]:
     """读者先固定代次，发布新代时不截断正在映射的文件。"""
     with ExitStack() as stack:
         before = _validated(root, item)
         path = checked(root, item.generation + ".db")
+        mapping = stack.enter_context(path.open("rb"))
         db = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)
         stack.callback(db.close)
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA query_only=ON")
         data = checked(root, item.generation + ".f32")
         stream = stack.enter_context(data.open("rb"))
-        if before != [stamp(path), stamp(data)] or not os.path.samestat(os.fstat(stream.fileno()), data.stat()):
+        mapped, flat = os.fstat(mapping.fileno()), os.fstat(stream.fileno())
+        if (
+            before != [stamp(path), stamp(data)]
+            or not os.path.samestat(mapped, path.stat())
+            or not os.path.samestat(flat, data.stat())
+        ):
             raise DamagedIndex("打开时检索文件发生变化")
         reader = Reader(db, stream, before[1][2])
         stack.callback(reader.close)
         yield reader
-        if before != [stamp(path), stamp(data)]:
+        if not _unchanged(mapping, mapped) or not _unchanged(stream, flat):
             raise DamagedIndex("检索期间索引文件发生变化")
 
 
