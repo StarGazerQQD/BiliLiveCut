@@ -88,7 +88,8 @@ _REQUIRED_EXPORTS = """
     audio_bucket_indices bucket_audio_features bucket_danmaku_features
     consecutive_repeat_details asr_quality_statistics review_text_statistics pcm16_statistics
     pcm16_float32 pcm16_waveform_peaks PcmStreamAccumulator grayscale_frame_metrics batch_grayscale_frame_metrics
-    silero_block silero_spans ctc_path kaldi_fbank_f32 OrderedWeightSum review_second_runs visual_deltas embedding_topk
+    silero_block silero_spans ctc_path kaldi_fbank_f32 OrderedWeightSum review_second_runs visual_deltas
+    embedding_topk embedding_rows
     unpack_bilibili_danmaku_frames render_danmaku_ass_content audio_peak_offsets find_silence_ranges
     robust_relative_uplift danmaku_text_features danmaku_baseline_rate danmaku_center_weighted_rate
     detect_hotspot_ticks_soa group_srt_blocks cluster_similarity_matrix cluster_candidate_groups
@@ -574,13 +575,24 @@ def create_pcm_stream_accumulator(hop_samples: int) -> Any:
     return _fallback_round2.PcmStreamAccumulator(hop_samples)
 
 
-def embedding_topk(query: bytes, data: bytes, limit: int) -> list[tuple[int, float]]:
+def embedding_topk(
+    query: bytes,
+    data: bytes | list[bytes],
+    limit: int,
+    min_score: float | None = None,
+    *,
+    slots: list[int] | None = None,
+) -> list[tuple[int, float]]:
     """比较已归一化的中文语义向量，分数相同时保留输入顺序。"""
     if limit < 0:
         raise ValueError("向量结果上限不能为负数")
+    if slots is not None and (isinstance(data, list) or any(i < 0 or i >= len(data) // 2048 for i in slots)):
+        raise ValueError("检索索引偏移越界")
     if _rust_backend is not None:
-        return _rust_backend.embedding_topk(query, data, limit)
-    return _fallback_round2.embedding_topk(query, data, limit)
+        if isinstance(data, list):
+            return _rust_backend.embedding_rows(query, data, limit, min_score)
+        return _rust_backend.embedding_topk(query, data, limit, min_score, slots)
+    return _fallback_round2.embedding_topk(query, data, limit, min_score, slots=slots)
 
 
 def kaldi_fbank_f32(

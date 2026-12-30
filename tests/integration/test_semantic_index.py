@@ -291,7 +291,38 @@ def test_cleanup_requires_owner_and_respects_live_generations(tmp_path: Path) ->
     assert not (tmp_path / (expired + ".f32")).exists()
 
 
-def test_sliding_mmap_windows_bound_memory_and_keep_slot_alignment(tmp_path: Path) -> None:
+def test_paged_search_preserves_authorization_duplicates_and_late_hits(tmp_path: Path) -> None:
+    import sqlite3
+    import struct
+    from contextlib import closing
+
+    from app.analysis.vector_search import exact_sources
+    from app.analysis.vector_store import WIDTH, DamagedIndex, Reader
+
+    file = tmp_path / "scores.f32"
+    query = struct.pack("<f", 1.0) + bytes(WIDTH - 4)
+    with file.open("wb") as stream:
+        stream.write(struct.pack("<f", float("nan")))
+        stream.seek(8191 * WIDTH)
+        stream.write(struct.pack("<f", 0.5) + bytes(WIDTH - 4))
+        stream.write(query)
+    with (
+        closing(sqlite3.connect(":memory:")) as db,
+        file.open("rb") as stream,
+        closing(Reader(db, stream, file.stat().st_size)) as reader,
+    ):
+        rows = [("z", 8191)] * 2047 + [("b", 8192), ("a", 8191), ("z", 8192)]
+        assert exact_sources(query, iter(rows), reader) == ["b", "z", "a"]
+        assert dict(reader.scores(query, [8192, 8191, 8192], 0.5)) == {0: 1.0, 1: 0.5, 2: 1.0}
+        with pytest.raises(ValueError, match="非有限值"):
+            list(reader.scores(query, [0], 0.5))
+        with pytest.raises(ValueError, match="越界"):
+            list(reader.scores(query, [-1], 0.5))
+        with pytest.raises(DamagedIndex):
+            list(Reader(db, stream, reader.length + WIDTH).scores(query, [8193], 0.5))
+
+
+def test_sliding_windows_bound_memory_and_keep_slot_alignment(tmp_path: Path) -> None:
     import sqlite3
     from contextlib import closing
 

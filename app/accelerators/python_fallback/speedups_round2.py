@@ -1044,19 +1044,35 @@ def _soa_weighted_dm_avg(
     return weighted / total if total > 0.0 else 0.0
 
 
-def embedding_topk(query: bytes, data: bytes, limit: int) -> list[tuple[int, float]]:
+def embedding_topk(
+    query: bytes,
+    data: bytes | list[bytes],
+    limit: int,
+    min_score: float | None = None,
+    *,
+    slots: list[int] | None = None,
+) -> list[tuple[int, float]]:
     """按与原生后端一致的顺序累加 512 维单位向量。"""
     import numpy as np
 
-    if len(query) != 2048 or len(data) % 2048 or limit < 0:
+    if isinstance(data, list):
+        if slots is not None or any(len(row) != 2048 for row in data):
+            raise ValueError("向量长度或槽位无效")
+        data = b"".join(data)
+    if len(query) != 2048 or len(data) % 2048 or limit < 0 or (min_score is not None and not np.isfinite(min_score)):
         raise ValueError("向量长度或结果上限无效")
     rows = np.frombuffer(data, dtype="<f4").reshape(-1, 512)
+    if slots is not None:
+        if any(i < 0 or i >= len(rows) for i in slots):
+            raise ValueError("检索索引偏移越界")
+        rows = rows[slots]
     values = (rows * np.frombuffer(query, dtype="<f4")).reshape(len(rows), 64, 8).sum(axis=1)
     scores = np.add.accumulate(values, axis=1)[:, -1]
     if not np.isfinite(scores).all():
         raise ValueError("向量包含非有限值")
     scores = np.clip(scores, -1, 1)
-    return [(int(i), float(scores[i])) for i in np.argsort(-scores, kind="stable")[:limit]]
+    keep = np.flatnonzero(scores.astype(np.float64) >= min_score) if min_score is not None else np.arange(len(scores))
+    return [(int(i), float(scores[i])) for i in keep[np.argsort(-scores[keep], kind="stable")[:limit]]]
 
 
 def visual_deltas(raw: bytes) -> list[tuple[float, float, float]]:

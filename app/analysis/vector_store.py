@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import mmap
 import os
 import sqlite3
 import time
@@ -15,6 +14,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
+from app.accelerators.dispatcher import embedding_topk
 from app.analysis.hybrid import SearchUnavailable
 from app.core.cancellation import check_cancellation
 from app.core.paths import storage_root
@@ -124,6 +124,9 @@ def _validated(root: Path, item: Manifest) -> list[Stamp]:
     return identities
 
 
+_PAGE_ROWS = 16 * 1024 * 1024 // WIDTH
+
+
 class Reader:
     """同一代的只读映射和连续向量。"""
 
@@ -131,32 +134,56 @@ class Reader:
         self.db = db
         self.stream = stream
         self.length = length
-        self._windows: dict[int, mmap.mmap] = {}
+        self._windows: dict[int, bytes] = {}
 
     def close(self) -> None:
-        """及时释放文件映射，允许 Windows 回收旧文件。"""
-        for window in self._windows.values():
-            window.close()
+        """及时释放当前代的只读页。"""
         self._windows.clear()
 
-    def row(self, slot: int) -> bytes:
-        """只拷贝本次授权范围内的向量。"""
-        start = slot * WIDTH
-        if start < 0 or start + WIDTH > self.length:
+    def _read(self, offset: int, size: int) -> bytes:
+        self.stream.seek(offset)
+        data = self.stream.read(size)
+        if len(data) != size:
+            raise DamagedIndex("检索向量读取不完整")
+        return data
+
+    def _slot(self, slot: int) -> tuple[int, int]:
+        if slot < 0 or slot >= self.length // WIDTH:
             raise ValueError("检索索引偏移越界")
-        # 限制顺序扫描常驻内存，窗口按系统页对齐且不会切开向量。
-        size = 16 * 1024 * 1024
-        offset = start // size * size
-        window = self._windows.pop(offset, None)
+        return divmod(slot, _PAGE_ROWS)
+
+    def _page(self, page: int) -> bytes:
+        window = self._windows.pop(page, None)
         if window is None:
             if len(self._windows) >= 4:
-                self._windows.pop(next(iter(self._windows))).close()
-            window = mmap.mmap(
-                self.stream.fileno(), min(size, self.length - offset), access=mmap.ACCESS_READ, offset=offset
-            )
-        self._windows[offset] = window
-        local = start - offset
-        return window[local : local + WIDTH]
+                self._windows.pop(next(iter(self._windows)))
+            offset = page * _PAGE_ROWS * WIDTH
+            window = self._read(offset, min(_PAGE_ROWS * WIDTH, self.length - offset))
+        self._windows[page] = window
+        return window
+
+    def row(self, slot: int) -> bytes:
+        """为索引重建复制指定向量。"""
+        page, local = self._slot(slot)
+        return self._page(page)[local * WIDTH : (local + 1) * WIDTH]
+
+    def scores(self, query: bytes, slots: list[int], minimum: float) -> Iterator[tuple[int, float]]:
+        """按页聚拢授权槽位，返回原批次的行号，保留重复槽位。"""
+        groups: dict[int, list[int]] = {}
+        for i, slot in enumerate(slots):
+            page, _ = self._slot(slot)
+            groups.setdefault(page, []).append(i)
+        for page, indices in groups.items():
+            check_cancellation()
+            # 稀疏查询只读取所需行，避免在多个远隔页面之间反复搬运整页。
+            if page not in self._windows and len(indices) < 256:
+                rows = [self._read(slots[i] * WIDTH, WIDTH) for i in indices]
+                hits = embedding_topk(query, rows, len(indices), minimum)
+            else:
+                local = [slots[i] % _PAGE_ROWS for i in indices]
+                hits = embedding_topk(query, self._page(page), len(indices), minimum, slots=local)
+            for i, score in hits:
+                yield indices[i], score
 
 
 def _unchanged(stream: BinaryIO, initial: os.stat_result) -> bool:
