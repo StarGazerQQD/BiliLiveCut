@@ -31,6 +31,7 @@ const topicStatuses = [
 ] as const;
 
 function encodeTopicKeywords(input: unknown) {
+  if (input === undefined) return undefined;
   if (
     !Array.isArray(input) ||
     input.length > 64 ||
@@ -82,6 +83,7 @@ export function TopicsPage() {
                     <FormDialog
                       id={`topic-${topic.id}`}
                       title="编辑主题"
+                      changedOnly
                       trigger={<Button variant="outline">主题设置</Button>}
                       fields={[
                         { name: "title", label: "标题", required: true },

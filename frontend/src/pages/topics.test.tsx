@@ -8,12 +8,12 @@ import { TopicsPage } from "./topics";
 
 afterEach(() => vi.unstubAllGlobals());
 
-it("loads keyword arrays and does not submit a null summary as text", async () => {
+async function openTopic(title: string, keywords: string[]) {
   const topic = {
     id: 3,
-    title: "主题",
+    title,
     summary: null,
-    keywords: ["片头", "片尾"],
+    keywords,
     status: "active",
   };
   const fetcher = vi.fn(async (path: string, _init?: RequestInit) =>
@@ -49,6 +49,31 @@ it("loads keyword arrays and does not submit a null summary as text", async () =
   await userEvent.click(
     await screen.findByRole("button", { name: "主题设置" }),
   );
+  return { topic, fetcher, client, view };
+}
+
+it("changes the status without resubmitting long generated fields", async () => {
+  const { fetcher, client, view } = await openTopic("题".repeat(244), [
+    "词".repeat(81),
+  ]);
+  await userEvent.selectOptions(screen.getByLabelText("状态"), "confirmed");
+  await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
+  await waitFor(() => {
+    const request = fetcher.mock.calls.find(
+      ([path]) => path === "/api/topics/3",
+    )?.[1];
+    expect(request?.method).toBe("PATCH");
+    expect(JSON.parse(String(request?.body))).toEqual({ status: "confirmed" });
+  });
+  view.unmount();
+  client.clear();
+});
+
+it("loads keyword arrays and does not submit a null summary as text", async () => {
+  const { topic, fetcher, client, view } = await openTopic("主题", [
+    "片头",
+    "片尾",
+  ]);
   expect(screen.getByLabelText("摘要")).toHaveValue("");
   expect(screen.getByLabelText("关键词 JSON 数组")).toHaveValue(
     JSON.stringify(topic.keywords),
@@ -63,7 +88,7 @@ it("loads keyword arrays and does not submit a null summary as text", async () =
   );
   await userEvent.clear(keywords);
   await userEvent.click(keywords);
-  await userEvent.paste(JSON.stringify(topic.keywords));
+  await userEvent.paste(JSON.stringify(topic.keywords, null, 2));
   await userEvent.selectOptions(screen.getByLabelText("状态"), "blocked");
   await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
   await waitFor(() =>
