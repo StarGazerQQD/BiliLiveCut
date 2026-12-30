@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
+from sqlalchemy import case, func
 from sqlmodel import Session, select
 
 from app.core.config import settings
@@ -50,11 +51,18 @@ def import_directory(import_id: str, locations: RecordingStorage | None = None, 
     return (locations or RecordingStorage()).import_dir(import_id, Path(settings.storage_root), danmaku=danmaku)
 
 
-def list_imports() -> list[ImportRecord]:
-    """按创建时间倒序列出独立录播来源。"""
-    with get_session() as db:
-        rows = db.exec(select(AppSetting).where(AppSetting.key_prefix(IMPORT_PREFIX))).all()
-        records = [ImportRecord.model_validate_json(row.value) for row in rows]
+def list_imports(db: Session | None = None, *, owner: str | None = None) -> list[ImportRecord]:
+    """按创建时间倒序列出可见来源，只解析当前账号有权查看的清单。"""
+    if db is None:
+        with get_session() as reader:
+            return list_imports(reader, owner=owner)
+    query = select(AppSetting.value).where(AppSetting.key_prefix(IMPORT_PREFIX))
+    if owner is not None:
+        valid = case((func.json_valid(AppSetting.value), AppSetting.value))
+        query = query.where(func.json_extract(valid, "$.owner") == owner)
+    records = [ImportRecord.model_validate_json(raw) for raw in db.exec(query)]
+    if owner is not None:
+        records = [record for record in records if record.owner == owner]
     return sorted(records, key=lambda item: item.created_at, reverse=True)
 
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from heapq import nlargest
 from threading import Lock
@@ -18,6 +18,7 @@ from sqlmodel import Session, col, select
 from app.core.file_locks import acquire_file_lock
 from app.core.media_usage import media_reference_scope
 from app.core.sanitize import sanitize_diagnostic
+from app.db.batches import key_batches
 from app.db.entities import AppSetting, FinalClip, HighlightCandidate, HighlightEvent, WebJobRecord
 from app.db.session import get_session
 from app.db.sqlite_path import is_file_uri, sqlite_file
@@ -72,6 +73,19 @@ def _lookup(db: Session, job_id: str) -> JobData | None:
         return decode_job(record.payload_json)
     legacy = db.get(AppSetting, f"{_PREFIX}{job_id}")
     return decode_job(legacy.value) if legacy is not None else None
+
+
+def jobs_by_id(db: Session, ids: Iterable[str]) -> dict[str, JobData]:
+    """批量读取指定作业，只有尚未迁移的编号才读取旧记录。"""
+    jobs: dict[str, JobData] = {}
+    for batch in key_batches(ids):
+        rows = db.exec(select(WebJobRecord.job_id, WebJobRecord.payload_json).where(WebJobRecord.job_id.in_(batch)))
+        jobs.update((key, decode_job(raw)) for key, raw in rows)
+        missing = [_PREFIX + key for key in batch if key not in jobs]
+        if missing:
+            legacy = db.exec(select(AppSetting.key, AppSetting.value).where(AppSetting.key.in_(missing)))
+            jobs.update((key.removeprefix(_PREFIX), decode_job(raw)) for key, raw in legacy)
+    return jobs
 
 
 def _read(db: Session, job_id: str) -> JobData:

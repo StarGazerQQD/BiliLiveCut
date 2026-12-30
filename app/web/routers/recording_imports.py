@@ -14,9 +14,10 @@ from sqlmodel import select
 from app.core.config import settings
 from app.core.execution import run_sync
 from app.core.media_usage import media_upload_scope
+from app.db.batches import key_batches
 from app.db.entities import RawSegment, SegmentTask, TaskStatus, Transcript
 from app.db.import_records import IMPORT_PREFIX, FileReceipt
-from app.db.job_store import get_job, iter_active_jobs_in_session
+from app.db.job_store import get_job, iter_active_jobs_in_session, jobs_by_id
 from app.db.session import get_session
 from app.pipeline.task_context import event_first_context
 from app.recording.import_comments import MAX_COMMENT_BYTES
@@ -43,6 +44,8 @@ from app.web.services.background_jobs import web_job_manager
 from app.web.services.review_workflow import review_actor
 
 if TYPE_CHECKING:
+    from sqlmodel import Session
+
     from app.jobs.contracts import JobData
 
 router = APIRouter(prefix="/recording-imports")
@@ -59,12 +62,8 @@ def _owned(import_id: str, request: Request) -> ImportRecord:
     return record
 
 
-@router.get("", response_model=RecordingImportsListResponse)
-def get_imports(request: Request) -> dict[str, object]:
-    """返回本地来源、上传状态和预处理状态。"""
-    actor, role = review_actor(request)
-    records = list_imports()
-    ids = [record.session_id for record in records if record.session_id is not None]
+def _progress(db: Session, records: list[ImportRecord]) -> dict[int, dict[str, int]]:
+    ids = {record.session_id for record in records if record.session_id is not None}
     analysis: dict[int, dict[str, int]] = {
         sid: {"total": 0, "done": 0, "failed": 0, "retrying": 0, "asr_unavailable": 0, "transcripts": 0} for sid in ids
     }
@@ -78,8 +77,12 @@ def get_imports(request: Request) -> dict[str, object]:
         TaskStatus.STALE,
         TaskStatus.TRANSIENT_FAILED,
     }
-    with get_session() as db:
-        tasks = db.exec(select(SegmentTask).where(SegmentTask.session_id.in_(ids))).all() if ids else []
+    for batch in key_batches(ids):
+        tasks = db.exec(
+            select(SegmentTask.session_id, SegmentTask.stage, SegmentTask.failed_stage, SegmentTask.context_json).where(
+                SegmentTask.session_id.in_(batch)
+            )
+        )
         for task in tasks:
             progress = analysis[task.session_id]
             progress["total"] += 1
@@ -94,27 +97,34 @@ def get_imports(request: Request) -> dict[str, object]:
                     progress["retrying"] += 1
             elif task.stage not in pending:
                 progress["done"] += 1
-        transcripts = (
-            db.exec(
-                select(RawSegment.session_id, func.count(Transcript.id))
-                .join(Transcript, Transcript.segment_id == RawSegment.id)
-                .where(RawSegment.session_id.in_(ids))
-                .group_by(RawSegment.session_id)
-            ).all()
-            if ids
-            else []
+        transcripts = db.exec(
+            select(RawSegment.session_id, func.count(Transcript.id))
+            .join(Transcript, Transcript.segment_id == RawSegment.id)
+            .where(RawSegment.session_id.in_(batch))
+            .group_by(RawSegment.session_id)
         )
         for session_id, count in transcripts:
             analysis[session_id]["transcripts"] = count
+    return analysis
+
+
+@router.get("", response_model=RecordingImportsListResponse)
+def get_imports(request: Request) -> dict[str, object]:
+    """在同一快照内按可见清单批量读取作业和分析状态。"""
+    actor, role = review_actor(request)
+    with get_session() as db:
+        db.connection().exec_driver_sql("BEGIN")
+        records = list_imports(db, owner=None if role == "admin" else actor)
+        jobs = jobs_by_id(db, (record.job_id for record in records if record.job_id))
+        analysis = _progress(db, records)
     return {
         "imports": [
             {
                 **record.model_dump(mode="json"),
-                "job": get_job(record.job_id) if record.job_id else None,
+                "job": _checked_job(record, jobs.get(record.job_id) if record.job_id else None),
                 "analysis": analysis.get(record.session_id),
             }
             for record in records
-            if role == "admin" or record.owner == actor
         ],
         "max_video_bytes": MAX_VIDEO_BYTES,
         "max_comment_bytes": MAX_COMMENT_BYTES,
@@ -310,7 +320,10 @@ def _seal(import_id: str) -> ImportRecord:
 
 
 def _existing_job(record: ImportRecord) -> JobData | None:
-    job = get_job(record.job_id) if record.job_id else None
+    return _checked_job(record, get_job(record.job_id) if record.job_id else None)
+
+
+def _checked_job(record: ImportRecord, job: JobData | None) -> JobData | None:
     if job is not None and (
         job["id"] != record.job_id
         or job["type"] != "local_import"
