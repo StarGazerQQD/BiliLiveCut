@@ -23,7 +23,9 @@ from app.analysis.transcription.models import (  # single source of truth — no
 )
 from app.core import resource_governor
 from app.core.asr_devices import confirm_torch_model_device, require_torch_device
+from app.core.cancellation import OperationCancelledError
 from app.core.config import settings
+from app.core.process_control import ProcessCancelledError
 
 if TYPE_CHECKING:
     import numpy as np
@@ -233,6 +235,8 @@ class FunASRBackend:
             return
         try:
             result.emotions = self._detect_auxiliary(audio_path, memory_audio=memory_audio)
+        except (OperationCancelledError, ProcessCancelledError):
+            raise
         except (OSError, RuntimeError, ValueError, ImportError) as exc:
             result.metadata["sensevoice_status"] = "unavailable"
             result.metadata["sensevoice_error_type"] = type(exc).__name__

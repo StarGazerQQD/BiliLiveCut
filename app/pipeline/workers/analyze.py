@@ -41,10 +41,11 @@ from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import TranscriptWindowCache
 from app.analysis.transcription.content import refined_transcript_text
 from app.analysis.transcription.timing import stored_sentences
-from app.core.cancellation import check_cancellation, check_shutdown
+from app.core.cancellation import OperationCancelledError, check_cancellation, check_shutdown
 from app.core.config import settings
 from app.core.media_usage import media_reference_scope
 from app.core.paths import resolve_storage_path
+from app.core.process_control import ProcessCancelledError
 from app.core.runtime_settings import configured_task
 from app.core.sanitize import safe_exception_summary, sanitize_diagnostic
 from app.db.candidate_origin import is_chronicle_candidate
@@ -380,6 +381,8 @@ def analyze_compute(task_id: int, *, lease: TaskLease | None = None) -> dict[str
     audio_features: audio_mod.AudioFeatures | None = None
     try:
         audio_features = audio_mod.analyze_audio(file_path)
+    except (OperationCancelledError, ProcessCancelledError):
+        raise
     except (OSError, RuntimeError) as exc:
         _logger.warning("hotspot_audio_unavailable: segment=%s error=%s", segment_id, exc)
 
@@ -390,6 +393,8 @@ def analyze_compute(task_id: int, *, lease: TaskLease | None = None) -> dict[str
         hotspot_drafts = detect_segment_hotspots(segment_id, audio_features=audio_features)
         log_hotspot_detection(segment_id, hotspot_drafts)
         hotspot_payloads = [draft.to_payload() for draft in hotspot_drafts]
+    except (OperationCancelledError, ProcessCancelledError):
+        raise
     except (OSError, RuntimeError, TypeError, ValueError) as exc:
         _logger.exception("hotspot_detection_failed: segment=%s error=%s", segment_id, exc)
 
@@ -1301,6 +1306,8 @@ def score_segment_direct(segment_id: int) -> HighlightCandidate | None:
     audio_features: audio_mod.AudioFeatures | None = None
     try:
         audio_features = audio_mod.analyze_audio(file_path)
+    except (OperationCancelledError, ProcessCancelledError):
+        raise
     except (OSError, RuntimeError) as exc:
         _logger.warning("hotspot_audio_unavailable: segment=%s error=%s", segment_id, exc)
     try:
@@ -1320,6 +1327,8 @@ def score_segment_direct(segment_id: int) -> HighlightCandidate | None:
                 expected_session_id=session_id,
                 observed_through=segment.end_ts if segment is not None else None,
             )
+    except (OperationCancelledError, ProcessCancelledError):
+        raise
     except (OSError, RuntimeError, TypeError, ValueError) as exc:
         _logger.exception("hotspot_detection_failed: segment=%s error=%s", segment_id, exc)
 
@@ -2071,6 +2080,8 @@ def _score_segment_draft(
                 rule_score=rule_score,
             )
             plugin_dispatch = plugin_manager.score_highlight(request)
+        except (OperationCancelledError, ProcessCancelledError):
+            raise
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
             plugin_dispatch = HighlightDispatch(
                 plugin_id="host",

@@ -44,8 +44,10 @@ from app.analysis.room_config import room_highlight_keywords
 from app.analysis.scoring_config import get_scoring_config
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcription.quality import assess_transcript_quality, transcript_quality_payload
+from app.core.cancellation import OperationCancelledError
 from app.core.config import settings
 from app.core.paths import resolve_storage_path
+from app.core.process_control import ProcessCancelledError
 from app.db.entities import (
     CandidateStatus,
     HotspotEvent,
@@ -282,6 +284,8 @@ def compute_hotspot_clip_draft(
             from app.analysis.audio import analyze_audio
 
             silences = list(analyze_audio(str(resolve_storage_path(context.segment.file_path))).silences)
+        except (OperationCancelledError, ProcessCancelledError):
+            raise
         except (OSError, RuntimeError, ValueError) as exc:
             logger.info(
                 "event_clip_silence_snap_unavailable: event_id={} segment_id={} error={}",
