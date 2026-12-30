@@ -29,6 +29,7 @@ from app.core.config import settings
 from app.core.paths import session_clips_dir, to_storage_relative
 from app.core.process_control import run_cancellable
 from app.core.resource_governor import current_budget, ffmpeg_filter_args, ffmpeg_thread_args
+from app.db.batches import key_batches
 from app.db.entities import (
     CandidateStatus,
     ClipStatus,
@@ -62,13 +63,15 @@ def _load(
     sources = {sid, *(r.session_id for r in draft.ranges)}
     if len(sources) == 1 and split_for(db, sid) == "holdout":
         raise NarrativeError("留出评测场次不能用于渲染编年史")
-    authorized = set(
-        db.exec(
+    authorized = {
+        source
+        for batch in key_batches(sources)
+        for source in db.exec(
             select(RecordingSession.id)
             .join(LiveRoom, LiveRoom.id == RecordingSession.room_id)
-            .where(RecordingSession.id.in_(sources), LiveRoom.authorized.is_(True))
+            .where(RecordingSession.id.in_(batch), LiveRoom.authorized.is_(True))
         )
-    )
+    }
     if authorized != sources:
         raise NarrativeError("编年史来源中仍有未确认录制授权的场次")
     digest = hashlib.sha256()

@@ -17,6 +17,7 @@ from app.analysis.transcript_windows import TranscriptWindowCache, extract_trans
 from app.analysis.transcription.timing import stored_sentences
 from app.clipping.approved_sources import for_render, subtitle_rows
 from app.clipping.subtitles import break_settings, default_template
+from app.db.batches import key_batches
 from app.db.entities import AppSetting, HighlightCandidate, HighlightEvent, RawSegment, RecordingSession, Transcript
 from app.recording.registered_media import TranscriptMediaError, TranscriptMediaIdentityError, registered_media
 from app.recording.source_location import SessionMedia, session_maps
@@ -223,7 +224,11 @@ def _check_sources(db: Session, sid: int, draft: NarrativeDraft) -> None:
     ids = {sid, *(item.session_id for item in draft.ranges)}
     if len(ids) == 1:
         return
-    rooms = set(db.exec(select(RecordingSession.room_id).where(RecordingSession.id.in_(ids))))
+    rooms = {
+        room
+        for batch in key_batches(ids)
+        for room in db.exec(select(RecordingSession.room_id).where(RecordingSession.id.in_(batch)))
+    }
     if len(rooms) != 1:
         raise NarrativeError("跨场剪辑的所有选段必须与发起场次来自同一房间")
     if any(split_for(db, source) == "holdout" for source in ids):

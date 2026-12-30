@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
 from app.analysis.timeline import datetime_epoch
+from app.db.batches import key_batches
 from app.db.entities import AppSetting, Danmaku, HighlightCandidate, LiveRoom, RawSegment, RecordingSession
 from app.recording.danmaku_evidence import DanmakuEvidence
 from app.recording.intents import SESSION_PREFIX, RecordingExecution
@@ -350,9 +351,13 @@ class SessionMedia(SegmentCoverage):
 
 def session_maps(db: Session, session_ids: Iterable[int]) -> dict[int, SessionMedia]:
     """批量装载一页证据的场次边界、归属和事件时钟参数。"""
-    ids = set(session_ids)
-    if not ids:
-        return {}
+    result: dict[int, SessionMedia] = {}
+    for ids in key_batches(session_ids):
+        result.update(_session_maps(db, ids))
+    return result
+
+
+def _session_maps(db: Session, ids: list[int]) -> dict[int, SessionMedia]:
     sessions = db.exec(
         select(RecordingSession, LiveRoom)
         .outerjoin(LiveRoom, LiveRoom.id == RecordingSession.room_id)

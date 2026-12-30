@@ -33,6 +33,28 @@ def _map(segments: list[RawSegment], platform: str = "bilibili") -> SessionMedia
     return SessionMedia(RecordingSession(id=7, room_id=22, started_at=START), segments, identity, platform, 2.5)
 
 
+def test_session_maps_batch_unique_sessions_under_legacy_limit(temp_db: None) -> None:
+    import sqlite3
+
+    from app.db.entities import LiveRoom
+    from app.db.session import get_session
+    from app.recording.source_location import session_maps
+
+    with get_session() as db:
+        db.add(LiveRoom(id=1, input_url="1", room_id=1))
+        db.flush()
+        db.add_all(RecordingSession(id=sid, room_id=1, started_at=START) for sid in range(1, 402))
+        db.flush()
+        driver = db.connection().connection.driver_connection
+        before = driver.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+        try:
+            assert not session_maps(db, [])
+            results = session_maps(db, iter([1, *range(1, 402), 401, 900]))
+            assert set(results) == set(range(1, 402))
+        finally:
+            driver.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, before)
+
+
 def test_reused_candidate_and_transcript_rowids_keep_separate_sources(temp_db: None) -> None:
     from app.db.entities import HighlightCandidate, Transcript
     from app.db.session import get_session
