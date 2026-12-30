@@ -1778,6 +1778,7 @@ def call_structured(
         if not providers:
             return StructuredCallResult(value=None, error="disabled")
         last: StructuredCallResult[_Result] = StructuredCallResult(value=None, error="provider_error")
+        route_failure: StructuredCallResult[_Result] | None = None
         rejected: set[str] = set()
         preflight_failure: _StructuredAttemptResult[_Result] | None = None
         search_only = False
@@ -1795,6 +1796,8 @@ def call_structured(
                     return StructuredCallResult(value=None, error="unauthorized")
                 if deepseek_search:
                     return StructuredCallResult(value=None, error="provider_error")
+                if route_failure is None:
+                    route_failure = StructuredCallResult(value=None, error="provider_error")
                 continue
             repairing = False
             repair_reason = ""
@@ -1821,8 +1824,7 @@ def call_structured(
                     return StructuredCallResult(value=None, error="unauthorized")
             while True:
                 if purpose != "probe" and balance_pause.paused(provider):
-                    if deepseek_search or not outputs:
-                        last = StructuredCallResult(value=None, error="insufficient_balance")
+                    last = StructuredCallResult(value=None, error="insufficient_balance")
                     break
                 interruption = budget.interruption()
                 if interruption is not None:
@@ -1961,6 +1963,8 @@ def call_structured(
                     extra_body = _low_reasoning_options(provider) or None
                     continue
                 break
+            if last.error != "insufficient_balance":
+                route_failure = last
             if deepseek_search:
                 if last.error != "insufficient_balance":
                     break
@@ -1970,6 +1974,9 @@ def call_structured(
             # 实际请求从 1 编号。预检失败只在所有路由均未发送时单独记录。
             outputs.append((0, preflight_failure))
         if last.error == "insufficient_balance":
+            # 仍有可领取任务的连接时保留正常退避，避免退还次数后立即重领。
+            if route_failure is not None and not balance_pause.all_blocked(providers):
+                return route_failure
             balance_pause.defer_analysis(capability)
         return last
 
@@ -2067,8 +2074,10 @@ def _call_text_routes(
     call_budget = budget or new_editorial_budget()
     with call_budget.operation():
         call_budget.note_failure(None)
+        route_error: FailureCode | None = None
         search_only = False
-        for provider in provs.active_providers(capability):
+        providers = provs.active_providers(capability)
+        for provider in providers:
             deepseek_search = provider.deepseek_search_enabled and (capability != "trends" or search)
             if search_only and not deepseek_search:
                 continue
@@ -2092,6 +2101,7 @@ def _call_text_routes(
                     if provider.authorize is not None:
                         provider.authorize()
                     call_budget.note_failure("provider_error")
+                    route_error = "provider_error"
                     if deepseek_search:
                         return None
                     continue
@@ -2160,6 +2170,8 @@ def _call_text_routes(
                     provider.model,
                     type(exc).__name__,
                 )
+            if call_budget.last_failure != "insufficient_balance":
+                route_error = call_budget.last_failure
             if deepseek_search:
                 if call_budget.last_failure != "insufficient_balance":
                     break
@@ -2168,7 +2180,10 @@ def _call_text_routes(
             if call_budget.interruption() == "cancelled":
                 raise OperationCancelledError("模型请求所属执行已取消")
     if call_budget.last_failure == "insufficient_balance":
-        balance_pause.defer_analysis(capability)
+        if route_error is None or balance_pause.all_blocked(providers):
+            balance_pause.defer_analysis(capability)
+        else:
+            call_budget.note_failure(route_error)
     logger.error("所有已配置大模型均未产生有效正文。")
     return None
 
