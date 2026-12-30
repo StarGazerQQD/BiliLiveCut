@@ -180,6 +180,7 @@ def build_index() -> Manifest:
                 writer = Writer(root, token, old)
                 mark(root, writer.generation, token.library)
                 _write(writer)
+                keep.add(writer.generation)
             check_cancellation()
             with get_session() as db:
                 changed = epoch(db) != token
@@ -190,7 +191,6 @@ def build_index() -> Manifest:
                 if last:
                     keep.add(last.generation)
                 raise hybrid.SearchUnavailable("构建期间来源发生变化，等待重新索引")
-            pending_path.unlink(missing_ok=True)
             return result
         finally:
             collect(root, token.library, keep)

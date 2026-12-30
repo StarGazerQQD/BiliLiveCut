@@ -114,6 +114,50 @@ def test_corrupt_and_hardlinked_files_cannot_supply_cached_rows(temp_db: None, t
     assert reusable(root, token.library) is None
 
 
+@pytest.mark.parametrize("busy", [1, 5])
+def test_busy_manifest_preserves_reusable_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, busy: int
+) -> None:
+    import os
+
+    from app.analysis.vector_store import Writer, current
+    from app.db.search_epochs import Epoch
+
+    token = Epoch("a" * 32, "b" * 32)
+    original = Writer(tmp_path, token, None)
+    original.mapping.touch()
+    original.data.touch()
+    last = original.publish()
+    writer = Writer(tmp_path, token, None)
+    writer.mapping.touch()
+    writer.data.touch()
+    replace = os.replace
+    attempts = 0
+
+    def replace_busy(src: Path, dst: Path) -> None:
+        nonlocal attempts
+        if dst.name == "current.json":
+            attempts += 1
+            if attempts <= busy:
+                error = PermissionError("sharing violation")
+                error.winerror = 32
+                raise error
+        replace(src, dst)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", replace_busy)
+        if busy == 1:
+            item = writer.publish()
+            assert attempts == 2 and current(tmp_path, token.library) == item
+            assert current(tmp_path, token.library, pending=True) is None
+        else:
+            with pytest.raises(PermissionError):
+                writer.publish()
+            assert attempts == 5 and current(tmp_path, token.library) == last
+            staged = current(tmp_path, token.library, pending=True)
+            assert staged and staged.generation == writer.generation
+
+
 def test_manual_fts_repair_invalidates_rank_but_reuses_vectors(temp_db: None) -> None:
     from app.analysis.knowledge_search import rebuild_index, search
     from app.db.search_epochs import lexical_revision
