@@ -98,8 +98,7 @@ def find_entries(
     actor = _actor(request)
     active = hybrid and bool(q.strip()) and decision != "withdrawn"
     with watch_scan(active) as check_scan, get_session() as db:
-        if active:
-            db.connection().exec_driver_sql("BEGIN")
+        db.connection().exec_driver_sql("BEGIN")
         try:
             validate_query(q)
             selected = scope_for(db, scope, session_id, actor) if scope else None

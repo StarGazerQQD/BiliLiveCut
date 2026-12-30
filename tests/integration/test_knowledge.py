@@ -109,6 +109,56 @@ def test_hybrid_requires_installed_model_only_when_requested(
         assert client.get("/api/knowledge", params={"q": "试一下"}).status_code == 200
 
 
+def test_knowledge_page_and_total_share_snapshot_during_write(temp_db: None) -> None:
+    from sqlalchemy import event
+
+    from app.db.session import engine
+
+    api = FastAPI()
+    api.include_router(router, prefix="/api")
+    changed = False
+
+    def after_query(_conn: object, _cursor: object, statement: str, *_args: object) -> None:
+        nonlocal changed
+        if changed or not statement.startswith("SELECT count(*) FROM main.app_settings s WHERE"):
+            return
+        changed = True
+        with get_session() as writer:
+            create_entry(
+                writer,
+                Scope(kind="global", key="global"),
+                Statement(topic="并发", body="新文"),
+                [],
+                actor="local-admin",
+            )
+
+    with TestClient(api) as client:
+        event.listen(engine, "after_cursor_execute", after_query)
+        try:
+            page = client.get("/api/knowledge").json()
+        finally:
+            event.remove(engine, "after_cursor_execute", after_query)
+        assert changed and page["total"] == len(page["items"]) == 0
+        assert client.get("/api/knowledge").json()["total"] == 1
+
+
+def test_hybrid_snapshot_respects_existing_transaction(temp_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.analysis.vector_search import snapshot
+    from app.core.config import get_settings
+
+    monkeypatch.setenv("HYBRID_INDEX_ENABLED", "false")
+    get_settings.cache_clear()
+    with get_session() as db:
+        conn = db.connection()
+        assert not conn.connection.driver_connection.in_transaction
+        assert snapshot(db) is None
+        assert conn.connection.driver_connection.in_transaction
+        db.rollback()
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        assert snapshot(db) is None
+        assert db.connection().connection.driver_connection.in_transaction
+
+
 def test_knowledge_unicode_queries_and_invalid_nul(temp_db: None) -> None:
     with get_session() as db:
         create_entry(db, Scope(kind="global", key="global"), Statement(topic="Ω神", body="Übung"), [], actor="admin")

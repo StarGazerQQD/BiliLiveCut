@@ -48,6 +48,9 @@ def watch_scan(active: bool) -> Iterator[Callable[[], None]]:
 
 def snapshot(db: Session) -> Epoch | None:
     """在解析权限和词面之前固定提交水位。旧路径不依赖索引文件。"""
+    conn = db.connection()
+    if not conn.connection.driver_connection.in_transaction:
+        conn.exec_driver_sql("BEGIN")
     if not settings.hybrid_index_enabled:
         return None
     if not hybrid.installed():
