@@ -99,9 +99,12 @@ def paused(provider: LLMProvider) -> bool:
 
 def blocked(db: Session, providers: Sequence[LLMProvider]) -> bool:
     """无配置仍沿用原策略。强制搜索的路由不能静默退回无搜索请求。"""
+    search_only = False
     for provider in providers:
+        if search_only and not provider.deepseek_search_enabled:
+            continue
         if db.get(AppSetting, _key(_identity(provider), provider.authorization_revision)) is None:
             return False
         if provider.deepseek_search_enabled:
-            return True
+            search_only = True
     return bool(providers)

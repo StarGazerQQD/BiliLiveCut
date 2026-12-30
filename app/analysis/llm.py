@@ -1780,9 +1780,11 @@ def call_structured(
         last: StructuredCallResult[_Result] = StructuredCallResult(value=None, error="provider_error")
         rejected: set[str] = set()
         preflight_failure: _StructuredAttemptResult[_Result] | None = None
+        search_only = False
         for provider in providers:
             connection = provider.connection_id or provider.id
-            if connection in rejected:
+            deepseek_search = allow_search and provider.deepseek_search_enabled
+            if connection in rejected or (search_only and not deepseek_search):
                 continue
             if budget.unreachable(connection, provider.base_url, provider.model):
                 try:
@@ -1791,7 +1793,7 @@ def call_structured(
                 except ModelAuthorizationError:
                     outputs.clear()
                     return StructuredCallResult(value=None, error="unauthorized")
-                if allow_search and provider.deepseek_search_enabled:
+                if deepseek_search:
                     return StructuredCallResult(value=None, error="provider_error")
                 continue
             repairing = False
@@ -1800,14 +1802,17 @@ def call_structured(
             repair_attachment: cloud_evidence.AttachedEvidence | None = None
             extra_body = _low_reasoning_options(provider) or None
             context = ""
-            if allow_search and provider.deepseek_search_enabled:
+            if deepseek_search:
                 if _daily_budget() > 0 and _today_spend() >= _daily_budget():
                     return StructuredCallResult(value=None, error="daily_budget")
                 try:
                     context = search_context(provider, search_query or encoded, budget)
                 except SearchFailure as exc:
                     if exc.code == "insufficient_balance":
-                        balance_pause.defer_analysis(capability)
+                        search_only = True
+                        rejected.add(connection)
+                        last = StructuredCallResult(value=None, error=exc.code)
+                        continue
                     return StructuredCallResult(value=None, error=exc.code)
                 except OperationCancelledError:
                     return StructuredCallResult(value=None, error="cancelled")
@@ -1816,7 +1821,7 @@ def call_structured(
                     return StructuredCallResult(value=None, error="unauthorized")
             while True:
                 if purpose != "probe" and balance_pause.paused(provider):
-                    if not outputs:
+                    if deepseek_search or not outputs:
                         last = StructuredCallResult(value=None, error="insufficient_balance")
                     break
                 interruption = budget.interruption()
@@ -1956,8 +1961,11 @@ def call_structured(
                     extra_body = _low_reasoning_options(provider) or None
                     continue
                 break
-            if allow_search and provider.deepseek_search_enabled:
-                break
+            if deepseek_search:
+                if last.error != "insufficient_balance":
+                    break
+                search_only = True
+                rejected.add(connection)
         if not outputs and preflight_failure is not None:
             # 实际请求从 1 编号。预检失败只在所有路由均未发送时单独记录。
             outputs.append((0, preflight_failure))
@@ -2059,13 +2067,16 @@ def _call_text_routes(
     call_budget = budget or new_editorial_budget()
     with call_budget.operation():
         call_budget.note_failure(None)
+        search_only = False
         for provider in provs.active_providers(capability):
             deepseek_search = provider.deepseek_search_enabled and (capability != "trends" or search)
+            if search_only and not deepseek_search:
+                continue
             if balance_pause.paused(provider):
-                if call_budget.last_failure is None:
+                if deepseek_search or call_budget.last_failure is None:
                     call_budget.note_failure("insufficient_balance")
                 if deepseek_search:
-                    break
+                    search_only = True
                 continue
             call_budget.note_failure(None)
             before_route = call_budget.request_count
@@ -2117,7 +2128,8 @@ def _call_text_routes(
             except SearchFailure as exc:
                 call_budget.note_failure(exc.code)
                 if exc.code == "insufficient_balance":
-                    balance_pause.defer_analysis(capability)
+                    search_only = True
+                    continue
                 logger.warning(
                     "真实搜索未完成 operation={} provider={} error={}", call_budget.operation_id, provider.id, exc.code
                 )
@@ -2149,7 +2161,9 @@ def _call_text_routes(
                     type(exc).__name__,
                 )
             if deepseek_search:
-                break
+                if call_budget.last_failure != "insufficient_balance":
+                    break
+                search_only = True
             check_cancellation()
             if call_budget.interruption() == "cancelled":
                 raise OperationCancelledError("模型请求所属执行已取消")

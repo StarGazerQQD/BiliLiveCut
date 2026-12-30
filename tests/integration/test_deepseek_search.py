@@ -129,6 +129,93 @@ def test_deepseek_search_failure_does_not_redirect_or_generate_without_sources(
         assert len(calls) == 1
 
 
+def _search_routes() -> None:
+    config = catalog(base_url="https://api.deepseek.com/v1", routes=3)
+    for name in ("normal", "backup"):
+        config.connections.append(config.connections[0].model_copy(update={"id": name, "name": name, "api_key": name}))
+    for index, connection in enumerate(config.connections):
+        config.routes[index] = config.routes[index].model_copy(
+            update={"connection_id": connection.id, "model": "deepseek-flash", "deepseek_search_enabled": index != 1}
+        )
+    save_model_configuration(config)
+
+
+@pytest.mark.parametrize("structured", [False, True])
+@pytest.mark.parametrize("failed_stage", ["search", "generation"])
+def test_balance_failure_only_switches_to_another_real_search_route(
+    temp_db: None, monkeypatch: pytest.MonkeyPatch, structured: bool, failed_stage: str
+) -> None:
+    from app.analysis.llm_providers import active_providers
+    from app.models import balance_pause
+
+    _search_routes()
+    requests: list[tuple[bool, str]] = []
+
+    async def send(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        backup = request.headers["authorization"] == "Bearer backup"
+        assert request.headers["authorization"] != "Bearer normal"
+        stage = "search" if request.url.path.endswith("/search") else "generation"
+        requests.append((backup, stage))
+        if not backup and stage == failed_stage:
+            return httpx.Response(402, json={"error": "payment required"})
+        if stage == "search":
+            url = "https://example.org/second" if backup else "https://example.org/first"
+            return httpx.Response(200, json=_results(url=url))
+        assert b"example.org/second" in request.content and b"example.org/first" not in request.content
+        return httpx.Response(200, json=response())
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    for index in range(2):
+        budget = _budget(4)
+        with balance_pause.queued_analysis():
+            if structured:
+                assert call(budget).value is not None
+            else:
+                assert llm.call_text("原文", capability="analysis", budget=budget)
+        assert requests[-2:] == [(True, "search"), (True, "generation")]
+        assert len(requests) == budget.request_count == (2 if index else 3 + int(failed_stage == "generation"))
+        requests.clear()
+    providers = active_providers()
+    with get_session() as db:
+        assert balance_pause.blocked(db, providers[:2])
+        assert not balance_pause.blocked(db, providers)
+    balance_pause.pause(providers[-1])
+    with get_session() as db:
+        assert balance_pause.blocked(db, providers)
+    with balance_pause.queued_analysis(), pytest.raises(balance_pause.BalancePaused):
+        if structured:
+            call(_budget())
+        else:
+            llm.call_text("原文", capability="analysis", budget=_budget())
+    assert not requests
+
+
+@pytest.mark.parametrize("structured", [False, True])
+@pytest.mark.parametrize(
+    ("status", "limit", "expected"),
+    [(401, 4, "unauthorized"), (429, 4, "rate_limited"), (402, 1, "attempt_budget")],
+)
+def test_search_backup_respects_failure_and_remaining_budget(
+    temp_db: None, monkeypatch: pytest.MonkeyPatch, structured: bool, status: int, limit: int, expected: str
+) -> None:
+    _search_routes()
+    calls: list[str] = []
+
+    async def send(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(status, json={"error": "rejected"})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    budget = _budget(limit)
+    if structured:
+        assert call(budget).error == expected
+    else:
+        assert llm.call_text("原文", capability="analysis", budget=budget) is None
+        assert budget.last_failure == expected
+    assert calls == ["/v1/tools/search"]
+    assert budget.request_count == 1
+
+
 def test_deepseek_search_consumes_last_request_and_prevents_generation(
     temp_db: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
