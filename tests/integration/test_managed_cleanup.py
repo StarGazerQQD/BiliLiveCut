@@ -95,6 +95,65 @@ def _record_interrupted_export(kind: str) -> None:
         db.add(AppSetting(key="web_job:" + job["id"], value=json.dumps(job)))
 
 
+@pytest.mark.parametrize(
+    ("kind", "job_type", "file"),
+    [("singing", "singing_stream", "tracks/1.flac"), ("chronicle", "chronicle_render", "part0.mkv")],
+)
+@pytest.mark.parametrize("restart", [True, False])
+def test_export_retry_preserves_only_the_previous_attempt_window(
+    temp_db: None, monkeypatch: MonkeyPatch, kind: str, job_type: str, file: str, restart: bool
+) -> None:
+    from app.core.paths import session_clips_dir
+    from app.db import job_store
+    from app.db.entities import RecordingSession
+    from app.jobs.contracts import JobAttempt
+    from app.pipeline.managed_cleanup import cleanup_export_files
+    from tests.integration.test_job_transactions import _job
+
+    with get_session() as db:
+        db.add(RecordingSession(id=1, room_id=1))
+    root = session_clips_dir(1)
+    now = datetime.now(UTC) - timedelta(days=settings.raw_retention_days + 2)
+    monkeypatch.setattr(job_store, "now_iso", lambda: now.isoformat())
+    job = _job(job_type=job_type)
+    job.update(created_at=now.isoformat(), payload={"session_id": 1})
+    if kind == "chronicle":
+        job["payload"].update(revision=1, candidate=None, identity="a" * 64)
+    first = JobAttempt(job_store.register(job)["id"], 1)
+    job_store.claim(first)
+    label = f"{first.job_id}-1"
+    legacy = root / f".{kind}-legacy01" / file
+    interrupted = root / f".{kind}-{label}-staging1" / file
+    unknown = root / f".{kind}-{'f' * 32}-1-staging1" / file
+    between = root / f".{kind}-backup01" / file
+    for path, seconds in ((legacy, 1), (interrupted, 3), (unknown, 1), (between, 10)):
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"media")
+        stamp = now.timestamp() + seconds
+        os.utime(path, (stamp, stamp))
+    now += timedelta(seconds=2)
+    job_store.report(first, 20, "处理中")
+    now += timedelta(seconds=3)
+    if restart:
+        queued = job_store.recover(first)
+    else:
+        job_store.fail(first, "失败")
+        now += timedelta(hours=1)
+        queued = job_store.retry(first.job_id, "alice")
+    assert queued["attempt"] == 2
+    assert cleanup_export_files(None) == 0
+    now = datetime.now(UTC)
+    second = JobAttempt(first.job_id, 2)
+    job_store.claim(second)
+    job_store.fail(second, "结束")
+    assert cleanup_export_files(None) == 2
+    assert not legacy.exists() and not interrupted.exists()
+    assert unknown.is_file() and between.is_file()
+    saved = job_store.get_job(first.job_id)
+    assert saved and saved["attempt"] == 2 and saved["status"] == "failed"
+    assert cleanup_export_files(None) == 0
+
+
 def test_maintenance_reclaims_only_owned_idle_export_scratch(temp_db: None) -> None:
     from app.core.paths import session_clips_dir
     from app.db.entities import RecordingSession

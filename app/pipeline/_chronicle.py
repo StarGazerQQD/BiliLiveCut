@@ -231,7 +231,7 @@ def _encode(
 ) -> tuple[float, int, int]:
     first = sources[view.pieces[0].segment_id]
     width, height = first.width + first.width % 2, first.height + first.height % 2
-    with tempfile.TemporaryDirectory(prefix=".chronicle-", dir=output.parent) as work:
+    with tempfile.TemporaryDirectory(prefix=f".chronicle-{ctx.token.export_id}-", dir=output.parent) as work:
         root = Path(work)
         entries = []
         previous = None

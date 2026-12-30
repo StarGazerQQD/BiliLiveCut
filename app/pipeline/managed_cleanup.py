@@ -40,7 +40,7 @@ from app.db.entities import (
 from app.db.import_records import IMPORT_PREFIX, ImportRecord
 from app.db.session import get_session
 from app.jobs._songs import SONG_ARCHIVE, ArchivedSongExport, SongExport
-from app.jobs.contracts import decode_job
+from app.jobs.contracts import EXPORT_WINDOW_PREFIX, ExportWindow, decode_job
 from app.recording import intents
 from app.recording.session_storage import LOCATION_PREFIX, OWNER_PREFIX, get_locations, session_identity
 from app.recording.writer_ownership import SessionWriter, WriterIdentity
@@ -53,7 +53,7 @@ if TYPE_CHECKING:
     from app.pipeline.render_checkpoint import MediaFacts, RenderCheckpoint
 
 _PREVIEW = re.compile(r"(?:[0-9a-f]{16}_[0-9a-f]{16}\.mp4|[0-9a-f]{32}\.partial\.(?:mp4|jpg))")
-_EXPORT_TEMP = re.compile(r"\.(singing|chronicle)-[a-z0-9_]{8}")
+_EXPORT_TEMP = re.compile(r"\.(singing|chronicle)-(?:([0-9a-f]{32}-[1-9][0-9]*)-)?[a-z0-9_]{8}")
 _CHAPTER_FILE = re.compile(r"part(?:0|[1-9][0-9]*)\.(?:ass|txt|mkv)|parts\.ffconcat")
 _SONG_FILE = re.compile(r"[1-9][0-9]*\.(?:mp4|flac)|collection\.mp4|playlist\.txt")
 
@@ -183,7 +183,7 @@ def _clean_export_folder(
     if not files and max(contents.stat().st_mtime, folder.stat().st_mtime) > cutoff:
         return 0
     if allowed is None:
-        # 临时目录名不含作业编号，所有文件必须能追溯到同一场次的一次导出。
+        # 所有文件必须能追溯到同一场次的同一次执行，不能合并多次尝试的时间范围。
         stamps = [info.st_mtime for info in files.values()] or [folder.stat().st_mtime, contents.stat().st_mtime]
         first, last = min(stamps), max(stamps)
         if not windows or not any(start <= first and last <= end for start, end in windows):
@@ -277,17 +277,31 @@ def cleanup_export_files(maintenance: JobContext | None) -> int:
     """仅回收本库场次目录中可识别且已过期的导出残留。"""
     from app.db.job_store import has_blocking_active_jobs
 
-    windows: dict[tuple[int, str], list[tuple[float, float]]] = {}
+    windows: dict[tuple[int, str, str | None], list[tuple[float, float]]] = {}
+    retried: dict[tuple[str, str, str, int], tuple[int, str]] = {}
+
+    def add_window(window: ExportWindow, *, latest: str) -> None:
+        kind = "singing" if window.job_type == "singing_stream" else "chronicle"
+        created = datetime.fromisoformat(window.created_at)
+        start = datetime.fromisoformat(window.started_at)
+        confirmed = datetime.fromisoformat(window.confirmed_until)
+        end = datetime.fromisoformat(window.ended_at)
+        updated = datetime.fromisoformat(latest)
+        if not all(t.tzinfo is not None for t in (created, start, confirmed, end, updated)):
+            return
+        if not created <= start <= confirmed <= end <= updated or end.timestamp() > cutoff:
+            return
+        label = f"{window.job_id}-{window.attempt}"
+        windows.setdefault((window.session_id, kind, label), []).append((start.timestamp(), end.timestamp()))
+        # 旧版目录无代次编号，只能使用最后一次可确认的执行时间。
+        windows.setdefault((window.session_id, kind, None), []).append((start.timestamp(), confirmed.timestamp()))
 
     def remember(job: JobData) -> None:
-        kind = {"singing_stream": "singing", "chronicle_render": "chronicle"}.get(job["type"])
-        if not kind or not job["started_at"]:
-            return
-        sid = job["payload"]["session_id"]
-        start = datetime.fromisoformat(job["started_at"])
-        end = datetime.fromisoformat(job["finished_at"] or job["updated_at"])
-        if type(sid) is int and start.tzinfo and end.tzinfo and end.timestamp() <= cutoff:
-            windows.setdefault((sid, kind), []).append((start.timestamp(), end.timestamp()))
+        sid = job["payload"].get("session_id")
+        if job["type"] in {"singing_stream", "chronicle_render"} and job["attempt"] > 1 and type(sid) is int:
+            retried[job["id"], job["type"], job["created_at"], sid] = job["attempt"], job["updated_at"]
+        if window := ExportWindow.from_job(job):
+            add_window(window, latest=job["updated_at"])
 
     with media_cleanup_scope() as acquired:
         root = storage_root() / "clips"
@@ -295,13 +309,21 @@ def cleanup_export_files(maintenance: JobContext | None) -> int:
             return 0
         cutoff = time.time() - settings.raw_retention_days * 86400
         with get_session(operation="export_cleanup_jobs") as db:
-            if has_blocking_active_jobs(db, maintenance.token if maintenance else None, on_terminal=remember):
-                return 0
             try:
+                if has_blocking_active_jobs(db, maintenance.token if maintenance else None, on_terminal=remember):
+                    return 0
+                if retried:
+                    query = select(AppSetting).where(AppSetting.key_prefix(EXPORT_WINDOW_PREFIX))
+                    for row in db.exec(query.execution_options(yield_per=128)):
+                        window = ExportWindow.model_validate_json(row.value)
+                        identity = (window.job_id, window.job_type, window.created_at, window.session_id)
+                        current = retried.get(identity)
+                        if current and window.key == row.key and window.attempt < current[0]:
+                            add_window(window, latest=current[1])
                 sessions = _export_sessions(db, root)
                 latest, expired = _replaced_exports(db, cutoff)
             except ValueError:
-                logger.warning("重建来源或歌回成功记录无效，暂缓清理导出文件")
+                logger.warning("重建来源或导出作业记录无效，暂缓清理导出文件")
                 return 0
         removed = 0
         for sid in sessions:
@@ -321,7 +343,12 @@ def cleanup_export_files(maintenance: JobContext | None) -> int:
                         break
                     if match := _EXPORT_TEMP.fullmatch(folder.name):
                         removed += _clean_export_folder(
-                            folder, match[1], cutoff, maintenance, 100 - removed, windows=windows.get((sid, match[1]))
+                            folder,
+                            match[1],
+                            cutoff,
+                            maintenance,
+                            100 - removed,
+                            windows=windows.get((sid, match[1], match[2])),
                         )
                     elif folder.name in obsolete:
                         removed += _clean_export_folder(

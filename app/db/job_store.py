@@ -26,6 +26,7 @@ from app.jobs.contracts import (
     ACTIVE,
     CANDIDATE_JOBS,
     TERMINAL,
+    ExportWindow,
     JobAttempt,
     JobData,
     JobSuperseded,
@@ -125,6 +126,13 @@ def _write(db: Session, job: JobData) -> None:
     if legacy is not None:
         db.delete(legacy)
     db.flush()
+
+
+def _archive_export_window(db: Session, job: JobData) -> None:
+    """与新代次入队共用事务，旧执行的时间不能延长到下一次手动重试。"""
+    interrupted = now_iso() if job["status"] == "running" else None
+    if window := ExportWindow.from_job(job, interrupted_at=interrupted):
+        db.add(AppSetting(key=window.key, value=window.model_dump_json()))
 
 
 def delete_job_record(db: Session, job_id: str | None) -> None:
@@ -632,6 +640,7 @@ def retry(job_id: str, actor: str, *, is_admin: bool = False) -> JobData:
         if not _candidate_matches(db, job):
             raise ValueError(_STALE_CANDIDATE)
         check_flash_conflict(db, job)
+        _archive_export_window(db, job)
         job.update(
             status="queued",
             progress=0,
@@ -683,6 +692,7 @@ def recover(
                     recovered=True,
                 )
         elif job["status"] == "running":
+            _archive_export_window(db, job)
             job.update(
                 status="queued",
                 progress=0,

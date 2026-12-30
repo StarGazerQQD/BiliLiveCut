@@ -343,9 +343,9 @@ def run_singing_export(context: JobContext, payload: dict[str, JsonValue]) -> di
     inputs = _Inputs()
     songs, missing = _detect(media, comments, context, inputs)
     root = session_clips_dir(sid)
-    export_id = f"{context.job_id}-{context.attempt}"
+    export_id = context.token.export_id
     target = _directory(sid, export_id)
-    with tempfile.TemporaryDirectory(prefix=".singing-", dir=root) as work:
+    with tempfile.TemporaryDirectory(prefix=f".singing-{export_id}-", dir=root) as work:
         stage = Path(work) / "tracks"
         stage.mkdir()
         tracks = _export(media, songs, inputs, stage, context)
