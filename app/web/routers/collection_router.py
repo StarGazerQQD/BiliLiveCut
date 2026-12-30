@@ -79,13 +79,15 @@ async def render_collection(
     from app.web.services.background_jobs import web_job_manager
     from app.web.services.review_workflow import review_actor
 
-    if await run_sync(partial(get_topic, topic_id)) is None:
+    topic = await run_sync(partial(get_topic, topic_id))
+    if topic is None:
         raise HTTPException(status_code=404, detail="主题不存在")
     actor, _ = review_actor(request)
     job = await web_job_manager.enqueue(
         "collection_render",
         {
             "topic_id": topic_id,
+            "session_id": topic["session_id"],
             "event_ids": req.event_ids,
             "chapter_titles": req.chapter_titles,
             "include_chapter_cards": req.include_chapter_cards,

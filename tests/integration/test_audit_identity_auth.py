@@ -344,6 +344,27 @@ def test_collection_copy_follows_render_order_and_cards_even_with_wrong_model_ti
     assert len(calls) == 1
 
 
+def test_collection_job_records_topic_session_and_rejects_changed_owner(topic_media: Path) -> None:
+    import asyncio
+
+    from fastapi.testclient import TestClient
+
+    from app.db import job_store
+    from app.pipeline.collection import render_collection
+    from app.web.main import app
+    from tests.integration.test_background_jobs import _wait_for_status
+
+    with TestClient(app) as client:
+        response = client.post("/collection/api/1/render", json={"event_ids": [707]})
+        assert response.status_code == 200
+        job_id = response.json()["job"]["id"]
+        asyncio.run(_wait_for_status(job_id, {"failed"}))
+        job = job_store.get_job(job_id)
+        assert job and job["payload"]["session_id"] == 1
+    with pytest.raises(ValueError, match="所属场次"):
+        render_collection(1, [707, 708], expected_session_id=2)
+
+
 def test_collection_copy_job_persists_chapter_layout_and_accepts_legacy_requests(topic_media: Path) -> None:
     import asyncio
 

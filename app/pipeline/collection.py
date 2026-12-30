@@ -182,6 +182,7 @@ def render_collection(
     chapter_titles: list[str] | None = None,
     include_chapter_cards: bool = True,
     *,
+    expected_session_id: int | None = None,
     progress_callback: Callable[[int, str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
     job_context: JobContext | None = None,
@@ -191,10 +192,13 @@ def render_collection(
         topic = db.get(Topic, topic_id)
         if topic is None:
             raise ValueError(f"主题不存在: id={topic_id}")
+        if expected_session_id is not None and topic.session_id != expected_session_id:
+            raise ValueError("合集所属场次与入队时不一致")
         output = session_clips_dir(topic.session_id) / f"collection_{topic_id}_{uuid4().hex}.mp4"
     if output.exists():
         raise FileExistsError("当前合集输出已存在，拒绝覆盖")
-    with staged_export(output, ".collection-") as (staged, publish):
+    prefix = f".collection-{job_context.token.export_id}-" if job_context is not None else ".collection-"
+    with staged_export(output, prefix) as (staged, publish):
         return _render_collection(
             topic_id,
             event_ids,

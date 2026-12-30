@@ -657,7 +657,7 @@ def test_collection_real_media_publication_checks_cancellation_and_inputs(
     def report(progress: int, message: str) -> None:
         if progress == 90:
             assert not list(clips_dir().glob("session_*/collection_*.mp4"))
-            assert len(list(clips_dir().glob("session_*/.collection-*/result.mp4"))) == 1
+            assert len(list(clips_dir().glob(f"session_*/.collection-{context.token.export_id}-*/result.mp4"))) == 1
             if publication_state == "cancelled":
                 job_store.cancel(context.job_id, "alice")
             elif publication_state == "renamed":

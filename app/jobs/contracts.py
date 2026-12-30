@@ -73,7 +73,7 @@ class ExportWindow(BaseModel, extra="forbid", strict=True):
     """仅保存导出执行时间及归属，不复制请求正文、用户或错误详情。"""
 
     job_id: str
-    job_type: Literal["singing_stream", "chronicle_render"]
+    job_type: Literal["singing_stream", "chronicle_render", "collection_render"]
     created_at: str
     session_id: PositiveInt
     attempt: PositiveInt
@@ -92,7 +92,7 @@ class ExportWindow(BaseModel, extra="forbid", strict=True):
         kind = job["type"]
         start = job["started_at"]
         sid = job["payload"].get("session_id")
-        if kind not in ("singing_stream", "chronicle_render") or not start or type(sid) is not int:
+        if kind not in ("singing_stream", "chronicle_render", "collection_render") or not start or type(sid) is not int:
             return None
         confirmed = job["finished_at"] or job["updated_at"]
         return cls(
@@ -134,6 +134,12 @@ def validate_payload(job_type: str, payload: dict[str, JsonValue]) -> None:
                 if not isinstance(payload[name], str) or len(payload[name]) > length:
                     raise ValueError(f"Web 作业 {job_type} 的 {name} 无效")
                 fields = fields | {name}
+    if job_type == "collection_render" and fields is not None and "session_id" in payload:
+        # 历史作业没有场次证明，仍可读取，但不能据此清理文件。
+        sid = payload["session_id"]
+        if type(sid) is not int or sid <= 0:
+            raise ValueError("合集场次编号无效")
+        fields = fields | {"session_id"}
     if fields is not None and set(payload) != fields:
         raise ValueError(f"Web 作业 {job_type} payload 字段不符合当前格式")
     if job_type == "flash_publish":

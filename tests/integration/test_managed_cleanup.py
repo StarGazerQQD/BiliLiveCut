@@ -97,7 +97,11 @@ def _record_interrupted_export(kind: str) -> None:
 
 @pytest.mark.parametrize(
     ("kind", "job_type", "file"),
-    [("singing", "singing_stream", "tracks/1.flac"), ("chronicle", "chronicle_render", "part0.mkv")],
+    [
+        ("singing", "singing_stream", "tracks/1.flac"),
+        ("chronicle", "chronicle_render", "part0.mkv"),
+        ("collection", "collection_render", "result.mp4"),
+    ],
 )
 @pytest.mark.parametrize("restart", [True, False])
 def test_export_retry_preserves_only_the_previous_attempt_window(
@@ -119,6 +123,8 @@ def test_export_retry_preserves_only_the_previous_attempt_window(
     job.update(created_at=now.isoformat(), payload={"session_id": 1})
     if kind == "chronicle":
         job["payload"].update(revision=1, candidate=None, identity="a" * 64)
+    if kind == "collection":
+        job["payload"].update(topic_id=2, event_ids=[3, 4], chapter_titles=None, include_chapter_cards=True)
     first = JobAttempt(job_store.register(job)["id"], 1)
     job_store.claim(first)
     label = f"{first.job_id}-1"
@@ -146,12 +152,29 @@ def test_export_retry_preserves_only_the_previous_attempt_window(
     second = JobAttempt(first.job_id, 2)
     job_store.claim(second)
     job_store.fail(second, "结束")
-    assert cleanup_export_files(None) == 2
-    assert not legacy.exists() and not interrupted.exists()
+    if kind == "collection":
+        assert cleanup_export_files(None) == 1
+        assert legacy.is_file() and not interrupted.exists()
+    else:
+        assert cleanup_export_files(None) == 2
+        assert not legacy.exists() and not interrupted.exists()
     assert unknown.is_file() and between.is_file()
     saved = job_store.get_job(first.job_id)
     assert saved and saved["attempt"] == 2 and saved["status"] == "failed"
     assert cleanup_export_files(None) == 0
+
+
+def test_legacy_collection_job_cannot_authorize_cleanup_without_session() -> None:
+    from app.jobs.contracts import ExportWindow, validate_job
+    from tests.integration.test_job_transactions import _job
+
+    job = _job(job_type="collection_render")
+    job["payload"] = {"topic_id": 2, "event_ids": [3, 4], "chapter_titles": None, "include_chapter_cards": True}
+    validate_job(job)
+    assert ExportWindow.from_job(job) is None
+    job["payload"]["session_id"] = True
+    with pytest.raises(ValueError, match="场次编号"):
+        validate_job(job)
 
 
 def test_maintenance_reclaims_only_owned_idle_export_scratch(temp_db: None) -> None:
