@@ -37,8 +37,10 @@ from app.analysis.event_enricher import (
     enrichment_matches_source,
     enrichment_source_is_current,
 )
-from app.analysis.event_rule_features import event_rule_features, event_wide_score, normalized_score
+from app.analysis.event_rule_features import event_rule_features, event_wide_score, normalized_score, window_terms
 from app.analysis.highlight import candidate_time_bounds
+from app.analysis.keywords import match_keywords
+from app.analysis.room_config import room_highlight_keywords
 from app.analysis.scoring_config import get_scoring_config
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcription.quality import assess_transcript_quality, transcript_quality_payload
@@ -500,6 +502,7 @@ class _EventContext:
     summary: str | None
     category: str | None
     entities: tuple[str, ...]
+    room_keywords: tuple[str, ...]
     enrichment_source: str | None
     evidence_ids: tuple[str, ...]
     asr_text: str | None
@@ -633,8 +636,10 @@ def _load_event_context(
                 "duration_s": item.duration_s,
             }
         )
+    room_keywords = room_highlight_keywords(room)
     fingerprint_payload = {
         "version": EVENT_CLIP_SCORER_VERSION,
+        "topic_keywords": [*settings.highlight_keywords, *room_keywords],
         "editorial_policy": semantic_review_policy(),
         "editorial_fingerprint": (
             review_execution.get("input_fingerprint") if isinstance(review_execution, Mapping) else None
@@ -702,6 +707,7 @@ def _load_event_context(
         summary=summary,
         category=category,
         entities=entities,
+        room_keywords=room_keywords,
         enrichment_source=enrichment_source,
         evidence_ids=evidence_ids,
         asr_text=event.transcript_text,
@@ -818,8 +824,15 @@ def _candidate_features(
     end_ts: datetime,
     config: ClipScorerConfig,
 ) -> dict[str, object]:
+    trends, text = window_terms(context.evidence_json, start_ts, end_ts)
+    if datetime_epoch(start_ts) <= datetime_epoch(context.event_start) and datetime_epoch(end_ts) >= datetime_epoch(
+        context.event_end
+    ):
+        text = context.asr_text or text
+    _, hits = match_keywords(text, context.room_keywords)
     return {
         "hotspot_event_id": context.event_id,
+        "keyword_hits": list(dict.fromkeys([*hits, *trends, *context.entities])),
         "hotspot_event_key": context.event_key,
         "event_version": context.event_lifecycle_version,
         "clip_scorer_version": EVENT_CLIP_SCORER_VERSION,

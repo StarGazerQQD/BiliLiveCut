@@ -74,6 +74,28 @@ def _words(
     return [(zero + word["start"], zero + word["end"], word["w"]) for word in window.words if word["w"].strip()]
 
 
+def window_terms(evidence_json: str | None, start_ts: datetime, end_ts: datetime) -> tuple[list[str], str]:
+    """仅使用窗口内的热词和有时间依据的转写词。"""
+    start, end = datetime_epoch(start_ts), datetime_epoch(end_ts)
+    try:
+        evidence = json.loads(evidence_json or "{}")
+    except ValueError:
+        return [], ""
+    items = evidence.get("items") if isinstance(evidence, dict) else None
+    trends: list[str] = []
+    words: set[tuple[float, float, str]] = set()
+    for item in items if isinstance(items, list) else ():
+        if not isinstance(item, dict) or (span := _times(item)) is None or span[0] >= end or span[1] <= start:
+            continue
+        detail = item.get("detail")
+        if item.get("type") == "asr" and isinstance(detail, dict) and detail.get("state") != "unavailable":
+            words.update(_words(detail, span, start, end))
+        excerpts = item.get("excerpts")
+        if item.get("type") == "trend" and span[0] >= start and span[1] <= end and isinstance(excerpts, list):
+            trends.extend(t.strip() for t in excerpts if isinstance(t, str) and t.strip())
+    return trends, "".join(word for _, _, word in sorted(words))
+
+
 def event_rule_features(
     signals: Mapping[str, object], evidence_json: str | None, start_ts: datetime, end_ts: datetime
 ) -> dict[str, float]:

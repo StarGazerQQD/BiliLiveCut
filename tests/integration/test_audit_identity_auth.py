@@ -209,6 +209,16 @@ async def test_asr_monitor_responses_and_traceable_errors(temp_db: None, monkeyp
                 assert "private-monitor-failure" not in error.text
 
 
+@pytest.mark.parametrize("features", [{"event": {"entities": ["比赛"]}}, {"keyword_hits": []}])
+def test_historical_event_clusters_without_stored_keywords(topic_media: Path, features: dict[str, object]) -> None:
+    from app.analysis.topic_cluster import cluster_candidates
+
+    with get_session() as db:
+        for cid in (1001, 1002):
+            db.get_one(HighlightCandidate, cid).features_json = json.dumps(features)
+    assert len(cluster_candidates(1)) == 1
+
+
 def test_topic_cluster_links_real_event_ids(topic_media: Path) -> None:
     from app.analysis.topic_cluster import cluster_candidates
 

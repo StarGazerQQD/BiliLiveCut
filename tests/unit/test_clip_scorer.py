@@ -193,6 +193,32 @@ def test_missing_asr_with_strong_multisignal_creates_candidate_draft(temp_db: No
     assert features["representative_danmaku"][0]["text"] == "太精彩了"
 
 
+def test_event_candidate_retains_actual_keyword_and_trend_hits(temp_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "highlight_keywords", ["翻盘", "未出现"])
+    session_id, _ = _seed_session()
+    segment_id = _add_segment(session_id, seq=0, start_s=0, end_s=300)
+    event_id = _add_event(
+        session_id,
+        key="keywords",
+        start_s=100,
+        peak_s=110,
+        end_s=120,
+        heat=0.9,
+        detector_clip=0.9,
+        modalities={"trend": 0.9},
+        transcript="比赛翻盘又翻盘",
+    )
+    with get_session() as db:
+        event = db.get_one(HotspotEvent, event_id)
+        evidence = json.loads(event.evidence_json or "{}")
+        evidence["items"][0]["excerpts"] = ["赛事"]
+        event.evidence_json = json.dumps(evidence)
+    draft = compute_hotspot_clip_draft(event_id, audio_features=_audio(300.0), audio_segment_id=segment_id)
+    assert set(json.loads(draft.features_json)["keyword_hits"]) == {"翻盘", "赛事"}
+
+
 def test_cross_segment_compares_absolute_times_across_timezones(temp_db: None) -> None:
     from app.analysis.clip_scorer import _candidate_features, _load_event_context
 

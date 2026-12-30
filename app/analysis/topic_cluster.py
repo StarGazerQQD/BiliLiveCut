@@ -180,7 +180,24 @@ def _extract_keywords(text: str, max_keywords: int = 8) -> list[str]:
     # 取频率 > 平均的词作为关键词。
     avg = total / len(counter) if counter else 0
     keywords = [k for k, v in counter.most_common(max_keywords * 2) if v > avg]
-    return keywords[:max_keywords]
+    return keywords[:max_keywords] or [key for key, _ in counter.most_common(max_keywords)]
+
+
+def _topic_terms(raw: str | None, text: str) -> list[str]:
+    """兼容缺少关键词的旧事件候选，不回写历史评分。"""
+    try:
+        features = json.loads(raw or "{}")
+    except (ValueError, RecursionError):
+        features = {}
+    if not isinstance(features, dict):
+        features = {}
+    hits = features.get("keyword_hits")
+    if isinstance(hits, list) and (terms := [t for t in hits if isinstance(t, str) and t.strip()]):
+        return terms
+    event = features.get("event")
+    entities = event.get("entities") if isinstance(event, dict) else None
+    names = [t for t in entities if isinstance(t, str) and t.strip()] if isinstance(entities, list) else []
+    return list(dict.fromkeys([*names, *_extract_keywords(text)]))
 
 
 def cluster_candidates(session_id: int) -> list[dict[str, object]]:
@@ -230,18 +247,12 @@ def cluster_candidates(session_id: int) -> list[dict[str, object]]:
     # 收集候选数据。
     items: list[dict] = []
     for c, event, asr_text in candidates:
-        features = {}
-        if c.features_json:
-            try:
-                features = json.loads(c.features_json)
-            except json.JSONDecodeError:
-                pass
         items.append(
             {
                 "id": event.id,
                 "candidate_id": c.id,
                 "asr_text": asr_text,
-                "keywords": features.get("keyword_hits", []),
+                "keywords": _topic_terms(c.features_json, asr_text),
                 "score": c.highlight_score,
                 "start_ts": c.start_ts.isoformat() if c.start_ts else None,
             }
