@@ -168,6 +168,23 @@ def test_representative_statistics_preserve_scores_order_and_frequency(messages:
     ) == reference.representative_danmaku_statistics(messages, _REACTION_WORDS, _HUMOR_WORDS)
 
 
+def test_representative_bulk_detaches_and_counts_nested_and_repeated_patterns() -> None:
+    rows = [f"ßİ\u0345  笑笑笑 {i}" for i in range(192)] + ["ss", "ß", "！！", "反转"]
+    for humor in (["笑", "笑", "笑笑", "反转"], ["笑", "", "笑笑", "反转"]):
+        expected = reference.representative_danmaku_statistics(rows, [], humor)
+        profile = dispatcher.require_native_backend()._profile_detach if dispatcher.get_backend() == "Rust" else None
+        if profile:
+            profile(True)
+        try:
+            assert dispatcher.representative_danmaku_statistics(iter(rows), [], iter(humor)) == expected
+        finally:
+            if profile:
+                assert profile(False) > 0
+        assert dispatcher.representative_danmaku_choices(
+            rows, [], humor, 8
+        ) == reference.representative_danmaku_choices(rows, [], humor, 8)
+
+
 @pytest.mark.parametrize("source", ["messages", "reactions", "humor", "none"])
 def test_representative_statistics_keep_entire_iterators_on_unicode_fallback(source: str) -> None:
     messages = ["开头", "绝妙", "大反转", "绝妙"]

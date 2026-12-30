@@ -5,10 +5,11 @@
 //! - 生僻 Unicode 码点惰性对齐 CPython `isalnum()` / `casefold()` / `lower()` 精确语义
 //! - 孤立代理码点（surrogatepass）无损码点级扫描
 
-use crate::text_match::{decode_surrogatepass_codepoints, pystring_utf8_bytes};
+use crate::text_match::{decode_surrogatepass_codepoints, pystring_utf8_bytes, ACAutomaton};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PySet, PyString};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::{OnceLock, RwLock};
 
@@ -43,18 +44,6 @@ fn rare_alnum_casefold(py: Python<'_>, ch: char) -> PyResult<Option<String>> {
         guard.insert(key, value.clone());
     }
     Ok(value)
-}
-
-#[inline]
-fn is_py_alnum_char(py: Python<'_>, ch: char) -> PyResult<bool> {
-    let cp = ch as u32;
-    if cp < 0x80 {
-        return Ok(ch.is_ascii_alphanumeric());
-    }
-    if is_cjk_ideograph(cp) {
-        return Ok(true);
-    }
-    Ok(rare_alnum_casefold(py, ch)?.is_some())
 }
 
 // 预取本次出现的少见码点，纯数值扫描期间不持有缓存锁，也不调用 Python。
@@ -606,18 +595,6 @@ fn count_danmaku_tokens(text: &str) -> usize {
     tokens
 }
 
-fn casefold_full_string(py: Python<'_>, text: &str) -> PyResult<String> {
-    if text
-        .chars()
-        .all(|c| c.is_ascii() || is_cjk_ideograph(c as u32))
-    {
-        return Ok(text.to_ascii_lowercase());
-    }
-    PyString::new(py, text)
-        .call_method0("casefold")?
-        .extract::<String>()
-}
-
 #[pyfunction]
 pub fn representative_danmaku_statistics<'py>(
     py: Python<'py>,
@@ -769,35 +746,96 @@ fn representative_rows<'py>(
         humor_vec.push(valid.to_owned());
     }
 
-    let mut unique_index: HashMap<String, usize> = HashMap::new();
-    let mut entries: Vec<(String, String, usize, usize)> = Vec::new();
-
+    let mut inputs = Vec::with_capacity(collected_msgs.len());
     for (index, item) in collected_msgs.iter().enumerate() {
         if item.is_none() {
             continue;
         }
-        let py_s = if let Ok(s) = item.extract::<Bound<'py, PyString>>() {
-            if s.len()? == 0 {
-                continue;
-            }
-            s
+        let raw = if let Ok(s) = item.cast::<PyString>() {
+            let Ok(raw) = s.to_str() else {
+                return fallback();
+            };
+            Cow::Borrowed(raw)
         } else if !item.is_truthy()? {
             continue;
         } else {
-            item.str()?
+            let s = item.str()?;
+            let Ok(raw) = s.to_str() else {
+                return fallback();
+            };
+            Cow::Owned(raw.to_owned())
         };
-        let Ok(raw) = py_s.to_str() else {
-            return fallback();
-        };
-        let cleaned = collapse_python_whitespace(raw);
-        if cleaned.is_empty() {
-            continue;
+        inputs.push((index, raw));
+    }
+    let (clean, rare) = crate::profile::detach(py, move || {
+        let mut rare = HashSet::new();
+        let mut clean = Vec::with_capacity(inputs.len());
+        for (index, raw) in inputs {
+            let text = collapse_python_whitespace(&raw);
+            if text.is_empty() || text.chars().count() > 120 {
+                continue;
+            }
+            rare.extend(
+                text.chars()
+                    .filter(|c| !c.is_ascii() && !is_cjk_ideograph(*c as u32)),
+            );
+            clean.push((index, text));
         }
-        let char_len = cleaned.chars().count();
-        if char_len > 120 {
-            continue;
+        (clean, rare)
+    });
+    // 非字母数字也可能折叠成字母（例如组合用希腊下标），不能直接丢弃。
+    let mut properties = HashMap::with_capacity(rare.len());
+    for ch in rare {
+        let s = PyString::new(py, ch.encode_utf8(&mut [0; 4]));
+        properties.insert(
+            ch,
+            (
+                s.call_method0("isalnum")?.extract::<bool>()?,
+                s.call_method0("casefold")?.extract::<String>()?,
+            ),
+        );
+    }
+    let result = crate::profile::detach(py, move || {
+        score_rows(clean, properties, reaction_set, humor_vec)
+    });
+    if let Some(limit) = limit {
+        let choices = crate::profile::detach(py, move || select_rows(result, limit));
+        return Ok(PyList::new(py, choices)?.into_any());
+    }
+    Ok(PyList::new(
+        py,
+        result.into_iter().map(|r| {
+            (
+                r.key,
+                r.text,
+                r.count,
+                r.first_index,
+                r.reaction,
+                r.information,
+                r.humor,
+            )
+        }),
+    )?
+    .into_any())
+}
+
+fn score_rows(
+    clean: Vec<(usize, String)>,
+    properties: HashMap<char, (bool, String)>,
+    reaction_set: HashSet<String>,
+    humor_vec: Vec<String>,
+) -> Vec<Representative> {
+    let mut unique_index: HashMap<String, usize> = HashMap::new();
+    let mut entries: Vec<(String, String, usize, usize)> = Vec::new();
+    for (index, cleaned) in clean {
+        let mut key = String::with_capacity(cleaned.len());
+        for ch in cleaned.chars() {
+            if ch.is_ascii() || is_cjk_ideograph(ch as u32) {
+                key.push(ch.to_ascii_lowercase());
+            } else {
+                key.push_str(&properties[&ch].1);
+            }
         }
-        let key = casefold_full_string(py, &cleaned)?;
         if let Some(&pos) = unique_index.get(&key) {
             entries[pos].2 += 1;
         } else {
@@ -808,6 +846,8 @@ fn representative_rows<'py>(
     }
 
     let mut result = Vec::with_capacity(entries.len());
+    let matcher = ACAutomaton::for_emotions(&humor_vec, entries.len());
+    let mut seen = vec![usize::MAX; humor_vec.len()];
     for (key, text, count, first_index) in entries {
         let normalized = key.replace('？', "?").replace('！', "!");
         let norm_len = normalized.chars().count();
@@ -841,7 +881,10 @@ fn representative_rows<'py>(
         let mut char_counts: HashMap<char, usize> = HashMap::new();
         let mut size = 0usize;
         for ch in text.chars() {
-            if is_cjk_ideograph(ch as u32) || is_py_alnum_char(py, ch)? {
+            if is_cjk_ideograph(ch as u32)
+                || ch.is_ascii_alphanumeric()
+                || properties.get(&ch).is_some_and(|v| v.0)
+            {
                 *char_counts.entry(ch).or_insert(0) += 1;
                 size += 1;
             }
@@ -859,10 +902,17 @@ fn representative_rows<'py>(
                 .clamp(0.0, 1.0);
         }
 
-        let hits = humor_vec
-            .iter()
-            .filter(|tok| text.contains(tok.as_str()))
-            .count();
+        // 同一个模式在一行只计一次，词表中重复出现的模式仍分别计分。
+        let hits = if let Some(ac) = &matcher {
+            ac.matches(text.as_bytes())
+                .filter(|&id| std::mem::replace(&mut seen[id], first_index) != first_index)
+                .count()
+        } else {
+            humor_vec
+                .iter()
+                .filter(|tok| text.contains(tok.as_str()))
+                .count()
+        };
         let humor = if hits > 0 {
             (0.45 + (hits as f64) * 0.15 + information * 0.40).clamp(0.0, 1.0)
         } else {
@@ -878,25 +928,7 @@ fn representative_rows<'py>(
             humor,
         });
     }
-    if let Some(limit) = limit {
-        let choices = crate::profile::detach(py, move || select_rows(result, limit));
-        return Ok(PyList::new(py, choices)?.into_any());
-    }
-    Ok(PyList::new(
-        py,
-        result.into_iter().map(|r| {
-            (
-                r.key,
-                r.text,
-                r.count,
-                r.first_index,
-                r.reaction,
-                r.information,
-                r.humor,
-            )
-        }),
-    )?
-    .into_any())
+    result
 }
 
 // ── ASR 复核文本字符与热词冲突统计核 ──────────────────────────────
