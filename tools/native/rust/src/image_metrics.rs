@@ -118,41 +118,53 @@ pub fn visual_deltas(py: Python<'_>, raw: &[u8]) -> PyResult<Vec<(f64, f64, f64)
     if raw.len() % (3 * N) != 0 {
         return Err(PyValueError::new_err("RGB 帧流不完整"));
     }
-    Ok(crate::profile::detach(py, || {
-        let mut previous: Option<&[u8]> = None;
-        let mut histogram = [0i32; 64];
-        let mut bright = 0i32;
-        let mut rows = Vec::new();
-        for frame in raw.chunks_exact(3 * N) {
+    crate::profile::detach(py, || {
+        const STRIDE: usize = 3 * N;
+        let measure = |i: usize| {
+            let frame = &raw[i * STRIDE..(i + 1) * STRIDE];
             let mut bins = [0i32; 64];
             let mut light = 0i32;
-            let mut movement = 0u64;
-            for (i, px) in frame.chunks_exact(3).enumerate() {
+            for px in frame.chunks_exact(3) {
                 let (r, g, b) = (px[0], px[1], px[2]);
                 bins[((r >> 6) * 16 + (g >> 6) * 4 + (b >> 6)) as usize] += 1;
-                if r >= 215 && g >= 155 && (b <= 105 || (b >= 210 && g >= 210)) {
-                    light += 1;
-                }
-                if let Some(last) = previous {
-                    for c in 0..3 {
-                        movement += px[c].abs_diff(last[3 * i + c]) as u64;
-                    }
-                }
+                light +=
+                    i32::from((r >= 215) & (g >= 155) & ((b <= 105) | ((b >= 210) & (g >= 210))));
             }
-            if previous.is_some() {
-                let distance: u32 = bins.iter().zip(histogram).map(|(x, y)| x.abs_diff(y)).sum();
-                rows.push((
+            // 在独立的连续字节循环中计算运动量，分块边界仍读取原序列的前一帧。
+            let movement = if i == 0 {
+                0
+            } else {
+                frame
+                    .iter()
+                    .zip(&raw[(i - 1) * STRIDE..i * STRIDE])
+                    .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                    .sum::<u64>()
+            };
+            (bins, light, movement)
+        };
+        let frames = raw.len() / STRIDE;
+        let stats: Vec<_> = if let Some(pool) = native_pool(raw.len() >= 256 * 1024)? {
+            pool.install(|| (0..frames).into_par_iter().map(measure).collect())
+        } else {
+            (0..frames).map(measure).collect()
+        };
+        Ok(stats
+            .windows(2)
+            .map(|pair| {
+                let distance: u32 = pair[0]
+                    .0
+                    .iter()
+                    .zip(&pair[1].0)
+                    .map(|(x, y)| x.abs_diff(*y))
+                    .sum();
+                (
                     distance as f64 / (2 * N) as f64,
-                    movement as f64 / (3 * 255 * N) as f64,
-                    light.abs_diff(bright) as f64 / N as f64,
-                ));
-            }
-            previous = Some(frame);
-            histogram = bins;
-            bright = light;
-        }
-        rows
-    }))
+                    pair[1].2 as f64 / (255 * STRIDE) as f64,
+                    pair[1].1.abs_diff(pair[0].1) as f64 / N as f64,
+                )
+            })
+            .collect())
+    })
 }
 
 /// 单帧 8-bit 灰度裸图评分：返回 `(mean_brightness, laplacian_variance)`。
