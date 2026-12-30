@@ -1966,8 +1966,6 @@ def _score_segment_draft(
         has_transcript = transcript is not None
         text = transcript.final_text if transcript else ""
         file_path = segment.file_path
-        room_auto_approve = bool(room.auto_approve) if room else False
-        room_auto_approve_threshold = room.auto_approve_threshold if room else settings.highlight_auto_approve_threshold
         from app.core.settings_store import get_bool
 
         use_dm_sentiment = (
@@ -2103,7 +2101,7 @@ def _score_segment_draft(
 
     # 编辑价值单独判断，低热度不再阻止真实内容进入编辑调用。
     from app.analysis.editorial_contracts import TimeRange
-    from app.analysis.editorial_review import editorial_auto_approvable, editorial_candidate, review_final_bounds
+    from app.analysis.editorial_review import editorial_candidate, review_final_bounds
     from app.analysis.editorial_review_sources import (
         SegmentReviewSnapshot,
         compute_segment_review,
@@ -2202,12 +2200,6 @@ def _score_segment_draft(
     # 6) 审核状态
     if not selected or duplicate:
         initial_status = CandidateStatus.REJECTED
-    elif (
-        room_auto_approve
-        and highlight_score >= room_auto_approve_threshold
-        and editorial_auto_approvable(review_metadata)
-    ):
-        initial_status = CandidateStatus.APPROVED
     else:
         initial_status = CandidateStatus.PENDING
 

@@ -135,12 +135,7 @@ def approve_event_and_task(
             return False
 
         label = _source_label(source, approved_by)
-        human_takeover = (
-            source == "human"
-            and event.review_by == "auto"
-            and task is not None
-            and task.stage in {TaskStatus.APPROVED, TaskStatus.APPROVED_WAITING_RENDER}
-        )
+        human_takeover = source == "human" and event.review_by == "auto"
         if event.review_status not in ReviewStatus.POSITIVE or human_takeover:
             from app.clipping.approved_sources import freeze
 
@@ -212,6 +207,20 @@ def assert_event_approved(event_id: int, db: Session | None = None) -> bool:
     return event is not None and event.review_status in ReviewStatus.POSITIVE
 
 
+def automatic_render_current(db: Session, event: HighlightEvent, candidate: HighlightCandidate) -> bool:
+    """有任务和独立候选出片前均按当前房间策略及审核来源复验。"""
+    recording = db.get(RecordingSession, event.session_id)
+    room = db.get(LiveRoom, recording.room_id) if recording else None
+    return bool(
+        room
+        and room.auto_approve
+        and candidate.highlight_score >= room.auto_approve_threshold
+        and candidate.status != CandidateStatus.REJECTED
+        and event.review_status in ReviewStatus.POSITIVE
+        and automatic_review_is_current(db, event, candidate)
+    )
+
+
 def render_approval_error(db: Session, task: SegmentTask, *, requeue_stale: bool = False) -> str | None:
     """复验机器批准依据，仅允许调度器在批准阶段同步退回人工复核。"""
     from app.pipeline.lease import approved_task_candidate
@@ -222,8 +231,8 @@ def render_approval_error(db: Session, task: SegmentTask, *, requeue_stale: bool
         return str(exc)
     event = db.get(HighlightEvent, task.event_id)
     assert event is not None
-    if event.review_by == "auto" and not automatic_review_is_current(db, event, candidate):
-        reason = "自动批准的编辑判断或来源已失效，需要人工复核"
+    if event.review_by == "auto" and not automatic_render_current(db, event, candidate):
+        reason = "自动批准的房间策略、编辑判断或来源已失效，需要人工复核"
         if requeue_stale and task.stage in {TaskStatus.APPROVED, TaskStatus.APPROVED_WAITING_RENDER}:
             from app.analysis.reanalysis_policy import release_stale_approval
 

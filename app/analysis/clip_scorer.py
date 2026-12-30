@@ -17,7 +17,6 @@ from app.analysis.editorial_contracts import TimeRange
 from app.analysis.editorial_evidence import hotspot_source_segment
 from app.analysis.editorial_review import (
     EditorialReviewDraft,
-    editorial_auto_approvable,
     editorial_candidate,
     review_final_bounds,
     semantic_review_policy,
@@ -353,13 +352,6 @@ def compute_hotspot_clip_draft(
             max_duration_s=cfg.max_duration_s,
             load_clip_input=load_fixed_clip_input,
         )
-    initial_status = CandidateStatus.PENDING
-    if (
-        context.auto_approve
-        and clip_score >= context.auto_approve_threshold
-        and editorial_auto_approvable(review_metadata)
-    ):
-        initial_status = CandidateStatus.APPROVED
     reason = _clip_reason(context, components, clip_score, decision)
     if execution is not None:
         reason = (
@@ -400,7 +392,7 @@ def compute_hotspot_clip_draft(
         dedup_hash=hashlib.sha256(f"hotspot-event-candidate-v1:{context.event_key}".encode()).hexdigest(),
         features_json=json.dumps(features, ensure_ascii=False, allow_nan=False, separators=(",", ":")),
         asr_text=context.asr_text,
-        initial_status=initial_status,
+        initial_status=CandidateStatus.PENDING,
         bundle_fingerprint=context.bundle_fingerprint,
         input_fingerprint=context.input_fingerprint,
     )
@@ -500,8 +492,6 @@ class _EventContext:
     evidence_coverage: float
     threshold: float
     review_threshold: float
-    auto_approve: bool
-    auto_approve_threshold: float
     title: str | None
     summary: str | None
     category: str | None
@@ -705,8 +695,6 @@ def _load_event_context(
         evidence_coverage=_clamp(float(event.evidence_coverage)),
         threshold=threshold,
         review_threshold=review_threshold,
-        auto_approve=bool(room.auto_approve) if room is not None else False,
-        auto_approve_threshold=auto_threshold,
         title=title,
         summary=summary,
         category=category,

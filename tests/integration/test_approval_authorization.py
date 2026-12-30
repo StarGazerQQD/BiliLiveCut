@@ -611,6 +611,58 @@ def test_approval_queue_rechecks_more_than_sqlite_variable_limit(
         assert [t.stage for t in tasks] == [stage for stage in transitions.values() for _ in range(260)]
 
 
+@pytest.mark.parametrize("change", ["disabled", "threshold"])
+def test_room_withdrawal_returns_automatic_render_to_review(
+    temp_db: None, pcm_wav: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    task_id = seed_automatic_task(pcm_wav, monkeypatch, stage=TaskStatus.APPROVED_WAITING_RENDER)
+    with get_session() as db:
+        room = db.exec(select(LiveRoom)).one()
+        assert room.auto_approve
+        if change == "disabled":
+            room.auto_approve = False
+        else:
+            room.auto_approve_threshold = 1.0
+    advance_approved()
+    with get_session() as db:
+        task = db.get_one(SegmentTask, task_id)
+        assert task.stage == TaskStatus.AWAITING_REVIEW
+        assert db.get_one(HighlightEvent, task.event_id).review_status == ReviewStatus.PENDING
+        assert db.get_one(HighlightCandidate, task.candidate_id).status == CandidateStatus.PENDING
+
+
+@pytest.mark.parametrize("detached", [True, False])
+def test_failed_or_secondary_auto_approval_needs_current_source(
+    temp_db: None, pcm_wav: Path, monkeypatch: pytest.MonkeyPatch, detached: bool
+) -> None:
+    from app.analysis.source_history import append_revision
+    from app.clipping.approved_sources import ApprovalHistory, approval_key
+    from app.web.services.candidates import approve_candidate_sync
+
+    task_id = seed_automatic_task(pcm_wav, monkeypatch, stage=TaskStatus.FAILED)
+    with get_session() as db:
+        task = db.get_one(SegmentTask, task_id)
+        event_id, cid = task.event_id, task.candidate_id
+        assert event_id and cid
+        key = approval_key(cid, db.get_one(HighlightCandidate, cid).dedup_hash)
+        before = ApprovalHistory.model_validate_json(db.get_one(AppSetting, key).value)
+        if detached:
+            db.delete(task)
+        transcript = db.exec(select(Transcript)).one()
+        transcript.final_text, transcript.words_json = "人工修订字幕", "[]"
+        assert append_revision(db, transcript, "manual", actor="reviewer")
+    with pytest.raises(RuntimeError, match="人工复核"):
+        approve_candidate_sync(cid, reviewed_by="operator")
+    with get_session() as db:
+        assert db.get_one(HighlightEvent, event_id).review_by == "auto"
+        assert ApprovalHistory.model_validate_json(db.get_one(AppSetting, key).value) == before
+    assert approve_event_and_task(
+        task_id=None if detached else task_id, event_id=event_id, source="human", approved_by="reviewer"
+    )
+    with get_session() as db:
+        assert ApprovalHistory.model_validate_json(db.get_one(AppSetting, key).value) != before
+
+
 def test_manual_render_cannot_relabel_stale_auto_approval_but_human_review_freezes_current_revision(
     temp_db: None, pcm_wav: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
