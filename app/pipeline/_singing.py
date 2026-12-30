@@ -194,7 +194,7 @@ def _song_inputs(sections: list[SourceSection], sources: _Inputs, cancel: Callab
         assert section.segment.id is not None
         path = str(sources.paths[section.segment.id])
         transition = section.end_s if i + 1 < len(sections) else None
-        seconds, w, h, sound = probe_concat_media(path, cancel, transition_s=transition)
+        seconds, w, h, sound = probe_concat_media(path, cancel, transition_s=transition, container_clock=True)
         if not sound or min(seconds, sources.durations[section.segment.id]) + 0.1 < section.end_s:
             raise ValueError("单曲原片音轨或时长不完整")
         if i == 0:
@@ -212,7 +212,7 @@ def _song_inputs(sections: list[SourceSection], sources: _Inputs, cancel: Callab
         )
         bounds = f"start={section.start_s:.6f}:end={section.end_s:.6f}"
         graph.append(
-            f"[{i}:v:0]setpts=PTS-STARTPTS,trim={bounds},setpts=PTS-STARTPTS,"
+            f"[{i}:v:0]trim={bounds},setpts=PTS-{section.start_s:.6f}/TB,"
             f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
             f"setsar=1[v{i}]"
         )

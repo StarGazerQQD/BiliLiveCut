@@ -141,7 +141,7 @@ def _piece(
     offset = p.source_in if source.transport_stream else 0
     font = _font_option("Noto Sans SC")
     vf = [
-        f"setpts=PTS-STARTPTS,fps={FPS},trim=start_frame={offset}:end_frame={offset + frames},setpts=PTS-STARTPTS",
+        f"fps={FPS}:start_time=0,trim=start_frame={offset}:end_frame={offset + frames},setpts=PTS-STARTPTS",
         f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1",
         f"drawtext={font}:text={day}:fontsize={max(10, height // 28)}:"
         "fontcolor=white:x=w-tw-8:y=8:box=1:boxcolor=black@0.6",

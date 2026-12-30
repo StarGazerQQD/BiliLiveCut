@@ -455,7 +455,10 @@ def _wait_for_render(client: TestClient, url: str) -> dict[str, JsonValue]:
         time.sleep(0.15)
 
 
-def test_chronicle_cuts_transport_stream_accurately_and_pads_short_audio(temp_db: None, tmp_path: Path) -> None:
+@pytest.mark.parametrize("delay", [0.0, 0.5])
+def test_chronicle_cuts_transport_stream_accurately_and_pads_short_audio(
+    temp_db: None, tmp_path: Path, delay: float
+) -> None:
     from app.analysis.audio import analyze_audio
     from app.web.main import app
 
@@ -482,6 +485,10 @@ def test_chronicle_cuts_transport_stream_accurately_and_pads_short_audio(temp_db
                 "lavfi",
                 "-i",
                 "sine=d=1.4:r=48000",
+                "-vf",
+                f"trim=start={delay}",
+                "-fps_mode",
+                "passthrough",
                 "-c:v",
                 "libx264",
                 "-g",
