@@ -132,21 +132,24 @@ def test_analysis_lookahead_waits_for_following_transcript(temp_db: None) -> Non
 
 
 @pytest.mark.parametrize(
-    ("automatic", "following_task", "expected"),
+    ("automatic", "following_stage", "expected"),
     [
-        (False, False, TaskStatus.QUEUED_FOR_ANALYSIS),
-        (False, True, TaskStatus.TRANSCRIBED),
-        (True, False, TaskStatus.TRANSCRIBED),
+        (False, None, TaskStatus.QUEUED_FOR_ANALYSIS),
+        (False, TaskStatus.RECORDED, TaskStatus.QUEUED_FOR_ANALYSIS),
+        (False, TaskStatus.QUEUED_FOR_TRANS, TaskStatus.TRANSCRIBED),
+        (True, None, TaskStatus.TRANSCRIBED),
+        (True, TaskStatus.RECORDED, TaskStatus.TRANSCRIBED),
     ],
 )
 def test_explicit_analysis_stops_waiting_only_after_stop_without_future_transcription(
-    temp_db: None, automatic: bool, following_task: bool, expected: str
+    temp_db: None, automatic: bool, following_stage: str | None, expected: str
 ) -> None:
     from datetime import UTC, datetime, timedelta
 
     from app.db.entities import LiveRoom, RawSegment, RecordingSession, SegmentTask, SessionStatus, Transcript
     from app.db.session import get_session
-    from app.pipeline.scheduler import advance_transcribed
+    from app.pipeline.scheduler import advance_recorded, advance_transcribed
+    from app.pipeline.stale_recovery import recover_orphans
 
     start = datetime(2026, 8, 6, tzinfo=UTC)
     with get_session() as db:
@@ -179,18 +182,23 @@ def test_explicit_analysis_stops_waiting_only_after_stop_without_future_transcri
                 db.add(task)
                 db.flush()
                 task_id = task.id
-            elif following_task:
-                db.add(SegmentTask(segment_id=part.id, session_id=sid, stage=TaskStatus.QUEUED_FOR_TRANS))
+            elif following_stage == TaskStatus.QUEUED_FOR_TRANS:
+                db.add(SegmentTask(segment_id=part.id, session_id=sid, stage=following_stage))
+    if following_stage == TaskStatus.RECORDED:
+        recover_orphans()
     advance_transcribed()
     with get_session() as db:
         assert db.get_one(SegmentTask, task_id).stage == TaskStatus.TRANSCRIBED
         session = db.get_one(RecordingSession, sid)
         session.status = SessionStatus.STOPPED
         session.ended_at = start + timedelta(seconds=20)
+    if not automatic:
+        advance_recorded()
     advance_transcribed()
     with get_session() as db:
         assert db.get_one(SegmentTask, task_id).stage == expected
-        assert len(db.exec(select(SegmentTask)).all()) == 1 + int(following_task)
+        others = db.exec(select(SegmentTask.stage).where(SegmentTask.id != task_id)).all()
+        assert others == ([] if following_stage is None else [following_stage])
 
 
 def test_analysis_lookahead_releases_final_segment_after_session_stop(temp_db: None) -> None:

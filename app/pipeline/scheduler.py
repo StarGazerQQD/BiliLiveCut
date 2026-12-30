@@ -202,8 +202,8 @@ def _analysis_lookahead_ready(db: Session, task: SegmentTask, *, manual_only: bo
         if transcript is not None:
             return True
         following_task = db.exec(select(SegmentTask).where(SegmentTask.segment_id == following.id)).first()
-        if following_task is None:
-            # 手动请求之后才录到的相邻分段，纯录制结束后不会自动创建转写任务。
+        if following_task is None or following_task.stage == TaskStatus.RECORDED:
+            # 旧场次恢复可能补建仅登记的任务，关闭自动分析时该任务不会进入转写队列。
             if not manual_only or session.ended_at is None:
                 return False
             return session.status in {
