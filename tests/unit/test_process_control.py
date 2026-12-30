@@ -15,6 +15,31 @@ import pytest
 from app.core.process_control import ProcessCancelledError, ProcessShutdownError, run_cancellable
 
 
+def test_expired_shutdown_allows_pipe_reader_to_report_eof_but_still_bounds_wait() -> None:
+    from concurrent.futures import Future
+    from threading import Timer
+
+    from app.core.process_control import _WindowsPipes
+    from app.core.supervisor import shutdown_scope
+
+    pipes = _WindowsPipes()
+    read_fd, write_fd = os.pipe()
+    with ThreadPoolExecutor(max_workers=1) as pool, shutdown_scope(0):
+        result: Future[str | bytes] = Future()
+        pipes.readers["stdout"] = result
+        pool.submit(pipes._read, os.fdopen(read_fd, "rb"), result)
+        os.write(write_fd, b"final")
+        closer = Timer(0.02, os.close, args=(write_fd,))
+        closer.start()
+        try:
+            assert pipes.output() == (b"final", None)
+        finally:
+            closer.join()
+        pipes.readers["stderr"] = Future()
+        with pytest.raises(TimeoutError, match="等待输出管道关闭超时"):
+            pipes.wait_closed()
+
+
 def test_run_cancellable_returns_completed_process() -> None:
     """正常命令返回标准 CompletedProcess。"""
     result = run_cancellable(
