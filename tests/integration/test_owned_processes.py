@@ -18,6 +18,22 @@ import pytest
 from app.core.process_spawn import spawn_owned, spawn_owned_async, terminate_owned_async, wait_process_exit
 
 
+def test_drain_exited_child_after_shutdown_budget_expires() -> None:
+    from app.core.process_control import terminate_owned_process
+    from app.core.supervisor import shutdown_scope
+
+    process, tree = spawn_owned(
+        [sys.executable, "-c", "print('done', end='')"], stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    try:
+        process.wait(timeout=10)
+        with shutdown_scope(0):
+            assert terminate_owned_process(process, tree) == (b"done", b"")
+    finally:
+        tree.terminate()
+        process.wait(timeout=5)
+
+
 def assert_stopped(processes: list[psutil.Process]) -> None:
     deadline = time.monotonic() + 5
     while True:
