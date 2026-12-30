@@ -93,6 +93,24 @@ def test_ambiguous_profiles_and_bounded_anonymous_clusters() -> None:
     assert groups.identify({"99": 1.0}) is None
 
 
+def test_dense_profiles_preserve_role_maximum_thresholds_and_guest_snapshot() -> None:
+    basis = np.eye(192, dtype=np.float32)
+    groups = SpeakerClusters([("host", basis[0]), ("host", basis[1]), ("game_audio", basis[2])])
+    assert groups.identify(basis[1]) == "host"
+    assert groups.identify(basis[1] + basis[0]) == "host"
+    assert groups.identify(basis[1] + basis[2]) is None
+    for score, expected in ((0.550001, "host"), (0.549999, None), (0.380001, None), (0.379999, "guest_1")):
+        sample = basis[0] * score + basis[3] * np.sqrt(1 - score**2)
+        assert groups.identify(sample.astype(np.float32)) == expected
+    guest = basis[4].copy()
+    assert groups.identify(guest) == "guest_2"
+    guest[:] = 0
+    assert groups.identify(basis[4]) == "guest_2"
+    for invalid in (basis[0, 1:], basis[0:1], np.full(192, np.nan, dtype=np.float32)):
+        with pytest.raises(ValueError, match="声纹"):
+            groups.identify(invalid)
+
+
 def test_speaker_assets_missing_and_room_scoped_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BLC_MODELS_DIR", str(tmp_path))
     result = ASRTranscriptResult("文字")

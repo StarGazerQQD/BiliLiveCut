@@ -9,21 +9,20 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from loguru import logger
+from numpy.typing import NDArray
 
-from app.accelerators.dispatcher import fast_cosine_similarity
 from app.analysis.transcription.onnx_runtime import create_governed_onnx_session, governed_onnx_threads
 from app.analysis.transcription.vad import read_pcm, speech_spans
 from app.core.cancellation import OperationCancelledError, check_cancellation
 from app.models.optional_assets import SPEAKER_DEPS, SPEAKER_REVISION, speaker_directory, stamp, verify_speakers
 
-Vector = dict[str, float]
+Vector = NDArray[np.float32] | dict[str, float]
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
     import onnxruntime as ort
-    from numpy.typing import NDArray
 
     from app.analysis.transcription.audio_normalization import NormalizedAudioBuffer
     from app.analysis.transcription.models import ASRTranscriptResult
@@ -122,7 +121,9 @@ def _embedding(model: ort.InferenceSession, samples: NDArray[np.float32]) -> Vec
     norm = float(np.linalg.norm(vector))
     if vector.size != 192 or not np.isfinite(norm) or norm <= 1e-8:
         raise ValueError("CAM++ 输出无效")
-    return {str(i): float(x) for i, x in enumerate(vector / norm)}
+    result = np.asarray(vector / norm, dtype=np.float32)
+    result.flags.writeable = False
+    return result
 
 
 def _voices(model: ort.InferenceSession, audio: NDArray[np.float32]) -> list[tuple[int, int, Vector]]:
@@ -134,20 +135,42 @@ def _voices(model: ort.InferenceSession, audio: NDArray[np.float32]) -> list[tup
     ]
 
 
+def _unit_voice(voice: Vector) -> NDArray[np.float64]:
+    """旧接口的数字键按 CAM++ 维度还原。双精度归一化保留余弦阈值判定。"""
+    if isinstance(voice, dict):
+        dense = np.zeros(192, dtype=np.float64)
+        for key, value in voice.items():
+            index = int(key)
+            if not 0 <= index < 192 or key != str(index):
+                raise ValueError("CAM++ 声纹维度无效")
+            dense[index] = value
+    else:
+        dense = np.asarray(voice, dtype=np.float64)
+    if dense.shape != (192,) or not np.isfinite(dense).all():
+        raise ValueError("CAM++ 声纹无效")
+    peak = np.max(np.abs(dense))
+    if peak > 1e140 or 0 < peak < 1e-140:
+        dense = dense / peak
+    return dense / np.linalg.norm(dense) if peak else dense
+
+
 class SpeakerClusters:
     """每次解码单独聚类，已知角色只接受明确提供的参考，匿名簇不跨段学习。"""
 
     def __init__(self, references: list[tuple[str, Vector]]) -> None:
-        self.references = references
-        self.guests: list[Vector] = []
+        self._roles = [role for role, _ in references]
+        self._voices = np.empty((len(references) + _MAX_GUESTS, 192), dtype=np.float64)
+        for i, (_, ref) in enumerate(references):
+            self._voices[i] = _unit_voice(ref)
+        self._guests = 0
 
     def identify(self, voice: Vector) -> str | None:
         """只有足够相似且没有其他近似角色时才标注身份。"""
         scores: dict[str, float] = {}
-        for role, ref in self.references:
-            scores[role] = max(scores.get(role, -1.0), fast_cosine_similarity(voice, ref))
-        for i, ref in enumerate(self.guests, 1):
-            scores[f"guest_{i}"] = fast_cosine_similarity(voice, ref)
+        sample = _unit_voice(voice)
+        similarities = self._voices[: len(self._roles)] @ sample
+        for role, similarity in zip(self._roles, similarities.tolist(), strict=True):
+            scores[role] = max(scores.get(role, -1.0), min(similarity, 1.0))
         if scores:
             ranked = sorted(scores, key=scores.__getitem__, reverse=True)
             score = scores[ranked[0]]
@@ -157,10 +180,13 @@ class SpeakerClusters:
                 return ranked[0]
             if score >= 0.38:
                 return None
-        if len(self.guests) >= _MAX_GUESTS:
+        if self._guests >= _MAX_GUESTS:
             return None
-        self.guests.append(voice)
-        return f"guest_{len(self.guests)}"
+        self._voices[len(self._roles)] = sample
+        self._guests += 1
+        role = f"guest_{self._guests}"
+        self._roles.append(role)
+        return role
 
 
 def supply_speakers(
