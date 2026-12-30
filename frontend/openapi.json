@@ -1118,6 +1118,7 @@
             "items": {
               "$ref": "#/components/schemas/Chapter"
             },
+            "maxItems": 4096,
             "title": "Chapters",
             "type": "array"
           },
@@ -5664,6 +5665,7 @@
             "items": {
               "$ref": "#/components/schemas/LLMProviderIn"
             },
+            "maxItems": 50,
             "title": "Providers",
             "type": "array"
           }
@@ -7516,6 +7518,31 @@
         "title": "NarrativeDraft",
         "type": "object"
       },
+      "NarrativeEdit": {
+        "additionalProperties": false,
+        "description": "限制单次编辑与预览，已保存的长草稿仍使用原有格式读取。",
+        "properties": {
+          "ranges": {
+            "items": {
+              "$ref": "#/components/schemas/CutRange"
+            },
+            "maxItems": 200,
+            "title": "Ranges",
+            "type": "array"
+          },
+          "revision": {
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "ranges"
+        ],
+        "title": "NarrativeEdit",
+        "type": "object"
+      },
       "NarrativeView": {
         "description": "当前多段草稿和解析后的可播放区间。",
         "properties": {
@@ -8559,6 +8586,7 @@
                 "items": {
                   "type": "string"
                 },
+                "maxItems": 256,
                 "type": "array"
               },
               {
@@ -8571,6 +8599,7 @@
             "items": {
               "type": "integer"
             },
+            "maxItems": 256,
             "title": "Event Ids",
             "type": "array"
           },
@@ -8596,6 +8625,7 @@
                 "additionalProperties": {
                   "type": "string"
                 },
+                "maxProperties": 256,
                 "type": "object"
               },
               {
@@ -8608,6 +8638,7 @@
             "items": {
               "type": "integer"
             },
+            "maxItems": 256,
             "title": "Event Ids",
             "type": "array"
           }
@@ -8626,6 +8657,7 @@
             "items": {
               "type": "integer"
             },
+            "maxItems": 256,
             "title": "Event Ids",
             "type": "array"
           }
@@ -11656,6 +11688,8 @@
             "items": {
               "type": "integer"
             },
+            "maxItems": 256,
+            "minItems": 1,
             "title": "Event Ids",
             "type": "array"
           }
@@ -17603,7 +17637,7 @@
     },
     "/api/recording-imports": {
       "get": {
-        "description": "返回本地来源、上传状态和预处理状态。",
+        "description": "在同一快照内按可见清单批量读取作业和分析状态。",
         "operationId": "get_imports_api_recording_imports_get",
         "responses": {
           "200": {
@@ -19614,7 +19648,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/NarrativeDraft"
+                "$ref": "#/components/schemas/NarrativeEdit"
               }
             }
           },
@@ -19681,7 +19715,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/NarrativeDraft"
+                "$ref": "#/components/schemas/NarrativeEdit"
               }
             }
           },

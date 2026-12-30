@@ -326,10 +326,20 @@ function Editor({
               onChange={(e) => setRight(e.target.value)}
             />
           </label>
-          <Button variant="outline" onClick={add}>
+          <Button
+            variant="outline"
+            disabled={displayed.length >= 200}
+            onClick={add}
+          >
             加入草稿
           </Button>
         </div>
+        {displayed.length >= 200 && (
+          <p role="status">
+            每份草稿最多可提交 200 个选段。已有 {displayed.length}{" "}
+            个，可移除选段后继续编辑。
+          </p>
+        )}
         <ol className="space-y-2">
           {displayed.map((row, i) => (
             <li
@@ -430,14 +440,14 @@ function Editor({
       )}
       <div className="flex flex-wrap gap-2">
         <Button
-          disabled={busy || !draft || conflict}
+          disabled={busy || !draft || conflict || displayed.length > 200}
           onClick={() => void submit("save")}
         >
           保存多段草稿
         </Button>
         <Button
           variant="outline"
-          disabled={busy || !displayed.length}
+          disabled={busy || !displayed.length || displayed.length > 200}
           onClick={() => void submit("preview")}
         >
           预览顺序

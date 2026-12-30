@@ -6,7 +6,7 @@ from functools import partial
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.execution import run_sync
 from app.jobs._songs import SongExport
@@ -47,14 +47,7 @@ class SplitTopicRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    event_ids: list[int]
-
-    @field_validator("event_ids")
-    @classmethod
-    def _non_empty_ids(cls, v):
-        if not v:
-            raise ValueError("event_ids empty")
-        return v
+    event_ids: list[int] = Field(min_length=1, max_length=256)
 
 
 class ReorderTopicRequest(BaseModel):
@@ -62,7 +55,7 @@ class ReorderTopicRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    event_ids: list[int]
+    event_ids: list[int] = Field(max_length=256)
 
 
 router = APIRouter()

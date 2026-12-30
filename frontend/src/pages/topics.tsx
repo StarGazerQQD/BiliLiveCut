@@ -174,6 +174,7 @@ function CollectionEditor({ id }: { id: string }) {
     if (copyJob.result != null) setCopy(copyJob.result);
   }, [copyJob.result]);
   const events = draft.value ?? rows(query.data?.events);
+  const oversized = events.length > 256;
   const membershipLocked = draft.dirty || action.isPending;
   const eventId = (entry: Row) => number(entry.id || entry.event_id);
   const chapterTitle = (entry: Row) =>
@@ -222,7 +223,7 @@ function CollectionEditor({ id }: { id: string }) {
             <Link to="/topics">返回主题</Link>
           </Button>
           <Button
-            disabled={!draft.dirty || action.isPending}
+            disabled={!draft.dirty || action.isPending || oversized}
             onClick={() => void save().catch(() => {})}
           >
             保存顺序与章节
@@ -231,6 +232,12 @@ function CollectionEditor({ id }: { id: string }) {
       }
     >
       <QueryState query={query}>
+        {oversized && (
+          <p role="status">
+            当前合集有 {events.length} 个事件。请每次选择最多 256
+            个事件拆分为新主题，再排序、生成文案或渲染。
+          </p>
+        )}
         <div className="flex flex-wrap items-center gap-3">
           <span className="mr-auto text-sm text-muted-foreground">
             {sessionSource(obj(obj(query.data?.topic).source))} · 共{" "}
@@ -249,7 +256,9 @@ function CollectionEditor({ id }: { id: string }) {
           <ConfirmButton
             title="渲染当前合集？"
             description="将先保存当前章节与顺序，再提交后台渲染任务。"
-            disabled={!events.length || action.isPending || renderJob.busy}
+            disabled={
+              oversized || !events.length || action.isPending || renderJob.busy
+            }
             onConfirm={async () => {
               await save();
               await renderJob.submit(layout);
@@ -259,7 +268,7 @@ function CollectionEditor({ id }: { id: string }) {
           </ConfirmButton>
           <Button
             variant="outline"
-            disabled={action.isPending || copyJob.busy}
+            disabled={oversized || action.isPending || copyJob.busy}
             onClick={() => void copyJob.submit(layout).catch(() => {})}
           >
             {copyJob.busy ? "正在生成文案…" : "生成合集文案"}
@@ -278,7 +287,7 @@ function CollectionEditor({ id }: { id: string }) {
         {selected.length > 0 && (
           <ConfirmButton
             title="拆分选中的事件？"
-            disabled={membershipLocked}
+            disabled={membershipLocked || selected.length > 256}
             description="这些事件将从当前主题提取到新主题。"
             onConfirm={async () => {
               await action.mutateAsync({
@@ -324,7 +333,7 @@ function CollectionEditor({ id }: { id: string }) {
                     variant="ghost"
                     size="icon"
                     aria-label="向上移动"
-                    disabled={action.isPending || index === 0}
+                    disabled={oversized || action.isPending || index === 0}
                     onClick={() => move(index, -1)}
                   >
                     <ArrowUp className="size-4" />
@@ -333,7 +342,11 @@ function CollectionEditor({ id }: { id: string }) {
                     variant="ghost"
                     size="icon"
                     aria-label="向下移动"
-                    disabled={action.isPending || index === events.length - 1}
+                    disabled={
+                      oversized ||
+                      action.isPending ||
+                      index === events.length - 1
+                    }
                     onClick={() => move(index, 1)}
                   >
                     <ArrowDown className="size-4" />
@@ -345,7 +358,7 @@ function CollectionEditor({ id }: { id: string }) {
                     label: "章节标题",
                   }}
                   value={entry.chapter_title || ""}
-                  disabled={action.isPending}
+                  disabled={oversized || action.isPending}
                   onChange={(next) =>
                     draft.update(
                       events.map((event, i) =>

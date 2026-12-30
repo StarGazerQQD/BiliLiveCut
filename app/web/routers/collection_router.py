@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import partial
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.execution import run_sync
 from app.web.contracts import (
@@ -22,8 +22,8 @@ class ReorderEventsRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    event_ids: list[int]
-    chapter_titles: dict[str, str] | None = None
+    event_ids: list[int] = Field(max_length=256)
+    chapter_titles: dict[str, str] | None = Field(default=None, max_length=256)
 
 
 class RenderCollectionRequest(BaseModel):
@@ -31,8 +31,8 @@ class RenderCollectionRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    event_ids: list[int]
-    chapter_titles: list[str] | None = None
+    event_ids: list[int] = Field(max_length=256)
+    chapter_titles: list[str] | None = Field(default=None, max_length=256)
     include_chapter_cards: bool = True
 
 
@@ -104,8 +104,11 @@ async def generate_copywriter(topic_id: int, request: Request, req: RenderCollec
     from app.web.services.background_jobs import web_job_manager
     from app.web.services.review_workflow import review_actor
 
-    if await run_sync(partial(get_topic, topic_id)) is None:
+    topic = await run_sync(partial(get_topic, topic_id))
+    if topic is None:
         raise HTTPException(status_code=404, detail="主题不存在")
+    if req is None and topic["event_count"] > 256:
+        raise HTTPException(422, "单次合集文案最多包含 256 个事件，请先拆分主题")
     actor, _ = review_actor(request)
     job = await web_job_manager.enqueue(
         "collection_copywriter",

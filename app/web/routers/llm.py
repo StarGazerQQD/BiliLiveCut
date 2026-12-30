@@ -6,7 +6,7 @@ from functools import partial
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.core.configuration import ConfigurationConflict
 from app.core.execution import run_sync
@@ -41,7 +41,8 @@ class LLMProvidersRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    providers: list[LLMProviderIn]
+    # 旧接口的每个连接会展开为五条路由，另为热点和远程转写预留两条。
+    providers: list[LLMProviderIn] = Field(max_length=50)
 
 
 router = APIRouter()

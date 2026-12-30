@@ -1264,7 +1264,7 @@ export interface paths {
         };
         /**
          * Get Imports
-         * @description 返回本地来源、上传状态和预处理状态。
+         * @description 在同一快照内按可见清单批量读取作业和分析状态。
          */
         get: operations["get_imports_api_recording_imports_get"];
         put?: never;
@@ -6382,6 +6382,16 @@ export interface components {
          * @description 保存的多段草稿使用原始场次身份，并保留用户选择的次序。
          */
         NarrativeDraft: {
+            /** Ranges */
+            ranges: components["schemas"]["CutRange"][];
+            /** Revision */
+            revision: number;
+        };
+        /**
+         * NarrativeEdit
+         * @description 限制单次编辑与预览，已保存的长草稿仍使用原有格式读取。
+         */
+        NarrativeEdit: {
             /** Ranges */
             ranges: components["schemas"]["CutRange"][];
             /** Revision */
@@ -12178,7 +12188,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["NarrativeDraft"];
+                "application/json": components["schemas"]["NarrativeEdit"];
             };
         };
         responses: {
@@ -12215,7 +12225,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["NarrativeDraft"];
+                "application/json": components["schemas"]["NarrativeEdit"];
             };
         };
         responses: {

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session, select
 
 from app.analysis.chapter_contracts import CHAPTERS, Chapter, ChapterEdition
@@ -28,7 +28,7 @@ class ChapterEdit(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     expected: str
-    chapters: list[Chapter]
+    chapters: list[Chapter] = Field(max_length=4096)
 
 
 def _intervals(media: SessionMedia) -> list[tuple[float, float]]:
