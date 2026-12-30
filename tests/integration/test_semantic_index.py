@@ -62,6 +62,29 @@ def test_trigger_loss_requires_fresh_epoch(temp_db: None) -> None:
     assert ensure_epoch() != initial
 
 
+def test_changed_tracking_definition_rebuilds_and_rotates_both_epochs(temp_db: None) -> None:
+    from app.db.search_epochs import lexical_revision
+
+    initial = ensure_epoch()
+    with get_session() as db:
+        before = lexical_revision(db)
+        conn = db.connection()
+        conn.exec_driver_sql("DROP TRIGGER blc_search_v1_app_settings_insert")
+        conn.exec_driver_sql(
+            "CREATE TRIGGER blc_search_v1_app_settings_insert AFTER INSERT ON app_settings BEGIN SELECT 1; END"
+        )
+        assert epoch(db) is None
+    fixed = ensure_epoch()
+    assert initial.library == fixed.library and initial.revision != fixed.revision
+    assert ensure_epoch() == fixed
+    with get_session() as db:
+        assert lexical_revision(db) != before
+        create_entry(
+            db, Scope(kind="global", key="global"), Statement(topic="星空", body="月亮"), [], actor="local-admin"
+        )
+    assert ensure_epoch() != fixed
+
+
 def test_cancel_tracking_install_rolls_back_and_restores_timeout(temp_db: None) -> None:
     from app.core.cancellation import OperationCancelledError, cancellation_scope
 

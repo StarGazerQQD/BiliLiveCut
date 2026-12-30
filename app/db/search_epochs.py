@@ -158,11 +158,12 @@ def ensure_epoch() -> Epoch:
             return current
         installed = _installed(db)
         for name, statement in _EXPECTED.items():
+            if installed.get(name) == statement:
+                continue
             if name in installed:
-                if installed[name] != statement:
-                    raise ValueError("派生索引变更记录器定义不匹配")
-            else:
-                conn.exec_driver_sql(statement)
+                # 名称仅来自程序定义的触发器清单，替换与水位更新共用同一事务。
+                conn.exec_driver_sql(f'DROP TRIGGER main."{name}"')
+            conn.exec_driver_sql(statement)
         conn.exec_driver_sql(
             "INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
