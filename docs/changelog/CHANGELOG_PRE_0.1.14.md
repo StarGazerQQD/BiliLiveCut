@@ -301,4 +301,4 @@ Portable 代码重构为 `src/blc_portable/` 模块化结构，并构建独立�
 
 ---
 
-历史版本归档见 [docs/changelog/CHANGELOG_INDEX.md](docs/changelog/CHANGELOG_INDEX.md)。
+历史版本归档见 [docs/changelog/CHANGELOG_INDEX.md](CHANGELOG_INDEX.md)。

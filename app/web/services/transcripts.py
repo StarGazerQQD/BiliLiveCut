@@ -457,7 +457,9 @@ def _probe_stream_start_times(source: Path) -> tuple[float | None, float | None]
         str(source),
     ]
     try:
-        result = subprocess.run(command, capture_output=True, check=True, text=True, timeout=30)
+        result = subprocess.run(
+            command, capture_output=True, check=True, text=True, encoding="utf-8", errors="replace", timeout=30
+        )
         streams = json.loads(result.stdout).get("streams", [])
     except subprocess.TimeoutExpired as exc:
         raise TranscriptMediaError("ffprobe 探测原片超时") from exc

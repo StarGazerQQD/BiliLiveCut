@@ -82,5 +82,5 @@
 
 ---
 
-历史版本归档见 [docs/changelog/CHANGELOG_INDEX.md](docs/changelog/CHANGELOG_INDEX.md)。
+历史版本归档见 [docs/changelog/CHANGELOG_INDEX.md](CHANGELOG_INDEX.md)。
 
