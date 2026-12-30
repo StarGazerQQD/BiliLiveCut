@@ -450,19 +450,33 @@ pub fn archive_receipts(
 
 type Comment = (f64, String, Option<String>);
 
+enum CommentTime {
+    Number(f64),
+    Text(String),
+}
+
+impl CommentTime {
+    fn seconds(&self) -> Option<f64> {
+        match self {
+            Self::Number(value) => Some(*value),
+            Self::Text(value) => clock_seconds(value),
+        }
+        .filter(|value| value.is_finite())
+    }
+}
+
 // 仅换算格式解析器交付的常规时间值。非 ASCII、超大时数和特殊写法留给原校验器。
-fn comment_seconds(value: &Bound<'_, PyAny>) -> PyResult<Option<f64>> {
+fn comment_time(value: &Bound<'_, PyAny>) -> PyResult<Option<CommentTime>> {
     use pyo3::types::{PyBool, PyFloat, PyInt};
     if value.is_instance_of::<PyFloat>()
         || (value.is_instance_of::<PyInt>() && !value.is_instance_of::<PyBool>())
     {
-        return Ok(Some(value.extract()?));
+        return Ok(Some(CommentTime::Number(value.extract()?)));
     }
     if !value.is_instance_of::<PyString>() {
         return Ok(None);
     }
-    let text = value.extract::<String>()?;
-    Ok(clock_seconds(&text))
+    Ok(Some(CommentTime::Text(value.extract()?)))
 }
 
 fn clock_seconds(text: &str) -> Option<f64> {
@@ -512,18 +526,30 @@ pub fn normalize_comment_rows(
     duration: f64,
     offset: f64,
 ) -> PyResult<(Vec<Comment>, usize, usize, Vec<(usize, usize)>)> {
+    let (events, empty, outside, pending, _) =
+        normalize_comment_indexed(py, rows, duration, offset)?;
+    Ok((events, empty, outside, pending))
+}
+
+/// 返回过滤前行号，付费数据可以与普通弹幕在同一批次内处理。
+#[pyfunction]
+pub fn normalize_comment_indexed(
+    py: Python<'_>,
+    rows: &Bound<'_, PyList>,
+    duration: f64,
+    offset: f64,
+) -> PyResult<(Vec<Comment>, usize, usize, Vec<(usize, usize)>, Vec<usize>)> {
     let mut inputs = Vec::with_capacity(rows.len());
     for row in rows.iter() {
-        let Some(point) = comment_seconds(&row.get_item(0)?)? else {
+        let Some(point) = comment_time(&row.get_item(0)?)? else {
             inputs.push(None);
             continue;
         };
         let end = row.get_item(1)?;
+        let end_time = comment_time(&end)?;
         let text = row.get_item(2)?;
         let user = row.get_item(3)?;
-        if !point.is_finite()
-            || (!end.is_none()
-                && !comment_seconds(&end)?.is_some_and(|v| v.is_finite() && v >= point))
+        if (!end.is_none() && end_time.is_none())
             || !text.is_instance_of::<PyString>()
             || (!user.is_none() && !user.is_instance_of::<PyString>())
         {
@@ -532,6 +558,7 @@ pub fn normalize_comment_rows(
         }
         inputs.push(Some((
             point,
+            end_time,
             text.extract::<String>()?,
             user.extract::<Option<String>>()?,
         )));
@@ -540,12 +567,19 @@ pub fn normalize_comment_rows(
         let mut events = Vec::with_capacity(inputs.len());
         let (mut empty, mut outside) = (0, 0);
         let mut pending = Vec::new();
+        let mut indices = Vec::with_capacity(inputs.len());
         for (index, row) in inputs.into_iter().enumerate() {
-            let Some((point, raw, user)) = row else {
+            let Some((start, end, raw, user)) = row else {
                 pending.push((index, events.len()));
                 continue;
             };
-            if raw.contains(['<', '&']) || user.as_deref().is_some_and(|s| s.chars().count() > 200)
+            let Some(point) = start.seconds() else {
+                pending.push((index, events.len()));
+                continue;
+            };
+            if end.is_some_and(|v| v.seconds().is_none_or(|time| time < point))
+                || raw.contains(['<', '&'])
+                || user.as_deref().is_some_and(|s| s.chars().count() > 200)
             {
                 pending.push((index, events.len()));
                 continue;
@@ -567,9 +601,10 @@ pub fn normalize_comment_rows(
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
                 events.push((point, text, user));
+                indices.push(index);
             }
         }
-        (events, empty, outside, pending)
+        (events, empty, outside, pending, indices)
     }))
 }
 

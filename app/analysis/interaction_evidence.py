@@ -16,6 +16,7 @@ from app.analysis.transcript_windows import TranscriptWindowCache, full_text_pre
 from app.analysis.transcription.timing import stored_sentences
 from app.db.entities import RawSegment, Transcript
 from app.plugins.live_source import DanmakuEvent
+from app.recording.archive_reader import INDEX_ROWS, ArchiveRecord, Broadcast, records
 from app.recording.danmaku_archive import open_archive_snapshot
 from app.recording.session_storage import ArchiveHeader
 from app.recording.source_clocks import bilibili_clock
@@ -53,17 +54,6 @@ class Interaction(BaseModel):
     start: float | None = None
     end: float | None = None
     precision: Literal["point", "word", "sentence", "segment"] = "point"
-
-
-class ArchiveRecord(BaseModel):
-    """档案内每一条记录均须属于已核对的场次与直播源。"""
-
-    session_id: int
-    platform: str
-    source_id: str
-    received_at: AwareDatetime
-    kind: Literal["session", "raw", "normalized"]
-    payload: dict[str, object]
 
 
 def _identifier(value: object) -> str | None:
@@ -105,7 +95,7 @@ def _event(row: ArchiveRecord) -> Interaction | None:
     raw = row.payload
     if "cmd" not in raw and isinstance(raw.get("data"), dict):
         raw = raw["data"]
-    parsed = parse_stream_message(raw)
+    parsed = parse_stream_message(raw, include_medal=False)
     data = raw.get("data")
     payload = data if isinstance(data, dict) else {}
     if isinstance(parsed, DanmakuMessage):
@@ -161,15 +151,20 @@ def archive_events(sid: int, origin: str, room: tuple[str, str] | None) -> dict[
         header = ArchiveHeader.model_validate_json(stream.readline(65536))
         if room != (header.platform, header.source_id):
             raise ValueError("弹幕档案与所登记的直播间不一致")
-        number = 0
-        remaining = boundary - stream.tell()
-        while remaining > 0:
-            line = stream.readline(min(remaining, 4 * 1024 * 1024 + 1))
-            remaining -= len(line)
-            if not line.endswith(b"\n"):
+
+        def lines() -> Iterator[bytes]:
+            remaining = boundary - stream.tell()
+            while remaining > 0:
+                line = stream.readline(min(remaining, 4 * 1024 * 1024 + 1))
+                yield line
+                if not line.endswith(b"\n"):
+                    break
+                remaining -= len(line)
+
+        for number, line, parsed_row in records(lines(), INDEX_ROWS):
+            if not isinstance(line, bytes) or not line.endswith(b"\n"):
                 raise ValueError("弹幕原档记录过长或不完整")
-            number += 1
-            row = ArchiveRecord.model_validate_json(line)
+            row = parsed_row or ArchiveRecord.model_validate_json(line)
             if (row.session_id, row.platform, row.source_id) != (header.session_id, header.platform, header.source_id):
                 raise ValueError("弹幕记录与原档头的场次或房间身份不同")
             if (
@@ -177,6 +172,8 @@ def archive_events(sid: int, origin: str, room: tuple[str, str] | None) -> dict[
                 and ArchiveHeader.model_validate_json(line).storage_identity != header.storage_identity
             ):
                 raise ValueError("弹幕续写记录与原档头的存储身份不同")
+            if isinstance(row, Broadcast):
+                continue
             event = _event(row)
             if event is None:
                 continue

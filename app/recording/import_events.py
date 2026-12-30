@@ -5,13 +5,11 @@ import io
 import json
 import math
 from collections.abc import Iterator
-from typing import Literal
 from xml.etree.ElementTree import Element
-
-from pydantic import AwareDatetime, BaseModel
 
 from app.db.entities import DanmakuType
 from app.plugins.live_source import DanmakuEvent
+from app.recording.archive_reader import IMPORT_ROWS, Broadcast, Receipt, records
 from app.sources.bilibili.messages import (
     DanmakuMessage,
     GiftMessage,
@@ -19,17 +17,6 @@ from app.sources.bilibili.messages import (
     SuperChatMessage,
     parse_stream_message,
 )
-
-
-class _Receipt(BaseModel):
-    version: Literal[1]
-    session_id: int
-    platform: str
-    source_id: str
-    kind: Literal["session", "raw", "normalized"]
-    storage_identity: str | None = None
-    received_at: AwareDatetime
-    payload: dict[str, object]
 
 
 def _weight(amount: float) -> float:
@@ -91,9 +78,9 @@ def recorder_event(node: Element) -> tuple[str, str | None, str, float]:
 def archive_rows(text: str) -> Iterator[tuple[float, str, str | None, str, float]]:
     """以首个归档头的接收时间为相对零点，追加头不能改变所属直播间或重置时钟。"""
     header = None
-    for number, line in enumerate(io.StringIO(text), 1):
+    for number, line, parsed_row in records(io.BytesIO(text.encode("utf-8")), IMPORT_ROWS):
         try:
-            row = _Receipt.model_validate_json(line)
+            row = parsed_row or Receipt.model_validate_json(line)
             if header is None:
                 if row.kind != "session":
                     raise ValueError("缺少归档头")
@@ -104,18 +91,20 @@ def archive_rows(text: str) -> Iterator[tuple[float, str, str | None, str, float
                 if row.storage_identity != header.storage_identity:
                     raise ValueError("续写身份不匹配")
                 continue
+            if row.kind == "raw" and row.platform != "bilibili":
+                raise ValueError("不支持的原始事件平台")
+            if isinstance(row, Broadcast):
+                continue
             point = (row.received_at - header.received_at).total_seconds()
             if row.kind == "normalized":
                 event = DanmakuEvent.model_validate(row.payload)
                 yield point, event.content, event.user_name, DanmakuType.DANMAKU, 1.0
                 continue
-            if row.platform != "bilibili":
-                raise ValueError("不支持的原始事件平台")
             raw = row.payload
             payload = raw.get("data")
             if "cmd" not in raw and isinstance(payload, dict):
                 raw = payload
-            parsed = parse_stream_message(raw)
+            parsed = parse_stream_message(raw, include_medal=False)
             if isinstance(parsed, DanmakuMessage):
                 yield point, parsed.content, parsed.user.name, DanmakuType.DANMAKU, 1.0
             elif isinstance(parsed, (GiftMessage, GuardMessage, SuperChatMessage)):

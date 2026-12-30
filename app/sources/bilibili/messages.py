@@ -137,7 +137,7 @@ def _user(name: object, **fields: object) -> UserInfo:
         return UserInfo(name=name)
 
 
-def parse_stream_message(raw: object) -> BilibiliMessage | None:
+def parse_stream_message(raw: object, *, include_medal: bool = True) -> BilibiliMessage | None:
     """从原始字典或事件回调信封解析，不修改原始数据；坏消息只丢弃自身。"""
     if not isinstance(raw, dict):
         return None
@@ -157,7 +157,7 @@ def parse_stream_message(raw: object) -> BilibiliMessage | None:
                 face=_at(info, 0, 15, "user", "base", "face"),
             )
             medal = None
-            if _at(info, 3, 0) is not None:
+            if include_medal and _at(info, 3, 0) is not None:
                 try:
                     medal = MedalInfo.model_validate(
                         dict(zip(("level", "name", "anchor_name", "room_id"), _at(info, 3)[:4], strict=False))
