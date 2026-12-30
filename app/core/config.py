@@ -79,7 +79,7 @@ class Settings(BaseSettings):
         default="",
         description="新场次的弹幕档案、补做和导入弹幕目录。留空使用存储根下的 raw，历史和录制中场次沿用原位置。",
     )
-    database_url: str = "sqlite:///./storage/blc.db"
+    database_url: str = Field(default="sqlite:///./storage/blc.db", repr=False)
     plugin_dir: str = "./storage/plugins"
 
     # ---------- FFmpeg ----------
@@ -423,7 +423,7 @@ class Settings(BaseSettings):
     biliup_config: str = ""
     # 自定义上传命令模板,支持占位符 {file} {title} {desc}。例如:
     # biliup_upload_cmd=biliup upload "{file}" --title "{title}"
-    biliup_upload_cmd: str = ""
+    biliup_upload_cmd: str = Field(default="", repr=False)
 
     # ---------- 通知/Webhook (V0.1.8 P2) ----------
     notify_enabled: bool = False  # 是否启用通知
@@ -455,11 +455,11 @@ class Settings(BaseSettings):
         return value.rstrip("/")
 
     # 钉钉机器人 Webhook。
-    dingtalk_webhook: str = ""  # 钉钉机器人 Webhook 地址
+    dingtalk_webhook: str = Field(default="", repr=False)  # 钉钉机器人 Webhook 地址
     dingtalk_secret: str = Field(default="", repr=False)  # 钉钉机器人加签密钥(可选)
 
     # 企业微信机器人 Webhook。
-    wecom_webhook: str = ""  # 企业微信机器人 Webhook 地址
+    wecom_webhook: str = Field(default="", repr=False)  # 企业微信机器人 Webhook 地址
 
     lark_app_id: str = Field(default="", max_length=128, pattern=r"^[^\s\x00-\x1f]*$")
     lark_app_secret: str = Field(default="", repr=False, max_length=1024, pattern=r"^[^\s\x00-\x1f]*$")

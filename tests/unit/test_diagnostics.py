@@ -50,6 +50,22 @@ def test_prefixed_credential_fields_mask_values_in_logs_and_diagnostics(name: st
         assert "private-" not in safe_exception_summary(RuntimeError(raw))
 
 
+def test_configuration_secrets_are_excluded_from_repr() -> None:
+    from app.core.config import Settings
+    from app.core.configuration import SECRETS
+
+    assert not {key for key in SECRETS if Settings.model_fields[key].repr}
+
+
+@pytest.mark.parametrize("scheme", ["postgresql+psycopg", "socks5h", "https"])
+def test_uri_userinfo_is_masked_without_touching_path_or_host(scheme: str) -> None:
+    raw = f"{scheme}://account:dummy%40value:1@[::1]:8000/path@name"
+    masked = sanitize_text(raw)
+    assert masked == f"{scheme}://***@[::1]:8000/path@name"
+    assert sanitize_text(masked) == masked
+    assert sanitize_text("https://host/path@name") == "https://host/path@name"
+
+
 def test_prefixed_cookie_covers_all_pairs_and_preserves_next_line() -> None:
     message = "BILIBILI_COOKIE=foo=private-one; extra=private-two\nstage=recording"
     for sanitize in (sanitize_text, sanitize_diagnostic):
