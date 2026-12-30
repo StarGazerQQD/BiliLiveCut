@@ -221,6 +221,33 @@ def test_topic_cluster_links_real_event_ids(topic_media: Path) -> None:
         assert len(links) == 2
 
 
+async def test_topic_keyword_contract_and_repair_of_legacy_rows(topic_media: Path) -> None:
+    from app.web import main
+
+    with get_session() as db:
+        db.get_one(Topic, 1).keywords_json = "歌回, 杂谈"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://127.0.0.1") as client:
+        path = "/api/topics/1"
+        for invalid in (
+            {"keywords_json": "invalid"},
+            {"keywords_json": "[1]"},
+            {"keywords_json": json.dumps(["词"] * 65)},
+            {"keywords_json": json.dumps(["词" * 81])},
+            {"status": "other"},
+            {"title": " "},
+            {"summary": "长" * 4001},
+        ):
+            assert (await client.patch(path, json=invalid)).status_code == 422
+        assert (await client.get("/api/topics")).status_code == 200
+        assert (await client.get(path)).json()["keywords"] == []
+        assert (await client.get("/collection/api/1")).json()["topic"]["keywords"] == []
+        with get_session() as db:
+            assert db.get_one(Topic, 1).keywords_json == "歌回, 杂谈"
+        result = await client.patch(path, json={"keywords_json": '["歌回", "杂谈"]', "status": "confirmed"})
+        assert result.status_code == 200
+        assert (await client.get(path)).json()["keywords"] == ["歌回", "杂谈"]
+
+
 async def test_topic_list_detail_and_collection_identify_the_source_room(topic_media: Path) -> None:
     from app.db.entities import LiveRoom, RecordingSession
     from app.web import main

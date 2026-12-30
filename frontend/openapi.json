@@ -13016,6 +13016,7 @@
           "keywords_json": {
             "anyOf": [
               {
+                "maxLength": 65536,
                 "type": "string"
               },
               {
@@ -13027,6 +13028,12 @@
           "status": {
             "anyOf": [
               {
+                "enum": [
+                  "auto",
+                  "confirmed",
+                  "split",
+                  "blocked"
+                ],
                 "type": "string"
               },
               {
@@ -13038,6 +13045,7 @@
           "summary": {
             "anyOf": [
               {
+                "maxLength": 4000,
                 "type": "string"
               },
               {
@@ -13049,6 +13057,8 @@
           "title": {
             "anyOf": [
               {
+                "maxLength": 240,
+                "minLength": 1,
                 "type": "string"
               },
               {

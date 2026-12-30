@@ -23,6 +23,7 @@ import re
 from collections import Counter
 
 from loguru import logger
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import func
 from sqlmodel import select
 
@@ -324,6 +325,20 @@ def cluster_candidates(session_id: int) -> list[dict[str, object]]:
     return topics_created
 
 
+_stored_terms = TypeAdapter(list[str])
+
+
+def _stored_keywords(topic: Topic) -> list[str]:
+    """隔离旧版写入的无效关键词，保留原记录供用户修正。"""
+    if not topic.keywords_json:
+        return []
+    try:
+        return _stored_terms.validate_json(topic.keywords_json, strict=True)
+    except ValidationError:
+        logger.warning("主题关键词格式无效，等待重新编辑 topic_id={}", topic.id)
+        return []
+
+
 def list_topics(session_id: int | None = None) -> list[dict]:
     """获取主题列表。
 
@@ -348,7 +363,7 @@ def list_topics(session_id: int | None = None) -> list[dict]:
                 "session_id": t.session_id,
                 "title": t.title,
                 "summary": t.summary,
-                "keywords": json.loads(t.keywords_json) if t.keywords_json else [],
+                "keywords": _stored_keywords(t),
                 "entities": json.loads(t.entities_json) if t.entities_json else [],
                 "confidence": t.confidence,
                 "status": t.status,
@@ -377,7 +392,7 @@ def get_topic(topic_id: int) -> dict | None:
         "session_id": t.session_id,
         "title": t.title,
         "summary": t.summary,
-        "keywords": json.loads(t.keywords_json) if t.keywords_json else [],
+        "keywords": _stored_keywords(t),
         "entities": json.loads(t.entities_json) if t.entities_json else [],
         "confidence": t.confidence,
         "status": t.status,

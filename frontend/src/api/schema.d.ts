@@ -8432,7 +8432,7 @@ export interface components {
             /** Keywords Json */
             keywords_json?: string | null;
             /** Status */
-            status?: string | null;
+            status?: ("auto" | "confirmed" | "split" | "blocked") | null;
             /** Summary */
             summary?: string | null;
             /** Title */
