@@ -288,7 +288,7 @@ jobs:
       - name: Run focused tests
         shell: bash
         run: |
-          uv run --locked python -m pytest tests/unit/test_native_parity.py tests/unit/test_accelerator_fallback_parity.py tests/unit/test_quality_gate.py tests/unit/test_cpu_asr_statistics.py tests/unit/test_repeat_dispatch.py --timeout=120 --fail-on-skip
+          uv run --locked python -m pytest tests/unit/test_native_parity.py tests/unit/test_hotspot_soa.py tests/unit/test_accelerator_fallback_parity.py tests/unit/test_quality_gate.py tests/unit/test_cpu_asr_statistics.py tests/unit/test_repeat_dispatch.py --timeout=120 --fail-on-skip
 
 # macOS 原生行为必须在 PR 合并前验收；main 推送和手动验收也执行。
 # 全量覆盖测试曾在 99% 进度触及 45 分钟上限；步骤预算扩为 90 分钟。
