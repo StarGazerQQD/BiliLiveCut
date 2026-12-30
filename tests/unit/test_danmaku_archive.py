@@ -107,6 +107,25 @@ def test_stream_flushes_each_batch_and_rechecks_identity(temp_db: None, damage: 
         archive.end_stream()
 
 
+def test_oversized_line_keeps_previous_archive_and_database_candidate(temp_db: None) -> None:
+    archive = DanmakuArchive(1, _room())
+    archive.start()
+    previous = archive_path(1).read_bytes()
+    huge = b'{"data":"' + b"a" * (4 * 1024 * 1024 - 20) + b'"}'
+    assert len(huge) < 4 * 1024 * 1024
+    valid = b'{"cmd":"DANMU_MSG"}'
+    assert archive.append_packets([(huge, False), (valid, True)]) == [json.loads(valid)]
+    assert archive.error and archive_path(1).read_bytes() == previous
+
+
+def test_invalid_large_integer_does_not_interrupt_next_packet(temp_db: None) -> None:
+    archive = DanmakuArchive(1, _room())
+    bad = b'{\n"value":' + b"1" * 5000 + b"}"
+    valid = b'{"cmd":"DANMU_MSG"}'
+    assert archive.append_packets([(bad, False), (valid, True)]) == [json.loads(valid)]
+    assert not archive.error and _records(1)[-1]["payload"] == json.loads(valid)
+
+
 def test_nonfinite_packet_stops_archive_without_losing_valid_candidate(temp_db: None) -> None:
     archive = DanmakuArchive(1, _room())
     archive.begin_stream()

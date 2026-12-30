@@ -6,6 +6,9 @@ from typing import Annotated, Literal, TypeVar
 
 from pydantic import AwareDatetime, BaseModel, Field, Json, TypeAdapter, ValidationError
 
+# 归档 JSON 对象的最大字节数，末尾换行符另占一个字节。
+MAX_ARCHIVE_ROW_BYTES = 4 * 1024 * 1024
+
 
 class _Identity(BaseModel):
     session_id: int

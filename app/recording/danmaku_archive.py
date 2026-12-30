@@ -22,6 +22,7 @@ from app.core.recording_storage import RecordingStorage
 from app.core.sanitize import safe_exception_summary
 from app.db.entities import AppSetting, RecordingSession
 from app.plugins.live_source import SourceRoom
+from app.recording.archive_reader import MAX_ARCHIVE_ROW_BYTES
 from app.recording.session_storage import (
     LOCATION_PREFIX,
     OWNER_PREFIX,
@@ -115,7 +116,8 @@ def _packet(body: bytes, candidate: bool) -> tuple[bytes | dict[str, object], di
             return body, None
     try:
         value = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+    except (ValueError, RecursionError):
+        # 超出解释器整数位数限制时抛出普通 ValueError，只丢弃这一条坏消息。
         return None
     return (value, value if candidate else None) if isinstance(value, dict) else None
 
@@ -206,14 +208,23 @@ class DanmakuArchive:
         prefix = json.dumps(metadata, ensure_ascii=False, allow_nan=False).encode("utf-8")[:-1] + b', "received_at": "'
         data = bytearray()
         for payload in payloads:
+            start = len(data)
             data.extend(prefix)
             data.extend(datetime.now(UTC).isoformat().encode("ascii"))
             data.extend(b'", "payload": ')
-            data.extend(
+            body = (
                 payload
                 if isinstance(payload, bytes)
                 else json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
             )
+            available = MAX_ARCHIVE_ROW_BYTES - (len(data) - start) - 1
+            if len(body) > available:
+                # 原始帧可能带有大量无关空白。先紧凑编码，再按包含场次信息的完整行检查。
+                value = json.loads(body.decode("utf-8")) if isinstance(payload, bytes) else payload
+                body = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+                if len(body) > available:
+                    raise ValueError("弹幕归档单行超过互动索引读取上限")
+            data.extend(body)
             data.extend(b"}\n")
         return data
 
@@ -224,8 +235,11 @@ class DanmakuArchive:
             path = archive_path(self.session_id, self._locations)
             if session_identity(path.parent) != self._storage_identity:
                 raise ValueError("弹幕档案写入目录的场次身份不一致")
-            data = self._lines("session", [{}]) if not self._started and kind != "session" else bytearray()
-            data.extend(self._lines(kind, payloads))
+            if not self._started and kind != "session":
+                data = self._lines("session", [{}])
+                data.extend(self._lines(kind, payloads))
+            else:
+                data = self._lines(kind, payloads)
             if self._stream is None:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 self._stream = path.open("a+b")

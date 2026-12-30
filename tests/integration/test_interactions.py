@@ -348,6 +348,24 @@ def test_cross_batch_receipts_keep_clock_representation_and_kind() -> None:
     ]
 
 
+def test_padded_broadcast_stays_readable_between_two_real_messages(temp_db: None, tmp_path: Path) -> None:
+    from app.analysis.interaction_evidence import archive_events
+    from app.sources.bilibili.danmaku import OP_MESSAGE, _decode_frame, encode_packet
+
+    sid = _session(tmp_path, _room(), START, [])
+    archive = _archive(sid)
+    packets = [
+        json.dumps(_sc(111, 71, "首条")).encode(),
+        b'{"cmd":"ONLINE_RANK_COUNT","data":' + b" " * (4 * 1024 * 1024) + b"{}}",
+        json.dumps(_sc(222, 72, "末条")).encode(),
+    ]
+    _decode_frame(b"".join(encode_packet(OP_MESSAGE, body) for body in packets), archive=archive)
+    assert not archive.error
+    events = archive_events(sid, "origin", ("bilibili", "123"))
+    assert [(e.record, e.text) for e in events.values()] == [(1, "首条"), (3, "末条")]
+    assert json.loads(archive_path(sid).read_bytes().splitlines()[2])["payload"] == json.loads(packets[1])
+
+
 def test_archive_coalesces_retries_across_batches_without_losing_conflicts(temp_db: None, tmp_path: Path) -> None:
     from app.analysis.interaction_evidence import archive_events
     from app.analysis.knowledge import stable_id

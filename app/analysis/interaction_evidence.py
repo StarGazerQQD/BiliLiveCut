@@ -16,7 +16,7 @@ from app.analysis.transcript_windows import TranscriptWindowCache, full_text_pre
 from app.analysis.transcription.timing import stored_sentences
 from app.db.entities import RawSegment, Transcript
 from app.plugins.live_source import DanmakuEvent
-from app.recording.archive_reader import INDEX_ROWS, ArchiveRecord, Broadcast, records
+from app.recording.archive_reader import INDEX_ROWS, MAX_ARCHIVE_ROW_BYTES, ArchiveRecord, Broadcast, records
 from app.recording.danmaku_archive import open_archive_snapshot
 from app.recording.session_storage import ArchiveHeader
 from app.recording.source_clocks import bilibili_clock
@@ -155,7 +155,7 @@ def archive_events(sid: int, origin: str, room: tuple[str, str] | None) -> dict[
         def lines() -> Iterator[bytes]:
             remaining = boundary - stream.tell()
             while remaining > 0:
-                line = stream.readline(min(remaining, 4 * 1024 * 1024 + 1))
+                line = stream.readline(min(remaining, MAX_ARCHIVE_ROW_BYTES + 1))
                 yield line
                 if not line.endswith(b"\n"):
                     break
