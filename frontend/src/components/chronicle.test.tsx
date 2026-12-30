@@ -1,11 +1,17 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { refreshAuth } from "@/api/auth";
 import { NarrativeEditor } from "./narrative-editor";
 
 afterEach(() => vi.unstubAllGlobals());
+
+function ClipLocation() {
+  const { pathname, search } = useLocation();
+  return <output>{pathname + search}</output>;
+}
 
 it("按主播分页搜索并沿命中场次登记手选区间，保存后才允许出片", async () => {
   const user = userEvent.setup();
@@ -67,7 +73,12 @@ it("按主播分页搜索并沿命中场次登记手选区间，保存后才允�
   await refreshAuth();
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <NarrativeEditor sid={5} />
+      <MemoryRouter initialEntries={["/sessions/5"]}>
+        <Routes>
+          <Route path="/sessions/:id" element={<NarrativeEditor sid={5} />} />
+          <Route path="/clips" element={<ClipLocation />} />
+        </Routes>
+      </MemoryRouter>
     </QueryClientProvider>,
   );
   await user.click(screen.getByText("多段剪辑草稿"));
@@ -92,9 +103,11 @@ it("按主播分页搜索并沿命中场次登记手选区间，保存后才允�
   ]);
   await user.click(screen.getByText("渲染编年史"));
   await user.click(await screen.findByText("确认操作"));
-  expect(await screen.findByText(/成片 #32/)).toHaveAttribute(
-    "href",
-    "/clips?status=reviewing",
-  );
+  const link = await screen.findByRole("link", { name: /成片 #32/ });
+  expect(link).toHaveAttribute("href", "/clips?status=reviewing");
+  await user.click(link);
+  expect(
+    await screen.findByText("/clips?status=reviewing"),
+  ).toBeInTheDocument();
   expect(requests.some((url) => url.endsWith("/publish"))).toBe(false);
 });

@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { Link } from "react-router";
 import { api, useApi, type Schemas } from "@/api/client";
 import { useAuth } from "@/api/auth";
 import { NarrativePreview } from "@/components/narrative-preview";
@@ -507,9 +508,9 @@ function Editor({
             preload="none"
             src={"/api/clips/" + clip + "/video"}
           />
-          <a className="underline" href="/clips?status=reviewing">
+          <Link className="underline" to="/clips?status=reviewing">
             前往成片页审核并确认投稿 · 成片 #{clip}
-          </a>
+          </Link>
         </div>
       )}
       {error && <p role="alert">{error}</p>}
