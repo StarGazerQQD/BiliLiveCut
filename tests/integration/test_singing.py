@@ -220,6 +220,24 @@ def test_singing_job_exports_contiguous_sources_and_keeps_last_success(temp_db: 
         assert len(list(session_clips_dir(sid).glob("singing-*"))) == 1
 
 
+def test_singing_keeps_song_beginning_inside_previous_group_overlap(temp_db: None) -> None:
+    from app.web.main import app
+
+    sid = _setup(boundary_ms=-200)
+    with get_session() as db:
+        segment = db.exec(select(RawSegment).where(RawSegment.session_id == sid, RawSegment.seq == 1)).one()
+        row = db.exec(select(Transcript).where(Transcript.segment_id == segment.id)).one()
+        row.auxiliary_json = json.dumps(
+            {"emotions": [{"type": "singing", "start": 0, "end": 50}], "sensevoice_status": "available"}
+        )
+    url = f"/api/sessions/{sid}/singing-stream"
+    with TestClient(app) as client:
+        job = _run(client, url)
+        assert job["status"] == "succeeded", job.get("error")
+        (track,) = client.get(url).json()["tracks"]
+        assert track["start_s"] == pytest.approx(24.8)
+
+
 @pytest.mark.parametrize(("boundary_ms", "titles"), [(1, ["月光", "海边"]), (2, ["海边"]), (-100, ["海边"])])
 def test_singing_joins_only_clock_rounding_and_preserves_other_songs(
     temp_db: None, boundary_ms: int, titles: list[str]
