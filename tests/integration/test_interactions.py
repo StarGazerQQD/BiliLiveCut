@@ -179,6 +179,19 @@ def test_restoring_overlapping_backups_preserves_transcript_withdrawal(
         engine.dispose()
 
 
+def test_interaction_page_holds_one_read_snapshot_and_reuses_outer_transaction(temp_db: None, tmp_path: Path) -> None:
+    sid = _session(tmp_path, _room(), START, ["原场次。"])
+    refresh(sid)
+    with get_session() as db:
+        conn = db.connection()
+        assert list_events(db, sid, "", "speech", 0, 10).total == 1
+        assert conn.connection.driver_connection.in_transaction
+        assert list_events(db, sid, "", "speech", 0, 10).total == 1
+    with get_session() as db:
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        assert list_events(db, sid, "", "speech", 0, 10).total == 1
+
+
 def test_session_lookup_rechecks_source_before_offering_media(temp_db: None, tmp_path: Path) -> None:
     from uuid import uuid4
 

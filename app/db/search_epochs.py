@@ -196,6 +196,10 @@ def ensure_epoch() -> Epoch:
         if current:
             return current
         installed = _installed(db)
+        for name in sorted(installed.keys() - _EXPECTED.keys()):
+            # 仅处理本版本检索前缀，库中读出的标识符必须由方言引用。
+            quoted = conn.dialect.identifier_preparer.quote_identifier(name)
+            conn.exec_driver_sql(f"DROP TRIGGER main.{quoted}")
         for name, statement in _EXPECTED.items():
             if installed.get(name) == statement:
                 continue

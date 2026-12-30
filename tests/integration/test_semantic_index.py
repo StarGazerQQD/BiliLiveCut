@@ -54,6 +54,25 @@ def test_unrelated_comment_only_invalidates_shared_fts_rank(temp_db: None) -> No
         assert epoch(db) == token
 
 
+def test_epoch_retires_only_owned_triggers_and_quotes_names(temp_db: None) -> None:
+    initial = ensure_epoch()
+    with get_session() as db:
+        db.connection().exec_driver_sql(
+            'CREATE TRIGGER "blc_search_v1_old""name" AFTER INSERT ON app_settings BEGIN SELECT 1; END'
+        )
+        db.connection().exec_driver_sql("CREATE TRIGGER other_search AFTER INSERT ON app_settings BEGIN SELECT 1; END")
+        assert epoch(db) is None
+    current = ensure_epoch()
+    assert current != initial and ensure_epoch() == current
+    with get_session() as db:
+        assert (
+            db.connection()
+            .exec_driver_sql("SELECT name FROM sqlite_master WHERE type='trigger' AND name='other_search'")
+            .scalar_one()
+            == "other_search"
+        )
+
+
 def test_trigger_loss_requires_fresh_epoch(temp_db: None) -> None:
     initial = ensure_epoch()
     with get_session() as db:
