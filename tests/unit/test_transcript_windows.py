@@ -210,6 +210,31 @@ def test_partial_incomplete_sentence_drops_stray_words_without_losing_valid_neig
             assert window.words == ([valid] if start == 0 else [])
 
 
+@pytest.mark.parametrize("next_start", [2.0, 2.5])
+@pytest.mark.parametrize("whole", [False, True])
+def test_missing_sentence_keeps_its_boundary_mark_out_of_next_words(next_start: float, whole: bool) -> None:
+    from app.analysis.transcript_windows import TranscriptWindowCache
+
+    valid = {"w": "丙", "start": next_start, "end": 3}
+    raw = json.dumps(
+        [{"w": "甲", "start": 0, "end": 1}, {"w": "。", "start": 2, "end": 2}, valid, {"w": "丁", "start": 3, "end": 4}]
+    )
+    for cache in (None, TranscriptWindowCache()):
+        for start, end, text, precise in [(2, 3, "丙", False), (2, 4, "丙丁", False), (3, 4, "丁", True)]:
+            window = extract_transcript_window(
+                "甲乙。丙丁",
+                raw,
+                start_s=start,
+                end_s=end,
+                duration_s=4,
+                word_cache=cache,
+                whole_words_only=whole,
+                sentences=[{"text": "甲乙。", "start": 0, "end": 2}, {"text": "丙丁", "start": next_start, "end": 4}],
+            )
+            assert window.text == text and window.precise is precise
+            assert not window.sentences and "。" not in [w["w"] for w in window.words]
+
+
 def test_missing_middle_word_keeps_only_one_terminal_mark_on_sentence_fallback() -> None:
     window = extract_transcript_window(
         "甲乙。",
