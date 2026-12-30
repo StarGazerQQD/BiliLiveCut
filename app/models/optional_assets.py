@@ -27,6 +27,7 @@ SPEAKER_FILES = {
     "campplus_zh.onnx": (28281138, "f682b514c05d947ee3fa91cd6ec6c5c7543479a128373fa29b1faedccd21fd11"),
 }
 BGE_REPO = "Xenova/bge-small-zh-v1.5"
+BGE_DEPS = ("tokenizers", "onnxruntime")
 BGE_REVISION = "75c43b069aac4d136ba6bc1122f995fedcfd2781"
 BGE_FILES = {
     "tokenizer.json": (439125, "48cea5d44424912a6fd1ea647bf4fe50b55ab8b1e5879c3275f80e339e8fae26"),
@@ -67,7 +68,7 @@ def alignment_identity() -> AlignmentIdentity:
     return AlignmentIdentity(CTC_REVISION, str(root), stamps, CTC_ALGORITHM, missing)
 
 
-@lru_cache(maxsize=4)
+@lru_cache(maxsize=16)
 def _verify(path: Path, identity: Stamp, length: int, digest: str) -> None:
     if identity[2] != length:
         raise ValueError(f"{path.name} 大小不符")

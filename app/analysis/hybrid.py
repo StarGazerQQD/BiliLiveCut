@@ -16,7 +16,7 @@ from app.accelerators.dispatcher import embedding_topk
 from app.analysis.transcription.onnx_runtime import create_governed_onnx_session, governed_onnx_threads
 from app.core.cancellation import OperationCancelledError, check_cancellation
 from app.core.paths import storage_root
-from app.models.optional_assets import BGE_FILES, BGE_REVISION, bge_directory, stamp, verify_bge
+from app.models.optional_assets import BGE_DEPS, BGE_FILES, BGE_REVISION, bge_directory, stamp, verify_bge
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -171,7 +171,7 @@ def fuse(lexical: list[str], semantic: list[str]) -> list[str]:
 
 def installed() -> bool:
     """不联网探测本地依赖。"""
-    return bge_directory().is_dir() and all(find_spec(p) is not None for p in ("tokenizers", "onnxruntime"))
+    return bge_directory().is_dir() and all(find_spec(p) is not None for p in BGE_DEPS)
 
 
 @contextmanager
