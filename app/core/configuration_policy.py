@@ -23,6 +23,7 @@ IMMEDIATE_KEYS = frozenset({"notify_enabled", "review_blind_mode"})
 POLL_KEYS = frozenset(
     {
         "live_poll_interval_s",
+        "hybrid_index_enabled",
         "live_offline_confirm_count",
         "live_session_end_delay_s",
         "recording_max_duration_s",

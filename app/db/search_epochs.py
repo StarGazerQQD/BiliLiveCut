@@ -1,6 +1,9 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
+import asyncio
+from contextlib import contextmanager
+from threading import Lock
 from typing import TYPE_CHECKING, NamedTuple
 from uuid import UUID, uuid4
 
@@ -9,6 +12,8 @@ from app.db.library_identity import LIBRARY_ID_KEY
 from app.db.session import get_session
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from sqlmodel import Session
 
 _WATERMARK = "hybrid:source-epoch:v1"
@@ -35,6 +40,40 @@ _FIELDS = {
     "interaction_members": ("session_id", "event_id", "digest", "active"),
     "interaction_index_states": ("session_id", "origin", "community"),
 }
+
+
+_listeners: dict[asyncio.Event, asyncio.AbstractEventLoop] = {}
+_listener_lock = Lock()
+
+
+@contextmanager
+def listen_for_sources(wake: asyncio.Event) -> Iterator[None]:
+    """每次工作循环独立订阅，退出后不再向旧事件循环投递。"""
+    with _listener_lock:
+        _listeners[wake] = asyncio.get_running_loop()
+    try:
+        yield
+    finally:
+        with _listener_lock:
+            del _listeners[wake]
+
+
+def notify_sources() -> None:
+    """仅提示后台核对，查询和发布仍以数据库水位为准。"""
+    with _listener_lock:
+        for wake, loop in _listeners.items():
+            try:
+                loop.call_soon_threadsafe(wake.set)
+            except RuntimeError:
+                if not loop.is_closed():
+                    raise
+
+
+def tracks_source(table: str, key: str) -> bool:
+    """过滤普通作业、运行日志和仅影响词面排序的写入。"""
+    if table == "app_settings":
+        return key.startswith((*_PREFIXES, "source_room:"))
+    return table in _TABLES
 
 
 class Epoch(NamedTuple):

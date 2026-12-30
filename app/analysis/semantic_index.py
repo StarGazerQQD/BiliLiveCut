@@ -28,6 +28,10 @@ if TYPE_CHECKING:
     from typing import BinaryIO
 
 
+class SourceChanged(hybrid.SearchUnavailable):
+    """已保存可复用分块，需针对新水位立即再构建。"""
+
+
 class Part(NamedTuple):
     """库内来源键包含知识修订或事件副本和内容摘要。"""
 
@@ -190,7 +194,7 @@ def build_index() -> Manifest:
             if changed:
                 if last:
                     keep.add(last.generation)
-                raise hybrid.SearchUnavailable("构建期间来源发生变化，等待重新索引")
+                raise SourceChanged("构建期间来源发生变化，等待重新索引")
             return result
         finally:
             collect(root, token.library, keep)

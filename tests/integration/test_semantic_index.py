@@ -314,6 +314,41 @@ def test_sliding_mmap_windows_bound_memory_and_keep_slot_alignment(tmp_path: Pat
             reader.row(5 * 8192 + 1)
 
 
+def test_source_notifications_follow_outer_commit_and_worker_lifetime(temp_db: None) -> None:
+    import asyncio
+
+    from app.core.configuration_policy import configuration_policy
+    from app.db.entities import AppSetting
+    from app.db.search_epochs import listen_for_sources
+
+    def write() -> None:
+        with get_session() as db:
+            create_entry(
+                db, Scope(kind="global", key="global"), Statement(topic="消息", body="更新"), [], actor="local-admin"
+            )
+
+    async def observe() -> None:
+        wake = asyncio.Event()
+        with listen_for_sources(wake):
+            with get_session() as db:
+                with db.begin_nested():
+                    db.add(AppSetting(key="source_room:90", value="{}"))
+                db.rollback()
+            with get_session() as db:
+                db.add(AppSetting(key="unrelated", value="{}"))
+            await asyncio.sleep(0)
+            assert not wake.is_set()
+            await asyncio.to_thread(write)
+            await asyncio.wait_for(wake.wait(), timeout=3)
+            wake.clear()
+        await asyncio.to_thread(write)
+        await asyncio.sleep(0)
+        assert not wake.is_set()
+
+    asyncio.run(observe())
+    assert configuration_policy("hybrid_index_enabled").effect == "next_poll"
+
+
 def test_idle_worker_without_assets_leaves_database_unchanged(
     temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
