@@ -50,7 +50,7 @@ from app.pipeline.stage_result import (
     requeue_interrupted,
 )
 from app.pipeline.stale_recovery import resume_stage
-from app.pipeline.task_context import load_task_context, update_event_first_context
+from app.pipeline.task_context import event_first_context, load_task_context, update_event_first_context
 from app.pipeline.workers import (
     run_analyze,
     run_publish,
@@ -212,6 +212,11 @@ def _analysis_lookahead_ready(db: Session, task: SegmentTask, *, manual_only: bo
                 SessionStatus.INTERRUPTED,
                 SessionStatus.PAUSED,
             }
+        if (
+            following_task.stage in {TaskStatus.QUEUED_FOR_ANALYSIS, TaskStatus.ANALYZING}
+            and event_first_context(following_task.context_json).get("analysis_pass") == "detect"
+        ):
+            return False
         return following_task.stage in {
             TaskStatus.TRANSCRIBED,
             TaskStatus.QUEUED_FOR_ANALYSIS,

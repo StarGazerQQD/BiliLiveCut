@@ -87,6 +87,7 @@ def test_analysis_lookahead_waits_for_following_transcript(temp_db: None) -> Non
     from app.db.entities import LiveRoom, RawSegment, RecordingSession, SegmentTask, SessionStatus, Transcript
     from app.db.session import get_session
     from app.pipeline.scheduler import _analysis_lookahead_ready
+    from app.pipeline.task_context import update_event_first_context
 
     base = datetime(2026, 8, 6, tzinfo=UTC)
     with get_session() as db:
@@ -125,6 +126,19 @@ def test_analysis_lookahead_waits_for_following_transcript(temp_db: None) -> Non
         db.add(Transcript(segment_id=current.id, final_text="当前片段"))
         db.flush()
 
+        assert _analysis_lookahead_ready(db, task) is False
+        successor = SegmentTask(
+            segment_id=following.id,
+            session_id=session.id,
+            stage=TaskStatus.QUEUED_FOR_ANALYSIS,
+            context_json=update_event_first_context(None, analysis_pass="detect"),
+            pipeline_key=f"pipeline:{following.id}",
+        )
+        db.add(successor)
+        db.flush()
+        assert _analysis_lookahead_ready(db, task) is False
+        successor.stage = TaskStatus.ANALYZING
+        db.flush()
         assert _analysis_lookahead_ready(db, task) is False
         db.add(Transcript(segment_id=following.id, final_text="后续片段"))
         db.flush()
