@@ -27,6 +27,7 @@ from app.core.config import settings
 from app.core.media_usage import media_reference_scope
 from app.core.runtime_settings import configured_task
 from app.core.sanitize import safe_exception_summary, sanitize_diagnostic
+from app.db.batches import key_batches
 from app.db.entities import (
     ClipVariant,
     Danmaku,
@@ -128,6 +129,8 @@ def correct_transcript(
                     media = _alignment_source(reader, current)
         if learn:
             learned = {**derive_aliases_from_correction(source[1], corrected), **(aliases or {})}
+            if len(learned) > 500:
+                raise ValueError("自动提取和手填别名合计最多 500 对，请分次校正")
         if align:
             with media_reference_scope():
                 alignment = align_text(corrected, media[0]) if media else Alignment("unavailable")
@@ -511,34 +514,52 @@ def list_recording_session_history(
     unknown_count = selected_counts.get(None, 0) if selected_counts is not None else 0
     known_count = len(selected_counts) - bool(unknown_count) if selected_counts is not None else 0
     include_unknown = bool(unknown_count and offset <= known_count and (limit is None or offset + limit > known_count))
-    with get_session() as db:
-        statement = select(RecordingSession).order_by(RecordingSession.started_at.desc(), RecordingSession.id.desc())
-        if selected_counts is not None:
-            statement = statement.where(RecordingSession.id.in_([sid for sid in selected_counts if sid is not None]))
-        statement = statement.offset(offset)
-        if limit is not None:
-            statement = statement.limit(limit)
-        sessions = db.exec(statement).all()
-        session_ids = [session.id for session in sessions if session.id is not None]
-        transcript_rows = db.exec(
-            select(RawSegment.session_id, func.count(Transcript.id))
-            .join(Transcript, Transcript.segment_id == RawSegment.id)
-            .where(RawSegment.session_id.in_(session_ids))
-            .group_by(RawSegment.session_id)
-        ).all()
-        danmaku_rows = db.exec(
-            select(Danmaku.session_id, func.count(Danmaku.id))
-            .where(Danmaku.session_id.in_(session_ids))
-            .group_by(Danmaku.session_id)
-        ).all()
-        from app.web.services.source_identity import source_identities_for_sessions, unknown_source_identity
+    from app.web.services.danmaku_statistics import evidence_for_sessions
+    from app.web.services.source_identity import source_identities_for_sessions, unknown_source_identity
 
+    with get_session() as db:
+        db.connection().exec_driver_sql("BEGIN")
+        order = (RecordingSession.started_at.desc(), RecordingSession.id.desc())
+        if selected_counts is None:
+            statement = select(RecordingSession).order_by(*order).offset(offset)
+            if limit is not None:
+                statement = statement.limit(limit)
+            sessions = list(db.exec(statement))
+        else:
+            # 对匹配的编号按数据库时间顺序统一分页，避免分批后重复计算偏移。
+            ordered = select(RecordingSession.id).order_by(*order)
+            ids = [sid for sid in db.exec(ordered) if sid is not None and sid in selected_counts]
+            page = ids[offset : None if limit is None else offset + limit]
+            lookup = {
+                row.id: row
+                for batch in key_batches(page)
+                for row in db.exec(select(RecordingSession).where(RecordingSession.id.in_(batch)))
+            }
+            sessions = [lookup[sid] for sid in page if sid in lookup]
+        session_ids = [session.id for session in sessions if session.id is not None]
+        transcript_counts: dict[int, int] = {}
+        danmaku_counts: dict[int, int] = {}
+        evidence: dict[int, dict[str, object]] = {}
+        for batch in key_batches(session_ids):
+            transcript_counts.update(
+                db.exec(
+                    select(RawSegment.session_id, func.count(Transcript.id))
+                    .join(Transcript, Transcript.segment_id == RawSegment.id)
+                    .where(RawSegment.session_id.in_(batch))
+                    .group_by(RawSegment.session_id)
+                ).all()
+            )
+            danmaku_counts.update(
+                db.exec(
+                    select(Danmaku.session_id, func.count(Danmaku.id))
+                    .where(Danmaku.session_id.in_(batch))
+                    .group_by(Danmaku.session_id)
+                ).all()
+            )
+            selected = select(RecordingSession.id.label("session_id")).where(RecordingSession.id.in_(batch)).subquery()
+            evidence.update(evidence_for_sessions(db, selected))
         sources = source_identities_for_sessions(db, session_ids)
 
-    from app.analysis.source_policy import session_danmaku_view
-
-    transcript_counts = {int(session_id): int(count) for session_id, count in transcript_rows}
-    danmaku_counts = {int(session_id): int(count) for session_id, count in danmaku_rows}
     clip_counts = clip_session_counts()
     result = [
         {
@@ -552,7 +573,7 @@ def list_recording_session_history(
             "danmaku_count": danmaku_counts.get(int(session.id), 0),
             "clip_count": clip_counts.get(int(session.id), 0),
             "matching_count": selected_counts.get(int(session.id), 0) if selected_counts is not None else None,
-            "danmaku_evidence": session_danmaku_view(int(session.id)),
+            "danmaku_evidence": evidence[session.id],
             **sources.get(int(session.id), unknown_source_identity()),
         }
         for session in sessions

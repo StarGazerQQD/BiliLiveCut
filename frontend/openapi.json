@@ -13077,7 +13077,14 @@
         "properties": {
           "aliases": {
             "additionalProperties": {
+              "maxLength": 80,
+              "minLength": 1,
               "type": "string"
+            },
+            "maxProperties": 500,
+            "propertyNames": {
+              "maxLength": 80,
+              "minLength": 1
             },
             "title": "Aliases",
             "type": "object"

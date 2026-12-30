@@ -10,10 +10,11 @@ from typing import TypedDict
 
 from sqlmodel import Session, select
 
-from app.db.entities import AppSetting, LiveRoom, RecordingSession
+from app.db.batches import key_batches, settings_by_key
+from app.db.entities import LiveRoom, RecordingSession
 from app.db.session import get_session
-from app.recording.metadata import SessionMetadata, read_metadata, room_metadata_view
-from app.sources.rooms import room_source_view
+from app.recording.metadata import RoomMetadata, SessionMetadata, decode_metadata, metadata_state
+from app.sources.rooms import source_ids_for_rooms
 
 
 class SourceIdentity(TypedDict):
@@ -45,14 +46,21 @@ def source_identities_for_sessions(
     if not ids:
         return {}
 
-    sessions = db.exec(select(RecordingSession).where(RecordingSession.id.in_(ids))).all()
+    sessions = [
+        s for batch in key_batches(ids) for s in db.exec(select(RecordingSession).where(RecordingSession.id.in_(batch)))
+    ]
     room_db_ids = sorted({session.room_id for session in sessions})
-    rooms = db.exec(select(LiveRoom).where(LiveRoom.id.in_(room_db_ids))).all() if room_db_ids else []
+    rooms = [r for batch in key_batches(room_db_ids) for r in db.exec(select(LiveRoom).where(LiveRoom.id.in_(batch)))]
     room_by_id = {room.id: room for room in rooms}
-    snapshot_rows = db.exec(
-        select(AppSetting).where(AppSetting.key.in_([f"session_metadata:{sid}" for sid in ids]))
-    ).all()
-    snapshots = {row.key: read_metadata(db, row.key, SessionMetadata) for row in snapshot_rows}
+    source_ids = source_ids_for_rooms(db, rooms)
+    snapshot_rows = settings_by_key(db, (f"session_metadata:{sid}" for sid in ids))
+    snapshots = {key: decode_metadata(key, row.value, SessionMetadata) for key, row in snapshot_rows.items()}
+    active_rooms = {
+        s.room_id
+        for s in sessions
+        if (snap := snapshots.get(f"session_metadata:{s.id}")) and snap.last_title and not snap.ended_at
+    }
+    metadata = settings_by_key(db, (f"room_metadata:{rid}" for rid in active_rooms))
 
     result: dict[int, SourceIdentity] = {}
     for session in sessions:
@@ -62,14 +70,16 @@ def source_identities_for_sessions(
         uploader_name = room.uploader_name.strip() if room and room.uploader_name else None
         room_title = room.title.strip() if room and room.title else None
         public_room_id = room.room_id if room else None
-        source = room_source_view(room, db) if room and room.platform != "local" else None
+        source_id = source_ids.get(session.room_id)
         snapshot = snapshots.get(f"session_metadata:{session.id}")
         title_state = "unavailable"
         if snapshot and snapshot.last_title:
             if snapshot.ended_at:
                 title_state = "frozen" if snapshot.observed_at else "stale"
             elif room:
-                title_state = str(room_metadata_view(db, room)["state"])
+                row = metadata.get(f"room_metadata:{room.id}")
+                info = decode_metadata(row.key, row.value, RoomMetadata) if row else None
+                title_state = metadata_state(info or RoomMetadata(), room.title)
         primary = (
             uploader_name or room_title or (f"房间 {public_room_id}" if public_room_id is not None else "未知来源")
         )
@@ -80,7 +90,7 @@ def source_identities_for_sessions(
             "room_db_id": room.id if room else session.room_id,
             "room_id": public_room_id,
             "platform": room.platform if room else None,
-            "source_id": source["source_id"] if source else None,
+            "source_id": source_id,
             "uploader_name": uploader_name,
             "room_title": room_title,
             "source_label": f"{primary}{suffix}",
@@ -94,9 +104,9 @@ def source_identities_for_sessions(
                 session_title=room_title,
                 title_state="local",
             )
-        elif source and room is not None and room.platform != "bilibili":
+        elif room is not None and room.platform != "bilibili":
             name = uploader_name or room_title or "直播间"
-            result[session.id]["source_label"] = f"{room.platform} · {name} · {source['source_id'] or '身份未知'}"
+            result[session.id]["source_label"] = f"{room.platform} · {name} · {source_id or '身份未知'}"
     return result
 
 

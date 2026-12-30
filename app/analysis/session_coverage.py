@@ -3,13 +3,24 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from typing import Any
 
 from sqlmodel import Session, select
 
 from app.analysis.transcription.content import transcript_text
 from app.core.sanitize import sanitize_diagnostic
+from app.db.batches import key_batches
 from app.db.entities import RawSegment, SegmentTask, Transcript
+
+
+def transcripts_by_segment(db: Session, segments: Iterable[RawSegment]) -> dict[int, Transcript]:
+    """按已选原片分批读取转写，供整场总结与覆盖率统计使用。"""
+    return {
+        row.segment_id: row
+        for batch in key_batches(segment.id for segment in segments if segment.id is not None)
+        for row in db.exec(select(Transcript).where(Transcript.segment_id.in_(batch)))
+    }
 
 
 def session_asr_coverage(db: Session, session_id: int) -> dict[str, Any]:
@@ -17,9 +28,7 @@ def session_asr_coverage(db: Session, session_id: int) -> dict[str, Any]:
     segments = db.exec(
         select(RawSegment).where(RawSegment.session_id == session_id).order_by(RawSegment.seq, RawSegment.id)
     ).all()
-    ids = [segment.id for segment in segments]
-    transcripts = db.exec(select(Transcript).where(Transcript.segment_id.in_(ids))).all() if ids else []
-    by_segment = {item.segment_id: item for item in transcripts}
+    by_segment = transcripts_by_segment(db, segments)
     tasks = db.exec(select(SegmentTask).where(SegmentTask.session_id == session_id).order_by(SegmentTask.id)).all()
     by_task = {task.segment_id: task for task in tasks}
     missing: list[dict[str, Any]] = []

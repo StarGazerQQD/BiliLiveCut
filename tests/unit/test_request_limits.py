@@ -49,6 +49,18 @@ def test_video_and_comment_paths_keep_their_existing_limits() -> None:
     assert http_limits.request_body_limit("/auth/login", "POST") == 4096
 
 
+def test_correction_aliases_limit_keys_and_values_before_writing() -> None:
+    from pydantic import ValidationError
+
+    from app.web.routers.segments import TranscriptCorrectionRequest
+
+    aliases = {"字" * 77 + str(i): "词" * 80 for i in range(500)}
+    assert TranscriptCorrectionRequest(corrected_text="正文", aliases=aliases).aliases == aliases
+    for invalid in ({**aliases, "多": "一个"}, {"字" * 81: "值"}, {"键": "词" * 81}):
+        with pytest.raises(ValidationError):
+            TranscriptCorrectionRequest(corrected_text="正文", aliases=invalid, scope="creator")
+
+
 def test_editor_limits_preserve_existing_unicode_capacity() -> None:
     corrected = json.dumps(
         {"corrected_text": "😀" * 200000, "aliases": {"😀" * 77 + str(i): "😀" * 80 for i in range(500)}}
