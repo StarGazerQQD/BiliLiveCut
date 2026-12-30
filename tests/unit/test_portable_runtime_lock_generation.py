@@ -12,6 +12,15 @@ from scripts import generate_portable_runtime_locks as generator
 from scripts.audit_portable_runtime_locks import locked_dependencies
 
 
+@pytest.mark.parametrize("target", generator.TARGETS, ids=lambda target: target.abi)
+def test_windows_lock_matches_each_direct_requirement_for_target(target: generator.Target) -> None:
+    locked = dict(locked_dependencies(generator.DEFAULT_OUTPUT_DIR / target.lock_filename))
+    for pin in generator.target_requirements(generator.DEFAULT_REQUIREMENTS, target):
+        name = generator.canonicalize_name(pin.name)
+        assert name in locked
+        assert pin.specifier.contains(locked[name]), f"{target.abi}: {pin} 与锁定版本 {locked[name]} 不符"
+
+
 def _wheel(root: Path, name: str, version: str, dependencies: tuple[str, ...] = ()) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     wheel = root / f"{name}-{version}-py3-none-any.whl"
