@@ -236,6 +236,11 @@ def prepare_upload_attempt(
             or upload_task.updated_at != snapshot.updated_at
         ):
             return {"error": "预约已取消或已领取", "permanent": True}
+        if scheduled and upload_task.scheduled_at:
+            from app.publishing import scheduler
+
+            if scheduler.waiting_for_retry(upload_task.precheck_json, upload_task.scheduled_at, scheduler.utcnow()):
+                return {"error": "预约仍在等待重新检查", "permanent": False}
         completed = (
             None if scheduled else _completed_upload(db, clip_id, task_lease=task_lease, job_attempt=job_attempt)
         )
@@ -546,9 +551,10 @@ def execute_remote_upload(
                 "error_message": classified.error_message,
                 "request_may_have_been_sent": classified.request_may_have_been_sent,
             }
+        remote_id = (result.remote_id or "").strip() or None
         if result.success:
             record_upload_time((time.monotonic() - started) * 1000)
-            receipt = {**base, "remote_id": result.remote_id or ""}
+            receipt = {**base, "remote_id": remote_id or ""}
             if not write_remote_success(**receipt):
                 # 独立日志不可写时仍尝试保存同一成功事实，不重新调用上传器。
                 commit_publish_result(
@@ -564,7 +570,7 @@ def execute_remote_upload(
     return {
         **base,
         "outcome": result.outcome,
-        "remote_id": result.remote_id,
+        "remote_id": remote_id,
         "error_message": None if result.success else result.message,
         "request_may_have_been_sent": result.request_may_have_been_sent,
     }
@@ -636,6 +642,16 @@ def commit_publish_result(attempt_token: str, publish_generation: int, compute_r
                 clear_claim=True,
                 updated_at=attempt.finished_at or now,
             )
+            if (
+                target == "failed_retryable"
+                and compute_result.get("request_may_have_been_sent") is False
+                and not attempt.remote_id
+                and not attempt.remote_url
+                and (attempt.created_by_worker or "").startswith("scheduled-")
+            ):
+                from app.publishing.scheduler import defer_unsent_upload
+
+                defer_unsent_upload(upload_task)
             db.add(upload_task)
         db.add(attempt)
         journal_data = {

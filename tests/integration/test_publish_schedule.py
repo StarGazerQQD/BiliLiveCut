@@ -258,6 +258,7 @@ async def _scheduled_plugins(
     unknown: str = "",
     rejected: str | tuple[str, ...] = "",
     names: tuple[str, ...] = ("douyin", "youtube_shorts"),
+    transient: bool = False,
     sent: bool = False,
     receipt: str | None = None,
 ) -> AsyncIterator[tuple[datetime, list[int]]]:
@@ -287,11 +288,14 @@ from app.publishing.uploader import Uploader, UploadResult
 class Plugin(BasePlugin, Uploader):
     name = '{name}'
     def upload(self, clip):
+        if {transient!r} and not getattr(self, 'retried', False):
+            self.retried = True
+            return UploadResult(False, 'failed_retryable', None, '连接尚未建立', {sent!r})
         if self.name in {failures!r}:
             return UploadResult(False, 'failed_permanent', {receipt!r}, '平台拒绝投稿', {sent!r})
         if self.name=={unknown!r}:
-            return UploadResult(False,'remote_result_unknown',request_may_have_been_sent=True)
-        return UploadResult(True, 'success', self.name + str(clip['id']))
+            return UploadResult(False,'remote_result_unknown',remote_id={receipt!r},request_may_have_been_sent=True)
+        return UploadResult(True, 'success', ' ' + self.name + str(clip['id']) + ' ')
 """,
             encoding="utf-8",
         )
@@ -306,6 +310,54 @@ class Plugin(BasePlugin, Uploader):
         yield due, ids
     finally:
         await host.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["retry", "expired", "uncertain", "receipt"])
+async def test_scheduled_network_wait_is_bounded_by_original_slot(
+    temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch, case: str
+) -> None:
+    from app.pipeline.workers.publish import prepare_upload_attempt
+
+    cid = await asyncio.to_thread(_clip, pcm_wav, monkeypatch)
+    async with _scheduled_plugins(
+        cid,
+        tmp_path,
+        monkeypatch,
+        names=("douyin",),
+        transient=case != "receipt",
+        sent=case == "uncertain",
+        unknown="douyin" if case == "receipt" else "",
+        receipt=" remote-1 ",
+    ) as (due, ids):
+        tid = ids[0]
+        await asyncio.to_thread(scheduler.dispatch_due, tid)
+        assert scheduler.next_due() is None
+        with get_session() as db:
+            pending = db.get_one(UploadTask, tid)
+            if case in {"uncertain", "receipt"}:
+                assert pending.status == "reconciliation_required"
+                assert pending.remote_id == ("remote-1" if case == "receipt" else None)
+                return
+            assert pending.status == "scheduled" and not pending.claimed_by
+            assert db.exec(select(UploadAttempt.status)).one() == "failed_retryable"
+        assert not (await asyncio.to_thread(prepare_upload_attempt, tid, "scheduled-second", scheduled=True)).get(
+            "ready"
+        )
+        await asyncio.to_thread(scheduler.dispatch_due, tid)
+        monkeypatch.setattr(scheduler, "utcnow", lambda: due + timedelta(seconds=900 if case == "expired" else 32))
+        assert scheduler.next_due() == tid
+        await asyncio.to_thread(scheduler.dispatch_due, tid)
+        with get_session() as db:
+            task = db.get_one(UploadTask, tid)
+            if case == "expired":
+                assert task.status == "failed_permanent" and task.attempts == 1
+            else:
+                assert (task.status, task.remote_id, task.attempts) == ("success", f"douyin{cid}", 2)
+                assert db.exec(select(UploadAttempt.status).order_by(UploadAttempt.id)).all() == [
+                    "failed_retryable",
+                    "success",
+                ]
 
 
 @pytest.mark.asyncio

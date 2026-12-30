@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import random
 from datetime import UTC, datetime, timedelta
+from functools import partial
 
 from sqlalchemy.orm import object_session
 
@@ -229,12 +230,11 @@ def mark_failed(task: SegmentTask, error: str, permanent: bool = False) -> None:
     if permanent:
         task.stage = TaskStatus.FAILED
         task.completed_at = _now()
-        try:
+        if (db := object_session(task)) is not None and task.id is not None:
+            from app.db.notifications import log_after_commit
             from app.notify.webhook import notify_task_failed
 
-            notify_task_failed(task.id, task.failed_stage, error[:200])
-        except Exception:
-            pass
+            log_after_commit(db, partial(notify_task_failed, task.id, task.failed_stage, error[:200]))
     else:
         delay = _jitter(min(_RETRY_BASE_S * (2 ** max(task.attempts - 1, 0)), _RETRY_MAX_S))
         task.next_retry_at = _now() + timedelta(seconds=delay)

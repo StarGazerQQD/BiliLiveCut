@@ -277,12 +277,28 @@ def cancel(task_id: int) -> None:
         task.updated_at = utcnow()
 
 
-def _waiting_for_quota(precheck: str | None, scheduled_at: datetime, now: datetime) -> bool:
-    # 限流等待不能延长原授权。过期项仍需领取，登记失败后才允许重新排班。
+def defer_unsent_upload(task: UploadTask) -> None:
+    """只重排明确未发出的尝试，保留原授权期限与独立的失败记录。"""
+    if task.status != "failed_retryable" or not task.scheduled_at or task.remote_id or task.claimed_by:
+        return
+    now = utcnow()
+    start = task.scheduled_at.replace(tzinfo=UTC)
+    retry_at = now + timedelta(seconds=30)
+    if not start <= now < retry_at < start + _SCHEDULE_WINDOW:
+        return
+    task.status = "scheduled"
+    task.precheck_json = json.dumps({"network_retry_at": retry_at.isoformat()})
+    task.updated_at = now
+
+
+def waiting_for_retry(precheck: str | None, scheduled_at: datetime, now: datetime) -> bool:
+    """限流等待和网络退避均不延长原授权，过期项仍需领取并登记超时。"""
     if not precheck or now >= scheduled_at.replace(tzinfo=UTC) + _SCHEDULE_WINDOW:
         return False
     try:
         data = json.loads(precheck)
+        if isinstance(data, dict) and data.get("network_retry_at"):
+            return now < datetime.fromisoformat(data["network_retry_at"])
         # 旧记录缺少计算依据或等待期间上限已改变时，重新预检，不能沿用旧等待时间。
         if not isinstance(data, dict) or data.get("quota_limit") != settings.upload_max_per_hour:
             return False
@@ -318,7 +334,7 @@ def next_due() -> int | None:
             .execution_options(yield_per=64)
         )
         for task_id, scheduled_at, precheck in due:
-            if not _waiting_for_quota(precheck, scheduled_at, now):
+            if not waiting_for_retry(precheck, scheduled_at, now):
                 return task_id
     return None
 
@@ -365,7 +381,7 @@ def dispatch_due(task_id: int) -> None:
             or task.status != "scheduled"
             or not task.scheduled_at
             or task.scheduled_at.replace(tzinfo=UTC) > now
-            or _waiting_for_quota(task.precheck_json, task.scheduled_at, now)
+            or waiting_for_retry(task.precheck_json, task.scheduled_at, now)
         ):
             return
         row = db.get(AppSetting, _auth_key(task))
