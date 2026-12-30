@@ -226,7 +226,8 @@ def align_scores(
     tokens, parts, ends = _labels(text, encode)
     if not tokens:
         return Alignment("unsupported")
-    if not np.isfinite(scores).all():
+    # 外部矩阵也要验证不可达列，分块检查避免分配与整段等大的布尔矩阵。
+    if any(not np.isfinite(scores[i : i + 256]).all() for i in range(0, len(scores), 256)):
         raise ValueError("CTC 发射矩阵无效")
     return _align_tokens(tokens, parts, ends, scores, duration)
 
@@ -237,16 +238,16 @@ def _align_tokens(
     if max(tokens) >= scores.shape[1]:
         raise ValueError("CTC 标签超出词表范围")
     if dispatcher.get_backend() == "Rust":
-        # 推理缓存独占不可变的连续字节块，跨语言调用无需再次复制整段特征。
+        # 只读视图可能仍有可写别名。释放 GIL 前必须追溯到不可变的实际存储。
         raw = scores.base
-        if (
-            not isinstance(raw, bytes)
-            or len(raw) != scores.nbytes
-            or not scores.flags.c_contiguous
-            or scores.dtype != np.float32
-        ):
+        while isinstance(raw, np.ndarray):
+            raw = raw.base
+        native = dispatcher.require_native_backend()
+        if isinstance(raw, bytes) and scores.flags.c_contiguous and scores.dtype == np.float32 and scores.size:
+            spans = native.ctc_path(raw, scores.shape[1], tokens, scores)
+        else:
             raw = np.ascontiguousarray(scores, dtype=np.float32).tobytes()
-        spans = dispatcher.require_native_backend().ctc_path(raw, scores.shape[1], tokens)
+            spans = native.ctc_path(raw, scores.shape[1], tokens)
     else:
         spans = [frame for pair in _ctc_path(scores, tokens) for frame in pair]
     if not spans:

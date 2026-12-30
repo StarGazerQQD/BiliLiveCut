@@ -95,7 +95,7 @@ _REQUIRED_EXPORTS = """
 
 
 def _native_incompatibility(module: object) -> str | None:
-    if getattr(module, "BLC_API_VERSION", None) != 4:
+    if getattr(module, "BLC_API_VERSION", None) != 5:
         return "业务接口版本不匹配"
     for symbol in _REQUIRED_EXPORTS:
         if not callable(getattr(module, symbol, None)):

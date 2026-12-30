@@ -616,7 +616,7 @@ fn group_by_score(
 #[pymodule(gil_used = true)]
 fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Python ABI 与业务接口独立演进。修改不兼容的参数或返回值时同步递增。
-    m.add("BLC_API_VERSION", 4)?;
+    m.add("BLC_API_VERSION", 5)?;
     m.add("BLC_CHAT_BYTES", true)?;
     m.add_function(wrap_pyfunction!(profile::_profile_detach, m)?)?;
     m.add_class::<text_match::ACAutomaton>()?;
