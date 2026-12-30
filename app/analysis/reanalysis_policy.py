@@ -4,6 +4,7 @@ from __future__ import annotations
 from sqlmodel import Session, or_, select
 
 from app.clipping.approved_sources import ApprovalHistory, approval_key
+from app.db.candidate_origin import is_chronicle_event
 from app.db.entities import (
     AppSetting,
     CandidateStatus,
@@ -69,13 +70,19 @@ def event_protection_reason(db: Session, event: HighlightEvent, own_task_id: int
 
 def release_stale_approval(db: Session, event: HighlightEvent) -> None:
     """在退回待审的事务中保留人工工作流、历史及下游资产依赖的审批版本。"""
-    from app.clipping.approved_sources import expire_automatic_version
+    from app.clipping.approved_sources import record_automatic_return
 
-    if event.review_status == ReviewStatus.PENDING and _event_work_protection(db, event, None) is None:
-        expire_automatic_version(db, db.get_one(HighlightCandidate, event.candidate_id))
+    if event.review_status == ReviewStatus.PENDING and event.review_by == "auto":
+        record_automatic_return(
+            db,
+            db.get_one(HighlightCandidate, event.candidate_id),
+            release_snapshot=_event_work_protection(db, event, None, expiring_automatic=True) is None,
+        )
 
 
-def _event_work_protection(db: Session, event: HighlightEvent, own_task_id: int | None) -> str | None:
+def _event_work_protection(
+    db: Session, event: HighlightEvent, own_task_id: int | None, *, expiring_automatic: bool = False
+) -> str | None:
     if event.review_by != "auto":
         return "human_decision"
     if event.review_status in ReviewStatus.POSITIVE:
@@ -108,6 +115,9 @@ def _event_work_protection(db: Session, event: HighlightEvent, own_task_id: int 
     for job in iter_active_jobs_in_session(db):
         if job["type"] == "editorial_reanalysis":
             continue
+        # 普通出片在领取时会拒绝已退回的批准。仅解除失效字幕时跳过它，重评仍等待作业结束。
+        if expiring_automatic and job["type"] == "candidate_render":
+            continue
         payload = job["payload"]
         event_ids = payload.get("event_ids")
         if payload.get("candidate_id") == event.candidate_id or (isinstance(event_ids, list) and event.id in event_ids):
@@ -138,7 +148,8 @@ def segment_protection_reason(db: Session, segment_id: int, *, own_task_id: int 
             continue
         if reason := task_protection_reason(task):
             return reason
-    for event in db.exec(select(HighlightEvent).where(HighlightEvent.segment_id == segment_id)).all():
+    events = select(HighlightEvent).where(HighlightEvent.segment_id == segment_id, ~is_chronicle_event())
+    for event in db.exec(events).all():
         reason = event_protection_reason(db, event, own_task_id)
         if reason is not None:
             return reason

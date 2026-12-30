@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -37,6 +37,7 @@ from app.analysis.event_enricher import (
     enrichment_matches_source,
     enrichment_source_is_current,
 )
+from app.analysis.event_rule_features import event_rule_features, event_wide_score, normalized_score
 from app.analysis.highlight import candidate_time_bounds
 from app.analysis.scoring_config import get_scoring_config
 from app.analysis.timeline import datetime_epoch
@@ -433,7 +434,13 @@ def validate_event_clip_draft(
             context.input_fingerprint[:12],
         )
         return None
-    metadata = _json_mapping(draft.features_json).get("editorial_review")
+    payload = _json_mapping(draft.features_json)
+    if payload.get("features") != event_rule_features(
+        context.modality_scores, context.evidence_json, draft.start_ts, draft.end_ts
+    ):
+        logger.warning("候选规则特征已变化，拒绝过期结果 event_id={}", event.id)
+        return None
+    metadata = payload.get("editorial_review")
     if review is not None and isinstance(metadata, Mapping):
         if not media_snapshot_is_current(db, draft.session_id, start=draft.start_ts, end=draft.end_ts):
             return None
@@ -498,6 +505,7 @@ class _EventContext:
     asr_text: str | None
     representative_danmaku: tuple[Mapping[str, object], ...]
     modality_scores: Mapping[str, float | None]
+    evidence_json: str | None
     novelty: float
     speech_completeness: float
     asr_quality: Mapping[str, object]
@@ -699,6 +707,7 @@ def _load_event_context(
         asr_text=event.transcript_text,
         representative_danmaku=representative,
         modality_scores=modality_scores,
+        evidence_json=event.evidence_json,
         novelty=novelty,
         speech_completeness=speech_completeness,
         asr_quality=quality,
@@ -820,6 +829,7 @@ def _candidate_features(
         "semantic_confidence": context.semantic_confidence,
         "evidence_coverage": context.evidence_coverage,
         "signal_scores": dict(context.modality_scores),
+        "features": event_rule_features(context.modality_scores, context.evidence_json, start_ts, end_ts),
         "scoring_components": dict(components),
         "scoring_weights": dict(config.weights),
         "asr_quality": dict(context.asr_quality),
@@ -867,7 +877,7 @@ def _event_modality_scores(
             if not isinstance(scores, Mapping):
                 continue
             for name in values:
-                score = _optional_score(scores.get(name))
+                score = normalized_score(scores.get(name))
                 if score is not None:
                     values[name].append(score)
     try:
@@ -881,11 +891,11 @@ def _event_modality_scores(
                 continue
             name = item.get("type")
             metrics = item.get("metrics")
-            if name in values and isinstance(metrics, Mapping):
-                score = _optional_score(metrics.get("score"))
+            if isinstance(name, str) and name in values and isinstance(metrics, Mapping):
+                score = normalized_score(metrics.get("score"))
                 if score is not None:
                     values[str(name)].append(score)
-    return {name: _event_wide_score(scores) for name, scores in values.items()}
+    return {name: event_wide_score(scores) for name, scores in values.items()}
 
 
 def _event_novelty(evidence_json: str | None) -> float:
@@ -906,7 +916,7 @@ def _event_novelty(evidence_json: str | None) -> float:
                 score = _optional_score(metrics.get(name))
                 if score is not None:
                     values.append(score)
-    return _event_wide_score(values) or 0.0
+    return event_wide_score(values) or 0.0
 
 
 def _detector_clip_score(event: HotspotEvent, features: Mapping[str, object]) -> float:
@@ -964,13 +974,6 @@ def _weighted_available(values: Mapping[str, float | None], weights: Mapping[str
     if denominator <= 0.0:
         return 0.0
     return sum(_clamp(float(value)) * weight for value, weight in available if value is not None) / denominator
-
-
-def _event_wide_score(values: Sequence[float]) -> float | None:
-    if not values:
-        return None
-    bounded = [_clamp(value) for value in values]
-    return _clamp(sum(bounded) / len(bounded) * 0.70 + max(bounded) * 0.30)
 
 
 def _score_or_default(value: object, default: float) -> float:

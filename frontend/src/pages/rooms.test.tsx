@@ -33,9 +33,31 @@ it("converts reverse pointer drags to relative regions and releases the local vi
   );
   const field = screen.getByTestId("portrait-frame");
   field.setPointerCapture = vi.fn();
-  vi.spyOn(field, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(10, 10, 400, 200),
-  );
+  const bounds = vi
+    .spyOn(field, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(10, 10, 400, 200));
+  const attempt = () => {
+    fireEvent.pointerDown(field, {
+      button: 0,
+      pointerId: 1,
+      clientX: 10,
+      clientY: 10,
+    });
+    fireEvent.pointerUp(field, { pointerId: 1, clientX: 150, clientY: 120 });
+    expect(field.setPointerCapture).not.toHaveBeenCalled();
+    expect(screen.getByRole("spinbutton", { name: "左（%）" })).toHaveValue(
+      null,
+    );
+  };
+  attempt();
+  const video = document.querySelector("video")!;
+  Object.defineProperties(video, {
+    videoWidth: { value: 1920 },
+    videoHeight: { value: 1080 },
+  });
+  fireEvent.loadedMetadata(video);
+  bounds.mockReturnValueOnce(new DOMRect(10, 10, 0, 0));
+  attempt();
   fireEvent.pointerDown(field, {
     button: 0,
     pointerId: 7,
@@ -112,6 +134,10 @@ it("only attaches local video object URLs and releases each selection on replace
   expect(release).toHaveBeenCalledWith(second);
   await selectVideo();
   expect(document.querySelector("video")).toHaveAttribute("src", third);
+  fireEvent.loadedMetadata(document.querySelector("video")!);
+  expect(screen.getByRole("alert")).toBeVisible();
+  expect(screen.queryByTestId("portrait-frame")).toBeNull();
+  expect(release).toHaveBeenCalledWith(third);
   view.unmount();
   expect(release.mock.calls.map(([url]) => url).slice(-3)).toEqual([
     first,
@@ -156,7 +182,24 @@ it("saves a separate portrait layout with two bounded regions and keeps a failed
     });
   fill("宽（%）", 50);
   await userEvent.click(screen.getByRole("button", { name: /主画面 · 下方/ }));
+  fill("左（%）", 5);
+  expect(screen.getByRole("spinbutton", { name: "宽（%）" })).toHaveValue(95);
   fill("左（%）", 50);
+  expect(screen.getByRole("spinbutton", { name: "宽（%）" })).toHaveValue(50);
+  fill("上（%）", 10);
+  expect(screen.getByRole("spinbutton", { name: "高（%）" })).toHaveValue(90);
+  fill("上（%）", 0);
+  expect(save).toBeEnabled();
+  fill("宽（%）", 51);
+  expect(save).toBeDisabled();
+  const layout = screen.getByRole("combobox", { name: "画面布局" });
+  await userEvent.selectOptions(layout, "blur");
+  expect(save).toBeDisabled();
+  await userEvent.selectOptions(layout, "split");
+  await userEvent.click(screen.getByRole("button", { name: /主画面 · 下方/ }));
+  await userEvent.clear(screen.getByRole("spinbutton", { name: "宽（%）" }));
+  expect(screen.getByRole("spinbutton", { name: "左（%）" })).toHaveValue(50);
+  expect(screen.getByRole("spinbutton", { name: "宽（%）" })).toHaveValue(null);
   expect(save).toBeDisabled();
   fill("宽（%）", 50);
   await userEvent.click(screen.getByLabelText("字幕版逐词高亮"));

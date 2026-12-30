@@ -34,6 +34,7 @@ from app.db.entities import (
     UploadStatus,
     UploadTask,
 )
+from app.db.job_store import active_flash
 from app.db.session import get_session
 from app.jobs.contracts import JobAttempt
 from app.pipeline.lease import TaskLease, approved_task_candidate, still_owns_lease
@@ -224,7 +225,16 @@ def prepare_upload_attempt(
         if upload_task is None:
             return {"error": "上传任务不存在", "permanent": True}
         clip_id = upload_task.clip_id
-        if scheduled and (upload_task.status != "scheduled" or upload_task.remote_id or upload_task.claimed_by):
+        if clip is not None and active_flash(db, clip.candidate_id, own_attempt=job_attempt):
+            return {"error": "成片仍有闪切投稿作业，请等待作业结束", "permanent": False}
+        if scheduled and (
+            upload_task.status != "scheduled"
+            or upload_task.remote_id
+            or upload_task.claimed_by
+            or snapshot is None
+            or upload_task.scheduled_at != snapshot.scheduled_at
+            or upload_task.updated_at != snapshot.updated_at
+        ):
             return {"error": "预约已取消或已领取", "permanent": True}
         completed = (
             None if scheduled else _completed_upload(db, clip_id, task_lease=task_lease, job_attempt=job_attempt)
@@ -271,13 +281,21 @@ def prepare_upload_attempt(
         if clip.status == ClipStatus.REJECTED or (not scheduled and clip.status == ClipStatus.PUBLISHED):
             return {"error": "成片已被拒绝或发布", "permanent": True}
         if precheck is not None:
-            upload_task.precheck_json = json.dumps({"ok": precheck.ok, "reasons": precheck.reasons}, ensure_ascii=False)
+            report = {"ok": precheck.ok, "reasons": precheck.reasons}
+            if scheduled and precheck.retry_at is not None:
+                report["retry_at"] = precheck.retry_at.isoformat()
+                report["quota_limit"] = precheck.quota_limit
+            upload_task.precheck_json = json.dumps(report, ensure_ascii=False)
         if precheck is None or not precheck.ok:
+            reason = ";".join(precheck.reasons) if precheck is not None else "切片不存在"
             if scheduled:
-                return {"error": "预约未通过上传预检", "permanent": True}
+                if precheck is not None and precheck.retry_at is not None:
+                    upload_task.last_error = reason
+                    return {"error": reason, "permanent": False, "retry_at": precheck.retry_at}
+                return {"error": f"预约未通过上传预检，{reason}", "permanent": True}
             if not retry_permanent:
                 upload_task.status = UploadStatus.SKIPPED
-            upload_task.last_error = ";".join(precheck.reasons) if precheck is not None else "切片不存在"
+            upload_task.last_error = reason
             db.add(upload_task)
             if task_lease is not None and precheck is not None and precheck.retry_at is not None:
                 return {"error": upload_task.last_error, "permanent": False, "retry_at": precheck.retry_at}
@@ -500,11 +518,22 @@ def execute_remote_upload(
                     or result.outcome
                     not in {"success", "failed_permanent", "failed_retryable", "remote_result_unknown"}
                     or (result.success and (not isinstance(result.remote_id, str) or not result.remote_id.strip()))
+                    or (result.remote_id is not None and not isinstance(result.remote_id, str))
                 ):
                     return {
                         **base,
                         "outcome": "remote_result_unknown",
                         "error_message": "平台回执无效，需要人工核对",
+                        "request_may_have_been_sent": True,
+                    }
+                if result.outcome in {"failed_permanent", "failed_retryable"} and (
+                    result.request_may_have_been_sent or result.remote_id
+                ):
+                    return {
+                        **base,
+                        "outcome": "remote_result_unknown",
+                        "remote_id": (result.remote_id or "").strip() or None,
+                        "error_message": "平台报告失败但可能已收稿，需要人工核对",
                         "request_may_have_been_sent": True,
                     }
         except Exception as exc:  # noqa: BLE001 - 第三方上传器边界必须保留未知结果，不能重发

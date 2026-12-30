@@ -171,7 +171,7 @@ def test_untimed_neighbor_cannot_replace_the_previous_sentence_words(boundary: f
         assert window.words == words
         assert window.sentences == (spans[1:] if end == 6 else [])
         assert window.text == ("原文。尾句" if end == 6 else "原文。")
-        assert window.precise == (end == 3)
+        assert window.precise == (end <= tail_start)
     chunks = [
         extract_transcript_window(
             "改字。尾句", json.dumps(words), start_s=left, end_s=right, duration_s=6, sentences=spans
@@ -181,6 +181,33 @@ def test_untimed_neighbor_cannot_replace_the_previous_sentence_words(boundary: f
     assert chunks[0].text == "原文"
     assert chunks[1].text == "。" + ("尾句" if boundary <= tail_start else "")
     assert chunks[0].words + chunks[1].words == words
+
+
+@pytest.mark.parametrize("whole", [False, True])
+@pytest.mark.parametrize("with_residue", [False, True])
+def test_partial_incomplete_sentence_drops_stray_words_without_losing_valid_neighbors(
+    whole: bool, with_residue: bool
+) -> None:
+    from app.analysis.transcript_windows import TranscriptWindowCache
+
+    valid = {"w": "前", "start": 0, "end": 1}
+    residue = [{"w": "甲", "start": 1, "end": 2}, {"w": "。", "start": 3, "end": 3}]
+    raw = json.dumps([valid, *residue] if with_residue else [valid])
+    for cache in (None, TranscriptWindowCache()):
+        for start, end, precise in ((0, 1, True), (0, 2, False), (1, 2, False), (1.5, 3, False), (2, 3, False)):
+            window = extract_transcript_window(
+                "前甲乙。",
+                raw,
+                start_s=start,
+                end_s=end,
+                duration_s=3,
+                whole_words_only=whole,
+                word_cache=cache,
+                sentences=[{"text": "前", "start": 0, "end": 1}, {"text": "甲乙。", "start": 1, "end": 3}],
+            )
+            assert window.precise is precise and not window.sentences
+            assert window.text == ("前" if start == 0 else "")
+            assert window.words == ([valid] if start == 0 else [])
 
 
 def test_missing_middle_word_keeps_only_one_terminal_mark_on_sentence_fallback() -> None:

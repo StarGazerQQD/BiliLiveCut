@@ -26,7 +26,8 @@ from app.clipping._preview import preview_path as _review_preview_path  # noqa: 
 from app.clipping.drafts import is_collection_clip
 from app.core.execution import run_sync
 from app.core.media_usage import media_reference_scope
-from app.db.job_store import require_candidate_identity
+from app.db.candidate_origin import is_chronicle_candidate, is_chronicle_key
+from app.db.job_store import active_flash, has_confirmed_flash, require_candidate_identity
 from app.web.contracts import (
     ReviewAuditResponse,
     ReviewDetailResponse,
@@ -99,6 +100,8 @@ def _require_event(db: Session, candidate: HighlightCandidate) -> HighlightEvent
 
     if candidate.id is None:
         raise HTTPException(status_code=409, detail="候选数据不完整：缺少主键")
+    if is_chronicle_key(candidate.dedup_hash):
+        raise HTTPException(status_code=409, detail="编年史请在成片页审核")
     event = db.exec(_sql_select(HighlightEvent).where(HighlightEvent.candidate_id == candidate.id)).first()
     if event is None:
         raise HTTPException(status_code=409, detail="候选数据不完整：缺少审核事件，请重新分析本场直播")
@@ -258,6 +261,7 @@ def get_review_queue(
                 (HighlightEvent.candidate_id == HighlightCandidate.id)
                 & (HighlightEvent.session_id == HighlightCandidate.session_id),
             )
+            .where(~is_chronicle_candidate())
             .order_by(HighlightCandidate.created_at.asc(), HighlightCandidate.id.asc())
             .execution_options(yield_per=500)
         )
@@ -481,6 +485,7 @@ def get_review_data(request: Request, candidate_id: int) -> dict:
             _sql_select(HighlightCandidate)
             .where(
                 HighlightCandidate.session_id == c.session_id,
+                ~is_chronicle_candidate(),
             )
             .order_by(HighlightCandidate.start_ts.asc())
         ).all()
@@ -1008,6 +1013,10 @@ def _submit_review_sync(
 
         event = _require_event(db, c)
         require_edit_claim(event, actor, role)
+        if active_flash(db, candidate_id):
+            raise HTTPException(409, "候选仍有闪切作业，请等待作业结束")
+        if decision == ReviewStatus.APPROVED_SOLO and has_confirmed_flash(db, candidate_id):
+            raise HTTPException(409, "闪切已生成成片，请查看已有成片或明确选择重新剪辑")
         task = _latest_task(db, candidate_id)
         if expected_triage is not None:
             if role != "admin" or decision != ReviewStatus.REJECTED:

@@ -11,6 +11,7 @@ from typing import Any
 from sqlmodel import Session, select
 
 from app.analysis.timeline import datetime_epoch
+from app.db.candidate_origin import is_chronicle_candidate
 from app.db.entities import (
     AppSetting,
     CandidateStatus,
@@ -470,7 +471,7 @@ def _timeline_candidates(
     rows = db.exec(
         select(HighlightCandidate, HighlightEvent)
         .outerjoin(HighlightEvent, HighlightEvent.candidate_id == HighlightCandidate.id)
-        .where(HighlightCandidate.session_id.in_(session_ids))
+        .where(HighlightCandidate.session_id.in_(session_ids), ~is_chronicle_candidate())
     )
     for candidate, event in rows:
         if event is None or event.session_id != candidate.session_id:

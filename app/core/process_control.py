@@ -61,8 +61,8 @@ class _WindowsPipes:
             result.set_result(data)
 
     def wait_closed(self) -> None:
-        """仅在进程树回收后等待 EOF，两条管道共用剩余清理时间。"""
-        if wait(self.readers.values(), timeout=remaining_shutdown(3)).not_done:
+        """进程树回收后，两条管道共用等待时间，至少给读取线程 200 毫秒交付 EOF。"""
+        if wait(self.readers.values(), timeout=max(0.2, remaining_shutdown(3))).not_done:
             raise TimeoutError("所属命令进程树已终止，等待输出管道关闭超时")
 
     def output(self) -> tuple[str | bytes | None, str | bytes | None]:

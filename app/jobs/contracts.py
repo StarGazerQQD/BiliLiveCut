@@ -2,16 +2,18 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal, TypedDict, cast
 
-from pydantic import JsonValue
+from pydantic import BaseModel, JsonValue, PositiveInt
 
 JobStatus = Literal["queued", "running", "cancelling", "succeeded", "failed", "cancelled"]
 ACTIVE = frozenset({"queued", "running", "cancelling"})
 TERMINAL = frozenset({"succeeded", "failed", "cancelled"})
 FORMAT_VERSION = 1
+EXPORT_WINDOW_PREFIX = "export_window:"
 CANDIDATE_JOBS = frozenset({"candidate_render", "review_rerender", "flash_publish"})
 BUILTIN_PAYLOAD_FIELDS = {
     "editorial_reanalysis": {"session_id", "targets"},
@@ -58,6 +60,51 @@ class JobAttempt:
 
     job_id: str
     number: int
+
+    @property
+    def export_id(self) -> str:
+        """生成可用作临时目录名的导出代次标识。"""
+        if not re.fullmatch("[0-9a-f]{32}", self.job_id) or self.number < 1:
+            raise ValueError("无效导出作业编号或代次")
+        return f"{self.job_id}-{self.number}"
+
+
+class ExportWindow(BaseModel, extra="forbid", strict=True):
+    """仅保存导出执行时间及归属，不复制请求正文、用户或错误详情。"""
+
+    job_id: str
+    job_type: Literal["singing_stream", "chronicle_render"]
+    created_at: str
+    session_id: PositiveInt
+    attempt: PositiveInt
+    started_at: str
+    confirmed_until: str
+    ended_at: str
+
+    @property
+    def key(self) -> str:
+        """按原作业和执行代次唯一登记。"""
+        return f"{EXPORT_WINDOW_PREFIX}{self.job_id}:{self.attempt}"
+
+    @classmethod
+    def from_job(cls, job: JobData, *, interrupted_at: str | None = None) -> ExportWindow | None:
+        """中断时仅带代次标识的目录能使用最后进度到重启之间的时间。"""
+        kind = job["type"]
+        start = job["started_at"]
+        sid = job["payload"].get("session_id")
+        if kind not in ("singing_stream", "chronicle_render") or not start or type(sid) is not int:
+            return None
+        confirmed = job["finished_at"] or job["updated_at"]
+        return cls(
+            job_id=job["id"],
+            job_type=kind,
+            created_at=job["created_at"],
+            session_id=sid,
+            attempt=job["attempt"],
+            started_at=start,
+            confirmed_until=confirmed,
+            ended_at=interrupted_at or confirmed,
+        )
 
 
 class JobCancelled(RuntimeError):

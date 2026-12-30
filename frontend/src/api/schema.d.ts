@@ -1264,7 +1264,7 @@ export interface paths {
         };
         /**
          * Get Imports
-         * @description 返回本地来源、上传状态和预处理状态。
+         * @description 在同一快照内按可见清单批量读取作业和分析状态。
          */
         get: operations["get_imports_api_recording_imports_get"];
         put?: never;
@@ -1874,7 +1874,7 @@ export interface paths {
         put?: never;
         /**
          * Evaluate Sample
-         * @description 按管理员确认的路由评测下一个样本。
+         * @description 按管理员确认的路由评测下一个样本，或单独重试指定样本。
          */
         post: operations["evaluate_sample_api_sessions__session_id__evaluation_lab_step_post"];
         delete?: never;
@@ -5693,6 +5693,10 @@ export interface components {
             missing: number;
             /** Recall */
             recall: number | null;
+            /** Retryable */
+            retryable: {
+                [key: string]: string;
+            };
             /** Unavailable */
             unavailable: number;
             /** Unconfirmed */
@@ -5713,6 +5717,21 @@ export interface components {
             /** Positives */
             positives: number;
             right: components["schemas"]["LabMetrics"];
+        };
+        /**
+         * LabRetry
+         * @description 管理员对一条失败或中断记录的再次付费确认。
+         */
+        LabRetry: {
+            /**
+             * Confirm Possible Charge
+             * @constant
+             */
+            confirm_possible_charge: true;
+            /** Receipt */
+            receipt: string;
+            /** Sample Key */
+            sample_key: string;
         };
         /**
          * LabRoute
@@ -5748,6 +5767,7 @@ export interface components {
              * @constant
              */
             confirm: true;
+            retry?: components["schemas"]["LabRetry"] | null;
             /** Route */
             route: string;
             /** Version */
@@ -6362,6 +6382,16 @@ export interface components {
          * @description 保存的多段草稿使用原始场次身份，并保留用户选择的次序。
          */
         NarrativeDraft: {
+            /** Ranges */
+            ranges: components["schemas"]["CutRange"][];
+            /** Revision */
+            revision: number;
+        };
+        /**
+         * NarrativeEdit
+         * @description 限制单次编辑与预览，已保存的长草稿仍使用原有格式读取。
+         */
+        NarrativeEdit: {
             /** Ranges */
             ranges: components["schemas"]["CutRange"][];
             /** Revision */
@@ -12158,7 +12188,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["NarrativeDraft"];
+                "application/json": components["schemas"]["NarrativeEdit"];
             };
         };
         responses: {
@@ -12195,7 +12225,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["NarrativeDraft"];
+                "application/json": components["schemas"]["NarrativeEdit"];
             };
         };
         responses: {

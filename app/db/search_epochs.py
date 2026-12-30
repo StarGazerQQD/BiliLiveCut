@@ -1,6 +1,9 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
+import asyncio
+from contextlib import contextmanager
+from threading import Lock
 from typing import TYPE_CHECKING, NamedTuple
 from uuid import UUID, uuid4
 
@@ -9,6 +12,8 @@ from app.db.library_identity import LIBRARY_ID_KEY
 from app.db.session import get_session
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from sqlmodel import Session
 
 _WATERMARK = "hybrid:source-epoch:v1"
@@ -35,6 +40,40 @@ _FIELDS = {
     "interaction_members": ("session_id", "event_id", "digest", "active"),
     "interaction_index_states": ("session_id", "origin", "community"),
 }
+
+
+_listeners: dict[asyncio.Event, asyncio.AbstractEventLoop] = {}
+_listener_lock = Lock()
+
+
+@contextmanager
+def listen_for_sources(wake: asyncio.Event) -> Iterator[None]:
+    """每次工作循环独立订阅，退出后不再向旧事件循环投递。"""
+    with _listener_lock:
+        _listeners[wake] = asyncio.get_running_loop()
+    try:
+        yield
+    finally:
+        with _listener_lock:
+            del _listeners[wake]
+
+
+def notify_sources() -> None:
+    """仅提示后台核对，查询和发布仍以数据库水位为准。"""
+    with _listener_lock:
+        for wake, loop in _listeners.items():
+            try:
+                loop.call_soon_threadsafe(wake.set)
+            except RuntimeError:
+                if not loop.is_closed():
+                    raise
+
+
+def tracks_source(table: str, key: str) -> bool:
+    """过滤普通作业、运行日志和仅影响词面排序的写入。"""
+    if table == "app_settings":
+        return key.startswith((*_PREFIXES, "source_room:"))
+    return table in _TABLES
 
 
 class Epoch(NamedTuple):
@@ -158,11 +197,12 @@ def ensure_epoch() -> Epoch:
             return current
         installed = _installed(db)
         for name, statement in _EXPECTED.items():
+            if installed.get(name) == statement:
+                continue
             if name in installed:
-                if installed[name] != statement:
-                    raise ValueError("派生索引变更记录器定义不匹配")
-            else:
-                conn.exec_driver_sql(statement)
+                # 名称仅来自程序定义的触发器清单，替换与水位更新共用同一事务。
+                conn.exec_driver_sql(f'DROP TRIGGER main."{name}"')
+            conn.exec_driver_sql(statement)
         conn.exec_driver_sql(
             "INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",

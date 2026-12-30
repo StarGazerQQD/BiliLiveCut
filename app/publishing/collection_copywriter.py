@@ -183,6 +183,7 @@ def generate_copywriter_for_topic(
     """
     from sqlmodel import select
 
+    from app.db.candidate_origin import is_chronicle_topic_link
     from app.db.entities import HighlightCandidate, HighlightEvent, HighlightTopic, Topic
     from app.db.session import get_session
     from app.pipeline.collection import CHAPTER_CARD_SECONDS, chapter_cards, collection_source_clip
@@ -196,6 +197,7 @@ def generate_copywriter_for_topic(
             select(HighlightTopic)
             .where(
                 HighlightTopic.topic_id == topic_id,
+                ~is_chronicle_topic_link(),
             )
             .order_by(HighlightTopic.sort_order.asc(), HighlightTopic.created_at.asc())
         ).all()
@@ -242,6 +244,8 @@ def generate_copywriter_for_topic(
                 }
             )
 
+    if not event_summaries:
+        return None
     return generate_copywriter(
         topic_title=topic.title or f"主题 #{topic_id}",
         event_summaries=event_summaries,

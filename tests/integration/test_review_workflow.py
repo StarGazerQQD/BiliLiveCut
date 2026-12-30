@@ -1112,8 +1112,10 @@ def test_review_preview_render_uses_server_generated_temporary_path(
         *,
         start_ts: datetime | None = None,
         end_ts: datetime | None = None,
+        preview: bool = False,
     ) -> dict[str, object]:
         assert candidate_id == 987654
+        assert preview
         assert start_ts is not None and end_ts is not None
         target = Path(output_path)
         rendered_paths.append(target)

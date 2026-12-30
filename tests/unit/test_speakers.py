@@ -1,26 +1,83 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
+import hashlib
 import json
+import shutil
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
+import numpy as np
 import pytest
 
 from app.analysis.editorial_contracts import EvidenceDetail, TimeRange
 from app.analysis.editorial_evidence import _window_words
 from app.analysis.speaker_turns import clip_turns, speaker_at, stored_turns
+from app.analysis.transcription import speakers, vad
 from app.analysis.transcription.models import ASRTranscriptResult, Word
 from app.analysis.transcription.speakers import SpeakerClusters, speaker_identity, supply_speakers
 from app.analysis.transcription.timing import asr_timing
 from app.clipping.core import _subtitle_content
+from app.core.cancellation import OperationCancelledError, cancellation_scope
 from app.db.entities import RawSegment, Transcript
 from app.db.session import get_session
+from app.models import optional_assets
 from app.recording.source_location import SourceSection
 from app.web.routers.review_router import _candidate_transcript
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from numpy.typing import NDArray
+
+
+def test_profile_cache_is_per_engine_and_invalidates_replaced_audio(pcm_wav: Path) -> None:
+    calls = 0
+
+    def measure(samples: NDArray[np.float32]) -> list[tuple[int, int, speakers.Vector]]:
+        nonlocal calls
+        calls += 1
+        return [(0, len(samples), {"samples": float(len(samples))})]
+
+    read = speakers._profile_reader(measure)
+    original = optional_assets.stamp(pcm_wav)
+    values = read(pcm_wav, original)
+    assert values == ({"samples": 133376.0},)
+    assert read(pcm_wav, original) is values and calls == 1
+    assert speakers._profile_reader(measure)(pcm_wav, original) == values and calls == 2
+    moved = pcm_wav.rename(pcm_wav.with_suffix(".old"))
+    shutil.copyfile(moved, pcm_wav)
+    updated = optional_assets.stamp(pcm_wav)
+    assert updated != original
+    with cancellation_scope(lambda: True), pytest.raises(OperationCancelledError):
+        read(pcm_wav, updated)
+    assert read(pcm_wav, updated) == values and calls == 4
+    with pytest.raises(ValueError, match="读取期间"):
+        speakers._profile_reader(measure)(pcm_wav, original)
+
+
+def test_concurrent_loading_shares_one_onnx_session_and_wait_is_cancellable(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 使用依赖自带的真实 ONNX 文件，只验证会话创建，不对样音作身份判断。
+    path = vad._silero_sequence_onnx_path().resolve()
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    monkeypatch.setattr(optional_assets, "SPEAKER_FILES", {path.name: (path.stat().st_size, digest)})
+    monkeypatch.setattr(speakers, "_MODEL", path.name)
+    ready = threading.Barrier(3)
+
+    def load() -> object:
+        ready.wait(timeout=10)
+        return speakers._resources(path.parent, None)[0]
+
+    try:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            models = [pool.submit(load) for _ in range(3)]
+            assert len({id(item.result(timeout=30)) for item in models}) == 1
+        with speakers._RESOURCE_LOCK, cancellation_scope(lambda: True), pytest.raises(OperationCancelledError):
+            speakers._resources(path.parent, None)
+    finally:
+        speakers._engine.cache_clear()
 
 
 def test_ambiguous_profiles_and_bounded_anonymous_clusters() -> None:

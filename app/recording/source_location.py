@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
 from app.analysis.timeline import datetime_epoch
+from app.db.batches import key_batches
 from app.db.entities import AppSetting, Danmaku, HighlightCandidate, LiveRoom, RawSegment, RecordingSession
 from app.recording.danmaku_evidence import DanmakuEvidence
 from app.recording.intents import SESSION_PREFIX, RecordingExecution
@@ -68,14 +69,14 @@ class SourceSection:
         assert self.segment.start_ts is not None and self.segment.end_ts is not None
         return round(datetime_epoch(self.segment.end_ts) - datetime_epoch(self.segment.start_ts), 6)
 
-    def can_join(self, following: SourceSection) -> bool:
-        """核对两份完整原片的物理切换点与录制时钟。"""
+    def can_join(self, following: SourceSection, *, max_gap_s: float = 0) -> bool:
+        """核对完整原片切换点。默认要求时钟严格连续，始终拒绝重叠。"""
         assert self.segment.start_ts is not None and following.segment.start_ts is not None
+        end = datetime_epoch(self.segment.start_ts + timedelta(seconds=self.end_s))
         return (
             self.end_s == round(self.file_duration, 6)
             and following.start_s == 0
-            and datetime_epoch(self.segment.start_ts + timedelta(seconds=self.end_s))
-            == datetime_epoch(following.segment.start_ts)
+            and 0 <= round(datetime_epoch(following.segment.start_ts) - end, 6) <= max_gap_s
         )
 
 
@@ -350,9 +351,13 @@ class SessionMedia(SegmentCoverage):
 
 def session_maps(db: Session, session_ids: Iterable[int]) -> dict[int, SessionMedia]:
     """批量装载一页证据的场次边界、归属和事件时钟参数。"""
-    ids = set(session_ids)
-    if not ids:
-        return {}
+    result: dict[int, SessionMedia] = {}
+    for ids in key_batches(session_ids):
+        result.update(_session_maps(db, ids))
+    return result
+
+
+def _session_maps(db: Session, ids: list[int]) -> dict[int, SessionMedia]:
     sessions = db.exec(
         select(RecordingSession, LiveRoom)
         .outerjoin(LiveRoom, LiveRoom.id == RecordingSession.room_id)

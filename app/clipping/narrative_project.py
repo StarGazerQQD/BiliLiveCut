@@ -11,6 +11,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from app.accelerators import dispatcher
 from app.clipping.narrative import FPS, NarrativeError, NarrativeView, TimelineCue
+from app.recording.imports import VIDEO_SUFFIXES
 
 _INVALID_XML = re.compile(r"[^\x09\x0A\x0D\x20-\uD7FF\uE000-\uFFFD\U00010000-\U0010FFFF]")
 
@@ -125,7 +126,15 @@ def validate_sources(view: NarrativeView, paths: dict[int, Path]) -> None:
         raise NarrativeError("以下片段存在缺失或无法确认归属的原片：" + ", ".join(map(str, sorted(missing))))
 
 
-def export_project(view: NarrativeView, paths: dict[int, Path]) -> bytes:
+def project_reference(segment: int, path: Path, *, desktop: bool) -> Path:
+    """只有已确认的本机访问保留原片绝对路径。"""
+    if desktop:
+        return path.resolve()
+    suffix = path.suffix.lower()
+    return Path("media") / f"{segment}{suffix if suffix in VIDEO_SUFFIXES else ''}"
+
+
+def export_project(view: NarrativeView, paths: dict[int, Path], *, desktop: bool = False) -> bytes:
     """生成直接引用原片的 Shotcut 工程及采用相同帧坐标的可编辑配套文件。"""
     validate_sources(view, paths)
     root = ET.Element("mlt", {"title": "BiliLiveCut", "producer": "main_bin", "version": "7.0.0"})
@@ -146,7 +155,7 @@ def export_project(view: NarrativeView, paths: dict[int, Path]) -> bytes:
     )
     for segment, path in paths.items():
         chain = ET.SubElement(root, "chain", id=f"src{segment}")
-        _prop(chain, "resource", path.resolve().as_posix())
+        _prop(chain, "resource", project_reference(segment, path, desktop=desktop).as_posix())
         _prop(chain, "mlt_service", "avformat")
     bin_node = ET.SubElement(root, "playlist", id="main_bin")
     _prop(bin_node, "xml_retain", "1")

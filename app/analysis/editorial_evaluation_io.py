@@ -14,6 +14,7 @@ from app import __version__
 from app.analysis.editorial_contracts import EditorialExecutionV1, EditorialReviewInputV1, TimeRange
 from app.analysis.editorial_evaluation import EvaluationRecord, EvaluationSession, EvaluationSnapshot
 from app.analysis.editorial_provenance import ReviewProvenance
+from app.db.candidate_origin import is_chronicle_candidate
 from app.db.entities import (
     AppSetting,
     HighlightCandidate,
@@ -140,7 +141,9 @@ def session_records(db: Session, session_id: int) -> tuple[EvaluationSession, li
         raise ValueError("场次不存在或没有录制分段")
     origin = min([datetime_epoch(recording.started_at)] + [datetime_epoch(s.start_ts) for s in segments if s.start_ts])
     ranges = _merged_ranges(segments, origin)
-    candidates = list(db.exec(select(HighlightCandidate).where(HighlightCandidate.session_id == session_id)).all())
+    candidates = db.exec(
+        select(HighlightCandidate).where(HighlightCandidate.session_id == session_id, ~is_chronicle_candidate())
+    ).all()
     by_candidate = {c.id: c for c in candidates}
     events = list(db.exec(select(HighlightEvent).where(HighlightEvent.session_id == session_id)).all())
     event_map = {e.candidate_id: e for e in events}

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
@@ -20,6 +22,9 @@ from app.recording.registered_media import registered_media
 from tests.integration.test_recording_imports import _claim_import, _video
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from typing import Literal
+
     from pytest import MonkeyPatch
 
 
@@ -112,6 +117,63 @@ def test_multipart_publish_preserves_purchases_and_part_clocks(
     assert get_import(uid).warnings == ["已忽略 1 条视频时间范围外的事件"]
 
 
+def _upload_two_parts(tmp_path: Path, comments: tuple[str, str]) -> str:
+    from app.web.routers.recording_imports import _seal
+
+    client = _client()
+    data = client.post(
+        ROOT,
+        json={
+            "title": "重连",
+            "video_name": "a.mp4",
+            "comments_name": "a.xml",
+            "extra_parts": [{"video_name": "b.mp4", "comments_name": "b.xml"}],
+        },
+    ).json()
+    video = tmp_path / "source.mp4"
+    _video(video)
+    for index, xml in enumerate(comments):
+        base = f"{ROOT}/{data['id']}/files"
+        assert client.put(f"{base}/video?index={index}", content=video.read_bytes()).is_success
+        assert client.put(f"{base}/comments?index={index}", content=xml.encode()).is_success
+    return _claim_import(_seal(data["id"]))
+
+
+@pytest.mark.parametrize("valid_index", [0, 1])
+def test_outside_comments_in_one_part_keep_other_part_on_its_own_clock(
+    temp_db: None, tmp_path: Path, valid_index: int
+) -> None:
+    comments = ['<i><d p="13">超出分段</d></i>'] * 2
+    comments[valid_index] = '<i><d p="1">保留</d></i>'
+    uid = _upload_two_parts(tmp_path, (comments[0], comments[1]))
+    prepare_import(JobContext(uid, Event()), uid)
+    with get_session() as db:
+        session = db.exec(select(RecordingSession)).one()
+        event = db.exec(select(Danmaku)).one()
+        assert session.ended_at == session.started_at + timedelta(seconds=24)
+        assert event.content == "保留"
+        assert event.ts == session.started_at + timedelta(seconds=12 * valid_index + 1)
+    assert get_import(uid).warnings == ["已忽略 1 条视频时间范围外的事件"]
+
+
+@pytest.mark.parametrize(
+    ("first", "last", "reason"),
+    [
+        ('<i><d p="13">越界</d></i>', '<i><d p="13">越界</d></i>', "所有非空事件均在视频时间范围外"),
+        ('<i><d p="1">有效</d></i>', "<i>", "XML 格式无效"),
+    ],
+)
+def test_invalid_multipart_comments_never_publish_a_partial_session(
+    temp_db: None, tmp_path: Path, first: str, last: str, reason: str
+) -> None:
+    uid = _upload_two_parts(tmp_path, (first, last))
+    with pytest.raises(ValueError, match=reason):
+        prepare_import(JobContext(uid, Event()), uid)
+    with get_session() as db:
+        assert db.exec(select(RecordingSession)).first() is None
+        assert db.exec(select(SegmentTask)).first() is None
+
+
 def test_archive_rejects_mixed_sources_and_bad_payment(tmp_path: Path) -> None:
     path = tmp_path / "danmaku.jsonl"
     rows = _archive()
@@ -123,6 +185,89 @@ def test_archive_rejects_mixed_sources_and_bad_payment(tmp_path: Path) -> None:
     path.write_text('<i><gift ts="1" price="nan"/></i>', encoding="utf-8")
     with pytest.raises(ValueError, match="付费事件"):
         preprocess_comments(path, 20)
+
+
+def _disk_free(monkeypatch: MonkeyPatch, directory: Path, available: Callable[[], int]) -> None:
+    disk_usage = shutil.disk_usage
+
+    def usage(path: Path) -> shutil._ntuple_diskusage:
+        result = disk_usage(path)
+        return result._replace(free=available()) if Path(path) == directory else result
+
+    monkeypatch.setattr(shutil, "disk_usage", usage)
+
+
+@pytest.mark.parametrize("kind", ["video", "comments"])
+def test_whole_upload_preserves_recording_space_on_each_write(
+    temp_db: None, monkeypatch: MonkeyPatch, kind: Literal["video", "comments"]
+) -> None:
+    from app.core.config import settings
+
+    client = _client()
+    uid = client.post(ROOT, json={"title": "整文件", "video_name": "a.mp4", "comments_name": "a.xml"}).json()["id"]
+    target = upload_path(get_import(uid), kind)
+    limit = 6 * 1024**3 + 64 * 1024**2
+    monkeypatch.setattr(settings, "critical_disk_threshold_gb", 6.0)
+
+    def available() -> int:
+        written = target.with_suffix(target.suffix + ".part").stat().st_size
+        return limit + 1024**2 - written
+
+    _disk_free(monkeypatch, target.parent, available)
+    url = f"{ROOT}/{uid}/files/{kind}"
+    assert client.put(url, content=b"a" * (1024**2 + 1)).status_code == 507
+    assert not target.exists() and not target.with_suffix(target.suffix + ".part").exists()
+    assert kind not in get_import(uid).receipts
+    assert client.put(url, content=b"a" * 1024**2).status_code == 200
+
+
+def test_space_failure_keeps_confirmed_chunk_resumable(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    from app.core.config import settings
+    from app.recording.import_uploads import CHUNK_BYTES
+
+    client = _client()
+    uid = client.post(ROOT, json={"title": "续传", "video_name": "a.mp4"}).json()["id"]
+    target = upload_path(get_import(uid), "video")
+    data = b"x" * CHUNK_BYTES
+    url = f"{ROOT}/{uid}/files/video?total={CHUNK_BYTES + 1}&modified=8&offset="
+    assert client.put(url + "0", content=data).status_code == 200
+    confirmed = get_import(uid).receipts["video"]
+    free = 7 * 1024**3 + 64 * 1024**2
+    monkeypatch.setattr(settings, "critical_disk_threshold_gb", 7.0)
+    _disk_free(monkeypatch, target.parent, lambda: free)
+    assert client.put(url + str(CHUNK_BYTES), content=b"z").status_code == 507
+    assert get_import(uid).receipts["video"] == confirmed
+    assert target.with_suffix(".mp4.part").read_bytes() == data
+    free += 1
+    assert client.put(url + str(CHUNK_BYTES), content=b"z").status_code == 200
+    assert target.read_bytes() == data + b"z"
+
+
+def test_split_checks_source_size_and_recording_reserve_before_publishing(
+    temp_db: None, monkeypatch: MonkeyPatch
+) -> None:
+    from app.core.config import settings
+    from tests.integration.test_recording_imports import _ready_import
+
+    uid = _ready_import(monkeypatch, comments=False)
+    target = upload_path(get_import(uid), "video")
+    monkeypatch.setattr(settings, "critical_disk_threshold_gb", 6.5)
+    free = int(6.5 * 1024**3) + target.stat().st_size + 256 * 1024**2 - 1
+    directory = target.parent / "segments"
+    pressure = False
+    _disk_free(monkeypatch, target.parent, lambda: 0 if pressure and directory.exists() else free)
+    with pytest.raises(OSError, match="空间"):
+        prepare_import(JobContext(uid, Event()), uid)
+    assert target.exists() and get_import(uid).session_id is None
+    assert not directory.exists()
+    free += 1
+    pressure = True
+    with pytest.raises(OSError, match="空间"):
+        prepare_import(JobContext(uid, Event()), uid)
+    assert target.exists() and get_import(uid).session_id is None
+    assert not list(directory.iterdir())
+    pressure = False
+    assert prepare_import(JobContext(uid, Event()), uid)["session_id"]
 
 
 def test_resumable_upload_recovers_durable_boundary_and_final_rename(temp_db: None) -> None:
@@ -202,6 +347,101 @@ def test_local_hardlink_registers_original_without_writing_or_deleting_it(temp_d
     assert client.put(url.replace(data["id"], second["id"])).status_code == 200
     assert client.delete(f"{ROOT}/{second['id']}").status_code == 200
     assert source.read_bytes() == original
+
+
+def _request_link(client: TestClient, source: Path) -> tuple[str, str, Path]:
+    response = client.post(ROOT, json={"title": "本机关联", "video_name": source.name, "hardlink": True})
+    assert response.is_success
+    uid = response.json()["id"]
+    info = source.stat()
+    url = f"{ROOT}/{uid}/files/video?total={info.st_size}&modified={info.st_mtime_ns // 1_000_000}"
+    return uid, url, upload_path(get_import(uid), "video")
+
+
+def test_link_uses_original_raw_location_and_rejects_ambiguous_inboxes(temp_db: None, tmp_path: Path) -> None:
+    from app.core.configuration import ConfigurationChange, save_configuration
+
+    raw = tmp_path / "external-raw"
+    source = raw / "import-inbox" / "same.mp4"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"original")
+    save_configuration(ConfigurationChange(values={"storage_raw_dir": str(raw)}))
+    client = _client()
+    uid, url, target = _request_link(client, source)
+    assert target.is_relative_to(raw)
+    save_configuration(ConfigurationChange(values={"storage_raw_dir": "another-raw"}))
+    old = tmp_path / "storage" / "import-inbox" / source.name
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_bytes(b"conflict")
+    shutil.copystat(source, old)
+    assert client.put(url).status_code == 409
+    assert not target.exists() and not get_import(uid).receipts
+    old.rename(old.with_name("other.mp4"))
+    assert client.put(url).status_code == 200
+    assert target.samefile(source)
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_link_receipt_failure_preserves_original_and_only_removes_new_link(
+    temp_db: None, tmp_path: Path, existing: bool
+) -> None:
+    from sqlalchemy.exc import IntegrityError
+
+    from app.db.import_records import IMPORT_PREFIX
+
+    source = tmp_path / "storage" / "import-inbox" / "local.mp4"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(b"original")
+    client = _client()
+    uid, url, target = _request_link(client, source)
+    if existing:
+        target.hardlink_to(source)
+    with get_session() as db:
+        db.connection().exec_driver_sql(
+            "CREATE TRIGGER reject_link BEFORE UPDATE ON app_settings "
+            f"WHEN NEW.key = '{IMPORT_PREFIX}{uid}' BEGIN SELECT RAISE(ABORT, 'receipt rejected'); END"
+        )
+    with pytest.raises(IntegrityError, match="receipt rejected"):
+        client.put(url)
+    assert not get_import(uid).receipts
+    assert target.exists() == existing
+    assert source.read_bytes() == b"original"
+    with get_session() as db:
+        db.connection().exec_driver_sql("DROP TRIGGER reject_link")
+    assert client.put(url).status_code == 200
+    assert target.samefile(source) and get_import(uid).uploaded("video")
+
+
+@pytest.mark.parametrize("replaced", [True, False])
+def test_link_rechecks_identity_and_timestamp_before_receipt(
+    temp_db: None, tmp_path: Path, monkeypatch: MonkeyPatch, replaced: bool
+) -> None:
+    source = tmp_path / "storage" / "import-inbox" / "local.mp4"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(b"original")
+    client = _client()
+    uid, url, target = _request_link(client, source)
+    real_link = os.link
+
+    def link_during_change(src: Path, dst: Path, *, follow_symlinks: bool = True) -> None:
+        real_link(src, dst, follow_symlinks=follow_symlinks)
+        if replaced:
+            other = tmp_path / "other.mp4"
+            other.write_bytes(b"another")
+            other.replace(target)
+        else:
+            os.utime(source, (1_600_000_000, 1_600_000_000))
+
+    monkeypatch.setattr(os, "link", link_during_change)
+    assert client.put(url).status_code == 409
+    assert not get_import(uid).receipts
+    assert source.read_bytes() == b"original"
+    if replaced:
+        assert target.read_bytes() == b"another"
+        assert client.put(url).status_code == 409
+        assert target.read_bytes() == b"another"
+    else:
+        assert not target.exists()
 
 
 def test_missing_sidecar_does_not_supply_false_zero_coverage(temp_db: None, tmp_path: Path) -> None:

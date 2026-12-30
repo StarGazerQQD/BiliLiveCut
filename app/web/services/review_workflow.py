@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import HTTPException, Request
 from sqlmodel import select
 
+from app.analysis.timeline import datetime_epoch
 from app.clipping.drafts import is_collection_clip
 from app.core.config import settings
 from app.db.entities import (
@@ -27,6 +28,7 @@ if TYPE_CHECKING:
 WORKFLOW_KEY = "_review_workflow"
 WORKFLOW_VERSION = 1
 MAX_HISTORY = 20
+FLASH_REASON = "管理员确认闪切投稿"
 _WORKFLOW_FIELDS = {
     "version",
     "claimed_by",
@@ -103,6 +105,25 @@ def model_features(raw: str | None) -> dict[str, Any]:
 def workflow(event: HighlightEvent) -> dict[str, Any]:
     """读取事件上的审核工作流元数据。"""
     return workflow_from_features(event.features_json)
+
+
+def has_flash_review(event: HighlightEvent, candidate: HighlightCandidate) -> bool:
+    """识别闪切记录。旧快照还需核对审核者、原有原因和当时的峰值范围。"""
+    history = workflow(event)["history"]
+    if any(item["action"] == "flash_publish" for item in history):
+        return True
+    if not history or event.review_reason != FLASH_REASON or not event.adjusted_start_ts or not event.adjusted_end_ts:
+        return False
+    last = history[-1]
+    peak = datetime_epoch(candidate.peak_ts)
+    return (
+        last["action"] == "submit_review"
+        and last["actor"] == event.review_by
+        and datetime_epoch(event.adjusted_start_ts)
+        == max(datetime_epoch(_parse_datetime(last["adjusted_start_ts"]) or candidate.start_ts), peak - 8)
+        and datetime_epoch(event.adjusted_end_ts)
+        == min(datetime_epoch(_parse_datetime(last["adjusted_end_ts"]) or candidate.end_ts), peak + 8)
+    )
 
 
 def workflow_from_features(raw: str | None) -> dict[str, Any]:

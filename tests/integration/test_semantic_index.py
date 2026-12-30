@@ -62,6 +62,29 @@ def test_trigger_loss_requires_fresh_epoch(temp_db: None) -> None:
     assert ensure_epoch() != initial
 
 
+def test_changed_tracking_definition_rebuilds_and_rotates_both_epochs(temp_db: None) -> None:
+    from app.db.search_epochs import lexical_revision
+
+    initial = ensure_epoch()
+    with get_session() as db:
+        before = lexical_revision(db)
+        conn = db.connection()
+        conn.exec_driver_sql("DROP TRIGGER blc_search_v1_app_settings_insert")
+        conn.exec_driver_sql(
+            "CREATE TRIGGER blc_search_v1_app_settings_insert AFTER INSERT ON app_settings BEGIN SELECT 1; END"
+        )
+        assert epoch(db) is None
+    fixed = ensure_epoch()
+    assert initial.library == fixed.library and initial.revision != fixed.revision
+    assert ensure_epoch() == fixed
+    with get_session() as db:
+        assert lexical_revision(db) != before
+        create_entry(
+            db, Scope(kind="global", key="global"), Statement(topic="星空", body="月亮"), [], actor="local-admin"
+        )
+    assert ensure_epoch() != fixed
+
+
 def test_cancel_tracking_install_rolls_back_and_restores_timeout(temp_db: None) -> None:
     from app.core.cancellation import OperationCancelledError, cancellation_scope
 
@@ -112,6 +135,84 @@ def test_corrupt_and_hardlinked_files_cannot_supply_cached_rows(temp_db: None, t
     with (root / "current.json").open("r+b") as stream:
         stream.truncate(1)
     assert reusable(root, token.library) is None
+
+
+def test_retired_generation_remains_readable_and_stale_query_reports_new_source(temp_db: None) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from app.analysis.index_maintenance import collect, mark
+    from app.analysis.vector_search import _semantic
+    from app.analysis.vector_store import WIDTH, Writer, directory, opened
+
+    token = ensure_epoch()
+    root = directory(token.library)
+    root.mkdir(parents=True)
+    writer = Writer(root, token, None)
+    mark(root, writer.generation, token.library)
+    with closing(sqlite3.connect(writer.mapping)) as db:
+        db.execute("CREATE TABLE parts(slot INTEGER)")
+    writer.data.write_bytes(bytes(WIDTH))
+    writer.count = 1
+    item = writer.publish()
+    with opened(root, item) as reader:
+        collect(root, token.library, set())
+        assert reader.row(0) == bytes(WIDTH)
+        assert reader.db.execute("SELECT count(*) FROM parts").fetchone() == (0,)
+    collect(root, token.library, set())
+    assert not writer.mapping.exists() and not writer.data.exists()
+    with pytest.raises(FileNotFoundError):
+        _semantic(token, item, "星星", list, False)
+    with get_session() as db:
+        create_entry(
+            db, Scope(kind="global", key="global"), Statement(topic="星星", body="新文"), [], actor="local-admin"
+        )
+    with pytest.raises(SearchUnavailable, match="来源已更新"):
+        _semantic(token, item, "星星", list, False)
+
+
+@pytest.mark.parametrize("busy", [1, 5])
+def test_busy_manifest_preserves_reusable_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, busy: int
+) -> None:
+    import os
+
+    from app.analysis.vector_store import Writer, current
+    from app.db.search_epochs import Epoch
+
+    token = Epoch("a" * 32, "b" * 32)
+    original = Writer(tmp_path, token, None)
+    original.mapping.touch()
+    original.data.touch()
+    last = original.publish()
+    writer = Writer(tmp_path, token, None)
+    writer.mapping.touch()
+    writer.data.touch()
+    replace = os.replace
+    attempts = 0
+
+    def replace_busy(src: Path, dst: Path) -> None:
+        nonlocal attempts
+        if dst.name == "current.json":
+            attempts += 1
+            if attempts <= busy:
+                error = PermissionError("sharing violation")
+                error.winerror = 32
+                raise error
+        replace(src, dst)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", replace_busy)
+        if busy == 1:
+            item = writer.publish()
+            assert attempts == 2 and current(tmp_path, token.library) == item
+            assert current(tmp_path, token.library, pending=True) is None
+        else:
+            with pytest.raises(PermissionError):
+                writer.publish()
+            assert attempts == 5 and current(tmp_path, token.library) == last
+            staged = current(tmp_path, token.library, pending=True)
+            assert staged and staged.generation == writer.generation
 
 
 def test_manual_fts_repair_invalidates_rank_but_reuses_vectors(temp_db: None) -> None:
@@ -211,6 +312,41 @@ def test_sliding_mmap_windows_bound_memory_and_keep_slot_alignment(tmp_path: Pat
             assert len(reader._windows) <= 4
         with pytest.raises(ValueError):
             reader.row(5 * 8192 + 1)
+
+
+def test_source_notifications_follow_outer_commit_and_worker_lifetime(temp_db: None) -> None:
+    import asyncio
+
+    from app.core.configuration_policy import configuration_policy
+    from app.db.entities import AppSetting
+    from app.db.search_epochs import listen_for_sources
+
+    def write() -> None:
+        with get_session() as db:
+            create_entry(
+                db, Scope(kind="global", key="global"), Statement(topic="消息", body="更新"), [], actor="local-admin"
+            )
+
+    async def observe() -> None:
+        wake = asyncio.Event()
+        with listen_for_sources(wake):
+            with get_session() as db:
+                with db.begin_nested():
+                    db.add(AppSetting(key="source_room:90", value="{}"))
+                db.rollback()
+            with get_session() as db:
+                db.add(AppSetting(key="unrelated", value="{}"))
+            await asyncio.sleep(0)
+            assert not wake.is_set()
+            await asyncio.to_thread(write)
+            await asyncio.wait_for(wake.wait(), timeout=3)
+            wake.clear()
+        await asyncio.to_thread(write)
+        await asyncio.sleep(0)
+        assert not wake.is_set()
+
+    asyncio.run(observe())
+    assert configuration_policy("hybrid_index_enabled").effect == "next_poll"
 
 
 def test_idle_worker_without_assets_leaves_database_unchanged(

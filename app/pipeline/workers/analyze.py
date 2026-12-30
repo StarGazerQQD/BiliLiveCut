@@ -47,6 +47,7 @@ from app.core.media_usage import media_reference_scope
 from app.core.paths import resolve_storage_path
 from app.core.runtime_settings import configured_task
 from app.core.sanitize import safe_exception_summary, sanitize_diagnostic
+from app.db.candidate_origin import is_chronicle_candidate
 from app.db.entities import (
     CandidateStatus,
     HighlightCandidate,
@@ -714,6 +715,7 @@ def _commit_pipeline_reanalysis(db: Session, task: SegmentTask, drafts: object, 
         )
         .where(
             HighlightEvent.segment_id == task.segment_id,
+            ~is_chronicle_candidate(),
             HighlightCandidate.status.in_([CandidateStatus.PENDING, CandidateStatus.APPROVED]),
         )
         .order_by(HighlightCandidate.highlight_score.desc(), HighlightCandidate.id)
@@ -1510,7 +1512,7 @@ def _draft_clusters_existing(
         return False
     candidate = HighlightCandidate
     stmt = select(candidate.start_ts, candidate.end_ts, candidate.peak_ts, candidate.features_json).where(
-        candidate.session_id == session_id, candidate.dedup_hash != dedup_hash
+        candidate.session_id == session_id, candidate.dedup_hash != dedup_hash, ~is_chronicle_candidate()
     )
     # 数据库时间列为无时区 UTC。粗筛只排除确定无关的行，最终仍按原浮点秒数比较。
     if iou_threshold > 0:

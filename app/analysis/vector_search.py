@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from contextlib import contextmanager
 from itertools import islice
 from typing import TYPE_CHECKING
@@ -47,6 +48,9 @@ def watch_scan(active: bool) -> Iterator[Callable[[], None]]:
 
 def snapshot(db: Session) -> Epoch | None:
     """在解析权限和词面之前固定提交水位。旧路径不依赖索引文件。"""
+    conn = db.connection()
+    if not conn.connection.driver_connection.in_transaction:
+        conn.exec_driver_sql("BEGIN")
     if not settings.hybrid_index_enabled:
         return None
     if not hybrid.installed():
@@ -54,7 +58,8 @@ def snapshot(db: Session) -> Epoch | None:
     with hybrid.search_guard(exclusive=False):
         verify_bge(bge_directory())
         token = epoch(db)
-        ready(token)
+        with _check_generation(token):
+            ready(token)
     return token
 
 
@@ -64,6 +69,16 @@ def verify(token: Epoch | None) -> None:
         with get_session() as db:
             if epoch(db) != token:
                 raise hybrid.SearchUnavailable("检索期间来源已更新，请稍后重试")
+
+
+@contextmanager
+def _check_generation(token: Epoch | None) -> Iterator[None]:
+    try:
+        yield
+    except (OSError, sqlite3.DatabaseError, ValueError):
+        # 旧代被清理时优先报告来源更新，水位未变才按原始错误处理。
+        verify(token)
+        raise
 
 
 def _selected(reader: Reader, allowed: Iterable[str], history: bool) -> Iterator[tuple[str, int]]:
@@ -92,7 +107,8 @@ def indexed(
 ) -> Window:
     """在有效修订中复用完整排名，只有首次请求需要展开全部来源。"""
     with hybrid.search_guard(exclusive=False):
-        item = ready(token)
+        with _check_generation(token):
+            item = ready(token)
         scope = ("history:" if history else "knowledge:") + filters
         semantic_key = identity(token, item.generation, item.format_id, query, scope, args)
         key_hash = identity(
@@ -118,9 +134,11 @@ def indexed(
 def _semantic(
     token: Epoch, item: Manifest, query: str, allowed: Callable[[], Iterable[str]], history: bool
 ) -> list[str]:
-    with opened(directory(token.library), item) as reader:
+    with _check_generation(token), opened(directory(token.library), item) as reader:
         vector = hybrid.query_vector(query)
-        return exact_sources(vector, _selected(reader, allowed(), history), reader.row)
+        sources = exact_sources(vector, _selected(reader, allowed(), history), reader.row)
+        verify(token)
+        return sources
 
 
 def exact_sources(vector: bytes, rows: Iterator[tuple[str, int]], read: Callable[[int], bytes]) -> list[str]:

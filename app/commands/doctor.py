@@ -21,6 +21,27 @@ if TYPE_CHECKING:
 console = Console()
 
 
+def _report_search(report: Callable[[str, str, str], None]) -> None:
+    """离线核对选装检索模型，不依赖转写引擎的选择。"""
+    from importlib.util import find_spec
+
+    from app.models.optional_assets import BGE_DEPS, bge_directory, verify_bge
+
+    root = bge_directory()
+    if not root.exists() and not root.is_symlink():
+        report("INFO", "中文混合检索", "未选装 bge_zh，普通检索不受影响")
+        return
+    missing = [package for package in BGE_DEPS if find_spec(package) is None]
+    if missing:
+        report("WARN", "中文混合检索依赖", "缺少 " + ", ".join(missing))
+    try:
+        verify_bge(root)
+    except (OSError, ValueError) as exc:
+        report("WARN", "BGE 权重", safe_exception_summary(exc))
+    else:
+        report("PASS", "BGE 权重", "中文检索模型与分词器校验通过")
+
+
 def _report_asr(core: Settings, report: Callable[[str, str, str], None]) -> None:
     """按设置中实际选用的引擎、辅助组件和设备逐项诊断。"""
     from importlib.util import find_spec
@@ -142,7 +163,7 @@ def cmd_doctor(
 
     def report(level: str, item: str, detail: str = "") -> None:
         color = {"PASS": "green", "WARN": "yellow", "FAIL": "red"}.get(level, "white")
-        symbol = {"PASS": "✓", "WARN": "⚠", "FAIL": "✗"}.get(level, "?")
+        symbol = {"PASS": "✓", "WARN": "⚠", "FAIL": "✗", "INFO": "i"}.get(level, "?")
         console.print(f"[{color}]  {symbol}[/{color}] {item}" + (f"  — {detail}" if detail else ""))
         results.append({"level": level, "item": item, "detail": detail})
 
@@ -305,6 +326,7 @@ def cmd_doctor(
     except Exception as exc:
         report("WARN", "GPU", safe_exception_summary(exc))
 
+    _report_search(report)
     if asr_configuration is not None:
         _report_asr(asr_configuration, report)
     else:

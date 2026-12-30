@@ -10,6 +10,7 @@ from uuid import uuid4
 from pydantic import JsonValue
 from sqlmodel import Session, select
 
+from app.analysis.editorial_samples import split_for
 from app.clipping._editor_formats import MediaInfo, inspect_media
 from app.clipping.core import _checked_render, _escape_filter_value, _font_option, _resolve_font, probe_concat_media
 from app.clipping.drafts import publication, register_variant, version_fingerprint
@@ -23,11 +24,12 @@ from app.clipping.narrative import (
     read_draft,
 )
 from app.clipping.narrative_project import validate_sources
-from app.clipping.subtitles import styled_subtitles
+from app.clipping.subtitles import default_template, styled_subtitles
 from app.core.config import settings
 from app.core.paths import session_clips_dir, to_storage_relative
 from app.core.process_control import run_cancellable
 from app.core.resource_governor import current_budget, ffmpeg_filter_args, ffmpeg_thread_args
+from app.db.batches import key_batches
 from app.db.entities import (
     CandidateStatus,
     ClipStatus,
@@ -39,6 +41,7 @@ from app.db.entities import (
     LiveRoom,
     RecordingSession,
     RenderStatus,
+    ReviewStatus,
     SubtitleTemplate,
 )
 from app.db.session import get_session
@@ -49,24 +52,44 @@ from app.pipeline.render_checkpoint import file_stamp
 from app.recording.imports import _INPUT_FORMATS
 
 
-def _load(db: Session, sid: int, candidate: int | None, revision: int) -> tuple[NarrativeView, dict[int, Path], str]:
+def _load(
+    db: Session, sid: int, candidate: int | None, revision: int
+) -> tuple[NarrativeView, dict[int, Path], str, SubtitleTemplate]:
     draft = read_draft(db, sid, candidate)
     if draft.revision != revision or revision <= 0:
         raise NarrativeError("请重新打开并核对已保存的草稿修订")
     view, paths = compile_timeline(db, sid, candidate, draft, include_markers=False)
     validate_sources(view, paths)
-    sources = {r.session_id for r in draft.ranges}
-    authorized = set(
-        db.exec(
+    sources = {sid, *(r.session_id for r in draft.ranges)}
+    if len(sources) == 1 and split_for(db, sid) == "holdout":
+        raise NarrativeError("留出评测场次不能用于渲染编年史")
+    authorized = {
+        source
+        for batch in key_batches(sources)
+        for source in db.exec(
             select(RecordingSession.id)
             .join(LiveRoom, LiveRoom.id == RecordingSession.room_id)
-            .where(RecordingSession.id.in_(sources), LiveRoom.authorized.is_(True))
+            .where(RecordingSession.id.in_(batch), LiveRoom.authorized.is_(True))
         )
-    )
+    }
     if authorized != sources:
         raise NarrativeError("编年史来源中仍有未确认录制授权的场次")
     digest = hashlib.sha256()
     digest.update(draft.model_dump_json().encode())
+    template = default_template(db)
+    style = template.model_copy() if template else SubtitleTemplate(name="Default")
+    if any(cue.kind == "subtitle" for cue in view.cues):
+        ignored = {
+            "id",
+            "name",
+            "description",
+            "created_at",
+            "updated_at",
+            "is_default",
+            "raw_style_line",
+            "raw_format_line",
+        }
+        digest.update(style.model_dump_json(exclude=ignored).encode())
     for piece in view.pieces:
         digest.update(piece.model_dump_json(exclude={"media_url"}).encode())
     for cue in view.cues:
@@ -74,7 +97,7 @@ def _load(db: Session, sid: int, candidate: int | None, revision: int) -> tuple[
             digest.update(cue.model_dump_json().encode())
     for key, path in sorted(paths.items()):
         digest.update(json.dumps([key, str(path), file_stamp(str(path))]).encode())
-    return view, paths, digest.hexdigest()
+    return view, paths, digest.hexdigest(), style
 
 
 def chronicle_identity(sid: int, candidate: int | None, revision: int) -> str:
@@ -109,15 +132,17 @@ def _piece(
     width: int,
     height: int,
     card: int,
+    style: SubtitleTemplate,
 ) -> None:
     item = view.draft.ranges[p.item]
     day = _date(item).astimezone().date().isoformat()
     frames = p.sequence_out - p.sequence_in
     duration = frames / FPS
+    # 无索引的 TS 从源头按展示时钟解码。烧录字幕前再把选区归零。
+    offset = p.source_in if source.transport_stream else 0
     font = _font_option("Noto Sans SC")
-    family, _ = _resolve_font("Noto Sans SC")
     vf = [
-        f"setpts=PTS-STARTPTS,fps={FPS},trim=end_frame={frames}",
+        f"setpts=PTS-STARTPTS,fps={FPS},trim=start_frame={offset}:end_frame={offset + frames},setpts=PTS-STARTPTS",
         f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1",
         f"drawtext={font}:text={day}:fontsize={max(10, height // 28)}:"
         "fontcolor=white:x=w-tw-8:y=8:box=1:boxcolor=black@0.6",
@@ -128,7 +153,8 @@ def _piece(
         if c.kind == "subtitle" and p.sequence_in <= c.start < p.sequence_out
     ]
     if rows:
-        text = styled_subtitles(SubtitleTemplate(name="Default"), rows, duration, family)
+        family, _ = _resolve_font(style.font_name)
+        text = styled_subtitles(style, rows, duration, family)
         if text:
             track = output.with_suffix(".ass")
             track.write_text(text, encoding="utf-8")
@@ -148,10 +174,9 @@ def _piece(
     args = [
         *ffmpeg_filter_args(current_budget()),
         *ffmpeg_thread_args(),
-        "-ss",
-        f"{p.source_in / FPS:.9f}",
+        *([] if source.transport_stream else ["-ss", f"{p.source_in / FPS:.9f}"]),
         "-t",
-        f"{duration:.9f}",
+        f"{(offset + frames) / FPS + (1 if source.transport_stream else 0):.9f}",
         "-protocol_whitelist",
         "file,pipe",
         "-format_whitelist",
@@ -161,21 +186,27 @@ def _piece(
     ]
     if not source.audio:
         args.extend(["-f", "lavfi", "-t", f"{duration:.9f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"])
-    af = f"aresample=48000,aformat=channel_layouts=stereo,atrim=end_sample={frames * 1600},asetpts=PTS-STARTPTS"
+    first_sample = offset * 48000 // FPS if source.audio else 0
+    stop_sample = first_sample + frames * 48000 // FPS
+    af = (
+        f"aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,apad=whole_len={stop_sample},"
+        f"atrim=start_sample={first_sample}:end_sample={stop_sample},asetpts=N/SR/TB"
+    )
     if card:
         af += f",adelay={card * 1000}:all=1"
+    # FFmpeg 8.0.1 分开调度音视频时，补齐短音轨再延迟章节卡可能停滞。
+    # 在同一滤镜图内处理两路，保留精确帧数、补静音和章节卡时长。
+    audio_input = 0 if source.audio else 1
     _run(
         ctx,
         [
             *args,
+            "-filter_complex",
+            f"[0:v:0]{','.join(vf)}[v];[{audio_input}:a:0]{af}[a]",
             "-map",
-            "0:v:0",
+            "[v]",
             "-map",
-            "0:a:0" if source.audio else "1:a:0",
-            "-vf",
-            ",".join(vf),
-            "-af",
-            af,
+            "[a]",
             "-c:v",
             "libx264",
             "-preset",
@@ -196,11 +227,11 @@ def _piece(
 
 
 def _encode(
-    ctx: JobContext, view: NarrativeView, sources: dict[int, MediaInfo], output: Path
+    ctx: JobContext, view: NarrativeView, sources: dict[int, MediaInfo], output: Path, style: SubtitleTemplate
 ) -> tuple[float, int, int]:
     first = sources[view.pieces[0].segment_id]
     width, height = first.width + first.width % 2, first.height + first.height % 2
-    with tempfile.TemporaryDirectory(prefix=".chronicle-", dir=output.parent) as work:
+    with tempfile.TemporaryDirectory(prefix=f".chronicle-{ctx.token.export_id}-", dir=output.parent) as work:
         root = Path(work)
         entries = []
         previous = None
@@ -209,7 +240,7 @@ def _encode(
             part = root / f"part{i}.mkv"
             card = CHAPTER_CARD_SECONDS if previous != piece.item else 0
             previous = piece.item
-            _piece(ctx, view, piece, sources[piece.segment_id], part, width, height, card)
+            _piece(ctx, view, piece, sources[piece.segment_id], part, width, height, card, style)
             entries.extend(
                 [f"file {part.name}", f"duration {(piece.sequence_out - piece.sequence_in) / FPS + card:.9f}"]
             )
@@ -250,7 +281,7 @@ def _encode(
 
 
 def _save(
-    db: Session, ctx: JobContext, view: NarrativeView, file: Path, sha: str, info: tuple[float, int, int]
+    db: Session, ctx: JobContext, sid: int, view: NarrativeView, file: Path, sha: str, info: tuple[float, int, int]
 ) -> dict[str, JsonValue]:
     # 独立记录用户手选的首段和全序列来源，防止合集占用原审核候选的成片位置。
     first = view.draft.ranges[0]
@@ -258,10 +289,10 @@ def _save(
     end = start + timedelta(microseconds=first.end_us - first.start_us)
     details = {
         "revision": view.draft.revision,
-        "ranges": [r.model_dump(exclude={"owner", "session_id"}) for r in view.draft.ranges],
+        "ranges": [r.model_dump(exclude={"owner"}) for r in view.draft.ranges],
     }
     source = HighlightCandidate(
-        session_id=first.session_id,
+        session_id=sid,
         start_ts=start,
         end_ts=end,
         peak_ts=start,
@@ -274,8 +305,9 @@ def _save(
     db.flush()
     event = HighlightEvent(
         candidate_id=source.id,
-        session_id=first.session_id,
-        segment_id=view.pieces[0].segment_id,
+        session_id=sid,
+        segment_id=view.pieces[0].segment_id if first.session_id == sid else None,
+        review_status=ReviewStatus.IN_COLLECTION,
         raw_start_ts=start,
         raw_end_ts=end,
         review_by="manual",
@@ -327,14 +359,14 @@ def render_chronicle(ctx: JobContext, payload: dict[str, JsonValue]) -> dict[str
     ctx.report(2, "复核草稿、场次授权和原片")
     with get_session() as db:
         db.connection().exec_driver_sql("BEGIN")
-        view, paths, identity = _load(db, sid, cid, revision)
+        view, paths, identity, style = _load(db, sid, cid, revision)
     if identity != payload["identity"]:
         raise NarrativeError("编年史来源已变化，请重新确认")
     media = inspect_media(view, paths)
-    root = session_clips_dir(view.draft.ranges[0].session_id)
+    root = session_clips_dir(sid)
     output = root / f"chronicle_{uuid4().hex}.mp4"
     with publication((output,)):
-        info = _encode(ctx, view, media, output)
+        info = _encode(ctx, view, media, output, style)
         ctx.report(95, "检查成片并登记审核版本")
         digest = hashlib.sha256()
         with output.open("rb") as stream:
@@ -345,6 +377,6 @@ def render_chronicle(ctx: JobContext, payload: dict[str, JsonValue]) -> dict[str
             if _load(db, sid, cid, revision)[2] != identity:
                 raise NarrativeError("编年史来源已变化，请重新确认")
             ctx.check_cancelled()
-            result = _save(db, ctx, view, output, digest.hexdigest(), info)
+            result = _save(db, ctx, sid, view, output, digest.hexdigest(), info)
             ctx.complete(db, result)
     return result

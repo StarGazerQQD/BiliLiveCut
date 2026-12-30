@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from heapq import nlargest
 from threading import Lock
@@ -18,13 +18,15 @@ from sqlmodel import Session, col, select
 from app.core.file_locks import acquire_file_lock
 from app.core.media_usage import media_reference_scope
 from app.core.sanitize import sanitize_diagnostic
-from app.db.entities import AppSetting, HighlightCandidate, HighlightEvent, WebJobRecord
+from app.db.batches import key_batches
+from app.db.entities import AppSetting, FinalClip, HighlightCandidate, HighlightEvent, WebJobRecord
 from app.db.session import get_session
 from app.db.sqlite_path import is_file_uri, sqlite_file
 from app.jobs.contracts import (
     ACTIVE,
     CANDIDATE_JOBS,
     TERMINAL,
+    ExportWindow,
     JobAttempt,
     JobData,
     JobSuperseded,
@@ -66,14 +68,32 @@ def _lock(db: Session) -> None:
     db.connection().exec_driver_sql("BEGIN IMMEDIATE")
 
 
-def _read(db: Session, job_id: str) -> JobData:
+def _lookup(db: Session, job_id: str) -> JobData | None:
     record = db.get(WebJobRecord, job_id)
     if record is not None:
         return decode_job(record.payload_json)
     legacy = db.get(AppSetting, f"{_PREFIX}{job_id}")
-    if legacy is not None:
-        return decode_job(legacy.value)
-    raise ValueError("作业不存在")
+    return decode_job(legacy.value) if legacy is not None else None
+
+
+def jobs_by_id(db: Session, ids: Iterable[str]) -> dict[str, JobData]:
+    """批量读取指定作业，只有尚未迁移的编号才读取旧记录。"""
+    jobs: dict[str, JobData] = {}
+    for batch in key_batches(ids):
+        rows = db.exec(select(WebJobRecord.job_id, WebJobRecord.payload_json).where(WebJobRecord.job_id.in_(batch)))
+        jobs.update((key, decode_job(raw)) for key, raw in rows)
+        missing = [_PREFIX + key for key in batch if key not in jobs]
+        if missing:
+            legacy = db.exec(select(AppSetting.key, AppSetting.value).where(AppSetting.key.in_(missing)))
+            jobs.update((key.removeprefix(_PREFIX), decode_job(raw)) for key, raw in legacy)
+    return jobs
+
+
+def _read(db: Session, job_id: str) -> JobData:
+    job = _lookup(db, job_id)
+    if job is None:
+        raise ValueError("作业不存在")
+    return job
 
 
 def _write(db: Session, job: JobData) -> None:
@@ -106,6 +126,13 @@ def _write(db: Session, job: JobData) -> None:
     if legacy is not None:
         db.delete(legacy)
     db.flush()
+
+
+def _archive_export_window(db: Session, job: JobData) -> None:
+    """与新代次入队共用事务，旧执行的时间不能延长到下一次手动重试。"""
+    interrupted = now_iso() if job["status"] == "running" else None
+    if window := ExportWindow.from_job(job, interrupted_at=interrupted):
+        db.add(AppSetting(key=window.key, value=window.model_dump_json()))
 
 
 def delete_job_record(db: Session, job_id: str | None) -> None:
@@ -235,6 +262,69 @@ def _candidate_matches(db: Session, job: JobData) -> bool:
     return saved is not None and saved == _candidate_identity(db, job["payload"]["candidate_id"])
 
 
+def active_flash_candidates(db: Session, *, own_attempt: JobAttempt | None = None) -> set[int]:
+    """在同一事务内批量取得闪切保留的候选，仅放行正在执行的本代作业。"""
+    reserved: set[int] = set()
+    for job in iter_active_jobs_in_session(db):
+        if job["type"] != "flash_publish":
+            continue
+        if (
+            own_attempt is not None
+            and job["status"] == "running"
+            and (job["id"], job["attempt"]) == (own_attempt.job_id, own_attempt.number)
+        ):
+            continue
+        cid = job["payload"]["candidate_id"]
+        assert type(cid) is int
+        reserved.add(cid)
+    return reserved
+
+
+def active_flash(db: Session, candidate_id: int, *, own_attempt: JobAttempt | None = None) -> bool:
+    """从闪切作业登记到退出期间阻止同一候选的其他投稿操作。"""
+    return candidate_id in active_flash_candidates(db, own_attempt=own_attempt)
+
+
+def has_confirmed_flash(db: Session, candidate_id: int) -> bool:
+    """审核撤销历史有长度上限，另按实际成片和原作业身份核实闪切，防止编号复用。"""
+    clips = {str(cid) for cid in db.exec(select(FinalClip.id).where(FinalClip.candidate_id == candidate_id))}
+    if not clips:
+        return False
+    prefix = "flash:confirmed:v1:"
+    for key, value in db.exec(select(AppSetting.key, AppSetting.value).where(AppSetting.key_prefix(prefix))):
+        if value.partition(":")[0] not in clips:
+            continue
+        job_id, _, number = key.removeprefix(prefix).rpartition(":")
+        job = _lookup(db, job_id)
+        if (
+            job is not None
+            and job["type"] == "flash_publish"
+            and job["payload"]["candidate_id"] == candidate_id
+            and number.isdecimal()
+            and 0 < int(number) <= job["attempt"]
+            and _candidate_matches(db, job)
+        ):
+            return True
+    return False
+
+
+def check_flash_conflict(db: Session, job: JobData) -> None:
+    """跨用户互斥闪切与其他出片请求，同一请求的幂等登记优先。"""
+    if job["type"] not in CANDIDATE_JOBS:
+        return
+    cid = job["payload"]["candidate_id"]
+    if job["type"] == "candidate_render" and type(cid) is int and has_confirmed_flash(db, cid):
+        raise JobConflict("闪切已生成成片，请查看已有成片或明确选择重新剪辑")
+    for other in iter_active_jobs_in_session(db):
+        if (
+            other["type"] in CANDIDATE_JOBS
+            and "flash_publish" in (job["type"], other["type"])
+            and other["payload"]["candidate_id"] == job["payload"]["candidate_id"]
+            and (other["id"], other["attempt"]) != (job["id"], job["attempt"])
+        ):
+            raise JobConflict("闪切与其他出片作业不能同时执行，请等待当前作业结束")
+
+
 def check_approval_target(db: Session, attempt: JobAttempt, candidate_id: int) -> None:
     """审批前核对候选身份，取消中的同代作业仍由流水线收尾。"""
     job = _require(db, attempt, frozenset({"running", "cancelling"}))
@@ -257,11 +347,7 @@ def require_running(db: Session, attempt: JobAttempt) -> JobData:
 def get_job(job_id: str) -> JobData | None:
     """读取一个已经提交的作业快照。"""
     with get_session() as db:
-        record = db.get(WebJobRecord, job_id)
-        if record is not None:
-            return decode_job(record.payload_json)
-        legacy = db.get(AppSetting, f"{_PREFIX}{job_id}")
-        return decode_job(legacy.value) if legacy is not None else None
+        return _lookup(db, job_id)
 
 
 def iter_active_jobs() -> Iterator[JobData]:
@@ -434,6 +520,7 @@ def register(job: JobData) -> JobData:
             _bind_import_job(db, existing)
             return existing
 
+        check_flash_conflict(db, job)
         if db.get(WebJobRecord, job["id"]) is not None or db.get(AppSetting, f"{_PREFIX}{job['id']}") is not None:
             raise ValueError("作业标识已经登记")
         _write(db, job)
@@ -552,6 +639,8 @@ def retry(job_id: str, actor: str, *, is_admin: bool = False) -> JobData:
             raise ValueError("已有使用相同去重键的活动作业，请等待原操作结束")
         if not _candidate_matches(db, job):
             raise ValueError(_STALE_CANDIDATE)
+        check_flash_conflict(db, job)
+        _archive_export_window(db, job)
         job.update(
             status="queued",
             progress=0,
@@ -603,6 +692,7 @@ def recover(
                     recovered=True,
                 )
         elif job["status"] == "running":
+            _archive_export_window(db, job)
             job.update(
                 status="queued",
                 progress=0,

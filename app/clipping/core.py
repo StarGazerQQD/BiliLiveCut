@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -30,7 +31,7 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from loguru import logger
-from sqlmodel import select
+from sqlmodel import Session, select
 
 from app.accelerators.dispatcher import group_srt_blocks
 from app.analysis.speaker_turns import speaker_at, stored_turns
@@ -59,6 +60,7 @@ from app.core.resource_governor import (
     ffmpeg_thread_args,
 )
 from app.core.runtime_settings import configured_task
+from app.db.candidate_origin import is_chronicle_key
 from app.db.entities import (
     ClipVariant,
     ClipVariantType,
@@ -521,6 +523,11 @@ class _TitleCards:
         return ";".join(chains)
 
 
+def _card_text(value: str) -> str:
+    """保留可见标题和行间换行，不把空文本传给 drawtext。"""
+    return "".join(c for c in value if c == "\n" or unicodedata.category(c) not in {"Cc", "Cf", "Cs"}).strip()
+
+
 def _prepare_cards(candidate_id: int, work_dir: Path) -> _TitleCards | None:
     with get_session() as db:
         inputs = title_card_inputs(db, db.get(HighlightCandidate, candidate_id))
@@ -531,12 +538,13 @@ def _prepare_cards(candidate_id: int, work_dir: Path) -> _TitleCards | None:
     def card(
         name: str, text: str, seconds: float, family: str, size: int, color: str, background: str
     ) -> tuple[str, float]:
+        text = _card_text(_resolve_variables(text, variables))
         if not text:
             return "", 0.0
         if not math.isfinite(seconds) or seconds <= 0:
             raise ValueError("标题卡时长必须为正有限值")
         path = work_dir / f"{name}.txt"
-        path.write_text(_resolve_variables(text, variables), encoding="utf-8")
+        path.write_text(text, encoding="utf-8")
         return _card_filter(path, family, size, color, background), math.ceil(seconds * 25) / 25
 
     intro, intro_s = card(
@@ -557,7 +565,7 @@ def _prepare_cards(candidate_id: int, work_dir: Path) -> _TitleCards | None:
         tmpl.outro_font_color,
         tmpl.outro_bg_color,
     )
-    return _TitleCards(intro, intro_s, outro, outro_s)
+    return _TitleCards(intro, intro_s, outro, outro_s) if intro or outro else None
 
 
 def _matches_family(name: str, family: str) -> bool:
@@ -602,6 +610,14 @@ def _resolve_font(font_name: str) -> tuple[str, Path | None]:
 
 def _font_option(font_name: str) -> str:
     family, font_file = _resolve_font(font_name)
+    if sys.platform == "win32" and font_file is None:
+        # Windows 的 FFmpeg 可能没有 Fontconfig，必须显式提供已安装的字体文件。
+        aliases = {"微软雅黑": "Microsoft YaHei", "黑体": "SimHei", "宋体": "SimSun"}
+        for name in (aliases.get(family), "Microsoft YaHei", "Microsoft YaHei UI", "SimHei", "SimSun", "Arial"):
+            if name and (font_file := _windows_font_file(name)):
+                break
+        if font_file is None:
+            raise ValueError("未找到可供 FFmpeg 绘制标题的字体文件，请安装中文字体后重试")
     return (
         f"fontfile={_escape_filter_value(font_file.as_posix())}"
         if font_file is not None
@@ -614,7 +630,9 @@ def _portrait_text(options: ClipOptions, directory: Path, *, cover: bool = False
         return ""
     # 文案只经临时文本文件传递，关闭展开以保留百分号等特殊字符。
     title = directory / ("cover-title.txt" if cover else "hook-title.txt")
-    text = short_title(options.portrait_title)
+    text = short_title(options.portrait_title).strip()
+    if not text:
+        return ""
     title.write_text("\n".join(text[i : i + 12] for i in range(0, len(text), 12)), encoding="utf-8")
     font = _font_option("Noto Sans SC")
     common = f"drawtext=expansion=none:textfile={_escape_filter_value(title.resolve().as_posix())}:{font}:"
@@ -664,6 +682,9 @@ def _render_text_card(
     :param height: 视频高。
     :param options: 当前任务的编码选项快照。
     """
+    text = _card_text(text)
+    if not text:
+        raise ValueError("标题卡正文不能为空")
     encoding = (options or ClipOptions.from_settings()).video_encoding_args()
     try:
         with tempfile.TemporaryDirectory(prefix="blc_title_") as directory:
@@ -799,8 +820,7 @@ def _subtitle_content(
                 from app.analysis.transcription.forced_alignment import align_text
 
                 aligned = align_text(transcript.final_text, resolve_storage_path(seg.file_path))
-                if aligned.ends and aligned.ends[-1] <= segment_duration:
-                    aligned_rows = aligned.rows()
+                aligned_rows = aligned.subtitle_rows(segment_duration)
             window = extract_transcript_window(
                 transcript.final_text,
                 transcript.words_json if aligned_rows is None else None,
@@ -905,6 +925,15 @@ def _group_srt(
     return group_srt_blocks(words, max_chars, min_display_ms, max_display_ms, line_gap_ms)
 
 
+def _single_candidate(db: Session, candidate_id: int) -> HighlightCandidate:
+    candidate = db.get(HighlightCandidate, candidate_id)
+    if candidate is None:
+        raise ValueError(f"候选不存在: id={candidate_id}")
+    if is_chronicle_key(candidate.dedup_hash):
+        raise ValueError("编年史首段不能独立出片，请在成片页查看完整编年史")
+    return candidate
+
+
 def render_clip_to_file(
     candidate_id: int,
     output_path: str | Path,
@@ -912,6 +941,7 @@ def render_clip_to_file(
     *,
     start_ts: datetime | None = None,
     end_ts: datetime | None = None,
+    preview: bool = False,
 ) -> dict[str, object]:
     """纯渲染: 将候选切片生成到指定临时文件, 不写 DB, 不创建 FinalClip。
 
@@ -922,6 +952,7 @@ def render_clip_to_file(
     :param options: 切片选项; 默认取自配置。
     :param start_ts: 可选的显式剪辑起点，必须与 ``end_ts`` 同时提供。
     :param end_ts: 可选的显式剪辑终点，必须与 ``start_ts`` 同时提供。
+    :param preview: 审片预览跳过成片专用的房间布局、标题卡和封面。
     :returns: 文件元数据 dict:
         {"file_path", "duration_s", "width", "height", "size_bytes", "content_hash"}
     :raises ValueError: 候选不存在或找不到覆盖片段时。
@@ -930,15 +961,12 @@ def render_clip_to_file(
     from pathlib import Path as _P
 
     output_path = _P(output_path)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-
     options = options or ClipOptions.from_settings()
 
     with get_session() as db:
-        cand = db.get(HighlightCandidate, candidate_id)
-        if cand is None:
-            raise ValueError(f"候选不存在: id={candidate_id}")
-        options = portrait_options(db, cand, options)
+        cand = _single_candidate(db, candidate_id)
+        if not preview:
+            options = portrait_options(db, cand, options)
         session_id = cand.session_id
         if (start_ts is None) != (end_ts is None):
             raise ValueError("显式剪辑起点和终点必须同时提供。")
@@ -946,8 +974,9 @@ def render_clip_to_file(
         resolved_start_ts = _as_utc_naive(start_ts or (event.adjusted_start_ts if event else None) or cand.start_ts)
         resolved_end_ts = _as_utc_naive(end_ts or (event.adjusted_end_ts if event else None) or cand.end_ts)
         peak_ts = _as_utc_naive(cand.peak_ts)
-        subtitle_snapshot = for_render(db, event, resolved_start_ts, resolved_end_ts)
+        subtitle_snapshot = None if preview else for_render(db, event, resolved_start_ts, resolved_end_ts)
 
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     segments = validate_clip_boundary(
         session_id,
         resolved_start_ts,
@@ -983,7 +1012,7 @@ def render_clip_to_file(
             )
 
         danmaku_path = _write_clip_danmaku(segments, resolved_start_ts, duration, options, work_dir)
-        cards = _prepare_cards(candidate_id, work_dir)
+        cards = None if preview else _prepare_cards(candidate_id, work_dir)
         _run_ffmpeg_clip(
             concat_list,
             output_path,
@@ -1002,7 +1031,7 @@ def render_clip_to_file(
 
     # 封面 (best-effort)
     cover_path = output_path.parent / f"{output_path.stem}.jpg"
-    cover_ready = _grab_cover(
+    cover_ready = not preview and _grab_cover(
         output_path,
         cover_path,
         peak_rel,
@@ -1052,9 +1081,7 @@ def prepare_clip(
     suffix = output_suffix or (f"lease_{task_lease.lease_token}" if task_lease is not None else uuid4().hex)
     stem = f"clip_{candidate_id}{_normalize_output_suffix(suffix)}"
     with get_session() as db:
-        candidate = db.get(HighlightCandidate, candidate_id)
-        if candidate is None:
-            raise ValueError(f"候选不存在: id={candidate_id}")
+        candidate = _single_candidate(db, candidate_id)
         root = session_clips_dir(candidate.session_id)
     paths = tuple(
         root / f"{stem}{ending}"
@@ -1126,9 +1153,7 @@ def _prepare_clip(
     _raise_if_cancelled(cancel_check)
 
     with get_session() as db:
-        cand = db.get(HighlightCandidate, candidate_id)
-        if cand is None:
-            raise ValueError(f"候选不存在: id={candidate_id}")
+        cand = _single_candidate(db, candidate_id)
         options = portrait_options(db, cand, options)
         source_fingerprint = input_fingerprint(db, candidate_id)
         published_fingerprint = input_fingerprint(db, candidate_id, after_publication=True)

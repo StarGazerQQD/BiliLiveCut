@@ -85,7 +85,7 @@ def test_stalled_pcm_pipe_is_interrupted_and_joined(monkeypatch: pytest.MonkeyPa
     from app.pipeline import lifecycle
 
     command = [sys.executable, "-c", "import time; time.sleep(30)"]
-    monkeypatch.setattr(audio, "_ffmpeg_pcm_command", lambda _path: command)
+    monkeypatch.setattr(audio, "_ffmpeg_pcm_command", lambda _path, *, timeline_s=None: command)
     before = set(lifecycle._subprocesses)
     start = time.monotonic()
     with cancellation_scope(lambda: cancel and time.monotonic() - start > 0.15):

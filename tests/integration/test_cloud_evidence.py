@@ -225,6 +225,29 @@ def test_storyboard_four_sources_one_image_and_revocation(temp_db: None, tmp_pat
     assert not cloud_evidence.permitted(attachment, candidate)
 
 
+def test_storyboard_preserves_peak_near_last_sample(temp_db: None, tmp_path: Path, transport: Transport) -> None:
+    from app.models.configuration import save_model_configuration
+
+    candidate = replace(_candidate(tmp_path, "123", 1001), start=0, end=4, point=3.49)
+    route = catalog(base_url="https://api.deepseek.com")
+    route.routes[0].model = "deepseek-flash"
+    save_model_configuration(route)
+    requests = transport([(200, response())])
+    save_configuration(
+        ConfigurationChange(values={"editorial_cloud_storyboard": True, "editorial_cloud_frames_enabled": True})
+    )
+    budget = llm.new_editorial_budget()
+    assert call(budget, cloud_candidate=candidate).value == Answer(answer="有效正文")
+    receipt = budget.attempts[0].cloud_evidence
+    assert receipt and receipt.frame_status == "attached" and receipt.frame
+    times = [frame.session_seconds for frame in receipt.frame.storyboard]
+    assert len(times) == 4 and times == sorted(set(times))
+    assert 0 <= times[0] < times[-1] == receipt.frame.session_seconds < 4
+    assert times[-1] == pytest.approx(candidate.point, abs=0.1)
+    parts = json.loads(requests[0].content)["messages"][-1]["content"]
+    assert sum(part["type"] == "image_url" for part in parts) == 1
+
+
 def test_prepared_frame_is_invalidated_when_segment_start_changes(temp_db: None, tmp_path: Path) -> None:
     from app.analysis.llm_providers import active_providers
     from app.models.configuration import save_model_configuration

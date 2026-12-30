@@ -409,10 +409,15 @@ def test_automatic_entries_revalidate_current_evidence_even_after_approval(
             assert not session_pipeline_pending(task.session_id)
 
 
-@pytest.mark.parametrize("auto_render", [True, False])
+@pytest.mark.parametrize(("auto_render", "waiting"), [(True, False), (False, False), (False, True)])
 @pytest.mark.parametrize("manual_history", [True, False])
 def test_expired_automatic_approval_releases_only_its_own_snapshot(
-    temp_db: None, pcm_wav: Path, monkeypatch: pytest.MonkeyPatch, auto_render: bool, manual_history: bool
+    temp_db: None,
+    pcm_wav: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    auto_render: bool,
+    waiting: bool,
+    manual_history: bool,
 ) -> None:
     from app.analysis.reanalysis_policy import event_protection_reason, segment_protection_reason
     from app.clipping.approved_sources import ApprovalHistory, approval_key
@@ -423,7 +428,12 @@ def test_expired_automatic_approval_releases_only_its_own_snapshot(
         room = db.exec(select(LiveRoom)).one()
         room.auto_render = auto_render
         db.add(room)
+    if waiting:
+        advance_approved()
+        advance_approved()
+    with get_session() as db:
         task = db.get_one(SegmentTask, task_id)
+        assert task.stage == (TaskStatus.APPROVED_WAITING_RENDER if waiting else TaskStatus.APPROVED)
         event = db.get_one(HighlightEvent, task.event_id)
         candidate = db.get_one(HighlightCandidate, task.candidate_id)
         key = approval_key(event.candidate_id, candidate.dedup_hash)
@@ -452,6 +462,189 @@ def test_expired_automatic_approval_releases_only_its_own_snapshot(
             assert saved.current is None
             assert event_protection_reason(db, event) is None
             assert segment_protection_reason(db, task.segment_id) is None
+        candidate_id = event.candidate_id
+    if waiting:
+        from app.web.services.candidates import approve_candidate_sync
+
+        with pytest.raises(RuntimeError, match="人工复核"):
+            approve_candidate_sync(candidate_id, reviewed_by="delayed")
+        with get_session() as db:
+            assert db.get_one(SegmentTask, task_id).stage == TaskStatus.AWAITING_REVIEW
+            assert ApprovalHistory.model_validate_json(db.get_one(AppSetting, key).value) == saved
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_delayed_render_job_does_not_keep_expired_approval_locked(
+    temp_db: None, pcm_wav: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool
+) -> None:
+    from threading import Event
+
+    from app.analysis.reanalysis_policy import event_protection_reason
+    from app.clipping.approved_sources import approval_key
+    from app.db import job_store
+    from app.jobs.context import JobContext
+    from app.web.services.job_handlers import _render_candidate
+    from tests.integration.test_job_transactions import _job
+
+    task_id = seed_automatic_task(pcm_wav, monkeypatch, stage=TaskStatus.APPROVED_WAITING_RENDER)
+    with get_session() as db:
+        task = db.get_one(SegmentTask, task_id)
+        event_id, candidate_id = task.event_id, task.candidate_id
+        assert event_id and candidate_id
+        if legacy:
+            candidate = db.get_one(HighlightCandidate, candidate_id)
+            db.delete(db.get_one(AppSetting, approval_key(candidate_id, candidate.dedup_hash)))
+    job = _job(job_type="candidate_render")
+    job["payload"] = {"candidate_id": candidate_id, "reviewed_by": job["owner"]}
+    ctx = JobContext(job_store.register(job)["id"], Event())
+    pcm_wav.unlink()
+    advance_approved()
+    with get_session() as db:
+        assert event_protection_reason(db, db.get_one(HighlightEvent, event_id)) == "active_media_job"
+    claimed = job_store.claim(ctx.token)
+    with pytest.raises(RuntimeError, match="人工复核") as exc:
+        _render_candidate(ctx, claimed["payload"])
+    job_store.fail(ctx.token, str(exc.value))
+    with get_session() as db:
+        assert db.get_one(SegmentTask, task_id).stage == TaskStatus.AWAITING_REVIEW
+        assert event_protection_reason(db, db.get_one(HighlightEvent, event_id)) is None
+
+
+def test_manual_render_keeps_valid_automatic_approval(
+    temp_db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    from app.web.services.candidates import approve_candidate_sync
+    from tests.integration.test_flash import _source
+
+    task_id = seed_automatic_task(_source(tmp_path), monkeypatch, stage=TaskStatus.APPROVED_WAITING_RENDER)
+
+    async def copy_request(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "fixture.invalid" and request.url.path == "/v1/chat/completions"
+        message = {"role": "assistant", "content": json.dumps({"title": "测试视频", "worth_publishing": False})}
+        return httpx.Response(
+            200,
+            json={
+                "id": "copy",
+                "model": "fixture-model",
+                "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 20, "completion_tokens": 30},
+            },
+            request=request,
+        )
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", copy_request)
+    with get_session() as db:
+        task = db.get_one(SegmentTask, task_id)
+        event_id, candidate_id = task.event_id, task.candidate_id
+        assert event_id and candidate_id
+    clip_id = approve_candidate_sync(candidate_id, reviewed_by="operator")
+    with get_session() as db:
+        assert clip_id and db.get_one(FinalClip, clip_id).candidate_id == candidate_id
+        assert db.get_one(HighlightEvent, event_id).review_by == "auto"
+
+
+def test_queued_automatic_render_cannot_be_claimed_as_human(
+    temp_db: None, pcm_wav: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.web.services.candidates import approve_candidate_sync
+
+    task_id = seed_automatic_task(pcm_wav, monkeypatch, stage=TaskStatus.QUEUED_FOR_RENDER)
+    with get_session() as db:
+        task = db.get_one(SegmentTask, task_id)
+        event_id, candidate_id = task.event_id, task.candidate_id
+        assert event_id and candidate_id
+    with pytest.raises(RuntimeError, match="重复人工出片"):
+        approve_candidate_sync(candidate_id, reviewed_by="operator")
+    with get_session() as db:
+        assert db.get_one(SegmentTask, task_id).stage == TaskStatus.QUEUED_FOR_RENDER
+        assert db.get_one(HighlightEvent, event_id).review_by == "auto"
+
+
+def test_approval_queue_rechecks_more_than_sqlite_variable_limit(
+    temp_db: None, pcm_wav: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.db.entities import RawSegment, RecordingSession
+    from app.pipeline.scheduler import advance_candidate
+
+    waiting = seed_automatic_task(pcm_wav, monkeypatch, stage=TaskStatus.APPROVED_WAITING_RENDER)
+    transitions = {
+        TaskStatus.APPROVED: TaskStatus.APPROVED_WAITING_RENDER,
+        TaskStatus.CANDIDATE_CREATED: TaskStatus.AWAITING_REVIEW,
+        TaskStatus.RENDERED: TaskStatus.AWAITING_PUBLISH_CONFIRMATION,
+    }
+    with get_session() as db:
+        room = LiveRoom(input_url="manual", room_id=9087, auto_approve=False, auto_render=False, auto_upload=False)
+        db.add(room)
+        db.flush()
+        session = RecordingSession(room_id=room.id)
+        db.add(session)
+        db.flush()
+        sid = session.id
+        for i, stage in enumerate(transitions, 1):
+            for j in range(260):
+                part = i * 10000 + j
+                db.add(RawSegment(id=part, session_id=sid, seq=part, file_path=f"{part}.ts"))
+                db.add(SegmentTask(segment_id=part, session_id=sid, stage=stage))
+
+    limits: dict[sqlite3.Connection, int] = {}
+
+    def restrict(conn: sqlite3.Connection, *_args: object) -> None:
+        limits[conn] = conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 250)
+
+    def release(conn: sqlite3.Connection, *_args: object) -> None:
+        conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limits.pop(conn))
+
+    sqlalchemy_event.listen(database.engine, "checkout", restrict)
+    sqlalchemy_event.listen(database.engine, "checkin", release)
+    try:
+        advance_approved()
+        advance_candidate()
+        advance_rendered()
+    finally:
+        sqlalchemy_event.remove(database.engine, "checkout", restrict)
+        sqlalchemy_event.remove(database.engine, "checkin", release)
+    with get_session() as db:
+        assert db.get_one(SegmentTask, waiting).stage == TaskStatus.APPROVED_WAITING_RENDER
+        tasks = db.exec(select(SegmentTask).where(SegmentTask.session_id == sid).order_by(SegmentTask.segment_id)).all()
+        assert [t.stage for t in tasks] == [stage for stage in transitions.values() for _ in range(260)]
+
+
+def test_manual_render_cannot_relabel_stale_auto_approval_but_human_review_freezes_current_revision(
+    temp_db: None, pcm_wav: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.analysis.source_history import append_revision
+    from app.clipping.approved_sources import ApprovalHistory, approval_key
+    from app.web.services.candidates import approve_candidate_sync
+
+    task_id = seed_automatic_task(pcm_wav, monkeypatch, stage=TaskStatus.APPROVED_WAITING_RENDER)
+    with get_session() as db:
+        task = db.get_one(SegmentTask, task_id)
+        event_id, candidate_id = task.event_id, task.candidate_id
+        assert event_id and candidate_id
+        key = approval_key(candidate_id, db.get_one(HighlightCandidate, candidate_id).dedup_hash)
+        original = ApprovalHistory.model_validate_json(db.get_one(AppSetting, key).value)
+        transcript = db.exec(select(Transcript)).one()
+        transcript.final_text = "重新校正的测试字幕"
+        transcript.words_json = "[]"
+        revision = append_revision(db, transcript, "manual", actor="reviewer")
+        assert revision
+    with pytest.raises(RuntimeError, match="人工复核"):
+        approve_candidate_sync(candidate_id, reviewed_by="operator")
+    with get_session() as db:
+        assert db.get_one(HighlightEvent, event_id).review_by == "auto"
+        assert db.get_one(SegmentTask, task_id).stage == TaskStatus.APPROVED_WAITING_RENDER
+        assert ApprovalHistory.model_validate_json(db.get_one(AppSetting, key).value) == original
+    assert approve_event_and_task(task_id=task_id, event_id=event_id, source="human", approved_by="reviewer")
+    advance_approved()
+    with get_session() as db:
+        assert db.get_one(HighlightEvent, event_id).review_by == "reviewer"
+        assert db.get_one(SegmentTask, task_id).stage == TaskStatus.APPROVED_WAITING_RENDER
+        history = ApprovalHistory.model_validate_json(db.get_one(AppSetting, key).value)
+        assert history.snapshots[:-1] == original.snapshots
+        assert history.current == len(history.snapshots) - 1
+        assert revision.id in history.snapshots[-1].revisions
 
 
 @pytest.mark.parametrize("field", ["candidate_id", "event_id", "session_id", "segment_id"])

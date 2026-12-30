@@ -6,10 +6,11 @@ import json
 import mmap
 import os
 import sqlite3
+import time
 from contextlib import ExitStack, contextmanager
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
@@ -20,12 +21,13 @@ from app.core.paths import storage_root
 from app.models.optional_assets import BGE_FILES, BGE_REVISION, stamp
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from typing import BinaryIO
 
     from app.db.search_epochs import Epoch
     from app.models.optional_assets import Stamp
 
+_T = TypeVar("_T")
 WIDTH = 2048
 FORMAT = hashlib.sha256(
     json.dumps([BGE_REVISION, BGE_FILES, "cls-l2-f32le-512/strip-448-416/prefix-v1/map-v1"], sort_keys=True).encode()
@@ -82,6 +84,19 @@ def checksum(path: Path, identity: Stamp) -> str:
     return digest.hexdigest()
 
 
+def _manifest_io(action: Callable[[], _T]) -> _T:
+    for attempt in range(4):
+        check_cancellation()
+        try:
+            return action()
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in {5, 32, 33}:
+                raise
+            time.sleep(0.01 * 2**attempt)
+    check_cancellation()
+    return action()
+
+
 def current(root: Path, library: str, *, pending: bool = False) -> Manifest | None:
     """不接受缺失、不同媒体库或不同模型的派生文件。"""
     header = checked(root, "pending.json" if pending else "current.json")
@@ -89,7 +104,7 @@ def current(root: Path, library: str, *, pending: bool = False) -> Manifest | No
         return None
     if header.stat().st_size > 4096:
         raise DamagedIndex("索引清单过大")
-    item = Manifest.model_validate_json(header.read_bytes())
+    item = Manifest.model_validate_json(_manifest_io(header.read_bytes))
     if item.library != library or item.format_id != FORMAT:
         return None
     _validated(root, item)
@@ -144,24 +159,41 @@ class Reader:
         return window[local : local + WIDTH]
 
 
+def _unchanged(stream: BinaryIO, initial: os.stat_result) -> bool:
+    info = os.fstat(stream.fileno())
+    # POSIX 回收旧代文件时会更新 ctime，已打开的描述符仍指向原内容。
+    return (
+        os.path.samestat(info, initial)
+        and info.st_size == initial.st_size
+        and info.st_mtime_ns == initial.st_mtime_ns
+        and (info.st_nlink == 0 or (info.st_nlink == 1 and info.st_ctime_ns == initial.st_ctime_ns))
+    )
+
+
 @contextmanager
 def opened(root: Path, item: Manifest) -> Iterator[Reader]:
     """读者先固定代次，发布新代时不截断正在映射的文件。"""
     with ExitStack() as stack:
         before = _validated(root, item)
         path = checked(root, item.generation + ".db")
+        mapping = stack.enter_context(path.open("rb"))
         db = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)
         stack.callback(db.close)
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA query_only=ON")
         data = checked(root, item.generation + ".f32")
         stream = stack.enter_context(data.open("rb"))
-        if before != [stamp(path), stamp(data)] or not os.path.samestat(os.fstat(stream.fileno()), data.stat()):
+        mapped, flat = os.fstat(mapping.fileno()), os.fstat(stream.fileno())
+        if (
+            before != [stamp(path), stamp(data)]
+            or not os.path.samestat(mapped, path.stat())
+            or not os.path.samestat(flat, data.stat())
+        ):
             raise DamagedIndex("打开时检索文件发生变化")
         reader = Reader(db, stream, before[1][2])
         stack.callback(reader.close)
         yield reader
-        if before != [stamp(path), stamp(data)]:
+        if not _unchanged(mapping, mapped) or not _unchanged(stream, flat):
             raise DamagedIndex("检索期间索引文件发生变化")
 
 
@@ -194,8 +226,11 @@ class Writer:
             stream.write(item.model_dump_json().encode())
             stream.flush()
             os.fsync(stream.fileno())
-        check_cancellation()
-        os.replace(temp, checked(self.root, "pending.json" if pending else "current.json"))
+        # 即使读者一直占用当前清单，下轮构建也能校验并复用已完成的分块。
+        staged = checked(self.root, "pending.json")
+        _manifest_io(lambda: os.replace(temp, staged))
+        if not pending:
+            _manifest_io(lambda: os.replace(staged, checked(self.root, "current.json")))
         return item
 
 

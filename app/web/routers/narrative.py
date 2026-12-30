@@ -5,8 +5,10 @@ from functools import partial
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
+from pydantic import Field
 
 from app.clipping.narrative import (
+    CutRange,
     NarrativeConflict,
     NarrativeDraft,
     NarrativeError,
@@ -23,6 +25,12 @@ from app.web.contracts import JobAcceptedResponse
 from app.web.services.review_workflow import review_actor
 
 router = APIRouter(prefix="/sessions/{session_id}/narrative")
+
+
+class NarrativeEdit(NarrativeDraft):
+    """限制单次编辑与预览，已保存的长草稿仍使用原有格式读取。"""
+
+    ranges: list[CutRange] = Field(max_length=200)
 
 
 def _admin(request: Request) -> None:
@@ -47,7 +55,7 @@ def narrative(session_id: int, request: Request, candidate: int | None = Query(N
 
 @router.post("/preview")
 def preview_narrative(
-    session_id: int, payload: NarrativeDraft, request: Request, candidate: int | None = Query(None, gt=0)
+    session_id: int, payload: NarrativeEdit, request: Request, candidate: int | None = Query(None, gt=0)
 ) -> NarrativeView:
     """用相同的工程时钟预览未保存的剪辑区间。"""
     _admin(request)
@@ -64,7 +72,7 @@ def preview_narrative(
 @router.put("")
 @media_reference_scope()
 def update_narrative(
-    session_id: int, payload: NarrativeDraft, request: Request, candidate: int | None = Query(None, gt=0)
+    session_id: int, payload: NarrativeEdit, request: Request, candidate: int | None = Query(None, gt=0)
 ) -> NarrativeView:
     """在写事务中核对修订并保存顺序，随后只读解析预览。"""
     _admin(request)
@@ -136,13 +144,14 @@ def download_project(
             raise HTTPException(404, "场次或候选不存在") from exc
         except NarrativeError as exc:
             raise HTTPException(409, str(exc)) from exc
+    desktop = getattr(request.state, "allow_desktop", False) is True
     try:
         if editors:
             from app.clipping._editor_formats import editor_archive
 
-            data = editor_archive(view, paths)
+            data = editor_archive(view, paths, desktop=desktop)
         else:
-            data = export_project(view, paths)
+            data = export_project(view, paths, desktop=desktop)
     except NarrativeError as exc:
         raise HTTPException(409, str(exc)) from exc
     return Response(

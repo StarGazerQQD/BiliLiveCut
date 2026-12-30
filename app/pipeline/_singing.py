@@ -8,6 +8,7 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 from typing import Literal
 
@@ -21,16 +22,27 @@ from app.core.config import settings
 from app.core.paths import session_clips_dir
 from app.core.process_control import run_cancellable
 from app.core.resource_governor import current_budget, ffmpeg_filter_args, ffmpeg_thread_args
-from app.db.entities import Danmaku, DanmakuType, RawSegment, RecordingSession, SessionStatus, Transcript, WebJobRecord
+from app.db.entities import (
+    AppSetting,
+    Danmaku,
+    DanmakuType,
+    RawSegment,
+    RecordingSession,
+    SessionStatus,
+    Transcript,
+    WebJobRecord,
+)
 from app.db.session import get_session
-from app.jobs._songs import SongExport, SongTrack
+from app.jobs._songs import SONG_ARCHIVE, ArchivedSongExport, SongExport, SongTrack
 from app.jobs.context import JobContext
 from app.jobs.contracts import decode_job
 from app.pipeline.collection import _collection_inputs
 from app.pipeline.render_checkpoint import file_stamp
 from app.recording.imports import _INPUT_FORMATS, _probe_video
 from app.recording.registered_media import registered_media
-from app.recording.source_location import SessionMedia, SourceSection, can_concat_sections, message_clocks, session_maps
+from app.recording.source_location import SessionMedia, SourceSection, message_clocks, session_maps
+
+_CLOCK_GAP_S = 0.001
 
 
 def _comments(db: Session, media: SessionMedia) -> list[tuple[float, str]]:
@@ -109,8 +121,6 @@ def _detect(
         context.report(3 + i * 38 // len(media.intervals), f"分析歌回分段 {i + 1}/{len(media.intervals)}")
         assert seg.id is not None
         left, right = round(lo - media.origin, 6), round(hi - media.origin, 6)
-        if groups and left < groups[-1].last:
-            raise ValueError("原片时间重叠，无法唯一定位歌曲")
         with get_session() as db:
             row = db.exec(select(Transcript).where(Transcript.segment_id == seg.id)).first()
             inputs.texts[seg.id] = _text_identity(row)
@@ -120,7 +130,7 @@ def _detect(
                 continue
             path = registered_media(db, seg)
         section = SourceSection(seg, 0, round(hi - lo, 6))
-        if previous is None or not previous.can_join(section) or seg.id in media.reconnect_ids:
+        if previous is None or not previous.can_join(section, max_gap_s=_CLOCK_GAP_S) or seg.id in media.reconnect_ids:
             groups.append(SingingEvidence(left, right))
         previous = section
         group = groups[-1]
@@ -128,7 +138,7 @@ def _detect(
         inputs.paths[seg.id] = path
         inputs.stamps[seg.id] = file_stamp(str(path))
         _probe_video(path, context)
-        audio = analyze_audio(str(path))
+        audio = analyze_audio(str(path), timeline_s=section.end_s)
         inputs.durations[seg.id] = audio.duration_s
         group.add(row, left, right - left, audio)
     songs = [song for group in groups for song in group.detect(comments)]
@@ -147,8 +157,28 @@ def _render(args: list[str], context: JobContext) -> None:
     )
 
 
+def _song_sections(media: SessionMedia, song: Song) -> list[SourceSection]:
+    start = datetime.fromtimestamp(media.origin + song.start, UTC)
+    end = datetime.fromtimestamp(media.origin + song.end, UTC)
+    location = media.locate("singing", start, end, time_basis="session", allow_media=False)
+    # 仅允许两段已定位原片之间的毫秒级舍入差，首尾和来源歧义仍须拒绝。
+    for i, span in enumerate(location.spans):
+        if span.status == "located" and not (i and span.reconnect):
+            continue
+        if (
+            span.status == "gap"
+            and 0 < i < len(location.spans) - 1
+            and span.session_start_s is not None
+            and span.session_end_s is not None
+            and round(span.session_end_s - span.session_start_s, 6) <= _CLOCK_GAP_S
+        ):
+            continue
+        raise ValueError("单曲跨越未登记、重连或重叠的原片")
+    return media.sections(location)
+
+
 def _song_inputs(sections: list[SourceSection], sources: _Inputs, cancel: Callable[[], bool]) -> list[str]:
-    if not sections or not can_concat_sections(sections):
+    if not sections or not all(a.can_join(b, max_gap_s=_CLOCK_GAP_S) for a, b in pairwise(sections)):
         raise ValueError("单曲原片无法连续拼接")
     budget = current_budget()
     args = ffmpeg_filter_args(budget)
@@ -180,9 +210,10 @@ def _song_inputs(sections: list[SourceSection], sources: _Inputs, cancel: Callab
             f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
             f"setsar=1[v{i}]"
         )
+        samples = round((section.end_s - section.start_s) * 48000)
         graph.append(
-            f"[{i}:a:0]asetpts=PTS-STARTPTS,atrim={bounds},asetpts=PTS-STARTPTS,"
-            f"aformat=sample_rates=48000:channel_layouts=stereo[a{i}]"
+            f"[{i}:a:0]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,"
+            f"atrim={bounds},asetpts=PTS-STARTPTS,apad=whole_len={samples},atrim=end_sample={samples}[a{i}]"
         )
     inputs = "".join(f"[v{i}][a{i}]" for i in range(len(sections)))
     graph.append(f"{inputs}concat=n={len(sections)}:v=1:a=1[v][a];[a]asplit=2[mp4][flac]")
@@ -229,7 +260,7 @@ def _check_audio(path: Path, expected: float, context: JobContext) -> None:
             "-select_streams",
             "a:0",
             "-show_entries",
-            "stream=codec_name,duration",
+            "stream=codec_name,duration,sample_rate,channels,sample_fmt",
             "-of",
             "json",
             str(path),
@@ -243,6 +274,10 @@ def _check_audio(path: Path, expected: float, context: JobContext) -> None:
     codec = "flac" if path.suffix == ".flac" else "aac"
     if not streams or streams[0].get("codec_name") != codec:
         raise ValueError("导出音轨编码校验失败")
+    if streams[0].get("sample_rate") != "48000" or streams[0].get("channels") != 2:
+        raise ValueError("导出音轨采样率或声道数不符")
+    if codec == "flac" and streams[0].get("sample_fmt") != "s16":
+        raise ValueError("导出 FLAC 采样位深不符")
     actual = float(streams[0].get("duration") or 0)
     if not math.isfinite(actual) or abs(actual - expected) > 0.2:
         raise ValueError("导出音轨时长与曲目不一致")
@@ -254,16 +289,24 @@ def _export(
     videos = []
     for i, song in enumerate(songs, 1):
         context.report(42 + (i - 1) * 42 // len(songs), f"导出单曲 {i}/{len(songs)}")
-        start = datetime.fromtimestamp(media.origin + song.start, UTC)
-        end = datetime.fromtimestamp(media.origin + song.end, UTC)
-        location = media.locate("singing", start, end, time_basis="session", allow_media=False)
-        if location.status != "located":
-            raise ValueError("单曲跨越未登记或重叠的原片")
+        sections = _song_sections(media, song)
         video = folder / f"{i}.mp4"
         flac = folder / f"{i}.flac"
-        args = _song_inputs(media.sections(location), inputs, context.cancelled)
+        args = _song_inputs(sections, inputs, context.cancelled)
         _render(
-            [*args, *_video_output(video), "-map", "[flac]", "-c:a", "flac", *ffmpeg_thread_args(), str(flac)], context
+            [
+                *args,
+                *_video_output(video),
+                "-map",
+                "[flac]",
+                "-c:a",
+                "flac",
+                "-sample_fmt",
+                "s16",
+                *ffmpeg_thread_args(),
+                str(flac),
+            ],
+            context,
         )
         expected = song.end - song.start
         _checked_render(video, expected)
@@ -283,6 +326,12 @@ def _export(
     ]
 
 
+def _playlist_time(offset: float) -> str:
+    minutes, seconds = divmod(round(offset), 60)
+    hours, minutes = divmod(minutes, 60)
+    return (f"{hours:02}:" if hours else "") + f"{minutes:02}:{seconds:02}"
+
+
 def run_singing_export(context: JobContext, payload: dict[str, JsonValue]) -> dict[str, JsonValue]:
     """独立目录内计算并验证，在作业代次仍有效时发布整套文件。"""
     sid = payload["session_id"]
@@ -294,15 +343,13 @@ def run_singing_export(context: JobContext, payload: dict[str, JsonValue]) -> di
     inputs = _Inputs()
     songs, missing = _detect(media, comments, context, inputs)
     root = session_clips_dir(sid)
-    export_id = f"{context.job_id}-{context.attempt}"
+    export_id = context.token.export_id
     target = _directory(sid, export_id)
-    with tempfile.TemporaryDirectory(prefix=".singing-", dir=root) as work:
+    with tempfile.TemporaryDirectory(prefix=f".singing-{export_id}-", dir=root) as work:
         stage = Path(work) / "tracks"
         stage.mkdir()
         tracks = _export(media, songs, inputs, stage, context)
-        playlist = "\n".join(
-            f"{int(t.collection_s) // 60:02}:{int(t.collection_s) % 60:02} 《{t.title}》" for t in tracks
-        )
+        playlist = "\n".join(f"{_playlist_time(t.collection_s)} 《{t.title}》" for t in tracks)
         (stage / "playlist.txt").write_text(playlist + "\n", encoding="utf-8", newline="\n")
         result = SongExport(
             session_id=sid, export_id=export_id, tracks=tracks, playlist=playlist, missing_transcripts=missing
@@ -335,9 +382,8 @@ def _directory(sid: int, export_id: str) -> Path:
     return folder
 
 
-def latest_export(sid: int, job_id: str | None = None) -> SongExport | None:
-    """只从本场成功作业解析文件身份。"""
-    query = select(WebJobRecord.payload_json).where(
+def _lookup_export(sid: int, job_id: str | None) -> tuple[SongExport, Path | None] | None:
+    query = select(WebJobRecord).where(
         WebJobRecord.job_type == "singing_stream",
         WebJobRecord.status == "succeeded",
         WebJobRecord.dedup_key == f"singing:{sid}",
@@ -345,26 +391,44 @@ def latest_export(sid: int, job_id: str | None = None) -> SongExport | None:
     if job_id:
         query = query.where(WebJobRecord.job_id == job_id)
     with get_session() as db:
-        raw = db.exec(query.order_by(WebJobRecord.updated_at.desc()).limit(1)).first()
-    if not raw:
-        return None
-    job = decode_job(raw)
-    result = SongExport.model_validate(job["result"])
-    if (
-        result.session_id != sid
-        or job["payload"].get("session_id") != sid
-        or result.export_id != f"{job['id']}-{job['attempt']}"
-    ):
-        raise ValueError("歌回导出记录不匹配")
-    return result
+        record = db.exec(query.order_by(WebJobRecord.updated_at.desc(), WebJobRecord.job_id.desc()).limit(1)).first()
+        if record:
+            return SongExport.from_job(
+                decode_job(record.payload_json), record.job_id, record.attempt, record.dedup_key
+            ), None
+        prefix = f"{SONG_ARCHIVE}{sid}:"
+        if job_id:
+            key = prefix + job_id
+        else:
+            latest = db.get(AppSetting, f"library_rebuild:latest_singing:{sid}")
+            if not latest:
+                return None
+            key = latest.value
+        item = db.get(AppSetting, key) if key.startswith(prefix) else None
+        if not item:
+            return None
+        archive = ArchivedSongExport.model_validate_json(item.value)
+        if archive.key != key or not archive.clips.is_absolute():
+            raise ValueError("歌回归档索引无效")
+        folder = archive.clips / f"session_{archive.physical_session}" / f"singing-{archive.export.export_id}"
+        return archive.export, folder
+
+
+def latest_export(sid: int, job_id: str | None = None) -> SongExport | None:
+    """优先读取本库成功歌单，旧导出通过重建索引访问。"""
+    found = _lookup_export(sid, job_id)
+    return found[0] if found else None
 
 
 def song_file(sid: int, export_id: str, kind: Literal["mp4", "flac", "playlist"], index: int) -> Path:
     """只允许读取当前作业清单中的固定文件。"""
-    export = latest_export(sid, export_id.split("-")[0])
-    if export is None or export.export_id != export_id or not 0 <= index <= len(export.tracks):
+    found = _lookup_export(sid, export_id.split("-")[0])
+    if not found:
         raise FileNotFoundError
-    folder = _directory(sid, export_id)
+    export, archive = found
+    if export.export_id != export_id or not 0 <= index <= len(export.tracks):
+        raise FileNotFoundError
+    folder = archive or _directory(sid, export_id)
     if index == 0 and kind == "mp4":
         file = folder / "collection.mp4"
     elif index == 0 and kind == "playlist":

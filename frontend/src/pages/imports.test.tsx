@@ -14,10 +14,14 @@ vi.mock("@/api/auth", () => ({
 afterEach(() => vi.unstubAllGlobals());
 
 it("previews ordered parts and per-part archives as one session only on request", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => Response.json({ imports: [], local_links: true })),
-  );
+  const requests: unknown[] = [];
+  vi.stubGlobal("fetch", async (_path: string, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      requests.push(JSON.parse(String(init.body)));
+      return Response.json({ detail: "导入请求编号已使用" }, { status: 409 });
+    }
+    return Response.json({ imports: [], local_links: true });
+  });
   const client = new QueryClient();
   const view = render(
     <QueryClientProvider client={client}>
@@ -42,6 +46,22 @@ it("previews ordered parts and per-part archives as one session only on request"
   expect(preview).toHaveTextContent("共 2 段 · 合为 1 场");
   expect(preview.querySelector("li")).toHaveTextContent("2.mp4 → 2.jsonl");
   expect(screen.getByLabelText(/本机硬链接/)).not.toBeChecked();
+  expect(screen.getByText(/原片目录或存储根目录的 import-inbox/)).toBeVisible();
+  await userEvent.upload(input, [
+    new File(["x"], "2_2.mp4"),
+    new File(["y"], "2.mp4"),
+  ]);
+  expect(preview.querySelector("li")).toHaveTextContent("2.mp4 → 2.jsonl");
+  await userEvent.click(screen.getByText("上传并开始分析"));
+  await waitFor(() =>
+    expect(requests).toEqual([
+      expect.objectContaining({
+        video_name: "2.mp4",
+        comments_name: "2.jsonl",
+        extra_parts: [{ video_name: "2_2.mp4", comments_name: null }],
+      }),
+    ]),
+  );
   view.unmount();
   client.clear();
 });

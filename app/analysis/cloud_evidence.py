@@ -173,7 +173,7 @@ def _points(candidate: CloudCandidate) -> list[float]:
     # 尽量保留峰值前后画面。靠近端点时用另一侧的中间点补足。
     start, end, peak = candidate.start, candidate.end, candidate.point
     last = end - min(0.5, (end - start) / 8)
-    if peak >= last:
+    if last - peak < (end - start) / 5:
         return [start, start + (peak - start) / 3, start + (peak - start) * 2 / 3, peak]
     if peak - start < (end - start) / 5:
         return [peak, peak + (last - peak) / 3, peak + (last - peak) * 2 / 3, last]

@@ -38,6 +38,7 @@ class ApprovalHistory(BaseModel):
 
     snapshots: list[ApprovedSources] = Field(default_factory=list)
     current: int | None = None
+    returned_without_snapshot: bool = False
 
     @model_validator(mode="after")
     def valid_current(self) -> Self:
@@ -56,18 +57,28 @@ def _history(db: Session, candidate: HighlightCandidate) -> tuple[AppSetting, Ap
     return saved, ApprovalHistory.model_validate_json(saved.value)
 
 
+def has_approval_history(db: Session, candidate: HighlightCandidate) -> bool:
+    """区分从未批准的候选和曾经批准又退回待审的候选。"""
+    _, history = _history(db, candidate)
+    return bool(history.snapshots) or history.returned_without_snapshot
+
+
 def active_version(db: Session, candidate: HighlightCandidate) -> int | None:
     """取得人工操作之前的字幕版本，用于撤销同一范围内的多次修订。"""
     return _history(db, candidate)[1].current
 
 
-def expire_automatic_version(db: Session, candidate: HighlightCandidate) -> None:
-    """仅解除本次失效的自动审批，保留历史版本下标及字幕来源。"""
+def record_automatic_return(db: Session, candidate: HighlightCandidate, *, release_snapshot: bool) -> None:
+    """记录自动批准已退回，仅解除不再受保护的字幕依据。"""
     saved, history = _history(db, candidate)
-    if history.current is None:
+    if not history.snapshots:
+        # 旧库没有冻结字幕，仍须区分退回待审和从未批准，不能补造字幕版本。
+        history.returned_without_snapshot = True
+    elif release_snapshot and history.current is not None:
+        history.snapshots[history.current].expired_automatic = True
+        history.current = None
+    else:
         return
-    history.snapshots[history.current].expired_automatic = True
-    history.current = None
     saved.value = history.model_dump_json()
     db.add(saved)
 

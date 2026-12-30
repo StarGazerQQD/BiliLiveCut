@@ -140,7 +140,7 @@ def _render_inputs(db: Session, task: SegmentTask, options: ClipOptions) -> dict
         # 旧成片只裁音频，不能复用到音画共用时间窗的渲染任务。
         data["silence_trim_version"] = 3
     if options.subtitle and segments:
-        data["subtitle_spacing_version"] = 3
+        data["subtitle_spacing_version"] = 4
         if settings.asr_forced_alignment:
             from app.models.optional_assets import alignment_identity
 
@@ -181,7 +181,7 @@ def _render_inputs(db: Session, task: SegmentTask, options: ClipOptions) -> dict
     cards = title_card_inputs(db, candidate)
     if cards is not None:
         template, variables = cards
-        data["title_cards"] = {"render_version": 5, "template": _snapshot(template), "variables": variables}
+        data["title_cards"] = {"render_version": 6, "template": _snapshot(template), "variables": variables}
     return data
 
 

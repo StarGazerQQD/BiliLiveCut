@@ -8,8 +8,10 @@ from pydantic import JsonValue
 from sqlmodel import select
 
 from app.clipping._preview import peak_window
+from app.clipping.approved_sources import has_approval_history
 from app.clipping.drafts import input_fingerprint
 from app.db import job_store
+from app.db.candidate_origin import is_chronicle_key
 from app.db.entities import (
     CandidateStatus,
     FinalClip,
@@ -22,7 +24,13 @@ from app.db.entities import (
 )
 from app.db.session import get_session
 from app.publishing._flash import enabled
-from app.web.services.review_workflow import has_review_draft, push_history, release_event, require_edit_claim
+from app.web.services.review_workflow import (
+    FLASH_REASON,
+    has_review_draft,
+    push_history,
+    release_event,
+    require_edit_claim,
+)
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -33,15 +41,39 @@ if TYPE_CHECKING:
 
 
 def offer(db: Session, candidate: HighlightCandidate, event: HighlightEvent) -> str | None:
-    """只为可由管理员直接决定的待审候选签发当前审核版本。"""
+    """管理员只能接管待审或自动批准且尚未进入渲染队列的候选。"""
     if (
         candidate.id is None
-        or candidate.status != CandidateStatus.PENDING
-        or event.review_status != ReviewStatus.PENDING
+        or is_chronicle_key(candidate.dedup_hash)
+        or candidate.status not in {CandidateStatus.PENDING, CandidateStatus.APPROVED}
+        or event.candidate_id != candidate.id
         or event.session_id != candidate.session_id
         or has_review_draft(event.features_json)
         or not enabled(db, candidate)
         or db.exec(select(FinalClip.id).where(FinalClip.candidate_id == candidate.id)).first() is not None
+    ):
+        return None
+    task = db.exec(
+        select(SegmentTask).where(SegmentTask.candidate_id == candidate.id).order_by(SegmentTask.created_at.desc())
+    ).first()
+    if task is not None and (task.event_id not in (None, event.id) or task.claimed_by or task.lease_token):
+        return None
+    if event.review_status == ReviewStatus.PENDING:
+        if (
+            candidate.status == CandidateStatus.APPROVED
+            and event.review_by != "auto"
+            or task is not None
+            and task.stage not in {TaskStatus.CANDIDATE_CREATED, TaskStatus.AWAITING_REVIEW}
+            or has_approval_history(db, candidate)
+        ):
+            return None
+    elif not (
+        event.review_status == ReviewStatus.APPROVED_SOLO
+        and event.review_by == "auto"
+        and candidate.status == CandidateStatus.APPROVED
+        and task is not None
+        and task.event_id == event.id
+        and task.stage in {TaskStatus.APPROVED, TaskStatus.APPROVED_WAITING_RENDER}
     ):
         return None
     try:
@@ -75,6 +107,7 @@ class FlashApproval:
     ) -> tuple[datetime, datetime]:
         """在人工出片领取事务内复核和保存审批历史。"""
         job = job_store.require_running(db, self.context.token)
+        job_store.check_flash_conflict(db, job)
         c = db.get(HighlightCandidate, event.candidate_id)
         if (
             job["type"] != "flash_publish"
@@ -83,12 +116,15 @@ class FlashApproval:
             or job["payload"]["revision"] != self.revision
             or c is None
             or offer(db, c, event) != self.revision
-            or task is not None
-            and task.stage not in {TaskStatus.CANDIDATE_CREATED, TaskStatus.AWAITING_REVIEW}
         ):
             raise ValueError("闪切来源或审核已变化，请重新确认")
         require_edit_claim(event, actor, "admin")
-        push_history(db, event, c, action="submit_review", actor=actor)
+        if event.review_status == ReviewStatus.APPROVED_SOLO:
+            from app.pipeline.approval import render_approval_error
+
+            if task is None or render_approval_error(db, task):
+                raise ValueError("原自动批准已失效，请先人工复核")
+        push_history(db, event, c, action="flash_publish", actor=actor)
         release_event(event, actor, "admin")
         start, end = peak_window(c, event)
         event.adjusted_start_ts, event.adjusted_end_ts = start, end
@@ -120,7 +156,7 @@ def publish_flash(ctx: JobContext, payload: dict[str, JsonValue]) -> dict[str, J
     clip_id = approve_candidate_sync(
         cid,
         reviewed_by=actor,
-        reason="管理员确认闪切投稿",
+        reason=FLASH_REASON,
         flash=approval,
         progress_callback=ctx.report,
         cancel_check=ctx.cancelled,
@@ -128,7 +164,7 @@ def publish_flash(ctx: JobContext, payload: dict[str, JsonValue]) -> dict[str, J
     if clip_id is None:
         raise ValueError("闪切未生成成片")
     with get_session() as db:
-        clip = _editable_clip(db, clip_id)
+        clip = _editable_clip(db, clip_id, flash_attempt=ctx.token)
         job_store.require_running(db, ctx.token)
         candidate = db.get(HighlightCandidate, cid)
         if (

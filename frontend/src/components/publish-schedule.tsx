@@ -1,27 +1,93 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, send, type Schemas } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/workbench";
 
 type Clip = Schemas["ClipItem"];
-function nextSlot(index: number) {
-  const d = new Date();
-  d.setDate(d.getDate() + 1 + Math.floor(index / 3));
-  d.setHours([12, 18, 21][index % 3], 0, 0, 0);
+type Slot = { id: number; at: string };
+const timeError = "请按先后顺序设置未来时刻，每条至少相隔一分钟。";
+const windowLimit = Date.UTC(10000, 0, 1) - 15 * 60000;
+
+function localMinute(d: Date) {
+  if (!Number.isFinite(d.getTime()) || d.getFullYear() > 9999) return "";
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000)
     .toISOString()
     .slice(0, 16);
+}
+
+function nextSlot(slots: Slot[]) {
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setHours(12, 0, 0, 0);
+  const earliest = Math.max(
+    tomorrow.getTime(),
+    ...slots
+      .map(({ at }) => new Date(at).getTime())
+      .filter(Number.isFinite)
+      .map((t) => t + 60000),
+  );
+  const choice = new Date(earliest);
+  for (const hour of [12, 18, 21]) {
+    choice.setHours(hour, 0, 0, 0);
+    if (choice.getTime() >= earliest) return localMinute(choice);
+  }
+  choice.setDate(choice.getDate() + 1);
+  choice.setHours(12, 0, 0, 0);
+  return localMinute(choice);
+}
+
+function utcOffset(d: Date) {
+  const offset = -d.getTimezoneOffset();
+  const minutes = Math.abs(offset);
+  return (
+    "UTC" +
+    (offset < 0 ? "-" : "+") +
+    String(Math.floor(minutes / 60)).padStart(2, "0") +
+    ":" +
+    String(minutes % 60).padStart(2, "0")
+  );
+}
+
+function validSlots(slots: Slot[], now: number) {
+  return slots.every(({ at }, i) => {
+    const date = new Date(at);
+    return (
+      date.getTime() > now &&
+      date.getTime() < windowLimit &&
+      localMinute(date) === at &&
+      (!i || date.getTime() - new Date(slots[i - 1].at).getTime() >= 60000)
+    );
+  });
 }
 
 export function PublishSchedule({ refresh }: { refresh: () => void }) {
   const [clips, setClips] = useState<Clip[]>([]);
   const [platforms, setPlatforms] = useState<string[]>([]);
   const [targets, setTargets] = useState<string[]>([]);
-  const [slots, setSlots] = useState<{ id: number; at: string }[]>([]);
+  const [slots, setSlots] = useState<Slot[]>([]);
   const [message, setMessage] = useState("");
   const [session, setSession] = useState("");
   const [busy, setBusy] = useState(false);
-  const [loadedAt, setLoadedAt] = useState(0);
+  const [now, setNow] = useState(Date.now);
+  const first = new Date(slots[0]?.at ?? "").getTime();
+  useEffect(() => {
+    if (!Number.isFinite(first) || first <= now) return;
+    const update = () => setNow(Date.now());
+    const timer = window.setTimeout(
+      update,
+      Math.min(first - Date.now(), 3600000),
+    );
+    window.addEventListener("focus", update);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", update);
+    };
+  }, [first, now]);
+
+  function editSlots(next: Slot[]) {
+    setNow(Date.now());
+    setSlots(next);
+  }
   async function load() {
     setBusy(true);
     setMessage("");
@@ -36,7 +102,6 @@ export function PublishSchedule({ refresh }: { refresh: () => void }) {
           (session ? "&session_id=" + encodeURIComponent(session) : ""),
       );
       setPlatforms(names);
-      setLoadedAt(Date.now());
       setClips(options.filter((c) => c.status !== "rejected"));
       if (!names.length) setMessage("请先启用 biliup 或投稿插件");
       else if (!options.length) setMessage("未找到成片");
@@ -46,17 +111,14 @@ export function PublishSchedule({ refresh }: { refresh: () => void }) {
       setBusy(false);
     }
   }
-  const valid = slots.every(
-    ({ at }, i) =>
-      new Date(at).getTime() > loadedAt &&
-      (!i ||
-        new Date(at).getTime() - new Date(slots[i - 1].at).getTime() >= 60000),
-  );
+  const valid = validSlots(slots, now);
+  const displayed = slots.map(({ at }) => new Date(at));
   return (
     <details className="rounded-lg border p-4">
       <summary className="cursor-pointer font-medium">错峰投稿</summary>
       <p>
-        按选择顺序从明天开始排班，时间采用浏览器本地时区。请先核对自动上传和直播间授权。
+        按选择顺序从明天开始排班，使用浏览器本地时区（当前{" "}
+        {utcOffset(new Date(now))}）。请先核对自动上传和直播间授权。
       </p>
       <label>
         场次编号{" "}
@@ -99,9 +161,9 @@ export function PublishSchedule({ refresh }: { refresh: () => void }) {
                 type="checkbox"
                 checked={slots.some((s) => s.id === c.id)}
                 onChange={(e) =>
-                  setSlots(
+                  editSlots(
                     e.target.checked
-                      ? [...slots, { id: c.id, at: nextSlot(slots.length) }]
+                      ? [...slots, { id: c.id, at: nextSlot(slots) }]
                       : slots.filter((s) => s.id !== c.id),
                   )
                 }
@@ -118,7 +180,7 @@ export function PublishSchedule({ refresh }: { refresh: () => void }) {
             type="datetime-local"
             value={at}
             onChange={(e) =>
-              setSlots(
+              editSlots(
                 slots.map((s) =>
                   s.id === id ? { id, at: e.target.value } : s,
                 ),
@@ -127,7 +189,7 @@ export function PublishSchedule({ refresh }: { refresh: () => void }) {
           />
         </label>
       ))}
-      {!valid && <p>请按先后顺序设置未来时刻，每条至少相隔一分钟。</p>}
+      {!valid && <p>{timeError}</p>}
       {slots.length > 0 && (
         <ConfirmButton
           disabled={
@@ -138,17 +200,38 @@ export function PublishSchedule({ refresh }: { refresh: () => void }) {
             targets.join("、") +
             " · " +
             slots
-              .map((s) => "#" + s.id + " " + s.at.replace("T", " "))
+              .map(
+                (s, index) =>
+                  "#" +
+                  s.id +
+                  " " +
+                  s.at.replace("T", " ") +
+                  " " +
+                  utcOffset(displayed[index]),
+              )
               .join("，")
           }
           onConfirm={async () => {
+            const current = Date.now();
+            if (!validSlots(slots, current)) {
+              setNow(current);
+              throw new Error(timeError);
+            }
+            if (
+              slots.some(
+                (s, i) => new Date(s.at).getTime() !== displayed[i].getTime(),
+              )
+            ) {
+              setNow(current);
+              throw new Error("本地时区已改变，请核对新的预约时刻后再次确认。");
+            }
             const result = await send<number[]>(
               "/api/uploads/schedule",
               "POST",
               {
                 clips: slots.map((s) => s.id),
                 targets,
-                times: slots.map((s) => new Date(s.at).toISOString()),
+                times: displayed.map((date) => date.toISOString()),
                 confirm: true,
               },
             );

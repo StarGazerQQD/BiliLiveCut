@@ -89,6 +89,95 @@ def test_rebuild_maps_overlapping_ids_and_keeps_original_media_and_databases(tmp
     assert all(hashlib.sha256(p.read_bytes()).digest() == digest for p, digest in original.items())
 
 
+def _song_history(source: LibrarySource, sid: int, job_id: str, *, legacy: bool = False) -> Path:
+    assert source.database
+    export_id = f"{job_id}-1"
+    playlist = source.storage / "clips" / f"session_{sid}" / f"singing-{export_id}" / "playlist.txt"
+    playlist.parent.mkdir(parents=True)
+    playlist.write_text(source.storage.name, encoding="utf-8")
+    stamp = datetime.now(UTC).isoformat()
+    raw = json.dumps(
+        {
+            "version": 1,
+            "id": job_id,
+            "type": "singing_stream",
+            "label": "歌回",
+            "owner": "admin",
+            "payload": {"session_id": sid},
+            "dedup_key": f"singing:{sid}",
+            "cancellable_while_running": True,
+            "status": "succeeded",
+            "progress": 100,
+            "message": "完成",
+            "error": None,
+            "attempt": 1,
+            "created_at": stamp,
+            "updated_at": stamp,
+            "started_at": stamp,
+            "finished_at": stamp,
+            "recovered": False,
+            "result": {
+                "session_id": sid,
+                "export_id": export_id,
+                "tracks": [],
+                "playlist": source.storage.name,
+                "missing_transcripts": 0,
+            },
+        }
+    )
+    with closing(sqlite3.connect(source.database)) as db, db:
+        db.execute("INSERT INTO app_settings VALUES(?,?,?)", ("web_job:" + job_id, raw, stamp))
+        if not legacy:
+            db.execute(
+                "INSERT INTO web_jobs(job_id,owner,job_type,status,dedup_key,attempt,updated_at,payload_json) "
+                "VALUES(?,'admin','singing_stream','succeeded',?,1,?,?)",
+                (job_id, f"singing:{sid}", stamp, raw),
+            )
+    return playlist
+
+
+def test_rebuilt_song_downloads_survive_id_collisions_and_second_rebuild(
+    tmp_path: Path, temp_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.db import session
+    from app.pipeline._singing import latest_export, song_file
+
+    a, b = [_source(tmp_path / name, 7, name) for name in ("first", "second")]
+    shared = "a" * 32
+    first = _song_history(a, 1, shared, legacy=True)
+    second = _song_history(b, 1, shared)
+    shadow = "c" * 32
+    _song_history(b, 1, shadow)
+    assert b.database
+    with closing(sqlite3.connect(b.database)) as db, db:
+        db.execute("UPDATE web_jobs SET status='failed' WHERE job_id=?", (shadow,))
+    merged = rebuild_library(LibraryRebuild(sources=[a, b]), tmp_path / "merged")
+    middle = LibrarySource(
+        storage=tmp_path / "merged",
+        database=Path(merged.database),
+        directory_maps={str(s.storage): s.storage for s in (a, b)},
+    )
+    current = _song_history(middle, 2, "b" * 32)
+    result = rebuild_library(LibraryRebuild(sources=[middle]), tmp_path / "again")
+    engine = create_engine(URL.create("sqlite", database=result.database))
+    session.install_database_telemetry(engine)
+    try:
+        monkeypatch.setattr(session, "engine", engine)
+        with closing(sqlite3.connect(result.database)) as db:
+            assert db.execute("SELECT count(*) FROM web_jobs").fetchone() == (0,)
+        assert song_file(1, shared + "-1", "playlist", 0) == first
+        assert song_file(2, shared + "-1", "playlist", 0) == second
+        latest = latest_export(2)
+        assert latest and latest.session_id == 2 and latest.playlist == "merged"
+        assert str(tmp_path) not in latest.model_dump_json()
+        assert song_file(2, latest.export_id, "playlist", 0) == current
+        assert latest_export(2, shadow) is None
+        with pytest.raises(FileNotFoundError):
+            song_file(1, latest.export_id, "playlist", 0)
+    finally:
+        engine.dispose()
+
+
 def test_legacy_library_identity_includes_committed_wal_and_survives_checkpoint(tmp_path: Path) -> None:
     from app.db.library_identity import LIBRARY_ID_KEY
     from app.recording.source_clocks import IDENTITY_PREFIX

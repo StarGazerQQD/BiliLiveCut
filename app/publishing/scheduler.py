@@ -1,15 +1,18 @@
 # ruff: noqa: D100
 from __future__ import annotations
 
+import json
 from contextlib import nullcontext
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal, Self
 from uuid import uuid4
 
+from loguru import logger
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 from sqlmodel import Session, select
 
 from app.analysis.editorial_provenance import canonical_hash
+from app.core.config import settings
 from app.core.media_usage import media_reference_scope
 from app.core.runtime_settings import configured_task
 from app.core.settings_store import biliup_enabled, current_bool
@@ -34,8 +37,10 @@ from app.pipeline.task_context import load_task_context
 from app.plugins import manager
 from app.publishing.execution import UploadFile, active_upload
 from app.publishing.journal import read_pending_entries
-from app.publishing.state_machine import BLOCKING_ATTEMPT_STATUSES, begin_publish_write_transaction
+from app.publishing.state_machine import BLOCKING_ATTEMPT_STATUSES, begin_publish_write_transaction, released_schedule
 from app.publishing.uploader import BiliupUploader, precheck_clip
+
+_SCHEDULE_WINDOW = timedelta(minutes=15)
 
 
 class ScheduleConflict(ValueError):
@@ -56,10 +61,17 @@ class PublishPlan(BaseModel):
         """批次内不重复，错峰时间严格递增。"""
         if len(set(self.clips)) != len(self.clips) or len(set(self.targets)) != len(self.targets):
             raise ValueError("成片和平台不能重复")
+        try:
+            times = [slot.astimezone(UTC) for slot in self.times]
+        except OverflowError as exc:
+            raise ValueError("预约时间超出 UTC 日期范围") from exc
+        if any(slot > datetime.max.replace(tzinfo=UTC) - _SCHEDULE_WINDOW for slot in times):
+            raise ValueError("预约时间须能容纳完整的十五分钟执行窗口")
         if len(self.times) != len(self.clips) or any(
-            b - a < timedelta(minutes=1) for a, b in zip(self.times, self.times[1:], strict=False)
+            b - a < timedelta(minutes=1) for a, b in zip(times, times[1:], strict=False)
         ):
             raise ValueError("每个成片需要独立时间，按时间升序至少相隔一分钟")
+        self.times = times
         return self
 
 
@@ -79,11 +91,34 @@ def targets() -> dict[str, str]:
     return {**({"biliup": "builtin"} if biliup_enabled() else {}), **manager.plugin_manager.uploaders()}
 
 
+def _eligible_stage(db: Session, task: SegmentTask) -> bool:
+    if task.stage in {TaskStatus.AWAITING_PUBLISH_CONFIRMATION, TaskStatus.COMPLETED}:
+        return True
+    # 旧版恢复会把单个平台的拒收写成整片失败。只接受有对应预约失败记录的待确认阶段。
+    if task.stage != TaskStatus.FAILED or task.failed_stage != TaskStatus.AWAITING_PUBLISH_CONFIRMATION:
+        return False
+    failures = db.exec(
+        select(UploadAttempt.platform, UploadTask.uploader)
+        .join(UploadTask, UploadTask.id == UploadAttempt.upload_task_id)
+        .where(
+            UploadTask.clip_id == task.clip_id,
+            UploadTask.scheduled_at.is_not(None),
+            UploadAttempt.clip_id == task.clip_id,
+            UploadAttempt.created_by_worker.startswith("scheduled-"),
+            UploadAttempt.status == "failed_permanent",
+            UploadAttempt.remote_id.is_(None),
+            UploadAttempt.remote_url.is_(None),
+            UploadAttempt.publish_generation <= UploadTask.publish_generation,
+        )
+    )
+    return any(platform == ("bilibili" if uploader == "biliup" else uploader) for platform, uploader in failures)
+
+
 def _decision(db: Session, clip: FinalClip) -> str:
     task = db.exec(select(SegmentTask).where(SegmentTask.clip_id == clip.id)).one_or_none()
     if (
         not task
-        or task.stage not in {TaskStatus.AWAITING_PUBLISH_CONFIRMATION, TaskStatus.COMPLETED}
+        or not _eligible_stage(db, task)
         or task.claimed_by
         or task.lease_token
         or task.candidate_id != clip.candidate_id
@@ -148,15 +183,18 @@ def schedule(plan: PublishPlan, actor: str) -> list[int]:
             raise ScheduleConflict("预约时间必须在未来")
         if any(row.get("clip_id") in plan.clips for row in read_pending_entries()):
             raise ScheduleConflict("成片有待恢复的成功回执")
-        if any(
-            job["type"] == "clip_upload" and job["payload"].get("clip_id") in plan.clips
-            for job in iter_active_jobs_in_session(db)
-        ):
-            raise ScheduleConflict("成片已有上传作业")
+        flash_candidates = set()
+        for job in iter_active_jobs_in_session(db):
+            if job["type"] == "clip_upload" and job["payload"].get("clip_id") in plan.clips:
+                raise ScheduleConflict("成片已有上传作业")
+            if job["type"] == "flash_publish":
+                flash_candidates.add(job["payload"]["candidate_id"])
         for cid, slot in zip(plan.clips, plan.times, strict=True):
             clip = db.get(FinalClip, cid)
             if not clip or clip.status == ClipStatus.REJECTED:
                 raise ScheduleConflict("成片已被拒绝或删除")
+            if clip.candidate_id in flash_candidates:
+                raise ScheduleConflict("成片仍有闪切投稿作业，请等待作业结束")
             decision = _decision(db, clip)
             previous = {t.uploader: t for t in db.exec(select(UploadTask).where(UploadTask.clip_id == cid))}
             retry_other_platform = (
@@ -193,12 +231,14 @@ def schedule(plan: PublishPlan, actor: str) -> list[int]:
                     task.status not in {"cancelled", "failed_permanent", "failed_retryable", "failed", "skipped"}
                     or task.remote_id
                     or task.claimed_by
+                    or (task.scheduled_at is not None and not released_schedule(db, task))
                 ):
                     raise ScheduleConflict("该平台已有投稿任务")
                 if task is None:
                     task = UploadTask(clip_id=cid, uploader=target)
                 task.scheduled_at = slot.astimezone(UTC)
                 task.status = "scheduled"
+                task.precheck_json = None
                 task.last_error = None
                 task.updated_at = utcnow()
                 db.add(task)
@@ -228,6 +268,24 @@ def cancel(task_id: int) -> None:
         task.updated_at = utcnow()
 
 
+def _waiting_for_quota(precheck: str | None, scheduled_at: datetime, now: datetime) -> bool:
+    # 限流等待不能延长原授权。过期项仍需领取，登记失败后才允许重新排班。
+    if not precheck or now >= scheduled_at.replace(tzinfo=UTC) + _SCHEDULE_WINDOW:
+        return False
+    try:
+        data = json.loads(precheck)
+        # 旧记录缺少计算依据或等待期间上限已改变时，重新预检，不能沿用旧等待时间。
+        if not isinstance(data, dict) or data.get("quota_limit") != settings.upload_max_per_hour:
+            return False
+        retry_at = data.get("retry_at")
+        if retry_at is None:
+            return False
+        return now < datetime.fromisoformat(retry_at)
+    except (ValueError, TypeError):
+        logger.warning("预约等待时间无效，将重新执行上传预检")
+        return False
+
+
 def next_due() -> int | None:
     """先跳过同片仍有在途或待核对尝试的预约，过期后仍领取以登记超时。"""
     now = utcnow()
@@ -240,15 +298,20 @@ def next_due() -> int | None:
         .exists()
     )
     with get_session() as db:
-        return db.exec(
-            select(UploadTask.id)
+        due = db.exec(
+            select(UploadTask.id, UploadTask.scheduled_at, UploadTask.precheck_json)
             .where(
                 UploadTask.status == "scheduled",
                 UploadTask.scheduled_at <= now,
-                (~blocked) | (UploadTask.scheduled_at <= now - timedelta(minutes=15)),
+                (~blocked) | (UploadTask.scheduled_at <= now - _SCHEDULE_WINDOW),
             )
             .order_by(UploadTask.scheduled_at, UploadTask.id)
-        ).first()
+            .execution_options(yield_per=64)
+        )
+        for task_id, scheduled_at, precheck in due:
+            if not _waiting_for_quota(precheck, scheduled_at, now):
+                return task_id
+    return None
 
 
 def check_schedule(db: Session, task: UploadTask, clip: FinalClip, fingerprint: str) -> None:
@@ -259,7 +322,7 @@ def check_schedule(db: Session, task: UploadTask, clip: FinalClip, fingerprint: 
         or not task.scheduled_at
         or not task.scheduled_at.replace(tzinfo=UTC)
         <= utcnow()
-        < task.scheduled_at.replace(tzinfo=UTC) + timedelta(minutes=15)
+        < task.scheduled_at.replace(tzinfo=UTC) + _SCHEDULE_WINDOW
     ):
         raise ScheduleConflict("预约未到期或已错过十五分钟执行窗口")
     auth = Authorization.model_validate_json(row.value)
@@ -287,11 +350,13 @@ def dispatch_due(task_id: int) -> None:
 
     with get_session() as db:
         task = db.get(UploadTask, task_id)
+        now = utcnow()
         if (
             task is None
             or task.status != "scheduled"
             or not task.scheduled_at
-            or task.scheduled_at.replace(tzinfo=UTC) > utcnow()
+            or task.scheduled_at.replace(tzinfo=UTC) > now
+            or _waiting_for_quota(task.precheck_json, task.scheduled_at, now)
         ):
             return
         row = db.get(AppSetting, _auth_key(task))
@@ -313,9 +378,13 @@ def dispatch_due(task_id: int) -> None:
                     result = execute_remote_upload(token, scheduled_uploader=uploader)
                     commit_publish_result(token, prepared["publish_generation"], result)
                     return
-                if not prepared.get("permanent") and utcnow() < auth.at + timedelta(minutes=15):
+                if not prepared.get("permanent") and utcnow() < auth.at.astimezone(UTC) + _SCHEDULE_WINDOW:
                     return
-                reason = prepared.get("error", "预约未通过投稿检查")
+                reason = (
+                    "达到投稿频率上限，已错过十五分钟预约窗口，请重新安排"
+                    if prepared.get("retry_at")
+                    else prepared.get("error", "预约未通过投稿检查")
+                )
         except (manager.PluginStateError, ValueError, OSError):
             with get_session() as db:
                 pending = db.get(UploadTask, task_id)

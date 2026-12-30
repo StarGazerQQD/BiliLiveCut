@@ -718,6 +718,7 @@ def run_disk_maintenance(*, cleanup: bool = True, maintenance: JobContext | None
         "cleaned_generations": 0,
         "cleaned_writer_locks": 0,
         "cleaned_import_files": 0,
+        "cleaned_export_files": 0,
         "safe": True,
     }
 
@@ -732,6 +733,7 @@ def run_disk_maintenance(*, cleanup: bool = True, maintenance: JobContext | None
     if cleanup:
         from app.db.runtime_logs import prune_runtime_logs
         from app.pipeline.managed_cleanup import (
+            cleanup_export_files,
             cleanup_generations,
             cleanup_import_files,
             cleanup_previews,
@@ -747,6 +749,7 @@ def run_disk_maintenance(*, cleanup: bool = True, maintenance: JobContext | None
         result["cleaned_generations"] = cleanup_generations(maintenance)
         result["cleaned_writer_locks"] = cleanup_writer_locks(maintenance)
         result["cleaned_import_files"] = cleanup_import_files(maintenance)
+        result["cleaned_export_files"] = cleanup_export_files(maintenance)
 
     # 安全检查。
     safe, msg = check_disk_safe()

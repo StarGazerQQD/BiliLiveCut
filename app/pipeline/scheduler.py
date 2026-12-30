@@ -23,8 +23,10 @@ from app.core.media_usage import media_reference_scope
 from app.core.process_control import ProcessShutdownError
 from app.core.runtime_settings import configured_execution
 from app.core.sanitize import safe_exception_summary
+from app.db.batches import key_batches
 from app.db.entities import (
     HighlightCandidate,
+    HighlightEvent,
     LiveRoom,
     RawSegment,
     RecordingSession,
@@ -34,6 +36,7 @@ from app.db.entities import (
     Transcript,
 )
 from app.db.entities import SegmentStatus as OldStatus
+from app.db.job_store import active_flash_candidates
 from app.db.notifications import log_after_commit
 from app.db.session import get_session
 from app.pipeline.claiming import begin_task_write
@@ -56,6 +59,9 @@ from app.pipeline.workers import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from sqlalchemy.sql.elements import ColumnElement
     from sqlmodel import Session
 
     from app.core.runtime_settings import ConfigurationSnapshot
@@ -156,13 +162,13 @@ def advance_transcribed() -> None:
         begin_task_write(db)
         tasks = db.exec(select(SegmentTask).where(SegmentTask.stage == TaskStatus.TRANSCRIBED)).all()
         for task in tasks:
-            cfg = room_cfg_from_task(task, db)
-            if not cfg.get("auto_analyze", False):
+            manual_only = not room_cfg_from_task(task, db).get("auto_analyze", False)
+            if manual_only:
                 reanalysis = load_task_context(task.context_json).get("reanalysis")
                 if not isinstance(reanalysis, dict) or reanalysis.get("explicit") is not True:
                     waiting["auto_analyze=off"] += 1
                     continue
-            if not _analysis_lookahead_ready(db, task):
+            if not _analysis_lookahead_ready(db, task, manual_only=manual_only):
                 waiting["lookahead"] += 1
                 continue
             enqueue_next(task, TaskStatus.QUEUED_FOR_ANALYSIS)
@@ -170,7 +176,7 @@ def advance_transcribed() -> None:
     _log_waiting_counts(TaskStatus.TRANSCRIBED, waiting)
 
 
-def _analysis_lookahead_ready(db: Session, task: SegmentTask) -> bool:
+def _analysis_lookahead_ready(db: Session, task: SegmentTask, *, manual_only: bool = False) -> bool:
     """判断当前转写是否已具备跨断点分析所需的后续上下文。"""
     segment = db.get(RawSegment, task.segment_id)
     session = db.get(RecordingSession, task.session_id)
@@ -196,7 +202,17 @@ def _analysis_lookahead_ready(db: Session, task: SegmentTask) -> bool:
         if transcript is not None:
             return True
         following_task = db.exec(select(SegmentTask).where(SegmentTask.segment_id == following.id)).first()
-        return following_task is not None and following_task.stage in {
+        if following_task is None or following_task.stage == TaskStatus.RECORDED:
+            # 旧场次恢复可能补建仅登记的任务，关闭自动分析时该任务不会进入转写队列。
+            if not manual_only or session.ended_at is None:
+                return False
+            return session.status in {
+                SessionStatus.STOPPED,
+                SessionStatus.ERROR,
+                SessionStatus.INTERRUPTED,
+                SessionStatus.PAUSED,
+            }
+        return following_task.stage in {
             TaskStatus.TRANSCRIBED,
             TaskStatus.QUEUED_FOR_ANALYSIS,
             TaskStatus.ANALYZING,
@@ -221,6 +237,15 @@ def _analysis_lookahead_ready(db: Session, task: SegmentTask) -> bool:
         SessionStatus.RECONNECTING,
         SessionStatus.RECONNECTED,
     }
+
+
+def _recheck_tasks(db: Session, ids: Iterable[int], eligible: ColumnElement[bool]) -> list[SegmentTask]:
+    """写锁内分批复核媒体预检时选中的任务，避免扩大本轮处理范围。"""
+    return [
+        task
+        for batch in key_batches(ids)
+        for task in db.exec(select(SegmentTask).where(eligible, SegmentTask.id.in_(batch)))
+    ]
 
 
 @media_reference_scope()
@@ -253,12 +278,11 @@ def advance_candidate() -> None:
         get_session(operation="advance_candidate") as db,
     ):
         begin_task_write(db)
-        tasks = db.exec(
-            select(SegmentTask).where(
-                SegmentTask.stage == TaskStatus.CANDIDATE_CREATED, SegmentTask.id.in_(selected_ids)
-            )
-        ).all()
+        tasks = _recheck_tasks(db, selected_ids, SegmentTask.stage == TaskStatus.CANDIDATE_CREATED)
+        reserved = active_flash_candidates(db)
         for task in tasks:
+            if task.candidate_id in reserved:
+                continue
             cfg = room_cfg_from_task(task, db)
             auto_approve = bool(cfg.get("auto_approve", False))
             threshold = float(cfg.get("auto_approve_threshold", settings.highlight_auto_approve_threshold))
@@ -360,12 +384,19 @@ def advance_awaiting_review() -> None:
             get_session(operation="advance_review") as db,
         ):
             begin_task_write(db)
-            current = db.exec(
-                select(classified.c.task_id, classified.c.candidate_id, classified.c.event_id, classified.c.score)
-                .where(classified.c.reason == "ready", classified.c.task_id.in_([row.task_id for row in ready]))
-                .order_by(classified.c.task_id)
-            ).all()
+            current = [
+                item
+                for batch in key_batches(row.task_id for row in ready)
+                for item in db.exec(
+                    select(classified.c.task_id, classified.c.candidate_id, classified.c.event_id, classified.c.score)
+                    .where(classified.c.reason == "ready", classified.c.task_id.in_(batch))
+                    .order_by(classified.c.task_id)
+                )
+            ]
+            reserved = active_flash_candidates(db)
             for task_id, candidate_id, event_id, score in current:
+                if candidate_id in reserved:
+                    continue
                 ok = approve_event_and_task(
                     task_id=task_id,
                     event_id=event_id,
@@ -382,14 +413,18 @@ def advance_awaiting_review() -> None:
 
 @media_reference_scope()
 def advance_approved() -> None:
-    """APPROVED → QUEUED_FOR_RENDER 或 APPROVED_WAITING_RENDER。"""
+    """推进新批准的任务，并复验仍在等待手动渲染的自动批准。"""
     import logging
 
     _logger = logging.getLogger(__name__)
     from app.pipeline.approval import render_approval_error
 
+    automatic = select(HighlightEvent.id).where(HighlightEvent.review_by == "auto")
+    eligible = (SegmentTask.stage == TaskStatus.APPROVED) | (
+        (SegmentTask.stage == TaskStatus.APPROVED_WAITING_RENDER) & SegmentTask.event_id.in_(automatic)
+    )
     with get_session() as db:
-        ids = db.exec(select(SegmentTask.id).where(SegmentTask.stage == TaskStatus.APPROVED)).all()
+        ids = db.exec(select(SegmentTask.id).where(eligible)).all()
     if not ids:
         return
     with (
@@ -397,12 +432,13 @@ def advance_approved() -> None:
         get_session(operation="advance_approved") as db,
     ):
         begin_task_write(db)
-        tasks = db.exec(
-            select(SegmentTask).where(SegmentTask.stage == TaskStatus.APPROVED, SegmentTask.id.in_(ids))
-        ).all()
+        tasks = _recheck_tasks(db, ids, eligible)
+        reserved = active_flash_candidates(db)
         for task in tasks:
-            cfg = room_cfg_from_task(task, db)
-            auto_render = bool(cfg.get("auto_render", False))
+            if task.candidate_id in reserved:
+                continue
+            waiting = task.stage == TaskStatus.APPROVED_WAITING_RENDER
+            auto_render = not waiting and bool(room_cfg_from_task(task, db).get("auto_render", False))
 
             # 无事件的旧任务只能停在等待手动渲染，已有审批依据的两条路径均先复核。
             if auto_render or task.event_id is not None:
@@ -416,6 +452,9 @@ def advance_approved() -> None:
                     task.last_error = error
                     db.add(task)
                     continue
+            if waiting:
+                # 已在等待手动渲染的任务只复验，不因开关变化自动启动出片。
+                continue
             if auto_render:
                 enqueue_next(task, TaskStatus.QUEUED_FOR_RENDER)
                 log_after_commit(
@@ -452,9 +491,7 @@ def advance_rendered() -> None:
         get_session(operation="advance_rendered") as db,
     ):
         begin_task_write(db)
-        tasks = db.exec(
-            select(SegmentTask).where(SegmentTask.stage == TaskStatus.RENDERED, SegmentTask.id.in_(ids))
-        ).all()
+        tasks = _recheck_tasks(db, ids, SegmentTask.stage == TaskStatus.RENDERED)
         for task in tasks:
             if automatic_publish_error(db, task) is None:
                 enqueue_next(task, TaskStatus.QUEUED_FOR_PUBLISH)

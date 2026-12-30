@@ -11,6 +11,7 @@ from app.analysis.editorial_evidence import hotspot_source_segment
 from app.analysis.editorial_samples import split_for
 from app.analysis.reanalysis_targets import ReanalysisTarget, target_fingerprint, target_protection
 from app.analysis.scoring_config import get_scoring_config
+from app.db.candidate_origin import is_chronicle_candidate
 from app.db.entities import (
     CandidateStatus,
     HighlightCandidate,
@@ -24,7 +25,7 @@ from app.db.entities import (
     TopicStatus,
 )
 from app.web.services.editorial_view import editorial_presentation
-from app.web.services.review_workflow import claim_state, decode_features, has_review_draft
+from app.web.services.review_workflow import claim_state, decode_features, has_flash_review, has_review_draft
 
 if TYPE_CHECKING:
     from sqlmodel import Session
@@ -145,6 +146,7 @@ def suggestions(db: Session, room_id: int) -> list[str]:
         .where(
             RecordingSession.room_id == room_id,
             HighlightEvent.session_id == RecordingSession.id,
+            ~is_chronicle_candidate(),
             HighlightEvent.review_by != "auto",
         )
         .order_by(HighlightEvent.updated_at.desc(), HighlightEvent.id.desc())
@@ -153,7 +155,7 @@ def suggestions(db: Session, room_id: int) -> list[str]:
         sid = candidate.session_id
         if sid not in tuning:
             tuning[sid] = split_for(db, sid) == "tuning"
-        if not tuning[sid]:
+        if not tuning[sid] or has_flash_review(event, candidate):
             continue
         if event.review_status in {ReviewStatus.REJECTED, ReviewStatus.NOT_EXCITING}:
             music += int(event.review_reason == "挂机背景音乐")

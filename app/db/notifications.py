@@ -8,6 +8,7 @@ from sqlalchemy import event
 
 from app.core.notifications import Change, notifications
 from app.db.entities import AppSetting, WebJobRecord
+from app.db.search_epochs import notify_sources, tracks_source
 from app.jobs.contracts import decode_job
 
 if TYPE_CHECKING:
@@ -41,6 +42,10 @@ def observe_commits(session: Session) -> None:
         for item in (*db.new, *db.dirty, *db.deleted):
             if item in db.dirty and not db.is_modified(item, include_collections=False):
                 continue
+            if tracks_source(getattr(item, "__tablename__", ""), item.key if isinstance(item, AppSetting) else ""):
+                callbacks = logs.setdefault(transaction, [])
+                if notify_sources not in callbacks:
+                    callbacks.append(notify_sources)
             if isinstance(item, WebJobRecord):
                 payload = item.payload_json
             elif isinstance(item, AppSetting) and item.key.startswith("web_job:"):

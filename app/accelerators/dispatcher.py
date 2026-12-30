@@ -95,7 +95,7 @@ _REQUIRED_EXPORTS = """
 
 
 def _native_incompatibility(module: object) -> str | None:
-    if getattr(module, "BLC_API_VERSION", None) != 3:
+    if getattr(module, "BLC_API_VERSION", None) != 4:
         return "业务接口版本不匹配"
     for symbol in _REQUIRED_EXPORTS:
         if not callable(getattr(module, symbol, None)):
@@ -835,33 +835,7 @@ def detect_hotspot_ticks_soa(
     ]
 ]:
     """执行面向过程 SoA 列式热点 tick 扫描，仅返回超过触发阈值的 tick 特征行。"""
-    if _rust_backend is not None:
-        return _rust_backend.detect_hotspot_ticks_soa(
-            valid_mask,
-            dm_count,
-            dm_users,
-            dm_rep,
-            dm_int,
-            dm_emo,
-            rep_msg_ids,
-            msg_vocab_size,
-            aud_mean,
-            aud_peak,
-            aud_chg,
-            aud_sil,
-            aud_loc,
-            sv_int,
-            asr_texts,
-            asr_kw,
-            asr_rate,
-            trend,
-            baseline_count,
-            tick_count,
-            min_baseline_buckets,
-            detection_threshold,
-            visual,
-        )
-    return _fallback_round2.detect_hotspot_ticks_soa(
+    columns = (
         valid_mask,
         dm_count,
         dm_users,
@@ -886,6 +860,13 @@ def detect_hotspot_ticks_soa(
         detection_threshold,
         visual,
     )
+    if _rust_backend is None:
+        return _fallback_round2.detect_hotspot_ticks_soa(*columns)
+    try:
+        return _rust_backend.detect_hotspot_ticks_soa(*columns)
+    except UnicodeEncodeError:
+        # 仅在原生接口无法编码文本时，保留原始码点和视觉列交给参考实现。
+        return _fallback_round2.detect_hotspot_ticks_soa(*columns)
 
 
 if _rust_backend is not None:

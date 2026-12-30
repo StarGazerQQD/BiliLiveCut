@@ -300,6 +300,8 @@ def _asr_child(connection: Connection) -> None:
                         request.get("initial_prompt"),
                         checkpoint=checkpoint,
                         speaker_room=request.get("speaker_room"),
+                        alignment_aliases=request.get("alignment_aliases"),
+                        alignment_window=request.get("alignment_window", False),
                         memory_audio=_read_pcm(connection, request, emit) if in_memory else None,
                     )
                     result.metadata["audio_transport"] = "pcm16" if in_memory else "wav"

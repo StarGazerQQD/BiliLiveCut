@@ -26,6 +26,8 @@ from app.db.entities import (
     RecordingSession,
     Transcript,
 )
+from app.db.notifications import log_after_commit
+from app.db.search_epochs import notify_sources
 from app.db.session import get_session, search_connection
 from app.plugins.live_source import SourceError
 from app.recording.source_location import message_clocks, session_maps
@@ -382,6 +384,8 @@ def refresh(sid: int) -> IndexState:
                    updated_at=excluded.updated_at""",
             (sid, origin, community, state.model_dump_json()),
         )
+        # 批量 SQL 不经过 ORM 的 flush，在整批提交后才提示检索线程。
+        log_after_commit(db, notify_sources)
         return state
 
 

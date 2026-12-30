@@ -6,14 +6,14 @@ import math
 import subprocess
 from bisect import bisect_right
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import uuid4
 from xml.etree import ElementTree as ET
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from app.clipping.narrative import FPS, US, NarrativeError, NarrativeView, TimelineCue
-from app.clipping.narrative_project import _INVALID_XML, _subtitles, validate_sources
+from app.clipping.narrative_project import _INVALID_XML, _subtitles, project_reference, validate_sources
 from app.core.config import settings
 from app.core.process_control import run_cancellable
 from app.recording.imports import _INPUT_FORMATS
@@ -28,6 +28,12 @@ class MediaInfo:
     height: int
     audio: bool
     duration_us: int
+    transport_stream: bool
+
+    @property
+    def uri(self) -> str:
+        """相对引用由数字编号及固定媒体后缀组成，无需解析为服务器地址。"""
+        return self.path.as_uri() if self.path.is_absolute() else self.path.as_posix()
 
 
 def inspect_media(view: NarrativeView, paths: dict[int, Path]) -> dict[int, MediaInfo]:
@@ -46,7 +52,7 @@ def inspect_media(view: NarrativeView, paths: dict[int, Path]) -> dict[int, Medi
                     "-format_whitelist",
                     _INPUT_FORMATS,
                     "-show_entries",
-                    "stream=codec_type,width,height,duration:format=duration",
+                    "stream=codec_type,width,height,duration:format=duration,format_name",
                     "-of",
                     "json",
                     str(path),
@@ -64,7 +70,12 @@ def inspect_media(view: NarrativeView, paths: dict[int, Path]) -> dict[int, Medi
             if not math.isfinite(seconds) or seconds <= 0 or min(width, height) <= 0:
                 raise ValueError("素材媒体参数无效")
             result[key] = MediaInfo(
-                path.resolve(), width, height, any(s["codec_type"] == "audio" for s in streams), round(seconds * US)
+                path.resolve(),
+                width,
+                height,
+                any(s["codec_type"] == "audio" for s in streams),
+                round(seconds * US),
+                "mpegts" in data["format"]["format_name"].split(","),
             )
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, StopIteration, TypeError) as exc:
             raise NarrativeError(f"分段 #{key} 的媒体信息无法确认") from exc
@@ -107,11 +118,41 @@ def _edl(view: NarrativeView, media: dict[int, MediaInfo]) -> str:
             [
                 f"{index:03}  {reels[p.segment_id]} {track:<5} C        {clocks}",
                 "* FROM CLIP NAME: " + " ".join(src.path.name.splitlines()),
-                "* SOURCE FILE: " + src.path.as_uri(),
+                "* SOURCE FILE: " + src.uri,
                 "",
             ]
         )
     return "\r\n".join(rows)
+
+
+def _fit_sources(view: NarrativeView, media: dict[int, MediaInfo]) -> NarrativeView:
+    """将允许的一帧尾差限制在实际素材内，所有交换格式共用修正后的时间轴。"""
+    pieces = []
+    starts = []
+    cursor = 0
+    for part in view.pieces:
+        assert part.segment_id is not None
+        available = media[part.segment_id].duration_us * FPS // US - part.source_in
+        count = min(part.sequence_out - part.sequence_in, available)
+        if count <= 0:
+            raise NarrativeError(f"分段 #{part.segment_id} 的选区不足一帧")
+        starts.append(part.sequence_in)
+        pieces.append(part.model_copy(update={"sequence_in": cursor, "sequence_out": cursor + count}))
+        cursor += count
+
+    cues = []
+    for cue in view.cues:
+        index = bisect_right(starts, cue.start) - 1
+        if index < 0:
+            continue
+        part = pieces[index]
+        shift = part.sequence_in - starts[index]
+        start = cue.start + shift
+        if start >= part.sequence_out:
+            continue
+        end = min(cue.end + shift, part.sequence_out)
+        cues.append(cue.model_copy(update={"start": start, "end": end}))
+    return view.model_copy(update={"frames": cursor, "pieces": pieces, "cues": cues})
 
 
 def _cues(view: NarrativeView) -> list[TimelineCue]:
@@ -148,7 +189,9 @@ def _fcpxml(view: NarrativeView, media: dict[int, MediaInfo], cues: list[Timelin
         height="1080",
     )
     for key, m in media.items():
-        ET.SubElement(resources, "format", id=f"f{key}", width=str(m.width), height=str(m.height))
+        ET.SubElement(
+            resources, "format", id=f"f{key}", width=str(m.width), height=str(m.height), frameDuration=_time(1)
+        )
         asset = ET.SubElement(
             resources,
             "asset",
@@ -160,7 +203,7 @@ def _fcpxml(view: NarrativeView, media: dict[int, MediaInfo], cues: list[Timelin
             start="0s",
             duration=f"{m.duration_us}/{US}s",
         )
-        ET.SubElement(asset, "media-rep", kind="original-media", src=m.path.as_uri())
+        ET.SubElement(asset, "media-rep", kind="original-media", src=m.uri)
     project = ET.SubElement(
         ET.SubElement(ET.SubElement(root, "library"), "event", name="BiliLiveCut"), "project", name="BiliLiveCut"
     )
@@ -203,7 +246,7 @@ def _jianying(archive: ZipFile, view: NarrativeView, media: dict[int, MediaInfo]
         key: dict(
             id=_id(),
             type="video",
-            path=str(m.path),
+            path=str(m.path) if m.path.is_absolute() else m.path.as_posix(),
             duration=m.duration_us,
             width=m.width,
             height=m.height,
@@ -220,7 +263,7 @@ def _jianying(archive: ZipFile, view: NarrativeView, media: dict[int, MediaInfo]
     for p in view.pieces:
         assert p.segment_id is not None
         target = _us(p.sequence_in)
-        duration = _us(p.sequence_out) - target
+        duration = min(_us(p.sequence_out) - target, media[p.segment_id].duration_us - _us(p.source_in))
         tracks[0]["segments"].append(
             dict(
                 id=_id(),
@@ -242,7 +285,7 @@ def _jianying(archive: ZipFile, view: NarrativeView, media: dict[int, MediaInfo]
                 "text": cue.text,
                 "styles": [
                     {
-                        "range": [0, len(cue.text)],
+                        "range": [0, len(cue.text.encode("utf-16-le", errors="surrogatepass")) // 2],
                         "size": 8.0,
                         "fill": {"content": {"solid": {"color": [1.0, 1.0, 1.0], "alpha": 1.0}}},
                     }
@@ -320,9 +363,13 @@ def _jianying(archive: ZipFile, view: NarrativeView, media: dict[int, MediaInfo]
         archive.writestr(f"Jianying/{name}.json", json.dumps(doc, ensure_ascii=True))
 
 
-def editor_archive(view: NarrativeView, paths: dict[int, Path]) -> bytes:
+def editor_archive(view: NarrativeView, paths: dict[int, Path], *, desktop: bool = False) -> bytes:
     """按同一组原片和时间点生成可交给剪辑师的明文草稿及交换文件。"""
-    media = inspect_media(view, paths)
+    media = {
+        key: replace(item, path=project_reference(key, item.path, desktop=desktop))
+        for key, item in inspect_media(view, paths).items()
+    }
+    view = _fit_sources(view, media)
     cues = _cues(view)
     buffer = io.BytesIO()
     with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:

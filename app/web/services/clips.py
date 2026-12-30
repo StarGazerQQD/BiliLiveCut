@@ -22,7 +22,8 @@ from app.db.entities import (
     RecordingSession,
 )
 from app.db.session import get_session
-from app.pipeline.rejection import publication_protected
+from app.jobs.contracts import JobAttempt
+from app.pipeline.rejection import publication_protected, sync_chronicle_rejection
 from app.web.services.review_workflow import begin_review_write
 
 
@@ -30,19 +31,19 @@ class ClipConflict(ValueError):
     """当前成片或发布状态不允许操作。"""
 
 
-def _require_editable(db: Session, clip: FinalClip) -> None:
+def _require_editable(db: Session, clip: FinalClip, *, flash_attempt: JobAttempt | None = None) -> None:
     if clip.status not in {ClipStatus.GENERATED, ClipStatus.REVIEWING, ClipStatus.READY}:
         raise ClipConflict("成片已发布或已拒绝")
-    if publication_protected(db, clip):
+    if publication_protected(db, clip, flash_attempt=flash_attempt):
         raise ClipConflict("成片正在发布或已有平台结果，请先核对投稿记录")
 
 
-def _editable_clip(db: Session, clip_id: int) -> FinalClip:
+def _editable_clip(db: Session, clip_id: int, *, flash_attempt: JobAttempt | None = None) -> FinalClip:
     begin_review_write(db)
     clip = db.get(FinalClip, clip_id)
     if clip is None:
         raise ValueError(f"切片不存在: id={clip_id}")
-    _require_editable(db, clip)
+    _require_editable(db, clip, flash_attempt=flash_attempt)
     return clip
 
 
@@ -190,6 +191,7 @@ def open_clips_directory(
     return path
 
 
+@media_reference_scope()
 def reject_clip(clip_id: int) -> None:
     """拒绝成品切片。
 
@@ -199,6 +201,7 @@ def reject_clip(clip_id: int) -> None:
         clip = _editable_clip(db, clip_id)
         clip.status = ClipStatus.REJECTED
         db.add(clip)
+        sync_chronicle_rejection(db, clip)
 
 
 # --------------------------------------------------------------------------- #

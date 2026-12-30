@@ -8,6 +8,7 @@ from loguru import logger
 from sqlmodel import Session, select
 
 from app.clipping.drafts import is_collection_clip
+from app.db.candidate_origin import is_chronicle_key
 from app.db.entities import (
     CandidateStatus,
     ClipStatus,
@@ -21,12 +22,16 @@ from app.db.entities import (
     UploadStatus,
     UploadTask,
 )
+from app.db.job_store import active_flash
+from app.jobs.contracts import JobAttempt
 from app.pipeline.stage_result import request_cancellation
 from app.publishing.state_machine import UNCERTAIN_UPLOAD_STATUSES
 
 
-def publication_protected(db: Session, clip: FinalClip) -> bool:
+def publication_protected(db: Session, clip: FinalClip, *, flash_attempt: JobAttempt | None = None) -> bool:
     """发布中、已有回执或平台结果未核实的成片不能重复投稿或拒绝。"""
+    if active_flash(db, clip.candidate_id, own_attempt=flash_attempt):
+        return True
     active = db.exec(
         select(SegmentTask.id).where(SegmentTask.clip_id == clip.id, SegmentTask.stage == TaskStatus.PUBLISHING)
     ).first()
@@ -50,6 +55,44 @@ def publication_protected(db: Session, clip: FinalClip) -> bool:
         )
     ).first()
     return upload is not None
+
+
+def chronicle_rejection_target(
+    db: Session, clip: FinalClip, candidate: HighlightCandidate, event: HighlightEvent | None
+) -> bool:
+    """仅同步专属编年史的最终驳回，保留人工暂缓或已批准的决定。"""
+    eligible = {ReviewStatus.PENDING, ReviewStatus.IN_COLLECTION, ReviewStatus.REJECTED, ReviewStatus.NOT_EXCITING}
+    if (
+        not is_chronicle_key(candidate.dedup_hash)
+        or clip.status != ClipStatus.REJECTED
+        or candidate.id != clip.candidate_id
+        or candidate.status not in {CandidateStatus.CLIPPED, CandidateStatus.REJECTED}
+        or event is None
+        or event.candidate_id != candidate.id
+        or event.session_id != candidate.session_id
+        or event.review_status not in eligible
+    ):
+        return False
+    sibling = db.exec(
+        select(FinalClip.id).where(
+            FinalClip.candidate_id == candidate.id, FinalClip.id != clip.id, FinalClip.status != ClipStatus.REJECTED
+        )
+    ).first()
+    return sibling is None
+
+
+def sync_chronicle_rejection(db: Session, clip: FinalClip) -> None:
+    """在驳回事务内同步合成来源，也供旧版已驳回成片完成回收时补记。"""
+    candidate = db.get(HighlightCandidate, clip.candidate_id)
+    if candidate is None or not is_chronicle_key(candidate.dedup_hash):
+        return
+    event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate.id)).first()
+    if event is not None and chronicle_rejection_target(db, clip, candidate, event):
+        candidate.status = CandidateStatus.REJECTED
+        if event.review_status in {ReviewStatus.PENDING, ReviewStatus.IN_COLLECTION}:
+            event.review_status = ReviewStatus.REJECTED
+            event.review_by = "manual"
+            event.updated_at = datetime.now(UTC)
 
 
 def reject_candidate_and_outputs(
@@ -78,6 +121,8 @@ def reject_candidate_and_outputs(
     candidate = db.get(HighlightCandidate, candidate_id)
     if candidate is None:
         raise ValueError(f"候选不存在: id={candidate_id}")
+    if is_chronicle_key(candidate.dedup_hash):
+        raise ValueError("编年史请在成片页驳回")
     event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate_id)).first()
     if event is None:
         raise ValueError(f"候选数据不完整：缺少审核事件 candidate_id={candidate_id}")

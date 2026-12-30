@@ -28,6 +28,7 @@ from app.core.cancellation import check_shutdown
 from app.core.config import settings
 from app.core.paths import session_upload_dir
 from app.core.runtime_settings import configured_task
+from app.db.candidate_origin import is_chronicle_key
 from app.db.entities import (
     ClipStatus,
     FinalClip,
@@ -116,6 +117,8 @@ def gather_clip_text(candidate_id: int) -> tuple[str, str]:
         cand = db.get(HighlightCandidate, candidate_id)
         if cand is None:
             raise ValueError(f"候选不存在: id={candidate_id}")
+        if is_chronicle_key(cand.dedup_hash):
+            raise ValueError("编年史包含手选片段，不能按首段生成单片文案")
         reason = cand.reason or ""
         session_id = cand.session_id
         event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate_id)).first()

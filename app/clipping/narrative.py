@@ -10,13 +10,15 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlmodel import Session, select
 
 from app.accelerators.dispatcher import group_subtitle_rows
+from app.analysis.editorial_samples import split_for
 from app.analysis.interaction_index import timeline_markers
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import TranscriptWindowCache, extract_transcript_window
 from app.analysis.transcription.timing import stored_sentences
 from app.clipping.approved_sources import for_render, subtitle_rows
 from app.clipping.subtitles import break_settings, default_template
-from app.db.entities import AppSetting, HighlightCandidate, HighlightEvent, RawSegment, Transcript
+from app.db.batches import key_batches
+from app.db.entities import AppSetting, HighlightCandidate, HighlightEvent, RawSegment, RecordingSession, Transcript
 from app.recording.registered_media import TranscriptMediaError, TranscriptMediaIdentityError, registered_media
 from app.recording.source_location import SessionMedia, session_maps
 
@@ -217,11 +219,28 @@ def _captions(
     return cues
 
 
+def _check_sources(db: Session, sid: int, draft: NarrativeDraft) -> None:
+    """跨场剪辑仅允许同一房间的非留出素材，发起场次也参与检查。"""
+    ids = {sid, *(item.session_id for item in draft.ranges)}
+    if len(ids) == 1:
+        return
+    rooms = {
+        room
+        for batch in key_batches(ids)
+        for room in db.exec(select(RecordingSession.room_id).where(RecordingSession.id.in_(batch)))
+    }
+    if len(rooms) != 1:
+        raise NarrativeError("跨场剪辑的所有选段必须与发起场次来自同一房间")
+    if any(split_for(db, source) == "holdout" for source in ids):
+        raise NarrativeError("留出评测场次不能参与跨场剪辑")
+
+
 def compile_timeline(
     db: Session, sid: int, cid: int | None, draft: NarrativeDraft, *, editor: bool = False, include_markers: bool = True
 ) -> tuple[NarrativeView, dict[int, Path]]:
     """按同一展示帧率解析预览与导出，缺失区间仍占据原选时长。"""
     _, candidate, event = context(db, sid, cid)
+    _check_sources(db, sid, draft)
     maps = session_maps(db, {r.session_id for r in draft.ranges})
     word_cache = TranscriptWindowCache()
     view = NarrativeView(draft=draft)
@@ -337,6 +356,7 @@ def save_draft(db: Session, sid: int, cid: int | None, edit: NarrativeDraft) -> 
     if previous.revision != edit.revision:
         raise NarrativeConflict("草稿已被其他编辑保存，请核对当前版本")
     media, candidate, _ = context(db, sid, cid)
+    _check_sources(db, sid, edit)
     maps = session_maps(db, {r.session_id for r in edit.ranges})
     ranges = []
     for r in edit.ranges:

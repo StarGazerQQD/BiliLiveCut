@@ -18,6 +18,7 @@ from app.analysis.reanalysis import (
     queue_session_reanalysis,
     request_session_reanalysis,
 )
+from app.analysis.reanalysis_targets import ReanalysisSelection, preview_reanalysis
 from app.db.entities import (
     AppSetting,
     CandidateStatus,
@@ -43,11 +44,11 @@ from app.web.services.transcripts import (
 )
 
 
-def _seed_session() -> tuple[int, int, int, int]:
+def _seed_session(*, auto_analyze: bool = False) -> tuple[int, int, int, int]:
     """创建两段带自动/人工候选的录制会话。"""
     base = datetime(2026, 8, 5, tzinfo=UTC)
     with get_session() as db:
-        room = LiveRoom(input_url="1", room_id=1)
+        room = LiveRoom(input_url="1", room_id=1, auto_analyze=auto_analyze)
         db.add(room)
         db.flush()
         session = RecordingSession(
@@ -152,6 +153,47 @@ def test_reanalysis_retains_auto_identity_and_preserves_human_result(temp_db: No
         assert not event_first_context(task.context_json)  # 历史分段评分入口不被强制迁移。
 
 
+@pytest.mark.parametrize("key", ["chronicle:7", "library:1:chronicle:7"])
+def test_chronicle_does_not_lock_or_expand_segment_reanalysis(temp_db: None, key: str) -> None:
+    sid, segment_id, auto_id, human_id = _seed_session()
+    with get_session() as db:
+        candidate = db.get_one(HighlightCandidate, auto_id)
+        synthetic = HighlightCandidate(
+            session_id=sid,
+            dedup_hash=key,
+            start_ts=candidate.start_ts,
+            end_ts=candidate.end_ts,
+            peak_ts=candidate.peak_ts,
+            status=CandidateStatus.CLIPPED,
+        )
+        db.add(synthetic)
+        db.flush()
+        event = HighlightEvent(
+            candidate_id=synthetic.id,
+            session_id=sid,
+            segment_id=segment_id,
+            review_by="manual",
+            review_status=ReviewStatus.IN_COLLECTION,
+        )
+        db.add(event)
+        db.flush()
+        eid = event.id
+        assert eid is not None
+    with get_session() as db:
+        preview = preview_reanalysis(db, ReanalysisSelection(session_id=sid))
+        assert preview["total"] == 2
+        assert {item["candidate_id"]: item["protection"] for item in preview["targets"]} == {
+            auto_id: None,
+            human_id: "human_decision",
+        }
+    result = queue_session_reanalysis(sid, reason="threshold_changed")
+    assert result.queued == result.preserved == 1
+    with get_session() as db:
+        task = db.exec(select(SegmentTask).where(SegmentTask.segment_id == segment_id)).one()
+        assert task.candidate_id == auto_id and task.stage == TaskStatus.QUEUED_FOR_ANALYSIS
+        assert db.get_one(HighlightEvent, eid).review_status == ReviewStatus.IN_COLLECTION
+
+
 def test_reanalysis_retains_previous_hotspot_results_until_valid_replacement(temp_db: None) -> None:
     session_id, first_segment_id, auto_candidate_id, human_candidate_id = _seed_session()
     metadata = {
@@ -204,9 +246,31 @@ def test_reanalysis_retains_previous_hotspot_results_until_valid_replacement(tem
         assert event_first_context(task.context_json)["asr_evidence_state"] == "available"
 
 
+def test_existing_tasks_do_not_authorize_automatic_reanalysis_or_expand_a_manual_request(temp_db: None) -> None:
+    sid, segment_id, _, _ = _seed_session()
+    with get_session() as db:
+        assert not db.exec(select(LiveRoom)).one().auto_analyze
+        transcript_id = db.exec(select(Transcript.id).where(Transcript.segment_id == segment_id)).one()
+    result = correct_transcript(transcript_id, "已校正", actor="tester", learn_dictionary=False)
+    assert result["reanalysis"] == {"session_id": sid, "requested": False}
+    key = f"session_reanalysis:{sid}"
+    with get_session() as db:
+        saved = db.get_one(Transcript, transcript_id)
+        assert saved.final_text == "已校正" and saved.final_text_source == "manual"
+        assert db.get(AppSetting, key) is None
+        assert db.get(AppSetting, f"session_timeline_summary_request:{sid}") is None
+    assert request_session_reanalysis(sid, reason="manual", explicit=True)
+    with get_session() as db:
+        previous = db.get_one(AppSetting, key).value
+    assert not request_session_reanalysis(sid, reason="session_finalized", retranscribe=True)
+    with get_session() as db:
+        assert db.get_one(AppSetting, key).value == previous
+    assert process_pending_session_reanalyses()[0].queued == 1
+
+
 def test_persisted_final_reanalysis_waits_for_old_pipeline_then_runs(temp_db: None) -> None:
     """下播收尾请求应跨轮询持久化，并在旧分析稳定后一次性重排。"""
-    session_id, first_segment_id, auto_candidate_id, human_candidate_id = _seed_session()
+    session_id, first_segment_id, auto_candidate_id, human_candidate_id = _seed_session(auto_analyze=True)
     with get_session() as db:
         task = db.exec(select(SegmentTask).where(SegmentTask.segment_id == first_segment_id)).one()
         task.stage = TaskStatus.ANALYZING
@@ -237,7 +301,7 @@ def test_persisted_final_reanalysis_waits_for_old_pipeline_then_runs(temp_db: No
 
 def test_reanalysis_waits_for_analysis_retry_but_not_render_retry(temp_db: None) -> None:
     """只有可能写入旧分析结果的失败重试才应阻塞最终重分析。"""
-    session_id, first_segment_id, auto_candidate_id, _human_candidate_id = _seed_session()
+    session_id, first_segment_id, auto_candidate_id, _human_candidate_id = _seed_session(auto_analyze=True)
     key = f"session_reanalysis:{session_id}"
     with get_session() as db:
         task = db.exec(select(SegmentTask).where(SegmentTask.segment_id == first_segment_id)).one()
@@ -312,7 +376,7 @@ def test_manual_transcript_correction_learns_room_alias_and_requeues_analysis(te
     """人工纠错应绑定直播间词典，并保留人工文本只重跑分析。"""
     base = datetime(2026, 8, 5, tzinfo=UTC)
     with get_session() as db:
-        room = LiveRoom(input_url="2", room_id=2)
+        room = LiveRoom(input_url="2", room_id=2, auto_analyze=True)
         db.add(room)
         db.flush()
         room_id = room.id

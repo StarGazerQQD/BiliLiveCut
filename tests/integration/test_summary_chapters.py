@@ -5,9 +5,14 @@ from datetime import timedelta
 from typing import TYPE_CHECKING
 
 import httpx
+import pytest
 from sqlmodel import select
 
-from app.analysis.session_summary import session_timeline_summary_view
+from app.analysis.session_summary import (
+    claim_pending_session_summary,
+    compensate_session_summaries,
+    session_timeline_summary_view,
+)
 from app.core.config import settings
 from app.db.entities import AppSetting, RawSegment
 from app.db.session import get_session
@@ -26,6 +31,46 @@ def _hours(count: int) -> int:
             row.end_ts = row.start_ts + timedelta(hours=1)
             row.duration_s = 3600
     return sid
+
+
+@pytest.mark.parametrize("hours", [6, 7])
+def test_chapter_switch_keeps_verified_summary_until_manual_regeneration(
+    temp_db: None, monkeypatch: MonkeyPatch, hours: int
+) -> None:
+    sid = _hours(hours)
+    monkeypatch.setattr(settings, "summary_chapters_enabled", False)
+    monkeypatch.setattr(settings, "summary_model_max_attempts", 32)
+    calls: list[str] = []
+
+    async def send(_transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        if checked := _grounding_reply(request):
+            calls.append("核验")
+            return checked
+        stage = _payload(request)["stage"]
+        calls.append(stage)
+        return httpx.Response(200, json=response(json.dumps({"summary": f"已生成 {stage}"})))
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    assert _run(sid)
+    assert calls == ["whole", "核验"]
+    for enable in (True, False):
+        calls.clear()
+        monkeypatch.setattr(settings, "summary_chapters_enabled", enable)
+        assert compensate_session_summaries() == (0, 0)
+        assert claim_pending_session_summary() is None
+        current = session_timeline_summary_view(sid, processing_state="completed", ended=True)
+        assert current["needs_regeneration"] is (hours > 6)
+        assert current["status"] == "ready" and current["verification"]["status"] == "verified"
+        had_chapters = not enable and hours > 6
+        assert current["summary"] == ("已生成 final" if had_chapters else "已生成 whole")
+        assert len(current["chapters"]) == (hours if had_chapters else 0)
+        assert not calls
+        assert _run(sid)
+        use_chapters = enable and hours > 6
+        assert calls == (["chapter", "核验"] * hours + ["final", "核验"] if use_chapters else ["whole", "核验"])
+        updated = session_timeline_summary_view(sid, processing_state="completed", ended=True)
+        assert updated["needs_regeneration"] is False
+        assert len(updated["chapters"]) == (hours if use_chapters else 0)
 
 
 def test_chapter_day_charges_one_operation_and_reuses_only_verified_leaves(

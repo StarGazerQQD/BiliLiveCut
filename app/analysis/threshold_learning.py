@@ -13,6 +13,7 @@ from sqlmodel import select
 
 from app.analysis.editorial_samples import assign, split_for
 from app.core.config import settings
+from app.db.candidate_origin import is_chronicle_candidate, is_chronicle_key
 from app.db.entities import HighlightCandidate, LiveRoom, RecordingSession, ReviewStatus, ThresholdFeedback
 from app.db.session import get_session
 
@@ -32,6 +33,8 @@ def record_feedback(room_id: int, candidate_id: int, action: str) -> ThresholdFe
         room = db.get(LiveRoom, room_id)
         old_threshold = room.highlight_threshold if room else settings.highlight_threshold
         cand = db.get(HighlightCandidate, candidate_id)
+        if cand and is_chronicle_key(cand.dedup_hash):
+            return None
         if cand and db.get(RecordingSession, cand.session_id) and room:
             if split_for(db, cand.session_id) == "holdout":
                 return None
@@ -77,6 +80,9 @@ def _collect_scores(room_id: int, action: str = "approved") -> list[float]:
             select(ThresholdFeedback.highlight_score).where(
                 ThresholdFeedback.room_id == room_id,
                 ThresholdFeedback.action == action,
+                ~select(HighlightCandidate.id)
+                .where(HighlightCandidate.id == ThresholdFeedback.candidate_id, is_chronicle_candidate())
+                .exists(),
             )
         ).all()
     return sorted(_scalar_score(row) for row in rows)
@@ -98,6 +104,8 @@ def sync_candidate_feedback(
             raise ValueError(f"候选缺少有效直播间: id={candidate_id}")
         room_id = room.id
         enabled = bool(room.auto_threshold_enabled)
+        if is_chronicle_key(candidate.dedup_hash):
+            return {"enabled": False, "action": None, "room_id": room_id, "threshold": None}
         if split_for(db, candidate.session_id) == "holdout":
             return {"enabled": False, "action": None, "room_id": room_id, "threshold": None, "split": "holdout"}
 

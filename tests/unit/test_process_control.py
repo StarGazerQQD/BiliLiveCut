@@ -15,6 +15,31 @@ import pytest
 from app.core.process_control import ProcessCancelledError, ProcessShutdownError, run_cancellable
 
 
+def test_expired_shutdown_allows_pipe_reader_to_report_eof_but_still_bounds_wait() -> None:
+    from concurrent.futures import Future
+    from threading import Timer
+
+    from app.core.process_control import _WindowsPipes
+    from app.core.supervisor import shutdown_scope
+
+    pipes = _WindowsPipes()
+    read_fd, write_fd = os.pipe()
+    with ThreadPoolExecutor(max_workers=1) as pool, shutdown_scope(0):
+        result: Future[str | bytes] = Future()
+        pipes.readers["stdout"] = result
+        pool.submit(pipes._read, os.fdopen(read_fd, "rb"), result)
+        os.write(write_fd, b"final")
+        closer = Timer(0.02, os.close, args=(write_fd,))
+        closer.start()
+        try:
+            assert pipes.output() == (b"final", None)
+        finally:
+            closer.join()
+        pipes.readers["stderr"] = Future()
+        with pytest.raises(TimeoutError, match="等待输出管道关闭超时"):
+            pipes.wait_closed()
+
+
 def test_run_cancellable_returns_completed_process() -> None:
     """正常命令返回标准 CompletedProcess。"""
     result = run_cancellable(
@@ -116,11 +141,13 @@ def test_shutdown_refuses_new_command_before_launch(tmp_path: Path) -> None:
 
 
 def _descendant_command(pid_file: Path, *, parent_exit: bool = False) -> list[str]:
+    # 文件出现即触发取消或回收，只在 PID 完整写入并关闭后发布信号。
     script = (
         "import subprocess,sys,time; from pathlib import Path; "
         "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(300)']); "
         "print('owned', flush=True); print('started', file=sys.stderr, flush=True); "
-        f"Path({str(pid_file)!r}).write_text(str(child.pid)); " + ("sys.exit(0)" if parent_exit else "time.sleep(300)")
+        f"target=Path({str(pid_file)!r}); tmp=target.with_suffix('.tmp'); "
+        "tmp.write_text(str(child.pid)); tmp.replace(target); " + ("sys.exit(0)" if parent_exit else "time.sleep(300)")
     )
     return [sys.executable, "-c", script]
 

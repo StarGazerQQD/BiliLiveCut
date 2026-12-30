@@ -53,6 +53,11 @@ export function SessionSummary({ value }: { value: unknown }) {
           ? ` · ${text(summary.message)}`
           : null}
       </p>
+      {ready && summary.needs_regeneration === true && (
+        <p className="text-sm text-muted-foreground">
+          当前总结仍按原分章设置展示。要应用新设置，请手动重新生成整场总结，可能产生模型费用。
+        </p>
+      )}
       <div className="text-sm">
         <span>事实核验：</span>
         <span>

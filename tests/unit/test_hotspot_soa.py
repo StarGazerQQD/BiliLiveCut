@@ -257,6 +257,14 @@ def test_soa_hotspot_kernel_handles_lone_surrogates_and_validation() -> None:
     assert len(detector.detect(1, buckets)) == len(_oop_reference_detect(detector, 1, buckets))
 
     cols = _pack_signal_buckets_soa(buckets)
+    args = (*cols, 4, 2, 3, 0.0)
+    visual = [None] * 5 + [1.0, None, 0.5]
+    expected = reference.detect_hotspot_ticks_soa(*args, visual=visual)
+    assert expected and expected != reference.detect_hotspot_ticks_soa(*args)
+    actual = dispatcher.detect_hotspot_ticks_soa(*args, visual=visual)
+    for row, ref in zip(actual, expected, strict=True):
+        assert row[0] == ref[0]
+        assert row[2] == pytest.approx(ref[2], abs=1e-12)
     with pytest.raises(ValueError, match="tick_count"):
         dispatcher.detect_hotspot_ticks_soa(*cols, 9, 0, 3, 0.5)
 

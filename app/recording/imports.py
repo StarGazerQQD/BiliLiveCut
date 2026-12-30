@@ -6,7 +6,6 @@ import csv
 import json
 import math
 import re
-import shutil
 import threading
 from collections.abc import Iterator
 from dataclasses import replace
@@ -15,6 +14,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
+from sqlalchemy import case, func
 from sqlmodel import Session, select
 
 from app.core.config import settings
@@ -27,9 +27,9 @@ from app.db.import_records import IMPORT_PREFIX, ImportRecord, ImportRequest, ge
 from app.db.session import get_session
 from app.jobs.context import JobContext
 from app.pipeline.stage_result import make_pipeline_key, make_stage_key
-from app.recording.import_comments import COMMENT_SUFFIXES, MAX_EVENTS, CommentReport, preprocess_comments
+from app.recording.import_comments import COMMENT_SUFFIXES, MAX_EVENTS, CommentReport, preprocess_comment_part
 from app.recording.import_staging import ImportStage, discard_comments, release_stage, stage_comments
-from app.recording.import_uploads import verify_video
+from app.recording.import_uploads import require_import_space, verify_video
 from app.recording.session_storage import bind_new_storage
 
 VIDEO_SUFFIXES = {".mp4", ".mkv", ".flv", ".ts", ".mov", ".webm", ".m4v"}
@@ -51,11 +51,18 @@ def import_directory(import_id: str, locations: RecordingStorage | None = None, 
     return (locations or RecordingStorage()).import_dir(import_id, Path(settings.storage_root), danmaku=danmaku)
 
 
-def list_imports() -> list[ImportRecord]:
-    """按创建时间倒序列出独立录播来源。"""
-    with get_session() as db:
-        rows = db.exec(select(AppSetting).where(AppSetting.key_prefix(IMPORT_PREFIX))).all()
-        records = [ImportRecord.model_validate_json(row.value) for row in rows]
+def list_imports(db: Session | None = None, *, owner: str | None = None) -> list[ImportRecord]:
+    """按创建时间倒序列出可见来源，只解析当前账号有权查看的清单。"""
+    if db is None:
+        with get_session() as reader:
+            return list_imports(reader, owner=owner)
+    query = select(AppSetting.value).where(AppSetting.key_prefix(IMPORT_PREFIX))
+    if owner is not None:
+        valid = case((func.json_valid(AppSetting.value), AppSetting.value))
+        query = query.where(func.json_extract(valid, "$.owner") == owner)
+    records = [ImportRecord.model_validate_json(raw) for raw in db.exec(query)]
+    if owner is not None:
+        records = [record for record in records if record.owner == owner]
     return sorted(records, key=lambda item: item.created_at, reverse=True)
 
 
@@ -141,6 +148,12 @@ def _probe_video(path: Path, context: JobContext) -> float:
 
 
 def _split_video(path: Path, directory: Path, context: JobContext, first: int = 0) -> list[tuple[Path, float, float]]:
+    def check_split() -> bool:
+        if context.cancelled():
+            return True
+        require_import_space(directory.parent, 0)
+        return False
+
     directory.mkdir(exist_ok=True)
     context.report(15, "正在按关键帧分段，长视频可能需要数分钟")
     run_cancellable(
@@ -188,8 +201,9 @@ def _split_video(path: Path, directory: Path, context: JobContext, first: int = 
         errors="replace",
         timeout=6 * 3600,
         check=True,
-        cancel_check=context.cancelled,
+        cancel_check=check_split,
     )
+    require_import_space(directory.parent, 0)
     segments: list[tuple[Path, float, float]] = []
     with (directory / "segments.csv").open(encoding="utf-8", newline="") as stream:
         for index, row in enumerate(csv.reader(stream), first):
@@ -224,25 +238,24 @@ def _inputs(record: ImportRecord, context: JobContext) -> tuple[list[tuple[Path,
             raise ValueError("合场总时长不能超过 7 天")
         inputs.append((path, seconds))
         if part.comments_name:
-            report = preprocess_comments(upload_path(record, "comments", index), seconds, offset_s=record.offset_s)
+            report = preprocess_comment_part(upload_path(record, "comments", index), seconds, offset_s=record.offset_s)
             empty += report.empty_count
             outside += report.outside_count
             if len(events) + len(report.events) + empty + outside > MAX_EVENTS:
                 raise ValueError(f"合场弹幕最多允许 {MAX_EVENTS} 条事件")
             events.extend(replace(event, offset_s=duration + event.offset_s) for event in report.events)
         duration += seconds
-    return inputs, CommentReport(events, empty, outside), duration
+    merged = CommentReport(events, empty, outside)
+    merged.validate_range()
+    return inputs, merged, duration
 
 
 def _prepare_media(
     inputs: list[tuple[Path, float]], directory: Path, context: JobContext, *, hardlink: bool
 ) -> list[tuple[str, float, float, int]]:
+    if not hardlink:
+        require_import_space(directory.parent, sum(path.stat().st_size for path, _ in inputs), margin=256 * 1024**2)
     directory.mkdir(exist_ok=True)
-    if (
-        not hardlink
-        and shutil.disk_usage(directory.parent).free < sum(path.stat().st_size for path, _ in inputs) + 256 * 1024**2
-    ):
-        raise ValueError("磁盘空间不足，需要保留至少一份视频大小加 256 MiB 用于分段")
     prepared = []
     origin = 0.0
     for index, (video, seconds) in enumerate(inputs):

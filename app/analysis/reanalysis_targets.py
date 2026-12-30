@@ -17,6 +17,7 @@ from app.analysis.reanalysis_policy import event_protection_reason, segment_prot
 from app.analysis.scoring_config import get_scoring_config
 from app.analysis.timeline import datetime_epoch
 from app.core.config import settings
+from app.db.candidate_origin import is_chronicle_candidate, is_chronicle_event
 from app.db.entities import (
     AppSetting,
     HighlightCandidate,
@@ -226,11 +227,15 @@ def list_reanalysis_targets(
         raise ValueError("录制场次不存在")
     segments = db.exec(select(RawSegment).where(RawSegment.session_id == session_id).order_by(RawSegment.id)).all()
     events = db.exec(
-        select(HighlightEvent).where(HighlightEvent.session_id == session_id).order_by(HighlightEvent.id)
+        select(HighlightEvent)
+        .where(HighlightEvent.session_id == session_id, ~is_chronicle_event())
+        .order_by(HighlightEvent.id)
     ).all()
     events_by_candidate = {event.candidate_id: event for event in events}
     candidates = db.exec(
-        select(HighlightCandidate).where(HighlightCandidate.session_id == session_id).order_by(HighlightCandidate.id)
+        select(HighlightCandidate)
+        .where(HighlightCandidate.session_id == session_id, ~is_chronicle_candidate())
+        .order_by(HighlightCandidate.id)
     ).all()
     from app.analysis.reanalysis_versions import dormant_targets
 

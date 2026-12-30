@@ -64,11 +64,13 @@ class IsolatedPipeline:
         self._external_check = check_cancelled
         self._last_check = 0.0
         self._vocabulary: str | None = None
+        self._alignment_aliases: dict[str, str] = {}
         self.speaker_room: int | None = None
 
-    def bind_vocabulary(self, fingerprint: str | None) -> None:
+    def bind_vocabulary(self, fingerprint: str | None, *, aliases: dict[str, str] | None = None) -> None:
         """固定当次任务词典的来源与版本，用于识别可复用的断点。"""
         self._vocabulary = fingerprint
+        self._alignment_aliases = dict(aliases or {})
 
     def check_cancelled(self) -> None:
         """周期读取真实租约；提交时仍需在写事务内再次校验。"""
@@ -139,6 +141,7 @@ class IsolatedPipeline:
                 window,
                 self.check_cancelled,
                 vocabulary=self._vocabulary,
+                alignment_aliases=self._alignment_aliases,
                 speaker_room=self.speaker_room,
                 pcm=pcm,
             )
@@ -154,6 +157,8 @@ class IsolatedPipeline:
                 "audio_path": audio_path,
                 "initial_prompt": initial_prompt,
                 "speaker_room": self.speaker_room,
+                "alignment_aliases": self._alignment_aliases if payload.get("asr_forced_alignment") else None,
+                "alignment_window": window is not None,
                 "settings": payload,
                 "context": self._context,
                 "audio_evidence": asdict(evidence),

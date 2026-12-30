@@ -400,7 +400,8 @@ pid_file=Path(sys.argv[1])
 child_code=(
     "import subprocess,sys,time;from pathlib import Path;"
     "child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(300)']);"
-    f"Path({str(pid_file)!r}).write_text(str(child.pid));time.sleep(300)"
+    f"target=Path({str(pid_file)!r});tmp=target.with_suffix('.tmp');"
+    "tmp.write_text(str(child.pid));tmp.replace(target);time.sleep(300)"
 )
 def handler(context,payload):
     run_cancellable([sys.executable,'-c',child_code],capture_output=True,

@@ -687,6 +687,7 @@ def compensate_segment_summaries(*, after_key: str = "", limit: int = 16) -> str
         return ""
     policy = summary_policy()
     now = datetime.now(UTC)
+    changes: list[tuple[str, str, datetime, SummaryQueue]] = []
     with get_session() as db:
         rows = db.exec(
             select(AppSetting)
@@ -704,8 +705,18 @@ def compensate_segment_summaries(*, after_key: str = "", limit: int = 16) -> str
                 if _candidate(db, queue, policy, now) is not None:
                     queue.status = "pending"
                 if queue.status != previous:
-                    _put(db, row.key, queue)
-    return rows[-1].key if len(rows) == limit else ""
+                    changes.append((row.key, row.value, row.updated_at, queue))
+        cursor = rows[-1].key if rows and len(rows) == limit else ""
+    if changes:
+        # 扫描原文期间不占写锁。同一代也可能已被领取，写回前在新事务核对原始队列。
+        with get_session() as db:
+            if db.get_bind().dialect.name == "sqlite":
+                db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            for key, value, updated_at, queue in changes:
+                current = db.get(AppSetting, key, with_for_update=True)
+                if current is not None and current.value == value and current.updated_at == updated_at:
+                    _put(db, key, queue)
+    return cursor
 
 
 def segment_summary_views(db: Session, session_id: int) -> dict[int, dict[str, object]]:

@@ -38,7 +38,9 @@ class Change:
     @property
     def score(self) -> float:
         """限制纯量化边界变化的影响，保留大面积闪光。"""
-        return min(1.0, max(self.cut * 0.65 + self.motion * 1.5, self.motion * 2.5, self.light * 3))
+        score = max(self.cut * 0.65 + self.motion * 1.5, self.motion * 2.5, self.light * 3)
+        # 仅相当于 RGB 各通道平均变化一个量化级时，不向评分增加视觉权重。
+        return min(1.0, score) if score > 2.5 / 255 else 0.0
 
 
 def _identity(path: Path) -> tuple[int, ...]:
@@ -105,6 +107,9 @@ def _scan(path: Path, identity: tuple[int, ...], duration: float, ffmpeg: str) -
             check=True,
         )
         raw = result.stdout
+        if not raw and previous:
+            # 墙钟时长可能跨过批次边界，视频流已在上一批完整结束。
+            break
         if not raw or len(raw) % _FRAME or len(raw) > count * _FRAME:
             raise ValueError("视觉缩略帧流无效")
         first = 0 if previous else 1

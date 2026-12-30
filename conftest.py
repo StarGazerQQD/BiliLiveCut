@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 
 import pytest
 
@@ -20,7 +21,11 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
     """在 CI 超时中断前保留失败用例、阶段和堆栈，不等待会话结束。"""
     if report.failed and os.environ.get("GITHUB_ACTIONS") == "true":
-        print(f"\nFAILED {report.nodeid} ({report.when})\n{report.longreprtext}", flush=True)
+        message = f"\nFAILED {report.nodeid} ({report.when})\n{report.longreprtext}"
+        # Windows 重定向输出可能使用 cp1252，不能让日志编码错误中断剩余测试。
+        if encoding := getattr(sys.stdout, "encoding", None):
+            message = message.encode(encoding, errors="backslashreplace").decode(encoding)
+        print(message, flush=True)
 
 
 @pytest.hookimpl(trylast=True)

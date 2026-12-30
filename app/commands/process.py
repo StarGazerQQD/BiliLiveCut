@@ -7,6 +7,7 @@ from rich.console import Console
 from rich.table import Table
 from sqlmodel import select
 
+from app.db.candidate_origin import is_chronicle_candidate
 from app.db.entities import FinalClip, HighlightCandidate
 from app.db.session import get_session
 
@@ -75,7 +76,9 @@ def cmd_list_candidates(
     """
     with get_session() as db:
         rows = db.exec(
-            select(HighlightCandidate).order_by(HighlightCandidate.highlight_score.desc())  # type: ignore[attr-defined]
+            select(HighlightCandidate)
+            .where(~is_chronicle_candidate())
+            .order_by(HighlightCandidate.highlight_score.desc())  # type: ignore[attr-defined]
         ).all()
 
     rows = rows[:limit]

@@ -9,11 +9,12 @@ from loguru import logger
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.analysis import hybrid
-from app.analysis.semantic_index import build_index
+from app.analysis.semantic_index import SourceChanged, build_index
 from app.core.cancellation import OperationCancelledError, cancellation_scope
 from app.core.execution import run_sync
 from app.core.resource_budget import acquire_resources, release_resources
 from app.core.runtime_settings import process_settings
+from app.db.search_epochs import listen_for_sources
 from app.pipeline.storage_lifecycle import recording_pressure
 
 
@@ -22,6 +23,7 @@ class SearchWorker:
 
     def __init__(self) -> None:
         self._stop = asyncio.Event()
+        self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._failure: str | None = None
 
@@ -45,9 +47,17 @@ class SearchWorker:
             release_resources(cpu=1, memory_mb=256)
 
     async def _run(self) -> None:
+        with listen_for_sources(self._wake):
+            await self._maintain()
+
+    async def _maintain(self) -> None:
         while not self._stop.is_set():
+            self._wake.clear()
             try:
                 await run_sync(self._refresh)
+            except SourceChanged:
+                self._failure = None
+                continue
             except (OperationCancelledError, Timeout):
                 if self._stop.is_set():
                     break
@@ -59,7 +69,7 @@ class SearchWorker:
             else:
                 self._failure = None
             try:
-                await asyncio.wait_for(self._stop.wait(), timeout=15)
+                await asyncio.wait_for(self._wake.wait(), timeout=15)
             except TimeoutError:
                 continue
 
@@ -67,11 +77,13 @@ class SearchWorker:
         """模型不存在时不加载权重、不安装主库触发器。"""
         if self._task is None:
             self._stop = asyncio.Event()
+            self._wake = asyncio.Event()
             self._task = asyncio.create_task(self._run(), name="hybrid-index")
 
     def request_stop(self) -> None:
         """广播协作式取消。"""
         self._stop.set()
+        self._wake.set()
 
     async def stop(self) -> None:
         """等待构建停止，不遗留未收尾的写入。"""

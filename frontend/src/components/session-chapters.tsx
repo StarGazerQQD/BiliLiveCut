@@ -82,6 +82,7 @@ export function SessionChapters({ sid }: { sid: number }) {
                   className="space-y-3"
                   onSubmit={(e) => {
                     e.preventDefault();
+                    if (draft.entries.length > 4096) return;
                     save.mutate(
                       {
                         path,
@@ -163,6 +164,7 @@ export function SessionChapters({ sid }: { sid: number }) {
                   <Button
                     type="button"
                     variant="outline"
+                    disabled={draft.entries.length >= 4096}
                     onClick={() =>
                       setDraft({
                         ...draft,
@@ -183,6 +185,12 @@ export function SessionChapters({ sid }: { sid: number }) {
                   >
                     添加章节
                   </Button>
+                  {draft.entries.length >= 4096 && (
+                    <p role="status">
+                      每次最多可保存 4096 个章节。已有 {draft.entries.length}{" "}
+                      个，可移除章节后继续编辑。
+                    </p>
+                  )}
                   {view.basis !== draft.expected && (
                     <p role="alert">
                       章节或原片已变化。请与上方最新章节核对。
@@ -200,7 +208,11 @@ export function SessionChapters({ sid }: { sid: number }) {
                   {save.error && <p role="alert">{save.error.message}</p>}
                   <Button
                     type="submit"
-                    disabled={save.isPending || view.basis !== draft.expected}
+                    disabled={
+                      save.isPending ||
+                      view.basis !== draft.expected ||
+                      draft.entries.length > 4096
+                    }
                   >
                     保存章节
                   </Button>

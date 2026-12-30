@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+from copy import copy
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -50,6 +51,13 @@ class ASRPipeline:
 
     def __init__(self, primary_backend: FunASRBackend | None = None) -> None:
         self._primary = primary_backend if primary_backend is not None else FunASRBackend()
+        self._alignment_aliases: dict[str, str] | None = None
+
+    def with_aliases(self, aliases: dict[str, str]) -> ASRPipeline:
+        """仅复用引擎，避免并发房间修改共享流水线的词表。"""
+        pipeline = copy(self)
+        pipeline._alignment_aliases = dict(aliases)
+        return pipeline
 
     def transcribe(
         self,
@@ -78,9 +86,11 @@ class ASRPipeline:
         """优先识别源媒体中的一个热点局部窗口；本地引擎直接走零落盘内存窗口解码。"""
         if settings.asr_primary in ("funasr_nano", "qwen3_asr"):
             memory_audio = decode_asr_audio_in_memory(audio_path, start_s=start_s, end_s=end_s)
-            return self._transcribe_normalized(audio_path, initial_prompt, memory_audio=memory_audio)
+            return self._transcribe_normalized(
+                audio_path, initial_prompt, memory_audio=memory_audio, alignment_window=True
+            )
         with normalized_asr_audio_window(audio_path, start_s, end_s) as normalized_path:
-            return self._transcribe_normalized(normalized_path, initial_prompt)
+            return self._transcribe_normalized(normalized_path, initial_prompt, alignment_window=True)
 
     def _transcribe_normalized(
         self,
@@ -89,6 +99,8 @@ class ASRPipeline:
         *,
         checkpoint: RemoteCheckpoint | None = None,
         speaker_room: int | None = None,
+        alignment_aliases: dict[str, str] | None = None,
+        alignment_window: bool = False,
         memory_audio: NormalizedAudioBuffer | None = None,
     ) -> ASRTranscriptResult:
         """识别失败时保留当前引擎的异常，明确区分设备与内容问题。"""
@@ -137,7 +149,13 @@ class ASRPipeline:
             if settings.asr_forced_alignment:
                 from app.analysis.transcription.forced_alignment import supply_words
 
-                supply_words(result, Path(audio_path), memory_audio)
+                supply_words(
+                    result,
+                    Path(audio_path),
+                    memory_audio,
+                    aliases=alignment_aliases if alignment_aliases is not None else self._alignment_aliases,
+                    window=alignment_window,
+                )
             if settings.asr_speaker_labels:
                 from app.analysis.transcription.speakers import supply_speakers
 
@@ -213,11 +231,14 @@ def transcribe_segment(
     logger.info("开始转写 segment={} -> {}", segment_id, file_path)
 
     if backend is not None:
+        if isinstance(backend, ASRPipeline):
+            backend = backend.with_aliases(vocabulary.aliases)
         result = backend.transcribe(file_path, initial_prompt=initial_prompt)
     else:
         from app.analysis.transcription.isolated import IsolatedPipeline
 
         pipeline = IsolatedPipeline(context={"segment_id": segment_id, "entry": "transcribe_segment"})
+        pipeline.bind_vocabulary(vocabulary.fingerprint(), aliases=vocabulary.aliases)
         pipeline.speaker_room = vocabulary.speaker_room
         result = pipeline.transcribe(file_path, initial_prompt=initial_prompt)
     from app.analysis.transcription.speech_evidence import require_final_result

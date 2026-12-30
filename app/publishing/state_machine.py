@@ -43,6 +43,25 @@ PUBLISH_TASK_STAGES: tuple[str, ...] = (
 )
 
 UNCERTAIN_UPLOAD_STATUSES = frozenset({"remote_result_unknown", UploadStatus.RECONCILIATION_REQUIRED})
+_ENDED_SCHEDULE_STATUSES = frozenset({"cancelled", "failed_permanent", "failed_retryable", UploadStatus.FAILED})
+
+
+def released_schedule(db: Session, task: UploadTask) -> bool:
+    """只有已结束且所有尝试均无收稿迹象的预约，才能让位给新的显式操作。"""
+    if task.scheduled_at is None or task.status not in _ENDED_SCHEDULE_STATUSES or task.remote_id or task.claimed_by:
+        return False
+    attempts = db.exec(select(UploadAttempt).where(UploadAttempt.upload_task_id == task.id)).all()
+    if task.publish_generation and not any(a.publish_generation == task.publish_generation for a in attempts):
+        return False
+    return all(
+        attempt.clip_id == task.clip_id
+        and attempt.publish_generation <= task.publish_generation
+        and attempt.status in _ENDED_SCHEDULE_STATUSES
+        and not attempt.remote_id
+        and not attempt.remote_url
+        for attempt in attempts
+    )
+
 
 # ── 阻止发起新远程尝试的 UploadAttempt 状态集合 ─────────────────────────
 BLOCKING_ATTEMPT_STATUSES: frozenset[str] = frozenset(

@@ -410,6 +410,44 @@ def _job(index: int) -> JobData:
     )
 
 
+def test_import_progress_only_loads_visible_jobs_in_batches(temp_db: None) -> None:
+    from fastapi import Request
+
+    from app.db.import_records import IMPORT_PREFIX, ImportRecord
+    from app.web.routers.recording_imports import get_imports
+
+    request = Request({"type": "http", "state": {"auth_user": "alice", "auth_role": "reviewer"}})
+    with get_session() as db:
+        for index in range(401):
+            job = _job(index)
+            key = f"{index:032x}"
+            job.update(type="local_import", payload={"import_id": key}, owner="alice")
+            record = ImportRecord(
+                id=key,
+                title="测试",
+                video_name="clip.ts",
+                owner="alice",
+                created_at=datetime(2026, 1, 1, tzinfo=UTC) + timedelta(seconds=index),
+                session_id=index + 1,
+                job_id=job["id"],
+            )
+            db.add(AppSetting(key=IMPORT_PREFIX + key, value=record.storage_json()))
+            if index:
+                db.add(AppSetting(key=f"web_job:{job['id']}", value=json.dumps(job)))
+        db.add(AppSetting(key=IMPORT_PREFIX + "other", value='{"owner":"bob"}'))
+    with get_session() as db:
+        job["message"] = "已迁移"
+        job_store._write(db, job)
+    with _queries() as queries:
+        rows = get_imports(request)["imports"]
+    assert len([sql for sql in queries if sql.startswith("SELECT")]) <= 13
+    assert len(rows) == 401
+    assert rows[0]["job"]["message"] == "已迁移"
+    assert rows[1]["job"]["id"] == "job-399"
+    assert rows[-1]["job"] is None
+    assert rows[-1]["analysis"]["total"] == 0
+
+
 @pytest.mark.parametrize("limit", [0, 1, 12, 500, 900])
 @pytest.mark.parametrize("owner", [None, "alice", "missing"])
 def test_streamed_jobs_preserve_owner_stable_ties_and_limit(temp_db: None, limit: int, owner: str | None) -> None:

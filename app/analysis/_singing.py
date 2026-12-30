@@ -71,6 +71,10 @@ class SingingEvidence:
                 parts.append("\n")
                 ends.append(last)
             token = str(word["w"])
+            boundary = (parts[-1][-1:] if parts else "") + token[:1]
+            if len(boundary) == 2 and boundary.isascii() and boundary.isalnum():
+                parts.append(" ")
+                ends.append(last)
             parts.append(token)
             last = float(word["end"])
             ends.extend([last] * len(token))

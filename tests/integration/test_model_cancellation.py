@@ -77,6 +77,8 @@ async def test_manual_render_cancellation_closes_http_and_preserves_task_contrac
     )
     from app.db.job_store import get_job
     from app.db.session import get_session
+    from app.pipeline.approval import approve_event_and_task
+    from app.pipeline.scheduler import advance_approved
     from app.pipeline.task_worker import cancel_task
     from app.web.services.background_jobs import WebJobManager
     from tests.unit.test_clipping import _make_test_ts
@@ -119,7 +121,7 @@ async def test_manual_render_cancellation_closes_http_and_preserves_task_contrac
             raw_end_ts=candidate.end_ts,
             adjusted_start_ts=candidate.start_ts,
             adjusted_end_ts=candidate.end_ts,
-            review_status=ReviewStatus.APPROVED_SOLO,
+            review_status=ReviewStatus.PENDING,
         )
         db.add(event)
         db.flush()
@@ -128,11 +130,18 @@ async def test_manual_render_cancellation_closes_http_and_preserves_task_contrac
             session_id=session.id,
             candidate_id=candidate.id,
             event_id=event.id,
-            stage=TaskStatus.APPROVED_WAITING_RENDER,
+            stage=TaskStatus.AWAITING_REVIEW,
         )
         db.add(task)
         db.flush()
-        task_id, candidate_id = task.id, candidate.id
+        task_id, candidate_id, event_id = task.id, candidate.id, event.id
+    assert task_id is not None and candidate_id is not None and event_id is not None
+    assert approve_event_and_task(task_id=task_id, event_id=event_id, source="human", approved_by="fixture")
+    advance_approved()
+    with get_session() as db:
+        approved = db.get_one(HighlightEvent, event_id)
+        assert (approved.review_status, approved.review_by) == (ReviewStatus.APPROVED_SOLO, "fixture")
+        assert db.get_one(SegmentTask, task_id).stage == TaskStatus.APPROVED_WAITING_RENDER
     received, closed = Event(), Event()
     requests: list[str] = []
 

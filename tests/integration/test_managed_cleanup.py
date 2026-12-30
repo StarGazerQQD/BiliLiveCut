@@ -77,6 +77,174 @@ def test_maintenance_reclaims_only_expired_unused_preview_cache(temp_db: None) -
     assert run_disk_maintenance()["cleaned_previews"] == 0
 
 
+def _record_interrupted_export(kind: str) -> None:
+    import json
+
+    from app.db.entities import AppSetting
+    from tests.integration.test_job_transactions import _job
+
+    job = _job(job_type=kind)
+    job["payload"] = {"session_id": 1}
+    if kind == "chronicle_render":
+        job["payload"].update(revision=1, candidate=None, identity="a" * 64)
+    at = datetime.now(UTC) - timedelta(days=settings.raw_retention_days + 1)
+    start = (at - timedelta(minutes=5)).isoformat()
+    end = (at + timedelta(minutes=5)).isoformat()
+    job.update(created_at=start, started_at=start, updated_at=end, finished_at=end, status="failed")
+    with get_session() as db:
+        db.add(AppSetting(key="web_job:" + job["id"], value=json.dumps(job)))
+
+
+@pytest.mark.parametrize(
+    ("kind", "job_type", "file"),
+    [("singing", "singing_stream", "tracks/1.flac"), ("chronicle", "chronicle_render", "part0.mkv")],
+)
+@pytest.mark.parametrize("restart", [True, False])
+def test_export_retry_preserves_only_the_previous_attempt_window(
+    temp_db: None, monkeypatch: MonkeyPatch, kind: str, job_type: str, file: str, restart: bool
+) -> None:
+    from app.core.paths import session_clips_dir
+    from app.db import job_store
+    from app.db.entities import RecordingSession
+    from app.jobs.contracts import JobAttempt
+    from app.pipeline.managed_cleanup import cleanup_export_files
+    from tests.integration.test_job_transactions import _job
+
+    with get_session() as db:
+        db.add(RecordingSession(id=1, room_id=1))
+    root = session_clips_dir(1)
+    now = datetime.now(UTC) - timedelta(days=settings.raw_retention_days + 2)
+    monkeypatch.setattr(job_store, "now_iso", lambda: now.isoformat())
+    job = _job(job_type=job_type)
+    job.update(created_at=now.isoformat(), payload={"session_id": 1})
+    if kind == "chronicle":
+        job["payload"].update(revision=1, candidate=None, identity="a" * 64)
+    first = JobAttempt(job_store.register(job)["id"], 1)
+    job_store.claim(first)
+    label = f"{first.job_id}-1"
+    legacy = root / f".{kind}-legacy01" / file
+    interrupted = root / f".{kind}-{label}-staging1" / file
+    unknown = root / f".{kind}-{'f' * 32}-1-staging1" / file
+    between = root / f".{kind}-backup01" / file
+    for path, seconds in ((legacy, 1), (interrupted, 3), (unknown, 1), (between, 10)):
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"media")
+        stamp = now.timestamp() + seconds
+        os.utime(path, (stamp, stamp))
+    now += timedelta(seconds=2)
+    job_store.report(first, 20, "处理中")
+    now += timedelta(seconds=3)
+    if restart:
+        queued = job_store.recover(first)
+    else:
+        job_store.fail(first, "失败")
+        now += timedelta(hours=1)
+        queued = job_store.retry(first.job_id, "alice")
+    assert queued["attempt"] == 2
+    assert cleanup_export_files(None) == 0
+    now = datetime.now(UTC)
+    second = JobAttempt(first.job_id, 2)
+    job_store.claim(second)
+    job_store.fail(second, "结束")
+    assert cleanup_export_files(None) == 2
+    assert not legacy.exists() and not interrupted.exists()
+    assert unknown.is_file() and between.is_file()
+    saved = job_store.get_job(first.job_id)
+    assert saved and saved["attempt"] == 2 and saved["status"] == "failed"
+    assert cleanup_export_files(None) == 0
+
+
+def test_maintenance_reclaims_only_owned_idle_export_scratch(temp_db: None) -> None:
+    from app.core.paths import session_clips_dir
+    from app.db.entities import RecordingSession
+
+    with get_session() as db:
+        db.add(RecordingSession(id=1, room_id=1))
+    root = session_clips_dir(1)
+    song = root / ".singing-abc123_4"
+    chapter = root / ".chronicle-12345678"
+    shared = root / ".chronicle-abcdefgh"
+    mixed = root / ".singing-aaaaaaaa" / "tracks"
+    stale = [song / "tracks/1.flac", song / "tracks/playlist.txt", chapter / "part0.ass", chapter / "parts.ffconcat"]
+    keep = [
+        root / "chronicle_backup.mp4",
+        root / ("singing-" + "a" * 32 + "-1") / "collection.mp4",
+        root / ".singing-backup" / "tracks/1.mp4",
+        root / ".chronicle-aaaabbbb" / "part0.mkv",
+        shared / "part0.mkv",
+        shared / "part0.txt",
+        mixed / "notes.txt",
+        mixed / "1.mp4",
+        session_clips_dir(2) / ".chronicle-12345678" / "part0.mkv",
+    ]
+    for path in stale + keep:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"test")
+        if path != keep[3]:
+            _expire(path)
+    with get_session() as db:
+        db.add(FinalClip(candidate_id=3, file_path=to_storage_relative(shared / "part0.mkv")))
+    assert run_disk_maintenance()["cleaned_export_files"] == 0
+    _record_interrupted_export("singing_stream")
+    _record_interrupted_export("chronicle_render")
+    backup = root / ".chronicle-20261119" / "part0.mkv"
+    backup.parent.mkdir()
+    backup.write_bytes(b"saved")
+    earlier = time.time() - (settings.raw_retention_days + 2) * 86400
+    os.utime(backup, (earlier, earlier))
+    assert run_disk_maintenance(cleanup=False)["cleaned_export_files"] == 0
+    with media_reference_scope():
+        assert run_disk_maintenance()["cleaned_export_files"] == 0
+    assert run_disk_maintenance()["cleaned_export_files"] == 4
+    assert not chapter.exists() and not song.exists()
+    assert backup.read_bytes() == b"saved"
+    assert all(path.is_file() for path in keep)
+    assert run_disk_maintenance()["cleaned_export_files"] == 0
+
+
+def test_export_cleanup_preserves_rebuilt_source_even_when_another_session_reuses_its_number(temp_db: None) -> None:
+    from app.core.paths import clips_dir, session_clips_dir
+    from app.core.recording_storage import RecordingStorage
+    from app.db.entities import AppSetting, RecordingSession
+    from app.recording.session_storage import LOCATION_PREFIX
+
+    with get_session() as db:
+        db.add(RecordingSession(id=1, room_id=1))
+        db.add(RecordingSession(id=2, room_id=2))
+        layout = RecordingStorage(source_session_id=1, source_clips=str(clips_dir()))
+        db.add(AppSetting(key=f"{LOCATION_PREFIX}2", value=layout.model_dump_json()))
+    source = session_clips_dir(1) / ".singing-1234abcd" / "tracks" / "1.mp4"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"source")
+    _expire(source)
+    _record_interrupted_export("singing_stream")
+    assert run_disk_maintenance()["cleaned_export_files"] == 0
+    assert source.read_bytes() == b"source"
+
+
+def test_export_cleanup_skips_hardlinks_and_finishes_large_directories_next_round(temp_db: None) -> None:
+    from app.core.paths import session_clips_dir
+    from app.db.entities import RecordingSession
+
+    with get_session() as db:
+        db.add(RecordingSession(id=1, room_id=1))
+    root = session_clips_dir(1)
+    folder = root / ".chronicle-01234567"
+    folder.mkdir()
+    for index in range(101):
+        path = folder / f"part{index}.mkv"
+        path.touch()
+        _expire(path)
+    link = root / "original.mkv"
+    link.hardlink_to(path)
+    _record_interrupted_export("chronicle_render")
+    assert run_disk_maintenance()["cleaned_export_files"] == 0
+    link.unlink()
+    assert run_disk_maintenance()["cleaned_export_files"] == 100
+    assert run_disk_maintenance()["cleaned_export_files"] == 1
+    assert not folder.exists()
+
+
 def test_cleanup_pages_history_once_and_respects_concurrent_refresh(temp_db: None) -> None:
     from app.db.entities import AppSetting
 

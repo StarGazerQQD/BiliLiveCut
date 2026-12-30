@@ -6,6 +6,7 @@ from typing import Literal
 from sqlmodel import Session, select
 
 from app.analysis.knowledge import MissingKnowledgeScope, scope_for
+from app.db.candidate_origin import is_chronicle_candidate, is_chronicle_event
 from app.db.entities import AppSetting, HighlightCandidate, HighlightEvent, ReviewStatus, ThresholdFeedback
 
 SampleSplit = Literal["tuning", "holdout"]
@@ -37,13 +38,15 @@ def assign(db: Session, sid: int, split: SampleSplit) -> SampleSplit:
     if split == "holdout":
         reviewed = db.exec(
             select(HighlightEvent.id).where(
-                HighlightEvent.session_id == sid, HighlightEvent.review_status != ReviewStatus.PENDING
+                HighlightEvent.session_id == sid,
+                HighlightEvent.review_status != ReviewStatus.PENDING,
+                ~is_chronicle_event(),
             )
         ).first()
         learned = db.exec(
             select(ThresholdFeedback.id)
             .join(HighlightCandidate, ThresholdFeedback.candidate_id == HighlightCandidate.id)
-            .where(HighlightCandidate.session_id == sid)
+            .where(HighlightCandidate.session_id == sid, ~is_chronicle_candidate())
         ).first()
         if reviewed is not None or learned is not None:
             raise ValueError("已有审核或训练记录，请选尚未审核的场次作为留出样本")

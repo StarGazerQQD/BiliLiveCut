@@ -181,6 +181,8 @@ def test_candidate_pass_scores_confirmed_event_and_links_task(
     assert len(events) == 1
     assert events[0].id == task.event_id
     assert events[0].candidate_id == task.candidate_id
+    payload = json.loads(candidates[0].features_json or "{}")
+    assert payload["features"] == pytest.approx({"volume": 0.88, "danmaku": 0.92, "audio_events": 0.82})
 
 
 def test_candidate_pass_keeps_semantic_only_hotspot_without_candidate(

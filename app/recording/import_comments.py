@@ -40,6 +40,11 @@ class CommentReport:
     empty_count: int
     outside_count: int
 
+    def validate_range(self) -> None:
+        """按本次导入的全部事件判断所选弹幕是否与视频匹配。"""
+        if self.outside_count and not self.events:
+            raise ValueError("所有非空事件均在视频时间范围外，请检查时间偏移或所选文件")
+
 
 def _seconds(value: object) -> float:
     if isinstance(value, bool) or not isinstance(value, (str, int, float)):
@@ -184,6 +189,13 @@ def _ass(text: str) -> list[tuple[object, object, object, object]]:
 
 
 def preprocess_comments(path: Path, duration_s: float, *, offset_s: float = 0.0) -> CommentReport:
+    """预处理单个独立视频的弹幕并校验时间范围。"""
+    report = preprocess_comment_part(path, duration_s, offset_s=offset_s)
+    report.validate_range()
+    return report
+
+
+def preprocess_comment_part(path: Path, duration_s: float, *, offset_s: float = 0.0) -> CommentReport:
     """限制输入大小并统一格式、时间、文本；保留真实重复弹幕及稳定顺序。"""
     if path.suffix.lower() not in COMMENT_SUFFIXES:
         raise ValueError("弹幕仅支持 XML、JSON、JSONL、SRT、ASS")
@@ -228,8 +240,6 @@ def preprocess_comments(path: Path, duration_s: float, *, offset_s: float = 0.0)
             empty += result.empty_count
             outside += result.outside_count
             first += 1
-    if outside and not events:
-        raise ValueError("所有非空事件均在视频时间范围外，请检查时间偏移或所选文件")
     events.sort(key=lambda event: event.offset_s)
     return CommentReport(events, empty, outside)
 

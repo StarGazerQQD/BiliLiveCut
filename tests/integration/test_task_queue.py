@@ -131,6 +131,76 @@ def test_analysis_lookahead_waits_for_following_transcript(temp_db: None) -> Non
         assert _analysis_lookahead_ready(db, task) is True
 
 
+@pytest.mark.parametrize(
+    ("automatic", "following_stage", "expected"),
+    [
+        (False, None, TaskStatus.QUEUED_FOR_ANALYSIS),
+        (False, TaskStatus.RECORDED, TaskStatus.QUEUED_FOR_ANALYSIS),
+        (False, TaskStatus.QUEUED_FOR_TRANS, TaskStatus.TRANSCRIBED),
+        (True, None, TaskStatus.TRANSCRIBED),
+        (True, TaskStatus.RECORDED, TaskStatus.TRANSCRIBED),
+    ],
+)
+def test_explicit_analysis_stops_waiting_only_after_stop_without_future_transcription(
+    temp_db: None, automatic: bool, following_stage: str | None, expected: str
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.db.entities import LiveRoom, RawSegment, RecordingSession, SegmentTask, SessionStatus, Transcript
+    from app.db.session import get_session
+    from app.pipeline.scheduler import advance_recorded, advance_transcribed
+    from app.pipeline.stale_recovery import recover_orphans
+
+    start = datetime(2026, 8, 6, tzinfo=UTC)
+    with get_session() as db:
+        room = LiveRoom(input_url="manual", room_id=190, auto_analyze=automatic)
+        db.add(room)
+        db.flush()
+        session = RecordingSession(room_id=room.id, status=SessionStatus.RECORDING, started_at=start)
+        db.add(session)
+        db.flush()
+        sid = session.id
+        for seq in (0, 1):
+            part = RawSegment(
+                session_id=sid,
+                seq=seq,
+                file_path=f"{seq}.ts",
+                start_ts=start + timedelta(seconds=10 * seq),
+                end_ts=start + timedelta(seconds=10 * (seq + 1)),
+                duration_s=10,
+            )
+            db.add(part)
+            db.flush()
+            if seq == 0:
+                db.add(Transcript(segment_id=part.id, final_text="已转写"))
+                task = SegmentTask(
+                    segment_id=part.id,
+                    session_id=sid,
+                    stage=TaskStatus.TRANSCRIBED,
+                    context_json='{"reanalysis":{"explicit":true}}',
+                )
+                db.add(task)
+                db.flush()
+                task_id = task.id
+            elif following_stage == TaskStatus.QUEUED_FOR_TRANS:
+                db.add(SegmentTask(segment_id=part.id, session_id=sid, stage=following_stage))
+    if following_stage == TaskStatus.RECORDED:
+        recover_orphans()
+    advance_transcribed()
+    with get_session() as db:
+        assert db.get_one(SegmentTask, task_id).stage == TaskStatus.TRANSCRIBED
+        session = db.get_one(RecordingSession, sid)
+        session.status = SessionStatus.STOPPED
+        session.ended_at = start + timedelta(seconds=20)
+    if not automatic:
+        advance_recorded()
+    advance_transcribed()
+    with get_session() as db:
+        assert db.get_one(SegmentTask, task_id).stage == expected
+        others = db.exec(select(SegmentTask.stage).where(SegmentTask.id != task_id)).all()
+        assert others == ([] if following_stage is None else [following_stage])
+
+
 def test_analysis_lookahead_releases_final_segment_after_session_stop(temp_db: None) -> None:
     """会话结束后没有下一分段的尾段不能永久停在 transcribed。"""
     from datetime import UTC, datetime, timedelta
