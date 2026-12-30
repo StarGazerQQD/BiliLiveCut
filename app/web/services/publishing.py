@@ -64,10 +64,13 @@ def manual_confirmation_records(
     """持有发布写锁时核对上传任务、平台回执与待确认的投稿代次。"""
     uploads = list(db.exec(select(UploadTask).where(UploadTask.clip_id == clip_id)))
     targets = {u.id: u for u in uploads if u.id is not None}
-    uploads = [u for u in uploads if not released_schedule(db, u)]
+    released = {u.id for u in uploads if released_schedule(db, u)}
+    uploads = [u for u in uploads if u.id not in released or (u.uploader == platform and u.status != "cancelled")]
     if any(u.scheduled_at is not None for u in uploads):
         selected = [
-            u for u in uploads if u.uploader == platform and u.scheduled_at and u.status in UNCERTAIN_UPLOAD_STATUSES
+            u
+            for u in uploads
+            if u.uploader == platform and u.scheduled_at and (u.status in UNCERTAIN_UPLOAD_STATUSES or u.id in released)
         ]
         if len(selected) != 1 or not submission_id:
             raise ClipConflict("请按待核对预约的平台标识和稿件号单独确认")

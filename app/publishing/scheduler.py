@@ -201,7 +201,16 @@ def schedule(plan: PublishPlan, actor: str) -> list[int]:
                 clip.status == ClipStatus.PUBLISHED
                 and any(t.status == "success" and t.scheduled_at for t in previous.values())
                 and all(
-                    t.scheduled_at and t.status in {"success", "cancelled", "failed_retryable", "failed_permanent"}
+                    t.scheduled_at
+                    and (
+                        t.status in {"success", "cancelled", "failed_retryable", "failed_permanent"}
+                        or (
+                            t.status == "scheduled"
+                            and t.uploader not in plan.targets
+                            and not t.claimed_by
+                            and not t.remote_id
+                        )
+                    )
                     for t in previous.values()
                     if t.uploader != "manual"
                 )
