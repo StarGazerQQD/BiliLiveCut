@@ -401,7 +401,19 @@ def test_review_workflow_rejects_old_or_partial_persisted_format(temp_db: None) 
 
 
 @pytest.mark.parametrize(
-    "conflict", ["rendering", "publishing", "lease", "past_lease", "published", "missing_task", "missing_clip"]
+    "conflict",
+    [
+        "rendering",
+        "publishing",
+        "lease",
+        "past_lease",
+        "published",
+        "missing_task",
+        "missing_clip",
+        "uploading",
+        "scheduled",
+        "reconciliation_required",
+    ],
 )
 def test_undo_conflict_preserves_history_and_current_results(review_client: TestClient, conflict: str) -> None:
     from app.db.entities import ClipStatus, FinalClip, HighlightCandidate, HighlightEvent, SegmentTask, TaskStatus
@@ -427,6 +439,10 @@ def test_undo_conflict_preserves_history_and_current_results(review_client: Test
         task.lease_token = "fixture-current" if conflict == "lease" else None
         if conflict == "published":
             clip.status = ClipStatus.PUBLISHED
+        if conflict in {"uploading", "scheduled", "reconciliation_required"}:
+            from app.db.entities import UploadTask
+
+            db.add(UploadTask(clip_id=clip.id, uploader="biliup", status=conflict))
         if conflict == "missing_task":
             db.delete(task)
         if conflict == "missing_clip":

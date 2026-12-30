@@ -308,6 +308,26 @@ def test_flash_registration_and_retry_exclude_other_owners(flash: None, tmp_path
     assert job_store.retry(first["id"], "alice")["attempt"] == 2
 
 
+@pytest.mark.parametrize("action", ["adjust", "rerender", "undo"])
+def test_active_flash_blocks_review_edits(flash: None, tmp_path: Path, monkeypatch: MonkeyPatch, action: str) -> None:
+    from app.web import main
+    from app.web.services.review_workflow import push_history
+
+    cid = _seed(tmp_path / "input.mp4", linked=False)
+    monkeypatch.setattr(main, "_ADMIN_PASSWORD", "admin-pass")
+    with TestClient(main.app) as client:
+        with get_session() as db:
+            event = db.exec(select(HighlightEvent)).one()
+            push_history(db, event, db.get_one(HighlightCandidate, cid), action="adjust_boundary", actor="admin")
+            saved = event.features_json
+        job_store.register(_render_job(cid, "flash_publish"))
+        payload = {"adjust_s": 1, "side": "start"} if action == "adjust" else None
+        result = client.post(f"/review/api/{cid}/{action}", auth=("admin", "admin-pass"), json=payload)
+        assert result.status_code == 409 and "闪切" in result.text
+        with get_session() as db:
+            assert db.exec(select(HighlightEvent)).one().features_json == saved
+
+
 def test_active_flash_protects_clip_before_upload_exists(flash: None, tmp_path: Path) -> None:
     from app.jobs.contracts import JobAttempt
     from app.pipeline.rejection import publication_protected

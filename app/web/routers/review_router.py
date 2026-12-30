@@ -830,6 +830,8 @@ def adjust_boundary(
 
         event = _require_event(db, c)
         require_edit_claim(event, actor, role)
+        if active_flash(db, candidate_id):
+            raise HTTPException(409, "候选仍有闪切作业，请等待作业结束")
 
         # 应用调整。
         delta = timedelta(seconds=payload.adjust_s)
@@ -1201,6 +1203,8 @@ def _prepare_rerender(candidate_id: int, request: Request) -> tuple[int, datetim
             raise HTTPException(status_code=404, detail="候选不存在")
         event = _require_event(db, c)
         require_edit_claim(event, actor, role)
+        if active_flash(db, candidate_id):
+            raise HTTPException(409, "候选仍有闪切作业，请等待作业结束")
         refresh_claim(event, actor)
         start_ts = event.adjusted_start_ts or c.start_ts
         end_ts = event.adjusted_end_ts or c.end_ts
