@@ -562,6 +562,55 @@ def test_queued_automatic_render_cannot_be_claimed_as_human(
         assert db.get_one(HighlightEvent, event_id).review_by == "auto"
 
 
+def test_approval_queue_rechecks_more_than_sqlite_variable_limit(
+    temp_db: None, pcm_wav: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.db.entities import RawSegment, RecordingSession
+    from app.pipeline.scheduler import advance_candidate
+
+    waiting = seed_automatic_task(pcm_wav, monkeypatch, stage=TaskStatus.APPROVED_WAITING_RENDER)
+    transitions = {
+        TaskStatus.APPROVED: TaskStatus.APPROVED_WAITING_RENDER,
+        TaskStatus.CANDIDATE_CREATED: TaskStatus.AWAITING_REVIEW,
+        TaskStatus.RENDERED: TaskStatus.AWAITING_PUBLISH_CONFIRMATION,
+    }
+    with get_session() as db:
+        room = LiveRoom(input_url="manual", room_id=9087, auto_approve=False, auto_render=False, auto_upload=False)
+        db.add(room)
+        db.flush()
+        session = RecordingSession(room_id=room.id)
+        db.add(session)
+        db.flush()
+        sid = session.id
+        for i, stage in enumerate(transitions, 1):
+            for j in range(260):
+                part = i * 10000 + j
+                db.add(RawSegment(id=part, session_id=sid, seq=part, file_path=f"{part}.ts"))
+                db.add(SegmentTask(segment_id=part, session_id=sid, stage=stage))
+
+    limits: dict[sqlite3.Connection, int] = {}
+
+    def restrict(conn: sqlite3.Connection, *_args: object) -> None:
+        limits[conn] = conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 250)
+
+    def release(conn: sqlite3.Connection, *_args: object) -> None:
+        conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limits.pop(conn))
+
+    sqlalchemy_event.listen(database.engine, "checkout", restrict)
+    sqlalchemy_event.listen(database.engine, "checkin", release)
+    try:
+        advance_approved()
+        advance_candidate()
+        advance_rendered()
+    finally:
+        sqlalchemy_event.remove(database.engine, "checkout", restrict)
+        sqlalchemy_event.remove(database.engine, "checkin", release)
+    with get_session() as db:
+        assert db.get_one(SegmentTask, waiting).stage == TaskStatus.APPROVED_WAITING_RENDER
+        tasks = db.exec(select(SegmentTask).where(SegmentTask.session_id == sid).order_by(SegmentTask.segment_id)).all()
+        assert [t.stage for t in tasks] == [stage for stage in transitions.values() for _ in range(260)]
+
+
 def test_manual_render_cannot_relabel_stale_auto_approval_but_human_review_freezes_current_revision(
     temp_db: None, pcm_wav: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

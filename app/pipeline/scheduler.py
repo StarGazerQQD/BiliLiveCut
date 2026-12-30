@@ -23,6 +23,7 @@ from app.core.media_usage import media_reference_scope
 from app.core.process_control import ProcessShutdownError
 from app.core.runtime_settings import configured_execution
 from app.core.sanitize import safe_exception_summary
+from app.db.batches import key_batches
 from app.db.entities import (
     HighlightCandidate,
     HighlightEvent,
@@ -58,6 +59,9 @@ from app.pipeline.workers import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from sqlalchemy.sql.elements import ColumnElement
     from sqlmodel import Session
 
     from app.core.runtime_settings import ConfigurationSnapshot
@@ -235,6 +239,15 @@ def _analysis_lookahead_ready(db: Session, task: SegmentTask, *, manual_only: bo
     }
 
 
+def _recheck_tasks(db: Session, ids: Iterable[int], eligible: ColumnElement[bool]) -> list[SegmentTask]:
+    """写锁内分批复核媒体预检时选中的任务，避免扩大本轮处理范围。"""
+    return [
+        task
+        for batch in key_batches(ids)
+        for task in db.exec(select(SegmentTask).where(eligible, SegmentTask.id.in_(batch)))
+    ]
+
+
 @media_reference_scope()
 def advance_candidate() -> None:
     """CANDIDATE_CREATED → AWAITING_REVIEW 或自动批准。"""
@@ -265,11 +278,7 @@ def advance_candidate() -> None:
         get_session(operation="advance_candidate") as db,
     ):
         begin_task_write(db)
-        tasks = db.exec(
-            select(SegmentTask).where(
-                SegmentTask.stage == TaskStatus.CANDIDATE_CREATED, SegmentTask.id.in_(selected_ids)
-            )
-        ).all()
+        tasks = _recheck_tasks(db, selected_ids, SegmentTask.stage == TaskStatus.CANDIDATE_CREATED)
         reserved = active_flash_candidates(db)
         for task in tasks:
             if task.candidate_id in reserved:
@@ -375,11 +384,15 @@ def advance_awaiting_review() -> None:
             get_session(operation="advance_review") as db,
         ):
             begin_task_write(db)
-            current = db.exec(
-                select(classified.c.task_id, classified.c.candidate_id, classified.c.event_id, classified.c.score)
-                .where(classified.c.reason == "ready", classified.c.task_id.in_([row.task_id for row in ready]))
-                .order_by(classified.c.task_id)
-            ).all()
+            current = [
+                item
+                for batch in key_batches(row.task_id for row in ready)
+                for item in db.exec(
+                    select(classified.c.task_id, classified.c.candidate_id, classified.c.event_id, classified.c.score)
+                    .where(classified.c.reason == "ready", classified.c.task_id.in_(batch))
+                    .order_by(classified.c.task_id)
+                )
+            ]
             reserved = active_flash_candidates(db)
             for task_id, candidate_id, event_id, score in current:
                 if candidate_id in reserved:
@@ -419,7 +432,7 @@ def advance_approved() -> None:
         get_session(operation="advance_approved") as db,
     ):
         begin_task_write(db)
-        tasks = db.exec(select(SegmentTask).where(eligible, SegmentTask.id.in_(ids))).all()
+        tasks = _recheck_tasks(db, ids, eligible)
         reserved = active_flash_candidates(db)
         for task in tasks:
             if task.candidate_id in reserved:
@@ -478,9 +491,7 @@ def advance_rendered() -> None:
         get_session(operation="advance_rendered") as db,
     ):
         begin_task_write(db)
-        tasks = db.exec(
-            select(SegmentTask).where(SegmentTask.stage == TaskStatus.RENDERED, SegmentTask.id.in_(ids))
-        ).all()
+        tasks = _recheck_tasks(db, ids, SegmentTask.stage == TaskStatus.RENDERED)
         for task in tasks:
             if automatic_publish_error(db, task) is None:
                 enqueue_next(task, TaskStatus.QUEUED_FOR_PUBLISH)
