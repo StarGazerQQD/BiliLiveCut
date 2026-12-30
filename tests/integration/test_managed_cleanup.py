@@ -166,6 +166,7 @@ def test_maintenance_reclaims_only_owned_idle_export_scratch(temp_db: None) -> N
     shared = root / ".chronicle-abcdefgh"
     mixed = root / ".singing-aaaaaaaa" / "tracks"
     stale = [song / "tracks/1.flac", song / "tracks/playlist.txt", chapter / "part0.ass", chapter / "parts.ffconcat"]
+    stale.append(chapter / "result.mp4")
     keep = [
         root / "chronicle_backup.mp4",
         root / ("singing-" + "a" * 32 + "-1") / "collection.mp4",
@@ -195,7 +196,7 @@ def test_maintenance_reclaims_only_owned_idle_export_scratch(temp_db: None) -> N
     assert run_disk_maintenance(cleanup=False)["cleaned_export_files"] == 0
     with media_reference_scope():
         assert run_disk_maintenance()["cleaned_export_files"] == 0
-    assert run_disk_maintenance()["cleaned_export_files"] == 4
+    assert run_disk_maintenance()["cleaned_export_files"] == 5
     assert not chapter.exists() and not song.exists()
     assert backup.read_bytes() == b"saved"
     assert all(path.is_file() for path in keep)

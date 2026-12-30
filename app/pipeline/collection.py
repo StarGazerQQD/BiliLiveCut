@@ -30,8 +30,8 @@ from app.clipping.core import _card_text, _escape_filter_value, _font_option, pr
 from app.clipping.drafts import (
     input_fingerprint,
     is_collection_clip,
-    publication,
     register_variant,
+    staged_export,
     version_fingerprint,
 )
 from app.core.config import settings
@@ -194,20 +194,19 @@ def render_collection(
         output = session_clips_dir(topic.session_id) / f"collection_{topic_id}_{uuid4().hex}.mp4"
     if output.exists():
         raise FileExistsError("当前合集输出已存在，拒绝覆盖")
-    with publication((output,)):
-        result = _render_collection(
+    with staged_export(output, ".collection-") as (staged, publish):
+        return _render_collection(
             topic_id,
             event_ids,
             chapter_titles,
             include_chapter_cards,
             output=output,
+            out_file=staged,
+            publish=publish,
             progress_callback=progress_callback,
             cancel_check=cancel_check,
             job_context=job_context,
         )
-        if result is None:
-            output.unlink(missing_ok=True)
-        return result
 
 
 def _render_collection(
@@ -217,6 +216,8 @@ def _render_collection(
     include_chapter_cards: bool,
     *,
     output: Path,
+    out_file: Path,
+    publish: Callable[[], None],
     progress_callback: Callable[[int, str], None] | None,
     cancel_check: Callable[[], bool] | None,
     job_context: JobContext | None,
@@ -300,10 +301,6 @@ def _render_collection(
     if len(clip_files) < 2:
         logger.error("可用成品文件不足 2 个,无法生成合集。")
         return None
-
-    out_dir = output.parent
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_file = output
 
     started = time.monotonic()
     normalized_paths: list[str] = []
@@ -447,7 +444,7 @@ def _render_collection(
             variant_type=ClipVariantType.COLLECTION_CHAPTER,
             has_subtitles=True,
             resolution=f"{width}x{height}",
-            file_path=to_storage_relative(out_file),
+            file_path=to_storage_relative(output),
             file_hash=file_hash,
             duration_s=round(duration_s, 2),
             render_status=RenderStatus.DONE,
@@ -503,7 +500,10 @@ def _render_collection(
                 },
             )
 
-    logger.info("合集渲染完成: {} ({} 个片段,{:.1f}s)", out_file, len(normalized_paths), duration_s)
+        _check_collection_cancel(cancel_check)
+        publish()
+
+    logger.info("合集渲染完成: {} ({} 个片段,{:.1f}s)", output, len(normalized_paths), duration_s)
     return variant
 
 
