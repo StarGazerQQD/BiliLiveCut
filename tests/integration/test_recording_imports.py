@@ -508,6 +508,41 @@ def test_upload_limits_sealing_and_cleanup(temp_db: None, monkeypatch: MonkeyPat
     assert not client.get("/api/recording-imports").json()["imports"]
 
 
+def test_locked_discard_retains_only_existing_uploads(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    import shutil
+
+    from app.core.config import settings
+    from app.web.main import _rate_buckets, app
+
+    _rate_buckets.clear()
+    monkeypatch.setattr(settings, "storage_danmaku_dir", "separate-comments")
+    client = TestClient(app)
+    data = client.post(
+        "/api/recording-imports", json={"title": "录像", "video_name": "ok.mp4", "comments_name": "a.xml"}
+    ).json()
+    endpoint = f"/api/recording-imports/{data['id']}"
+    for kind in ("video", "comments"):
+        assert client.put(f"{endpoint}/files/{kind}", content=b"1234").status_code == 200
+    remove = shutil.rmtree
+    locked = upload_path(get_import(data["id"]), "comments")
+
+    def busy(directory: Path) -> None:
+        if directory == locked.parent:
+            raise PermissionError("文件正在使用")
+        remove(directory)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", busy)
+        assert client.delete(endpoint).status_code == 409
+    record = get_import(data["id"])
+    assert not record.video_uploaded and record.comments_uploaded
+    assert set(record.receipts) == {"comments"} and locked.read_bytes() == b"1234"
+    assert client.post(endpoint + "/start").status_code == 409
+    assert client.put(endpoint + "/files/video", content=b"5678").status_code == 200
+    assert client.delete(endpoint).status_code == 200
+    assert not locked.exists()
+
+
 def test_import_declaration_retries_are_idempotent_and_owner_bound(temp_db: None) -> None:
     request = ImportRequest(title="重试声明", video_name="source.mp4", request_id="a" * 32)
     first = create_import(request, "owner")
