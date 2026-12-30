@@ -294,9 +294,6 @@ def _collect_scores(blocks: Iterable[NDArray[np.float32]], length: int) -> NDArr
 def _emission_blocks(
     model: ort.InferenceSession, audio: NormalizedAudioBuffer, length: int
 ) -> Iterator[NDArray[np.float32]]:
-    import torch
-    from torchaudio.compliance.kaldi import fbank
-
     if audio.evidence.sample_rate != 16000 or len(audio.samples) < 400:
         raise ValueError("CTC 需要 16 kHz 有效音频")
     inputs = model.get_inputs()
@@ -313,14 +310,7 @@ def _emission_blocks(
         check_cancellation(force=False)
         left = max(0, base * 4 - 3)
         block = audio.samples[left * 160 : (base * 4 + 1024 + 16) * 160]
-        features = fbank(
-            torch.from_numpy(block.copy()).unsqueeze(0),
-            num_mel_bins=80,
-            sample_frequency=16000.0,
-            high_freq=-400,
-            snip_edges=False,
-            dither=0,
-        ).numpy()
+        features = dispatcher.kaldi_fbank_f32(block, high_freq=-400)
         features = np.pad(features[base * 4 - left :], ((0, 77), (0, 0)), constant_values=math.log(1e-10))
         for offset in range(base, min(length, base + 256), 16):
             check_cancellation(force=False)

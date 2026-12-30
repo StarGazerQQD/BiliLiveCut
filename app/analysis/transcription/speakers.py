@@ -11,6 +11,7 @@ import numpy as np
 from loguru import logger
 from numpy.typing import NDArray
 
+from app.accelerators.dispatcher import kaldi_fbank_f32
 from app.analysis.transcription.onnx_runtime import create_governed_onnx_session, governed_onnx_threads
 from app.analysis.transcription.vad import read_pcm, speech_spans
 from app.core.cancellation import OperationCancelledError, check_cancellation
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
 _RATE = 16000
 _MODEL = "campplus_zh.onnx"
 _MAX_GUESTS = 8
+_SPEAKER_ALGORITHM = 2
 _RESOURCE_LOCK = threading.Lock()
 
 
@@ -61,8 +63,8 @@ def speaker_identity(room: int | None) -> tuple[object, ...]:
         model = stamp(speaker_directory() / _MODEL)
         profiles = [(role, path.name, stamp(path)) for role, path in _references(room)]
     except (ValueError, OSError) as exc:
-        return (SPEAKER_REVISION, room, missing, type(exc).__name__)
-    return (1, SPEAKER_REVISION, room, model, profiles, missing)
+        return (_SPEAKER_ALGORITHM, SPEAKER_REVISION, room, missing, type(exc).__name__)
+    return (_SPEAKER_ALGORITHM, SPEAKER_REVISION, room, model, profiles, missing)
 
 
 def _profile_reader(encode: Callable[[NDArray[np.float32]], list[tuple[int, int, Vector]]]) -> ProfileReader:
@@ -105,19 +107,9 @@ def _resources(root: Path, room: int | None) -> tuple[ort.InferenceSession, list
 
 
 def _embedding(model: ort.InferenceSession, samples: NDArray[np.float32]) -> Vector:
-    import torch
-    from torchaudio.compliance.kaldi import fbank
-
     check_cancellation(force=False)
-    features = fbank(
-        torch.from_numpy(samples.copy()).unsqueeze(0),
-        sample_frequency=_RATE,
-        num_mel_bins=80,
-        dither=0.0,
-        snip_edges=False,
-    )
-    features -= features.mean(dim=0)
-    vector = model.run(["embedding"], {"x": features.unsqueeze(0).numpy()})[0].reshape(-1)
+    features = kaldi_fbank_f32(samples, subtract_mean=True)
+    vector = model.run(["embedding"], {"x": features[None]})[0].reshape(-1)
     norm = float(np.linalg.norm(vector))
     if vector.size != 192 or not np.isfinite(norm) or norm <= 1e-8:
         raise ValueError("CAM++ 输出无效")

@@ -14,7 +14,7 @@
 
 若选装目录残缺，运行 `python -m app.models.optional_assets --force` 修复 CTC，或追加 `--speakers` 修复 CAM++。程序先在同一磁盘下载并校验，再把旧目录保留为同级的 `目录名.backup-编号`。校验通过的现有目录不会重复下载。
 
-1. 在原有源码安装命令中追加 `--extra asr-ctc`，保留已选择的其他 extras。`--extra asr-all` 已包含这些依赖。便携版使用随包运行环境。
+1. 在原有源码安装命令中追加 `--extra asr-ctc`，保留已选择的其他 extras。`--extra asr-all` 已包含这些依赖。便携版使用随包运行环境。仅需 CTC 辅助模型的独立环境可用 `uv sync --locked --no-dev --extra asr-ctc-only`，不引入 Torch 或 TorchAudio。这个精简选项不含 VAD，也无法单独提供远程空文本的无语音证据。
 2. 在应用源码目录使用该环境运行 `python -m app.models.optional_assets`。如果设置了 `BLC_MODELS_DIR`，请在同一环境执行，便携版将它指向安装根目录下的 `models`。也可在联网机器上准备好后将整个 `ctc_zh` 目录复制到离线机器的模型根目录。未指定根目录时，默认位置是当前目录下的 `.local/models/ctc_zh`。
 3. 在设置中心打开「使用选装的中文 CTC 模型补齐字时间」，或在启动前设置 `ASR_FORCED_ALIGNMENT=true`。可用 `doctor` 检查依赖和文件。运行时不联网下载模型。关闭开关后新任务停用对齐，已保存的修订仍保留。
 
@@ -25,6 +25,8 @@
 重复改字可在同一进程复用最近一个原片的声学结果。超过 64 MiB 的声学矩阵仅供本次使用，再次改字时会重新计算。Rust 扩展加速逐帧搜索，使用 Python 后端时执行相同的路径选择规则。第一次使用需要加载模型、解码和推理，文件或模型变化后重新计算。实际耗时取决于音频时长和设备。缺少文件、文字不支持或声音无法匹配时，完整转写卡片会显示原因。人工校正仍保留正文和旧版本，失效的词时间不沿用。补装依赖或更新定位算法会使旧的本地结果断点失效，已确认的远程音频分块可继续复用。
 
 ## 本地说话人区分与字幕分色
+
+CTC 和 CAM++ 共用 16 kHz、80 维声学特征提取，优先使用 Rust，没有匹配扩展时使用 NumPy。切换算法后重新计算受影响的本地断点。两条声学特征路径均无需 TorchAudio。CAM++ 仍需要 Silero VAD，Silero 6.3 的安装依赖包含 Torch。原有 FunASR 环境仍保留 TorchAudio。
 
 默认关闭。源码环境可沿用 `asr-ctc` 或 `asr-all` 的依赖，无须下载 CTC 权重。运行 `python -m app.models.optional_assets --speakers`，在高级设置中开启「使用本地 CAM++ 区分说话人并为字幕分色」，或设置 `ASR_SPEAKER_LABELS=true`。可用 `doctor` 核查。仅新转写任务生效，已有审批保留当时的标签。
 

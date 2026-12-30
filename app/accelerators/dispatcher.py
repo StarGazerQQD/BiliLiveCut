@@ -21,12 +21,16 @@ from math import isfinite
 from pathlib import Path
 from threading import Lock
 from types import ModuleType
-from typing import Any, NamedTuple, Protocol, TypedDict
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypedDict
 
 from rapidfuzz.distance import Levenshtein
 
 from app.accelerators.python_fallback import speedups_round2 as _fallback_round2
 from app.accelerators.python_fallback.speedups import as_text
+
+if TYPE_CHECKING:
+    import numpy as np
+    from numpy.typing import NDArray
 
 
 class ClusterItem(TypedDict, total=False):
@@ -84,7 +88,7 @@ _REQUIRED_EXPORTS = """
     audio_bucket_indices bucket_audio_features bucket_danmaku_features
     consecutive_repeat_details asr_quality_statistics review_text_statistics pcm16_statistics
     pcm16_float32 pcm16_waveform_peaks PcmStreamAccumulator grayscale_frame_metrics batch_grayscale_frame_metrics
-    silero_block silero_spans ctc_path OrderedWeightSum review_second_runs visual_deltas embedding_topk
+    silero_block silero_spans ctc_path kaldi_fbank_f32 OrderedWeightSum review_second_runs visual_deltas embedding_topk
     unpack_bilibili_danmaku_frames render_danmaku_ass_content audio_peak_offsets find_silence_ranges
     robust_relative_uplift danmaku_text_features danmaku_baseline_rate danmaku_center_weighted_rate
     detect_hotspot_ticks_soa group_srt_blocks cluster_similarity_matrix cluster_candidate_groups
@@ -577,6 +581,26 @@ def embedding_topk(query: bytes, data: bytes, limit: int) -> list[tuple[int, flo
     if _rust_backend is not None:
         return _rust_backend.embedding_topk(query, data, limit)
     return _fallback_round2.embedding_topk(query, data, limit)
+
+
+def kaldi_fbank_f32(
+    samples: NDArray[np.float32], *, high_freq: int = 0, subtract_mean: bool = False
+) -> NDArray[np.float32]:
+    """在当前音频块内计算 16 kHz 单声道特征，保持其他模块可延迟加载 NumPy。"""
+    import numpy as np
+
+    data = np.asarray(samples, dtype=np.float32)
+    if data.ndim != 1 or data.size < 400:
+        raise ValueError("声学输入需要至少 400 个单声道样本")
+    if _rust_backend is None:
+        from app.accelerators.python_fallback._fbank import kaldi_fbank_f32 as reference
+
+        return reference(data, high_freq=high_freq, subtract_mean=subtract_mean)
+    raw = data.base
+    if not isinstance(raw, bytes) or len(raw) != data.nbytes or not data.flags.c_contiguous:
+        raw = data.tobytes()
+    result = _rust_backend.kaldi_fbank_f32(raw, high_freq=high_freq, subtract_mean=subtract_mean)
+    return np.frombuffer(result, dtype=np.float32).reshape(-1, 80)
 
 
 def visual_deltas(raw: bytes) -> list[tuple[float, float, float]]:
@@ -1189,6 +1213,7 @@ __all__ = [
     "grayscale_frame_metrics",
     "group_srt_blocks",
     "group_subtitle_rows",
+    "kaldi_fbank_f32",
     "render_danmaku_ass_content",
     "render_styled_subtitle_events",
     "require_native_backend",

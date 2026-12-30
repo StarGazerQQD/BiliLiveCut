@@ -16,15 +16,15 @@ from filelock import FileLock
 
 CTC_REPO = "csukuangfj/sherpa-onnx-streaming-zipformer-small-ctc-zh-int8-2025-04-01"
 CTC_REVISION = "763e4e5169ede1a08c65ee03b20ee6adb797ad0a"
-CTC_DEPS = ("torch", "torchaudio", "sentencepiece", "onnxruntime")
-CTC_ALGORITHM = 3
+CTC_DEPS = ("sentencepiece", "onnxruntime")
+CTC_ALGORITHM = 4
 CTC_FILES = {
     "model.int8.onnx": (26342340, "68c9c943840f7d9cf3e8a4970ba50f404feb5277f611fa82b7e72267786fa84a"),
     "bbpe.model": (255180, "503204e0690eff065e30d0e01898c9ab06d0e6dc376a741eb6846198f95b2f82"),
 }
 SPEAKER_REPO = "openEuler/campplus-speaker"
 SPEAKER_REVISION = "5a0af9e6c20161bd84a95d827cfd5030dd621f82"
-SPEAKER_DEPS = ("torch", "torchaudio", "onnxruntime", "silero_vad")
+SPEAKER_DEPS = ("onnxruntime", "silero_vad")
 SPEAKER_FILES = {
     "campplus_zh.onnx": (28281138, "f682b514c05d947ee3fa91cd6ec6c5c7543479a128373fa29b1faedccd21fd11"),
 }

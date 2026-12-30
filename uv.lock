@@ -146,6 +146,7 @@ asr-all = [
     { name = "hydra-core" },
     { name = "modelscope" },
     { name = "msgpack" },
+    { name = "onnxruntime" },
     { name = "sentencepiece" },
     { name = "silero-vad", extra = ["onnx-cpu"] },
     { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux'" },
@@ -156,12 +157,16 @@ asr-all = [
 ]
 asr-ctc = [
     { name = "huggingface-hub" },
+    { name = "onnxruntime" },
     { name = "sentencepiece" },
     { name = "silero-vad", extra = ["onnx-cpu"] },
     { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux'" },
     { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'linux'" },
-    { name = "torchaudio", version = "2.11.1", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux'" },
-    { name = "torchaudio", version = "2.11.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'linux'" },
+]
+asr-ctc-only = [
+    { name = "huggingface-hub" },
+    { name = "onnxruntime" },
+    { name = "sentencepiece" },
 ]
 asr-funasr = [
     { name = "funasr" },
@@ -233,7 +238,7 @@ requires-dist = [
     { name = "anyio", specifier = ">=4.0" },
     { name = "av", marker = "extra == 'docker-media'", specifier = "==18.1.1" },
     { name = "bili-live-cut", extras = ["asr-ctc", "asr-funasr", "asr-qwen"], marker = "extra == 'asr-all'" },
-    { name = "bili-live-cut", extras = ["asr-vad"], marker = "extra == 'asr-ctc'" },
+    { name = "bili-live-cut", extras = ["asr-ctc-only", "asr-vad"], marker = "extra == 'asr-ctc'" },
     { name = "bili-live-cut", extras = ["asr-vad"], marker = "extra == 'asr-funasr'" },
     { name = "bili-live-cut", extras = ["asr-vad"], marker = "extra == 'asr-qwen'" },
     { name = "bili-live-cut", extras = ["asr-vad"], marker = "extra == 'dev'" },
@@ -247,7 +252,7 @@ requires-dist = [
     { name = "funasr", marker = "extra == 'asr-funasr'", specifier = ">=1.4.29" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "httpx2", marker = "extra == 'dev'", specifier = ">=2.17.1,<3" },
-    { name = "huggingface-hub", marker = "extra == 'asr-ctc'", specifier = "==2.5.0" },
+    { name = "huggingface-hub", marker = "extra == 'asr-ctc-only'", specifier = "==2.5.0" },
     { name = "huggingface-hub", marker = "extra == 'asr-qwen'", specifier = "==2.5.0" },
     { name = "huggingface-hub", marker = "extra == 'dev'", specifier = "==2.5.0" },
     { name = "hydra-core", marker = "extra == 'asr-funasr'", specifier = ">=1.3.8" },
@@ -257,6 +262,7 @@ requires-dist = [
     { name = "modelscope-hub", marker = "extra == 'dev'", specifier = "==0.7.3" },
     { name = "msgpack", marker = "extra == 'asr-funasr'", specifier = ">=1.2.4" },
     { name = "numpy", specifier = ">=1.26" },
+    { name = "onnxruntime", marker = "extra == 'asr-ctc-only'", specifier = ">=1.16.1" },
     { name = "openai", marker = "extra == 'llm'", specifier = ">=1.40" },
     { name = "pip-audit", marker = "extra == 'dev'", specifier = ">=2.7" },
     { name = "playwright", marker = "extra == 'web'", specifier = ">=1.65.3,<1.66" },
@@ -275,21 +281,19 @@ requires-dist = [
     { name = "rapidfuzz", specifier = ">=3.14.6,<4" },
     { name = "rich", specifier = ">=13.7" },
     { name = "ruff", marker = "extra == 'dev'", specifier = "==0.17.6" },
-    { name = "sentencepiece", marker = "extra == 'asr-ctc'", specifier = "==0.2.3" },
+    { name = "sentencepiece", marker = "extra == 'asr-ctc-only'", specifier = "==0.2.3" },
     { name = "silero-vad", extras = ["onnx-cpu"], marker = "extra == 'asr-vad'", specifier = "==6.3" },
     { name = "sqlmodel", specifier = ">=0.0.50" },
     { name = "torch", marker = "sys_platform == 'linux' and extra == 'asr-vad'", specifier = ">=2.11", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torch", marker = "sys_platform != 'linux' and extra == 'asr-vad'", specifier = ">=2.11" },
-    { name = "torchaudio", marker = "sys_platform == 'linux' and extra == 'asr-ctc'", specifier = ">=2.11.0,<2.12", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torchaudio", marker = "sys_platform == 'linux' and extra == 'asr-funasr'", specifier = ">=2.11.0,<2.12", index = "https://download.pytorch.org/whl/cpu" },
-    { name = "torchaudio", marker = "sys_platform != 'linux' and extra == 'asr-ctc'", specifier = ">=2.11.0,<2.12" },
     { name = "torchaudio", marker = "sys_platform != 'linux' and extra == 'asr-funasr'", specifier = ">=2.11.0,<2.12" },
     { name = "transformers", marker = "extra == 'asr-qwen'", specifier = ">=5.13,<6" },
     { name = "twine", marker = "extra == 'dev'", specifier = ">=6.0" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'web'", specifier = ">=0.30" },
     { name = "websockets", specifier = ">=12.0" },
 ]
-provides-extras = ["docker-media", "asr-vad", "asr-qwen", "asr-ctc", "asr-funasr", "asr-all", "llm", "web", "dev"]
+provides-extras = ["docker-media", "asr-vad", "asr-qwen", "asr-ctc-only", "asr-ctc", "asr-funasr", "asr-all", "llm", "web", "dev"]
 
 [package.metadata.requires-dev]
 dev = [

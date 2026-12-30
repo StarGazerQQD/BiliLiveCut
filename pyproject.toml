@@ -32,7 +32,8 @@ dependencies = [
 docker-media = ["av==18.1.1"] # 容器用 PyAV 核验实际加载的 FFmpeg 共享库
 asr-vad = ["silero-vad[onnx-cpu]==6.3", "torch>=2.11"]
 asr-qwen = ["bili-live-cut[asr-vad]", "transformers>=5.13,<6", "huggingface-hub==2.5.0"]
-asr-ctc = ["bili-live-cut[asr-vad]", "torchaudio>=2.11.0,<2.12", "sentencepiece==0.2.3", "huggingface-hub==2.5.0"]
+asr-ctc-only = ["onnxruntime>=1.16.1", "sentencepiece==0.2.3", "huggingface-hub==2.5.0"]
+asr-ctc = ["bili-live-cut[asr-ctc-only,asr-vad]"]
 # Nano 和选装 SenseVoice 共用 FunASR。Nano 的词级时间戳需要 torchaudio。
 asr-funasr = [
     "bili-live-cut[asr-vad]",

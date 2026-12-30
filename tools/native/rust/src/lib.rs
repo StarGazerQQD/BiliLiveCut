@@ -28,6 +28,7 @@ mod buckets;
 mod ctc;
 mod danmaku_ass;
 mod embedding;
+mod fbank;
 mod hotspot_soa;
 mod image_metrics;
 mod intervals;
@@ -631,6 +632,7 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(audio_stream::silero_block, m)?)?;
     m.add_function(wrap_pyfunction!(audio_stream::silero_spans, m)?)?;
     m.add_function(wrap_pyfunction!(ctc::ctc_path, m)?)?;
+    m.add_function(wrap_pyfunction!(fbank::kaldi_fbank_f32, m)?)?;
     m.add_function(wrap_pyfunction!(image_metrics::grayscale_frame_metrics, m)?)?;
     m.add_function(wrap_pyfunction!(image_metrics::visual_deltas, m)?)?;
     m.add_function(wrap_pyfunction!(embedding::embedding_topk, m)?)?;
