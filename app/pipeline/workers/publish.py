@@ -439,6 +439,7 @@ def execute_remote_upload(
             "publish_generation": attempt.publish_generation,
             "upload_task_id": attempt.upload_task_id,
             "clip_id": attempt.clip_id,
+            "platform": attempt.platform,
         }
         if attempt.status == "success":
             return {**base, "outcome": "success", "remote_id": attempt.remote_id, "already_completed": True}
@@ -642,6 +643,7 @@ def commit_publish_result(attempt_token: str, publish_generation: int, compute_r
             "publish_generation": publish_generation,
             "upload_task_id": attempt.upload_task_id,
             "clip_id": attempt.clip_id,
+            "platform": attempt.platform,
             "remote_id": attempt.remote_id or "",
             "remote_url": attempt.remote_url,
         }

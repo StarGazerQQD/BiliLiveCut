@@ -307,6 +307,31 @@ class Plugin(BasePlugin, Uploader):
 
 
 @pytest.mark.asyncio
+async def test_plugin_receipt_replays_before_publish_commit(
+    temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    from app.pipeline.publish_recovery import recover_publish_results
+    from app.pipeline.workers.publish import execute_remote_upload, prepare_upload_attempt
+    from app.publishing import journal
+
+    monkeypatch.setattr(journal, "_JOURNAL_DIR", tmp_path / "journal")
+    cid = await asyncio.to_thread(_clip, pcm_wav, monkeypatch)
+    async with _scheduled_plugins(cid, tmp_path, monkeypatch) as (_, ids):
+        prepared = await asyncio.to_thread(prepare_upload_attempt, ids[0], "worker", scheduled=True)
+        with manager.plugin_manager.use_uploader("douyin", "1") as uploader:
+            result = await asyncio.to_thread(
+                execute_remote_upload, prepared["attempt_token"], scheduled_uploader=uploader
+            )
+        assert result["outcome"] == "success"
+        assert journal.read_pending_entries()[0]["platform"] == "douyin"
+        assert await asyncio.to_thread(recover_publish_results) == 1
+        assert journal.read_pending_entries() == []
+        with get_session() as db:
+            assert db.get_one(UploadTask, ids[0]).remote_id == f"douyin{cid}"
+            assert db.get_one(UploadTask, ids[1]).status == "scheduled"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("historical", [False, True])
 async def test_recovery_between_scheduled_platforms_keeps_other_target_eligible(
     temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch, historical: bool
