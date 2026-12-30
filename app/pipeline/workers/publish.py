@@ -418,6 +418,7 @@ def execute_remote_upload(
     scheduled_uploader: Uploader | None = None,
 ) -> dict[str, Any]:
     """原子标记一次请求已发出，只调用上传器一次，保留不确定结果。"""
+    from app.core.sanitize import safe_exception_summary
     from app.publishing.uploader import classify_upload_error, get_uploader
 
     uploader = scheduled_uploader or get_uploader()
@@ -430,8 +431,6 @@ def execute_remote_upload(
         try:
             file_proof = UploadFile.inspect(clip_snapshot.file_path)
         except (OSError, ValueError) as exc:
-            from app.core.sanitize import safe_exception_summary
-
             preflight_error = safe_exception_summary(exc)
     validation = media_validation_scope(task_id=task_lease.task_id) if task_lease else nullcontext()
     with validation, get_session() as db:
@@ -479,8 +478,6 @@ def execute_remote_upload(
                     db, task_lease=task_lease, job_attempt=job_attempt, request_fingerprint=attempt.request_fingerprint
                 )
         except (OSError, ValueError) as exc:
-            from app.core.sanitize import safe_exception_summary
-
             error = safe_exception_summary(exc)
         if error is not None:
             attempt.status = "failed_permanent"
@@ -543,6 +540,15 @@ def execute_remote_upload(
                         "request_may_have_been_sent": True,
                     }
         except Exception as exc:  # noqa: BLE001 - 第三方上传器边界必须保留未知结果，不能重发
+            if scheduled_uploader is not None:
+                # 插件可能在收稿后查单失败，异常文本无法证明最初的请求尚未发出。
+                return {
+                    **base,
+                    "outcome": "remote_result_unknown",
+                    "error_type": "request_may_have_been_sent",
+                    "error_message": safe_exception_summary(exc),
+                    "request_may_have_been_sent": True,
+                }
             classified = classify_upload_error(exc)
             return {
                 **base,

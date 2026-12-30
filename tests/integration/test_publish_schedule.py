@@ -259,6 +259,7 @@ async def _scheduled_plugins(
     rejected: str | tuple[str, ...] = "",
     names: tuple[str, ...] = ("douyin", "youtube_shorts"),
     transient: bool = False,
+    lookup_failed: bool = False,
     sent: bool = False,
     receipt: str | None = None,
 ) -> AsyncIterator[tuple[datetime, list[int]]]:
@@ -288,6 +289,8 @@ from app.publishing.uploader import Uploader, UploadResult
 class Plugin(BasePlugin, Uploader):
     name = '{name}'
     def upload(self, clip):
+        if {lookup_failed!r}:
+            raise RuntimeError('read timeout; receipt lookup: connection refused')
         if {transient!r} and not getattr(self, 'retried', False):
             self.retried = True
             return UploadResult(False, 'failed_retryable', None, '连接尚未建立', {sent!r})
@@ -313,7 +316,7 @@ class Plugin(BasePlugin, Uploader):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["retry", "expired", "uncertain", "receipt"])
+@pytest.mark.parametrize("case", ["retry", "expired", "uncertain", "receipt", "lookup_failed"])
 async def test_scheduled_network_wait_is_bounded_by_original_slot(
     temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch, case: str
 ) -> None:
@@ -326,6 +329,7 @@ async def test_scheduled_network_wait_is_bounded_by_original_slot(
         monkeypatch,
         names=("douyin",),
         transient=case != "receipt",
+        lookup_failed=case == "lookup_failed",
         sent=case == "uncertain",
         unknown="douyin" if case == "receipt" else "",
         receipt=" remote-1 ",
@@ -335,9 +339,11 @@ async def test_scheduled_network_wait_is_bounded_by_original_slot(
         assert scheduler.next_due() is None
         with get_session() as db:
             pending = db.get_one(UploadTask, tid)
-            if case in {"uncertain", "receipt"}:
+            if case in {"uncertain", "receipt", "lookup_failed"}:
                 assert pending.status == "reconciliation_required"
                 assert pending.remote_id == ("remote-1" if case == "receipt" else None)
+                monkeypatch.setattr(scheduler, "utcnow", lambda: due + timedelta(minutes=1))
+                assert scheduler.next_due() is None
                 return
             assert pending.status == "scheduled" and not pending.claimed_by
             assert db.exec(select(UploadAttempt.status)).one() == "failed_retryable"
