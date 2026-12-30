@@ -1380,7 +1380,8 @@ def unpack_bilibili_danmaku_frames(
     filter_persistable: bool = False,
     live_events_only: bool = False,
     chat_bytes: bool = False,
-) -> list[tuple[int, int | str | bytes | None]]:
+    archive_bytes: bool = False,
+) -> list[tuple[int, int | str | bytes | tuple[bytes, bool] | None]]:
     """面向过程拆解 B 站直播弹幕协议复合帧（Python 参考实现，严格保留防炸弹预算）。"""
     import struct
 
@@ -1389,7 +1390,7 @@ def unpack_bilibili_danmaku_frames(
     header_struct = struct.Struct(">IHHII")
     remaining_bytes = max_decode_bytes
     packets = 0
-    out: list[tuple[int, int | str | bytes | None]] = []
+    out: list[tuple[int, int | str | bytes | tuple[bytes, bool] | None]] = []
 
     def walk(buf: bytes, cur_depth: int) -> None:
         nonlocal remaining_bytes, packets
@@ -1434,6 +1435,10 @@ def unpack_bilibili_danmaku_frames(
                     try:
                         text = body.decode("utf-8", errors="strict")
                     except UnicodeDecodeError:
+                        continue
+                    if archive_bytes and not filter_persistable and not live_events_only:
+                        candidate = b"\\u" in body or any(m in body for m in _BILI_PERSISTABLE_MARKERS)
+                        out.append((5, (body, candidate)))
                         continue
                     use_bytes = (
                         chat_bytes

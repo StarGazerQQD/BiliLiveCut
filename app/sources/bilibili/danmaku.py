@@ -240,6 +240,7 @@ def _decode_frame(
     depth: int = 0,
     filter_persistable: bool = False,
     live_events_only: bool = False,
+    archive: DanmakuArchive | None = None,
 ) -> list[tuple[int, object]]:
     try:
         unpacked = unpack_bilibili_danmaku_frames(
@@ -253,11 +254,13 @@ def _decode_frame(
             filter_persistable=filter_persistable,
             live_events_only=live_events_only,
             chat_bytes=filter_persistable and not live_events_only and get_backend() == "Rust",
+            archive_bytes=archive is not None,
         )
     except ValueError as exc:
         raise DanmakuProtocolError(str(exc)) from exc
 
     results: list[tuple[int, object]] = []
+    packets: list[tuple[bytes, bool]] = []
     for op, payload in unpacked:
         if op == OP_HEARTBEAT_REPLY:
             results.append((op, int(payload)))
@@ -270,6 +273,8 @@ def _decode_frame(
             except json.JSONDecodeError:
                 auth_reply = None
             results.append((op, auth_reply if isinstance(auth_reply, dict) else None))
+        elif op == OP_MESSAGE and archive is not None and isinstance(payload, tuple):
+            packets.append(payload)
         elif op == OP_MESSAGE and isinstance(payload, (str, bytes)):
             try:
                 if isinstance(payload, bytes):
@@ -284,6 +289,8 @@ def _decode_frame(
                 continue
             if isinstance(parsed, dict):
                 results.append((op, parsed))
+    if archive is not None and packets:
+        results.extend((OP_MESSAGE, message) for message in archive.append_packets(packets))
     return results
 
 
@@ -960,6 +967,8 @@ class DanmakuClient(DanmakuConnection):
             return
         self._policy_loop_active = True
         try:
+            if self._archive is not None:
+                self._archive.begin_stream()
             async with asyncio.TaskGroup() as group:
                 refresh = group.create_task(self._poll_policy())
                 try:
@@ -968,6 +977,8 @@ class DanmakuClient(DanmakuConnection):
                     refresh.cancel()
         finally:
             self._policy_loop_active = False
+            if self._archive is not None:
+                await complete_cleanup(asyncio.to_thread(self._archive.end_stream))
 
     async def _process_frame(self, frame: bytes) -> None:
         """工作线程不能被取消，收尾仍需等待当前批次完成持久化。"""
@@ -992,12 +1003,7 @@ class DanmakuClient(DanmakuConnection):
         ):
             self._sampler.policy = self._sampling_policy()
             self._sampling_policy_updated_at = time.monotonic()
-        decoded = _decode_frame(frame, filter_persistable=self._archive is None)
-        if self._archive is not None:
-            self._archive.append(
-                [parsed for op, parsed in decoded if op == OP_MESSAGE and isinstance(parsed, dict)],
-                event_format="raw",
-            )
+        decoded = _decode_frame(frame, filter_persistable=self._archive is None, archive=self._archive)
         rows: list[Danmaku] = []
         for op, parsed in decoded:
             if op == OP_HEARTBEAT_REPLY and isinstance(parsed, int):
