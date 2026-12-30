@@ -171,7 +171,7 @@ def test_untimed_neighbor_cannot_replace_the_previous_sentence_words(boundary: f
         assert window.words == words
         assert window.sentences == (spans[1:] if end == 6 else [])
         assert window.text == ("原文。尾句" if end == 6 else "原文。")
-        assert window.precise == (end == 3)
+        assert window.precise == (end <= tail_start)
     chunks = [
         extract_transcript_window(
             "改字。尾句", json.dumps(words), start_s=left, end_s=right, duration_s=6, sentences=spans
@@ -184,11 +184,15 @@ def test_untimed_neighbor_cannot_replace_the_previous_sentence_words(boundary: f
 
 
 @pytest.mark.parametrize("whole", [False, True])
-def test_partial_incomplete_sentence_drops_stray_words_without_losing_valid_neighbors(whole: bool) -> None:
+@pytest.mark.parametrize("with_residue", [False, True])
+def test_partial_incomplete_sentence_drops_stray_words_without_losing_valid_neighbors(
+    whole: bool, with_residue: bool
+) -> None:
     from app.analysis.transcript_windows import TranscriptWindowCache
 
     valid = {"w": "前", "start": 0, "end": 1}
-    raw = json.dumps([valid, {"w": "甲", "start": 1, "end": 2}, {"w": "。", "start": 3, "end": 3}])
+    residue = [{"w": "甲", "start": 1, "end": 2}, {"w": "。", "start": 3, "end": 3}]
+    raw = json.dumps([valid, *residue] if with_residue else [valid])
     for cache in (None, TranscriptWindowCache()):
         for start, end, precise in ((0, 1, True), (0, 2, False), (1, 2, False), (1.5, 3, False), (2, 3, False)):
             window = extract_transcript_window(

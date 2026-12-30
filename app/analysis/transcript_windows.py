@@ -84,17 +84,18 @@ class TranscriptWindowCache:
 
 def _sentence_replacements(
     index: _WordIndex, sentences: Sequence[SentenceSpan], text: str, start: float, end: float
-) -> tuple[list[tuple[float, SentenceSpan]], set[int]]:
-    """用完整句补足缺词区间，跨界词只归属正文实际匹配的句子。"""
+) -> tuple[list[tuple[float, SentenceSpan]], set[int], bool]:
+    """返回整句补文、待排除的词及窗口是否触及缺词句。"""
     if not sentences:
-        return [], set()
+        return [], set(), False
     if not index.words:
-        return [(s["start"], s) for s in sentences if start <= s["start"] < s["end"] <= end], set()
+        return [(s["start"], s) for s in sentences if start <= s["start"] < s["end"] <= end], set(), True
     if index.compact_text == "".join(text.split()) or index.compact_text == "".join(
         "".join(sentence["text"].split()) for sentence in sentences
     ):
-        return [], set()
+        return [], set(), False
 
+    incomplete = False
     protected: set[int] = set()
     replaced: set[int] = set()
     remaining: list[tuple[float, SentenceSpan]] = []
@@ -140,6 +141,8 @@ def _sentence_replacements(
             # 越过句界的句尾标点仍排在下一句之前，仅调整拼接顺序。
             remaining.append((max(left, previous_word_start), sentence))
         if start < end and left < end and start < sentence["end"]:
+            # 整句都没有词条，或跨界词全部属于相邻句时，也无法精确裁剪这句话。
+            incomplete = True
             # 部分截到缺词句时也排除残词。不能借用窗口外的整句补写。
             replaced.update(own)
             boundary = sentence["end"]
@@ -148,7 +151,7 @@ def _sentence_replacements(
             if suffix and sentence["text"].rstrip().endswith(suffix):
                 replaced.update(points)
         first += 1
-    return remaining, replaced - protected
+    return remaining, replaced - protected, incomplete
 
 
 def extract_transcript_window(
@@ -187,7 +190,7 @@ def extract_transcript_window(
     if decoded_words is not None and (word_cache is not None or words_json is not None):
         raise ValueError("已解析词条不能与 JSON 或 JSON 缓存同时使用")
     replacements: list[tuple[float, SentenceSpan]] = []
-    replaced: set[int] = set()
+    incomplete = False
     if word_cache is None and not sentences:
         words = _decode_words(words_json, decoded_words)
         has_words = bool(words)
@@ -201,7 +204,7 @@ def extract_transcript_window(
         index = word_cache.get(words_json) if word_cache is not None else _WordIndex.build(words_json, decoded_words)
         has_words = bool(index.words)
         indices = index.indices(start, end, duration, whole=whole_words_only)
-        replacements, replaced = _sentence_replacements(index, sentences, text, start, end)
+        replacements, replaced, incomplete = _sentence_replacements(index, sentences, text, start, end)
         selected = [_word_dict(index.words[i]) for i in indices if i not in replaced]
     selected_sentences = [sentence for _, sentence in replacements]
     complete = duration > 0 and start <= 0 and end >= duration
@@ -211,9 +214,7 @@ def extract_transcript_window(
         return TranscriptWindow(
             text=semantic_text.strip(),
             words=selected,
-            precise=bool(selected)
-            and not selected_sentences
-            and _same_tokens(_join_word_tokens(selected), semantic_text),
+            precise=bool(selected) and not incomplete and _same_tokens(_join_word_tokens(selected), semantic_text),
             sentences=selected_sentences,
         )
     if has_words:
@@ -230,7 +231,7 @@ def extract_transcript_window(
         return TranscriptWindow(
             text=_join_word_tokens(selected),
             words=selected,
-            precise=not replaced,
+            precise=not incomplete,
         )
 
     return TranscriptWindow(
