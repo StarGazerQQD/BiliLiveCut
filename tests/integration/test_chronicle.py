@@ -96,6 +96,8 @@ def test_historical_chronicle_cannot_be_reviewed_or_learned_as_a_single_clip(
     admin = ("admin", "admin-pass")
     assert review_client.get("/review/api/queue?status=pending", auth=admin).json()["total"] == 0
     assert review_client.get(f"/review/api/{cid}", auth=admin).status_code == 409
+    draft = review_client.get(f"/api/sessions/{sid}/narrative?candidate={cid}", auth=admin)
+    assert draft.status_code == 422 and "编年史" in draft.json()["detail"]
     for action in ("approve", "reject"):
         assert review_client.post(f"/api/candidates/{cid}/{action}", auth=admin).status_code == 409
     rejected = review_client.post(f"/review/api/{cid}/review", json={"decision": "rejected"}, auth=admin)

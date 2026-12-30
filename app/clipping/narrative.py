@@ -18,6 +18,7 @@ from app.analysis.transcription.timing import stored_sentences
 from app.clipping.approved_sources import for_render, subtitle_rows
 from app.clipping.subtitles import break_settings, default_template
 from app.db.batches import key_batches
+from app.db.candidate_origin import is_chronicle_key
 from app.db.entities import AppSetting, HighlightCandidate, HighlightEvent, RawSegment, RecordingSession, Transcript
 from app.recording.registered_media import TranscriptMediaError, TranscriptMediaIdentityError, registered_media
 from app.recording.source_location import SessionMedia, session_maps
@@ -135,6 +136,8 @@ def context(
     candidate = db.get(HighlightCandidate, cid)
     if candidate is None or candidate.session_id != sid:
         raise KeyError(cid)
+    if is_chronicle_key(candidate.dedup_hash):
+        raise NarrativeError("编年史合成候选不能作为单场素材，请打开原始草稿或查看成片")
     event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == cid)).first()
     return media, candidate, event
 

@@ -17,7 +17,18 @@ if TYPE_CHECKING:
 
 @pytest.mark.parametrize(
     "protection",
-    ["recording", "pending_task", "review", "shared_clip", "web_job", "reanalysis", "unknown_status", "none"],
+    [
+        "recording",
+        "pending_task",
+        "review",
+        "shared_clip",
+        "web_job",
+        "reanalysis",
+        "unknown_status",
+        "none",
+        "chronicle_pending",
+        "chronicle_clipped",
+    ],
 )
 def test_raw_cleanup_preserves_live_references_and_unknown_files(temp_db: None, protection: str) -> None:
     from app.core.paths import raw_dir
@@ -68,26 +79,39 @@ def test_raw_cleanup_preserves_live_references_and_unknown_files(temp_db: None, 
                     pipeline_key=f"keep:{segment.id}",
                 )
             )
-        if protection in {"review", "shared_clip"}:
+        synthetic = protection.startswith("chronicle_")
+        if protection in {"review", "shared_clip"} or synthetic:
             candidate = HighlightCandidate(
                 session_id=recording.id,
                 peak_ts=old,
                 start_ts=old,
                 end_ts=old + timedelta(seconds=10),
                 highlight_score=0.8,
-                dedup_hash=f"retention-{protection}",
-                status="pending" if protection == "review" else "clipped",
+                dedup_hash="library:1:chronicle:archived" if synthetic else f"retention-{protection}",
+                status="pending" if protection in {"review", "chronicle_pending"} else "clipped",
             )
             db.add(candidate)
             db.flush()
             if protection == "shared_clip":
                 db.add(FinalClip(candidate_id=candidate.id, file_path=str(media), status="published"))
+            if synthetic:
+                from app.db.entities import HighlightEvent, ReviewStatus
+
+                db.add(
+                    HighlightEvent(
+                        candidate_id=candidate.id,
+                        session_id=recording.id,
+                        segment_id=segment.id,
+                        review_status=ReviewStatus.IN_COLLECTION,
+                    )
+                )
         if protection == "web_job":
             db.add(AppSetting(key="web_job:active", value='{"status":"running"}'))
         if protection == "reanalysis":
             db.add(AppSetting(key=f"session_reanalysis:{recording.id}", value="{}"))
-    assert cleanup_old_raw_files() == (1 if protection == "none" else 0)
-    assert media.exists() is (protection != "none")
+    expired = protection == "none" or synthetic
+    assert cleanup_old_raw_files() == int(expired)
+    assert media.exists() is not expired
     assert unknown.read_bytes() == b"user owned"
 
 
