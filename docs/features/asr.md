@@ -12,6 +12,8 @@
 
 需要为远程转写、Qwen 或人工校正补齐时间时，可以单独安装中文 CTC 辅助包。默认关闭，现有 Engine Pack 可以继续使用，主转写、VAD 与 SenseVoice 的选择保持不变。
 
+若选装目录残缺，运行 `python -m app.models.optional_assets --force` 修复 CTC，或追加 `--speakers` 修复 CAM++。程序先在同一磁盘下载并校验，再把旧目录保留为同级的 `目录名.backup-编号`。校验通过的现有目录不会重复下载。
+
 1. 在原有源码安装命令中追加 `--extra asr-ctc`，保留已选择的其他 extras。`--extra asr-all` 已包含这些依赖。便携版使用随包运行环境。
 2. 在应用源码目录使用该环境运行 `python -m app.models.optional_assets`。如果设置了 `BLC_MODELS_DIR`，请在同一环境执行，便携版将它指向安装根目录下的 `models`。也可在联网机器上准备好后将整个 `ctc_zh` 目录复制到离线机器的模型根目录。未指定根目录时，默认位置是当前目录下的 `.local/models/ctc_zh`。
 3. 在设置中心打开「使用选装的中文 CTC 模型补齐字时间」，或在启动前设置 `ASR_FORCED_ALIGNMENT=true`。可用 `doctor` 检查依赖和文件。运行时不联网下载模型。关闭开关后新任务停用对齐，已保存的修订仍保留。
