@@ -230,6 +230,59 @@ def test_dashboard_counts_chronicle_outputs_without_inflating_candidates(
     assert sum(room["clips"] for room in report["room_ranking"]) == 3
 
 
+def test_long_editor_archive_keeps_srt_xml_and_referenced_materials(tmp_path: Path) -> None:
+    from uuid import UUID
+
+    from app.clipping._editor_formats import editor_archive
+    from app.clipping.narrative import CutRange, NarrativeDraft, NarrativeView, TimelineCue, TimelinePiece
+    from app.clipping.narrative_project import _INVALID_XML, _subtitles
+
+    source = tmp_path / "private.mp4"
+    _fixture_video(source, 1, "128x72")
+    label = '甲 & <乙> "丙"\t🌙'
+    piece = TimelinePiece(
+        item=0,
+        session_id=1,
+        segment_id=1,
+        source_in=0,
+        sequence_in=0,
+        sequence_out=30,
+        media_url=None,
+        status="located",
+    )
+    spans = [
+        TimelineCue(kind="subtitle", start=i // 20, end=i // 20 + 1, text=f"{i} {label}\n行\x01") for i in range(580)
+    ]
+    view = NarrativeView(
+        draft=NarrativeDraft(revision=1, ranges=[CutRange(session_id=1, start_us=0, end_us=1000000, label=label)]),
+        frames=30,
+        pieces=[piece],
+        cues=[*spans, TimelineCue(kind="cut", start=0, end=0, text=label)],
+    )
+    with ZipFile(io.BytesIO(editor_archive(view, {1: source}))) as archive:
+        assert archive.testzip() is None
+        assert all(info.extract_version < 45 for info in archive.infolist())
+        assert all(b"private.mp4" not in archive.read(name) for name in archive.namelist())
+        assert archive.read("subtitles.srt").decode() == _INVALID_XML.sub("", _subtitles(spans, 30, interaction=False))
+        clip = ET.fromstring(archive.read("timeline.fcpxml")).find(".//asset-clip")
+        assert clip is not None and clip.get("name") == label
+        assert len(clip.findall("caption")) == len(spans)
+        assert clip[-1].tag == "marker" and clip[-1].get("value") == label
+        assert clip[0].findtext("text/text-style") == f"0 {label}\n行"
+        draft = json.loads(archive.read("Jianying/draft_content.json"))
+        texts = draft["materials"]["texts"]
+        assert len(texts) == 581 and json.loads(texts[-1]["content"])["text"] == spans[-1].text
+        tracks = draft["tracks"][1:]
+        assert len([t for t in tracks if t["name"] == "字幕"]) == 20
+        segments = [s for t in tracks for s in t["segments"]]
+        assert sorted(s["material_id"] for s in segments) == sorted(t["id"] for t in texts)
+        ids = [UUID(item["id"]) for item in [*texts, *tracks, *segments]]
+        assert len(set(ids)) == len(ids)
+        for track in tracks:
+            ranges = [s["target_timerange"] for s in track["segments"]]
+            assert all(a["start"] + a["duration"] <= b["start"] for a, b in zip(ranges, ranges[1:], strict=False))
+
+
 def test_editor_archive_limits_last_frame_and_moves_following_cues(tmp_path: Path) -> None:
     from app.clipping._editor_formats import editor_archive
     from app.clipping.narrative import CutRange, NarrativeDraft, NarrativeView, TimelineCue, TimelinePiece

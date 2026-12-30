@@ -5,15 +5,20 @@ import json
 import math
 import subprocess
 from bisect import bisect_right
-from collections import defaultdict
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
+from functools import lru_cache
+from heapq import heappop, heappush
+from itertools import islice
 from pathlib import Path
+from typing import TextIO
 from uuid import uuid4
 from xml.etree import ElementTree as ET
-from zipfile import ZIP_DEFLATED, ZipFile
+from xml.sax.saxutils import escape, quoteattr
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from app.clipping.narrative import FPS, US, NarrativeError, NarrativeView, TimelineCue
-from app.clipping.narrative_project import _INVALID_XML, _subtitles, project_reference, validate_sources
+from app.clipping.narrative_project import _INVALID_XML, _assets, project_reference, validate_sources
 from app.core.config import settings
 from app.core.process_control import run_cancellable
 from app.recording.imports import _INPUT_FORMATS
@@ -151,13 +156,13 @@ def _fit_sources(view: NarrativeView, media: dict[int, MediaInfo]) -> NarrativeV
         if start >= part.sequence_out:
             continue
         end = min(cue.end + shift, part.sequence_out)
-        cues.append(cue.model_copy(update={"start": start, "end": end}))
+        cues.append(cue if not shift and end == cue.end else cue.model_copy(update={"start": start, "end": end}))
     return view.model_copy(update={"frames": cursor, "pieces": pieces, "cues": cues})
 
 
 def _cues(view: NarrativeView) -> list[TimelineCue]:
     # 每个选段选取最密集的一秒普通弹幕，避免把礼物或醒目留言混入。
-    density: dict[tuple[int, int], list[TimelineCue]] = defaultdict(list)
+    density: dict[tuple[int, int], tuple[TimelineCue, int]] = {}
     result = []
     starts = [p.sequence_in for p in view.pieces]
     for cue in view.cues:
@@ -165,20 +170,20 @@ def _cues(view: NarrativeView) -> list[TimelineCue]:
             result.append(cue)
             continue
         item = view.pieces[bisect_right(starts, cue.start) - 1].item
-        density[item, cue.start // FPS].append(cue)
-    peaks: dict[int, list[TimelineCue]] = {}
-    for (item, _), group in density.items():
-        if len(group) > len(peaks.get(item, ())):
-            peaks[item] = group
-    for group in peaks.values():
-        cue = group[0]
-        result.append(cue.model_copy(update={"text": f"弹幕峰值 {len(group)} 条 · {cue.text[:72]}"}))
+        key = item, cue.start // FPS
+        initial, count = density.get(key, (cue, 0))
+        density[key] = initial, count + 1
+    peaks: dict[int, tuple[TimelineCue, int]] = {}
+    for (item, _), (cue, count) in density.items():
+        if item not in peaks or count > peaks[item][1]:
+            peaks[item] = cue, count
+    for cue, count in peaks.values():
+        result.append(cue.model_copy(update={"text": f"弹幕峰值 {count} 条 · {cue.text[:72]}"}))
     return sorted(result, key=lambda c: (c.start, c.kind))
 
 
-def _fcpxml(view: NarrativeView, media: dict[int, MediaInfo], cues: list[TimelineCue]) -> bytes:
-    root = ET.Element("fcpxml", version="1.10")
-    resources = ET.SubElement(root, "resources")
+def _fcpxml(stream: TextIO, view: NarrativeView, media: dict[int, MediaInfo], cues: list[TimelineCue]) -> None:
+    resources = ET.Element("resources")
     ET.SubElement(
         resources,
         "format",
@@ -204,40 +209,128 @@ def _fcpxml(view: NarrativeView, media: dict[int, MediaInfo], cues: list[Timelin
             duration=f"{m.duration_us}/{US}s",
         )
         ET.SubElement(asset, "media-rep", kind="original-media", src=m.uri)
-    project = ET.SubElement(
-        ET.SubElement(ET.SubElement(root, "library"), "event", name="BiliLiveCut"), "project", name="BiliLiveCut"
-    )
-    spine = ET.SubElement(
-        ET.SubElement(project, "sequence", format="project", duration=_time(view.frames), tcStart="0s", tcFormat="NDF"),
-        "spine",
-    )
+    stream.write('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n<fcpxml version="1.10">')
+    stream.write(ET.tostring(resources, encoding="unicode"))
+    stream.write('<library><event name="BiliLiveCut"><project name="BiliLiveCut">')
+    stream.write(f'<sequence format="project" duration="{_time(view.frames)}" tcStart="0s" tcFormat="NDF"><spine>')
     positions = [c.start for c in cues]
     for p in view.pieces:
-        clip = ET.SubElement(
-            spine,
-            "asset-clip",
-            ref=f"r{p.segment_id}",
-            name=_INVALID_XML.sub("", view.draft.ranges[p.item].label),
-            offset=_time(p.sequence_in),
-            start=_time(p.source_in),
-            duration=_time(p.sequence_out - p.sequence_in),
+        label = quoteattr(_INVALID_XML.sub("", view.draft.ranges[p.item].label))
+        stream.write(
+            f'<asset-clip ref="r{p.segment_id}" name={label} offset="{_time(p.sequence_in)}" '
+            f'start="{_time(p.source_in)}" duration="{_time(p.sequence_out - p.sequence_in)}">'
         )
-        parts = cues[bisect_right(positions, p.sequence_in - 1) : bisect_right(positions, p.sequence_out - 1)]
-        for cue in sorted(parts, key=lambda c: c.kind != "subtitle"):
+        bounds = range(bisect_right(positions, p.sequence_in - 1), bisect_right(positions, p.sequence_out - 1))
+        for i in bounds:
+            cue = cues[i]
+            if cue.kind != "subtitle":
+                continue
             start = _time(p.source_in + cue.start - p.sequence_in)
-            text = _INVALID_XML.sub("", cue.text)
-            if cue.kind == "subtitle":
-                caption = ET.SubElement(
-                    clip, "caption", lane="1", offset=start, duration=_time(cue.end - cue.start), role="iTT.zh"
-                )
-                ET.SubElement(ET.SubElement(caption, "text"), "text-style").text = text
-            else:
-                ET.SubElement(clip, "marker", start=start, duration=_time(1), value=text)
-    return b'<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n' + ET.tostring(root, encoding="utf-8")
+            text = escape(_INVALID_XML.sub("", cue.text))
+            stream.write(
+                f'<caption lane="1" offset="{start}" duration="{_time(cue.end - cue.start)}" role="iTT.zh">'
+                f"<text><text-style>{text}</text-style></text></caption>"
+            )
+        for i in bounds:
+            cue = cues[i]
+            if cue.kind != "subtitle":
+                start = _time(p.source_in + cue.start - p.sequence_in)
+                value = quoteattr(_INVALID_XML.sub("", cue.text))
+                stream.write(f'<marker start="{start}" duration="{_time(1)}" value={value} />')
+        stream.write("</asset-clip>")
+    stream.write("</spine></sequence></project></event></library></fcpxml>")
 
 
 def _id() -> str:
     return str(uuid4()).upper()
+
+
+def _member(archive: ZipFile, name: str, view: NarrativeView, cues: list[TimelineCue]) -> ZipInfo:
+    # 长工程预留嵌套 JSON 转义、重叠轨道和素材引用空间，短工程仍使用普通 ZIP。
+    member = ZipInfo(name)
+    member.compress_type = archive.compression
+    member.file_size = 65536 + len(view.pieces) * 65536 + sum(2048 + 16 * len(c.text) for c in cues)
+    return member
+
+
+def _array(stream: TextIO, rows: Iterable[object]) -> None:
+    """分批编码 JSON 数组，由标准库转义所有动态内容。"""
+    iterator = iter(rows)
+    stream.write("[")
+    separator = ""
+    while batch := list(islice(iterator, 256)):
+        stream.write(separator)
+        stream.write(json.dumps(batch, separators=(",", ":"))[1:-1])
+        separator = ","
+    stream.write("]")
+
+
+@lru_cache(maxsize=256)
+def _styles(units: int) -> str:
+    return json.dumps(
+        [
+            {
+                "range": [0, units],
+                "size": 8.0,
+                "fill": {"content": {"solid": {"color": [1.0, 1.0, 1.0], "alpha": 1.0}}},
+            }
+        ]
+    )
+
+
+def _materials(cues: list[TimelineCue], prefix: str) -> Iterator[dict[str, object]]:
+    encode = json.JSONEncoder(ensure_ascii=False).encode
+    for i, cue in enumerate(cues):
+        units = len(cue.text.encode("utf-16-le", errors="surrogatepass")) // 2
+        content = '{"text":' + encode(cue.text) + ',"styles":' + _styles(units) + "}"
+        yield dict(
+            id=f"{prefix}{2 * i:08X}", type="text", content=content, text_color="#FFFFFF", font_size=8, alignment=1
+        )
+
+
+def _text_tracks(cues: list[TimelineCue], frames: int) -> list[list[int]]:
+    """按开始时间释放轨道，优先复用最早建立的可用轨道。"""
+    tracks: list[list[int]] = [[], []]
+    free = [[0], [1]]
+    busy: list[list[tuple[int, int]]] = [[], []]
+    for i, cue in enumerate(cues):
+        kind = 0 if cue.kind == "subtitle" else 1
+        occupied, ready = busy[kind], free[kind]
+        while occupied and occupied[0][0] <= cue.start:
+            heappush(ready, heappop(occupied)[1])
+        if ready:
+            track = heappop(ready)
+        else:
+            track = len(tracks)
+            tracks.append([])
+        tracks[track].append(i)
+        heappush(occupied, (cue.end if kind == 0 else min(frames, cue.start + FPS), track))
+    return [t for t in tracks if t]
+
+
+def _segments(cues: list[TimelineCue], track: list[int], frames: int, prefix: str) -> Iterator[dict[str, object]]:
+    subtitle = cues[track[0]].kind == "subtitle"
+    clip = dict(
+        alpha=1.0,
+        rotation=0.0,
+        transform=dict(x=0.0, y=-0.75 if subtitle else 0.75),
+        scale=dict(x=1.0, y=1.0),
+        flip=dict(horizontal=False, vertical=False),
+    )
+    for i in track:
+        cue = cues[i]
+        start = _us(cue.start)
+        end = _us(cue.end if subtitle else min(frames, cue.start + FPS))
+        yield dict(
+            id=f"{prefix}{2 * i + 1:08X}",
+            material_id=f"{prefix}{2 * i:08X}",
+            target_timerange=dict(start=start, duration=end - start),
+            source_timerange=None,
+            render_index=14001 if subtitle else 14002,
+            visible=subtitle,
+            extra_material_refs=[],
+            clip=clip,
+        )
 
 
 def _jianying(archive: ZipFile, view: NarrativeView, media: dict[int, MediaInfo], cues: list[TimelineCue]) -> None:
@@ -256,15 +349,12 @@ def _jianying(archive: ZipFile, view: NarrativeView, media: dict[int, MediaInfo]
         )
         for key, m in media.items()
     }
-    tracks = []
-    texts = []
-    for kind, name in [("video", "原片"), ("text", "字幕"), ("text", "剪辑点与弹幕峰值")]:
-        tracks.append(dict(id=_id(), name=name, type=kind, attribute=0, flag=0, is_default_name=False, segments=[]))
+    video_segments = []
     for p in view.pieces:
         assert p.segment_id is not None
         target = _us(p.sequence_in)
         duration = min(_us(p.sequence_out) - target, media[p.segment_id].duration_us - _us(p.source_in))
-        tracks[0]["segments"].append(
+        video_segments.append(
             dict(
                 id=_id(),
                 material_id=videos[p.segment_id]["id"],
@@ -277,54 +367,6 @@ def _jianying(archive: ZipFile, view: NarrativeView, media: dict[int, MediaInfo]
                 visible=True,
             )
         )
-    for cue in cues:
-        subtitle = cue.kind == "subtitle"
-        index = 1 if subtitle else 2
-        content = json.dumps(
-            {
-                "text": cue.text,
-                "styles": [
-                    {
-                        "range": [0, len(cue.text.encode("utf-16-le", errors="surrogatepass")) // 2],
-                        "size": 8.0,
-                        "fill": {"content": {"solid": {"color": [1.0, 1.0, 1.0], "alpha": 1.0}}},
-                    }
-                ],
-            },
-            ensure_ascii=False,
-        )
-        mid = _id()
-        texts.append(dict(id=mid, type="text", content=content, text_color="#FFFFFF", font_size=8, alignment=1))
-        start = _us(cue.start)
-        end = _us(cue.end if subtitle else min(view.frames, cue.start + FPS))
-        # 同帧的标记、词与标点允许重叠，单独分轨，避免覆盖前一条。
-        track = tracks[index]
-        for candidate in [track, *[t for t in tracks[3:] if t["name"] == track["name"]]]:
-            segments = candidate["segments"]
-            if not segments or sum(segments[-1]["target_timerange"].values()) <= start:
-                track = candidate
-                break
-        else:
-            track = dict(track, id=_id(), segments=[])
-            tracks.append(track)
-        track["segments"].append(
-            dict(
-                id=_id(),
-                material_id=mid,
-                target_timerange=dict(start=start, duration=end - start),
-                source_timerange=None,
-                render_index=14000 + index,
-                visible=subtitle,
-                extra_material_refs=[],
-                clip=dict(
-                    alpha=1.0,
-                    rotation=0.0,
-                    transform=dict(x=0.0, y=-0.75 if subtitle else 0.75),
-                    scale=dict(x=1.0, y=1.0),
-                    flip=dict(horizontal=False, vertical=False),
-                ),
-            )
-        )
     duration = _us(view.frames)
     data = dict(
         id=project,
@@ -335,8 +377,6 @@ def _jianying(archive: ZipFile, view: NarrativeView, media: dict[int, MediaInfo]
         fps=FPS,
         canvas_config=dict(width=1920, height=1080, ratio="original"),
         config=dict(maintrack_adsorb=True),
-        materials=dict(videos=list(videos.values()), texts=texts, audios=[]),
-        tracks=[t for t in tracks if t["segments"]],
     )
     meta = dict(
         draft_id=project,
@@ -359,8 +399,42 @@ def _jianying(archive: ZipFile, view: NarrativeView, media: dict[int, MediaInfo]
             )
         ],
     )
-    for name, doc in (("draft_content", data), ("draft_meta_info", meta)):
-        archive.writestr(f"Jianying/{name}.json", json.dumps(doc, ensure_ascii=True))
+    # 同一草稿共用随机前缀，末八位用偶数标识素材、奇数标识片段。
+    prefix = _id()[:-8]
+    with (
+        archive.open(_member(archive, "Jianying/draft_content.json", view, cues), "w") as output,
+        io.TextIOWrapper(output, encoding="ascii", newline="") as stream,
+    ):
+        stream.write(json.dumps(data)[:-1] + ',"materials":{"videos":')
+        _array(stream, videos.values())
+        stream.write(',"audios":[],"texts":')
+        _array(stream, _materials(cues, prefix))
+        stream.write('},"tracks":[')
+        defaults = dict(attribute=0, flag=0, is_default_name=False)
+        separator = ""
+        if video_segments:
+            stream.write(json.dumps(dict(id=_id(), name="原片", type="video", segments=video_segments, **defaults)))
+            separator = ","
+        for track in _text_tracks(cues, view.frames):
+            name = "字幕" if cues[track[0]].kind == "subtitle" else "剪辑点与弹幕峰值"
+            header = dict(id=_id(), name=name, type="text", **defaults)
+            stream.write(separator + json.dumps(header)[:-1] + ',"segments":')
+            _array(stream, _segments(cues, track, view.frames, prefix))
+            stream.write("}")
+            separator = ","
+        stream.write("]}")
+    archive.writestr("Jianying/draft_meta_info.json", json.dumps(meta))
+
+
+def _write_assets(archive: ZipFile, view: NarrativeView, media: dict[int, MediaInfo], cues: list[TimelineCue]) -> None:
+    with (
+        archive.open(_member(archive, "timeline.fcpxml", view, cues), "w") as output,
+        io.TextIOWrapper(output, encoding="utf-8", newline="") as stream,
+    ):
+        _fcpxml(stream, view, media, cues)
+    subtitles = view.model_copy(update={"cues": [c for c in cues if c.kind == "subtitle"]})
+    archive.writestr("subtitles.srt", _INVALID_XML.sub("", _assets(subtitles)[0]))
+    _jianying(archive, view, media, cues)
 
 
 def editor_archive(view: NarrativeView, paths: dict[int, Path], *, desktop: bool = False) -> bytes:
@@ -374,8 +448,6 @@ def editor_archive(view: NarrativeView, paths: dict[int, Path], *, desktop: bool
     buffer = io.BytesIO()
     with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
         archive.writestr("timeline.edl", _edl(view, media))
-        archive.writestr("timeline.fcpxml", _fcpxml(view, media, cues))
-        archive.writestr("subtitles.srt", _INVALID_XML.sub("", _subtitles(cues, view.frames, interaction=False)))
+        _write_assets(archive, view, media, cues)
         archive.writestr("markers.json", json.dumps([c.model_dump() for c in cues if c.kind != "subtitle"]))
-        _jianying(archive, view, media, cues)
     return buffer.getvalue()
