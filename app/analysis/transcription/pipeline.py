@@ -52,11 +52,13 @@ class ASRPipeline:
     def __init__(self, primary_backend: FunASRBackend | None = None) -> None:
         self._primary = primary_backend if primary_backend is not None else FunASRBackend()
         self._alignment_aliases: dict[str, str] | None = None
+        self.speaker_room: int | None = None
 
-    def with_aliases(self, aliases: dict[str, str]) -> ASRPipeline:
-        """仅复用引擎，避免并发房间修改共享流水线的词表。"""
+    def with_aliases(self, aliases: dict[str, str], *, speaker_room: int | None = None) -> ASRPipeline:
+        """仅复用引擎，按任务隔离房间词表和声纹来源。"""
         pipeline = copy(self)
         pipeline._alignment_aliases = dict(aliases)
+        pipeline.speaker_room = speaker_room
         return pipeline
 
     def transcribe(
@@ -72,9 +74,11 @@ class ASRPipeline:
         """
         if settings.asr_primary in ("funasr_nano", "qwen3_asr"):
             memory_audio = decode_asr_audio_in_memory(audio_path)
-            return self._transcribe_normalized(audio_path, initial_prompt, memory_audio=memory_audio)
+            return self._transcribe_normalized(
+                audio_path, initial_prompt, memory_audio=memory_audio, speaker_room=self.speaker_room
+            )
         with normalized_asr_audio(audio_path) as normalized_path:
-            return self._transcribe_normalized(normalized_path, initial_prompt)
+            return self._transcribe_normalized(normalized_path, initial_prompt, speaker_room=self.speaker_room)
 
     def transcribe_window(
         self,
@@ -87,10 +91,16 @@ class ASRPipeline:
         if settings.asr_primary in ("funasr_nano", "qwen3_asr"):
             memory_audio = decode_asr_audio_in_memory(audio_path, start_s=start_s, end_s=end_s)
             return self._transcribe_normalized(
-                audio_path, initial_prompt, memory_audio=memory_audio, alignment_window=True
+                audio_path,
+                initial_prompt,
+                memory_audio=memory_audio,
+                alignment_window=True,
+                speaker_room=self.speaker_room,
             )
         with normalized_asr_audio_window(audio_path, start_s, end_s) as normalized_path:
-            return self._transcribe_normalized(normalized_path, initial_prompt, alignment_window=True)
+            return self._transcribe_normalized(
+                normalized_path, initial_prompt, alignment_window=True, speaker_room=self.speaker_room
+            )
 
     def _transcribe_normalized(
         self,
@@ -232,7 +242,7 @@ def transcribe_segment(
 
     if backend is not None:
         if isinstance(backend, ASRPipeline):
-            backend = backend.with_aliases(vocabulary.aliases)
+            backend = backend.with_aliases(vocabulary.aliases, speaker_room=vocabulary.speaker_room)
         result = backend.transcribe(file_path, initial_prompt=initial_prompt)
     else:
         from app.analysis.transcription.isolated import IsolatedPipeline

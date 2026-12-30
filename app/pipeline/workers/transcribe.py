@@ -143,7 +143,7 @@ def transcribe_compute(task_id: int, pipeline: ASRExecutor | None = None) -> dic
         pipeline.bind_vocabulary(vocabulary.fingerprint(), aliases=vocabulary.aliases)
         pipeline.speaker_room = vocabulary.speaker_room
     elif isinstance(pipeline, ASRPipeline):
-        pipeline = pipeline.with_aliases(vocabulary.aliases)
+        pipeline = pipeline.with_aliases(vocabulary.aliases, speaker_room=vocabulary.speaker_room)
     if task_event_first.get("asr_mode") == "hotspot":
         windows = task_event_first.get("attention_windows")
         return _transcribe_hotspot_attention(

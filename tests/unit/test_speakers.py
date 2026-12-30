@@ -131,6 +131,22 @@ def test_dense_profiles_preserve_role_maximum_thresholds_and_guest_snapshot() ->
             groups.identify(invalid)
 
 
+def test_in_process_vocabulary_keeps_room_profiles_isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.analysis.transcription.pipeline import ASRPipeline
+
+    monkeypatch.setenv("BLC_MODELS_DIR", str(tmp_path))
+    base = ASRPipeline()
+    host = base.with_aliases({}, speaker_room=18)
+    game = base.with_aliases({}, speaker_room=19)
+    for room, role in ((18, "host"), (19, "game_audio")):
+        folder = tmp_path / "speaker_profiles" / f"bilibili-{room}" / role
+        folder.mkdir(parents=True)
+        (folder / "a.wav").touch()
+    assert [role for role, _ in speakers._references(host.speaker_room)] == ["host"]
+    assert [role for role, _ in speakers._references(game.speaker_room)] == ["game_audio"]
+    assert base.speaker_room is None and not speakers._references(base.speaker_room)
+
+
 def test_speaker_assets_missing_and_room_scoped_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BLC_MODELS_DIR", str(tmp_path))
     result = ASRTranscriptResult("文字")
