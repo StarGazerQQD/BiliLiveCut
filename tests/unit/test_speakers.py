@@ -80,6 +80,26 @@ def test_concurrent_loading_shares_one_onnx_session_and_wait_is_cancellable(monk
         speakers._engine.cache_clear()
 
 
+def test_speaker_lookup_preserves_half_coverage_gaps_and_touching_boundaries() -> None:
+    turns = clip_turns(
+        [
+            {"start": 0, "end": 1, "speaker": "host"},
+            {"start": 1, "end": 2, "speaker": "guest_1"},
+            {"start": 4, "end": 5, "speaker": "guest_1"},
+        ],
+        0,
+        5,
+    )
+    assert speaker_at(turns, 4, 5) == "guest_1"
+    assert speaker_at(turns, 1, 5) == "guest_1"
+    assert speaker_at(turns, 1, 3.01) is None
+    assert speaker_at(turns, 0, 1) == "host"
+    assert speaker_at(turns, 0, 1.01) is None
+    assert speaker_at(turns, 2, 4) is None
+    assert speaker_at(turns, 5, 6) is None
+    assert speaker_at([], 0, 1) is None
+
+
 def test_ambiguous_profiles_and_bounded_anonymous_clusters() -> None:
     voice = {"0": 1.0}
     assert SpeakerClusters([("host", voice), ("game_audio", voice)]).identify(voice) is None
