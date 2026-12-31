@@ -392,11 +392,16 @@ async def test_plugin_receipt_replays_before_publish_commit(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cancel_only", [False, True])
+@pytest.mark.parametrize(
+    ("cancel_only", "status"),
+    [(False, ClipStatus.READY), (True, ClipStatus.READY), (True, ClipStatus.REVIEWING), (True, ClipStatus.GENERATED)],
+)
 async def test_reschedule_independent_slots_before_first_success(
-    temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch, cancel_only: bool
+    temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch, cancel_only: bool, status: str
 ) -> None:
     cid = await asyncio.to_thread(_clip, pcm_wav, monkeypatch)
+    with get_session() as db:
+        db.get_one(FinalClip, cid).status = status
     names = ("douyin", "youtube_shorts")
     async with _scheduled_plugins(cid, tmp_path, monkeypatch, names=names, rejected=names) as (due, ids):
         if cancel_only:

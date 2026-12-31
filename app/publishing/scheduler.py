@@ -41,6 +41,7 @@ from app.publishing.state_machine import BLOCKING_ATTEMPT_STATUSES, begin_publis
 from app.publishing.uploader import BiliupUploader, precheck_clip
 
 _SCHEDULE_WINDOW = timedelta(minutes=15)
+_SCHEDULABLE = frozenset({ClipStatus.GENERATED, ClipStatus.READY, ClipStatus.REVIEWING, ClipStatus.PUBLISHED})
 
 
 class ScheduleConflict(ValueError):
@@ -164,12 +165,7 @@ def schedule(plan: PublishPlan, actor: str) -> list[int]:
     with get_session() as db:
         for cid in plan.clips:
             clip = db.get(FinalClip, cid)
-            if not clip or clip.status not in {
-                ClipStatus.GENERATED,
-                ClipStatus.READY,
-                ClipStatus.REVIEWING,
-                ClipStatus.PUBLISHED,
-            }:
+            if not clip or clip.status not in _SCHEDULABLE:
                 raise ScheduleConflict("请选择可发布的成片")
             _decision(db, clip)
             check = precheck_clip(cid)
@@ -193,6 +189,8 @@ def schedule(plan: PublishPlan, actor: str) -> list[int]:
             clip = db.get(FinalClip, cid)
             if not clip or clip.status == ClipStatus.REJECTED:
                 raise ScheduleConflict("成片已被拒绝或删除")
+            if clip.status not in _SCHEDULABLE:
+                raise ScheduleConflict("请选择可发布的成片")
             if clip.candidate_id in flash_candidates:
                 raise ScheduleConflict("成片仍有闪切投稿作业，请等待作业结束")
             decision = _decision(db, clip)
@@ -203,7 +201,7 @@ def schedule(plan: PublishPlan, actor: str) -> list[int]:
             if published:
                 eligible = any(t.status == "success" and t.scheduled_at for t in previous.values())
             else:
-                eligible = clip.status in {ClipStatus.GENERATED, ClipStatus.READY} and not any(
+                eligible = not any(
                     t.status == "success" or t.remote_id or t.claimed_by
                     for t in previous.values()
                     if t.uploader != "manual"
