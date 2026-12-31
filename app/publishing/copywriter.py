@@ -21,6 +21,7 @@ from sqlmodel import select
 from app.analysis import llm as llm_mod
 from app.analysis._review_preferences import copy_examples
 from app.analysis.keywords import match_keywords
+from app.analysis.session_coverage import transcripts_by_segment
 from app.analysis.transcript_windows import extract_transcript_window
 from app.analysis.transcription.content import refined_transcript_text
 from app.analysis.transcription.timing import stored_sentences
@@ -37,7 +38,6 @@ from app.db.entities import (
     LiveRoom,
     RawSegment,
     RecordingSession,
-    Transcript,
 )
 from app.db.session import get_session
 from app.recording.source_location import SegmentCoverage
@@ -133,11 +133,7 @@ def gather_clip_text(candidate_id: int) -> tuple[str, str]:
             "copy", start_ts, end_ts, time_basis="candidate_window", owner=event.segment_id, allow_media=False
         )
         sections = media.sections(location)
-        seg_ids = {section.segment.id for section in sections}
-        rows = db.exec(
-            select(Transcript).where(Transcript.segment_id.in_(seg_ids))  # type: ignore[attr-defined]
-        ).all()
-    by_seg = {t.segment_id: t for t in rows}
+        by_seg = transcripts_by_segment(db, (section.segment for section in sections))
     texts: list[str] = []
     for section in sections:
         transcript = by_seg.get(section.segment.id)

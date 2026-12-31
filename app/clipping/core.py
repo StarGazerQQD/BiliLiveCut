@@ -34,6 +34,7 @@ from loguru import logger
 from sqlmodel import Session, select
 
 from app.accelerators.dispatcher import group_srt_blocks
+from app.analysis.session_coverage import transcripts_by_segment
 from app.analysis.speaker_turns import speaker_at, stored_turns
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcript_windows import extract_transcript_window
@@ -69,7 +70,6 @@ from app.db.entities import (
     HighlightEvent,
     RawSegment,
     RenderStatus,
-    Transcript,
 )
 from app.db.session import get_session
 from app.recording.source_location import SegmentCoverage, can_concat_sections
@@ -795,11 +795,9 @@ def _subtitle_content(
     :param duration: 剪辑时长(秒)。
     :returns: 字幕文件名与文本，未选择模板时使用 SRT。
     """
-    seg_ids = [s.id for s in segments if s.id is not None]
     with get_session() as db:
         if snapshot is None:
-            rows = db.exec(select(Transcript).where(Transcript.segment_id.in_(seg_ids))).all()  # type: ignore[attr-defined]
-            by_seg = {t.segment_id: t for t in rows}
+            by_seg = transcripts_by_segment(db, segments)
         else:
             by_seg = subtitle_rows(db, segments, snapshot)
 

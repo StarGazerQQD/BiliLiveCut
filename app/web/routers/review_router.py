@@ -164,14 +164,12 @@ def _candidate_transcript(
     snapshot: ApprovedSources | None = None,
 ) -> dict | None:
     """合并候选覆盖片段的转写，并换算为候选播放器相对时间。"""
-    from app.db.entities import Transcript
+    from app.analysis.session_coverage import transcripts_by_segment
 
-    segment_ids = {section.segment.id for section in sections}
-    if not segment_ids:
+    if not sections:
         return None
     if snapshot is None:
-        transcripts = db.exec(_sql_select(Transcript).where(Transcript.segment_id.in_(segment_ids))).all()
-        transcript_by_segment = {transcript.segment_id: transcript for transcript in transcripts}
+        transcript_by_segment = transcripts_by_segment(db, (section.segment for section in sections))
     else:
         from app.clipping.approved_sources import subtitle_rows
 
