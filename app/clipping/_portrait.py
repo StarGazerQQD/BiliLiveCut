@@ -27,7 +27,10 @@ def short_title(text: str) -> str:
 
 
 def _candidate_title(candidate: HighlightCandidate) -> str:
-    features = json.loads(candidate.features_json or "{}")
+    try:
+        features = json.loads(candidate.features_json or "{}")
+    except (ValueError, TypeError, RecursionError):
+        return ""
     if not isinstance(features, dict):
         return ""
     review = confirmed_clip_result(features.get("editorial_review"))
