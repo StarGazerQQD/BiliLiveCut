@@ -185,6 +185,30 @@ def test_representative_bulk_detaches_and_counts_nested_and_repeated_patterns() 
         ) == reference.representative_danmaku_choices(rows, [], humor, 8)
 
 
+def test_representative_messages_respect_string_subclass_conversions() -> None:
+    class Hidden(str):
+        def __bool__(self) -> bool:
+            return False
+
+        def __str__(self) -> str:
+            raise AssertionError("假值不应触发文本转换")
+
+    class Renamed(str):
+        def __str__(self) -> str:
+            return "  绝妙  "
+
+    messages = [Hidden("忽略"), Renamed("原值"), "绝妙", "大反转"]
+    reactions, humor = ["绝妙"], ["反转"]
+    expected = reference.representative_danmaku_statistics(messages, reactions, humor)
+    assert expected[0][:4] == ("绝妙", "绝妙", 2, 1)
+    assert dispatcher.representative_danmaku_statistics(iter(messages), reactions, humor) == expected
+    for backend in (reference, dispatcher):
+        assert backend.representative_danmaku_choices(iter(messages), reactions, humor, 3) == [
+            ("绝妙", 2, "reaction"),
+            ("大反转", 1, "humorous"),
+        ]
+
+
 @pytest.mark.parametrize("source", ["messages", "reactions", "humor", "none"])
 def test_representative_statistics_keep_entire_iterators_on_unicode_fallback(source: str) -> None:
     messages = ["开头", "绝妙", "大反转", "绝妙"]
