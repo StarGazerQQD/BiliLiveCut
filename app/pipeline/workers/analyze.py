@@ -1941,6 +1941,7 @@ def _score_segment_draft(
         _danmaku_score as _dm_score,
     )
     from app.analysis.scoring_config import get_scoring_config  # noqa: PLC0415
+    from app.analysis.session_coverage import transcripts_by_segment
     from app.analysis.transcription.quality import assess_transcript_quality  # noqa: PLC0415
 
     cfg = get_scoring_config()
@@ -1974,11 +1975,10 @@ def _score_segment_draft(
         session_segments = db.exec(
             select(RawSegment).where(RawSegment.session_id == segment.session_id).order_by(RawSegment.seq.asc())
         ).all()
-        loaded_transcripts = db.exec(
-            select(Transcript).where(Transcript.segment_id.in_([item.id for item in session_segments]))
-        ).all()
         session_transcripts = {
-            item.segment_id: item for item in loaded_transcripts if assess_transcript_quality(item.final_text).usable
+            sid: item
+            for sid, item in transcripts_by_segment(db, session_segments).items()
+            if assess_transcript_quality(item.final_text).usable
         }
         available_start, available_end = contiguous_recording_range(session_segments, segment)
 

@@ -403,12 +403,39 @@ def test_pair_move_failure_cleans_only_current_generation(
         assert db.exec(select(FinalClip).where(FinalClip.candidate_id == result["candidate_id"])).first() is None
 
 
-def test_foreign_lease_paths_are_rejected_without_deleting_foreign_files(temp_db: None, tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ["cancel", "replaced", "referenced"])
+def test_stale_render_cleans_only_its_unreferenced_pair(temp_db: None, tmp_path: Path, mode: str) -> None:
+    lease, result = seed_render(tmp_path)
+    old = Path(result["temp_path"])
+    new = Path(build_lease_partial_path(lease.task_id, "new", session_id=1))
+    write_media_pair(new)
+    with get_session() as db:
+        task = db.get_one(SegmentTask, lease.task_id)
+        if mode == "cancel":
+            task.stage = TaskStatus.CANCELLING
+        else:
+            task.lease_token = "new"
+        if mode == "referenced":
+            db.add(FinalClip(candidate_id=task.candidate_id, file_path=str(old), cover_path=result["cover_path"]))
+    render.commit_render(lease, result, 1)
+    assert new.is_file() and new.with_suffix(".jpg").is_file()
+    assert old.exists() == old.with_suffix(".jpg").exists() == (mode == "referenced")
+    with get_session() as db:
+        task = db.get_one(SegmentTask, lease.task_id)
+        assert task.stage == (TaskStatus.CANCELLING if mode == "cancel" else TaskStatus.RENDERING)
+
+
+@pytest.mark.parametrize("field", ["temp_path", "cover_path"])
+def test_foreign_lease_paths_are_rejected_without_deleting_foreign_files(
+    temp_db: None, tmp_path: Path, field: str
+) -> None:
     lease, result = seed_render(tmp_path)
     foreign = tmp_path / "other-lease.mp4"
     foreign.write_bytes(b"other media")
     foreign.with_suffix(".jpg").write_bytes(b"other cover")
-    render.commit_render(lease, {**result, "temp_path": str(foreign)}, 1)
+    other = foreign if field == "temp_path" else foreign.with_suffix(".jpg")
+    render.commit_render(lease, {**result, field: str(other)}, 1)
+    assert Path(result["temp_path"]).is_file() and Path(result["cover_path"]).is_file()
     assert foreign.read_bytes() == b"other media"
     assert foreign.with_suffix(".jpg").read_bytes() == b"other cover"
 

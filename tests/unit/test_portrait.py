@@ -88,6 +88,25 @@ def test_room_patch_validates_regions_and_invalidates_drafts(temp_db: None) -> N
         assert effective.portrait_regions == ((0, 0, 5000, 10000), (5000, 0, 5000, 10000))
 
 
+@pytest.mark.parametrize("features", ["{", "[]", "[" * 3000 + "]" * 3000], ids=["broken", "array", "nested"])
+def test_portrait_keeps_layout_when_title_features_are_invalid(temp_db: None, features: str) -> None:
+    from app.web.main import app
+
+    room, _, candidate = _seed()
+    response = TestClient(app).patch(
+        f"/api/rooms/{room}", json={"room_config": {"portrait": {**SPLIT, "hook": True, "cover": True}}}
+    )
+    assert response.status_code == 200
+    with get_session() as db:
+        db.get_one(HighlightCandidate, candidate).features_json = features
+    with get_session() as db:
+        row = db.get_one(HighlightCandidate, candidate)
+        effective = portrait_options(db, row, ClipOptions())
+        assert effective.vertical and effective.hook and effective.peak_cover
+        assert effective.portrait_mode == "split" and effective.portrait_title == ""
+        assert row.features_json == features
+
+
 def test_timed_words_are_highlighted_without_injected_tags_or_estimated_karaoke() -> None:
     words = [(0.125, 0.31, "Hi"), (0.343, 0.6, r"{\pos(0,0)}"), (0.85, 1.8, "句级")]
     result = karaoke_subtitles(None, words, set(words[:2]), 1.5, "Arial")

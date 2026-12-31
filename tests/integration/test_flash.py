@@ -191,6 +191,30 @@ class _Receiver:
         pass
 
 
+@pytest.mark.parametrize("shutdown", [False, True])
+def test_interrupted_preview_preserves_channel_and_retry_budget(flash: None, tmp_path: Path, shutdown: bool) -> None:
+    from app.core.cancellation import cancellation_scope, shutdown_event
+    from app.core.process_control import ProcessCancelledError
+
+    cid = _seed(tmp_path / "input.mp4")
+    key = _flash._PREFIX + str(cid)
+    with get_session() as db:
+        saved = db.get_one(AppSetting, key).value
+
+    def interrupted() -> bool:
+        raise ProcessCancelledError("媒体命令中断")
+
+    if shutdown:
+        shutdown_event.set()
+    try:
+        with cancellation_scope(interrupted):
+            assert not _flash._deliver(key)
+    finally:
+        shutdown_event.clear()
+    with get_session() as db:
+        assert db.get_one(AppSetting, key).value == saved
+
+
 def test_real_preview_and_channel_receipts_are_consumed_once(
     flash: None, tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
@@ -360,6 +384,68 @@ def test_flash_blocks_claim_draft_and_candidate_rejection(
             event = db.exec(select(HighlightEvent)).one()
             assert (event.features_json, event.review_status, db.get_one(HighlightCandidate, cid).status) == saved
             assert db.exec(select(SegmentTask)).one().stage == "awaiting_review"
+
+
+@pytest.mark.parametrize("stage", ["awaiting_review", "rendering", "failed"])
+def test_flash_reserves_segment_task_until_job_ends(flash: None, tmp_path: Path, stage: str) -> None:
+    from app.jobs.contracts import JobAttempt
+    from app.pipeline.task_worker import cancel_task, retry_task
+    from app.web.services.rooms import _cancel_pending_tasks
+
+    cid = _seed(tmp_path / "input.mp4")
+    job = job_store.register(_render_job(cid, "flash_publish"))
+    attempt = JobAttempt(job["id"], 1)
+    if stage != "awaiting_review":
+        job_store.claim(attempt)
+    with get_session() as db:
+        task = db.exec(select(SegmentTask)).one()
+        task.stage = stage
+        if stage == "rendering":
+            task.claimed_by, task.lease_token = "flash", "active"
+        tid, sid = task.id, task.session_id
+    assert not cancel_task(tid)
+    assert not retry_task(tid)
+    assert _cancel_pending_tasks(sid) == 0
+    with get_session() as db:
+        task = db.get_one(SegmentTask, tid)
+        assert task.stage == stage
+        if stage == "rendering":
+            assert (task.claimed_by, task.lease_token) == ("flash", "active")
+    job_store.fail(attempt, "中断")
+    assert retry_task(tid) if stage == "failed" else cancel_task(tid)
+
+
+@pytest.mark.parametrize(
+    "kind", ["candidate_render", "review_rerender", "flash_publish", "editorial_reanalysis", "collection_render"]
+)
+def test_retranscribe_blocks_active_jobs_without_task_link(flash: None, tmp_path: Path, kind: str) -> None:
+    from app.db.entities import Transcript
+    from app.web.main import app
+    from tests.integration.test_job_transactions import _job
+
+    cid = _seed(tmp_path / "input.mp4", linked=False)
+    with get_session() as db:
+        task = db.exec(select(SegmentTask)).one()
+        transcript = Transcript(segment_id=task.segment_id, final_text="原文")
+        db.add(transcript)
+        db.flush()
+        tid, sid = transcript.id, task.session_id
+        eid = db.exec(select(HighlightEvent.id)).one()
+    with TestClient(app) as client:
+        if kind == "editorial_reanalysis":
+            job = _job(job_type=kind)
+            job["payload"] = {"session_id": sid, "targets": []}
+        elif kind == "collection_render":
+            job = _job(job_type=kind)
+            job["payload"] = {"topic_id": 1, "event_ids": [eid], "chapter_titles": [], "include_chapter_cards": False}
+        else:
+            job = _render_job(cid, kind)
+        job_store.register(job)
+        response = client.post(f"/api/transcripts/{tid}/retranscribe")
+        assert response.status_code == 409 and "作业" in response.text
+    with get_session() as db:
+        assert db.get_one(Transcript, tid).final_text == "原文"
+        assert db.exec(select(HighlightEvent)).one().candidate_id == cid
 
 
 def test_active_flash_protects_clip_before_upload_exists(flash: None, tmp_path: Path) -> None:

@@ -34,7 +34,14 @@ from app.recording.source_location import SourceSection
 
 
 def _fixture_video(
-    path: Path, seconds: int, dim: str, sound: bool = True, *, packet_gap: bool = False, delayed: bool = False
+    path: Path,
+    seconds: int,
+    dim: str,
+    sound: bool = True,
+    *,
+    packet_gap: bool = False,
+    delayed: bool = False,
+    fps: int = 10,
 ) -> None:
     audio = "sine=frequency=440:sample_rate=48000" if sound else "anullsrc=r=48000:cl=stereo"
     subprocess.run(
@@ -46,7 +53,7 @@ def _fixture_video(
             "-f",
             "lavfi",
             "-i",
-            f"color=s={dim}:r=10",
+            f"color=s={dim}:r={fps}",
             "-f",
             "lavfi",
             "-i",
@@ -283,6 +290,89 @@ def test_singing_preserves_delayed_video_clock(temp_db: None, start: int) -> Non
         assert result["tracks"][0]["start_s"] == start
         for index in (1, 0):
             _check_video_clock(song_file(sid, result["export_id"], "mp4", index), start)
+
+
+@pytest.mark.parametrize("edge", ["head", "tail", "mixed_tail", "truncated"])
+def test_song_empty_edge_uses_only_verified_video_gap(tmp_path: Path, edge: str) -> None:
+    from app.clipping.core import _checked_render
+    from app.pipeline._singing import _check_audio, _render, _video_output
+
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    first, second = tmp_path / "first.mp4", tmp_path / "second.mp4"
+    _fixture_video(first, 2, "160x90")
+    _fixture_video(second, 8, "160x90", delayed=True)
+    if edge == "truncated":
+        short = tmp_path / "short.mp4"
+        subprocess.run(
+            [
+                settings.ffmpeg_path,
+                "-v",
+                "error",
+                "-i",
+                str(second),
+                "-vf",
+                "trim=end=3",
+                "-fps_mode",
+                "passthrough",
+                "-c:v",
+                "libx264",
+                "-c:a",
+                "copy",
+                str(short),
+            ],
+            check=True,
+            timeout=30,
+        )
+        second = short
+    inputs = _Inputs(paths={1: first, 2: second}, durations={1: 2, 2: 8})
+    head = RawSegment(id=1, seq=0, session_id=1, file_path=str(first), start_ts=now, duration_s=2)
+    tail = RawSegment(
+        id=2, seq=1, session_id=1, file_path=str(second), start_ts=now + timedelta(seconds=2), duration_s=8
+    )
+    start, end = (1.98 if edge == "head" else 0), (0.3 if edge.endswith("tail") else 7)
+    context = JobContext("test", threading.Event())
+    sections = [SourceSection(head, start, 2), SourceSection(tail, 0, end)]
+    if edge == "mixed_tail":
+        middle = tmp_path / "middle.mp4"
+        _fixture_video(middle, 2, "160x90", fps=25)
+        inputs.paths[3] = middle
+        inputs.durations[3] = 2
+        mid = RawSegment(
+            id=3, seq=1, session_id=1, file_path=str(middle), start_ts=now + timedelta(seconds=2), duration_s=2
+        )
+        tail.seq = 2
+        tail.start_ts = now + timedelta(seconds=4)
+        sections.insert(1, SourceSection(mid, 0, 2))
+    args = _song_inputs(sections, inputs, context.cancelled)
+    video, flac = tmp_path / "out.mp4", tmp_path / "out.flac"
+    _render([*args, *_video_output(video), "-map", "[flac]", "-c:a", "flac", "-sample_fmt", "s16", str(flac)], context)
+    expected = (4 if edge == "mixed_tail" else 2) - start + end
+    _check_audio(video, expected, context)
+    _check_audio(flac, expected, context)
+    if edge == "truncated":
+        with pytest.raises(ValueError, match="视频时长不足"):
+            _checked_render(video, expected)
+        return
+    duration, _, _ = _checked_render(video, expected)
+    assert abs(duration - expected) <= 0.1
+    first_pts = subprocess.check_output(
+        [
+            settings.ffprobe_path,
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=start_time",
+            "-of",
+            "csv=p=0",
+            str(video),
+        ],
+        timeout=15,
+    )
+    assert float(first_pts) == 0
+    if edge == "head":
+        _check_video_clock(video, 0)
 
 
 def _check_video_clock(output: Path, start: int) -> None:

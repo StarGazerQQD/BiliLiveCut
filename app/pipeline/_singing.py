@@ -17,7 +17,7 @@ from sqlmodel import Session, select
 
 from app.analysis._singing import SingingEvidence, Song, mention
 from app.analysis.audio import analyze_audio
-from app.clipping.core import _checked_render, probe_concat_media
+from app.clipping.core import _checked_render, probe_concat_media, probe_concat_streams
 from app.core.config import settings
 from app.core.paths import session_clips_dir
 from app.core.process_control import run_cancellable
@@ -190,13 +190,16 @@ def _song_inputs(sections: list[SourceSection], sources: _Inputs, cancel: Callab
     args = ffmpeg_filter_args(budget)
     graph = []
     width = height = 0
+    tail_gap = 0.0
     for i, section in enumerate(sections):
         assert section.segment.id is not None
         path = str(sources.paths[section.segment.id])
         transition = section.end_s if i + 1 < len(sections) else None
-        seconds, w, h, sound = probe_concat_media(path, cancel, transition_s=transition, container_clock=True)
+        seconds, w, h, sound, offset = probe_concat_streams(path, cancel, transition_s=transition, container_clock=True)
         if not sound or min(seconds, sources.durations[section.segment.id]) + 0.1 < section.end_s:
             raise ValueError("单曲原片音轨或时长不完整")
+        if i > 0 and transition is None and offset is not None and section.end_s <= offset:
+            tail_gap = section.end_s - section.start_s
         if i == 0:
             width, height = w, h
         args.extend(
@@ -211,22 +214,31 @@ def _song_inputs(sections: list[SourceSection], sources: _Inputs, cancel: Callab
             ]
         )
         bounds = f"start={section.start_s:.6f}:end={section.end_s:.6f}"
-        pts = f"PTS-{section.start_s:.6f}/TB"
-        if i == 0:
-            # 首帧填补开头的空白，后续帧沿用容器时钟，避免整轨提前。
-            pts = f"'if(eq(N,0),0,{pts})'"
-        graph.append(
-            f"[{i}:v:0]trim={bounds},setpts={pts},"
-            f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
-            f"setsar=1[v{i}]"
-        )
+        if not tail_gap:
+            graph.append(
+                f"[{i}:v:0]trim={bounds},setpts=PTS-{section.start_s:.6f}/TB,"
+                f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
+                f"setsar=1[v{i}]"
+            )
         samples = round((section.end_s - section.start_s) * 48000)
         graph.append(
             f"[{i}:a:0]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,"
             f"atrim={bounds},asetpts=PTS-STARTPTS,apad=whole_len={samples},atrim=end_sample={samples}[a{i}]"
         )
-    inputs = "".join(f"[v{i}][a{i}]" for i in range(len(sections)))
-    graph.append(f"{inputs}concat=n={len(sections)}:v=1:a=1[v][a];[a]asplit=2[mp4][flac]")
+    count = len(sections) - 1 if tail_gap else len(sections)
+    pairs = [f"[v{i}][a{i}]" for i in range(count)]
+    if tail_gap:
+        # 混合帧率拼接后没有固定帧率供 tpad 换算。只将已证实的空窗和音轨接到前一段。
+        last = sections[count - 1]
+        duration = last.end_s - last.start_s + tail_gap
+        graph.append(
+            f"[v{count - 1}]tpad=stop_mode=clone:stop_duration={tail_gap:.6f},trim=duration={duration:.6f}[vt]"
+        )
+        graph.append(f"[a{count - 1}][a{count}]concat=n=2:v=0:a=1[at]")
+        pairs[-1] = "[vt][at]"
+    graph.append(f"{''.join(pairs)}concat=n={count}:v=1:a=1[vc][ac];[ac]asplit=2[mp4][flac]")
+    # 首段可能没有视频帧。只移动拼接后的首帧，其余画面保持原时钟。
+    graph.append("[vc]setpts='if(eq(N,0),0,PTS)'[v]")
     return [
         *args,
         "-filter_complex",

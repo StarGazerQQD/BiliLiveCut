@@ -29,6 +29,20 @@ def test_device_probe_prepends_project_to_pythonpath(tmp_path: Path, monkeypatch
     assert os.environ["PYTHONPATH"] == original
 
 
+def test_device_probe_accepts_invalid_utf8_on_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
+    run_process = subprocess.run
+
+    def noisy_driver(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert command[1:] == ["-m", "app.core.asr_devices", "torch", "cpu"]
+        script = r"""import sys; sys.stderr.buffer.write(b'\xff'); print('{"ok": true}')"""
+        result = run_process([command[0], "-c", script], **kwargs)
+        assert result.stderr == "\ufffd"
+        return result
+
+    monkeypatch.setattr(subprocess, "run", noisy_driver)
+    assert asr_devices.probe_device("torch", "cpu") == {"ok": True}
+
+
 class Tensor:
     def __init__(self, device: str) -> None:
         self.device = device

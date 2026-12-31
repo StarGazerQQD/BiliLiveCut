@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session, select
 
 from app.analysis.editorial_review_sources import media_file_identity
+from app.analysis.session_coverage import transcripts_by_segment
 from app.clipping import approved_sources
 from app.clipping._portrait import portrait_options
 from app.clipping.core import probe_media
@@ -28,7 +29,6 @@ from app.db.entities import (
     HighlightEvent,
     RawSegment,
     SegmentTask,
-    Transcript,
 )
 from app.pipeline.lease import TaskLease, approved_task_candidate
 
@@ -154,14 +154,8 @@ def _render_inputs(db: Session, task: SegmentTask, options: ClipOptions) -> dict
                 for segment_id, row in sorted(rows.items())
             ]
         else:
-            data["transcripts"] = [
-                _snapshot(row)
-                for row in db.exec(
-                    select(Transcript)
-                    .where(Transcript.segment_id.in_([row.id for row in segments]))
-                    .order_by(Transcript.segment_id)
-                ).all()
-            ]
+            transcripts = transcripts_by_segment(db, segments)
+            data["transcripts"] = [_snapshot(transcripts[sid]) for sid in sorted(transcripts)]
         subtitle_template = default_template(db)
         if subtitle_template is not None:
             data["subtitle_format"] = "ass-vertical-v2" if options.vertical else "ass-v1"

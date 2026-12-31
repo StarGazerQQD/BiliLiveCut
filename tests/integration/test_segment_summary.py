@@ -395,6 +395,29 @@ def test_compensation_does_not_overwrite_a_claim_made_during_scan(
     assert len(service) == 1
 
 
+def test_freeze_long_memory_with_sqlite_limit(service: list[dict[str, object]]) -> None:
+    import sqlite3
+
+    from app.analysis.summary_history import frozen_summaries, save_consumption
+
+    sid, ids = seed(["原文"] * 203)
+    claim = summaries.claim_pending_segment_summary()
+    assert claim is not None
+    memory = [summaries.MemoryItem(text="记忆", source_ids=ids[i : i + 32]) for i in range(0, len(ids), 32)]
+    with get_session() as db:
+        driver = db.connection().connection.driver_connection
+        previous = driver.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 200)
+        try:
+            save_consumption(db, claim, "compact", memory, [], memory)
+        finally:
+            driver.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, previous)
+    with get_session() as db:
+        (saved,) = frozen_summaries(db, sid, claim.step.segment_id)
+        assert [source.segment_id for source in saved.sources] == ids
+        assert all(source.role == "memory" and source.revision for source in saved.sources)
+    assert not service
+
+
 def test_summary_respects_sqlite_limit_across_gap(service: list[dict[str, object]]) -> None:
     import sqlite3
 

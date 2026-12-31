@@ -311,6 +311,17 @@ def resume_render(lease: TaskLease) -> bool:
     return True
 
 
+def _lease_paths(task: SegmentTask, lease: TaskLease, result: dict[str, Any]) -> tuple[str, str]:
+    """只把本场次、本租约且与计算结果一致的路径交给提交和回收流程。"""
+    video = build_lease_partial_path(lease.task_id, lease.lease_token, session_id=task.session_id)
+    cover = str(Path(video).with_suffix(".jpg"))
+    if result.get("temp_path") not in (None, "", video):
+        raise ValueError("渲染临时路径不属于本任务租约")
+    if result.get("cover_path") not in (None, "", cover):
+        raise ValueError("渲染封面路径不属于本任务租约")
+    return video, cover
+
+
 @media_reference_scope()
 def commit_render(lease: TaskLease, compute_result: dict[str, Any], ms: int) -> None:
     """以双短事务提交独占产物，两次校验租约、审核和来源。
@@ -329,12 +340,11 @@ def commit_render(lease: TaskLease, compute_result: dict[str, Any], ms: int) -> 
         cover_proof: VerifiedMedia | None = None
         with get_session() as db:
             task = db.get(SegmentTask, lease.task_id)
-            if task is None or not still_owns_lease(db, lease):
+            if task is None:
                 raise LeaseLostError()
-            temp_path = build_lease_partial_path(lease.task_id, lease.lease_token, session_id=task.session_id)
-            temp_cover = str(Path(temp_path).with_suffix(".jpg"))
-            if compute_result.get("temp_path") not in {None, "", temp_path}:
-                raise ValueError("渲染临时路径不属于本任务租约")
+            temp_path, temp_cover = _lease_paths(task, lease, compute_result)
+            if not still_owns_lease(db, lease):
+                raise LeaseLostError()
         if "error" not in compute_result and "interruption" not in compute_result and not shutdown_event.is_set():
             reusable = _find_reusable(lease, compute_result["render_config_hash"], include_pending=False)
             if reusable is not None:
@@ -347,8 +357,6 @@ def commit_render(lease: TaskLease, compute_result: dict[str, Any], ms: int) -> 
             ):
                 raise ValueError("临时渲染产物与计算结果不一致")
             if compute_result.get("cover_path"):
-                if compute_result["cover_path"] != temp_cover:
-                    raise ValueError("渲染封面路径不属于本任务租约")
                 cover_proof = verify_media(temp_cover, cover=True)
         with media_validation_scope(task_id=lease.task_id), get_session() as db:
             if db.get_bind().dialect.name == "sqlite":
@@ -356,10 +364,8 @@ def commit_render(lease: TaskLease, compute_result: dict[str, Any], ms: int) -> 
             task = db.get(SegmentTask, lease.task_id)
             if task is None:
                 raise LeaseLostError()
-            temp_path = build_lease_partial_path(lease.task_id, lease.lease_token, session_id=task.session_id)
-            temp_cover = str(Path(temp_path).with_suffix(".jpg"))
-            if compute_result.get("temp_path") not in {None, "", temp_path}:
-                raise ValueError("渲染临时路径不属于本任务租约")
+            if _lease_paths(task, lease, compute_result) != (temp_path, temp_cover):
+                raise LeaseLostError()
             if not still_owns_lease(db, lease):
                 raise LeaseLostError()
             interruption = compute_result.get("interruption")

@@ -42,11 +42,14 @@ from app.core.runtime_settings import capture_configuration, use_configuration
 from app.core.sanitize import safe_exception_summary
 from app.core.supervisor import remaining_shutdown, shutdown_deadline, shutdown_scope
 from app.db.entities import (
+    ClipStatus,
+    FinalClip,
     RawSegment,
     RecordingSession,
     SegmentTask,
     TaskStatus,
 )
+from app.db.job_store import active_flash
 from app.db.session import get_session
 
 # ── 从子模块导入 ────────────────────────────────────────────────
@@ -161,6 +164,8 @@ def retry_task(task_id: int) -> bool:
             return False
         if task.stage not in (TaskStatus.FAILED, TaskStatus.CANCELLED, TaskStatus.TRANSIENT_FAILED):
             return False
+        if task.candidate_id is not None and active_flash(db, task.candidate_id):
+            return False
         from app.pipeline.recovery_budget import reset_recovery
         from app.publishing.state_machine import PUBLISH_TASK_STAGES
 
@@ -209,6 +214,14 @@ def cancel_task(task_id: int) -> bool:
             return False
         if task.stage == TaskStatus.CANCELLING:
             return True
+        if task.candidate_id is not None and active_flash(db, task.candidate_id):
+            return False
+        if task.clip_id is not None:
+            from app.pipeline.rejection import publication_protected
+
+            clip = db.get(FinalClip, task.clip_id)
+            if clip is not None and (clip.status == ClipStatus.PUBLISHED or publication_protected(db, clip)):
+                return False
         if not request_cancellation(task):
             return False
         db.add(task)

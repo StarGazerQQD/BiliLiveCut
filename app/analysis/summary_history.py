@@ -8,6 +8,7 @@ from pydantic import AwareDatetime, BaseModel, Field
 from sqlmodel import Session, select
 
 from app.analysis.source_history import SUMMARY_PREFIX, ensure_history
+from app.db.batches import key_batches
 from app.db.entities import AppSetting, Transcript
 
 if TYPE_CHECKING:
@@ -66,13 +67,15 @@ def save_consumption(
         sources.extend(
             ConsumedSource(role="following", segment_id=c.segment_id, revision=None) for c in claim.following
         )
-    ids = {source.segment_id for source in sources}
-    for transcript in db.exec(select(Transcript).where(Transcript.segment_id.in_(ids))):
-        revisions = ensure_history(db, transcript)
-        if revisions:
-            current = revisions[-1]
-            for source in sources:
-                if source.segment_id == transcript.segment_id:
+    by_segment: dict[int, list[ConsumedSource]] = {}
+    for source in sources:
+        by_segment.setdefault(source.segment_id, []).append(source)
+    for batch in key_batches(by_segment):
+        for transcript in db.exec(select(Transcript).where(Transcript.segment_id.in_(batch))):
+            revisions = ensure_history(db, transcript)
+            if revisions:
+                current = revisions[-1]
+                for source in by_segment[transcript.segment_id]:
                     source.revision, source.roots = current.id, sorted(current.chains())
     frozen = FrozenSummary(
         operation=step.operation_id,

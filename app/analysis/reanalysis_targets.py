@@ -15,6 +15,7 @@ from app.analysis.editorial_review import semantic_review_policy
 from app.analysis.editorial_review_sources import event_review_source, segment_review_revision
 from app.analysis.reanalysis_policy import event_protection_reason, segment_protection_reason
 from app.analysis.scoring_config import get_scoring_config
+from app.analysis.session_coverage import transcripts_by_segment
 from app.analysis.timeline import datetime_epoch
 from app.core.config import settings
 from app.db.candidate_origin import is_chronicle_candidate, is_chronicle_event
@@ -28,7 +29,6 @@ from app.db.entities import (
     RawSegment,
     RecordingSession,
     SegmentTask,
-    Transcript,
 )
 from app.web.services.review_workflow import decode_features
 
@@ -130,9 +130,7 @@ def target_fingerprint(db: Session, target: ReanalysisTarget, own_task_id: int |
         .where(RawSegment.session_id == target.session_id, RawSegment.start_ts < upper, RawSegment.end_ts > lower)
         .order_by(RawSegment.id)
     ).all()
-    transcripts = db.exec(
-        select(Transcript).where(Transcript.segment_id.in_([item.id for item in segments])).order_by(Transcript.id)
-    ).all()
+    transcripts = sorted(transcripts_by_segment(db, segments).values(), key=lambda item: item.id)
     candidate = db.get(HighlightCandidate, target.candidate_id) if target.candidate_id is not None else None
     event = db.get(HighlightEvent, target.event_id) if target.event_id is not None else None
     hotspot = db.get(HotspotEvent, target.source_id) if target.kind == "hotspot" else None

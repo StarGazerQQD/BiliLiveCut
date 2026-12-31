@@ -15,6 +15,7 @@ from app.accelerators.dispatcher import kaldi_fbank_f32
 from app.analysis.transcription.onnx_runtime import create_governed_onnx_session, governed_onnx_threads
 from app.analysis.transcription.vad import read_pcm, speech_spans
 from app.core.cancellation import OperationCancelledError, check_cancellation
+from app.core.process_control import ProcessCancelledError
 from app.models.optional_assets import SPEAKER_DEPS, SPEAKER_REVISION, speaker_directory, stamp, verify_speakers
 
 Vector = NDArray[np.float32] | dict[str, float]
@@ -205,7 +206,7 @@ def supply_speakers(
         result.metadata["speaker_status"] = "available" if turns else "unknown"
         if turns:
             result.metadata["speakers"] = turns
-    except OperationCancelledError:
+    except (OperationCancelledError, ProcessCancelledError):
         raise
     except (
         OSError,

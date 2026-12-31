@@ -8,6 +8,7 @@ from typing import Self
 from pydantic import BaseModel, Field, model_validator
 from sqlmodel import Session, select
 
+from app.analysis.session_coverage import transcripts_by_segment
 from app.analysis.source_history import ensure_history, journal
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcription.content import auxiliary_fields
@@ -103,12 +104,11 @@ def freeze(db: Session, candidate: HighlightCandidate, event: HighlightEvent) ->
     location = media.locate(
         "clip", start, end, time_basis="candidate_window", owner=event.segment_id, allow_media=False
     )
-    covered_ids = {part.segment.id for part in media.sections(location)}
+    covered = transcripts_by_segment(db, (part.segment for part in media.sections(location)))
     revisions = []
     timing = {}
-    for transcript in db.exec(
-        select(Transcript).where(Transcript.segment_id.in_(covered_ids)).order_by(Transcript.segment_id)
-    ):
+    for segment_id in sorted(covered):
+        transcript = covered[segment_id]
         revision = ensure_history(db, transcript)[-1]
         revisions.append(revision.id)
         if revision.sentence_timing is None and stored_sentences(transcript.auxiliary_json):
