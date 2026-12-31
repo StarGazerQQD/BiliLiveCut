@@ -290,7 +290,7 @@ def _decode_frame(
                 continue
             try:
                 auth_reply = json.loads(payload)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 auth_reply = None
             results.append((op, auth_reply if isinstance(auth_reply, dict) else None))
         elif op == OP_MESSAGE and archive is not None and isinstance(payload, tuple):
@@ -305,7 +305,7 @@ def _decode_frame(
                         parsed = json.loads(payload.decode("utf-8"))
                 else:
                     parsed = json.loads(payload)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 continue
             if isinstance(parsed, dict):
                 results.append((op, parsed))

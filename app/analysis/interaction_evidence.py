@@ -73,7 +73,7 @@ def _danmaku_id(raw: dict[str, object]) -> str | None:
     if isinstance(extra, str):
         try:
             extra = json.loads(extra)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             return None
     return _identifier(extra.get("id_str")) if isinstance(extra, dict) else None
 
