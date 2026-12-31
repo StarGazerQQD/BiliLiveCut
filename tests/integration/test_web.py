@@ -889,6 +889,97 @@ def test_retranscribe_api_cleans_only_automatic_unrendered_analysis(temp_db: Non
         assert db.get(HighlightTopic, membership_id) is None
 
 
+@pytest.mark.parametrize(
+    "state", ["pending", "claimed", "draft", "history", "approved", "returned", "editor", "clip", "cross", "damaged"]
+)
+def test_retranscribe_checks_all_candidates_before_removing_any(temp_db: None, state: str) -> None:
+    from sqlmodel import select
+
+    from app.clipping.approved_sources import record_automatic_return
+    from app.db.entities import (
+        FinalClip,
+        HighlightCandidate,
+        HighlightEvent,
+        HotspotEvent,
+        LiveRoom,
+        RawSegment,
+        RecordingSession,
+        SegmentTask,
+        Transcript,
+    )
+    from app.db.session import get_session
+    from app.web.main import app
+    from app.web.services.review_workflow import claim_event, push_history, save_draft
+
+    now = datetime.now(UTC)
+    end = now + timedelta(seconds=30)
+    with get_session() as db:
+        db.add(LiveRoom(id=2, input_url="test"))
+        db.flush()
+        db.add(RecordingSession(id=2, room_id=2))
+        db.flush()
+        segment = RawSegment(session_id=2, seq=1, file_path="segment.ts", start_ts=now, end_ts=end)
+        db.add(segment)
+        db.flush()
+        transcript = Transcript(segment_id=segment.id, final_text="保留原文")
+        db.add(transcript)
+        for i in range(2):
+            candidate = HighlightCandidate(session_id=2, start_ts=now, end_ts=end, peak_ts=now, dedup_hash=f"peak-{i}")
+            db.add(candidate)
+            db.flush()
+            event = HighlightEvent(candidate_id=candidate.id, session_id=2, segment_id=segment.id)
+            db.add(event)
+            db.flush()
+            if i == 0:
+                task = SegmentTask(
+                    session_id=2,
+                    segment_id=segment.id,
+                    stage="awaiting_review",
+                    event_id=event.id,
+                    candidate_id=candidate.id,
+                )
+                db.add(task)
+        if state == "claimed":
+            claim_event(event, "alice", "admin")
+        elif state == "draft":
+            save_draft(event, "alice", {"decision": None, "reason": "保留"})
+        elif state == "history":
+            push_history(db, event, candidate, action="adjust_boundary", actor="alice")
+        elif state == "approved":
+            event.review_status = "approved_solo"
+        elif state == "returned":
+            record_automatic_return(db, candidate, release_snapshot=True)
+        elif state == "editor":
+            candidate.dedup_hash = "library:5:editor:selection:0"
+        elif state == "clip":
+            db.add(FinalClip(candidate_id=candidate.id, file_path="published.mp4", status="published"))
+        elif state == "cross":
+            event.segment_id = 999
+        elif state == "damaged":
+            event.features_json = "{"
+        db.add(
+            HotspotEvent(
+                event_key="second", session_id=2, start_ts=now, peak_ts=now, end_ts=end, candidate_id=candidate.id
+            )
+        )
+        tid, original = transcript.id, task.event_id
+
+    with TestClient(app) as client:
+        response = client.post(f"/api/transcripts/{tid}/retranscribe")
+    with get_session() as db:
+        if state == "pending":
+            assert response.status_code == 200
+            assert db.exec(select(HighlightEvent)).all() == []
+            assert db.exec(select(HighlightCandidate)).all() == []
+            assert db.exec(select(HotspotEvent)).one().candidate_id is None
+        else:
+            assert response.status_code == 409
+            assert db.get_one(Transcript, tid).final_text == "保留原文"
+            assert db.exec(select(SegmentTask)).one().event_id == original
+            assert len(db.exec(select(HighlightEvent)).all()) == len(db.exec(select(HighlightCandidate)).all()) == 2
+            assert db.exec(select(HotspotEvent)).one().candidate_id is not None
+
+
 def test_retranscribe_api_preserves_manually_reviewed_assets(temp_db: None) -> None:
     """存在人工审核时接口应返回冲突，且不修改任何数据。"""
     from datetime import UTC, datetime, timedelta

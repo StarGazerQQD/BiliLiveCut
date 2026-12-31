@@ -391,6 +391,39 @@ def test_flash_reserves_segment_task_until_job_ends(flash: None, tmp_path: Path,
     assert retry_task(tid) if stage == "failed" else cancel_task(tid)
 
 
+@pytest.mark.parametrize(
+    "kind", ["candidate_render", "review_rerender", "flash_publish", "editorial_reanalysis", "collection_render"]
+)
+def test_retranscribe_blocks_active_jobs_without_task_link(flash: None, tmp_path: Path, kind: str) -> None:
+    from app.db.entities import Transcript
+    from app.web.main import app
+    from tests.integration.test_job_transactions import _job
+
+    cid = _seed(tmp_path / "input.mp4", linked=False)
+    with get_session() as db:
+        task = db.exec(select(SegmentTask)).one()
+        transcript = Transcript(segment_id=task.segment_id, final_text="原文")
+        db.add(transcript)
+        db.flush()
+        tid, sid = transcript.id, task.session_id
+        eid = db.exec(select(HighlightEvent.id)).one()
+    with TestClient(app) as client:
+        if kind == "editorial_reanalysis":
+            job = _job(job_type=kind)
+            job["payload"] = {"session_id": sid, "targets": []}
+        elif kind == "collection_render":
+            job = _job(job_type=kind)
+            job["payload"] = {"topic_id": 1, "event_ids": [eid], "chapter_titles": [], "include_chapter_cards": False}
+        else:
+            job = _render_job(cid, kind)
+        job_store.register(job)
+        response = client.post(f"/api/transcripts/{tid}/retranscribe")
+        assert response.status_code == 409 and "作业" in response.text
+    with get_session() as db:
+        assert db.get_one(Transcript, tid).final_text == "原文"
+        assert db.exec(select(HighlightEvent)).one().candidate_id == cid
+
+
 def test_active_flash_protects_clip_before_upload_exists(flash: None, tmp_path: Path) -> None:
     from app.jobs.contracts import JobAttempt
     from app.pipeline.rejection import publication_protected

@@ -15,7 +15,7 @@ from uuid import uuid4
 from weakref import WeakValueDictionary
 
 from sqlalchemy import func
-from sqlmodel import Session, select
+from sqlmodel import Session, or_, select
 
 from app.analysis.speaker_turns import clip_turns, stored_turns
 from app.analysis.transcript_windows import full_text_precision
@@ -29,14 +29,18 @@ from app.core.runtime_settings import configured_task
 from app.core.sanitize import safe_exception_summary, sanitize_diagnostic
 from app.db.batches import key_batches
 from app.db.entities import (
+    AppSetting,
+    CandidateStatus,
     ClipVariant,
     Danmaku,
     FinalClip,
     HighlightCandidate,
     HighlightEvent,
     HighlightTopic,
+    HotspotEvent,
     RawSegment,
     RecordingSession,
+    ReviewStatus,
     SegmentStatus,
     SegmentTask,
     TaskStatus,
@@ -814,37 +818,28 @@ def retranscribe_transcript(transcript_id: int) -> dict[str, int]:
         if segment is None or segment.id is None:
             raise TranscriptNotFoundError("转写对应的原始片段不存在")
 
+        from app.analysis.reanalysis import detach_hotspot_candidate
+        from app.analysis.reanalysis_policy import task_is_active
+
         task = db.exec(select(SegmentTask).where(SegmentTask.segment_id == segment.id)).first()
+        if task is not None and (task_is_active(task) or task.claimed_by is not None or task.lease_token is not None):
+            raise TranscriptRetranscribeConflict("该片段任务正在执行，请稍后重试")
         if task is not None and (
-            task.claimed_by is not None
-            or task.lease_token is not None
+            task.clip_id is not None
             or task.stage
             in {
-                TaskStatus.TRANSCRIBING,
-                TaskStatus.ANALYZING,
-                TaskStatus.RENDERING,
-                TaskStatus.PUBLISHING,
+                TaskStatus.REVIEWED_WAITING_ACTION,
+                TaskStatus.APPROVED,
+                TaskStatus.APPROVED_WAITING_RENDER,
+                TaskStatus.QUEUED_FOR_RENDER,
+                TaskStatus.RENDERED,
+                TaskStatus.QUEUED_FOR_PUBLISH,
+                TaskStatus.AWAITING_PUBLISH_CONFIRMATION,
             }
         ):
-            raise TranscriptRetranscribeConflict("该片段任务正在执行，请稍后重试")
-        if task is not None and task.clip_id is not None:
-            raise TranscriptRetranscribeConflict("该片段已经关联成片，不能自动覆盖转写")
+            raise TranscriptRetranscribeConflict("该片段已审核或进入成片流程，不能自动覆盖转写")
 
-        candidate = db.get(HighlightCandidate, task.candidate_id) if task and task.candidate_id else None
-        event = db.get(HighlightEvent, task.event_id) if task and task.event_id else None
-        if task is not None and task.candidate_id is not None and candidate is None:
-            raise TranscriptRetranscribeConflict("任务关联的候选不存在，不能自动重转写")
-        if task is not None and task.event_id is not None and event is None:
-            raise TranscriptRetranscribeConflict("任务关联的审核事件不存在，不能自动重转写")
-        if candidate is not None:
-            if event is None:
-                raise TranscriptRetranscribeConflict("候选缺少审核事件，不能自动重转写")
-            if event.candidate_id != candidate.id or event.session_id != candidate.session_id:
-                raise TranscriptRetranscribeConflict("候选与审核事件关联不一致，不能自动重转写")
-        elif event is not None:
-            raise TranscriptRetranscribeConflict("审核事件缺少任务候选关联，不能自动重转写")
-
-        _assert_downstream_is_discardable(db, task, candidate, event)
+        downstream = _discardable_analysis(db, segment, task)
 
         if task is not None:
             task.candidate_id = None
@@ -853,16 +848,12 @@ def retranscribe_transcript(transcript_id: int) -> dict[str, int]:
             db.add(task)
             db.flush()
 
-        if event is not None and event.id is not None:
-            memberships = db.exec(select(HighlightTopic).where(HighlightTopic.event_id == event.id)).all()
+        for candidate, event, memberships in downstream:
             for membership in memberships:
                 db.delete(membership)
             db.flush()
             db.delete(event)
             db.flush()
-        if candidate is not None:
-            from app.analysis.reanalysis import detach_hotspot_candidate
-
             detach_hotspot_candidate(db, candidate.id)
             db.delete(candidate)
             db.flush()
@@ -898,48 +889,127 @@ def retranscribe_transcript(transcript_id: int) -> dict[str, int]:
         return {"task_id": task.id, "segment_id": segment.id}
 
 
+def _discardable_analysis(
+    db: Session, segment: RawSegment, task: SegmentTask | None
+) -> list[tuple[HighlightCandidate, HighlightEvent, list[HighlightTopic]]]:
+    """先核验整段归属和全部引用，任一冲突都保留原转写及所有候选。"""
+    from app.db.job_store import iter_active_jobs_in_session
+    from app.jobs.contracts import CANDIDATE_JOBS
+    from app.recording.source_location import recorded_segment_end
+
+    events = {e.id: e for e in db.exec(select(HighlightEvent).where(HighlightEvent.segment_id == segment.id))}
+    if task is not None:
+        if task.session_id != segment.session_id or (task.event_id is None) != (task.candidate_id is None):
+            raise TranscriptRetranscribeConflict("任务关联不完整，不能自动重转写")
+        if task.event_id is not None:
+            linked = db.get(HighlightEvent, task.event_id)
+            if linked is None or linked.candidate_id != task.candidate_id:
+                raise TranscriptRetranscribeConflict("任务与审核事件关联不一致，不能自动重转写")
+            events[linked.id] = linked
+
+    # 热点没有分段外键。跨段来源不能随一个分段单独撤回。
+    end = recorded_segment_end(segment)
+    if segment.start_ts is not None and end is not None:
+        hotspots = (
+            select(HotspotEvent, HighlightEvent)
+            .outerjoin(HighlightEvent, HighlightEvent.candidate_id == HotspotEvent.candidate_id)
+            .where(
+                HotspotEvent.session_id == segment.session_id,
+                HotspotEvent.start_ts < end,
+                HotspotEvent.end_ts > segment.start_ts,
+                HotspotEvent.candidate_id.is_not(None),
+            )
+        )
+        for hotspot, linked in db.exec(hotspots):
+            if linked is None or not segment.start_ts <= hotspot.peak_ts < end:
+                raise TranscriptRetranscribeConflict("热点跨段或缺少审核事件，不能自动覆盖转写")
+            events[linked.id] = linked
+
+    candidate_ids = {e.candidate_id for e in events.values()}
+    for job in iter_active_jobs_in_session(db):
+        kind, payload = job["type"], job["payload"]
+        event_ids = payload.get("event_ids")
+        if (
+            (kind in CANDIDATE_JOBS and payload["candidate_id"] in candidate_ids)
+            or (kind == "editorial_reanalysis" and payload["session_id"] == segment.session_id)
+            or (kind == "collection_render" and isinstance(event_ids, list) and not events.keys().isdisjoint(event_ids))
+        ):
+            raise TranscriptRetranscribeConflict("关联作业尚未结束，请稍后重试")
+
+    result = []
+    for event in events.values():
+        candidate = db.get(HighlightCandidate, event.candidate_id)
+        if (
+            candidate is None
+            or event.session_id != segment.session_id
+            or candidate.session_id != segment.session_id
+            or event.segment_id not in (None, segment.id)
+        ):
+            raise TranscriptRetranscribeConflict("候选与来源片段关联不一致，不能自动重转写")
+        memberships = list(db.exec(select(HighlightTopic).where(HighlightTopic.event_id == event.id)))
+        _assert_downstream_is_discardable(db, task, candidate, event, memberships)
+        result.append((candidate, event, memberships))
+    return result
+
+
 def _assert_downstream_is_discardable(
     db: Session,
     task: SegmentTask | None,
-    candidate: HighlightCandidate | None,
-    event: HighlightEvent | None,
+    candidate: HighlightCandidate,
+    event: HighlightEvent,
+    memberships: list[HighlightTopic],
 ) -> None:
-    """确认下游只有可安全重建的自动分析数据。"""
-    candidate_id = candidate.id if candidate is not None else None
-    event_id = event.id if event is not None else None
+    """仅允许清理自动生成且未经人工操作的待审事件。"""
+    from app.clipping.approved_sources import has_approval_history
+    from app.db.candidate_origin import is_chronicle_key
+    from app.web.services.review_workflow import claim_state, decode_features, workflow
 
-    if event is not None:
-        if event.review_by != "auto" or event.adjusted_start_ts is not None or event.adjusted_end_ts is not None:
-            raise TranscriptRetranscribeConflict("该片段已有人工审核或边界调整，不能自动覆盖转写")
-        memberships = db.exec(select(HighlightTopic).where(HighlightTopic.event_id == event_id)).all()
-        if any(item.is_manual or item.confirmed_by_user for item in memberships):
-            raise TranscriptRetranscribeConflict("该片段已有人工确认的主题归类，不能自动覆盖转写")
-        if event.topic_id is not None:
-            topic = db.get(Topic, event.topic_id)
-            if topic is not None and topic.status != TopicStatus.AUTO:
-                raise TranscriptRetranscribeConflict("该片段已进入人工确认主题，不能自动覆盖转写")
-        if db.exec(select(ClipVariant).where(ClipVariant.event_id == event_id)).first() is not None:
-            raise TranscriptRetranscribeConflict("该片段已经进入渲染流程，不能自动覆盖转写")
-
-    if candidate_id is not None:
-        if db.exec(select(FinalClip).where(FinalClip.candidate_id == candidate_id)).first() is not None:
-            raise TranscriptRetranscribeConflict("该片段已经生成成片，不能自动覆盖转写")
-        if db.exec(select(ThresholdFeedback).where(ThresholdFeedback.candidate_id == candidate_id)).first() is not None:
-            raise TranscriptRetranscribeConflict("该片段已有人工审核反馈，不能自动覆盖转写")
-
-    if task is not None and task.id is not None:
-        if candidate_id is not None:
-            other = db.exec(
-                select(SegmentTask).where(SegmentTask.candidate_id == candidate_id, SegmentTask.id != task.id)
-            ).first()
-            if other is not None:
-                raise TranscriptRetranscribeConflict("候选被其他任务引用，不能自动覆盖转写")
-        if event_id is not None:
-            other = db.exec(
-                select(SegmentTask).where(SegmentTask.event_id == event_id, SegmentTask.id != task.id)
-            ).first()
-            if other is not None:
-                raise TranscriptRetranscribeConflict("高光事件被其他任务引用，不能自动覆盖转写")
+    key = candidate.dedup_hash
+    imported = db.get(AppSetting, f"library_rebuild:review:{event.id}")
+    try:
+        review = workflow(event)
+        protected = (
+            candidate.status != CandidateStatus.PENDING
+            or event.review_by != "auto"
+            or event.review_status != ReviewStatus.PENDING
+            or event.adjusted_start_ts is not None
+            or event.adjusted_end_ts is not None
+            or claim_state(event)["active"]
+            or review["draft"] is not None
+            or review["history"]
+            or has_approval_history(db, candidate)
+            or (imported is not None and imported.value.strip() != "[]")
+            or is_chronicle_key(key)
+            or key.startswith("editor:")
+            or (key.startswith("library:") and ":editor:" in key)
+            or "editor_selection" in decode_features(candidate.features_json)
+        )
+    except (ValueError, RecursionError) as exc:
+        raise TranscriptRetranscribeConflict("审核或候选记录无法校验，不能自动覆盖转写") from exc
+    if protected:
+        raise TranscriptRetranscribeConflict("该片段已有人工审核、选段或批准记录，不能自动覆盖转写")
+    if any(item.is_manual or item.confirmed_by_user for item in memberships):
+        raise TranscriptRetranscribeConflict("该片段已有人工确认的主题归类，不能自动覆盖转写")
+    topic_ids = {item.topic_id for item in memberships}
+    if event.topic_id is not None:
+        topic_ids.add(event.topic_id)
+    for topic_id in topic_ids:
+        topic = db.get(Topic, topic_id)
+        if topic is None or topic.status != TopicStatus.AUTO:
+            raise TranscriptRetranscribeConflict("该片段关联的主题无法自动重建，不能自动覆盖转写")
+    if db.exec(select(ClipVariant.id).where(ClipVariant.event_id == event.id)).first() is not None:
+        raise TranscriptRetranscribeConflict("该片段已经进入渲染流程，不能自动覆盖转写")
+    if db.exec(select(FinalClip.id).where(FinalClip.candidate_id == candidate.id)).first() is not None:
+        raise TranscriptRetranscribeConflict("该片段已经生成成片，不能自动覆盖转写")
+    if db.exec(select(ThresholdFeedback.id).where(ThresholdFeedback.candidate_id == candidate.id)).first() is not None:
+        raise TranscriptRetranscribeConflict("该片段已有人工审核反馈，不能自动覆盖转写")
+    others = select(SegmentTask.id).where(
+        or_(SegmentTask.candidate_id == candidate.id, SegmentTask.event_id == event.id)
+    )
+    if task is not None:
+        others = others.where(SegmentTask.id != task.id)
+    if db.exec(others).first() is not None:
+        raise TranscriptRetranscribeConflict("候选或高光事件被其他任务引用，不能自动覆盖转写")
 
 
 def _reset_task_for_transcription(task: SegmentTask) -> None:
