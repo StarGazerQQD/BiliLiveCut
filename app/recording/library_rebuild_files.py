@@ -10,9 +10,9 @@ import sqlite3
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import BinaryIO
+from typing import Annotated, BinaryIO, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, TypeAdapter
 from sqlmodel import SQLModel
 
 from app.core.recording_storage import RecordingStorage
@@ -72,8 +72,11 @@ class _ArchiveEvent(BaseModel):
     platform: str
     source_id: str
     received_at: datetime
-    kind: str
+    kind: Literal["raw", "normalized"]
     payload: dict[str, object]
+
+
+_archive_entry = TypeAdapter(Annotated[ArchiveHeader | _ArchiveEvent, Field(discriminator="kind")])
 
 
 def _events(
@@ -110,13 +113,17 @@ def _events(
         with _regular(archive).open("rb") as stream:
             check_archive_header(stream, physical_id, owner)
             for index, line in enumerate(_records(stream), 1):
-                event = _ArchiveEvent.model_validate_json(line)
+                event = _archive_entry.validate_json(line)
                 if (event.session_id, event.platform, event.source_id) != (
                     physical_id,
                     header.platform,
                     header.source_id,
                 ):
                     raise ValueError("弹幕原档混有不同场次或房间的消息")
+                if isinstance(event, ArchiveHeader):
+                    if event.storage_identity != header.storage_identity:
+                        raise ValueError("弹幕续写记录与原档头的存储身份不同")
+                    continue
                 if event.kind == "raw" and platform == "bilibili":
                     parsed = parse_message(event.payload)
                     if parsed:
