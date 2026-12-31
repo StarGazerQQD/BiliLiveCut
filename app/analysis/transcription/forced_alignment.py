@@ -19,6 +19,7 @@ from app.analysis.transcription.audio_normalization import decode_asr_audio_in_m
 from app.analysis.transcription.models import ASRTranscriptResult, Word
 from app.analysis.transcription.onnx_runtime import create_governed_onnx_session, governed_onnx_threads
 from app.core.cancellation import OperationCancelledError, check_cancellation
+from app.core.process_control import ProcessCancelledError
 from app.models.optional_assets import (
     CTC_ALGORITHM,
     CTC_REVISION,
@@ -369,7 +370,7 @@ def align_text(text: str, path: Path, audio: NormalizedAudioBuffer | None = None
             aligned = _align_tokens(tokens, parts, ends, scores, duration)
             check_cancellation()
             return aligned
-    except OperationCancelledError:
+    except (OperationCancelledError, ProcessCancelledError):
         raise
     except _DurationLimit:
         return Alignment("limit")
