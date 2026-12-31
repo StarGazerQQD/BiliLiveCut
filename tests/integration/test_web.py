@@ -890,21 +890,40 @@ def test_retranscribe_api_cleans_only_automatic_unrendered_analysis(temp_db: Non
 
 
 @pytest.mark.parametrize(
-    "state", ["pending", "claimed", "draft", "history", "approved", "returned", "editor", "clip", "cross", "damaged"]
+    "state",
+    [
+        "pending",
+        "claimed",
+        "draft",
+        "history",
+        "approved",
+        "returned",
+        "editor",
+        "clip",
+        "cross",
+        "damaged",
+        "narrative",
+        "chapter",
+        "ordered",
+    ],
 )
 def test_retranscribe_checks_all_candidates_before_removing_any(temp_db: None, state: str) -> None:
     from sqlmodel import select
 
+    from app.analysis.topic_cluster import reorder_topic_events
+    from app.clipping import narrative
     from app.clipping.approved_sources import record_automatic_return
     from app.db.entities import (
         FinalClip,
         HighlightCandidate,
         HighlightEvent,
+        HighlightTopic,
         HotspotEvent,
         LiveRoom,
         RawSegment,
         RecordingSession,
         SegmentTask,
+        Topic,
         Transcript,
     )
     from app.db.session import get_session
@@ -957,6 +976,18 @@ def test_retranscribe_checks_all_candidates_before_removing_any(temp_db: None, s
             event.segment_id = 999
         elif state == "damaged":
             event.features_json = "{"
+        elif state == "narrative":
+            cid = candidate.id
+            draft = narrative.read_draft(db, 2, cid)
+            saved = narrative.save_draft(db, 2, cid, draft)
+        elif state in {"chapter", "ordered"}:
+            topic = Topic(session_id=2, title="自动主题")
+            db.add(topic)
+            db.flush()
+            topic_id, edited = topic.id, event.id
+            db.add(HighlightTopic(topic_id=topic_id, event_id=edited))
+            if state == "ordered":
+                db.add(HighlightTopic(topic_id=topic_id, event_id=task.event_id))
         db.add(
             HotspotEvent(
                 event_key="second", session_id=2, start_ts=now, peak_ts=now, end_ts=end, candidate_id=candidate.id
@@ -964,6 +995,10 @@ def test_retranscribe_checks_all_candidates_before_removing_any(temp_db: None, s
         )
         tid, original = transcript.id, task.event_id
 
+    if state == "chapter":
+        assert reorder_topic_events(topic_id, [edited], {str(edited): "人工章节"})
+    elif state == "ordered":
+        assert reorder_topic_events(topic_id, [edited, original])
     with TestClient(app) as client:
         response = client.post(f"/api/transcripts/{tid}/retranscribe")
     with get_session() as db:
@@ -978,6 +1013,13 @@ def test_retranscribe_checks_all_candidates_before_removing_any(temp_db: None, s
             assert db.exec(select(SegmentTask)).one().event_id == original
             assert len(db.exec(select(HighlightEvent)).all()) == len(db.exec(select(HighlightCandidate)).all()) == 2
             assert db.exec(select(HotspotEvent)).one().candidate_id is not None
+            if state == "narrative":
+                assert narrative.read_draft(db, 2, cid) == saved
+            elif state == "chapter":
+                assert db.exec(select(HighlightTopic)).one().chapter_title == "人工章节"
+            elif state == "ordered":
+                links = db.exec(select(HighlightTopic).order_by(HighlightTopic.sort_order)).all()
+                assert [link.event_id for link in links] == [edited, original]
 
 
 def test_retranscribe_api_preserves_manually_reviewed_assets(temp_db: None) -> None:

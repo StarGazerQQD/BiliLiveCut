@@ -961,6 +961,7 @@ def _assert_downstream_is_discardable(
 ) -> None:
     """仅允许清理自动生成且未经人工操作的待审事件。"""
     from app.clipping.approved_sources import has_approval_history
+    from app.clipping.narrative import narrative_key
     from app.db.candidate_origin import is_chronicle_key
     from app.web.services.review_workflow import claim_state, decode_features, workflow
 
@@ -977,6 +978,7 @@ def _assert_downstream_is_discardable(
             or claim_state(event)["active"]
             or review["draft"] is not None
             or review["history"]
+            or db.get(AppSetting, narrative_key(candidate.session_id, candidate.id, key)) is not None
             or has_approval_history(db, candidate)
             or (imported is not None and imported.value.strip() != "[]")
             or is_chronicle_key(key)
@@ -987,7 +989,7 @@ def _assert_downstream_is_discardable(
     except (ValueError, RecursionError) as exc:
         raise TranscriptRetranscribeConflict("审核或候选记录无法校验，不能自动覆盖转写") from exc
     if protected:
-        raise TranscriptRetranscribeConflict("该片段已有人工审核、选段或批准记录，不能自动覆盖转写")
+        raise TranscriptRetranscribeConflict("该片段已有人工审核、草稿、选段或批准记录，不能自动覆盖转写")
     if any(item.is_manual or item.confirmed_by_user for item in memberships):
         raise TranscriptRetranscribeConflict("该片段已有人工确认的主题归类，不能自动覆盖转写")
     topic_ids = {item.topic_id for item in memberships}
@@ -997,6 +999,13 @@ def _assert_downstream_is_discardable(
         topic = db.get(Topic, topic_id)
         if topic is None or topic.status != TopicStatus.AUTO:
             raise TranscriptRetranscribeConflict("该片段关联的主题无法自动重建，不能自动覆盖转写")
+        # 人工排序的首章和自动分组的默认顺序均为零，需要检查同一主题内的其他章节。
+        edited = select(HighlightTopic.id).where(
+            HighlightTopic.topic_id == topic_id,
+            or_(HighlightTopic.sort_order != 0, HighlightTopic.chapter_title.is_not(None)),
+        )
+        if db.exec(edited).first() is not None:
+            raise TranscriptRetranscribeConflict("该片段关联的合集已编辑章节或排序，不能自动覆盖转写")
     if db.exec(select(ClipVariant.id).where(ClipVariant.event_id == event.id)).first() is not None:
         raise TranscriptRetranscribeConflict("该片段已经进入渲染流程，不能自动覆盖转写")
     if db.exec(select(FinalClip.id).where(FinalClip.candidate_id == candidate.id)).first() is not None:
