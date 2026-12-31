@@ -37,7 +37,12 @@ from app.pipeline.task_context import load_task_context
 from app.plugins import manager
 from app.publishing.execution import UploadFile, active_upload
 from app.publishing.journal import read_pending_entries
-from app.publishing.state_machine import BLOCKING_ATTEMPT_STATUSES, begin_publish_write_transaction, released_schedule
+from app.publishing.state_machine import (
+    BLOCKING_ATTEMPT_STATUSES,
+    begin_publish_write_transaction,
+    released_schedule,
+    upload_unoccupied,
+)
 from app.publishing.uploader import BiliupUploader, precheck_clip
 
 _SCHEDULE_WINDOW = timedelta(minutes=15)
@@ -180,11 +185,14 @@ def schedule(plan: PublishPlan, actor: str) -> list[int]:
         if any(row.get("clip_id") in plan.clips for row in read_pending_entries()):
             raise ScheduleConflict("成片有待恢复的成功回执")
         flash_candidates = set()
+        retry_ids = set()
         for job in iter_active_jobs_in_session(db):
             if job["type"] == "clip_upload" and job["payload"].get("clip_id") in plan.clips:
                 raise ScheduleConflict("成片已有上传作业")
             if job["type"] == "flash_publish":
                 flash_candidates.add(job["payload"]["candidate_id"])
+            if job["type"] == "upload_retry":
+                retry_ids.add(job["payload"]["upload_task_id"])
         for cid, slot in zip(plan.clips, plan.times, strict=True):
             clip = db.get(FinalClip, cid)
             if not clip or clip.status == ClipStatus.REJECTED:
@@ -195,6 +203,13 @@ def schedule(plan: PublishPlan, actor: str) -> list[int]:
                 raise ScheduleConflict("成片仍有闪切投稿作业，请等待作业结束")
             decision = _decision(db, clip)
             previous = {t.uploader: t for t in db.exec(select(UploadTask).where(UploadTask.clip_id == cid))}
+            if any(t.id in retry_ids for t in previous.values()):
+                raise ScheduleConflict("成片仍有上传重试作业，请等待作业结束")
+            # 非目标平台的历史任务仅在明确结束且没有收稿迹象时让位。
+            for name, old in previous.items():
+                if name != "manual" and name not in plan.targets and old.scheduled_at is None:
+                    if not upload_unoccupied(db, old):
+                        raise ScheduleConflict("其他平台有在途上传或待核对结果")
             published = clip.status == ClipStatus.PUBLISHED
             # 首次成功前只允许重排原预约，任何成功、在途或待核对的尝试都必须拦截。
             blocking = BLOCKING_ATTEMPT_STATUSES - {"success"} if published else BLOCKING_ATTEMPT_STATUSES
@@ -209,18 +224,16 @@ def schedule(plan: PublishPlan, actor: str) -> list[int]:
             retry_other_platform = (
                 eligible
                 and all(
-                    t.scheduled_at
-                    and (
-                        t.status in {"success", "cancelled", "failed_retryable", "failed_permanent"}
-                        or (
-                            t.status == "scheduled"
-                            and t.uploader not in plan.targets
-                            and not t.claimed_by
-                            and not t.remote_id
-                        )
+                    t.status == "success"
+                    or released_schedule(db, t)
+                    or (
+                        t.status == "scheduled"
+                        and t.uploader not in plan.targets
+                        and not t.claimed_by
+                        and not t.remote_id
                     )
                     for t in previous.values()
-                    if t.uploader != "manual"
+                    if t.uploader != "manual" and t.scheduled_at is not None
                 )
                 and all(name in previous and previous[name].scheduled_at for name in plan.targets)
                 and not db.exec(
@@ -242,12 +255,7 @@ def schedule(plan: PublishPlan, actor: str) -> list[int]:
                 ).first():
                     raise ScheduleConflict("预约时间已被同平台其他成片占用")
                 task = previous.get(target)
-                if task and (
-                    task.status not in {"cancelled", "failed_permanent", "failed_retryable", "failed", "skipped"}
-                    or task.remote_id
-                    or task.claimed_by
-                    or (task.scheduled_at is not None and not released_schedule(db, task))
-                ):
+                if task and not (released_schedule(db, task) if task.scheduled_at else upload_unoccupied(db, task)):
                     raise ScheduleConflict("该平台已有投稿任务")
                 if task is None:
                     task = UploadTask(clip_id=cid, uploader=target)

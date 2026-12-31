@@ -446,6 +446,82 @@ async def test_reschedule_independent_slots_before_first_success(
                 assert task.scheduled_at.replace(tzinfo=UTC) == slot
 
 
+@pytest.mark.parametrize("running", [False, True])
+def test_schedule_waits_for_retry_job(temp_db: None, pcm_wav: Path, monkeypatch: MonkeyPatch, running: bool) -> None:
+    from app.db import job_store
+    from app.jobs.contracts import JobAttempt
+    from tests.integration.test_job_transactions import _job
+
+    cid = _clip(pcm_wav, monkeypatch)
+    with get_session() as db:
+        task = UploadTask(clip_id=cid, uploader="biliup", status="failed_retryable")
+        db.add(task)
+        db.flush()
+        tid = task.id
+    job = _job(job_type="upload_retry")
+    job["payload"] = {"upload_task_id": tid}
+    attempt = JobAttempt(job_store.register(job)["id"], 1)
+    if running:
+        job_store.claim(attempt)
+    plan = scheduler.PublishPlan(
+        clips=[cid], targets=["biliup"], times=[datetime.now(UTC) + timedelta(hours=1)], confirm=True
+    )
+    with pytest.raises(scheduler.ScheduleConflict, match="上传重试"):
+        scheduler.schedule(plan, "admin")
+    job_store.fail(attempt, "发送前中断")
+    assert scheduler.schedule(plan, "admin") == [tid]
+
+
+@pytest.mark.parametrize("published", [False, True])
+@pytest.mark.parametrize("old_status", ["skipped", "failed_permanent", "cancelled"])
+async def test_reschedule_with_unreserved_history(
+    temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch, old_status: str, published: bool
+) -> None:
+    cid = await asyncio.to_thread(_clip, pcm_wav, monkeypatch)
+    with get_session() as db:
+        old = UploadTask(clip_id=cid, uploader="biliup", status=old_status)
+        db.add(old)
+        db.flush()
+        old_id = old.id
+    async with _scheduled_plugins(cid, tmp_path, monkeypatch) as (due, ids):
+        if published:
+            await asyncio.to_thread(scheduler.dispatch_due, ids[0])
+        await asyncio.to_thread(scheduler.cancel, ids[1])
+        plan = scheduler.PublishPlan(
+            clips=[cid], targets=["youtube_shorts"], times=[due + timedelta(hours=1)], confirm=True
+        )
+        assert await asyncio.to_thread(scheduler.schedule, plan, "admin") == [ids[1]]
+        with get_session() as db:
+            old = db.get_one(UploadTask, old_id)
+            assert old.status == old_status and old.scheduled_at is None
+            assert db.get_one(UploadTask, ids[0]).status == ("success" if published else "scheduled")
+
+
+def test_unscheduled_failure_with_receipt_blocks_new_schedule(
+    temp_db: None, pcm_wav: Path, monkeypatch: MonkeyPatch
+) -> None:
+    cid = _clip(pcm_wav, monkeypatch)
+    with get_session() as db:
+        old = UploadTask(clip_id=cid, uploader="douyin", status="failed_permanent")
+        db.add(old)
+        db.flush()
+        db.add(
+            UploadAttempt(
+                clip_id=cid,
+                upload_task_id=old.id,
+                platform="douyin",
+                attempt_token="old",
+                status="failed_permanent",
+                remote_id="accepted",
+            )
+        )
+    plan = scheduler.PublishPlan(
+        clips=[cid], targets=["biliup"], times=[datetime.now(UTC) + timedelta(hours=1)], confirm=True
+    )
+    with pytest.raises(scheduler.ScheduleConflict):
+        scheduler.schedule(plan, "admin")
+
+
 @pytest.mark.asyncio
 async def test_reschedule_rejects_unsynced_sibling_receipt(
     temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch

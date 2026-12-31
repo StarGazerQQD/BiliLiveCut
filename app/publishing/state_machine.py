@@ -48,7 +48,14 @@ _ENDED_SCHEDULE_STATUSES = frozenset({"cancelled", "failed_permanent", "failed_r
 
 def released_schedule(db: Session, task: UploadTask) -> bool:
     """只有已结束且所有尝试均无收稿迹象的预约，才能让位给新的显式操作。"""
-    if task.scheduled_at is None or task.status not in _ENDED_SCHEDULE_STATUSES or task.remote_id or task.claimed_by:
+    return task.scheduled_at is not None and task.status in _ENDED_SCHEDULE_STATUSES and upload_unoccupied(db, task)
+
+
+def upload_unoccupied(db: Session, task: UploadTask) -> bool:
+    """核实终态上传及所有代次没有占用、待核对结果或收稿迹象。"""
+    if task.status not in _ENDED_SCHEDULE_STATUSES and task.status != UploadStatus.SKIPPED:
+        return False
+    if task.remote_id or task.claimed_by:
         return False
     attempts = db.exec(select(UploadAttempt).where(UploadAttempt.upload_task_id == task.id)).all()
     if task.publish_generation and not any(a.publish_generation == task.publish_generation for a in attempts):
