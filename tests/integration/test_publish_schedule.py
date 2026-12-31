@@ -392,6 +392,66 @@ async def test_plugin_receipt_replays_before_publish_commit(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cancel_only", "status"),
+    [(False, ClipStatus.READY), (True, ClipStatus.READY), (True, ClipStatus.REVIEWING), (True, ClipStatus.GENERATED)],
+)
+async def test_reschedule_independent_slots_before_first_success(
+    temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch, cancel_only: bool, status: str
+) -> None:
+    cid = await asyncio.to_thread(_clip, pcm_wav, monkeypatch)
+    with get_session() as db:
+        db.get_one(FinalClip, cid).status = status
+    names = ("douyin", "youtube_shorts")
+    async with _scheduled_plugins(cid, tmp_path, monkeypatch, names=names, rejected=names) as (due, ids):
+        if cancel_only:
+            await asyncio.to_thread(scheduler.cancel, ids[1])
+        else:
+            for tid in ids:
+                await asyncio.to_thread(scheduler.dispatch_due, tid)
+            with get_session() as db:
+                assert all(db.get_one(UploadTask, tid).status == "failed_permanent" for tid in ids)
+        times = [due if cancel_only else due + timedelta(hours=1), due + timedelta(hours=2)]
+        for index in [1] if cancel_only else [0, 1]:
+            plan = scheduler.PublishPlan(clips=[cid], targets=[names[index]], times=[times[index]], confirm=True)
+            assert await asyncio.to_thread(scheduler.schedule, plan, "admin") == [ids[index]]
+            with pytest.raises(scheduler.ScheduleConflict):
+                await asyncio.to_thread(scheduler.schedule, plan, "admin")
+        with get_session() as db:
+            for tid, slot in zip(ids, times, strict=True):
+                task = db.get_one(UploadTask, tid)
+                assert task.status == "scheduled" and task.scheduled_at
+                assert task.scheduled_at.replace(tzinfo=UTC) == slot
+
+
+@pytest.mark.asyncio
+async def test_reschedule_rejects_unsynced_sibling_receipt(
+    temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    cid = await asyncio.to_thread(_clip, pcm_wav, monkeypatch)
+    async with _scheduled_plugins(cid, tmp_path, monkeypatch) as (due, ids):
+        await asyncio.to_thread(scheduler.cancel, ids[1])
+        with get_session() as db:
+            db.add(
+                UploadAttempt(
+                    clip_id=cid,
+                    upload_task_id=ids[0],
+                    platform="douyin",
+                    status="success",
+                    attempt_token="receipt",
+                    remote_id="accepted",
+                )
+            )
+        plan = scheduler.PublishPlan(
+            clips=[cid], targets=["youtube_shorts"], times=[due + timedelta(hours=1)], confirm=True
+        )
+        with pytest.raises(scheduler.ScheduleConflict):
+            await asyncio.to_thread(scheduler.schedule, plan, "admin")
+        with get_session() as db:
+            assert db.get_one(UploadTask, ids[1]).status == "cancelled"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("manual", [True, False])
 async def test_failed_slots_after_sibling_success(
     temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch, manual: bool

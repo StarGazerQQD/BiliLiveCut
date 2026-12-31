@@ -42,10 +42,16 @@ def set_candidate_status(
     :param reviewed_by: 发起人工决策的审核者。
     :raises ValueError: 候选不存在时。
     """
+    from app.db.job_store import active_flash
+    from app.web.services.review_workflow import begin_review_write
+
     with get_session() as db:
+        begin_review_write(db)
         cand = db.get(HighlightCandidate, candidate_id)
         if cand is None:
             raise ValueError(f"候选不存在: id={candidate_id}")
+        if active_flash(db, candidate_id):
+            raise CandidateInUseError("候选仍有闪切作业，请等待作业结束")
         if is_chronicle_key(cand.dedup_hash):
             raise CandidateInUseError("编年史请在成片页审核")
         session_id = cand.session_id

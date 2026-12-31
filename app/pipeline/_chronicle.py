@@ -235,7 +235,8 @@ def _encode(
     previous = None
     for i, piece in enumerate(view.pieces):
         ctx.report(5 + 80 * i // len(view.pieces), f"渲染编年史片段 {i + 1}/{len(view.pieces)}")
-        part = root / f"part{i}.mkv"
+        # MOV 单独记录视频轨时长，避免补齐的 PCM 音频掩盖画面截断。
+        part = root / f"part{i}.mov"
         card = CHAPTER_CARD_SECONDS if previous != piece.item else 0
         previous = piece.item
         _piece(ctx, view, piece, sources[piece.segment_id], part, width, height, card, style)

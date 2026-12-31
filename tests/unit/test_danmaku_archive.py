@@ -118,6 +118,16 @@ def test_oversized_line_keeps_previous_archive_and_database_candidate(temp_db: N
     assert archive.error and archive_path(1).read_bytes() == previous
 
 
+@pytest.mark.parametrize("value", [b"1" * 5000, b"[" * 10000], ids=["integer", "depth"])
+def test_invalid_live_json_does_not_interrupt_next_packet(value: bytes) -> None:
+    from app.sources.bilibili.danmaku import decode
+
+    bad = b'{"code":' + value + b"}"
+    frame = encode_packet(OP_AUTH_REPLY, bad) + encode_packet(OP_MESSAGE, bad)
+    frame += encode_packet(OP_MESSAGE, b'{"cmd":"LIVE"}')
+    assert decode(frame) == [(OP_AUTH_REPLY, None), (OP_MESSAGE, {"cmd": "LIVE"})]
+
+
 def test_invalid_large_integer_does_not_interrupt_next_packet(temp_db: None) -> None:
     archive = DanmakuArchive(1, _room())
     bad = b'{\n"value":' + b"1" * 5000 + b"}"

@@ -100,6 +100,7 @@ def _record_interrupted_export(kind: str) -> None:
     [
         ("singing", "singing_stream", "tracks/1.flac"),
         ("chronicle", "chronicle_render", "part0.mkv"),
+        ("chronicle", "chronicle_render", "part0.mov"),
         ("collection", "collection_render", "result.mp4"),
     ],
 )

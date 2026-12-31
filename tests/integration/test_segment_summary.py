@@ -395,6 +395,27 @@ def test_compensation_does_not_overwrite_a_claim_made_during_scan(
     assert len(service) == 1
 
 
+def test_summary_respects_sqlite_limit_across_gap(service: list[dict[str, object]]) -> None:
+    import sqlite3
+
+    from app.db.entities import SegmentTask, TaskStatus
+
+    session, ids = seed(["原文"] * 201 + [None, "末条"])
+    with get_session() as db:
+        db.add(SegmentTask(segment_id=ids[-2], session_id=session, stage=TaskStatus.FAILED))
+        db.flush()
+        driver = db.connection().connection.driver_connection
+        previous = driver.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 200)
+        try:
+            views = summaries.segment_summary_views(db, session)
+        finally:
+            driver.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, previous)
+        assert set(views) == set(ids) - {ids[-2]}
+        assert views[ids[0]]["summary_status"] == views[ids[-1]]["summary_status"] == "pending"
+    claim = summaries.claim_pending_segment_summary()
+    assert claim and claim.step.segment_id == ids[0]
+
+
 def test_terminal_predecessor_gap_wakes_waiting_queue_without_a_transcript(service: list[dict[str, object]]) -> None:
     from app.db.entities import SegmentTask, TaskStatus
     from app.web.services.source_replay import replay

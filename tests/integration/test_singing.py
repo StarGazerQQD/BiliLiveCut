@@ -71,7 +71,7 @@ def _fixture_video(
     )
 
 
-def _setup(*, packet_gap: bool = False, boundary_ms: int = 0, delayed: bool = False) -> int:
+def _setup(*, packet_gap: bool = False, boundary_ms: int = 0, delayed: bool = False, intro: bool = True) -> int:
     t = datetime(2026, 1, 1, tzinfo=UTC)
     with get_session() as db:
         room = LiveRoom(room_id=12345, input_url="12345", authorized=True)
@@ -100,7 +100,7 @@ def _setup(*, packet_gap: bool = False, boundary_ms: int = 0, delayed: bool = Fa
             db.add(seg)
             db.flush()
             events = (
-                [{"type": "music", "start": 5, "end": 25}]
+                [{"type": "music" if intro else "singing", "start": 5 if intro else 0, "end": 25}]
                 if not index
                 else [
                     {"type": "music", "start": 0, "end": 15},
@@ -108,7 +108,7 @@ def _setup(*, packet_gap: bool = False, boundary_ms: int = 0, delayed: bool = Fa
                     {"type": "singing", "start": 30, "end": 65},
                 ]
             )
-            text = "下一首唱《月光》" if not index else ""
+            text = "下一首唱《月光》" if not index and intro else ""
             db.add(
                 Transcript(
                     segment_id=seg.id,
@@ -269,40 +269,45 @@ def test_singing_joins_only_clock_rounding_and_preserves_other_songs(
         assert [track["title"] for track in client.get(url).json()["tracks"]] == titles
 
 
-def test_singing_preserves_delayed_video_clock(temp_db: None) -> None:
+@pytest.mark.parametrize("start", [0, 4])
+def test_singing_preserves_delayed_video_clock(temp_db: None, start: int) -> None:
     from app.pipeline._singing import song_file
     from app.web.main import app
 
-    sid = _setup(delayed=True)
+    sid = _setup(delayed=True, intro=bool(start))
     url = f"/api/sessions/{sid}/singing-stream"
     with TestClient(app) as client:
         job = _run(client, url)
         assert job["status"] == "succeeded", job.get("error")
         result = client.get(url).json()
-        output = song_file(sid, result["export_id"], "mp4", 1)
-        assert result["tracks"][0]["start_s"] == 4
-        for at, white in [(0.7, False), (1.3, True)]:
-            pixels = subprocess.check_output(
-                [
-                    settings.ffmpeg_path,
-                    "-v",
-                    "error",
-                    "-i",
-                    str(output),
-                    "-ss",
-                    str(at),
-                    "-frames:v",
-                    "1",
-                    "-vf",
-                    "crop=16:16,format=gray",
-                    "-f",
-                    "rawvideo",
-                    "pipe:1",
-                ],
-                timeout=20,
-            )
-            assert len(pixels) == 256
-            assert min(pixels) > 200 if white else max(pixels) < 50
+        assert result["tracks"][0]["start_s"] == start
+        for index in (1, 0):
+            _check_video_clock(song_file(sid, result["export_id"], "mp4", index), start)
+
+
+def _check_video_clock(output: Path, start: int) -> None:
+    for at, white in [(4.7 - start, False), (5.3 - start, True)]:
+        pixels = subprocess.check_output(
+            [
+                settings.ffmpeg_path,
+                "-v",
+                "error",
+                "-i",
+                str(output),
+                "-ss",
+                str(at),
+                "-frames:v",
+                "1",
+                "-vf",
+                "crop=16:16,format=gray",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ],
+            timeout=20,
+        )
+        assert len(pixels) == 256
+        assert min(pixels) > 200 if white else max(pixels) < 50
 
 
 def test_singing_fills_timestamp_gap_in_place_and_writes_16_bit_flac(temp_db: None) -> None:

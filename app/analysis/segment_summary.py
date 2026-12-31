@@ -16,11 +16,12 @@ from app.analysis import llm, llm_providers
 from app.analysis.editorial_contracts import INPUT_MAX_BYTES, FailureCode
 from app.analysis.model_execution import ModelCallBudget, StructuredValidationError
 from app.analysis.model_journal import ModelRequestJournal
+from app.analysis.session_coverage import transcripts_by_segment
 from app.core import settings_store
 from app.core.cancellation import OperationCancelledError, cancellation_scope, check_cancellation, check_shutdown
 from app.core.config import settings
 from app.core.runtime_settings import configured_entry
-from app.db.entities import AppSetting, RawSegment, SegmentTask, TaskStatus, Transcript
+from app.db.entities import AppSetting, RawSegment, SegmentTask, TaskStatus
 from app.db.session import get_session
 from app.models import balance_pause
 from app.models.capacity import ModelCapacityError, output_budget
@@ -198,17 +199,8 @@ def _chunks(db: Session, session_id: int, *, deferred: list[int] | None = None) 
         )
     ).all()
     result: list[SourceChunk] = []
-    ids = [s.id for s in segments]
-    transcripts = (
-        {t.segment_id: t for t in db.exec(select(Transcript).where(Transcript.segment_id.in_(ids))).all()}
-        if ids
-        else {}
-    )
-    tasks = (
-        {t.segment_id: t for t in db.exec(select(SegmentTask).where(SegmentTask.segment_id.in_(ids))).all()}
-        if ids
-        else {}
-    )
+    transcripts = transcripts_by_segment(db, segments)
+    tasks = {t.segment_id: t for t in db.exec(select(SegmentTask).where(SegmentTask.session_id == session_id))}
     for index, segment in enumerate(segments):
         transcript = transcripts.get(segment.id)
         if transcript is None:

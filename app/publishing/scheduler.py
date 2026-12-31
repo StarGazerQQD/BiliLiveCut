@@ -41,6 +41,7 @@ from app.publishing.state_machine import BLOCKING_ATTEMPT_STATUSES, begin_publis
 from app.publishing.uploader import BiliupUploader, precheck_clip
 
 _SCHEDULE_WINDOW = timedelta(minutes=15)
+_SCHEDULABLE = frozenset({ClipStatus.GENERATED, ClipStatus.READY, ClipStatus.REVIEWING, ClipStatus.PUBLISHED})
 
 
 class ScheduleConflict(ValueError):
@@ -164,12 +165,7 @@ def schedule(plan: PublishPlan, actor: str) -> list[int]:
     with get_session() as db:
         for cid in plan.clips:
             clip = db.get(FinalClip, cid)
-            if not clip or clip.status not in {
-                ClipStatus.GENERATED,
-                ClipStatus.READY,
-                ClipStatus.REVIEWING,
-                ClipStatus.PUBLISHED,
-            }:
+            if not clip or clip.status not in _SCHEDULABLE:
                 raise ScheduleConflict("请选择可发布的成片")
             _decision(db, clip)
             check = precheck_clip(cid)
@@ -193,13 +189,25 @@ def schedule(plan: PublishPlan, actor: str) -> list[int]:
             clip = db.get(FinalClip, cid)
             if not clip or clip.status == ClipStatus.REJECTED:
                 raise ScheduleConflict("成片已被拒绝或删除")
+            if clip.status not in _SCHEDULABLE:
+                raise ScheduleConflict("请选择可发布的成片")
             if clip.candidate_id in flash_candidates:
                 raise ScheduleConflict("成片仍有闪切投稿作业，请等待作业结束")
             decision = _decision(db, clip)
             previous = {t.uploader: t for t in db.exec(select(UploadTask).where(UploadTask.clip_id == cid))}
+            published = clip.status == ClipStatus.PUBLISHED
+            # 首次成功前只允许重排原预约，任何成功、在途或待核对的尝试都必须拦截。
+            blocking = BLOCKING_ATTEMPT_STATUSES - {"success"} if published else BLOCKING_ATTEMPT_STATUSES
+            if published:
+                eligible = any(t.status == "success" and t.scheduled_at for t in previous.values())
+            else:
+                eligible = not any(
+                    t.status == "success" or t.remote_id or t.claimed_by
+                    for t in previous.values()
+                    if t.uploader != "manual"
+                )
             retry_other_platform = (
-                clip.status == ClipStatus.PUBLISHED
-                and any(t.status == "success" and t.scheduled_at for t in previous.values())
+                eligible
                 and all(
                     t.scheduled_at
                     and (
@@ -218,9 +226,7 @@ def schedule(plan: PublishPlan, actor: str) -> list[int]:
                 and not db.exec(
                     select(UploadAttempt.id).where(
                         UploadAttempt.clip_id == cid,
-                        UploadAttempt.status.in_(
-                            ["prepared", "in_progress", "remote_result_unknown", "reconciliation_required"]
-                        ),
+                        UploadAttempt.status.in_(sorted(blocking)),
                     )
                 ).first()
             )

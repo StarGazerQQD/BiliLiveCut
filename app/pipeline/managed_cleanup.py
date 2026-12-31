@@ -56,7 +56,7 @@ _PREVIEW = re.compile(r"(?:[0-9a-f]{16}_[0-9a-f]{16}\.mp4|[0-9a-f]{32}\.partial\
 _EXPORT_TEMP = re.compile(r"\.(singing|chronicle|collection)-(?:([0-9a-f]{32}-[1-9][0-9]*)-)?[a-z0-9_]{8}")
 _EXPORT_KINDS = {"singing_stream": "singing", "chronicle_render": "chronicle", "collection_render": "collection"}
 _COLLECTION_FILE = re.compile(r"result\.mp4")
-_CHAPTER_FILE = re.compile(r"part(?:0|[1-9][0-9]*)\.(?:ass|txt|mkv)|parts\.ffconcat|result\.mp4")
+_CHAPTER_FILE = re.compile(r"part(?:0|[1-9][0-9]*)\.(?:ass|txt|mkv|mov)|parts\.ffconcat|result\.mp4")
 _SONG_FILE = re.compile(r"[1-9][0-9]*\.(?:mp4|flac)|collection\.mp4|playlist\.txt")
 
 

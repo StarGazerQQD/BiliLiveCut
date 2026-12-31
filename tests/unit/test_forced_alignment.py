@@ -24,7 +24,9 @@ from app.analysis.transcription.forced_alignment import (
 from app.analysis.transcription.models import ASRSegmentResult, ASRTranscriptResult, Word, transcript_from_payload
 from app.analysis.transcription.timing import asr_timing
 from app.commands.doctor import _report_asr
+from app.core.cancellation import cancellation_scope
 from app.core.config import Settings, settings
+from app.core.process_control import ProcessCancelledError, ProcessShutdownError
 from app.core.resource_budget import background_task_cost
 from app.db.entities import LiveRoom, RawSegment, RecordingSession, Transcript
 from app.db.session import get_session
@@ -223,6 +225,27 @@ def test_existing_words_and_no_speech_bypass_model_lookup(tmp_path: Path) -> Non
         original = asdict(item)
         supply_words(item, tmp_path / "missing.ts", None)
         assert asdict(item) == original
+
+
+@pytest.mark.parametrize("signal", [ProcessCancelledError, ProcessShutdownError])
+def test_alignment_propagates_process_interruption_without_fallback(
+    tmp_path: Path, monkeypatch: MonkeyPatch, signal: type[ProcessCancelledError]
+) -> None:
+    monkeypatch.setenv("BLC_MODELS_DIR", str(tmp_path))
+    (tmp_path / "ctc_zh").mkdir()
+    # 取消发生在首次检查点，无需加载分词器或模型权重。
+    monkeypatch.setattr(optional_assets, "CTC_DEPS", ("onnxruntime",))
+    interruption = signal("媒体命令中断")
+
+    def interrupted() -> bool:
+        raise interruption
+
+    result = ASRTranscriptResult(text="甲")
+    with cancellation_scope(interrupted), pytest.raises(signal) as raised:
+        supply_words(result, tmp_path / "source.ts", None)
+    assert raised.value is interruption
+    assert "forced_alignment" not in result.metadata
+    assert result.text == "甲"
 
 
 def test_optional_assets_and_budget_are_independent_of_remote_route(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:

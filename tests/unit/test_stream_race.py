@@ -47,6 +47,7 @@ async def test_progress_without_frame_requires_actual_video_packets(
         assert command[-1] == str(tmp_path / "unique_00000.ts")
         assert command[command.index("-protocol_whitelist") + 1] == "file"
         assert kwargs["timeout"] == 2.0
+        assert (kwargs["encoding"], kwargs["errors"]) == ("utf-8", "replace")
         data = {
             "streams": [{"codec_type": "audio" if evidence == "audio_only" else "video"}],
             "packets": [{"dts_time": "1.0"}, {"dts_time": "1.6"}],

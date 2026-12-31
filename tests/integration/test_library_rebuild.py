@@ -457,7 +457,12 @@ def test_files_only_cli_preserves_archive_and_uses_manifest_timing(tmp_path: Pat
     identity = {"session_id": 7, "received_at": "2026-01-01T00:00:00Z", "platform": "fixture", "source_id": "example"}
     event = {"occurred_at": "2026-01-01T00:00:00Z", "content": "fixture message"}
     archive = directory / "danmaku.jsonl"
-    lines = [{**identity, "kind": "session"}, {**identity, "kind": "normalized", "payload": event}]
+    lines = [
+        {**identity, "kind": "session"},
+        {**identity, "kind": "normalized", "payload": event},
+        {**identity, "kind": "session"},
+        {**identity, "kind": "normalized", "payload": {**event, "content": "续写"}},
+    ]
     archive.write_bytes(b"".join(json.dumps(line).encode() + b"\n" for line in lines))
     before = archive.read_bytes()
     result = CliRunner().invoke(app, ["storage-rebuild", "--files", str(storage), "--output", str(tmp_path / "new")])
@@ -468,8 +473,23 @@ def test_files_only_cli_preserves_archive_and_uses_manifest_timing(tmp_path: Pat
             str(directory / "part.ts"),
             3.5,
         )
-        assert db.execute("SELECT content FROM danmaku").fetchone() == ("fixture message",)
+        assert db.execute("SELECT content FROM danmaku ORDER BY id").fetchall() == [("fixture message",), ("续写",)]
     assert archive.read_bytes() == before
+
+
+@pytest.mark.parametrize(("field", "error"), [("storage_identity", "存储身份"), ("source_id", "场次或房间")])
+def test_files_only_rejects_foreign_resumed_header(tmp_path: Path, field: str, error: str) -> None:
+    folder = tmp_path / "original" / "raw" / "session_7"
+    folder.mkdir(parents=True)
+    header = dict(kind="session", session_id=7, received_at="2026-01-01T00:00:00Z", platform="fixture", source_id="123")
+    lines = [header, {**header, field: "other"}]
+    archive = folder / "danmaku.jsonl"
+    original = b"".join(json.dumps(line).encode() + b"\n" for line in lines)
+    archive.write_bytes(original)
+    with pytest.raises(ValueError, match=error):
+        rebuild_library(LibraryRebuild(sources=[LibrarySource(storage=tmp_path / "original")]), tmp_path / "new")
+    assert archive.read_bytes() == original
+    assert not (tmp_path / "new" / "blc.db").exists()
 
 
 def test_rebuild_retains_original_evidence_identity_and_remaps_each_hotspot_segment(tmp_path: Path) -> None:

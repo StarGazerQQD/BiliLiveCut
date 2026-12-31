@@ -4,7 +4,7 @@
 按顺序执行 Release 发布前的全部检查:
   1. release_audit (完整审计)
   2. version_consistency (版本一致性)
-  3. Portable and Docker runtime lock audit
+  3. 便携版、Docker、前端和文档依赖审计
   4. 源码包清单与共用 pre-commit 质量检查
   5. Payload 构建 + Manifest/ZIP 契约验证
   6. Portable production provisioning 编排测试
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -113,11 +114,20 @@ def main() -> int:  # noqa: D103
     # ── Step 2: version_consistency ──
     all_ok &= _run([sys.executable, "scripts/check_version_consistency.py"], desc="2/9 version_consistency")
 
-    # 第 3 步检查便携版及 Docker 的运行锁。
+    # 前端和文档的构建工具也属于发布依赖。
     all_ok &= _run(
         [sys.executable, "scripts/audit_portable_runtime_locks.py"],
         desc="3/9 Portable and Docker runtime lock audit",
     )
+    npm = shutil.which("npm")
+    if npm is None:
+        print(f"{RED}  缺少 npm，无法审计前端和文档依赖{RESET}")
+        return 1
+    for project in ("frontend", "docs"):
+        all_ok &= _run(
+            [npm, "--prefix", project, "audit", "--include=dev", "--audit-level=low"],
+            desc=f"3/9 {project} npm audit",
+        )
 
     # ── Step 4: 与提交及 CI 共用轻量质量检查 ──
     all_ok &= _run(

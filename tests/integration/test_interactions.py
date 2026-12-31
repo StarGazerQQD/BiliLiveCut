@@ -411,6 +411,20 @@ def test_archive_coalesces_retries_across_batches_without_losing_conflicts(temp_
         archive_events(sid, "origin", ("bilibili", "123"))
 
 
+def test_invalid_danmaku_extra_preserves_text_and_next_event(temp_db: None, tmp_path: Path) -> None:
+    from app.analysis.interaction_evidence import archive_events
+
+    sid = _session(tmp_path, _room(), START, [])
+    extras = ["1" * 5000, "[" * 10000, '{"id_str":"valid"}']
+    messages = [
+        {"cmd": "DANMU_MSG", "info": [[0] * 15 + [{"extra": extra}], f"留言{i}", [73, "小雨"]]}
+        for i, extra in enumerate(extras)
+    ]
+    _archive(sid).append(messages, event_format="raw")
+    events = archive_events(sid, "origin", ("bilibili", "123"))
+    assert [event.text for event in events.values()] == ["留言0", "留言1", "留言2"]
+
+
 def test_unfiltered_archive_preserves_distinct_payments_and_unknown_identity(temp_db: None, tmp_path: Path) -> None:
     sid = _session(tmp_path, _room(), START, [])
     writer = _archive(sid)

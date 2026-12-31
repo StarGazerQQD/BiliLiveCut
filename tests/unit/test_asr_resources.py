@@ -47,7 +47,14 @@ class ResourceBoundary:
             if command[0] != "nvidia-smi":
                 return original_run(command, **kwargs)
             self.queries.append(command)
-            assert kwargs == {"capture_output": True, "text": True, "timeout": 10, "check": True}
+            assert kwargs == {
+                "capture_output": True,
+                "text": True,
+                "encoding": "utf-8",
+                "errors": "replace",
+                "timeout": 10,
+                "check": True,
+            }
             indices = [0, 1]
             selections = [argument.removeprefix("--id=GPU-") for argument in command if argument.startswith("--id=")]
             if selections:

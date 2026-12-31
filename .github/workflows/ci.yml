@@ -3,7 +3,7 @@
 #
 # Job 结构:
 #   lint       — 与本地提交共用 pre-commit 配置
-#   audit      — uv.lock、便携版及 Docker 运行依赖审计（阻断式）
+#   audit      — Python、便携版、Docker、前端和文档依赖审计（阻断式）
 #   test       — Linux/Windows 多 Python → pytest + coverage (≥50%)
 #   uv-test    — Linux/Windows 锁文件、源码安装和原生扩展验证
 #   test-macos — 分支推送、PR 或手动验收时运行 macOS py3.12
@@ -94,6 +94,17 @@ jobs:
           enable-cache: false
       - name: Audit locked Python dependencies
         run: uv audit --locked
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Audit frontend dependencies
+        run: npm --prefix frontend audit --include=dev --audit-level=low
+
+      - name: Audit documentation dependencies
+        run: npm --prefix docs audit --include=dev --audit-level=low
 
       - name: Install pip-audit
         run: python -m pip install --upgrade pip pip-audit

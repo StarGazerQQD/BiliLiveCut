@@ -97,7 +97,11 @@ def test_extract_cover_candidates_uses_batched_raw_pipe_and_exports_only_top_k(
     real_run = cover_mod.run_cancellable
     invocations: list[list[str]] = []
 
-    def spy_run(cmd: list[str], **kwargs: object):
+    def spy_run(
+        cmd: list[str], **kwargs: object
+    ) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes]:
+        if cmd[0] == settings.ffprobe_path:
+            assert (kwargs["encoding"], kwargs["errors"]) == ("utf-8", "replace")
         invocations.append(list(cmd))
         return real_run(cmd, **kwargs)
 

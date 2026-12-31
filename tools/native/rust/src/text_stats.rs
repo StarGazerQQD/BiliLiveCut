@@ -786,7 +786,7 @@ fn representative_rows<'py>(
         if item.is_none() {
             continue;
         }
-        let raw = if let Ok(s) = item.cast::<PyString>() {
+        let raw = if let Ok(s) = item.cast_exact::<PyString>() {
             let Ok(raw) = s.to_str() else {
                 return fallback();
             };

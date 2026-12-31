@@ -83,6 +83,12 @@ jobs:
       - name: Install frontend dependencies
         run: npm --prefix frontend ci
 
+      - name: Audit frontend dependencies
+        run: npm --prefix frontend audit --include=dev --audit-level=low
+
+      - name: Audit documentation dependencies
+        run: npm --prefix docs audit --include=dev --audit-level=low
+
       - name: Shared pre-commit checks
         run: python -m pre_commit run --all-files --show-diff-on-failure
 

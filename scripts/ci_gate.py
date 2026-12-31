@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -113,6 +114,15 @@ def main() -> int:
             [sys.executable, "scripts/audit_portable_runtime_locks.py"],
             desc="Portable and Docker runtime lock audit",
         )
+        npm = shutil.which("npm")
+        if npm is None:
+            print(f"{RED}  缺少 npm，无法审计前端和文档依赖{RESET}")
+            return 1
+        for project in ("frontend", "docs"):
+            all_ok &= _run(
+                [npm, "--prefix", project, "audit", "--include=dev", "--audit-level=low"],
+                desc=f"{project} npm audit",
+            )
 
     # 单独构建并安装 wheel，不计入源码覆盖率。
     all_ok &= _pytest(WHEEL_TEST)
