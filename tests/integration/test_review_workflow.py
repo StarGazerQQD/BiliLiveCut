@@ -1153,16 +1153,31 @@ def test_review_preview_render_uses_server_generated_temporary_path(
     assert "987654" not in rendered_paths[0].name
 
 
-def test_waveform_uses_selected_clip_and_rejects_other_candidates(review_client: TestClient, pcm_wav: Path) -> None:
+def test_waveform_uses_selected_clip_and_rejects_other_candidates(
+    review_client: TestClient, pcm_wav: Path, monkeypatch: MonkeyPatch
+) -> None:
     import shutil
+    import subprocess
 
+    from app.core.config import settings
     from app.core.paths import clips_dir
     from app.db.entities import FinalClip
     from app.db.session import get_session
 
     cid = _seed_candidate()
-    target = clips_dir() / "rendered.wav"
+    target = clips_dir() / "歌.wav"
     shutil.copyfile(pcm_wav, target)
+    original = subprocess.run
+    encodings = []
+
+    def run(
+        command: list[str], **kwargs: object
+    ) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes]:
+        if command[0] == settings.ffprobe_path:
+            encodings.append((kwargs.get("encoding"), kwargs.get("errors")))
+        return original(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
     with get_session() as db:
         clip = FinalClip(candidate_id=cid, file_path=str(target))
         other = FinalClip(candidate_id=cid + 1, file_path=str(target))
@@ -1175,6 +1190,7 @@ def test_waveform_uses_selected_clip_and_rejects_other_candidates(review_client:
         result = client.get(own_url, auth=auth)
         assert result.status_code == 200
         assert result.json()["duration_s"] == pytest.approx(8.336, abs=0.01)
+        assert ("utf-8", "replace") in encodings
         assert len(result.json()["peaks"]) == 400
         assert client.get(other_url, auth=auth).status_code == 404
 

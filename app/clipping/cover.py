@@ -75,6 +75,8 @@ def _probe_video_meta(video_path: Path, cancel_check: Callable[[], bool] | None 
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             cancel_check=cancel_check,
             check=True,
             timeout=10,

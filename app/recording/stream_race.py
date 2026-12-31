@@ -247,6 +247,8 @@ class StreamAttempt:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
             )
         )
         try:
