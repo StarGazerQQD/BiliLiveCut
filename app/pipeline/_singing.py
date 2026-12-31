@@ -211,8 +211,12 @@ def _song_inputs(sections: list[SourceSection], sources: _Inputs, cancel: Callab
             ]
         )
         bounds = f"start={section.start_s:.6f}:end={section.end_s:.6f}"
+        pts = f"PTS-{section.start_s:.6f}/TB"
+        if i == 0:
+            # 首帧填补开头的空白，后续帧沿用容器时钟，避免整轨提前。
+            pts = f"'if(eq(N,0),0,{pts})'"
         graph.append(
-            f"[{i}:v:0]trim={bounds},setpts=PTS-{section.start_s:.6f}/TB,"
+            f"[{i}:v:0]trim={bounds},setpts={pts},"
             f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
             f"setsar=1[v{i}]"
         )

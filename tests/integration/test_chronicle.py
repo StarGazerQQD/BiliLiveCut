@@ -432,9 +432,43 @@ def test_chronicle_binds_burned_subtitles_to_default_style(temp_db: None, tmp_pa
     assert identity != chronicle_identity(sid, None, 1)
     part = view.pieces[0]
     media = inspect_media(view, paths)[part.segment_id]
-    output = tmp_path / "chapter.mkv"
+    output = tmp_path / "chapter.mov"
     _piece(JobContext("a" * 32, threading.Event()), view, part, media, output, 192, 108, 0, style)
     assert "Style: Default,Arial,51,&H00ABCDEF," in output.with_suffix(".ass").read_text(encoding="utf-8")
+
+
+def test_chronicle_uses_video_end_and_rejects_truncated_picture(temp_db: None, tmp_path: Path) -> None:
+    from app.clipping._editor_formats import inspect_media
+    from app.db import job_store
+    from app.pipeline._chronicle import _encode, _load
+    from tests.integration.test_job_transactions import _job
+
+    room = _room()
+    sid = _session(tmp_path, room, START, [], playable=True)
+    with get_session() as db:
+        owner = db.get(LiveRoom, room)
+        assert owner
+        owner.authorized = True
+    with _client() as client:
+        request = {"revision": 0, "ranges": [_range(sid, 0, 4, "结尾")]}
+        assert client.put(f"/sessions/{sid}/narrative", json=request).status_code == 200
+    with get_session() as db:
+        view, paths, identity, style = _load(db, sid, None, 1)
+    key = next(iter(paths))
+    job = _job(job_type="chronicle_render")
+    job["payload"] = {"session_id": sid, "candidate": None, "revision": 1, "identity": identity}
+    ctx = JobContext(job_store.register(job)["id"], threading.Event())
+    job_store.claim(ctx.token)
+    path = tmp_path / "delayed.mp4"
+    _fixture_video(path, 4, "192x108", delayed=True)
+    media = inspect_media(view, {key: path})
+    assert media[key].duration_us == 4_000_000
+    # 探测后原片被截短，补齐的音频不能掩盖缺帧。
+    _fixture_video(tmp_path / "short.mp4", 2, "192x108")
+    (tmp_path / "short.mp4").replace(path)
+    with pytest.raises(ValueError, match="成片视频时长不足"):
+        _encode(ctx, view, media, tmp_path / "final.mp4", style)
+    assert (tmp_path / "part0.mov").is_file()
 
 
 def _wait_for_render(client: TestClient, url: str) -> dict[str, JsonValue]:

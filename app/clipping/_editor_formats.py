@@ -57,7 +57,7 @@ def inspect_media(view: NarrativeView, paths: dict[int, Path]) -> dict[int, Medi
                     "-format_whitelist",
                     _INPUT_FORMATS,
                     "-show_entries",
-                    "stream=codec_type,width,height,duration:format=duration,format_name",
+                    "stream=codec_type,width,height,duration,start_time:format=duration,format_name,start_time",
                     "-of",
                     "json",
                     str(path),
@@ -71,7 +71,13 @@ def inspect_media(view: NarrativeView, paths: dict[int, Path]) -> dict[int, Medi
             video = next(s for s in streams if s["codec_type"] == "video")
             width, height = int(video["width"]), int(video["height"])
             duration = video.get("duration")
-            seconds = float(data["format"]["duration"] if duration in (None, "N/A", "") else duration)
+            if duration in (None, "N/A", ""):
+                seconds = float(data["format"]["duration"])
+            else:
+                seconds = float(duration)
+                start, origin = video.get("start_time"), data["format"].get("start_time")
+                if start not in (None, "", "N/A") and origin not in (None, "", "N/A"):
+                    seconds += float(start) - float(origin)
             if not math.isfinite(seconds) or seconds <= 0 or min(width, height) <= 0:
                 raise ValueError("素材媒体参数无效")
             result[key] = MediaInfo(
