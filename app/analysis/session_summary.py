@@ -336,6 +336,10 @@ def execute_session_summary_claim(claim: SessionSummaryClaim) -> bool:
     except OperationShutdownError:
         interrupt_summary_execution(claim)
         return False
+    except OperationCancelledError:
+        logger.info("整场总结执行已取消或请求已被取代 session={}", claim.session_id)
+        _return_claim_to_queue(claim, error="整场总结执行已取消", count_attempt=False)
+        return False
     except SessionSummaryNotReady:
         _return_claim_to_queue(claim, error="场次重分析尚未稳定", count_attempt=False)
         return False
@@ -848,7 +852,12 @@ def _return_claim_to_queue(
             db.connection().exec_driver_sql("BEGIN IMMEDIATE")
         row = db.get(AppSetting, _request_key(claim.session_id))
         payload = _decode_request(row.value if row is not None else None)
-        if row is None or payload.get("version") != _REQUEST_VERSION or payload.get("request_id") != claim.request_id:
+        if (
+            row is None
+            or payload.get("version") != _REQUEST_VERSION
+            or payload.get("request_id") != claim.request_id
+            or payload.get("status") != "running"
+        ):
             return
         attempts = payload["attempts"] + (1 if count_attempt else 0)
         failed = terminal or (count_attempt and attempts >= _MAX_ATTEMPTS)

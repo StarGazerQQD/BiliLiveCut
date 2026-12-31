@@ -585,6 +585,48 @@ def test_whole_session_summary_waits_for_final_analysis_and_retries_empty_llm_re
     assert "未返回有效 summary" in request_payload["last_error"]
 
 
+@pytest.mark.parametrize("mode", ["replaced", "cancelled", "completed"])
+def test_summary_cancellation_only_requeues_current_running_claim(summary_model: None, mode: str) -> None:
+    from loguru import logger
+
+    from app.core.cancellation import cancellation_scope
+
+    session_id = _seed_timeline()
+    key = f"session_timeline_summary_request:{session_id}"
+    with get_session() as db:
+        db.delete(db.get_one(AppSetting, f"session_reanalysis:{session_id}"))
+        if mode == "completed":
+            for transcript in db.exec(select(Transcript)):
+                transcript.base_text = transcript.final_text = ""
+    assert request_session_timeline_summary(session_id, reason="old", force=True)
+    claim = claim_pending_session_summary()
+    assert claim is not None
+    if mode == "replaced":
+        assert request_session_timeline_summary(session_id, reason="new", force=True)
+    elif mode == "completed":
+        assert execute_session_summary_claim(claim)
+    with get_session() as db:
+        before = db.get_one(AppSetting, key).value
+
+    messages: list[str] = []
+    sink = logger.add(messages.append, format="{level} {message}", filter="app.analysis.session_summary")
+    try:
+        with cancellation_scope(lambda: mode == "cancelled"):
+            assert not execute_session_summary_claim(claim)
+    finally:
+        logger.remove(sink)
+    with get_session() as db:
+        current = db.get_one(AppSetting, key).value
+    if mode == "cancelled":
+        payload = json.loads(current)
+        assert payload["status"] == "pending" and payload["attempts"] == 0
+        assert payload["request_id"] != claim.request_id
+    else:
+        assert current == before
+    assert any(line.startswith("INFO ") and "取消" in line for line in messages)
+    assert not any(line.startswith("ERROR ") for line in messages)
+
+
 @pytest.mark.parametrize("after_write_lock", [False, True])
 def test_summary_shutdown_preserves_attempts_and_revokes_claim(summary_model: None, after_write_lock: bool) -> None:
     from sqlalchemy import event
