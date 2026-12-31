@@ -213,7 +213,13 @@ def _index_detached_imports(
     for directory in sorted(imports.iterdir()):
         if not re.fullmatch(r"[0-9a-f]{32}", directory.name):
             continue
-        layout = RecordingStorage(raw=str(raw), danmaku=str(chat), import_id=directory.name, detached_import=True)
+        layout = RecordingStorage(
+            raw=str(raw),
+            danmaku=str(chat),
+            source_clips=str(root / "clips"),
+            import_id=directory.name,
+            detached_import=True,
+        )
         segments = layout.media_root(1, root)
         if segments.resolve() != segments:
             raise ValueError("本地导入分段目录不能重定向")
@@ -270,7 +276,9 @@ def index_files(
     for physical in sorted(ids):
         if check_cancelled:
             check_cancelled()
-        layout = RecordingStorage(raw=str(raw), danmaku=str(chat), source_session_id=physical)
+        layout = RecordingStorage(
+            raw=str(raw), danmaku=str(chat), source_clips=str(root / "clips"), source_session_id=physical
+        )
         raw_session = layout.session_dir(physical, root)
         chat_session = layout.session_dir(physical, root, danmaku=True)
         owners = {session_identity(path) for path in {raw_session, chat_session} if path.is_dir()}

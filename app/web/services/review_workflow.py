@@ -21,6 +21,8 @@ from app.db.entities import (
     SystemLog,
     TaskStatus,
 )
+from app.db.job_store import active_flash
+from app.pipeline.rejection import publication_protected
 
 if TYPE_CHECKING:
     from sqlmodel import Session
@@ -279,6 +281,8 @@ def push_history(
 
 def pop_history(db: Session, event: HighlightEvent) -> dict[str, Any]:
     """弹出最近一次可撤销快照。"""
+    if active_flash(db, event.candidate_id):
+        raise HTTPException(409, "候选仍有闪切作业，请等待作业结束")
     data = workflow(event)
     history = data["history"]
     if not history:
@@ -300,6 +304,8 @@ def pop_history(db: Session, event: HighlightEvent) -> dict[str, Any]:
     for state in [*snapshot["task_states"], *(_task_state(task) for task in tasks)]:
         if state["stage"] in active or state["lease_token"] or state["claimed_by"]:
             raise HTTPException(status_code=409, detail="当前任务或审核快照中存在执行中的任务，无法撤销")
+    if any(publication_protected(db, clip) for clip in clips):
+        raise HTTPException(409, "成片存在投稿记录或正在发布，无法撤销审核")
     if any(clip.status == ClipStatus.PUBLISHED for clip in clips) or any(
         state["status"] == ClipStatus.PUBLISHED for state in snapshot["clip_statuses"]
     ):

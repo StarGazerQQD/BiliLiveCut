@@ -73,6 +73,52 @@ def test_independent_fallback_and_changed_credentials_are_not_paused(temp_db: No
     assert call(llm.new_editorial_budget()).value is not None
 
 
+@pytest.mark.parametrize("structured", [False, True])
+@pytest.mark.parametrize("backup", ["paused", "search", "payment", "server"])
+def test_available_route_failure_is_not_refunded_by_unfunded_backup(
+    temp_db: None, transport: Transport, structured: bool, backup: str
+) -> None:
+    from app.analysis.llm_providers import active_providers
+    from app.models import balance_pause
+
+    config = catalog(base_url="https://api.deepseek.com/v1", routes=2)
+    config.connections.append(config.connections[0].model_copy(update={"id": "backup", "name": "备用"}))
+    config.routes[1] = config.routes[1].model_copy(
+        update={
+            "connection_id": "backup",
+            "model": "deepseek-flash",
+            "deepseek_search_enabled": backup in {"search", "server"},
+        }
+    )
+    save_model_configuration(config)
+    primary, secondary = active_providers()
+    budget = llm.new_editorial_budget()
+    if backup != "payment":
+        balance_pause.pause(secondary)
+    route = (primary.connection_id or primary.id, primary.base_url, primary.model)
+    assert budget.claim_transport_retry(*route)
+    if backup != "server":
+        budget.connection_failed(*route)
+    requests = transport([(503, {"error": "busy"})] if backup == "server" else [(402, _PAYMENT)])
+    with balance_pause.queued_analysis():
+        if structured:
+            assert call(budget).error == "provider_error"
+        else:
+            assert llm.call_text("测试", budget=budget) is None
+            assert budget.last_failure == "provider_error"
+    assert len(requests) == budget.request_count == int(backup in {"payment", "server"})
+
+
+def test_only_connection_paused_during_repair_defers_analysis(temp_db: None, transport: Transport) -> None:
+    from app.models import balance_pause
+
+    save_model_configuration(catalog())
+    requests = transport([(200, response("{")), (402, _PAYMENT)])
+    with balance_pause.queued_analysis(), pytest.raises(balance_pause.BalancePaused):
+        call(llm.new_editorial_budget())
+    assert len(requests) == 2
+
+
 def test_rate_limit_does_not_pause_even_with_balance_text(temp_db: None, transport: Transport) -> None:
     save_model_configuration(catalog())
     transport([(429, _PAYMENT), (429, _PAYMENT)])

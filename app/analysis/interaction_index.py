@@ -483,6 +483,9 @@ def list_events(db: Session, sid: int, q: str, kind: EventKind | None, offset: i
     cleaned_q = q.strip()
     if "\x00" in cleaned_q:
         raise InvalidEventQuery("检索词不能包含空字符")
+    conn = db.connection()
+    if not conn.connection.driver_connection.in_transaction:
+        conn.exec_driver_sql("BEGIN")
     if db.get(RecordingSession, sid) is None:
         raise KeyError(sid)
     state = current_index(db, sid)

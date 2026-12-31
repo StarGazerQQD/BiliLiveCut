@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -48,13 +48,16 @@ def _clamp(v, lo, hi):
 router = APIRouter()
 
 
+_AliasTerm = Annotated[str, Field(min_length=1, max_length=80)]
+
+
 class TranscriptCorrectionRequest(BaseModel):
     """人工转写纠错请求。"""
 
     model_config = ConfigDict(extra="forbid")
 
     corrected_text: str = Field(min_length=1, max_length=200_000)
-    aliases: dict[str, str] = Field(default_factory=dict)
+    aliases: dict[_AliasTerm, _AliasTerm] = Field(default_factory=dict, max_length=500)
     learn_dictionary: bool = True
     scope: Literal["segment", "session", "creator"] | None = None
     expected_revision: str | None = Field(default=None, min_length=1, max_length=64)

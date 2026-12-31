@@ -226,6 +226,8 @@ def recover_owned_recording(
         current.finalized = True
         intents.save(db, current)
         finalize(db, record.session_id)
+    if prefix is not None:
+        writer.clear_winner()
     for error in errors:
         logger.warning("录制清算 session={} detail={}", record.session_id, error)
     return True

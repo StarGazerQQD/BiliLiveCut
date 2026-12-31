@@ -41,6 +41,8 @@ def seed_automatic_task(
         task_id, event_id = task.id, event.id
     assert task_id is not None and event_id is not None
     if stage != TaskStatus.AWAITING_REVIEW:
+        with get_session() as db:
+            db.exec(select(LiveRoom)).one().auto_approve = True
         assert approve_event_and_task(task_id=task_id, event_id=event_id, source="auto")
         with get_session() as db:
             task = db.get(SegmentTask, task_id)

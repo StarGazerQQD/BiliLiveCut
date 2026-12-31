@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from app.accelerators.dispatcher import embedding_topk
 from app.analysis import hybrid
 from app.analysis.search_pages import Window, identity, pages
-from app.analysis.vector_store import directory, opened, ready
+from app.analysis.vector_store import Reader, directory, opened, ready
 from app.core.cancellation import check_cancellation
 from app.core.config import settings
 from app.db.search_epochs import Epoch, epoch
@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
     from sqlmodel import Session
 
-    from app.analysis.vector_store import Manifest, Reader
+    from app.analysis.vector_store import Manifest
 
 
 @contextmanager
@@ -136,20 +136,21 @@ def _semantic(
 ) -> list[str]:
     with _check_generation(token), opened(directory(token.library), item) as reader:
         vector = hybrid.query_vector(query)
-        sources = exact_sources(vector, _selected(reader, allowed(), history), reader.row)
+        sources = exact_sources(vector, _selected(reader, allowed(), history), reader)
         verify(token)
         return sources
 
 
-def exact_sources(vector: bytes, rows: Iterator[tuple[str, int]], read: Callable[[int], bytes]) -> list[str]:
+def exact_sources(vector: bytes, rows: Iterator[tuple[str, int]], read: Reader | Callable[[int], bytes]) -> list[str]:
     """精排授权片段并按原始来源取最大分，评测与正式查询共享同一规则。"""
     top: dict[str, float] = {}
     while batch := list(islice(rows, 2048)):
         check_cancellation()
-        flat = b"".join(read(slot) for _, slot in batch)
-        for idx, score in embedding_topk(vector, flat, len(batch)):
-            if score < 0.50:
-                break
+        if isinstance(read, Reader):
+            hits = read.scores(vector, [slot for _, slot in batch], 0.50)
+        else:
+            hits = embedding_topk(vector, [read(slot) for _, slot in batch], len(batch), 0.50)
+        for idx, score in hits:
             key = batch[idx][0]
             top[key] = max(score, top.get(key, 0.0))
         top = dict(sorted(top.items(), key=lambda pair: (-pair[1], pair[0]))[:100])

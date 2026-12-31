@@ -23,6 +23,28 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Evidence } from "./review";
 
+const topicStatuses = [
+  { value: "auto", label: "自动聚类" },
+  { value: "confirmed", label: "已确认" },
+  { value: "split", label: "已拆分" },
+  { value: "blocked", label: "不适合生成合集" },
+] as const;
+
+function encodeTopicKeywords(input: unknown) {
+  if (input === undefined) return undefined;
+  if (
+    !Array.isArray(input) ||
+    input.length > 64 ||
+    input.some(
+      (term) =>
+        typeof term !== "string" || !term.length || [...term].length > 80,
+    )
+  ) {
+    throw new Error("关键词须为字符串数组，最多 64 项，每项 1 至 80 字。");
+  }
+  return JSON.stringify(input);
+}
+
 export function TopicsPage() {
   const query = useApi("/api/topics", 10000);
   const action = useAction();
@@ -61,6 +83,7 @@ export function TopicsPage() {
                     <FormDialog
                       id={`topic-${topic.id}`}
                       title="编辑主题"
+                      changedOnly
                       trigger={<Button variant="outline">主题设置</Button>}
                       fields={[
                         { name: "title", label: "标题", required: true },
@@ -68,14 +91,18 @@ export function TopicsPage() {
                         {
                           name: "keywords_json",
                           label: "关键词 JSON 数组",
-                          type: "textarea",
+                          type: "json",
                         },
                         {
                           name: "is_collection",
                           label: "作为合集",
                           type: "boolean",
                         },
-                        { name: "status", label: "状态" },
+                        {
+                          name: "status",
+                          label: "状态",
+                          options: [...topicStatuses],
+                        },
                       ]}
                       initial={{
                         ...topic,
@@ -94,18 +121,16 @@ export function TopicsPage() {
                                 typeof body.summary === "string"
                                   ? body.summary
                                   : undefined,
-                              keywords_json:
-                                typeof body.keywords_json === "string"
-                                  ? body.keywords_json
-                                  : undefined,
+                              keywords_json: encodeTopicKeywords(
+                                body.keywords_json,
+                              ),
                               is_collection:
                                 typeof body.is_collection === "boolean"
                                   ? body.is_collection
                                   : undefined,
-                              status:
-                                typeof body.status === "string"
-                                  ? body.status
-                                  : undefined,
+                              status: topicStatuses.find(
+                                ({ value }) => value === body.status,
+                              )?.value,
                             },
                           }),
                         )

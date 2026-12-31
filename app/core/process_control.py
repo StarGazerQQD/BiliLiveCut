@@ -12,7 +12,7 @@ from typing import IO, Any
 
 from app.analysis.transcription.process_tree import ProcessTree
 from app.core.execution import retain_cleanup
-from app.core.process_spawn import SpawnPlan
+from app.core.process_spawn import SpawnPlan, pipe_drain_timeout
 from app.core.sanitize import safe_exception_summary
 from app.core.supervisor import remaining_shutdown
 
@@ -62,7 +62,7 @@ class _WindowsPipes:
 
     def wait_closed(self) -> None:
         """进程树回收后，两条管道共用等待时间，至少给读取线程 200 毫秒交付 EOF。"""
-        if wait(self.readers.values(), timeout=max(0.2, remaining_shutdown(3))).not_done:
+        if wait(self.readers.values(), timeout=pipe_drain_timeout(3)).not_done:
             raise TimeoutError("所属命令进程树已终止，等待输出管道关闭超时")
 
     def output(self) -> tuple[str | bytes | None, str | bytes | None]:
@@ -163,7 +163,7 @@ def run_cancellable(
                 # 命令已退出但后代仍继承管道，先收尾进程树再排空输出。
                 tree.terminate()
                 if pipes is None:
-                    stdout, stderr = process.communicate(timeout=remaining_shutdown(3))
+                    stdout, stderr = process.communicate(timeout=pipe_drain_timeout(3))
             if shutdown_event.is_set():
                 raise ProcessShutdownError("服务关闭，中止媒体命令")
             break
@@ -211,6 +211,6 @@ def terminate_owned_process(
             pass
     tree.terminate()
     if drain_output:
-        return process.communicate(timeout=remaining_shutdown(3))
-    process.wait(timeout=remaining_shutdown(3))
+        return process.communicate(timeout=pipe_drain_timeout(3))
+    process.wait(timeout=pipe_drain_timeout(3))
     return None, None

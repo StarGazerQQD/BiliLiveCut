@@ -37,6 +37,30 @@ def test_invalid_webhook_does_not_reach_http(url: str, monkeypatch: MonkeyPatch)
     assert webhook.send_wecom("title", "body") is False
 
 
+def test_failed_task_notifies_once_only_after_outer_commit(temp_db: None, monkeypatch: MonkeyPatch) -> None:
+    from app.db.entities import SegmentTask, TaskStatus
+    from app.db.session import get_session
+    from app.pipeline.stage_result import mark_failed
+
+    calls: list[tuple[int, str, str]] = []
+
+    def send(task_id: int, stage: str, error: str) -> None:
+        calls.append((task_id, stage, error))
+
+    monkeypatch.setattr(webhook, "notify_task_failed", send)
+    with get_session() as db:
+        db.add(SegmentTask(id=1, session_id=1, segment_id=1, stage=TaskStatus.ANALYZING))
+    with get_session() as db:
+        mark_failed(db.get_one(SegmentTask, 1), "rollback", permanent=True)
+        db.rollback()
+    assert calls == []
+    with get_session() as db:
+        with db.begin_nested():
+            mark_failed(db.get_one(SegmentTask, 1), "failed", permanent=True)
+        assert calls == []
+    assert calls == [(1, TaskStatus.ANALYZING, "failed")]
+
+
 def test_dingtalk_signature_survives_one_query_decode(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setattr(webhook.settings, "dingtalk_webhook", "https://oapi.dingtalk.com/robot/send?tag=a&tag=b")
     monkeypatch.setattr(webhook.settings, "dingtalk_secret", "fixture")

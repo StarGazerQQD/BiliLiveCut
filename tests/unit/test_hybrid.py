@@ -30,6 +30,25 @@ def test_late_lexical_hit_is_fused_before_slicing(size: int) -> None:
     assert len(set(ranked)) == len(ranked)
 
 
+@pytest.mark.parametrize("parallel", [False, True])
+def test_selected_rows_filter_after_validation_and_keep_batch_positions(parallel: bool) -> None:
+    query = np.eye(1, 512, dtype="<f4").tobytes()
+    rows = np.zeros((4, 512), dtype="<f4")
+    rows[:, 0] = [0.50, 0.125, np.nan, 0.75]
+    slots = [1, 0, 3, 0] * (256 if parallel else 1)
+    expected = sorted([(i, float(rows[s, 0])) for i, s in enumerate(slots) if s != 1], key=lambda pair: -pair[1])
+    for module in (dispatcher, reference):
+        assert module.embedding_topk(query, rows.tobytes(), len(slots), 0.5, slots=slots) == expected
+        assert module.embedding_topk(query, [rows[i].tobytes() for i in slots], 2, 0.5) == expected[:2]
+        for invalid in ([2], [-1], [4], [2**100]):
+            with pytest.raises(ValueError):
+                module.embedding_topk(query, rows.tobytes(), 0, 1.0, slots=invalid)
+        with pytest.raises(ValueError):
+            module.embedding_topk(query, [b"", query * 2], 1)
+        with pytest.raises(ValueError):
+            module.embedding_topk(query, query, 1, float("nan"))
+
+
 def test_rank_threshold_and_duplicate_chunks() -> None:
     from app.analysis.hybrid import _chunks
 

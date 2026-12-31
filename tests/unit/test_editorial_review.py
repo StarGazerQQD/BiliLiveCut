@@ -375,6 +375,7 @@ def test_complete_recommendation_rechecks_media_at_auto_approval(
     _service(monkeypatch, "recommend")
     candidate = score_hotspot_event(event_id)
     assert candidate is not None
+    assert candidate.status == "pending"
     with get_session() as db:
         event = db.exec(select(HighlightEvent)).one()
         review_id = event.id

@@ -128,6 +128,7 @@ def _render_collection(context: JobContext, payload: dict[str, Any]) -> dict[str
         [int(value) for value in payload["event_ids"]],
         payload["chapter_titles"],
         bool(payload["include_chapter_cards"]),
+        expected_session_id=payload.get("session_id"),
         progress_callback=context.report,
         cancel_check=context.cancelled,
         job_context=context,

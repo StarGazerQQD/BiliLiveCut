@@ -60,6 +60,9 @@ _URL_TOKEN_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 ]
 
 
+_URI_USERINFO = re.compile(r"""(\b[A-Za-z][A-Za-z0-9+.\-]*://)[^/\s?#<>"]+@""")
+
+
 def sanitize_text(text: str) -> str:
     """对文本中的敏感信息进行脱敏处理。
 
@@ -68,7 +71,7 @@ def sanitize_text(text: str) -> str:
     * Cookie 值 (SESSDATA, bili_jct, DedeUserID 等)
     * API Key (key=..., sk-..., Authorization 头)
     * 密码字段 (password, passwd, pwd, secret)
-    * URL 中的 token/access_key 参数
+    * URI 中的用户凭据与 URL 中的 token/access_key 参数
 
     :param text: 原始文本。
     :returns: 脱敏后的文本。
@@ -76,7 +79,7 @@ def sanitize_text(text: str) -> str:
     if not text:
         return text
 
-    result = text
+    result = _URI_USERINFO.sub(r"\1***@", text)
     for pattern in _FIELD_PATTERNS:
         result = pattern.sub(_mask_field, result)
 

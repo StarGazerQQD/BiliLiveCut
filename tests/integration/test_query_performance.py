@@ -60,6 +60,35 @@ def _queries() -> Iterator[list[str]]:
         event.remove(engine, "before_cursor_execute", observe)
 
 
+def test_large_history_and_timeline_have_bounded_queries(temp_db: None) -> None:
+    from app.web.services.timeline import get_session_timeline, list_session_timelines
+    from app.web.services.transcripts import list_recording_session_history
+
+    now = datetime.now(UTC)
+    with get_session() as db:
+        for sid in range(1, 261):
+            db.add(LiveRoom(id=sid, input_url=str(sid), room_id=sid, platform="local" if sid == 260 else "bilibili"))
+            db.add(RecordingSession(id=sid, room_id=sid, started_at=now))
+            db.add(RawSegment(id=sid, session_id=sid, seq=0, file_path=f"{sid}.ts", start_ts=now))
+            db.add(Transcript(segment_id=sid, final_text="有效"))
+        db.add(AppSetting(key="local_source:260", value='{"has_comments":true}'))
+        for i in range(1, 261):
+            db.add(RawSegment(session_id=260, seq=i, file_path=f"extra-{i}.ts", start_ts=now + timedelta(seconds=i)))
+    with _queries() as history:
+        rows = list_recording_session_history(kind="transcripts")
+    assert [row["session_id"] for row in rows] == list(range(260, 0, -1))
+    assert rows[0]["danmaku_evidence"]["available"] is True
+    assert all(row["transcript_count"] == 1 for row in rows)
+    assert len(history) < 40
+    with _queries() as timeline:
+        assert list_session_timelines(session_id=260)[0]["segment_count"] == 261
+        assert get_session_timeline(260)["session"]["segment_count"] == 261
+        page = list_recording_session_history(kind="transcripts", offset=58, limit=4)
+    assert [row["session_id"] for row in page] == [202, 201, 200, 199]
+    for sql in history + timeline:
+        assert sql.count("?") <= 250, sql[:240]
+
+
 @pytest.mark.parametrize("event_text", [None, "", "事件留存正文"])
 def test_cluster_reads_current_transcript_only_when_event_text_is_missing(
     temp_db: None, event_text: str | None

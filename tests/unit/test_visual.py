@@ -49,6 +49,24 @@ def test_static_visual_does_not_dilute_speech_or_add_evidence(motion: float) -> 
     assert all(item.type != "visual" for item in after.evidence)
 
 
+def test_visual_delta_keeps_adjacent_frames_across_worker_boundaries() -> None:
+    import numpy as np
+
+    raw = np.random.default_rng(327).bytes(17 * 43200)
+    expected = reference.visual_deltas(raw)
+    assert dispatcher.visual_deltas(b"") == dispatcher.visual_deltas(raw[:43200]) == []
+    assert dispatcher.visual_deltas(raw) == expected
+    if dispatcher.get_backend() == "Rust":
+        native = dispatcher.require_native_backend()
+        budget = native.get_native_max_threads()
+        try:
+            for threads in (1, 3):
+                native.set_native_max_threads(threads)
+                assert native.visual_deltas(raw) == expected
+        finally:
+            native.set_native_max_threads(budget)
+
+
 def test_visual_delta_single_pass_and_dynamic_weights() -> None:
     raw = bytes(43200) * 2 + bytes([255, 200, 0]) * 14400
     for kernel in (dispatcher, reference):

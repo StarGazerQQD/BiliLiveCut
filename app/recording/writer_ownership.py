@@ -119,7 +119,13 @@ class SessionWriter:
             journal.flush()
             os.fsync(journal.fileno())
             yield
-            journal.truncate(0)
+        self.clear_winner()
+
+    def clear_winner(self) -> None:
+        """在交接事务提交后清空原独占句柄，保留文件身份供清理任务核验。"""
+        if self._descriptor is None:
+            raise RuntimeError("录制 writer 占用已关闭")
+        os.ftruncate(self._descriptor, 0)
 
     def pending_winner(self) -> str | None:
         """清算取得原 writer 后读取交接记录，旧版空文件无需补登记。"""

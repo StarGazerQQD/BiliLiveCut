@@ -104,7 +104,9 @@ def _chunks(documents: Iterable[tuple[str, str]]) -> Iterator[tuple[str, str]]:
                 break
 
 
-def _vectors(cache: sqlite3.Connection, engine: tuple[Tokenizer, ort.InferenceSession], texts: list[str]) -> bytes:
+def _vectors(
+    cache: sqlite3.Connection, engine: tuple[Tokenizer, ort.InferenceSession], texts: list[str]
+) -> list[bytes]:
     keys = [hashlib.sha256((BGE_REVISION + "\0" + s).encode()).digest() for s in texts]
     values = {
         k: v
@@ -122,7 +124,7 @@ def _vectors(cache: sqlite3.Connection, engine: tuple[Tokenizer, ort.InferenceSe
         with cache:
             cache.executemany("INSERT OR REPLACE INTO vectors(digest,vec) VALUES (?,?)", pairs)
         values.update(pairs)
-    return b"".join(values[k] for k in keys)
+    return [values[k] for k in keys]
 
 
 def query_vector(query: str) -> bytes:
@@ -146,9 +148,7 @@ def _semantic(query: str, documents: Iterable[tuple[str, str]]) -> list[str]:
         while batch := list(islice(iterator, 256)):
             check_cancellation()
             vectors = _vectors(cache, engine, [s for _, s in batch])
-            for i, score in embedding_topk(needle, vectors, len(batch)):
-                if score < 0.50:
-                    break
+            for i, score in embedding_topk(needle, vectors, len(batch), 0.50):
                 key = batch[i][0]
                 top[key] = max(score, top.get(key, 0.0))
             top = dict(sorted(top.items(), key=lambda t: (-t[1], t[0]))[:_TOP])

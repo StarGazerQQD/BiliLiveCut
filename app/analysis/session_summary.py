@@ -18,7 +18,7 @@ from app.analysis.llm_providers import active_providers
 from app.analysis.model_execution import ModelCallBudget
 from app.analysis.model_journal import ModelRequestJournal
 from app.analysis.model_outputs import OutputIssue
-from app.analysis.session_coverage import session_asr_coverage
+from app.analysis.session_coverage import session_asr_coverage, transcripts_by_segment
 from app.analysis.session_summary_tree import (
     SessionSummaryTree,
     SummaryBudgetExhausted,
@@ -40,7 +40,6 @@ from app.db.entities import (
     RecordingSession,
     SegmentTask,
     TaskStatus,
-    Transcript,
 )
 from app.db.session import get_session
 from app.models import balance_pause
@@ -911,9 +910,7 @@ def _session_transcript_blocks(db: Session, session_id: int) -> list[SessionTran
         .where(RawSegment.session_id == session_id)
         .order_by(RawSegment.start_ts.asc(), RawSegment.seq.asc(), RawSegment.id.asc())
     ).all()
-    segment_ids = [segment.id for segment in segments if segment.id is not None]
-    transcripts = db.exec(select(Transcript).where(Transcript.segment_id.in_(segment_ids))).all() if segment_ids else []
-    transcript_by_segment = {transcript.segment_id: transcript for transcript in transcripts}
+    transcript_by_segment = transcripts_by_segment(db, segments)
     blocks: list[SessionTranscriptBlock] = []
     for segment in segments:
         if segment.id is None:

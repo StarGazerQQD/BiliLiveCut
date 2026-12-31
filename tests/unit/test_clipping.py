@@ -598,6 +598,25 @@ def test_lossless_source_export_rebases_video_without_dropping_packets(
     assert transcript_service.remux_transcript_source(transcript_id) == output
 
 
+def test_source_probe_preserves_utf8_diagnostic_with_invalid_byte(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    import sys
+
+    from app.web.services import transcripts
+
+    run = subprocess.run
+
+    def broken_probe(command: list[str], **options: object) -> subprocess.CompletedProcess[str]:
+        assert command[0] == settings.ffprobe_path
+        return run(
+            [sys.executable, "-c", "import sys;sys.stderr.buffer.write('原片'.encode() + bytes([255]));sys.exit(1)"],
+            **options,
+        )
+
+    monkeypatch.setattr(subprocess, "run", broken_probe)
+    with pytest.raises(transcripts.TranscriptMediaError, match="原片\\ufffd"):
+        transcripts._probe_stream_start_times(tmp_path / "原片.ts")
+
+
 def test_source_export_cleanup_does_not_fail_when_old_download_is_open(
     tmp_path: Path,
     monkeypatch: MonkeyPatch,

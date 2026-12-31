@@ -538,6 +538,27 @@ async def test_web_render_publishes_real_media_copy_and_task_together(
         await manager.stop()
 
 
+def test_staged_export_rolls_back_only_its_own_output(temp_db: None) -> None:
+    from app.clipping.drafts import staged_export
+    from app.core.paths import session_clips_dir
+
+    output = session_clips_dir(1) / "chronicle_test.mp4"
+    with pytest.raises(RuntimeError, match="事务失败"):
+        with staged_export(output, ".chronicle-") as (staged, publish):
+            staged.write_bytes(b"draft")
+            assert not output.exists()
+            publish()
+            assert output.read_bytes() == b"draft"
+            raise RuntimeError("事务失败")
+    assert not output.exists() and not staged.parent.exists()
+    with pytest.raises(FileExistsError):
+        with staged_export(output, ".collection-") as (staged, publish):
+            staged.write_bytes(b"draft")
+            output.write_bytes(b"existing")
+            publish()
+    assert output.read_bytes() == b"existing" and not staged.parent.exists()
+
+
 @pytest.mark.parametrize(
     ("publication_state", "titles"),
     [
@@ -635,6 +656,8 @@ def test_collection_real_media_publication_checks_cancellation_and_inputs(
 
     def report(progress: int, message: str) -> None:
         if progress == 90:
+            assert not list(clips_dir().glob("session_*/collection_*.mp4"))
+            assert len(list(clips_dir().glob(f"session_*/.collection-{context.token.export_id}-*/result.mp4"))) == 1
             if publication_state == "cancelled":
                 job_store.cancel(context.job_id, "alice")
             elif publication_state == "renamed":

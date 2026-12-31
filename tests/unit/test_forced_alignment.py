@@ -64,6 +64,25 @@ def test_emission_blocks_share_one_read_only_buffer_for_alignment() -> None:
         _collect_scores(blocks, 17)
 
 
+def test_ctc_reads_only_the_selected_rows_and_validates_unreachable_columns() -> None:
+    raw = _scores(6, 3, 4, 5).tobytes()
+    view = np.frombuffer(raw, dtype=np.float32).reshape(-1, 7)[1:3]
+    for matrix in (view, view.copy(), view.astype(">f4"), view[::-1].copy()[::-1]):
+        assert align_scores("AB", matrix, 0.08, lambda s: [3 if s == "A" else 4]).ends == (0.08,)
+    bad = np.zeros((257, 7), dtype=np.float32)
+    bad[-1, -1] = np.inf
+    with pytest.raises(ValueError, match="发射矩阵"):
+        align_scores("A", bad, 11, lambda _: [3])
+    if dispatcher.get_backend() == "Rust":
+        native = dispatcher.require_native_backend()
+        assert native.ctc_path(raw, 7, [3, 4], view) == [0, 1, 1, 2]
+        for other in (view[::-1], view.copy(), view.view("i4"), view.reshape(-1), view[:, :6], view.view(">f4")):
+            with pytest.raises(ValueError):
+                native.ctc_path(raw, 7, [3], other)
+        with pytest.raises(ValueError):
+            native.ctc_path(bytes(len(raw)), 7, [3], view)
+
+
 def test_alignment_repeated_characters_subwords_and_punctuation() -> None:
     assert "".join(_bbpe(b) for b in "的".encode()) == "ƎĽĥ"
     values = _scores(0, 3, 3, 0, 3, 4, 5, 0)

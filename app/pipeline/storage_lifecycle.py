@@ -370,6 +370,7 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
     from sqlalchemy import func
     from sqlmodel import select
 
+    from app.db.candidate_origin import is_chronicle_candidate
     from app.db.entities import (
         AppSetting,
         CandidateStatus,
@@ -430,6 +431,7 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
             select(HighlightCandidate.id)
             .where(
                 HighlightCandidate.session_id == RecordingSession.id,
+                ~is_chronicle_candidate(),
                 HighlightCandidate.status.in_([CandidateStatus.PENDING, CandidateStatus.APPROVED]),
             )
             .exists()
@@ -476,7 +478,7 @@ def _cleanup_old_raw_files(retention_days: int | None, maintenance: JobContext |
             review_events = db.exec(
                 select(HighlightEvent, HighlightCandidate)
                 .join(HighlightCandidate, HighlightEvent.candidate_id == HighlightCandidate.id)
-                .where(HighlightCandidate.session_id == recording.id)
+                .where(HighlightCandidate.session_id == recording.id, ~is_chronicle_candidate())
             ).all()
             if any(has_review_draft(event.features_json) or claim_state(event)["active"] for event, _ in review_events):
                 continue

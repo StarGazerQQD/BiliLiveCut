@@ -4,8 +4,9 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
-from collections.abc import Iterator
-from contextlib import contextmanager
+import tempfile
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -75,6 +76,21 @@ def publication(artifacts: tuple[Path, ...]) -> Iterator[None]:
                     logger.opt(exception=cleanup_error).error("出片取消后草稿清理失败，保留文件待清理")
                     raise interruption from cleanup_error
                 raise
+
+
+@contextmanager
+def staged_export(output: Path, prefix: str) -> Iterator[tuple[Path, Callable[[], None]]]:
+    """在成片同卷暂存，调用方在结果事务内完成复核后发布，提交失败时回收。"""
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=prefix) as work, ExitStack() as rollback:
+        staged = Path(work) / "result.mp4"
+
+        def publish() -> None:
+            if output.exists() or output.is_symlink():
+                raise FileExistsError("成片输出已存在，拒绝覆盖")
+            staged.rename(output)
+            rollback.enter_context(publication((output,)))
+
+        yield staged, publish
 
 
 def _snapshot(model: SQLModel) -> dict[str, JsonValue]:

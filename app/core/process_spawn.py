@@ -136,6 +136,11 @@ class SpawnPlan(AbstractContextManager):
         self._fds.clear()
 
 
+def pipe_drain_timeout(maximum_s: float) -> float:
+    """即使停机预算耗尽也给已终止进程一次有界的管道读取机会。"""
+    return max(0.2, remaining_shutdown(maximum_s))
+
+
 def spawn_owned(command: Sequence[str], **options: Any) -> tuple[subprocess.Popen, ProcessTree]:
     """启动同步外部进程，接管完成后才允许运行，失败回收所属树。"""
     with resource_scope(), SpawnPlan(command, options) as plan:
@@ -147,7 +152,7 @@ def spawn_owned(command: Sequence[str], **options: Any) -> tuple[subprocess.Pope
                 tree.terminate()
             elif process.poll() is None:
                 process.kill()
-            process.communicate(timeout=remaining_shutdown(5))
+            process.communicate(timeout=pipe_drain_timeout(5))
 
         release = retain_cleanup(cleanup)
         tree = process_tree.ProcessTree(process.pid)

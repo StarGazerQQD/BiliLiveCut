@@ -33,7 +33,9 @@ from app.pipeline._singing import (
 from app.recording.source_location import SourceSection
 
 
-def _fixture_video(path: Path, seconds: int, dim: str, sound: bool = True, *, packet_gap: bool = False) -> None:
+def _fixture_video(
+    path: Path, seconds: int, dim: str, sound: bool = True, *, packet_gap: bool = False, delayed: bool = False
+) -> None:
     audio = "sine=frequency=440:sample_rate=48000" if sound else "anullsrc=r=48000:cl=stereo"
     subprocess.run(
         [
@@ -49,6 +51,11 @@ def _fixture_video(path: Path, seconds: int, dim: str, sound: bool = True, *, pa
             "lavfi",
             "-i",
             audio,
+            *(
+                ["-vf", "drawbox=color=white:t=fill:enable='gte(t,5)',trim=start=0.5", "-fps_mode", "passthrough"]
+                if delayed
+                else []
+            ),
             # 在编码之后丢包，避免部分 FFmpeg 版本在编码过程中重排音频时间戳。
             *(["-bsf:a", "noise=drop='between(pts*tb,10,11)'"] if packet_gap else []),
             "-t",
@@ -64,7 +71,7 @@ def _fixture_video(path: Path, seconds: int, dim: str, sound: bool = True, *, pa
     )
 
 
-def _setup(*, packet_gap: bool = False, boundary_ms: int = 0) -> int:
+def _setup(*, packet_gap: bool = False, boundary_ms: int = 0, delayed: bool = False) -> int:
     t = datetime(2026, 1, 1, tzinfo=UTC)
     with get_session() as db:
         room = LiveRoom(room_id=12345, input_url="12345", authorized=True)
@@ -80,7 +87,7 @@ def _setup(*, packet_gap: bool = False, boundary_ms: int = 0) -> int:
         db.add(Danmaku(session_id=sid, room_id=12345, ts=t + timedelta(seconds=70), content="《海边》"))
     for index, (offset, seconds, dim) in enumerate([(0, 25, "128x72"), (25 + boundary_ms / 1000, 70, "96x72")]):
         path = raw_dir() / f"song-{index}.mp4"
-        _fixture_video(path, seconds, dim, packet_gap=packet_gap and index == 0)
+        _fixture_video(path, seconds, dim, packet_gap=packet_gap and index == 0, delayed=delayed and index == 0)
         with get_session() as db:
             seg = RawSegment(
                 session_id=sid,
@@ -220,6 +227,24 @@ def test_singing_job_exports_contiguous_sources_and_keeps_last_success(temp_db: 
         assert len(list(session_clips_dir(sid).glob("singing-*"))) == 1
 
 
+def test_singing_keeps_song_beginning_inside_previous_group_overlap(temp_db: None) -> None:
+    from app.web.main import app
+
+    sid = _setup(boundary_ms=-200)
+    with get_session() as db:
+        segment = db.exec(select(RawSegment).where(RawSegment.session_id == sid, RawSegment.seq == 1)).one()
+        row = db.exec(select(Transcript).where(Transcript.segment_id == segment.id)).one()
+        row.auxiliary_json = json.dumps(
+            {"emotions": [{"type": "singing", "start": 0, "end": 50}], "sensevoice_status": "available"}
+        )
+    url = f"/api/sessions/{sid}/singing-stream"
+    with TestClient(app) as client:
+        job = _run(client, url)
+        assert job["status"] == "succeeded", job.get("error")
+        (track,) = client.get(url).json()["tracks"]
+        assert track["start_s"] == pytest.approx(24.8)
+
+
 @pytest.mark.parametrize(("boundary_ms", "titles"), [(1, ["月光", "海边"]), (2, ["海边"]), (-100, ["海边"])])
 def test_singing_joins_only_clock_rounding_and_preserves_other_songs(
     temp_db: None, boundary_ms: int, titles: list[str]
@@ -242,6 +267,42 @@ def test_singing_joins_only_clock_rounding_and_preserves_other_songs(
         result = _run(client, url)
         assert result["status"] == "succeeded", result.get("error")
         assert [track["title"] for track in client.get(url).json()["tracks"]] == titles
+
+
+def test_singing_preserves_delayed_video_clock(temp_db: None) -> None:
+    from app.pipeline._singing import song_file
+    from app.web.main import app
+
+    sid = _setup(delayed=True)
+    url = f"/api/sessions/{sid}/singing-stream"
+    with TestClient(app) as client:
+        job = _run(client, url)
+        assert job["status"] == "succeeded", job.get("error")
+        result = client.get(url).json()
+        output = song_file(sid, result["export_id"], "mp4", 1)
+        assert result["tracks"][0]["start_s"] == 4
+        for at, white in [(0.7, False), (1.3, True)]:
+            pixels = subprocess.check_output(
+                [
+                    settings.ffmpeg_path,
+                    "-v",
+                    "error",
+                    "-i",
+                    str(output),
+                    "-ss",
+                    str(at),
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    "crop=16:16,format=gray",
+                    "-f",
+                    "rawvideo",
+                    "pipe:1",
+                ],
+                timeout=20,
+            )
+            assert len(pixels) == 256
+            assert min(pixels) > 200 if white else max(pixels) < 50
 
 
 def test_singing_fills_timestamp_gap_in_place_and_writes_16_bit_flac(temp_db: None) -> None:

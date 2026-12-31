@@ -182,6 +182,11 @@ async def _receive_file(
             destination = upload_path(record, kind, index)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+        # 分目录清理中途遇到占用时，只恢复当前声明的上传目录，不能重建离线存储根。
+        try:
+            await asyncio.to_thread(destination.parent.mkdir, exist_ok=True)
+        except OSError as exc:
+            raise HTTPException(409, "导入暂存目录不可用，请检查存储位置和权限") from exc
         limit = MAX_VIDEO_BYTES if kind == "video" else MAX_COMMENT_BYTES
         declared = request.headers.get("content-length")
         if record.hardlink and kind == "video":
@@ -263,6 +268,35 @@ async def _receive_file(
             lock.release()
 
 
+def _refresh_after_partial_discard(record: ImportRecord) -> None:
+    """只撤销已确认缺失的文件和分片，保留仍被占用的上传回执。"""
+    changed = False
+    for key in record.files():
+        uploaded = record.uploaded(key)
+        if not uploaded and key not in record.receipts:
+            continue
+        kind, _, index = key.partition("_")
+        path = upload_path(record, "video" if kind == "video" else "comments", int(index or 0))
+        if not uploaded:
+            path = path.with_suffix(path.suffix + ".part")
+        try:
+            path.lstat()
+        except PermissionError:
+            # 无法核实是否还存在，保留原记录供解除占用后重试。
+            continue
+        except FileNotFoundError:
+            record.receipts.pop(key, None)
+            if kind == "video":
+                record.video_uploaded = False
+            else:
+                record.comments_uploaded = False
+            changed = True
+    if changed:
+        record.sealed = False
+        with get_session() as db:
+            save_import(db, record)
+
+
 @router.delete("/{import_id}", response_model=StatusResponse)
 def discard_import(import_id: str, request: Request) -> dict[str, str]:
     """清理未登记场次的上传或失败导入，不删除已进入分析流程的媒体。"""
@@ -290,12 +324,16 @@ def discard_import(import_id: str, request: Request) -> dict[str, str]:
             discard_unpublished(import_id)
         except (ValueError, LookupError) as exc:
             raise HTTPException(409, "暂存弹幕归属无法核实，已保留文件和导入记录") from exc
-        directories = {import_directory(import_id, record.locations)}
+        directories = [import_directory(import_id, record.locations)]
         if record.has_comments():
-            directories.add(import_directory(import_id, record.locations, danmaku=True))
-        for directory in directories:
-            if directory.exists():
-                shutil.rmtree(directory)
+            directories.append(import_directory(import_id, record.locations, danmaku=True))
+        try:
+            for directory in dict.fromkeys(directories):
+                if directory.exists():
+                    shutil.rmtree(directory)
+        except PermissionError as exc:
+            _refresh_after_partial_discard(record)
+            raise HTTPException(409, "暂存文件被占用或权限不足，请解除占用或检查权限后重试清理") from exc
         from app.db.entities import AppSetting
         from app.db.job_store import delete_job_record
 

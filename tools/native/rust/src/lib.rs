@@ -28,6 +28,7 @@ mod buckets;
 mod ctc;
 mod danmaku_ass;
 mod embedding;
+mod fbank;
 mod hotspot_soa;
 mod image_metrics;
 mod intervals;
@@ -616,8 +617,9 @@ fn group_by_score(
 #[pymodule(gil_used = true)]
 fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Python ABI 与业务接口独立演进。修改不兼容的参数或返回值时同步递增。
-    m.add("BLC_API_VERSION", 4)?;
+    m.add("BLC_API_VERSION", 5)?;
     m.add("BLC_CHAT_BYTES", true)?;
+    m.add("BLC_ARCHIVE_BYTES", true)?;
     m.add_function(wrap_pyfunction!(profile::_profile_detach, m)?)?;
     m.add_class::<text_match::ACAutomaton>()?;
     m.add_class::<audio_stream::PcmStreamAccumulator>()?;
@@ -631,9 +633,11 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(audio_stream::silero_block, m)?)?;
     m.add_function(wrap_pyfunction!(audio_stream::silero_spans, m)?)?;
     m.add_function(wrap_pyfunction!(ctc::ctc_path, m)?)?;
+    m.add_function(wrap_pyfunction!(fbank::kaldi_fbank_f32, m)?)?;
     m.add_function(wrap_pyfunction!(image_metrics::grayscale_frame_metrics, m)?)?;
     m.add_function(wrap_pyfunction!(image_metrics::visual_deltas, m)?)?;
     m.add_function(wrap_pyfunction!(embedding::embedding_topk, m)?)?;
+    m.add_function(wrap_pyfunction!(embedding::embedding_rows, m)?)?;
     m.add_function(wrap_pyfunction!(
         image_metrics::batch_grayscale_frame_metrics,
         m
@@ -691,6 +695,7 @@ fn _rust_speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(text_stats::novelty_features, m)?)?;
     m.add_function(wrap_pyfunction!(text_stats::normalize_comment_batch, m)?)?;
     m.add_function(wrap_pyfunction!(text_stats::normalize_comment_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(text_stats::normalize_comment_indexed, m)?)?;
     m.add_function(wrap_pyfunction!(text_stats::archive_receipts, m)?)?;
     m.add_function(wrap_pyfunction!(text_stats::novelty_from_features, m)?)?;
     m.add_function(wrap_pyfunction!(text_stats::text_novelty, m)?)?;

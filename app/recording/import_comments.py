@@ -8,10 +8,12 @@ import json
 import math
 import re
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass, replace
+from collections.abc import Iterator
+from dataclasses import dataclass
+from itertools import chain, islice
 from pathlib import Path
 
-from app.accelerators.dispatcher import normalize_comment_rows
+from app.accelerators.dispatcher import normalize_comment_indexed, normalize_comment_rows
 from app.core.http_limits import MAX_COMMENT_BYTES
 from app.db.entities import DanmakuType
 from app.recording.import_events import archive_rows, recorder_event
@@ -19,6 +21,8 @@ from app.recording.import_events import archive_rows, recorder_event
 MAX_EVENTS = 300_000
 _MAX_XML_DEPTH = 32
 COMMENT_SUFFIXES = {".xml", ".json", ".jsonl", ".srt", ".ass"}
+_Row = tuple[object, object, object, object]
+_Weights = dict[int, tuple[str, float]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,13 +81,14 @@ def _decode(data: bytes) -> str:
             raise ValueError("文本编码不支持，请保存为 UTF-8") from exc
 
 
-def _xml(text: str, weights: dict[int, tuple[str, float]]) -> list[tuple[object, object, object, object]]:
+def _xml(text: str, weights: _Weights) -> Iterator[_Row]:
     if re.search(r"<!\s*(?:DOCTYPE|ENTITY)", text, re.IGNORECASE):
         raise ValueError("XML 不允许 DTD 或实体声明")
-    rows = []
+    index = 0
     stack: list[ET.Element] = []
     try:
-        for event, node in ET.iterparse(io.StringIO(text), events=("start", "end")):
+        data = io.BytesIO(text.encode("utf-8"))
+        for event, node in ET.iterparse(data, events=("start", "end"), parser=ET.XMLParser(encoding="utf-8")):
             if event == "start":
                 if not stack and node.tag != "i":
                     raise ValueError('XML 必须采用 B 站 <i><d p="秒数,...">文本</d></i> 格式')
@@ -96,21 +101,22 @@ def _xml(text: str, weights: dict[int, tuple[str, float]]) -> list[tuple[object,
             # 录播软件会在根节点内写入多层元数据，只接收根节点的直接弹幕子项。
             if len(stack) == 2 and node.tag == "d":
                 offset = node.get("p", "").partition(",")[0]
-                _append(rows, (offset, None, node.text or "", node.get("user")))
+                yield offset, None, node.text or "", node.get("user")
+                index += 1
             elif len(stack) == 2 and node.tag in {"sc", "gift", "guard"}:
                 content, user, kind, value = recorder_event(node)
-                weights[len(rows)] = (kind, value)
-                _append(rows, (node.get("ts"), None, content, user))
+                weights[index] = (kind, value)
+                yield node.get("ts"), None, content, user
+                index += 1
             stack.pop()
             if stack:
                 stack[-1].remove(node)
             node.clear()
     except ET.ParseError as exc:
         raise ValueError("XML 格式无效") from exc
-    return rows
 
 
-def _append(rows: list[tuple[object, object, object, object]], row: tuple[object, object, object, object]) -> None:
+def _append(rows: list[_Row], row: _Row) -> None:
     if len(rows) >= MAX_EVENTS:
         raise ValueError(f"弹幕最多允许 {MAX_EVENTS} 条事件")
     rows.append(row)
@@ -155,11 +161,10 @@ def _srt(text: str) -> list[tuple[object, object, object, object]]:
     return rows
 
 
-def _ass(text: str) -> list[tuple[object, object, object, object]]:
-    rows = []
-    fields: list[str] = []
+def _ass(text: str) -> Iterator[_Row]:
+    fields: dict[str, int] = {}
     in_events = False
-    for line in text.splitlines():
+    for line in chain.from_iterable(map(str.splitlines, io.StringIO(text))):
         line = line.strip()
         if line.startswith("["):
             in_events = line.casefold() == "[events]"
@@ -167,25 +172,36 @@ def _ass(text: str) -> list[tuple[object, object, object, object]]:
             continue
         key, separator, value = line.partition(":")
         if key.casefold() == "format" and separator:
-            fields = [name.strip().casefold() for name in value.split(",")]
-            if not {"start", "end", "text"} <= set(fields) or fields[-1] != "text" or len(set(fields)) != len(fields):
+            columns = [name.strip().casefold() for name in value.split(",")]
+            fields = {name: i for i, name in enumerate(columns)}
+            if not {"start", "end", "text"} <= fields.keys() or columns[-1] != "text" or len(fields) != len(columns):
                 raise ValueError("ASS Events Format 需要 Start、End，且 Text 为最后一列")
         if key.casefold() != "dialogue" or not separator:
             continue
         values = value.split(",", len(fields) - 1) if fields else []
         if not fields or len(values) != len(fields):
             raise ValueError("ASS Dialogue 与 Format 不匹配")
-        event = dict(zip(fields, values, strict=True))
-        content = event["text"]
+        content = values[-1]
         # 矢量绘图不是弹幕文本，不能把坐标送入语义统计。
-        if re.search(r"\{[^}]*\\p[1-9]", content):
-            content = ""
-        content = re.sub(r"\{[^}]*\}", "", content)
+        if "{" in content:
+            content = "" if re.search(r"\{[^}]*\\p[1-9]", content) else re.sub(r"\{[^}]*\}", "", content)
         content = content.replace(r"\N", "\n").replace(r"\n", "\n").replace(r"\h", " ")
-        _append(rows, (event["start"].strip(), event["end"].strip(), content, event.get("name")))
+        name = values[fields["name"]] if "name" in fields else None
+        yield values[fields["start"]].strip(), values[fields["end"]].strip(), content, name
     if not fields:
         raise ValueError("ASS 缺少 Events Format")
-    return rows
+
+
+def _rows(suffix: str, text: str, weights: _Weights) -> Iterator[_Row]:
+    if suffix == ".xml":
+        yield from _xml(text, weights)
+    elif suffix == ".jsonl":
+        for index, (point, content, user, kind, value) in enumerate(archive_rows(text)):
+            if kind != DanmakuType.DANMAKU:
+                weights[index] = (kind, value)
+            yield point, None, content, user
+    else:
+        yield from {".json": _json, ".srt": _srt, ".ass": _ass}[suffix](text)
 
 
 def preprocess_comments(path: Path, duration_s: float, *, offset_s: float = 0.0) -> CommentReport:
@@ -206,66 +222,60 @@ def preprocess_comment_part(path: Path, duration_s: float, *, offset_s: float = 
     if len(data) > MAX_COMMENT_BYTES:
         raise ValueError("弹幕文件不能超过 32 MiB")
     text = _decode(data).replace("\r\n", "\n").replace("\r", "\n")
-    weights: dict[int, tuple[str, float]] = {}
-    suffix = path.suffix.lower()
-    if suffix == ".xml":
-        rows = _xml(text, weights)
-    elif suffix == ".jsonl":
-        rows = []
-        for point, content, user, kind, value in archive_rows(text):
-            if kind != DanmakuType.DANMAKU:
-                weights[len(rows)] = (kind, value)
-            _append(rows, (point, None, content, user))
-    else:
-        rows = {".json": _json, ".srt": _srt, ".ass": _ass}[suffix](text)
-    del text, data
-    if len(rows) > MAX_EVENTS:
-        raise ValueError(f"弹幕最多允许 {MAX_EVENTS} 条事件")
+    del data
+    weights: _Weights = {}
+    rows = _rows(path.suffix.lower(), text, weights)
     events: list[CommentEvent] = []
     empty = outside = 0
     first = 0
-    # 按原始行号拆开付费事件，避免过滤空白或越界行后权重附着到相邻弹幕。
-    for pos in [*weights, len(rows)]:
-        while first < pos:
-            batch = rows[first : min(first + 1024, pos)]
-            result = _normalize_batch(batch, first, duration_s, offset_s)
-            events.extend(result.events)
-            empty += result.empty_count
-            outside += result.outside_count
-            first += len(batch)
-        if pos in weights:
-            kind, value = weights[pos]
-            result = _normalize_rows([rows[pos]], pos, duration_s, offset_s)
-            events.extend(replace(event, msg_type=kind, value=value) for event in result.events)
-            empty += result.empty_count
-            outside += result.outside_count
-            first += 1
+    while batch := list(islice(rows, min(1024, MAX_EVENTS - first + 1))):
+        if first + len(batch) > MAX_EVENTS:
+            raise ValueError(f"弹幕最多允许 {MAX_EVENTS} 条事件")
+        result = _normalize_batch(batch, first, duration_s, offset_s, weights)
+        events.extend(result.events)
+        empty += result.empty_count
+        outside += result.outside_count
+        first += len(batch)
+        weights.clear()
     events.sort(key=lambda event: event.offset_s)
     return CommentReport(events, empty, outside)
 
 
 def _normalize_batch(
-    rows: list[tuple[object, object, object, object]], first: int, duration_s: float, offset_s: float
+    rows: list[_Row], first: int, duration_s: float, offset_s: float, weights: _Weights | None = None
 ) -> CommentReport:
-    normalized = normalize_comment_rows(rows, duration_s, offset_s)
-    if normalized is None:
-        return _normalize_rows(rows, first, duration_s, offset_s)
-    accepted, empty, outside, pending = normalized
+    if weights:
+        indexed = normalize_comment_indexed(rows, duration_s, offset_s)
+        if indexed is None:
+            return _normalize_rows(rows, first, duration_s, offset_s, weights)
+        accepted, empty, outside, pending, indices = indexed
+        ready = [
+            CommentEvent(*event, *weights.get(first + i, (DanmakuType.DANMAKU, 1.0)))
+            for event, i in zip(accepted, indices, strict=True)
+        ]
+    else:
+        normalized = normalize_comment_rows(rows, duration_s, offset_s)
+        if normalized is None:
+            return _normalize_rows(rows, first, duration_s, offset_s)
+        accepted, empty, outside, pending = normalized
+        ready = [CommentEvent(*event) for event in accepted]
+    if not pending:
+        return CommentReport(ready, empty, outside)
     events: list[CommentEvent] = []
     previous = 0
     for index, position in pending:
-        events.extend(CommentEvent(*event) for event in accepted[previous:position])
+        events.extend(ready[previous:position])
         previous = position
-        single = _normalize_rows([rows[index]], first + index, duration_s, offset_s)
+        single = _normalize_rows([rows[index]], first + index, duration_s, offset_s, weights)
         events.extend(single.events)
         empty += single.empty_count
         outside += single.outside_count
-    events.extend(CommentEvent(*event) for event in accepted[previous:])
+    events.extend(ready[previous:])
     return CommentReport(events, empty, outside)
 
 
 def _normalize_rows(
-    rows: list[tuple[object, object, object, object]], first: int, duration_s: float, offset_s: float
+    rows: list[_Row], first: int, duration_s: float, offset_s: float, weights: _Weights | None = None
 ) -> CommentReport:
     events: list[CommentEvent] = []
     empty = outside = 0
@@ -291,5 +301,6 @@ def _normalize_rows(
         elif point < 0 or point >= duration_s:
             outside += 1
         else:
-            events.append(CommentEvent(point, content, user.strip() or None if user else None))
+            weight = weights.get(index - 1, (DanmakuType.DANMAKU, 1.0)) if weights else (DanmakuType.DANMAKU, 1.0)
+            events.append(CommentEvent(point, content, user.strip() or None if user else None, *weight))
     return CommentReport(events, empty, outside)

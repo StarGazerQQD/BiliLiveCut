@@ -23,6 +23,7 @@ import re
 from collections import Counter
 
 from loguru import logger
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import func
 from sqlmodel import select
 
@@ -179,7 +180,24 @@ def _extract_keywords(text: str, max_keywords: int = 8) -> list[str]:
     # 取频率 > 平均的词作为关键词。
     avg = total / len(counter) if counter else 0
     keywords = [k for k, v in counter.most_common(max_keywords * 2) if v > avg]
-    return keywords[:max_keywords]
+    return keywords[:max_keywords] or [key for key, _ in counter.most_common(max_keywords)]
+
+
+def _topic_terms(raw: str | None, text: str) -> list[str]:
+    """兼容缺少关键词的旧事件候选，不回写历史评分。"""
+    try:
+        features = json.loads(raw or "{}")
+    except (ValueError, RecursionError):
+        features = {}
+    if not isinstance(features, dict):
+        features = {}
+    hits = features.get("keyword_hits")
+    if isinstance(hits, list) and (terms := [t for t in hits if isinstance(t, str) and t.strip()]):
+        return terms
+    event = features.get("event")
+    entities = event.get("entities") if isinstance(event, dict) else None
+    names = [t for t in entities if isinstance(t, str) and t.strip()] if isinstance(entities, list) else []
+    return list(dict.fromkeys([*names, *_extract_keywords(text)]))
 
 
 def cluster_candidates(session_id: int) -> list[dict[str, object]]:
@@ -229,18 +247,12 @@ def cluster_candidates(session_id: int) -> list[dict[str, object]]:
     # 收集候选数据。
     items: list[dict] = []
     for c, event, asr_text in candidates:
-        features = {}
-        if c.features_json:
-            try:
-                features = json.loads(c.features_json)
-            except json.JSONDecodeError:
-                pass
         items.append(
             {
                 "id": event.id,
                 "candidate_id": c.id,
                 "asr_text": asr_text,
-                "keywords": features.get("keyword_hits", []),
+                "keywords": _topic_terms(c.features_json, asr_text),
                 "score": c.highlight_score,
                 "start_ts": c.start_ts.isoformat() if c.start_ts else None,
             }
@@ -324,6 +336,20 @@ def cluster_candidates(session_id: int) -> list[dict[str, object]]:
     return topics_created
 
 
+_stored_terms = TypeAdapter(list[str])
+
+
+def _stored_keywords(topic: Topic) -> list[str]:
+    """隔离旧版写入的无效关键词，保留原记录供用户修正。"""
+    if not topic.keywords_json:
+        return []
+    try:
+        return _stored_terms.validate_json(topic.keywords_json, strict=True)
+    except ValidationError:
+        logger.warning("主题关键词格式无效，等待重新编辑 topic_id={}", topic.id)
+        return []
+
+
 def list_topics(session_id: int | None = None) -> list[dict]:
     """获取主题列表。
 
@@ -348,7 +374,7 @@ def list_topics(session_id: int | None = None) -> list[dict]:
                 "session_id": t.session_id,
                 "title": t.title,
                 "summary": t.summary,
-                "keywords": json.loads(t.keywords_json) if t.keywords_json else [],
+                "keywords": _stored_keywords(t),
                 "entities": json.loads(t.entities_json) if t.entities_json else [],
                 "confidence": t.confidence,
                 "status": t.status,
@@ -377,7 +403,7 @@ def get_topic(topic_id: int) -> dict | None:
         "session_id": t.session_id,
         "title": t.title,
         "summary": t.summary,
-        "keywords": json.loads(t.keywords_json) if t.keywords_json else [],
+        "keywords": _stored_keywords(t),
         "entities": json.loads(t.entities_json) if t.entities_json else [],
         "confidence": t.confidence,
         "status": t.status,

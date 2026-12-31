@@ -17,7 +17,6 @@ from app.analysis.editorial_contracts import TimeRange
 from app.analysis.editorial_evidence import hotspot_source_segment
 from app.analysis.editorial_review import (
     EditorialReviewDraft,
-    editorial_auto_approvable,
     editorial_candidate,
     review_final_bounds,
     semantic_review_policy,
@@ -37,13 +36,17 @@ from app.analysis.event_enricher import (
     enrichment_matches_source,
     enrichment_source_is_current,
 )
-from app.analysis.event_rule_features import event_rule_features, event_wide_score, normalized_score
+from app.analysis.event_rule_features import event_rule_features, event_wide_score, normalized_score, window_terms
 from app.analysis.highlight import candidate_time_bounds
+from app.analysis.keywords import match_keywords
+from app.analysis.room_config import room_highlight_keywords
 from app.analysis.scoring_config import get_scoring_config
 from app.analysis.timeline import datetime_epoch
 from app.analysis.transcription.quality import assess_transcript_quality, transcript_quality_payload
+from app.core.cancellation import OperationCancelledError
 from app.core.config import settings
 from app.core.paths import resolve_storage_path
+from app.core.process_control import ProcessCancelledError
 from app.db.entities import (
     CandidateStatus,
     HotspotEvent,
@@ -280,6 +283,8 @@ def compute_hotspot_clip_draft(
             from app.analysis.audio import analyze_audio
 
             silences = list(analyze_audio(str(resolve_storage_path(context.segment.file_path))).silences)
+        except (OperationCancelledError, ProcessCancelledError):
+            raise
         except (OSError, RuntimeError, ValueError) as exc:
             logger.info(
                 "event_clip_silence_snap_unavailable: event_id={} segment_id={} error={}",
@@ -347,13 +352,6 @@ def compute_hotspot_clip_draft(
             max_duration_s=cfg.max_duration_s,
             load_clip_input=load_fixed_clip_input,
         )
-    initial_status = CandidateStatus.PENDING
-    if (
-        context.auto_approve
-        and clip_score >= context.auto_approve_threshold
-        and editorial_auto_approvable(review_metadata)
-    ):
-        initial_status = CandidateStatus.APPROVED
     reason = _clip_reason(context, components, clip_score, decision)
     if execution is not None:
         reason = (
@@ -394,7 +392,7 @@ def compute_hotspot_clip_draft(
         dedup_hash=hashlib.sha256(f"hotspot-event-candidate-v1:{context.event_key}".encode()).hexdigest(),
         features_json=json.dumps(features, ensure_ascii=False, allow_nan=False, separators=(",", ":")),
         asr_text=context.asr_text,
-        initial_status=initial_status,
+        initial_status=CandidateStatus.PENDING,
         bundle_fingerprint=context.bundle_fingerprint,
         input_fingerprint=context.input_fingerprint,
     )
@@ -494,12 +492,11 @@ class _EventContext:
     evidence_coverage: float
     threshold: float
     review_threshold: float
-    auto_approve: bool
-    auto_approve_threshold: float
     title: str | None
     summary: str | None
     category: str | None
     entities: tuple[str, ...]
+    room_keywords: tuple[str, ...]
     enrichment_source: str | None
     evidence_ids: tuple[str, ...]
     asr_text: str | None
@@ -633,8 +630,10 @@ def _load_event_context(
                 "duration_s": item.duration_s,
             }
         )
+    room_keywords = room_highlight_keywords(room)
     fingerprint_payload = {
         "version": EVENT_CLIP_SCORER_VERSION,
+        "topic_keywords": [*settings.highlight_keywords, *room_keywords],
         "editorial_policy": semantic_review_policy(),
         "editorial_fingerprint": (
             review_execution.get("input_fingerprint") if isinstance(review_execution, Mapping) else None
@@ -696,12 +695,11 @@ def _load_event_context(
         evidence_coverage=_clamp(float(event.evidence_coverage)),
         threshold=threshold,
         review_threshold=review_threshold,
-        auto_approve=bool(room.auto_approve) if room is not None else False,
-        auto_approve_threshold=auto_threshold,
         title=title,
         summary=summary,
         category=category,
         entities=entities,
+        room_keywords=room_keywords,
         enrichment_source=enrichment_source,
         evidence_ids=evidence_ids,
         asr_text=event.transcript_text,
@@ -818,8 +816,15 @@ def _candidate_features(
     end_ts: datetime,
     config: ClipScorerConfig,
 ) -> dict[str, object]:
+    trends, text = window_terms(context.evidence_json, start_ts, end_ts)
+    if datetime_epoch(start_ts) <= datetime_epoch(context.event_start) and datetime_epoch(end_ts) >= datetime_epoch(
+        context.event_end
+    ):
+        text = context.asr_text or text
+    _, hits = match_keywords(text, context.room_keywords)
     return {
         "hotspot_event_id": context.event_id,
+        "keyword_hits": list(dict.fromkeys([*hits, *trends, *context.entities])),
         "hotspot_event_key": context.event_key,
         "event_version": context.event_lifecycle_version,
         "clip_scorer_version": EVENT_CLIP_SCORER_VERSION,

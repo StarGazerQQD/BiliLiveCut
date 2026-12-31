@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Iterable
 from typing import Literal, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -12,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.core.config import settings
+from app.db.batches import settings_by_key
 from app.db.entities import AppSetting, LiveRoom
 from app.db.import_records import next_room_id
 from app.db.session import get_session
@@ -91,7 +93,11 @@ def room_source(room: LiveRoom, db: Session | None = None) -> SourceRoom:
     if db is None:
         with get_session() as connection:
             return room_source(room, connection)
-    row = db.get(AppSetting, f"source_room:{room.id}")
+    binding = _room_binding(room, db.get(AppSetting, f"source_room:{room.id}"))
+    return _verified_room(binding, db.get(AppSetting, _identity_key(binding.room)))
+
+
+def _room_binding(room: LiveRoom, row: AppSetting | None) -> SourceBinding:
     if row is None:
         raise SourceInvalidInput("来源身份缺少反向索引，请使用当前版本重新初始化或从本版本备份恢复")
     binding = _binding(row)
@@ -99,10 +105,33 @@ def room_source(room: LiveRoom, db: Session | None = None) -> SourceRoom:
         raise SourceInvalidInput("来源身份与房间关联不一致")
     if room.platform == "bilibili" and binding.room.source_id != str(room.room_id):
         raise SourceInvalidInput("Bilibili 房号与来源身份不一致")
-    index = db.get(AppSetting, _identity_key(binding.room))
+    return binding
+
+
+def _verified_room(binding: SourceBinding, index: AppSetting | None) -> SourceRoom:
     if index is None or _binding(index) != binding:
         raise SourceInvalidInput("来源身份索引不一致，请从备份恢复")
     return binding.room
+
+
+def source_ids_for_rooms(db: Session, rooms: Iterable[LiveRoom]) -> dict[int, str | None]:
+    """批量核对双向来源索引，历史房间身份不完整时保留未知状态。"""
+    selected = {room.id: room for room in rooms if room.id is not None and room.platform != "local"}
+    reverse = settings_by_key(db, (f"source_room:{rid}" for rid in selected))
+    bindings: dict[int, SourceBinding] = {}
+    result: dict[int, str | None] = {}
+    for rid, room in selected.items():
+        try:
+            bindings[rid] = _room_binding(room, reverse.get(f"source_room:{rid}"))
+        except SourceError:
+            result[rid] = None
+    indexes = settings_by_key(db, (_identity_key(b.room) for b in bindings.values()))
+    for rid, binding in bindings.items():
+        try:
+            result[rid] = _verified_room(binding, indexes.get(_identity_key(binding.room))).source_id
+        except SourceError:
+            result[rid] = None
+    return result
 
 
 def _register(source: SourceRoom, snapshot: RoomSnapshot, authorized: bool) -> LiveRoom:

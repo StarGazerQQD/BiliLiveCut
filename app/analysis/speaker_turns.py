@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import json
 import math
+from bisect import bisect_right
+from operator import itemgetter
 from typing import TypedDict
 
+_TURN_END = itemgetter("end")
 LABELS = {"host": "主播", "game_audio": "游戏配音", **{f"guest_{n}": f"说话人{n}" for n in range(1, 9)}}
 
 
@@ -58,7 +61,10 @@ def speaker_at(turns: list[Turn], start: float, end: float) -> str | None:
         return None
     role = None
     covered = 0.0
-    for turn in turns:
+    # clip_turns 已排除重叠，结束时间严格递增。排除恰好在词首结束的区间。
+    first = bisect_right(turns, start, key=_TURN_END)
+    for index in range(first, len(turns)):
+        turn = turns[index]
         if turn["start"] >= end:
             break
         overlap = min(turn["end"], end) - max(turn["start"], start)

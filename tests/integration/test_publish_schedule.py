@@ -256,14 +256,18 @@ async def _scheduled_plugins(
     monkeypatch: MonkeyPatch,
     *,
     unknown: str = "",
-    rejected: str = "",
+    rejected: str | tuple[str, ...] = "",
+    names: tuple[str, ...] = ("douyin", "youtube_shorts"),
+    transient: bool = False,
+    lookup_failed: bool = False,
     sent: bool = False,
     receipt: str | None = None,
 ) -> AsyncIterator[tuple[datetime, list[int]]]:
     root = tmp_path / "plugins"
     host = manager.PluginManager(root)
     monkeypatch.setattr(manager, "plugin_manager", host)
-    for name in ("douyin", "youtube_shorts"):
+    failures = (rejected,) if isinstance(rejected, str) else rejected
+    for name in names:
         folder = root / name
         folder.mkdir(parents=True)
         (folder / "plugin.json").write_text(
@@ -285,25 +289,151 @@ from app.publishing.uploader import Uploader, UploadResult
 class Plugin(BasePlugin, Uploader):
     name = '{name}'
     def upload(self, clip):
-        if self.name == {rejected!r}:
+        if {lookup_failed!r}:
+            raise RuntimeError('read timeout; receipt lookup: connection refused')
+        if {transient!r} and not getattr(self, 'retried', False):
+            self.retried = True
+            return UploadResult(False, 'failed_retryable', None, '连接尚未建立', {sent!r})
+        if self.name in {failures!r}:
             return UploadResult(False, 'failed_permanent', {receipt!r}, '平台拒绝投稿', {sent!r})
         if self.name=={unknown!r}:
-            return UploadResult(False,'remote_result_unknown',request_may_have_been_sent=True)
-        return UploadResult(True, 'success', self.name + str(clip['id']))
+            return UploadResult(False,'remote_result_unknown',remote_id={receipt!r},request_may_have_been_sent=True)
+        return UploadResult(True, 'success', ' ' + self.name + str(clip['id']) + ' ')
 """,
             encoding="utf-8",
         )
     await host.start()
     try:
-        for name in ("douyin", "youtube_shorts"):
+        for name in names:
             await host.set_enabled(name, True)
         due = datetime.now(UTC) + timedelta(hours=1)
-        request = scheduler.PublishPlan(clips=[cid], targets=["douyin", "youtube_shorts"], times=[due], confirm=True)
+        request = scheduler.PublishPlan(clips=[cid], targets=list(names), times=[due], confirm=True)
         ids = await asyncio.to_thread(scheduler.schedule, request, "admin")
         monkeypatch.setattr(scheduler, "utcnow", lambda: due + timedelta(seconds=1))
         yield due, ids
     finally:
         await host.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["retry", "expired", "uncertain", "receipt", "lookup_failed"])
+async def test_scheduled_network_wait_is_bounded_by_original_slot(
+    temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch, case: str
+) -> None:
+    from app.pipeline.workers.publish import prepare_upload_attempt
+
+    cid = await asyncio.to_thread(_clip, pcm_wav, monkeypatch)
+    async with _scheduled_plugins(
+        cid,
+        tmp_path,
+        monkeypatch,
+        names=("douyin",),
+        transient=case != "receipt",
+        lookup_failed=case == "lookup_failed",
+        sent=case == "uncertain",
+        unknown="douyin" if case == "receipt" else "",
+        receipt=" remote-1 ",
+    ) as (due, ids):
+        tid = ids[0]
+        await asyncio.to_thread(scheduler.dispatch_due, tid)
+        assert scheduler.next_due() is None
+        with get_session() as db:
+            pending = db.get_one(UploadTask, tid)
+            if case in {"uncertain", "receipt", "lookup_failed"}:
+                assert pending.status == "reconciliation_required"
+                assert pending.remote_id == ("remote-1" if case == "receipt" else None)
+                monkeypatch.setattr(scheduler, "utcnow", lambda: due + timedelta(minutes=1))
+                assert scheduler.next_due() is None
+                return
+            assert pending.status == "scheduled" and not pending.claimed_by
+            assert db.exec(select(UploadAttempt.status)).one() == "failed_retryable"
+        assert not (await asyncio.to_thread(prepare_upload_attempt, tid, "scheduled-second", scheduled=True)).get(
+            "ready"
+        )
+        await asyncio.to_thread(scheduler.dispatch_due, tid)
+        monkeypatch.setattr(scheduler, "utcnow", lambda: due + timedelta(seconds=900 if case == "expired" else 32))
+        assert scheduler.next_due() == tid
+        await asyncio.to_thread(scheduler.dispatch_due, tid)
+        with get_session() as db:
+            task = db.get_one(UploadTask, tid)
+            if case == "expired":
+                assert task.status == "failed_permanent" and task.attempts == 1
+            else:
+                assert (task.status, task.remote_id, task.attempts) == ("success", f"douyin{cid}", 2)
+                assert db.exec(select(UploadAttempt.status).order_by(UploadAttempt.id)).all() == [
+                    "failed_retryable",
+                    "success",
+                ]
+
+
+@pytest.mark.asyncio
+async def test_plugin_receipt_replays_before_publish_commit(
+    temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    from app.pipeline.publish_recovery import recover_publish_results
+    from app.pipeline.workers.publish import execute_remote_upload, prepare_upload_attempt
+    from app.publishing import journal
+
+    monkeypatch.setattr(journal, "_JOURNAL_DIR", tmp_path / "journal")
+    cid = await asyncio.to_thread(_clip, pcm_wav, monkeypatch)
+    async with _scheduled_plugins(cid, tmp_path, monkeypatch) as (_, ids):
+        prepared = await asyncio.to_thread(prepare_upload_attempt, ids[0], "worker", scheduled=True)
+        with manager.plugin_manager.use_uploader("douyin", "1") as uploader:
+            result = await asyncio.to_thread(
+                execute_remote_upload, prepared["attempt_token"], scheduled_uploader=uploader
+            )
+        assert result["outcome"] == "success"
+        assert journal.read_pending_entries()[0]["platform"] == "douyin"
+        assert await asyncio.to_thread(recover_publish_results) == 1
+        assert journal.read_pending_entries() == []
+        with get_session() as db:
+            assert db.get_one(UploadTask, ids[0]).remote_id == f"douyin{cid}"
+            assert db.get_one(UploadTask, ids[1]).status == "scheduled"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("manual", [True, False])
+async def test_failed_slots_after_sibling_success(
+    temp_db: None, pcm_wav: Path, tmp_path: Path, monkeypatch: MonkeyPatch, manual: bool
+) -> None:
+    from app.web.routers.clips import confirm_manual_upload
+
+    cid = await asyncio.to_thread(_clip, pcm_wav, monkeypatch)
+    names = ("douyin", "youtube_shorts") if manual else ("douyin", "youtube_shorts", "kuaishou")
+    async with _scheduled_plugins(cid, tmp_path, monkeypatch, names=names, rejected=names[1:]) as (due, ids):
+        for tid in ids:
+            await asyncio.to_thread(scheduler.dispatch_due, tid)
+        with get_session() as db:
+            assert [db.get_one(UploadTask, tid).status for tid in ids] == ["success"] + ["failed_permanent"] * (
+                len(ids) - 1
+            )
+        if manual:
+            with pytest.raises(HTTPException) as conflict:
+                await asyncio.to_thread(confirm_manual_upload, cid, submission_id="manual-id")
+            assert conflict.value.status_code == 409
+            await asyncio.to_thread(confirm_manual_upload, cid, platform=names[1], submission_id="manual-id")
+        else:
+            for index, target in enumerate(names[1:], 1):
+                plan = scheduler.PublishPlan(
+                    clips=[cid], targets=[target], times=[due + timedelta(hours=index)], confirm=True
+                )
+                assert await asyncio.to_thread(scheduler.schedule, plan, "admin") == [ids[index]]
+                with pytest.raises(scheduler.ScheduleConflict):
+                    await asyncio.to_thread(scheduler.schedule, plan, "admin")
+        with get_session() as db:
+            assert db.get_one(UploadTask, ids[0]).remote_id == f"douyin{cid}"
+            assert (
+                db.exec(select(UploadAttempt.status).where(UploadAttempt.upload_task_id == ids[1])).one()
+                == "failed_permanent"
+            )
+            if manual:
+                task = db.get_one(UploadTask, ids[1])
+                assert (task.status, task.remote_id) == ("success", "manual-id")
+            else:
+                for index, tid in enumerate(ids[1:], 1):
+                    task = db.get_one(UploadTask, tid)
+                    assert task.status == "scheduled" and task.scheduled_at
+                    assert task.scheduled_at.replace(tzinfo=UTC) == due + timedelta(hours=index)
 
 
 @pytest.mark.asyncio

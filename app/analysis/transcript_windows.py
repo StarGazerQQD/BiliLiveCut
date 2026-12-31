@@ -97,6 +97,7 @@ def _sentence_replacements(
 
     incomplete = False
     protected: set[int] = set()
+    claimed_points: set[int] = set()
     replaced: set[int] = set()
     remaining: list[tuple[float, SentenceSpan]] = []
     previous_word_start = 0.0
@@ -105,7 +106,7 @@ def _sentence_replacements(
         sentence = sentences[first]
         left, right = sentence["start"], sentence["end"]
         own = index.timeline.overlap(left, right)
-        candidates = [i for i in own if i not in protected]
+        candidates = [i for i in own if i not in protected and i not in claimed_points]
         target = "".join(sentence["text"].split())
         last = first
         while candidates:
@@ -131,7 +132,9 @@ def _sentence_replacements(
             last += 1
             right = sentences[last]["end"]
             target += "".join(sentences[last]["text"].split())
-            candidates = [i for i in index.timeline.overlap(left, right) if i not in protected]
+            candidates = [
+                i for i in index.timeline.overlap(left, right) if i not in protected and i not in claimed_points
+            ]
         if candidates:
             protected.update(candidates)
             previous_word_start = max(index.words[i][1] for i in candidates)
@@ -145,11 +148,15 @@ def _sentence_replacements(
             incomplete = True
             # 部分截到缺词句时也排除残词。不能借用窗口外的整句补写。
             replaced.update(own)
-            boundary = sentence["end"]
-            points = index.timeline.contained_many([(boundary, boundary)])[0]
-            suffix = "".join(index.words[i][0] for i in points).strip()
-            if suffix and sentence["text"].rstrip().endswith(suffix):
-                replaced.update(points)
+        # 先确定端点归属，窗口即使从端点之后开始也不能把缺词句的标点交给下一句。
+        boundary = sentence["end"]
+        points = [i for i in index.timeline.contained_many([(boundary, boundary)])[0] if i not in protected]
+        suffix = "".join(index.words[i][0] for i in points).strip()
+        if suffix and sentence["text"].rstrip().endswith(suffix):
+            claimed_points.update(points)
+            replaced.update(points)
+            if start == boundary < end:
+                incomplete = True
         first += 1
     return remaining, replaced - protected, incomplete
 

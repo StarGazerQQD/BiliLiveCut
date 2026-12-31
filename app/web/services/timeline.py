@@ -11,6 +11,7 @@ from typing import Any
 from sqlmodel import Session, select
 
 from app.analysis.timeline import datetime_epoch
+from app.db.batches import settings_by_key
 from app.db.candidate_origin import is_chronicle_candidate
 from app.db.entities import (
     AppSetting,
@@ -76,9 +77,7 @@ def list_session_timelines(
         candidates, events_by_candidate, rejected_orphans = _timeline_candidates(db, session_ids)
         tasks = db.exec(select(SegmentTask).where(SegmentTask.session_id.in_(session_ids))).all()
         segments = db.exec(select(RawSegment).where(RawSegment.session_id.in_(session_ids))).all()
-        records = db.exec(
-            select(AppSetting).where(AppSetting.key.in_([f"editorial_segment:{segment.id}" for segment in segments]))
-        ).all()
+        records = settings_by_key(db, (f"editorial_segment:{segment.id}" for segment in segments)).values()
         pending_keys = [f"{_PENDING_REANALYSIS_PREFIX}{session_id}" for session_id in session_ids]
         pending_rows = db.exec(select(AppSetting).where(AppSetting.key.in_(pending_keys))).all()
         sources = source_identities_for_sessions(db, session_ids)
@@ -186,9 +185,7 @@ def get_session_timeline(
         candidates, event_by_candidate, rejected_orphans = _timeline_candidates(db, [session_id])
         tasks = db.exec(select(SegmentTask).where(SegmentTask.session_id == session_id)).all()
         segments = db.exec(select(RawSegment).where(RawSegment.session_id == session_id)).all()
-        records = db.exec(
-            select(AppSetting).where(AppSetting.key.in_([f"editorial_segment:{segment.id}" for segment in segments]))
-        ).all()
+        records = list(settings_by_key(db, (f"editorial_segment:{segment.id}" for segment in segments)).values())
         pending_reanalysis = db.get(AppSetting, f"{_PENDING_REANALYSIS_PREFIX}{session_id}") is not None
         source = source_identities_for_sessions(db, [session_id]).get(session_id, unknown_source_identity())
         media = session_maps(db, [session_id])[session_id]

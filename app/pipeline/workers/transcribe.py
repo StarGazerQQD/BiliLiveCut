@@ -28,8 +28,9 @@ from app.analysis.transcription.refinement import (
 )
 from app.analysis.transcription.timing import asr_timing, full_segment_timing, segment_clock_duration
 from app.analysis.transcription.vocabulary import Vocabulary, for_segment, remember_window
-from app.core.cancellation import check_cancellation, check_shutdown
+from app.core.cancellation import OperationCancelledError, check_cancellation, check_shutdown
 from app.core.config import settings
+from app.core.process_control import ProcessCancelledError
 from app.db.entities import (
     HotspotEvent,
     RawSegment,
@@ -142,7 +143,7 @@ def transcribe_compute(task_id: int, pipeline: ASRExecutor | None = None) -> dic
         pipeline.bind_vocabulary(vocabulary.fingerprint(), aliases=vocabulary.aliases)
         pipeline.speaker_room = vocabulary.speaker_room
     elif isinstance(pipeline, ASRPipeline):
-        pipeline = pipeline.with_aliases(vocabulary.aliases)
+        pipeline = pipeline.with_aliases(vocabulary.aliases, speaker_room=vocabulary.speaker_room)
     if task_event_first.get("asr_mode") == "hotspot":
         windows = task_event_first.get("attention_windows")
         return _transcribe_hotspot_attention(
@@ -335,7 +336,7 @@ def _transcribe_hotspot_attention(
                     "model_revision": result.model_revision,
                 }
             )
-        except (LeaseLostError, ASRShutdownError, ASRProcessExitError):
+        except (LeaseLostError, ASRShutdownError, ASRProcessExitError, OperationCancelledError, ProcessCancelledError):
             raise
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
             _logger.warning(

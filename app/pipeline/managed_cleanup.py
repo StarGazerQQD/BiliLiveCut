@@ -53,8 +53,10 @@ if TYPE_CHECKING:
     from app.pipeline.render_checkpoint import MediaFacts, RenderCheckpoint
 
 _PREVIEW = re.compile(r"(?:[0-9a-f]{16}_[0-9a-f]{16}\.mp4|[0-9a-f]{32}\.partial\.(?:mp4|jpg))")
-_EXPORT_TEMP = re.compile(r"\.(singing|chronicle)-(?:([0-9a-f]{32}-[1-9][0-9]*)-)?[a-z0-9_]{8}")
-_CHAPTER_FILE = re.compile(r"part(?:0|[1-9][0-9]*)\.(?:ass|txt|mkv)|parts\.ffconcat")
+_EXPORT_TEMP = re.compile(r"\.(singing|chronicle|collection)-(?:([0-9a-f]{32}-[1-9][0-9]*)-)?[a-z0-9_]{8}")
+_EXPORT_KINDS = {"singing_stream": "singing", "chronicle_render": "chronicle", "collection_render": "collection"}
+_COLLECTION_FILE = re.compile(r"result\.mp4")
+_CHAPTER_FILE = re.compile(r"part(?:0|[1-9][0-9]*)\.(?:ass|txt|mkv)|parts\.ffconcat|result\.mp4")
 _SONG_FILE = re.compile(r"[1-9][0-9]*\.(?:mp4|flac)|collection\.mp4|playlist\.txt")
 
 
@@ -170,7 +172,7 @@ def _clean_export_folder(
             contents = folder / "tracks"
             if children != [contents] or not _plain_directory(contents):
                 return 0
-    pattern = _CHAPTER_FILE if kind == "chronicle" else _SONG_FILE
+    pattern = {"chronicle": _CHAPTER_FILE, "collection": _COLLECTION_FILE}.get(kind, _SONG_FILE)
     files: dict[Path, stat_result] = {}
     for path in contents.iterdir():
         if not pattern.fullmatch(path.name) or (allowed is not None and path.name not in allowed):
@@ -281,7 +283,7 @@ def cleanup_export_files(maintenance: JobContext | None) -> int:
     retried: dict[tuple[str, str, str, int], tuple[int, str]] = {}
 
     def add_window(window: ExportWindow, *, latest: str) -> None:
-        kind = "singing" if window.job_type == "singing_stream" else "chronicle"
+        kind = _EXPORT_KINDS[window.job_type]
         created = datetime.fromisoformat(window.created_at)
         start = datetime.fromisoformat(window.started_at)
         confirmed = datetime.fromisoformat(window.confirmed_until)
@@ -294,11 +296,12 @@ def cleanup_export_files(maintenance: JobContext | None) -> int:
         label = f"{window.job_id}-{window.attempt}"
         windows.setdefault((window.session_id, kind, label), []).append((start.timestamp(), end.timestamp()))
         # 旧版目录无代次编号，只能使用最后一次可确认的执行时间。
-        windows.setdefault((window.session_id, kind, None), []).append((start.timestamp(), confirmed.timestamp()))
+        if kind != "collection":
+            windows.setdefault((window.session_id, kind, None), []).append((start.timestamp(), confirmed.timestamp()))
 
     def remember(job: JobData) -> None:
         sid = job["payload"].get("session_id")
-        if job["type"] in {"singing_stream", "chronicle_render"} and job["attempt"] > 1 and type(sid) is int:
+        if job["type"] in _EXPORT_KINDS and job["attempt"] > 1 and type(sid) is int:
             retried[job["id"], job["type"], job["created_at"], sid] = job["attempt"], job["updated_at"]
         if window := ExportWindow.from_job(job):
             add_window(window, latest=job["updated_at"])

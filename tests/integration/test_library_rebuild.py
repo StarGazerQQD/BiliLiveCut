@@ -442,6 +442,12 @@ def test_knowledge_from_two_snapshots_finds_pinned_revision_without_adopting_pri
         engine.dispose()
 
 
+def _assert_clips_origin(db: sqlite3.Connection, storage: Path) -> None:
+    (row,) = db.execute("SELECT value FROM app_settings WHERE key GLOB ?", (LOCATION_PREFIX + "*",)).fetchall()
+    layout = RecordingStorage.model_validate_json(row[0])
+    assert layout.source_clips == str(storage / "clips")
+
+
 def test_files_only_cli_preserves_archive_and_uses_manifest_timing(tmp_path: Path) -> None:
     storage = tmp_path / "original"
     directory = storage / "raw" / "session_7"
@@ -457,6 +463,7 @@ def test_files_only_cli_preserves_archive_and_uses_manifest_timing(tmp_path: Pat
     result = CliRunner().invoke(app, ["storage-rebuild", "--files", str(storage), "--output", str(tmp_path / "new")])
     assert result.exit_code == 0, result.output
     with closing(sqlite3.connect(tmp_path / "new" / "blc.db")) as db:
+        _assert_clips_origin(db, storage)
         assert db.execute("SELECT file_path,duration_s FROM raw_segments").fetchone() == (
             str(directory / "part.ts"),
             3.5,
@@ -571,6 +578,7 @@ async def test_web_job_rebuilds_detached_import_through_settings(temp_db: None, 
                     job = (await http.get(f"/api/jobs/{job['id']}")).json()
             assert job["status"] == "succeeded", job.get("error")
             with closing(sqlite3.connect(job["result"]["database"])) as db:
+                _assert_clips_origin(db, storage)
                 assert db.execute("SELECT file_path FROM raw_segments").fetchone() == (str(media),)
         finally:
             await web_job_manager.stop()

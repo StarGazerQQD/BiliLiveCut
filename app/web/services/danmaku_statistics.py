@@ -78,6 +78,14 @@ def _metadata_query(source: Subquery) -> Select[tuple[int, str | None, str | Non
     )
 
 
+def evidence_for_sessions(db: Session, source: Subquery) -> dict[int, dict[str, object]]:
+    """按当前场次子查询批量读取弹幕覆盖证据与本地导入标记。"""
+    return {
+        sid: danmaku_view_from_metadata(sid, evidence_value=value, is_local=platform == "local", local_value=local)
+        for sid, platform, value, local in db.execute(_metadata_query(source))
+    }
+
+
 def _available_in_scope(db: Session, source: Subquery) -> bool:
     # 全局可用性仍覆盖未显示的旧场次；同一查询流式读取，不借用逐场连接。
     rows = db.execute(_metadata_query(source)).yield_per(128)
@@ -141,9 +149,6 @@ def danmaku_page(db: Session, *, session_id: int | None, limit: int, offset: int
         db.scalars(select(source.c.session_id).order_by(source.c.session_id.desc()).offset(offset).limit(limit))
     )
     selected = select(source.c.session_id).where(source.c.session_id.in_(ids)).subquery()
-    evidence = {
-        sid: danmaku_view_from_metadata(sid, evidence_value=value, is_local=platform == "local", local_value=local)
-        for sid, platform, value, local in db.execute(_metadata_query(selected))
-    }
+    evidence = evidence_for_sessions(db, selected)
     available = any(item["available"] for item in evidence.values()) or _available_in_scope(db, source)
     return DanmakuPage(ids, total_sessions, total_comments, available, _page_counts(db, ids), evidence)

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -13,7 +12,7 @@ from sqlmodel import Session, select
 from app.analysis.editorial_samples import split_for
 from app.clipping._editor_formats import MediaInfo, inspect_media
 from app.clipping.core import _checked_render, _escape_filter_value, _font_option, _resolve_font, probe_concat_media
-from app.clipping.drafts import publication, register_variant, version_fingerprint
+from app.clipping.drafts import register_variant, staged_export, version_fingerprint
 from app.clipping.narrative import (
     FPS,
     CutRange,
@@ -142,7 +141,7 @@ def _piece(
     offset = p.source_in if source.transport_stream else 0
     font = _font_option("Noto Sans SC")
     vf = [
-        f"setpts=PTS-STARTPTS,fps={FPS},trim=start_frame={offset}:end_frame={offset + frames},setpts=PTS-STARTPTS",
+        f"fps={FPS}:start_time=0,trim=start_frame={offset}:end_frame={offset + frames},setpts=PTS-STARTPTS",
         f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1",
         f"drawtext={font}:text={day}:fontsize={max(10, height // 28)}:"
         "fontcolor=white:x=w-tw-8:y=8:box=1:boxcolor=black@0.6",
@@ -231,48 +230,45 @@ def _encode(
 ) -> tuple[float, int, int]:
     first = sources[view.pieces[0].segment_id]
     width, height = first.width + first.width % 2, first.height + first.height % 2
-    with tempfile.TemporaryDirectory(prefix=f".chronicle-{ctx.token.export_id}-", dir=output.parent) as work:
-        root = Path(work)
-        entries = []
-        previous = None
-        for i, piece in enumerate(view.pieces):
-            ctx.report(5 + 80 * i // len(view.pieces), f"渲染编年史片段 {i + 1}/{len(view.pieces)}")
-            part = root / f"part{i}.mkv"
-            card = CHAPTER_CARD_SECONDS if previous != piece.item else 0
-            previous = piece.item
-            _piece(ctx, view, piece, sources[piece.segment_id], part, width, height, card, style)
-            entries.extend(
-                [f"file {part.name}", f"duration {(piece.sequence_out - piece.sequence_in) / FPS + card:.9f}"]
-            )
-        ctx.report(86, "拼接编年史并核验时长")
-        listing = root / "parts.ffconcat"
-        listing.write_text("\n".join(entries) + "\n", encoding="ascii", newline="\n")
-        _run(
-            ctx,
-            [
-                "-protocol_whitelist",
-                "file",
-                "-f",
-                "concat",
-                "-safe",
-                "1",
-                "-i",
-                str(listing),
-                "-map",
-                "0:v:0",
-                "-map",
-                "0:a:0",
-                "-c:v",
-                "copy",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "192k",
-                "-movflags",
-                "+faststart",
-                str(output),
-            ],
-        )
+    root = output.parent
+    entries = []
+    previous = None
+    for i, piece in enumerate(view.pieces):
+        ctx.report(5 + 80 * i // len(view.pieces), f"渲染编年史片段 {i + 1}/{len(view.pieces)}")
+        part = root / f"part{i}.mkv"
+        card = CHAPTER_CARD_SECONDS if previous != piece.item else 0
+        previous = piece.item
+        _piece(ctx, view, piece, sources[piece.segment_id], part, width, height, card, style)
+        entries.extend([f"file {part.name}", f"duration {(piece.sequence_out - piece.sequence_in) / FPS + card:.9f}"])
+    ctx.report(86, "拼接编年史并核验时长")
+    listing = root / "parts.ffconcat"
+    listing.write_text("\n".join(entries) + "\n", encoding="ascii", newline="\n")
+    _run(
+        ctx,
+        [
+            "-protocol_whitelist",
+            "file",
+            "-f",
+            "concat",
+            "-safe",
+            "1",
+            "-i",
+            str(listing),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-movflags",
+            "+faststart",
+            str(output),
+        ],
+    )
     expected = view.frames / FPS + CHAPTER_CARD_SECONDS * len(view.draft.ranges)
     duration, w, h = _checked_render(output, expected)
     if abs(duration - expected) > 0.1 or not probe_concat_media(str(output), ctx.cancelled)[3]:
@@ -365,11 +361,11 @@ def render_chronicle(ctx: JobContext, payload: dict[str, JsonValue]) -> dict[str
     media = inspect_media(view, paths)
     root = session_clips_dir(sid)
     output = root / f"chronicle_{uuid4().hex}.mp4"
-    with publication((output,)):
-        info = _encode(ctx, view, media, output, style)
+    with staged_export(output, f".chronicle-{ctx.token.export_id}-") as (staged, publish):
+        info = _encode(ctx, view, media, staged, style)
         ctx.report(95, "检查成片并登记审核版本")
         digest = hashlib.sha256()
-        with output.open("rb") as stream:
+        with staged.open("rb") as stream:
             while data := stream.read(1024 * 1024):
                 ctx.check_cancelled()
                 digest.update(data)
@@ -379,4 +375,6 @@ def render_chronicle(ctx: JobContext, payload: dict[str, JsonValue]) -> dict[str
             ctx.check_cancelled()
             result = _save(db, ctx, sid, view, output, digest.hexdigest(), info)
             ctx.complete(db, result)
+            ctx.check_cancelled()
+            publish()
     return result

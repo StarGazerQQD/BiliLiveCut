@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from sqlmodel import select
+from sqlmodel import Session, select
 
 from app.core.paths import resolve_storage_path, session_raw_dir
 from app.db.entities import AppSetting, LiveRoom, RawSegment, RecordingSchedule, RecordingSession
@@ -154,6 +154,27 @@ async def test_settlement_requires_last_writer_exit_and_preserves_only_adopted_m
         assert {row.key: row.value for row in db.exec(select(AppSetting)).all()} == requests
         assert len(db.exec(select(RawSegment)).all()) == 2
     assert damaged.is_file()
+
+
+async def test_pending_winner_survives_rollback_and_clears_after_settlement(runtime: RuntimeSource) -> None:
+    _, session_id, _, writer = await seed_execution()
+    prefix = "part000_0123456789ab_"
+    path = resolve_storage_path(writer.identity.path)
+    with writer, pytest.raises(OSError, match="写入中断"), writer.staging_winner(prefix):
+        raise OSError("写入中断")
+
+    def interrupted(db: Session, sid: int) -> None:
+        rooms.finalize_recording_requests(db, sid)
+        raise OSError("提交中断")
+
+    with pytest.raises(OSError, match="提交中断"):
+        recover_pending_recordings(interrupted)
+    assert path.read_bytes() == prefix.encode("ascii")
+    assert recover_pending_recordings(rooms.finalize_recording_requests) == [session_id]
+    assert path.stat().st_size == 0
+    with get_session() as db:
+        execution = intents.load_execution(db, session_id)
+        assert execution.settled and [attempt.prefix for attempt in execution.attempts] == [prefix]
 
 
 async def test_settlement_probes_only_unregistered_tail(

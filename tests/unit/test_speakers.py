@@ -80,6 +80,26 @@ def test_concurrent_loading_shares_one_onnx_session_and_wait_is_cancellable(monk
         speakers._engine.cache_clear()
 
 
+def test_speaker_lookup_preserves_half_coverage_gaps_and_touching_boundaries() -> None:
+    turns = clip_turns(
+        [
+            {"start": 0, "end": 1, "speaker": "host"},
+            {"start": 1, "end": 2, "speaker": "guest_1"},
+            {"start": 4, "end": 5, "speaker": "guest_1"},
+        ],
+        0,
+        5,
+    )
+    assert speaker_at(turns, 4, 5) == "guest_1"
+    assert speaker_at(turns, 1, 5) == "guest_1"
+    assert speaker_at(turns, 1, 3.01) is None
+    assert speaker_at(turns, 0, 1) == "host"
+    assert speaker_at(turns, 0, 1.01) is None
+    assert speaker_at(turns, 2, 4) is None
+    assert speaker_at(turns, 5, 6) is None
+    assert speaker_at([], 0, 1) is None
+
+
 def test_ambiguous_profiles_and_bounded_anonymous_clusters() -> None:
     voice = {"0": 1.0}
     assert SpeakerClusters([("host", voice), ("game_audio", voice)]).identify(voice) is None
@@ -91,6 +111,40 @@ def test_ambiguous_profiles_and_bounded_anonymous_clusters() -> None:
         assert groups.identify({str(n + 1): 1.0}) == f"guest_{n}"
     assert groups.identify({"2": 2.0}) == "guest_1"
     assert groups.identify({"99": 1.0}) is None
+
+
+def test_dense_profiles_preserve_role_maximum_thresholds_and_guest_snapshot() -> None:
+    basis = np.eye(192, dtype=np.float32)
+    groups = SpeakerClusters([("host", basis[0]), ("host", basis[1]), ("game_audio", basis[2])])
+    assert groups.identify(basis[1]) == "host"
+    assert groups.identify(basis[1] + basis[0]) == "host"
+    assert groups.identify(basis[1] + basis[2]) is None
+    for score, expected in ((0.550001, "host"), (0.549999, None), (0.380001, None), (0.379999, "guest_1")):
+        sample = basis[0] * score + basis[3] * np.sqrt(1 - score**2)
+        assert groups.identify(sample.astype(np.float32)) == expected
+    guest = basis[4].copy()
+    assert groups.identify(guest) == "guest_2"
+    guest[:] = 0
+    assert groups.identify(basis[4]) == "guest_2"
+    for invalid in (basis[0, 1:], basis[0:1], np.full(192, np.nan, dtype=np.float32)):
+        with pytest.raises(ValueError, match="声纹"):
+            groups.identify(invalid)
+
+
+def test_in_process_vocabulary_keeps_room_profiles_isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.analysis.transcription.pipeline import ASRPipeline
+
+    monkeypatch.setenv("BLC_MODELS_DIR", str(tmp_path))
+    base = ASRPipeline()
+    host = base.with_aliases({}, speaker_room=18)
+    game = base.with_aliases({}, speaker_room=19)
+    for room, role in ((18, "host"), (19, "game_audio")):
+        folder = tmp_path / "speaker_profiles" / f"bilibili-{room}" / role
+        folder.mkdir(parents=True)
+        (folder / "a.wav").touch()
+    assert [role for role, _ in speakers._references(host.speaker_room)] == ["host"]
+    assert [role for role, _ in speakers._references(game.speaker_room)] == ["game_audio"]
+    assert base.speaker_room is None and not speakers._references(base.speaker_room)
 
 
 def test_speaker_assets_missing_and_room_scoped_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

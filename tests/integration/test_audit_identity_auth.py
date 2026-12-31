@@ -209,6 +209,16 @@ async def test_asr_monitor_responses_and_traceable_errors(temp_db: None, monkeyp
                 assert "private-monitor-failure" not in error.text
 
 
+@pytest.mark.parametrize("features", [{"event": {"entities": ["比赛"]}}, {"keyword_hits": []}])
+def test_historical_event_clusters_without_stored_keywords(topic_media: Path, features: dict[str, object]) -> None:
+    from app.analysis.topic_cluster import cluster_candidates
+
+    with get_session() as db:
+        for cid in (1001, 1002):
+            db.get_one(HighlightCandidate, cid).features_json = json.dumps(features)
+    assert len(cluster_candidates(1)) == 1
+
+
 def test_topic_cluster_links_real_event_ids(topic_media: Path) -> None:
     from app.analysis.topic_cluster import cluster_candidates
 
@@ -219,6 +229,33 @@ def test_topic_cluster_links_real_event_ids(topic_media: Path) -> None:
         links = db.exec(select(HighlightTopic).where(HighlightTopic.topic_id == created[0]["id"])).all()
         assert {link.event_id for link in links} == {707, 708}
         assert len(links) == 2
+
+
+async def test_topic_keyword_contract_and_repair_of_legacy_rows(topic_media: Path) -> None:
+    from app.web import main
+
+    with get_session() as db:
+        db.get_one(Topic, 1).keywords_json = "歌回, 杂谈"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://127.0.0.1") as client:
+        path = "/api/topics/1"
+        for invalid in (
+            {"keywords_json": "invalid"},
+            {"keywords_json": "[1]"},
+            {"keywords_json": json.dumps(["词"] * 65)},
+            {"keywords_json": json.dumps(["词" * 81])},
+            {"status": "other"},
+            {"title": " "},
+            {"summary": "长" * 4001},
+        ):
+            assert (await client.patch(path, json=invalid)).status_code == 422
+        assert (await client.get("/api/topics")).status_code == 200
+        assert (await client.get(path)).json()["keywords"] == []
+        assert (await client.get("/collection/api/1")).json()["topic"]["keywords"] == []
+        with get_session() as db:
+            assert db.get_one(Topic, 1).keywords_json == "歌回, 杂谈"
+        result = await client.patch(path, json={"keywords_json": '["歌回", "杂谈"]', "status": "confirmed"})
+        assert result.status_code == 200
+        assert (await client.get(path)).json()["keywords"] == ["歌回", "杂谈"]
 
 
 async def test_topic_list_detail_and_collection_identify_the_source_room(topic_media: Path) -> None:
@@ -305,6 +342,27 @@ def test_collection_copy_follows_render_order_and_cards_even_with_wrong_model_ti
     with pytest.raises(ValueError, match="事件"):
         generate_copywriter_for_topic(1, event_ids=[708, 708])
     assert len(calls) == 1
+
+
+def test_collection_job_records_topic_session_and_rejects_changed_owner(topic_media: Path) -> None:
+    import asyncio
+
+    from fastapi.testclient import TestClient
+
+    from app.db import job_store
+    from app.pipeline.collection import render_collection
+    from app.web.main import app
+    from tests.integration.test_background_jobs import _wait_for_status
+
+    with TestClient(app) as client:
+        response = client.post("/collection/api/1/render", json={"event_ids": [707]})
+        assert response.status_code == 200
+        job_id = response.json()["job"]["id"]
+        asyncio.run(_wait_for_status(job_id, {"failed"}))
+        job = job_store.get_job(job_id)
+        assert job and job["payload"]["session_id"] == 1
+    with pytest.raises(ValueError, match="所属场次"):
+        render_collection(1, [707, 708], expected_session_id=2)
 
 
 def test_collection_copy_job_persists_chapter_layout_and_accepts_legacy_requests(topic_media: Path) -> None:

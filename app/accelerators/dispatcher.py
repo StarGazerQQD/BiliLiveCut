@@ -21,12 +21,16 @@ from math import isfinite
 from pathlib import Path
 from threading import Lock
 from types import ModuleType
-from typing import Any, NamedTuple, Protocol, TypedDict
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypedDict
 
 from rapidfuzz.distance import Levenshtein
 
 from app.accelerators.python_fallback import speedups_round2 as _fallback_round2
 from app.accelerators.python_fallback.speedups import as_text
+
+if TYPE_CHECKING:
+    import numpy as np
+    from numpy.typing import NDArray
 
 
 class ClusterItem(TypedDict, total=False):
@@ -78,13 +82,15 @@ def _load_abi3_module(binary_path: Path) -> ModuleType:
 _REQUIRED_EXPORTS = """
     fast_aho_has_match fast_ahocorasick_build fast_ahocorasick_search fast_char_bigrams
     apply_ordered_aliases unique_keyword_ids normalize_comment_batch normalize_comment_rows archive_receipts
+    normalize_comment_indexed
     fast_cosine_similarity fast_meme_count fast_match_keywords danmaku_sentiment_statistics text_similarity_many
     representative_danmaku_statistics representative_danmaku_choices
     normalize_asr_text normalize_asr_with_indexes interval_conflicts match_intervals
     audio_bucket_indices bucket_audio_features bucket_danmaku_features
     consecutive_repeat_details asr_quality_statistics review_text_statistics pcm16_statistics
     pcm16_float32 pcm16_waveform_peaks PcmStreamAccumulator grayscale_frame_metrics batch_grayscale_frame_metrics
-    silero_block silero_spans ctc_path OrderedWeightSum review_second_runs visual_deltas embedding_topk
+    silero_block silero_spans ctc_path kaldi_fbank_f32 OrderedWeightSum review_second_runs visual_deltas
+    embedding_topk embedding_rows
     unpack_bilibili_danmaku_frames render_danmaku_ass_content audio_peak_offsets find_silence_ranges
     robust_relative_uplift danmaku_text_features danmaku_baseline_rate danmaku_center_weighted_rate
     detect_hotspot_ticks_soa group_srt_blocks cluster_similarity_matrix cluster_candidate_groups
@@ -95,7 +101,7 @@ _REQUIRED_EXPORTS = """
 
 
 def _native_incompatibility(module: object) -> str | None:
-    if getattr(module, "BLC_API_VERSION", None) != 4:
+    if getattr(module, "BLC_API_VERSION", None) != 5:
         return "业务接口版本不匹配"
     for symbol in _REQUIRED_EXPORTS:
         if not callable(getattr(module, symbol, None)):
@@ -104,6 +110,8 @@ def _native_incompatibility(module: object) -> str | None:
         return "缺少可调用接口 WordTimelineIndex.whole_words"
     if not getattr(module, "BLC_CHAT_BYTES", False):
         return "缺少按字节传递弹幕的接口"
+    if not getattr(module, "BLC_ARCHIVE_BYTES", False):
+        return "缺少弹幕归档字节接口"
     return None
 
 
@@ -570,13 +578,44 @@ def create_pcm_stream_accumulator(hop_samples: int) -> Any:
     return _fallback_round2.PcmStreamAccumulator(hop_samples)
 
 
-def embedding_topk(query: bytes, data: bytes, limit: int) -> list[tuple[int, float]]:
+def embedding_topk(
+    query: bytes,
+    data: bytes | list[bytes],
+    limit: int,
+    min_score: float | None = None,
+    *,
+    slots: list[int] | None = None,
+) -> list[tuple[int, float]]:
     """比较已归一化的中文语义向量，分数相同时保留输入顺序。"""
     if limit < 0:
         raise ValueError("向量结果上限不能为负数")
+    if slots is not None and (isinstance(data, list) or any(i < 0 or i >= len(data) // 2048 for i in slots)):
+        raise ValueError("检索索引偏移越界")
     if _rust_backend is not None:
-        return _rust_backend.embedding_topk(query, data, limit)
-    return _fallback_round2.embedding_topk(query, data, limit)
+        if isinstance(data, list):
+            return _rust_backend.embedding_rows(query, data, limit, min_score)
+        return _rust_backend.embedding_topk(query, data, limit, min_score, slots)
+    return _fallback_round2.embedding_topk(query, data, limit, min_score, slots=slots)
+
+
+def kaldi_fbank_f32(
+    samples: NDArray[np.float32], *, high_freq: int = 0, subtract_mean: bool = False
+) -> NDArray[np.float32]:
+    """在当前音频块内计算 16 kHz 单声道特征，保持其他模块可延迟加载 NumPy。"""
+    import numpy as np
+
+    data = np.asarray(samples, dtype=np.float32)
+    if data.ndim != 1 or data.size < 400:
+        raise ValueError("声学输入需要至少 400 个单声道样本")
+    if _rust_backend is None:
+        from app.accelerators.python_fallback._fbank import kaldi_fbank_f32 as reference
+
+        return reference(data, high_freq=high_freq, subtract_mean=subtract_mean)
+    raw = data.base
+    if not isinstance(raw, bytes) or len(raw) != data.nbytes or not data.flags.c_contiguous:
+        raw = data.tobytes()
+    result = _rust_backend.kaldi_fbank_f32(raw, high_freq=high_freq, subtract_mean=subtract_mean)
+    return np.frombuffer(result, dtype=np.float32).reshape(-1, 80)
 
 
 def visual_deltas(raw: bytes) -> list[tuple[float, float, float]]:
@@ -612,6 +651,7 @@ def unpack_bilibili_danmaku_frames(
     filter_persistable: bool = False,
     live_events_only: bool = False,
     chat_bytes: bool = False,
+    archive_bytes: bool = False,
 ) -> list[tuple[int, Any]]:
     """有界拆解复合帧，可预筛持久化或开下播命令。转义内容仍需解析。"""
     if _rust_backend is not None:
@@ -626,6 +666,7 @@ def unpack_bilibili_danmaku_frames(
             filter_persistable=filter_persistable,
             live_events_only=live_events_only,
             chat_bytes=chat_bytes,
+            archive_bytes=archive_bytes,
         )
     return _fallback_round2.unpack_bilibili_danmaku_frames(
         data,
@@ -638,6 +679,7 @@ def unpack_bilibili_danmaku_frames(
         filter_persistable=filter_persistable,
         live_events_only=live_events_only,
         chat_bytes=chat_bytes,
+        archive_bytes=archive_bytes,
     )
 
 
@@ -1028,6 +1070,18 @@ def normalize_comment_rows(
         return None
 
 
+def normalize_comment_indexed(
+    rows: list[tuple[object, object, object, object]], duration: float, offset: float
+) -> tuple[list[tuple[float, str, str | None]], int, int, list[tuple[int, int]], list[int]] | None:
+    """在付费与普通事件混排时保留每条结果的原始位置。"""
+    if _rust_backend is None:
+        return None
+    try:
+        return _rust_backend.normalize_comment_indexed(rows, duration, offset)
+    except (UnicodeEncodeError, OverflowError):
+        return None
+
+
 def normalize_comment_batch(
     rows: list[tuple[object, object, object, object]], duration: float, offset: float
 ) -> tuple[list[tuple[float, str, str | None]], int, int] | None:
@@ -1176,6 +1230,7 @@ __all__ = [
     "rewrite_aliases",
     "distinct_keyword_hits",
     "normalize_comment_batch",
+    "normalize_comment_indexed",
     "normalize_comment_rows",
     "archive_receipts",
     "fast_meme_count",
@@ -1189,6 +1244,7 @@ __all__ = [
     "grayscale_frame_metrics",
     "group_srt_blocks",
     "group_subtitle_rows",
+    "kaldi_fbank_f32",
     "render_danmaku_ass_content",
     "render_styled_subtitle_events",
     "require_native_backend",

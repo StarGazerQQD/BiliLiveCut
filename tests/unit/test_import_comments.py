@@ -111,6 +111,35 @@ def test_comment_batches_preserve_order_and_absolute_error_location(tmp_path: Pa
         preprocess_comments(path, 2)
 
 
+def test_mixed_payments_keep_input_positions_after_filtering_and_html(tmp_path: Path) -> None:
+    path = tmp_path / "mixed.xml"
+    path.write_text(
+        "<i>"
+        + '<d p="1"> </d>' * 1022
+        + '<gift ts="3" price="5000"/><sc ts="1" price="30">&lt;b&gt;留言&lt;/b&gt;</sc>'
+        + '<guard ts="1" price="10000" count="2"/><d p="1">普通</d><gift ts="1" price="8000"/></i>',
+        encoding="utf-8",
+    )
+    result = preprocess_comments(path, 2)
+    assert (result.empty_count, result.outside_count) == (1022, 1)
+    assert [(e.text, e.msg_type, e.value) for e in result.events] == [
+        ("留言", "superchat", 30),
+        ("上舰 × 2", "guard", 20),
+        ("普通", "danmaku", 1),
+        ("礼物 × 1", "gift", 8),
+    ]
+    rows = [("1", None, "", None), ("1", None, " 甲 ", "乙"), ("1", None, "&amp;", None)]
+    weights = {10: ("gift", 7.0), 11: ("superchat", 5.0)}
+    assert _normalize_batch(rows, 9, 3, 0, weights) == _normalize_rows(rows, 9, 3, 0, weights)
+
+
+def test_ass_unicode_line_breaks_and_reordered_columns(tmp_path: Path) -> None:
+    path = tmp_path / "order.ass"
+    path.write_text("[Events]\u2028Format: End, Name, Start, Text\nDialogue: 2,乙,1,甲,丙", encoding="utf-8")
+    (event,) = preprocess_comments(path, 3).events
+    assert (event.user, event.offset_s, event.text) == ("乙", 1.0, "甲,丙")
+
+
 def test_ass_text_commas_multiline_and_drawings(tmp_path: Path) -> None:
     path = tmp_path / "events.ass"
     path.write_text(

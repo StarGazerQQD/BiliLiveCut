@@ -1,3 +1,4 @@
+use pyo3::buffer::PyUntypedBuffer;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -5,13 +6,18 @@ const MAX_FRAMES: usize = 45_000;
 const MAX_WIDTH: usize = 4096;
 
 /// 输入为连续的本机字节序 FP32 对数概率。仅访问可达状态，避免复制整段录音的发射矩阵。
-#[pyfunction]
+#[pyfunction(signature = (raw, columns, tokens, view=None))]
 pub fn ctc_path(
     py: Python<'_>,
     raw: &[u8],
     columns: usize,
     tokens: Vec<usize>,
+    view: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Vec<usize>> {
+    let raw = match view {
+        Some(matrix) => matrix_bytes(raw, matrix, columns)?,
+        None => raw,
+    };
     if !(4..=4096).contains(&columns)
         || raw.len() % (columns * 4) != 0
         || raw.len() / (columns * 4) > MAX_FRAMES
@@ -20,6 +26,35 @@ pub fn ctc_path(
         return Err(PyValueError::new_err("CTC 矩阵或标签无效"));
     }
     crate::profile::detach(py, || decode(raw, columns, &tokens))
+}
+
+fn matrix_bytes<'a>(
+    raw: &'a [u8],
+    matrix: &Bound<'_, PyAny>,
+    columns: usize,
+) -> PyResult<&'a [u8]> {
+    let buffer = PyUntypedBuffer::get(matrix)?;
+    let invalid = || PyValueError::new_err("CTC 需要不可变字节块中的连续本机 FP32 矩阵");
+    if !buffer.readonly()
+        || !buffer.is_c_contiguous()
+        || !matches!(buffer.format().to_bytes(), b"f" | b"@f" | b"=f")
+        || buffer.item_size() != 4
+        || buffer.dimensions() != 2
+        || buffer.shape()[1] != columns
+        || buffer.shape()[0]
+            .checked_mul(columns)
+            .and_then(|n| n.checked_mul(4))
+            != Some(buffer.len_bytes())
+    {
+        return Err(invalid());
+    }
+    // 仅用视图指针核验偏移。实际借用原始 bytes 的切片，脱离 GIL 后不访问导出器内存。
+    let offset = (buffer.buf_ptr() as usize)
+        .checked_sub(raw.as_ptr() as usize)
+        .ok_or_else(invalid)?;
+    raw.get(offset..)
+        .and_then(|tail| tail.get(..buffer.len_bytes()))
+        .ok_or_else(invalid)
 }
 
 fn score(row: &[u8], col: usize) -> f32 {

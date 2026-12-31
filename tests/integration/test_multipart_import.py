@@ -174,6 +174,19 @@ def test_invalid_multipart_comments_never_publish_a_partial_session(
         assert db.exec(select(SegmentTask)).first() is None
 
 
+def test_archive_keeps_physical_line_errors_across_projected_broadcasts(tmp_path: Path) -> None:
+    path = tmp_path / "batch.jsonl"
+    header, paid = _archive()[:2]
+    broadcast = dict(paid, payload={"cmd": "ONLINE_RANK_COUNT", "data": [{"nested": [1, 2]}]})
+    prefix = "\n".join(map(json.dumps, [header] + [broadcast] * 255)) + "\n"
+    path.write_text(prefix + json.dumps(paid), encoding="utf-8")
+    assert [(e.text, e.value) for e in preprocess_comments(path, 10).events] == [("留言", 60)]
+    for invalid in [json.dumps(dict(broadcast, session_id=99)) + "\n{", json.dumps(paid).replace("{", "{\n", 1)]:
+        path.write_text(prefix + invalid, encoding="utf-8")
+        with pytest.raises(ValueError, match="第 257 行"):
+            preprocess_comments(path, 10)
+
+
 def test_archive_rejects_mixed_sources_and_bad_payment(tmp_path: Path) -> None:
     path = tmp_path / "danmaku.jsonl"
     rows = _archive()

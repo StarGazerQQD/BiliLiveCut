@@ -179,6 +179,19 @@ def test_restoring_overlapping_backups_preserves_transcript_withdrawal(
         engine.dispose()
 
 
+def test_interaction_page_holds_one_read_snapshot_and_reuses_outer_transaction(temp_db: None, tmp_path: Path) -> None:
+    sid = _session(tmp_path, _room(), START, ["原场次。"])
+    refresh(sid)
+    with get_session() as db:
+        conn = db.connection()
+        assert list_events(db, sid, "", "speech", 0, 10).total == 1
+        assert conn.connection.driver_connection.in_transaction
+        assert list_events(db, sid, "", "speech", 0, 10).total == 1
+    with get_session() as db:
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        assert list_events(db, sid, "", "speech", 0, 10).total == 1
+
+
 def test_session_lookup_rechecks_source_before_offering_media(temp_db: None, tmp_path: Path) -> None:
     from uuid import uuid4
 
@@ -346,6 +359,24 @@ def test_cross_batch_receipts_keep_clock_representation_and_kind() -> None:
         (2, "conflict", 1),
         (3, "platform", 1),
     ]
+
+
+def test_padded_broadcast_stays_readable_between_two_real_messages(temp_db: None, tmp_path: Path) -> None:
+    from app.analysis.interaction_evidence import archive_events
+    from app.sources.bilibili.danmaku import OP_MESSAGE, _decode_frame, encode_packet
+
+    sid = _session(tmp_path, _room(), START, [])
+    archive = _archive(sid)
+    packets = [
+        json.dumps(_sc(111, 71, "首条")).encode(),
+        b'{"cmd":"ONLINE_RANK_COUNT","data":' + b" " * (4 * 1024 * 1024) + b"{}}",
+        json.dumps(_sc(222, 72, "末条")).encode(),
+    ]
+    _decode_frame(b"".join(encode_packet(OP_MESSAGE, body) for body in packets), archive=archive)
+    assert not archive.error
+    events = archive_events(sid, "origin", ("bilibili", "123"))
+    assert [(e.record, e.text) for e in events.values()] == [(1, "首条"), (3, "末条")]
+    assert json.loads(archive_path(sid).read_bytes().splitlines()[2])["payload"] == json.loads(packets[1])
 
 
 def test_archive_coalesces_retries_across_batches_without_losing_conflicts(temp_db: None, tmp_path: Path) -> None:

@@ -203,6 +203,15 @@ def test_raw_chat_bytes_are_opt_in_and_identical_in_both_decoders() -> None:
             (5, chat.decode()),
             (5, gift.decode()),
         ]
+        extra = [b'{"cmd":"UNKNOWN"}', rb'{"cmd":"SEND_G\u0049FT"}']
+        frame = combined + b"".join(danmaku.encode_packet(5, p) for p in extra)
+        zipped = danmaku.encode_packet(5, zlib.compress(frame), protover=2)
+        assert unpack(zipped, danmaku._safe_expand_packet, archive_bytes=True) == [
+            (5, (chat, True)),
+            (5, (gift, True)),
+            (5, (extra[0], False)),
+            (5, (extra[1], True)),
+        ]
 
 
 def test_render_danmaku_ass_returns_none_when_all_events_empty_or_invisible() -> None:

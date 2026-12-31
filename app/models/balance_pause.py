@@ -97,6 +97,12 @@ def paused(provider: LLMProvider) -> bool:
         return db.get(AppSetting, _key(_identity(provider), provider.authorization_revision)) is not None
 
 
+def all_blocked(providers: Sequence[LLMProvider]) -> bool:
+    """按领取任务的规则复核同一连接上不同模型共享的暂停记录。"""
+    with get_session() as db:
+        return blocked(db, providers)
+
+
 def blocked(db: Session, providers: Sequence[LLMProvider]) -> bool:
     """无配置仍沿用原策略。强制搜索的路由不能静默退回无搜索请求。"""
     search_only = False

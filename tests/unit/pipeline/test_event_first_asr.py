@@ -12,7 +12,9 @@ import pytest
 from sqlmodel import select
 
 from app.analysis.audio import AudioFeatures
+from app.core.cancellation import OperationCancelledError
 from app.core.paths import resolve_storage_path
+from app.core.process_control import ProcessShutdownError
 from app.db.entities import (
     HotspotEvent,
     HotspotStatus,
@@ -215,6 +217,27 @@ def test_empty_detection_pass_confirms_stable_prior_hotspot(temp_db: None) -> No
         event = db.exec(select(HotspotEvent).where(HotspotEvent.event_key == "detector-v1:stable-prior")).one()
 
     assert event.status == HotspotStatus.CONFIRMED
+
+
+@pytest.mark.parametrize("interruption", [OperationCancelledError, ProcessShutdownError])
+def test_interrupted_window_stops_before_next_decoder(temp_db: None, interruption: type[RuntimeError]) -> None:
+    from app.pipeline.workers.transcribe import transcribe_compute
+
+    windows = [{"event_key": f"event-{i}", "start_offset_s": i, "end_offset_s": i + 1} for i in range(2)]
+    task_id, _, _ = _seed_pipeline_task(
+        stage=TaskStatus.TRANSCRIBING,
+        context_json=json.dumps({"event_first": {"asr_mode": "hotspot", "attention_windows": windows}}),
+    )
+    calls: list[float] = []
+
+    class InterruptedDecoder:
+        def transcribe_window(self, path: str, start_s: float, end_s: float, initial_prompt: str | None = None) -> None:
+            calls.append(start_s)
+            raise interruption("停止识别")
+
+    with pytest.raises(interruption, match="停止识别"):
+        transcribe_compute(task_id, pipeline=InterruptedDecoder())
+    assert calls == [0]
 
 
 def test_hotspot_asr_compute_runs_window_without_background(

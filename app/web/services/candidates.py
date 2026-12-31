@@ -129,7 +129,7 @@ def approve_candidate_sync(
     from app.db.entities import FinalClip, HighlightEvent, SegmentTask
     from app.db.entities import TaskStatus as _Ts
     from app.jobs.contracts import JobCancelled
-    from app.pipeline.approval import approve_event_and_task, render_approval_error
+    from app.pipeline.approval import approve_event_and_task, automatic_render_current, render_approval_error
     from app.pipeline.claiming import begin_task_write
     from app.pipeline.heartbeat import start_heartbeat_thread
     from app.pipeline.highlight_feedback import record_candidate_review_feedback
@@ -200,17 +200,14 @@ def approve_candidate_sync(
             if has_approval_history(db, db.get_one(HighlightCandidate, candidate_id)):
                 raise RuntimeError("自动批准已退回待审，需要人工复核")
         already_approved = flash is None and event.review_status in ReviewStatus.POSITIVE
-        reuse_auto = (
-            already_approved
-            and event.review_by == "auto"
-            and task is not None
-            and task.stage in {_Ts.APPROVED, _Ts.APPROVED_WAITING_RENDER}
-        )
+        reuse_auto = already_approved and event.review_by == "auto"
         if reuse_auto:
-            if task.event_id != event.id:
+            if task is None:
+                if not automatic_render_current(db, event, db.get_one(HighlightCandidate, candidate_id)):
+                    raise RuntimeError("自动批准已失效，需要人工复核")
+            elif task.event_id != event.id:
                 raise RuntimeError("任务与自动批准事件不一致，需要人工复核")
-            error = render_approval_error(db, task)
-            if error:
+            elif error := render_approval_error(db, task):
                 raise RuntimeError(error)
         elif not approve_event_and_task(
             task_id=task.id if task is not None else None,

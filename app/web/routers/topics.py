@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from functools import partial
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, field_validator
 
 from app.core.execution import run_sync
 from app.jobs._songs import SongExport
@@ -30,16 +31,27 @@ class MergeTopicsRequest(BaseModel):
     target_id: int
 
 
+_keywords = TypeAdapter(Annotated[list[Annotated[str, Field(min_length=1, max_length=80)]], Field(max_length=64)])
+
+
 class TopicUpdateRequest(BaseModel):
     """主题信息更新请求体。"""
 
     model_config = ConfigDict(extra="forbid")
 
-    title: str | None = None
-    summary: str | None = None
-    keywords_json: str | None = None
-    status: str | None = None
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)] | None = None
+    summary: str | None = Field(default=None, max_length=4000)
+    keywords_json: str | None = Field(default=None, max_length=65536)
+    status: Literal["auto", "confirmed", "split", "blocked"] | None = None
     is_collection: bool | None = None
+
+    @field_validator("keywords_json")
+    @classmethod
+    def normalize_keywords(cls, value: str | None) -> str | None:
+        """在写入之前校验旧接口的 JSON 字符串。"""
+        if value is None:
+            return None
+        return json.dumps(_keywords.validate_json(value, strict=True), ensure_ascii=False)
 
 
 class SplitTopicRequest(BaseModel):

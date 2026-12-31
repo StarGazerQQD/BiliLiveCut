@@ -40,7 +40,7 @@ from app.pipeline.collection import _collection_inputs
 from app.pipeline.render_checkpoint import file_stamp
 from app.recording.imports import _INPUT_FORMATS, _probe_video
 from app.recording.registered_media import registered_media
-from app.recording.source_location import SessionMedia, SourceSection, message_clocks, session_maps
+from app.recording.source_location import SegmentCoverage, SessionMedia, SourceSection, message_clocks, session_maps
 
 _CLOCK_GAP_S = 0.001
 
@@ -113,8 +113,8 @@ class _Inputs:
 
 def _detect(
     media: SessionMedia, comments: list[tuple[float, str]], context: JobContext, inputs: _Inputs
-) -> tuple[list[Song], int]:
-    groups: list[SingingEvidence] = []
+) -> tuple[list[tuple[Song, SegmentCoverage]], int]:
+    groups: list[tuple[SingingEvidence, list[RawSegment]]] = []
     missing = 0
     previous = None
     for i, (lo, hi, seg) in enumerate(media.intervals):
@@ -131,9 +131,10 @@ def _detect(
             path = registered_media(db, seg)
         section = SourceSection(seg, 0, round(hi - lo, 6))
         if previous is None or not previous.can_join(section, max_gap_s=_CLOCK_GAP_S) or seg.id in media.reconnect_ids:
-            groups.append(SingingEvidence(left, right))
+            groups.append((SingingEvidence(left, right), []))
         previous = section
-        group = groups[-1]
+        group, segments = groups[-1]
+        segments.append(seg)
         group.last = right
         inputs.paths[seg.id] = path
         inputs.stamps[seg.id] = file_stamp(str(path))
@@ -141,7 +142,12 @@ def _detect(
         audio = analyze_audio(str(path), timeline_s=section.end_s)
         inputs.durations[seg.id] = audio.duration_s
         group.add(row, left, right - left, audio)
-    songs = [song for group in groups for song in group.detect(comments)]
+    songs: list[tuple[Song, SegmentCoverage]] = []
+    for group, segments in groups:
+        # 保留全场时钟，但仅在产生歌声证据的连续原片内定位留白。
+        coverage = SegmentCoverage(media.session_id, segments, datetime.fromtimestamp(media.origin, UTC))
+        coverage.reconnect_ids = media.reconnect_ids.intersection(coverage.by_id)
+        songs.extend((song, coverage) for song in group.detect(comments))
     if not songs:
         raise ValueError("未找到持续音乐和有效音频证据，请检查完整转写及 SenseVoice 标签")
     return songs, missing
@@ -157,7 +163,7 @@ def _render(args: list[str], context: JobContext) -> None:
     )
 
 
-def _song_sections(media: SessionMedia, song: Song) -> list[SourceSection]:
+def _song_sections(media: SegmentCoverage, song: Song) -> list[SourceSection]:
     start = datetime.fromtimestamp(media.origin + song.start, UTC)
     end = datetime.fromtimestamp(media.origin + song.end, UTC)
     location = media.locate("singing", start, end, time_basis="session", allow_media=False)
@@ -188,7 +194,7 @@ def _song_inputs(sections: list[SourceSection], sources: _Inputs, cancel: Callab
         assert section.segment.id is not None
         path = str(sources.paths[section.segment.id])
         transition = section.end_s if i + 1 < len(sections) else None
-        seconds, w, h, sound = probe_concat_media(path, cancel, transition_s=transition)
+        seconds, w, h, sound = probe_concat_media(path, cancel, transition_s=transition, container_clock=True)
         if not sound or min(seconds, sources.durations[section.segment.id]) + 0.1 < section.end_s:
             raise ValueError("单曲原片音轨或时长不完整")
         if i == 0:
@@ -206,7 +212,7 @@ def _song_inputs(sections: list[SourceSection], sources: _Inputs, cancel: Callab
         )
         bounds = f"start={section.start_s:.6f}:end={section.end_s:.6f}"
         graph.append(
-            f"[{i}:v:0]setpts=PTS-STARTPTS,trim={bounds},setpts=PTS-STARTPTS,"
+            f"[{i}:v:0]trim={bounds},setpts=PTS-{section.start_s:.6f}/TB,"
             f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
             f"setsar=1[v{i}]"
         )
@@ -284,10 +290,10 @@ def _check_audio(path: Path, expected: float, context: JobContext) -> None:
 
 
 def _export(
-    media: SessionMedia, songs: list[Song], inputs: _Inputs, folder: Path, context: JobContext
+    songs: list[tuple[Song, SegmentCoverage]], inputs: _Inputs, folder: Path, context: JobContext
 ) -> list[SongTrack]:
     videos = []
-    for i, song in enumerate(songs, 1):
+    for i, (song, media) in enumerate(songs, 1):
         context.report(42 + (i - 1) * 42 // len(songs), f"导出单曲 {i}/{len(songs)}")
         sections = _song_sections(media, song)
         video = folder / f"{i}.mp4"
@@ -322,7 +328,7 @@ def _export(
     _check_audio(collection, expected, context)
     return [
         SongTrack(title=s.title, source=s.source, evidence=s.evidence, start_s=s.start, end_s=s.end, collection_s=t)
-        for s, t in zip(songs, starts, strict=True)
+        for (s, _), t in zip(songs, starts, strict=True)
     ]
 
 
@@ -348,7 +354,7 @@ def run_singing_export(context: JobContext, payload: dict[str, JsonValue]) -> di
     with tempfile.TemporaryDirectory(prefix=f".singing-{export_id}-", dir=root) as work:
         stage = Path(work) / "tracks"
         stage.mkdir()
-        tracks = _export(media, songs, inputs, stage, context)
+        tracks = _export(songs, inputs, stage, context)
         playlist = "\n".join(f"{_playlist_time(t.collection_s)} 《{t.title}》" for t in tracks)
         (stage / "playlist.txt").write_text(playlist + "\n", encoding="utf-8", newline="\n")
         result = SongExport(

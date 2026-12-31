@@ -1044,19 +1044,35 @@ def _soa_weighted_dm_avg(
     return weighted / total if total > 0.0 else 0.0
 
 
-def embedding_topk(query: bytes, data: bytes, limit: int) -> list[tuple[int, float]]:
+def embedding_topk(
+    query: bytes,
+    data: bytes | list[bytes],
+    limit: int,
+    min_score: float | None = None,
+    *,
+    slots: list[int] | None = None,
+) -> list[tuple[int, float]]:
     """按与原生后端一致的顺序累加 512 维单位向量。"""
     import numpy as np
 
-    if len(query) != 2048 or len(data) % 2048 or limit < 0:
+    if isinstance(data, list):
+        if slots is not None or any(len(row) != 2048 for row in data):
+            raise ValueError("向量长度或槽位无效")
+        data = b"".join(data)
+    if len(query) != 2048 or len(data) % 2048 or limit < 0 or (min_score is not None and not np.isfinite(min_score)):
         raise ValueError("向量长度或结果上限无效")
     rows = np.frombuffer(data, dtype="<f4").reshape(-1, 512)
+    if slots is not None:
+        if any(i < 0 or i >= len(rows) for i in slots):
+            raise ValueError("检索索引偏移越界")
+        rows = rows[slots]
     values = (rows * np.frombuffer(query, dtype="<f4")).reshape(len(rows), 64, 8).sum(axis=1)
     scores = np.add.accumulate(values, axis=1)[:, -1]
     if not np.isfinite(scores).all():
         raise ValueError("向量包含非有限值")
     scores = np.clip(scores, -1, 1)
-    return [(int(i), float(scores[i])) for i in np.argsort(-scores, kind="stable")[:limit]]
+    keep = np.flatnonzero(scores.astype(np.float64) >= min_score) if min_score is not None else np.arange(len(scores))
+    return [(int(i), float(scores[i])) for i in keep[np.argsort(-scores[keep], kind="stable")[:limit]]]
 
 
 def visual_deltas(raw: bytes) -> list[tuple[float, float, float]]:
@@ -1364,7 +1380,8 @@ def unpack_bilibili_danmaku_frames(
     filter_persistable: bool = False,
     live_events_only: bool = False,
     chat_bytes: bool = False,
-) -> list[tuple[int, int | str | bytes | None]]:
+    archive_bytes: bool = False,
+) -> list[tuple[int, int | str | bytes | tuple[bytes, bool] | None]]:
     """面向过程拆解 B 站直播弹幕协议复合帧（Python 参考实现，严格保留防炸弹预算）。"""
     import struct
 
@@ -1373,7 +1390,7 @@ def unpack_bilibili_danmaku_frames(
     header_struct = struct.Struct(">IHHII")
     remaining_bytes = max_decode_bytes
     packets = 0
-    out: list[tuple[int, int | str | bytes | None]] = []
+    out: list[tuple[int, int | str | bytes | tuple[bytes, bool] | None]] = []
 
     def walk(buf: bytes, cur_depth: int) -> None:
         nonlocal remaining_bytes, packets
@@ -1418,6 +1435,10 @@ def unpack_bilibili_danmaku_frames(
                     try:
                         text = body.decode("utf-8", errors="strict")
                     except UnicodeDecodeError:
+                        continue
+                    if archive_bytes and not filter_persistable and not live_events_only:
+                        candidate = b"\\u" in body or any(m in body for m in _BILI_PERSISTABLE_MARKERS)
+                        out.append((5, (body, candidate)))
                         continue
                     use_bytes = (
                         chat_bytes

@@ -66,6 +66,78 @@ def test_raw_archive_precedes_sampling_and_excludes_auth_packets(temp_db: None) 
         assert not db.exec(select(Danmaku)).all()
 
 
+def test_raw_packets_keep_unknown_objects_and_prevent_extra_lines(temp_db: None) -> None:
+    from app.sources.bilibili.danmaku import _decode_frame
+
+    archive = DanmakuArchive(1, _room())
+    message = rb'{"cmd":"DANMU_MSG","info":[[],"a\nb",[]]}'
+    noise = b'{"cmd":"UNKNOWN",  "data":[1, 2]}'
+    multiline = b'{\r\n"cmd": "UNKNOWN2"\n}'
+    bodies = [noise, b"[1,2]", b'{"cmd":', b"{}{}", b'{}\n{"kind":"session"}', b'{"cmd":"\xff"}', multiline, message]
+    frame = b"".join(encode_packet(OP_MESSAGE, body) for body in bodies)
+    assert _decode_frame(frame, archive=archive) == [(OP_MESSAGE, json.loads(message))]
+    assert [r["payload"] for r in _records(1)[1:]] == [json.loads(body) for body in (noise, multiline, message)]
+    raw = archive_path(1).read_bytes()
+    assert noise in raw and message in raw and raw.count(b"\n") == 4
+
+
+@pytest.mark.parametrize("damage", ["header", "truncate", "partial"])
+def test_stream_flushes_each_batch_and_rechecks_identity(temp_db: None, damage: str) -> None:
+    archive = DanmakuArchive(1, _room())
+    archive.begin_stream()
+    try:
+        archive.append_packets([(b'{"cmd":"UNKNOWN"}', False)])
+        stream = archive._stream
+        assert stream is not None and len(_records(1)) == 2
+        archive.append_packets([(b'{"cmd":"UNKNOWN"}', False)])
+        assert archive._stream is stream and len(_records(1)) == 3
+        path = archive_path(1)
+        raw = path.read_bytes()
+        if damage == "header":
+            raw = raw.replace(b'"source_id": "123"', b'"source_id": "999"', 1)
+        elif damage == "truncate":
+            raw = raw[: raw.index(b"\n") + 1]
+        else:
+            raw += b'{"unfinished"'
+        path.write_bytes(raw)
+        for _ in range(2):
+            assert archive.append_packets([(b'{"cmd":"SEND_GIFT"}', True)]) == [{"cmd": "SEND_GIFT"}]
+            assert archive.error and stream.closed and path.read_bytes() == raw
+    finally:
+        archive.end_stream()
+
+
+def test_oversized_line_keeps_previous_archive_and_database_candidate(temp_db: None) -> None:
+    archive = DanmakuArchive(1, _room())
+    archive.start()
+    previous = archive_path(1).read_bytes()
+    huge = b'{"data":"' + b"a" * (4 * 1024 * 1024 - 20) + b'"}'
+    assert len(huge) < 4 * 1024 * 1024
+    valid = b'{"cmd":"DANMU_MSG"}'
+    assert archive.append_packets([(huge, False), (valid, True)]) == [json.loads(valid)]
+    assert archive.error and archive_path(1).read_bytes() == previous
+
+
+def test_invalid_large_integer_does_not_interrupt_next_packet(temp_db: None) -> None:
+    archive = DanmakuArchive(1, _room())
+    bad = b'{\n"value":' + b"1" * 5000 + b"}"
+    valid = b'{"cmd":"DANMU_MSG"}'
+    assert archive.append_packets([(bad, False), (valid, True)]) == [json.loads(valid)]
+    assert not archive.error and _records(1)[-1]["payload"] == json.loads(valid)
+
+
+def test_nonfinite_packet_stops_archive_without_losing_valid_candidate(temp_db: None) -> None:
+    archive = DanmakuArchive(1, _room())
+    archive.begin_stream()
+    archive.start()
+    stream = archive._stream
+    archive.end_stream()
+    assert stream is not None and stream.closed
+    valid = b'{"cmd":"DANMU_MSG"}'
+    assert archive.append_packets([(b'{"value":NaN}', False), (valid, True)]) == [json.loads(valid)]
+    assert archive.error and len(_records(1)) == 1
+
+
 async def test_normalized_event_archive_keeps_public_count_semantics(temp_db: None) -> None:
     capture = DanmakuCapture(BilibiliSource(), _room(), 3, 1)
     event = DanmakuEvent(occurred_at=datetime.now(UTC), content="插件弹幕", user_name="用户")

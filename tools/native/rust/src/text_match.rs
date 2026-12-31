@@ -260,7 +260,7 @@ impl ACAutomaton {
         false
     }
 
-    fn matches<'a>(&'a self, haystack: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
+    pub(crate) fn matches<'a>(&'a self, haystack: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
         let mut state = 0;
         haystack.iter().flat_map(move |&byte| {
             state = if self.dense_goto.is_empty() {

@@ -226,7 +226,8 @@ def align_scores(
     tokens, parts, ends = _labels(text, encode)
     if not tokens:
         return Alignment("unsupported")
-    if not np.isfinite(scores).all():
+    # 外部矩阵也要验证不可达列，分块检查避免分配与整段等大的布尔矩阵。
+    if any(not np.isfinite(scores[i : i + 256]).all() for i in range(0, len(scores), 256)):
         raise ValueError("CTC 发射矩阵无效")
     return _align_tokens(tokens, parts, ends, scores, duration)
 
@@ -237,16 +238,16 @@ def _align_tokens(
     if max(tokens) >= scores.shape[1]:
         raise ValueError("CTC 标签超出词表范围")
     if dispatcher.get_backend() == "Rust":
-        # 推理缓存独占不可变的连续字节块，跨语言调用无需再次复制整段特征。
+        # 只读视图可能仍有可写别名。释放 GIL 前必须追溯到不可变的实际存储。
         raw = scores.base
-        if (
-            not isinstance(raw, bytes)
-            or len(raw) != scores.nbytes
-            or not scores.flags.c_contiguous
-            or scores.dtype != np.float32
-        ):
+        while isinstance(raw, np.ndarray):
+            raw = raw.base
+        native = dispatcher.require_native_backend()
+        if isinstance(raw, bytes) and scores.flags.c_contiguous and scores.dtype == np.float32 and scores.size:
+            spans = native.ctc_path(raw, scores.shape[1], tokens, scores)
+        else:
             raw = np.ascontiguousarray(scores, dtype=np.float32).tobytes()
-        spans = dispatcher.require_native_backend().ctc_path(raw, scores.shape[1], tokens)
+            spans = native.ctc_path(raw, scores.shape[1], tokens)
     else:
         spans = [frame for pair in _ctc_path(scores, tokens) for frame in pair]
     if not spans:
@@ -293,9 +294,6 @@ def _collect_scores(blocks: Iterable[NDArray[np.float32]], length: int) -> NDArr
 def _emission_blocks(
     model: ort.InferenceSession, audio: NormalizedAudioBuffer, length: int
 ) -> Iterator[NDArray[np.float32]]:
-    import torch
-    from torchaudio.compliance.kaldi import fbank
-
     if audio.evidence.sample_rate != 16000 or len(audio.samples) < 400:
         raise ValueError("CTC 需要 16 kHz 有效音频")
     inputs = model.get_inputs()
@@ -312,14 +310,7 @@ def _emission_blocks(
         check_cancellation(force=False)
         left = max(0, base * 4 - 3)
         block = audio.samples[left * 160 : (base * 4 + 1024 + 16) * 160]
-        features = fbank(
-            torch.from_numpy(block.copy()).unsqueeze(0),
-            num_mel_bins=80,
-            sample_frequency=16000.0,
-            high_freq=-400,
-            snip_edges=False,
-            dither=0,
-        ).numpy()
+        features = dispatcher.kaldi_fbank_f32(block, high_freq=-400)
         features = np.pad(features[base * 4 - left :], ((0, 77), (0, 0)), constant_values=math.log(1e-10))
         for offset in range(base, min(length, base + 256), 16):
             check_cancellation(force=False)
