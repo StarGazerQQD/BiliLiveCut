@@ -226,18 +226,19 @@ def _song_inputs(sections: list[SourceSection], sources: _Inputs, cancel: Callab
             f"atrim={bounds},asetpts=PTS-STARTPTS,apad=whole_len={samples},atrim=end_sample={samples}[a{i}]"
         )
     count = len(sections) - 1 if tail_gap else len(sections)
-    inputs = "".join(f"[v{i}][a{i}]" for i in range(count))
-    graph.append(f"{inputs}concat=n={count}:v=1:a=1[vc][ac]")
-    # 无帧末段的 EOF 会推迟补帧起点，仅将它的音轨接到已有的音视频之后。
-    audio = f"[ac][a{count}]concat=n=2:v=0:a=1," if tail_gap else "[ac]"
-    graph.append(audio + "asplit=2[mp4][flac]")
-    # 首段可能没有视频帧。只移动拼接后的首帧，其余画面保持原时钟。
-    video = "[vc]setpts='if(eq(N,0),0,PTS)'"
+    pairs = [f"[v{i}][a{i}]" for i in range(count)]
     if tail_gap:
-        # 仅填补末段首帧之前已证实的空窗，不能用音轨时长掩盖截断的视频。
-        duration = sum(part.end_s - part.start_s for part in sections)
-        video += f",tpad=stop_mode=clone:stop_duration={tail_gap:.6f},trim=duration={duration:.6f}"
-    graph.append(video + "[v]")
+        # 混合帧率拼接后没有固定帧率供 tpad 换算。只将已证实的空窗和音轨接到前一段。
+        last = sections[count - 1]
+        duration = last.end_s - last.start_s + tail_gap
+        graph.append(
+            f"[v{count - 1}]tpad=stop_mode=clone:stop_duration={tail_gap:.6f},trim=duration={duration:.6f}[vt]"
+        )
+        graph.append(f"[a{count - 1}][a{count}]concat=n=2:v=0:a=1[at]")
+        pairs[-1] = "[vt][at]"
+    graph.append(f"{''.join(pairs)}concat=n={count}:v=1:a=1[vc][ac];[ac]asplit=2[mp4][flac]")
+    # 首段可能没有视频帧。只移动拼接后的首帧，其余画面保持原时钟。
+    graph.append("[vc]setpts='if(eq(N,0),0,PTS)'[v]")
     return [
         *args,
         "-filter_complex",
