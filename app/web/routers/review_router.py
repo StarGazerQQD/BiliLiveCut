@@ -110,6 +110,12 @@ def _require_event(db: Session, candidate: HighlightCandidate) -> HighlightEvent
     return event
 
 
+def _editable_event(db: Session, candidate: HighlightCandidate) -> HighlightEvent:
+    if candidate.id is not None and active_flash(db, candidate.id):
+        raise HTTPException(409, "候选仍有闪切作业，请等待作业结束")
+    return _require_event(db, candidate)
+
+
 def _review_hotspot(db: Session, candidate: HighlightCandidate) -> HotspotEvent | None:
     from app.db.entities import HotspotEvent, HotspotStatus
 
@@ -647,7 +653,7 @@ def claim_review(candidate_id: int, request: Request, payload: ClaimRequest) -> 
         candidate = db.get(HighlightCandidate, candidate_id)
         if candidate is None:
             raise HTTPException(status_code=404, detail="候选不存在")
-        event = _require_event(db, candidate)
+        event = _editable_event(db, candidate)
         claim = claim_event(event, actor, role, force=payload.force)
         db.add(event)
         add_audit(db, actor=actor, action="claim", candidate_id=candidate_id, details={"force": payload.force})
@@ -675,7 +681,7 @@ def release_review(candidate_id: int, request: Request) -> dict:
         candidate = db.get(HighlightCandidate, candidate_id)
         if candidate is None:
             raise HTTPException(status_code=404, detail="候选不存在")
-        event = _require_event(db, candidate)
+        event = _editable_event(db, candidate)
         release_event(event, actor, role)
         db.add(event)
         add_audit(db, actor=actor, action="release", candidate_id=candidate_id)
@@ -705,7 +711,7 @@ def update_review_draft(candidate_id: int, request: Request, payload: ReviewDraf
         candidate = db.get(HighlightCandidate, candidate_id)
         if candidate is None:
             raise HTTPException(status_code=404, detail="候选不存在")
-        event = _require_event(db, candidate)
+        event = _editable_event(db, candidate)
         require_edit_claim(event, actor, role)
         draft = save_draft(event, actor, payload.model_dump())
         refresh_claim(event, actor)

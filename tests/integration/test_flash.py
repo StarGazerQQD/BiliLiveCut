@@ -328,6 +328,40 @@ def test_active_flash_blocks_review_edits(flash: None, tmp_path: Path, monkeypat
             assert db.exec(select(HighlightEvent)).one().features_json == saved
 
 
+@pytest.mark.parametrize("running", [False, True])
+def test_flash_blocks_claim_draft_and_candidate_rejection(
+    flash: None, tmp_path: Path, monkeypatch: MonkeyPatch, running: bool
+) -> None:
+    from app.jobs.contracts import JobAttempt
+    from app.web import main
+
+    cid = _seed(tmp_path / "input.mp4", linked=True)
+    monkeypatch.setattr(main, "_ADMIN_PASSWORD", "admin-pass")
+    admin = ("admin", "admin-pass")
+    with TestClient(main.app) as client:
+        job = job_store.register(_render_job(cid, "flash_publish"))
+        if running:
+            job_store.claim(JobAttempt(job["id"], 1))
+        with get_session() as db:
+            event = db.exec(select(HighlightEvent)).one()
+            saved = event.features_json, event.review_status, db.get_one(HighlightCandidate, cid).status
+        path = f"/review/api/{cid}"
+        for result in (
+            client.post(path + "/claim", json={}, auth=admin),
+            client.post(path + "/release", auth=admin),
+            client.put(path + "/draft", json={"reason": "草稿"}, auth=admin),
+            client.post(f"/api/candidates/{cid}/reject", auth=admin),
+        ):
+            assert result.status_code == 409 and "闪切" in result.text
+        batch = client.post("/api/candidates/batch", json={"action": "reject", "candidate_ids": [cid]}, auth=admin)
+        assert batch.status_code == 200 and not batch.json()["success"]
+        assert "闪切" in batch.json()["failed"][0]["error"]
+        with get_session() as db:
+            event = db.exec(select(HighlightEvent)).one()
+            assert (event.features_json, event.review_status, db.get_one(HighlightCandidate, cid).status) == saved
+            assert db.exec(select(SegmentTask)).one().stage == "awaiting_review"
+
+
 def test_active_flash_protects_clip_before_upload_exists(flash: None, tmp_path: Path) -> None:
     from app.jobs.contracts import JobAttempt
     from app.pipeline.rejection import publication_protected
