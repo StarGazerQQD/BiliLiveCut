@@ -123,8 +123,11 @@ def test_gates_isolate_wheel_build_and_disable_downloads(monkeypatch: MonkeyPatc
     gate = release_gate if release else ci_gate
     wheel = "tests/integration/test_wheel_frontend.py"
     calls: list[list[str]] = []
+    audits: list[list[str]] = []
 
     def run(cmd: list[str], *, cwd: str, env: dict[str, str] | None) -> subprocess.CompletedProcess[bytes]:
+        if cmd[1:2] == ["--prefix"]:
+            audits.append(cmd[1:])
         if cmd[1:3] == ["-m", "pytest"]:
             assert env is not None and env["ASR_NO_MODEL_DOWNLOAD"] == "1"
             assert "--fail-on-skip" in cmd
@@ -132,9 +135,13 @@ def test_gates_isolate_wheel_build_and_disable_downloads(monkeypatch: MonkeyPatc
         return subprocess.CompletedProcess(cmd, int(wheel in cmd))
 
     monkeypatch.setenv("ASR_NO_MODEL_DOWNLOAD", "0")
+    monkeypatch.setattr(gate.shutil, "which", lambda name: "npm.cmd" if name == "npm" else None)
     monkeypatch.setattr(sys, "argv", [gate.__file__])
     monkeypatch.setattr(subprocess, "run", run)
     assert gate.main() == 1
+    assert audits == [
+        ["--prefix", project, "audit", "--include=dev", "--audit-level=low"] for project in ("frontend", "docs")
+    ]
     assert os.environ["ASR_NO_MODEL_DOWNLOAD"] == "0"
     [wheel_cmd] = [cmd for cmd in calls if cmd[3] == wheel]
     assert "--timeout=900" in wheel_cmd and not any(arg.startswith("--cov") for arg in wheel_cmd)
@@ -144,6 +151,19 @@ def test_gates_isolate_wheel_build_and_disable_downloads(monkeypatch: MonkeyPatc
     assert all("--timeout=120" in cmd for cmd in calls if cmd[3] != wheel)
     assert len({next(arg for arg in cmd if arg.startswith("--basetemp=")) for cmd in calls}) == len(calls)
     assert not gate._pytest(wheel)
+
+
+@pytest.mark.parametrize("project", ["frontend", "docs"])
+def test_npm_audit_failure_closes_local_ci(monkeypatch: MonkeyPatch, project: str) -> None:
+    from scripts import ci_gate
+
+    def run(cmd: list[str], *, cwd: str, env: dict[str, str] | None) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(cmd, int(cmd[:4] == ["npm.cmd", "--prefix", project, "audit"]))
+
+    monkeypatch.setattr(ci_gate.shutil, "which", lambda name: "npm.cmd" if name == "npm" else None)
+    monkeypatch.setattr(sys, "argv", [ci_gate.__file__])
+    monkeypatch.setattr(subprocess, "run", run)
+    assert ci_gate.main() == 1
 
 
 def test_ci_gate_uses_workspace_local_pytest_directories(monkeypatch: MonkeyPatch) -> None:
@@ -603,6 +623,19 @@ def test_macos_coverage_timeout_has_runtime_headroom() -> None:
 
     assert coverage_step["timeout-minutes"] >= 90
     assert job["timeout-minutes"] >= coverage_step["timeout-minutes"] + 30
+
+
+@pytest.mark.parametrize(("workflow", "job"), [("ci.yml", "audit"), ("release.yml", "test")])
+def test_npm_audits_block_ci_and_release(workflow: str, job: str) -> None:
+    spec = yaml.safe_load((run_ruff.REPO_ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8"))
+    steps = spec["jobs"][job]["steps"]
+    setup = next(i for i, step in enumerate(steps) if step.get("uses", "").startswith("actions/setup-node@"))
+    assert str(steps[setup]["with"]["node-version"]) == "24"
+    for project in ("frontend", "docs"):
+        command = f"npm --prefix {project} audit --include=dev --audit-level=low"
+        [audit] = [step for step in steps if step.get("run") == command]
+        assert steps.index(audit) > setup
+        assert "if" not in audit and not audit.get("continue-on-error", False)
 
 
 def test_release_gate_audits_portable_runtime_locks() -> None:
