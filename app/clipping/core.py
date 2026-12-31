@@ -447,6 +447,17 @@ def probe_concat_media(
     container_clock: bool = False,
 ) -> tuple[float, int, int, bool]:
     """取得拼接所需的时间、偶数画幅和音轨信息。"""
+    return probe_concat_streams(path, cancel_check, transition_s=transition_s, container_clock=container_clock)[:4]
+
+
+def probe_concat_streams(
+    path: str,
+    cancel_check: Callable[[], bool] | None,
+    *,
+    transition_s: float | None = None,
+    container_clock: bool = False,
+) -> tuple[float, int, int, bool, float | None]:
+    """同时返回视频首帧相对容器起点的偏移，起点未知时不推断空窗。"""
     result = run_cancellable(
         [
             settings.ffprobe_path,
@@ -470,19 +481,30 @@ def probe_concat_media(
     duration = float(info.get("format", {}).get("duration") or 0)
     if not math.isfinite(duration) or duration <= 0 or min(width, height) <= 0:
         raise ValueError("拼接媒体时长或画幅无效")
+    start, origin = video.get("start_time"), info["format"].get("start_time")
+    offset = None
+    if start not in (None, "", "N/A") and origin not in (None, "", "N/A"):
+        offset = float(start) - float(origin)
+        if not math.isfinite(offset):
+            raise ValueError("拼接视频起始时间无效")
     if transition_s is not None:
         value = video.get("duration")
         seconds = duration if value in (None, "", "N/A") else float(value)
         if container_clock and value not in (None, "", "N/A"):
             # 歌回按容器时钟裁切，切换点需要比较末帧位置，不能仅比较视频流长度。
-            start, origin = video.get("start_time"), info["format"].get("start_time")
-            if start not in (None, "", "N/A") and origin not in (None, "", "N/A"):
-                seconds += float(start) - float(origin)
+            if offset is not None:
+                seconds += offset
         if not math.isfinite(seconds) or seconds + 0.1 < transition_s:
             raise ValueError(f"拼接视频时长不足，切换点需要 {transition_s:.3f} 秒，实际 {seconds:.3f} 秒")
         if abs(duration - transition_s) > 0.1 or seconds > transition_s + 0.1:
             raise ValueError("拼接素材的实际时长与分段切换点不一致")
-    return duration, width + width % 2, height + height % 2, any(item.get("codec_type") == "audio" for item in streams)
+    return (
+        duration,
+        width + width % 2,
+        height + height % 2,
+        any(item.get("codec_type") == "audio" for item in streams),
+        offset,
+    )
 
 
 @dataclass(frozen=True)
