@@ -231,11 +231,47 @@ def test_topic_cluster_links_real_event_ids(topic_media: Path) -> None:
         assert len(links) == 2
 
 
+def test_topic_list_batches_links_and_preserves_order(topic_media: Path) -> None:
+    from sqlalchemy import event
+
+    from app.analysis.topic_cluster import get_topic, list_topics
+    from app.db import session as database
+
+    with get_session() as db:
+        db.add_all(Topic(id=i, session_id=1, entities_json='["人物"]') for i in range(3, 203))
+        db.flush()
+        db.add(HighlightTopic(topic_id=202, event_id=707, sort_order=2))
+        db.add(HighlightTopic(topic_id=202, event_id=708, sort_order=1))
+    statements: list[str] = []
+
+    def observe(
+        conn: object, cursor: object, statement: str, parameters: object, context: object, executemany: bool
+    ) -> None:
+        if statement.lstrip().upper().startswith("SELECT"):
+            statements.append(statement)
+
+    event.listen(database.engine, "before_cursor_execute", observe)
+    try:
+        assert list_topics(-1) == [] and len(statements) == 1
+        statements.clear()
+        rows = {row["id"]: row for row in list_topics(1)}
+        assert len(statements) == 3
+    finally:
+        event.remove(database.engine, "before_cursor_execute", observe)
+    assert len(rows) == 201 and 2 not in rows
+    assert rows[1]["event_ids"] == [707, 708]
+    assert rows[3]["event_ids"] == [] and rows[3]["event_count"] == 0
+    detail = get_topic(202)
+    assert detail and detail["event_ids"] == rows[202]["event_ids"] == [708, 707]
+    assert detail["entities"] == rows[202]["entities"] == ["人物"]
+
+
 async def test_topic_keyword_contract_and_repair_of_legacy_rows(topic_media: Path) -> None:
     from app.web import main
 
     with get_session() as db:
         db.get_one(Topic, 1).keywords_json = "歌回, 杂谈"
+        db.get_one(Topic, 1).entities_json = '["未完成"'
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://127.0.0.1") as client:
         path = "/api/topics/1"
         for invalid in (
@@ -248,11 +284,15 @@ async def test_topic_keyword_contract_and_repair_of_legacy_rows(topic_media: Pat
             {"summary": "长" * 4001},
         ):
             assert (await client.patch(path, json=invalid)).status_code == 422
-        assert (await client.get("/api/topics")).status_code == 200
+        listing = await client.get("/api/topics")
+        assert listing.status_code == 200
+        assert next(t for t in listing.json()["topics"] if t["id"] == 1)["entities"] == []
+        assert (await client.get(path)).json()["entities"] == []
         assert (await client.get(path)).json()["keywords"] == []
         assert (await client.get("/collection/api/1")).json()["topic"]["keywords"] == []
         with get_session() as db:
             assert db.get_one(Topic, 1).keywords_json == "歌回, 杂谈"
+            assert db.get_one(Topic, 1).entities_json == '["未完成"'
         result = await client.patch(path, json={"keywords_json": '["歌回", "杂谈"]', "status": "confirmed"})
         assert result.status_code == 200
         assert (await client.get(path)).json()["keywords"] == ["歌回", "杂谈"]

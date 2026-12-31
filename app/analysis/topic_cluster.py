@@ -34,6 +34,7 @@ from app.accelerators.dispatcher import (
     text_similarity_many,
 )
 from app.core.resource_governor import sync_native_threads
+from app.db.batches import key_batches
 from app.db.candidate_origin import is_chronicle_candidate, is_chronicle_key, is_chronicle_topic_link
 from app.db.entities import (
     HighlightCandidate,
@@ -339,14 +340,14 @@ def cluster_candidates(session_id: int) -> list[dict[str, object]]:
 _stored_terms = TypeAdapter(list[str])
 
 
-def _stored_keywords(topic: Topic) -> list[str]:
-    """隔离旧版写入的无效关键词，保留原记录供用户修正。"""
-    if not topic.keywords_json:
+def _read_terms(raw: str | None, topic_id: int | None, field: str) -> list[str]:
+    """单独隔离损坏的词条字段，保留原记录供用户修正。"""
+    if not raw:
         return []
     try:
-        return _stored_terms.validate_json(topic.keywords_json, strict=True)
+        return _stored_terms.validate_json(raw, strict=True)
     except ValidationError:
-        logger.warning("主题关键词格式无效，等待重新编辑 topic_id={}", topic.id)
+        logger.warning("主题{}格式无效，等待重新编辑 topic_id={}", field, topic_id)
         return []
 
 
@@ -362,25 +363,33 @@ def list_topics(session_id: int | None = None) -> list[dict]:
             stmt = stmt.where(Topic.session_id == session_id)
         stmt = stmt.order_by(Topic.created_at.desc())
         topics = db.exec(stmt).all()
+        events: dict[int, list[int]] = {}
+        for batch in key_batches(t.id for t in topics if t.id is not None):
+            links = db.exec(
+                select(HighlightTopic.topic_id, HighlightTopic.event_id)
+                .where(HighlightTopic.topic_id.in_(batch), ~is_chronicle_topic_link())
+                .order_by(
+                    HighlightTopic.topic_id, HighlightTopic.sort_order, HighlightTopic.created_at, HighlightTopic.id
+                )
+            )
+            for topic_id, event_id in links:
+                events.setdefault(topic_id, []).append(event_id)
     result = []
     for t in topics:
-        with get_session() as db:
-            links = db.exec(
-                select(HighlightTopic).where(HighlightTopic.topic_id == t.id, ~is_chronicle_topic_link())
-            ).all()
+        event_ids = events.get(t.id, [])
         result.append(
             {
                 "id": t.id,
                 "session_id": t.session_id,
                 "title": t.title,
                 "summary": t.summary,
-                "keywords": _stored_keywords(t),
-                "entities": json.loads(t.entities_json) if t.entities_json else [],
+                "keywords": _read_terms(t.keywords_json, t.id, "关键词"),
+                "entities": _read_terms(t.entities_json, t.id, "实体"),
                 "confidence": t.confidence,
                 "status": t.status,
                 "is_collection": t.is_collection,
-                "event_count": len(links),
-                "event_ids": [link.event_id for link in links],
+                "event_count": len(event_ids),
+                "event_ids": event_ids,
                 "created_at": t.created_at.isoformat() if t.created_at else None,
             }
         )
@@ -397,14 +406,18 @@ def get_topic(topic_id: int) -> dict | None:
         t = db.get(Topic, topic_id)
         if t is None:
             return None
-        links = db.exec(select(HighlightTopic).where(HighlightTopic.topic_id == t.id, ~is_chronicle_topic_link())).all()
+        links = db.exec(
+            select(HighlightTopic)
+            .where(HighlightTopic.topic_id == t.id, ~is_chronicle_topic_link())
+            .order_by(HighlightTopic.sort_order, HighlightTopic.created_at, HighlightTopic.id)
+        ).all()
     return {
         "id": t.id,
         "session_id": t.session_id,
         "title": t.title,
         "summary": t.summary,
-        "keywords": _stored_keywords(t),
-        "entities": json.loads(t.entities_json) if t.entities_json else [],
+        "keywords": _read_terms(t.keywords_json, t.id, "关键词"),
+        "entities": _read_terms(t.entities_json, t.id, "实体"),
         "confidence": t.confidence,
         "status": t.status,
         "is_collection": t.is_collection,
