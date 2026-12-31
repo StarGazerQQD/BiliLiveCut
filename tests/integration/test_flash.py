@@ -362,6 +362,35 @@ def test_flash_blocks_claim_draft_and_candidate_rejection(
             assert db.exec(select(SegmentTask)).one().stage == "awaiting_review"
 
 
+@pytest.mark.parametrize("stage", ["awaiting_review", "rendering", "failed"])
+def test_flash_reserves_segment_task_until_job_ends(flash: None, tmp_path: Path, stage: str) -> None:
+    from app.jobs.contracts import JobAttempt
+    from app.pipeline.task_worker import cancel_task, retry_task
+    from app.web.services.rooms import _cancel_pending_tasks
+
+    cid = _seed(tmp_path / "input.mp4")
+    job = job_store.register(_render_job(cid, "flash_publish"))
+    attempt = JobAttempt(job["id"], 1)
+    if stage != "awaiting_review":
+        job_store.claim(attempt)
+    with get_session() as db:
+        task = db.exec(select(SegmentTask)).one()
+        task.stage = stage
+        if stage == "rendering":
+            task.claimed_by, task.lease_token = "flash", "active"
+        tid, sid = task.id, task.session_id
+    assert not cancel_task(tid)
+    assert not retry_task(tid)
+    assert _cancel_pending_tasks(sid) == 0
+    with get_session() as db:
+        task = db.get_one(SegmentTask, tid)
+        assert task.stage == stage
+        if stage == "rendering":
+            assert (task.claimed_by, task.lease_token) == ("flash", "active")
+    job_store.fail(attempt, "中断")
+    assert retry_task(tid) if stage == "failed" else cancel_task(tid)
+
+
 def test_active_flash_protects_clip_before_upload_exists(flash: None, tmp_path: Path) -> None:
     from app.jobs.contracts import JobAttempt
     from app.pipeline.rejection import publication_protected

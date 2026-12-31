@@ -47,7 +47,7 @@ def retry_task(task_id: int) -> dict[str, Any]:
     except PublicationRetryRequired as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not ok:
-        raise HTTPException(status_code=400, detail="任务不存在或状态不允许重试")
+        raise HTTPException(status_code=400, detail="任务不存在、正在闪切或状态不允许重试")
     return {"status": "retried"}
 
 
@@ -60,7 +60,7 @@ def cancel_task(task_id: int) -> dict[str, str]:
 
     ok = _cancel(task_id)
     if not ok:
-        raise HTTPException(status_code=400, detail="任务不存在、已终结或正在发布；发布结果必须完成或核对")
+        raise HTTPException(status_code=400, detail="任务不存在、已终结、正在闪切或投稿受保护，请核对发布状态")
     with get_session() as db:
         task = db.get(SegmentTask, task_id)
         if task is None:

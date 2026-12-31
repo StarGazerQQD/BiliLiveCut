@@ -61,6 +61,28 @@ def test_schedule_rejects_unrepresentable_utc_windows(review_client: TestClient,
         assert db.exec(select(UploadTask)).first() is None
 
 
+@pytest.mark.parametrize("state", ["scheduled", "reconciliation_required", "published"])
+def test_cancel_and_recording_stop_preserve_publication(
+    review_client: TestClient, pcm_wav: Path, monkeypatch: MonkeyPatch, state: str
+) -> None:
+    from app.web.services.rooms import _cancel_pending_tasks
+
+    cid = _clip(pcm_wav, monkeypatch)
+    with get_session() as db:
+        task = db.exec(select(SegmentTask)).one()
+        tid, sid = task.id, task.session_id
+        if state == "published":
+            db.get_one(FinalClip, cid).status = ClipStatus.PUBLISHED
+        else:
+            db.add(UploadTask(clip_id=cid, uploader="biliup", status=state))
+    assert review_client.post(f"/api/tasks/{tid}/cancel", auth=ADMIN).status_code == 400
+    assert _cancel_pending_tasks(sid) == 0
+    with get_session() as db:
+        assert db.get_one(SegmentTask, tid).stage == TaskStatus.AWAITING_PUBLISH_CONFIRMATION
+        if state != "published":
+            assert db.exec(select(UploadTask)).one().status == state
+
+
 def test_admin_schedule_cannot_send_early_or_after_cancel_or_revocation(
     review_client: TestClient, pcm_wav: Path, monkeypatch: MonkeyPatch
 ) -> None:
