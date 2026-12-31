@@ -21,6 +21,7 @@ from app.analysis.transcription.speakers import SpeakerClusters, speaker_identit
 from app.analysis.transcription.timing import asr_timing
 from app.clipping.core import _subtitle_content
 from app.core.cancellation import OperationCancelledError, cancellation_scope
+from app.core.process_control import ProcessCancelledError, ProcessShutdownError
 from app.db.entities import RawSegment, Transcript
 from app.db.session import get_session
 from app.models import optional_assets
@@ -145,6 +146,24 @@ def test_in_process_vocabulary_keeps_room_profiles_isolated(tmp_path: Path, monk
     assert [role for role, _ in speakers._references(host.speaker_room)] == ["host"]
     assert [role for role, _ in speakers._references(game.speaker_room)] == ["game_audio"]
     assert base.speaker_room is None and not speakers._references(base.speaker_room)
+
+
+@pytest.mark.parametrize("signal", [ProcessCancelledError, ProcessShutdownError])
+def test_speaker_interruption_preserves_original_signal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, signal: type[ProcessCancelledError]
+) -> None:
+    monkeypatch.setenv("BLC_MODELS_DIR", str(tmp_path))
+    (tmp_path / "campplus").mkdir()
+    interruption = signal("媒体命令中断")
+
+    def interrupted() -> bool:
+        raise interruption
+
+    result = ASRTranscriptResult("原文")
+    with cancellation_scope(interrupted), pytest.raises(signal) as caught:
+        supply_speakers(result, "unused", None, None)
+    assert caught.value is interruption
+    assert result.text == "原文" and "speaker_status" not in result.metadata
 
 
 def test_speaker_assets_missing_and_room_scoped_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

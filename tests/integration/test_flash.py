@@ -191,6 +191,30 @@ class _Receiver:
         pass
 
 
+@pytest.mark.parametrize("shutdown", [False, True])
+def test_interrupted_preview_preserves_channel_and_retry_budget(flash: None, tmp_path: Path, shutdown: bool) -> None:
+    from app.core.cancellation import cancellation_scope, shutdown_event
+    from app.core.process_control import ProcessCancelledError
+
+    cid = _seed(tmp_path / "input.mp4")
+    key = _flash._PREFIX + str(cid)
+    with get_session() as db:
+        saved = db.get_one(AppSetting, key).value
+
+    def interrupted() -> bool:
+        raise ProcessCancelledError("媒体命令中断")
+
+    if shutdown:
+        shutdown_event.set()
+    try:
+        with cancellation_scope(interrupted):
+            assert not _flash._deliver(key)
+    finally:
+        shutdown_event.clear()
+    with get_session() as db:
+        assert db.get_one(AppSetting, key).value == saved
+
+
 def test_real_preview_and_channel_receipts_are_consumed_once(
     flash: None, tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:

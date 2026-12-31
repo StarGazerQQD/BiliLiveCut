@@ -14,8 +14,9 @@ from sqlmodel import select
 
 from app.analysis.editorial_samples import split_for
 from app.clipping._preview import ensure_preview, peak_window
-from app.core.cancellation import cancellation_scope, shutdown_event
+from app.core.cancellation import OperationCancelledError, cancellation_scope, check_cancellation, shutdown_event
 from app.core.configuration import read_notification_configuration
+from app.core.process_control import ProcessCancelledError
 from app.core.runtime_settings import process_settings, settings_scope
 from app.db.entities import (
     AppSetting,
@@ -210,8 +211,14 @@ def _deliver(key: str) -> bool:
         start, end, _ = result
         try:
             with cancellation_scope(lambda: datetime.now(UTC) >= notice.expires or shutdown_event.is_set()):
+                check_cancellation()
                 ensure_preview(notice.candidate, start, end)
+                check_cancellation()
+        except (OperationCancelledError, ProcessCancelledError):
+            return False
         except (OSError, RuntimeError, ValueError):
+            if shutdown_event.is_set():
+                return False
             logger.warning("快报峰值预览暂不可用 candidate={}", notice.candidate)
             with get_session() as db:
                 db.connection().exec_driver_sql("BEGIN IMMEDIATE")
@@ -225,6 +232,8 @@ def _deliver(key: str) -> bool:
             return False
     delivered = False
     for channel in notice.targets:
+        if shutdown_event.is_set():
+            break
         with settings_scope(fresh=True):
             with get_session() as db:
                 db.connection().exec_driver_sql("BEGIN IMMEDIATE")
