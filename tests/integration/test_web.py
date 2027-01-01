@@ -934,6 +934,81 @@ def test_retranscribe_after_automatic_reanalysis_rejection(
         assert db.exec(select(HotspotEvent)).one().candidate_id is None
 
 
+@pytest.mark.parametrize("link", ["owner", "shared", "missing"])
+def test_retranscribe_cross_segment_peak_at_boundary(temp_db: None, link: str) -> None:
+    from contextlib import closing
+
+    from sqlmodel import select
+
+    from app.db.entities import (
+        HighlightCandidate,
+        HighlightEvent,
+        HotspotEvent,
+        LiveRoom,
+        RawSegment,
+        RecordingSession,
+        SegmentTask,
+        TaskStatus,
+        Transcript,
+    )
+    from app.db.session import get_session
+    from app.web.main import app
+
+    peak = datetime.now(UTC)
+    start, end = peak - timedelta(seconds=30), peak + timedelta(seconds=30)
+    with get_session() as db:
+        db.add(LiveRoom(id=1, input_url="test"))
+        db.flush()
+        db.add(RecordingSession(id=1, room_id=1))
+        db.flush()
+        left = RawSegment(session_id=1, seq=1, file_path="left.ts", start_ts=start, end_ts=peak)
+        right = RawSegment(session_id=1, seq=2, file_path="right.ts", start_ts=peak, end_ts=end)
+        candidate = HighlightCandidate(session_id=1, start_ts=start, peak_ts=peak, end_ts=end, dedup_hash="boundary")
+        db.add_all([left, right, candidate])
+        db.flush()
+        first = Transcript(segment_id=left.id, final_text="前段")
+        second = Transcript(segment_id=right.id, final_text="后段")
+        hotspot = HotspotEvent(
+            session_id=1, event_key="boundary", start_ts=start, peak_ts=peak, end_ts=end, candidate_id=candidate.id
+        )
+        db.add_all([first, second, hotspot])
+        if link != "missing":
+            event = HighlightEvent(session_id=1, segment_id=right.id, candidate_id=candidate.id)
+            db.add(event)
+            db.flush()
+            if link == "shared":
+                db.add(
+                    SegmentTask(
+                        session_id=1,
+                        segment_id=left.id,
+                        stage=TaskStatus.COMPLETED,
+                        candidate_id=candidate.id,
+                        event_id=event.id,
+                    )
+                )
+
+    with closing(TestClient(app)) as client:
+        blocked = client.post(f"/api/transcripts/{first.id}/retranscribe")
+        assert blocked.status_code == 409
+        assert ("缺少审核事件" if link == "missing" else "峰值不在本段") in blocked.json()["detail"]
+        with get_session() as db:
+            assert db.get_one(HotspotEvent, hotspot.id).candidate_id == candidate.id
+            assert db.get_one(Transcript, second.id).final_text == "后段"
+        result = client.post(f"/api/transcripts/{second.id}/retranscribe")
+    with get_session() as db:
+        assert db.get_one(Transcript, first.id).final_text == "前段"
+        if link == "owner":
+            assert result.status_code == 200
+            assert db.get(Transcript, second.id) is None
+            assert db.get_one(HotspotEvent, hotspot.id).candidate_id is None
+            assert db.exec(select(SegmentTask)).one().segment_id == right.id
+        else:
+            assert result.status_code == 409
+            assert ("缺少审核事件" if link == "missing" else "其他任务引用") in result.json()["detail"]
+            assert db.get_one(Transcript, second.id).final_text == "后段"
+            assert db.get_one(HotspotEvent, hotspot.id).candidate_id == candidate.id
+
+
 @pytest.mark.parametrize(
     "state",
     [

@@ -907,7 +907,7 @@ def _discardable_analysis(
                 raise TranscriptRetranscribeConflict("任务与审核事件关联不一致，不能自动重转写")
             events[linked.id] = linked
 
-    # 热点没有分段外键。跨段来源不能随一个分段单独撤回。
+    # 与评分时的峰值归属一致。跨段热点只能随峰值所在分段撤回，仍须核验事件和任务引用。
     end = recorded_segment_end(segment)
     if segment.start_ts is not None and end is not None:
         hotspots = (
@@ -921,8 +921,10 @@ def _discardable_analysis(
             )
         )
         for hotspot, linked in db.exec(hotspots):
-            if linked is None or not segment.start_ts <= hotspot.peak_ts < end:
-                raise TranscriptRetranscribeConflict("热点跨段或缺少审核事件，不能自动覆盖转写")
+            if linked is None:
+                raise TranscriptRetranscribeConflict("关联热点缺少审核事件，不能自动覆盖转写")
+            if not segment.start_ts <= hotspot.peak_ts < end:
+                raise TranscriptRetranscribeConflict("跨段热点的峰值不在本段，不能撤回其他分段的候选")
             events[linked.id] = linked
 
     candidate_ids = {e.candidate_id for e in events.values()}
