@@ -601,8 +601,8 @@ def test_release_full_suite_budget_preserves_required_checks() -> None:
 
     assert job["runs-on"] == "ubuntu-latest"
     assert job["needs"] == "validate-tag"
-    assert step["timeout-minutes"] == 30
-    assert step["run"] == "python -m pytest tests/ -v --tb=short --fail-on-skip"
+    assert step["timeout-minutes"] == 45
+    assert step["run"] == "python -m pytest tests/ -v --tb=short --fail-on-skip --durations=15"
     assert step["env"]["ASR_NO_MODEL_DOWNLOAD"] == "1"
     for scope in (job, step):
         assert "if" not in scope and not scope.get("continue-on-error", False)
