@@ -1071,15 +1071,14 @@ def _submit_review_sync(
             elif decision == ReviewStatus.APPROVED_SOLO:
                 render_identity = require_candidate_identity(db, candidate_id)
         elif decision in (ReviewStatus.REJECTED, ReviewStatus.NOT_EXCITING):
-            from app.pipeline.rejection import reject_candidate_and_outputs
+            from app.pipeline.rejection import RejectionConflict, reject_candidate_and_outputs
 
-            reject_candidate_and_outputs(
-                db,
-                candidate_id,
-                rejected_by=actor,
-                reason=reason,
-                review_decision=decision,
-            )
+            try:
+                reject_candidate_and_outputs(
+                    db, candidate_id, rejected_by=actor, reason=reason, review_decision=decision
+                )
+            except RejectionConflict as exc:
+                raise HTTPException(409, str(exc)) from exc
         else:
             # 保留待定、边界或质量问题已被人工处理，不再伪装成“等待审核”。
             event.review_status = decision
