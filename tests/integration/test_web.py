@@ -889,10 +889,135 @@ def test_retranscribe_api_cleans_only_automatic_unrendered_analysis(temp_db: Non
         assert db.get(HighlightTopic, membership_id) is None
 
 
+def test_retranscribe_after_automatic_reanalysis_rejection(
+    temp_db: None, pcm_wav: Path, monkeypatch: MonkeyPatch
+) -> None:
+    from contextlib import closing
+
+    from sqlmodel import select
+
+    from app.analysis.editorial_reanalysis import commit_reanalysis, compute_reanalysis
+    from app.analysis.reanalysis_targets import list_reanalysis_targets
+    from app.db.entities import HighlightCandidate, HighlightEvent, HotspotEvent, SegmentTask, TaskStatus, Transcript
+    from app.db.session import get_session
+    from app.web.main import app
+    from tests.approval_fixtures import seed_automatic_task
+    from tests.unit.test_editorial_review import _service
+
+    task_id = seed_automatic_task(pcm_wav, monkeypatch)
+    _service(monkeypatch, "reject")
+    with get_session() as db:
+        task = db.get_one(SegmentTask, task_id)
+        targets = list_reanalysis_targets(db, task.session_id)
+        tid = db.exec(select(Transcript.id)).one()
+    drafts = compute_reanalysis(targets, cancelled=lambda: False)
+    with get_session() as db:
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        assert commit_reanalysis(db, drafts)["updated"] == 1
+    with get_session() as db:
+        event = db.get_one(HighlightEvent, task.event_id)
+        assert event.review_by == "auto"
+        assert db.get_one(HighlightCandidate, task.candidate_id).status == event.review_status == "rejected"
+        assert db.get_one(SegmentTask, task_id).stage == TaskStatus.COMPLETED
+
+    with closing(TestClient(app)) as client:
+        response = client.post(f"/api/transcripts/{tid}/retranscribe")
+    assert response.status_code == 200, response.text
+    assert response.json() == {"task_id": task_id, "segment_id": task.segment_id}
+    with get_session() as db:
+        queued = db.get_one(SegmentTask, task_id)
+        assert queued.stage == TaskStatus.QUEUED_FOR_TRANS
+        assert queued.candidate_id is None and queued.event_id is None
+        assert db.get(Transcript, tid) is None
+        assert db.get(HighlightCandidate, task.candidate_id) is None
+        assert db.get(HighlightEvent, task.event_id) is None
+        assert db.exec(select(HotspotEvent)).one().candidate_id is None
+
+
+@pytest.mark.parametrize("link", ["owner", "shared", "missing"])
+def test_retranscribe_cross_segment_peak_at_boundary(temp_db: None, link: str) -> None:
+    from contextlib import closing
+
+    from sqlmodel import select
+
+    from app.db.entities import (
+        HighlightCandidate,
+        HighlightEvent,
+        HotspotEvent,
+        LiveRoom,
+        RawSegment,
+        RecordingSession,
+        SegmentTask,
+        TaskStatus,
+        Transcript,
+    )
+    from app.db.session import get_session
+    from app.web.main import app
+
+    peak = datetime.now(UTC)
+    start, end = peak - timedelta(seconds=30), peak + timedelta(seconds=30)
+    with get_session() as db:
+        db.add(LiveRoom(id=1, input_url="test"))
+        db.flush()
+        db.add(RecordingSession(id=1, room_id=1))
+        db.flush()
+        left = RawSegment(session_id=1, seq=1, file_path="left.ts", start_ts=start, end_ts=peak)
+        right = RawSegment(session_id=1, seq=2, file_path="right.ts", start_ts=peak, end_ts=end)
+        candidate = HighlightCandidate(session_id=1, start_ts=start, peak_ts=peak, end_ts=end, dedup_hash="boundary")
+        db.add_all([left, right, candidate])
+        db.flush()
+        first = Transcript(segment_id=left.id, final_text="前段")
+        second = Transcript(segment_id=right.id, final_text="后段")
+        hotspot = HotspotEvent(
+            session_id=1, event_key="boundary", start_ts=start, peak_ts=peak, end_ts=end, candidate_id=candidate.id
+        )
+        db.add_all([first, second, hotspot])
+        if link != "missing":
+            event = HighlightEvent(session_id=1, segment_id=right.id, candidate_id=candidate.id)
+            db.add(event)
+            db.flush()
+            if link == "shared":
+                db.add(
+                    SegmentTask(
+                        session_id=1,
+                        segment_id=left.id,
+                        stage=TaskStatus.COMPLETED,
+                        candidate_id=candidate.id,
+                        event_id=event.id,
+                    )
+                )
+
+    with closing(TestClient(app)) as client:
+        blocked = client.post(f"/api/transcripts/{first.id}/retranscribe")
+        assert blocked.status_code == 409
+        assert ("缺少审核事件" if link == "missing" else "峰值不在本段") in blocked.json()["detail"]
+        with get_session() as db:
+            assert db.get_one(HotspotEvent, hotspot.id).candidate_id == candidate.id
+            assert db.get_one(Transcript, second.id).final_text == "后段"
+        result = client.post(f"/api/transcripts/{second.id}/retranscribe")
+    with get_session() as db:
+        assert db.get_one(Transcript, first.id).final_text == "前段"
+        if link == "owner":
+            assert result.status_code == 200
+            assert db.get(Transcript, second.id) is None
+            assert db.get_one(HotspotEvent, hotspot.id).candidate_id is None
+            assert db.exec(select(SegmentTask)).one().segment_id == right.id
+        else:
+            assert result.status_code == 409
+            assert ("缺少审核事件" if link == "missing" else "其他任务引用") in result.json()["detail"]
+            assert db.get_one(Transcript, second.id).final_text == "后段"
+            assert db.get_one(HotspotEvent, hotspot.id).candidate_id == candidate.id
+
+
 @pytest.mark.parametrize(
     "state",
     [
         "pending",
+        "rejected_manual",
+        "rejected_history",
+        "rejected_feedback",
+        "rejected_candidate_only",
+        "rejected_event_only",
         "claimed",
         "draft",
         "history",
@@ -923,6 +1048,7 @@ def test_retranscribe_checks_all_candidates_before_removing_any(temp_db: None, s
         RawSegment,
         RecordingSession,
         SegmentTask,
+        ThresholdFeedback,
         Topic,
         Transcript,
     )
@@ -958,7 +1084,22 @@ def test_retranscribe_checks_all_candidates_before_removing_any(temp_db: None, s
                     candidate_id=candidate.id,
                 )
                 db.add(task)
-        if state == "claimed":
+        if state.startswith("rejected_"):
+            if state != "rejected_event_only":
+                candidate.status = "rejected"
+            if state != "rejected_candidate_only":
+                event.review_status = "rejected"
+            if state == "rejected_manual":
+                event.review_by = "alice"
+            elif state == "rejected_history":
+                push_history(db, event, candidate, action="submit_review", actor="alice")
+            elif state == "rejected_feedback":
+                db.add(
+                    ThresholdFeedback(
+                        room_id=2, candidate_id=candidate.id, action="rejected", old_threshold=0.6, highlight_score=0.7
+                    )
+                )
+        elif state == "claimed":
             claim_event(event, "alice", "admin")
         elif state == "draft":
             save_draft(event, "alice", {"decision": None, "reason": "保留"})

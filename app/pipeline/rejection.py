@@ -28,6 +28,10 @@ from app.pipeline.stage_result import request_cancellation
 from app.publishing.state_machine import UNCERTAIN_UPLOAD_STATUSES
 
 
+class RejectionConflict(ValueError):
+    """驳回会破坏已有的投稿决定。"""
+
+
 def publication_protected(db: Session, clip: FinalClip, *, flash_attempt: JobAttempt | None = None) -> bool:
     """发布中、已有回执或平台结果未核实的成片不能重复投稿或拒绝。"""
     if active_flash(db, clip.candidate_id, own_attempt=flash_attempt):
@@ -105,14 +109,15 @@ def reject_candidate_and_outputs(
 ) -> None:
     """在同一事务中拒绝候选并停止其未终结工作流。
 
-    已发布、正在发布及等待核对结果的成片保留投稿状态。
-    其余关联成片标记为拒绝，排队任务直接取消，活跃计算等待收尾。
+    已发布或受投稿保护的独立成片会阻止整次驳回。
+    允许驳回时，关联单片标记为拒绝，排队任务直接取消，活跃计算等待收尾。
 
     :param db: 调用方持有的数据库会话。
     :param candidate_id: 被拒绝的候选 ID。
     :param rejected_by: 审核操作者标识。
     :param reason: 审核原因或备注。
     :param review_decision: 明确负向审核决断。
+    :raises RejectionConflict: 关联单片已发布或受投稿保护。
     :raises ValueError: 候选不存在或决断不是明确拒绝时。
     """
     if review_decision not in {ReviewStatus.REJECTED, ReviewStatus.NOT_EXCITING}:
@@ -126,6 +131,15 @@ def reject_candidate_and_outputs(
     event = db.exec(select(HighlightEvent).where(HighlightEvent.candidate_id == candidate_id)).first()
     if event is None:
         raise ValueError(f"候选数据不完整：缺少审核事件 candidate_id={candidate_id}")
+
+    # 预约发送还需要原审核决定，必须在改写事件或取消任何任务前检查所有单片。
+    clips = db.exec(select(FinalClip).where(FinalClip.candidate_id == candidate_id, ~is_collection_clip())).all()
+    for clip in clips:
+        if clip.status == ClipStatus.PUBLISHED:
+            raise RejectionConflict("关联成片已投稿发布，无法驳回候选")
+        if publication_protected(db, clip):
+            raise RejectionConflict("关联成片存在投稿预约、在途上传或回执，请先核对投稿状态")
+
     candidate.status = CandidateStatus.REJECTED
     db.add(candidate)
 
@@ -144,9 +158,8 @@ def reject_candidate_and_outputs(
         cancelled_tasks += 1
 
     rejected_clips = 0
-    clips = db.exec(select(FinalClip).where(FinalClip.candidate_id == candidate_id, ~is_collection_clip())).all()
     for clip in clips:
-        if clip.status in {ClipStatus.PUBLISHED, ClipStatus.REJECTED} or publication_protected(db, clip):
+        if clip.status == ClipStatus.REJECTED:
             continue
         clip.status = ClipStatus.REJECTED
         db.add(clip)
@@ -162,4 +175,4 @@ def reject_candidate_and_outputs(
     )
 
 
-__all__ = ["publication_protected", "reject_candidate_and_outputs"]
+__all__ = ["RejectionConflict", "publication_protected", "reject_candidate_and_outputs"]

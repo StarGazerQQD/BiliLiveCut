@@ -56,15 +56,13 @@ def set_candidate_status(
             raise CandidateInUseError("编年史请在成片页审核")
         session_id = cand.session_id
         if status == CandidateStatus.REJECTED:
-            from app.pipeline.rejection import reject_candidate_and_outputs
+            from app.pipeline.rejection import RejectionConflict, reject_candidate_and_outputs
             from app.web.services.review_workflow import add_audit
 
-            reject_candidate_and_outputs(
-                db,
-                candidate_id,
-                rejected_by=reviewed_by,
-                reason=reason,
-            )
+            try:
+                reject_candidate_and_outputs(db, candidate_id, rejected_by=reviewed_by, reason=reason)
+            except RejectionConflict as exc:
+                raise CandidateInUseError(str(exc)) from exc
             add_audit(
                 db,
                 actor=reviewed_by,

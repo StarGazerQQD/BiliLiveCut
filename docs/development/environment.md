@@ -113,7 +113,7 @@ CI 依赖审计、Release 测试作业和本地完整门禁都会检查前端与
 
 CI 的 lint 作业和本地发布门禁使用 `check-manifest` 核对 Git 跟踪文件与源码包内容。Linux 和 Windows 矩阵单独运行源码包和 wheel 集成测试，限时 15 分钟，核对文档站首页组件与图标的实际内容。单元测试限时 30 分钟，其余应用测试及合并覆盖率报告限时 40 分钟，单项测试限时 120 秒。跳过测试、覆盖率低于 50% 或缺少 `coverage.xml` 都会导致检查失败。
 
-Release 工作流在 Ubuntu / Python 3.12 上执行完整 `tests/`，测试步骤上限为 30 分钟，保留发行包集成测试、`--fail-on-skip` 和 `ASR_NO_MODEL_DOWNLOAD=1`。测试失败或达到总时限后，后续构建与发布作业不会执行。
+Release 工作流在 Ubuntu / Python 3.12 上执行完整 `tests/`，测试步骤上限为 45 分钟，保留发行包集成测试、`--fail-on-skip` 和 `ASR_NO_MODEL_DOWNLOAD=1`。pytest 结束时列出耗时最长的 15 项，便于定位慢测试。测试失败或达到总时限后，后续构建与发布作业不会执行。
 
 GitHub Actions 在推送至 `main`、`develop/v0.2.0`，提交面向这两个分支的 PR，或手动运行 CI（`workflow_dispatch`）时执行 macOS 全量测试。这些事件的 `CI status` 都要求 macOS 成功。macOS 先运行进程清理与真实服务退出回归，失败时保留子进程诊断，再执行完整覆盖率测试。覆盖率测试步骤上限为 90 分钟，整个 job 上限为 120 分钟，为依赖安装和报告上传保留余量。
 

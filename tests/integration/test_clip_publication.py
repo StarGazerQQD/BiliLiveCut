@@ -96,7 +96,9 @@ def test_candidate_rejection_keeps_pending_remote_result_available_for_confirmat
         db.flush()
         db.add(UploadTask(clip_id=8, uploader="biliup", status=UploadStatus.RECONCILIATION_REQUIRED))
     with TestClient(app) as client:
-        assert client.post("/api/candidates/1/reject").status_code == 200
+        response = client.post("/api/candidates/1/reject")
+        assert response.status_code == 409
+        assert "投稿" in response.json()["detail"]
         assert client.post("/api/clips/8/publish").status_code == 409
         path = "/api/clips/8/confirm-manual-upload"
         assert client.post(path).status_code == 409

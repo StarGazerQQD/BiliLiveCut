@@ -83,6 +83,47 @@ def test_cancel_and_recording_stop_preserve_publication(
             assert db.exec(select(UploadTask)).one().status == state
 
 
+@pytest.mark.parametrize("state", ["scheduled", "uploading", "reconciliation_required", "published"])
+def test_candidate_rejection_preserves_publication_and_review_history(
+    review_client: TestClient, pcm_wav: Path, monkeypatch: MonkeyPatch, state: str
+) -> None:
+    from app.db.entities import HighlightCandidate, HighlightEvent, ThresholdFeedback
+
+    clip_id = _clip(pcm_wav, monkeypatch)
+    with get_session() as db:
+        task = db.exec(select(SegmentTask)).one()
+        cid = task.candidate_id
+        original = db.get_one(HighlightEvent, task.event_id).model_dump()
+        status = db.get_one(HighlightCandidate, cid).status
+        sibling = FinalClip(candidate_id=cid, file_path="sibling.mp4", status=ClipStatus.REVIEWING)
+        db.add(sibling)
+        if state == "published":
+            db.get_one(FinalClip, clip_id).status = ClipStatus.PUBLISHED
+        else:
+            db.add(UploadTask(clip_id=clip_id, uploader="biliup", status=state))
+
+    for decision in ("rejected", "not_exciting"):
+        response = review_client.post(f"/review/api/{cid}/review", auth=ADMIN, json={"decision": decision})
+        assert response.status_code == 409 and "投稿" in response.json()["detail"]
+    response = review_client.post(f"/api/candidates/{cid}/reject", auth=ADMIN)
+    assert response.status_code == 409 and "投稿" in response.json()["detail"]
+    batch = review_client.post("/api/candidates/batch", auth=ADMIN, json={"action": "reject", "candidate_ids": [cid]})
+    assert batch.status_code == 200
+    assert batch.json() == {"success": [], "failed": [{"candidate_id": cid, "error": response.json()["detail"]}]}
+
+    with get_session() as db:
+        assert db.get_one(HighlightCandidate, cid).status == status
+        assert db.get_one(HighlightEvent, task.event_id).model_dump() == original
+        assert db.get_one(SegmentTask, task.id).stage == TaskStatus.AWAITING_PUBLISH_CONFIRMATION
+        assert db.get_one(FinalClip, sibling.id).status == ClipStatus.REVIEWING
+        assert db.get_one(FinalClip, clip_id).status == (
+            ClipStatus.PUBLISHED if state == "published" else ClipStatus.READY
+        )
+        if state != "published":
+            assert db.exec(select(UploadTask)).one().status == state
+        assert db.exec(select(ThresholdFeedback)).first() is None
+
+
 def test_admin_schedule_cannot_send_early_or_after_cancel_or_revocation(
     review_client: TestClient, pcm_wav: Path, monkeypatch: MonkeyPatch
 ) -> None:
