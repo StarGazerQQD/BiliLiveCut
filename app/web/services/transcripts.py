@@ -959,20 +959,24 @@ def _assert_downstream_is_discardable(
     event: HighlightEvent,
     memberships: list[HighlightTopic],
 ) -> None:
-    """仅允许清理自动生成且未经人工操作的待审事件。"""
+    """仅允许清理未经人工操作的待审或重分析自动落选事件。"""
     from app.clipping.approved_sources import has_approval_history
     from app.clipping.narrative import narrative_key
     from app.db.candidate_origin import is_chronicle_key
     from app.web.services.review_workflow import claim_state, decode_features, workflow
 
     key = candidate.dedup_hash
+    # 重分析同步更新候选与事件，只有一侧落选时仍保留整段。
+    rebuildable = (candidate.status, event.review_status) in {
+        (CandidateStatus.PENDING, ReviewStatus.PENDING),
+        (CandidateStatus.REJECTED, ReviewStatus.REJECTED),
+    }
     imported = db.get(AppSetting, f"library_rebuild:review:{event.id}")
     try:
         review = workflow(event)
         protected = (
-            candidate.status != CandidateStatus.PENDING
+            not rebuildable
             or event.review_by != "auto"
-            or event.review_status != ReviewStatus.PENDING
             or event.adjusted_start_ts is not None
             or event.adjusted_end_ts is not None
             or claim_state(event)["active"]
@@ -989,7 +993,9 @@ def _assert_downstream_is_discardable(
     except (ValueError, RecursionError) as exc:
         raise TranscriptRetranscribeConflict("审核或候选记录无法校验，不能自动覆盖转写") from exc
     if protected:
-        raise TranscriptRetranscribeConflict("该片段已有人工审核、草稿、选段或批准记录，不能自动覆盖转写")
+        raise TranscriptRetranscribeConflict(
+            "候选状态不允许重建，或存在人工审核、草稿、选段或批准记录，不能自动覆盖转写"
+        )
     if any(item.is_manual or item.confirmed_by_user for item in memberships):
         raise TranscriptRetranscribeConflict("该片段已有人工确认的主题归类，不能自动覆盖转写")
     topic_ids = {item.topic_id for item in memberships}

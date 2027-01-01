@@ -889,10 +889,60 @@ def test_retranscribe_api_cleans_only_automatic_unrendered_analysis(temp_db: Non
         assert db.get(HighlightTopic, membership_id) is None
 
 
+def test_retranscribe_after_automatic_reanalysis_rejection(
+    temp_db: None, pcm_wav: Path, monkeypatch: MonkeyPatch
+) -> None:
+    from contextlib import closing
+
+    from sqlmodel import select
+
+    from app.analysis.editorial_reanalysis import commit_reanalysis, compute_reanalysis
+    from app.analysis.reanalysis_targets import list_reanalysis_targets
+    from app.db.entities import HighlightCandidate, HighlightEvent, HotspotEvent, SegmentTask, TaskStatus, Transcript
+    from app.db.session import get_session
+    from app.web.main import app
+    from tests.approval_fixtures import seed_automatic_task
+    from tests.unit.test_editorial_review import _service
+
+    task_id = seed_automatic_task(pcm_wav, monkeypatch)
+    _service(monkeypatch, "reject")
+    with get_session() as db:
+        task = db.get_one(SegmentTask, task_id)
+        targets = list_reanalysis_targets(db, task.session_id)
+        tid = db.exec(select(Transcript.id)).one()
+    drafts = compute_reanalysis(targets, cancelled=lambda: False)
+    with get_session() as db:
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        assert commit_reanalysis(db, drafts)["updated"] == 1
+    with get_session() as db:
+        event = db.get_one(HighlightEvent, task.event_id)
+        assert event.review_by == "auto"
+        assert db.get_one(HighlightCandidate, task.candidate_id).status == event.review_status == "rejected"
+        assert db.get_one(SegmentTask, task_id).stage == TaskStatus.COMPLETED
+
+    with closing(TestClient(app)) as client:
+        response = client.post(f"/api/transcripts/{tid}/retranscribe")
+    assert response.status_code == 200, response.text
+    assert response.json() == {"task_id": task_id, "segment_id": task.segment_id}
+    with get_session() as db:
+        queued = db.get_one(SegmentTask, task_id)
+        assert queued.stage == TaskStatus.QUEUED_FOR_TRANS
+        assert queued.candidate_id is None and queued.event_id is None
+        assert db.get(Transcript, tid) is None
+        assert db.get(HighlightCandidate, task.candidate_id) is None
+        assert db.get(HighlightEvent, task.event_id) is None
+        assert db.exec(select(HotspotEvent)).one().candidate_id is None
+
+
 @pytest.mark.parametrize(
     "state",
     [
         "pending",
+        "rejected_manual",
+        "rejected_history",
+        "rejected_feedback",
+        "rejected_candidate_only",
+        "rejected_event_only",
         "claimed",
         "draft",
         "history",
@@ -923,6 +973,7 @@ def test_retranscribe_checks_all_candidates_before_removing_any(temp_db: None, s
         RawSegment,
         RecordingSession,
         SegmentTask,
+        ThresholdFeedback,
         Topic,
         Transcript,
     )
@@ -958,7 +1009,22 @@ def test_retranscribe_checks_all_candidates_before_removing_any(temp_db: None, s
                     candidate_id=candidate.id,
                 )
                 db.add(task)
-        if state == "claimed":
+        if state.startswith("rejected_"):
+            if state != "rejected_event_only":
+                candidate.status = "rejected"
+            if state != "rejected_candidate_only":
+                event.review_status = "rejected"
+            if state == "rejected_manual":
+                event.review_by = "alice"
+            elif state == "rejected_history":
+                push_history(db, event, candidate, action="submit_review", actor="alice")
+            elif state == "rejected_feedback":
+                db.add(
+                    ThresholdFeedback(
+                        room_id=2, candidate_id=candidate.id, action="rejected", old_threshold=0.6, highlight_score=0.7
+                    )
+                )
+        elif state == "claimed":
             claim_event(event, "alice", "admin")
         elif state == "draft":
             save_draft(event, "alice", {"decision": None, "reason": "保留"})
